@@ -209,8 +209,7 @@ async def test_equal_artifacts_in_separate_research_runs_have_distinct_refs(harn
             study_id=UUID(s.project["id"]), kind="question", user_id=UUID(second["started_by"]),
             role="assistant", model="test",
         )).fn  # fmt: skip
-        with pytest.raises(Refused, match="outside the current Research Run"):
-            await read(output[0])
+        assert "out of date" in (await read(output[0])).data["from_an_earlier_run"]
         current = await read(short)
         assert current.refs[0]["id"] == output[1] and current.data["use"] == purpose["use"]
 

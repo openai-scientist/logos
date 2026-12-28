@@ -18,6 +18,7 @@ from uuid import UUID
 
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_data.objects import NO_REASON
+from logos_design.parts import drawn
 from logos_execution.contents import answers_section, papers_of
 from logos_execution.forks import variants
 from logos_execution.plan import run_plan
@@ -46,15 +47,13 @@ def _result(data: Any) -> Result:
 def _reads(protocol) -> dict[str, Any]:
     """What an analysis of this design finds in the sandbox, by name: the columns of
     table.parquet and the plan's values its code needs."""
-    plan = run_plan(protocol, "development")
+    plan, leaking = run_plan(protocol, "development"), protocol.data.leaking()
     keys = ("kind", "outcome", "positive_class", "features", "configs", "seed_base", "groups",
             "adjust_for")  # fmt: skip
     return {
         # an empty one says nothing of this plan: a comparison of groups has no features
         **{k: plan[k] for k in keys if plan.get(k) not in (None, [], {})},
-        "columns": [
-            c.name for c in protocol.data.columns if not (c.forbidden or c.measured_after_outcome)
-        ],
+        "columns": [c.name for c in protocol.data.columns if c.name not in leaking],
     }
 
 
@@ -290,9 +289,13 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 held = ", ".join(r["key"] for r in state.reading["readings"])
                 raise Refused(f"no result {key}: one of {held}")
         rules = {d: p.analysis.rule.said() for d, p in f.protocols.items()}
+        draws = {d: drawn(next((r.asked for r in p.received if r.kind == "claim"), ""))
+                 for d, p in f.protocols.items()
+                 if p.estimand and p.estimand.claim == "causal"}  # fmt: skip
         return _result({
             "read": True,
-            "answers": [{**a, "in_words": verdict(a)}
+            "answers": [{**a, "in_words": verdict(a),
+                         **({"cause": draws[a["design"]]} if a["design"] in draws else {})}
                         for a in answers_section(service.work(state))],
             "readings": [{**r, "rule": rules.get(r["design"])} for r in readings],
             "not_computed": state.reading.get("not_computed", []),
@@ -578,10 +581,14 @@ def execution_toolkit(context) -> list[ToolSpec]:
     async def execution_request(to: Literal["design", "data"], what: str, reason: str) -> Result:
         """Ask an earlier Workspace for something Execution cannot do itself: ``design`` (a run
         that cannot converge, a check the plan should have had) or ``data`` (a value that looks
-        wrong, a unit column a split needs). It is sent to that Workspace's assistant at once and
-        listed in the package. Its answer comes back to you in a new turn: do not wait for it or
-        send it again; go on with what does not depend on it, then end the turn. A change there
-        is a new family. ``requests`` of execution_read lists what you sent."""
+        wrong, a unit column a split needs). A cell among the opened rows that a cleaning rule
+        approved before should have caught is yours: Data cannot see it. Compute the planned
+        comparison again with that rule applied, with its range (execution_analyse), and give it
+        beside the locked result, which stays, as a change from the plan. A request is sent to that
+        Workspace's assistant at once and listed in the package. Its answer comes back to you in a
+        new turn: do not wait for it or send it again; go on with what does not depend on it, then
+        end the turn. A change there is a new family. ``requests`` of execution_read lists what you
+        sent."""
         _, state = await _state()
         why = reason.strip() or NO_REASON
         if state.family is None:

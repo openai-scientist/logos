@@ -25,18 +25,18 @@ CHECKS: dict[str, str] = {
     "mixed_types": "2",  # 2: any mixture, text columns included
     "linear_combination": "1",
     "cluster_icc": "2",
-    "end_codes": "2",  # 2: a zero is no code
+    "end_codes": "3",  # 3: two rows that share a lone -1 are enough, on the outcome too
     "cross_rules": "2",  # 2: two numbers alike by name that are almost always in one order
     # new
     "missing_words": "1",
     "exact_duplicates": "1",
     "label_variants": "3",  # 2: a stray mark at the ends of a label is a spelling; 3: a slip
-    "unit_scale": "1",
+    "unit_scale": "2",
     "intake_cells": "2",
     "sorted_by_outcome": "1",
     "structured_text": "3",  # 3: grouped numbers and dates only
     # after the seal, reading the outcome
-    "outcome_profile": "3",  # 3: whole numbers of more than two values are numbers
+    "outcome_profile": "4",  # 4: how many rows hold its lowest and highest values
     "outcome_relation": "1",
     "leakage": "1",
     "careless": "1",

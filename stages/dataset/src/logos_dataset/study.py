@@ -68,14 +68,14 @@ class Rechecked:
     stale: list[str]
 
 
-def parse_seal(text: str) -> tuple[str, float, list[str]]:
-    """``method[:fraction[:col,col]]``."""
+def parse_seal(text: str) -> tuple[str, float, list[str], bool]:
+    """``method[:fraction[:col,col[:together]]]`` (``Seal.together``)."""
     method, *rest = text.split(":")
     if method not in METHODS:
         raise SealError(f"unknown seal method {method}; one of {', '.join(METHODS)}")
     fraction = float(rest[0]) if rest and rest[0] else (0.0 if method == "none" else 0.2)
     columns = [c for c in rest[1].split(",") if c] if len(rest) > 1 else []
-    return method, fraction, columns
+    return method, fraction, columns, rest[2:3] == ["together"]
 
 
 def _append_new(record: StudyRecord, items: Sequence[Stored]) -> None:
@@ -163,7 +163,7 @@ def _checked(
     # order, under any name, source or environment keep the seal first decided for them
     seal = seal_of(record, version, ingested.frame)
     if seal_text is not None:
-        method, fraction, columns = parse_seal(seal_text)
+        method, fraction, columns, together = parse_seal(seal_text)
         if not columns and method in ("by_group", "by_time"):
             columns = prof.recommendation.columns if prof.recommendation.method == method else []
         # a categorical outcome: the seal keeps its class shares on both sides, but for a cut by
@@ -173,9 +173,12 @@ def _checked(
         if outcome is not None and outcome in ingested.frame.columns and not by_order:
             strata = None if number_outcome(prof.view.typed[outcome]) else outcome
         asked = decide(ingested.frame, version, method, fraction, columns, strata,
-                       day_first=day_first.get(columns[0]) if columns else None)  # type: ignore[arg-type]  # fmt: skip
+                       day_first=day_first.get(columns[0]) if columns else None,
+                       together=together)  # type: ignore[arg-type]  # fmt: skip
         held = split_in_use(record, version.tier1_sha256)
-        if held and (held.method, held.fraction, held.columns) == (method, fraction, columns):
+        if held and (held.method, held.fraction, held.columns, held.together) == (
+            method, fraction, columns, asked.together
+        ):
             asked = held  # the same rows, whatever outcome its class shares were kept of
         if seal is None:
             seal = asked

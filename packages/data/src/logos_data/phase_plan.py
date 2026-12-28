@@ -139,6 +139,9 @@ class Phase:
     exits: tuple[Exit, ...]
     #: the agent tools that write this phase's outputs and decisions; every phase may call them
     tools: tuple[str, ...] = ()
+    #: a question a newcomer can try before they see the answer, where a check is easily taken for
+    #: more than it shows; never one the work waits for
+    ask: str = ""
 
     def __post_init__(self) -> None:
         owed = {o.key for o in self.outputs if not o.derived}
@@ -164,9 +167,13 @@ class Row:
     work: Sequence[Mapping[str, Any]] = ()
 
 
+#: A phase's question as the person reads it, on what they decide there. Told to the agent it never
+#: reached them: a phase is often over in seconds, and its work done before it is entered.
+TRY = "If you want to try it yourself first: {ask} You can skip this."
+
 _NOT_COUNTS = frozenset(
-    {"phase", "key", "name", "value", "roles", "outputs", "state", "decision", "current", "exit",
-     "work", "why_not", "ready", "tools"}
+    {"phase", "key", "name", "value", "ask", "roles", "outputs", "state", "decision", "current",
+     "exit", "work", "why_not", "ready", "tools"}
 )  # fmt: skip
 
 
@@ -344,6 +351,11 @@ class PhasePlan:
             raise ValueError(f"no phase {key!r}: one of {', '.join(self.keys)}")
         return key
 
+    def to_try(self, key: str) -> str:
+        """The question of a phase (``Phase.ask``), for the page where its decision is taken."""
+        (phase,) = [p for p in self.phases if p.key == key]
+        return TRY.format(ask=phase.ask)
+
     def progress(self, rows: Mapping[str, Row], now: str) -> list[dict[str, Any]]:
         """Every phase with its value, who does what in it, its outputs (each made or not), its
         exit conditions (each with its state, why, evidence and whether it is of the minimum),
@@ -374,6 +386,7 @@ class PhasePlan:
                     "key": phase.key,
                     "name": phase.name,
                     "value": phase.value,
+                    "ask": phase.ask,
                     "roles": {
                         "code": phase.roles.code,
                         "agent": phase.roles.agent,

@@ -34,6 +34,7 @@ from functools import partial
 import numpy as np
 import pandas as pd
 
+from logos_data.cells import ids
 from logos_data.harmonise import numbers_of
 from logos_data.masks import date_formats, parse_dates
 from logos_data.objects import (
@@ -317,7 +318,9 @@ def seal_constraints(seal: Seal, based_on: list[str]) -> list[Constraint]:
         return [Constraint(kind="exploratory_only", based_on=sealed)]
     out = [Constraint(kind="sealed_part", value=seal.id, based_on=sealed)]
     if seal.method == "by_group":
-        out.insert(0, Constraint(kind="split_by_group", columns=seal.columns, based_on=sealed))
+        value = {"together": True} if seal.together else None
+        out.insert(0, Constraint(kind="split_by_group", columns=seal.columns, value=value,
+                                 based_on=sealed))  # fmt: skip
     if seal.method in ORDER_CUTS:
         out.insert(0, Constraint(kind="keep_row_order", columns=seal.columns, based_on=sealed))
     return out
@@ -326,29 +329,24 @@ def seal_constraints(seal: Seal, based_on: list[str]) -> list[Constraint]:
 def same_request(a: Seal, b: Seal) -> bool:
     """Two seals asked for in the same words, however the rows were read."""
     return all(
-        getattr(a, k) == getattr(b, k) for k in ("method", "fraction", "columns", "seed", "strata")
+        getattr(a, k) == getattr(b, k)
+        for k in ("method", "fraction", "columns", "together", "seed", "strata")
     )
 
 
 def same_decision(a: Seal, b: Seal) -> bool:
-    """Two seals of one content that keep the same rows aside."""
-    keys = ("method", "fraction", "columns", "seed", "strata", "exploration_digest")
+    """Two seals of one content that keep the same rows aside and read them alike."""
+    keys = ("method", "fraction", "columns", "together", "seed", "strata", "exploration_digest")
     return all(getattr(a, k) == getattr(b, k) for k in keys)
 
 
 def group_codes(frame: pd.DataFrame, columns: list[str]) -> np.ndarray:
     """One code per row for the combination of its values in ``columns`` (an empty cell is a
-    value), numbered in sorted order so the codes do not depend on the row order. A text cell is
-    read without its edge spaces, as the unit candidates read it: ``12`` and ``12 `` are one
-    group, and an empty text is an empty cell."""
-    keys = {}
-    for name in columns:
-        cells = frame[name]
-        if pd.api.types.is_string_dtype(cells) or cells.dtype == object:
-            text = cells.astype("string").str.strip()
-            cells = text.where(text != "")
-        keys[name] = cells.astype(str)
-    return pd.DataFrame(keys).groupby(columns, sort=True, dropna=False).ngroup().to_numpy()
+    value: rows nobody can tell apart are kept on one side, though each counts as a unit of its
+    own), numbered in sorted order so the codes do not depend on the row order. A cell is read as
+    every count of units reads it (``ids``)."""
+    named = ids(frame, columns).astype(str)
+    return named.groupby(columns, sort=True, dropna=False).ngroup().to_numpy()
 
 
 def _classes(values: pd.Series) -> np.ndarray:
@@ -491,6 +489,7 @@ def decide(
     columns: list[str] | None = None,
     strata: str | None = None,
     day_first: bool | None = None,
+    together: bool = False,
 ) -> Seal:
     """The seal of ``method`` over the table of ``version``, stratified by the classes of
     ``strata`` when the method is no cut by order and every class can have a row on each side
@@ -498,6 +497,8 @@ def decide(
     of its dates, when they can be read either way."""
     if method not in METHODS:
         raise SealError(f"unknown method {method}")
+    if together and (method != "by_group" or len(columns or []) < 2):
+        raise SealError("together says how two or more columns of a by_group seal name one unit")
     fraction = 0.0 if method == "none" else fraction
     columns = [] if method in ("none", "random") else list(columns or [])
     seed = seed_of(version.raw_sha256)
@@ -517,6 +518,7 @@ def decide(
         method=method,
         fraction=fraction,
         columns=columns,
+        together=together,
         raw_sha256=version.raw_sha256,
         tier1_sha256=version.tier1_sha256,
         rows_sha256=version_rows_sha256(version, frame),

@@ -60,7 +60,12 @@ from tests.integration.workspace.test_project_explore import (
     _upload,
 )
 from tests.integration.workspace.test_workspace_data import table
-from tests.integration.workspace.test_workspace_prepare import _prepared, _received, _say
+from tests.integration.workspace.test_workspace_prepare import (
+    _approve,
+    _prepared,
+    _received,
+    _say,
+)
 
 ACTOR = Actor("agent", None, "assistant:test")
 NAMED = ["full_name", "patient_code"]
@@ -229,7 +234,9 @@ async def test_the_first_workspace_that_needs_the_data_has_the_names_read_once(h
         s.model.extend([*_names(*named), [assistant_message("Hello.")]])
         await turn(harness, client, s, design["id"], sess["id"])
         told = str(s.model.calls[-1].system_instructions) + str(s.model.calls[-1].input)
-        assert f"50 of {len(frame.columns)} columns are hidden" in told and "can change it" in told
+        assert (
+            f"50 of {len(frame.columns)} columns are hidden" in told and "data_open_columns" in told
+        )
         # they change it on the dataset's page, and the computation has its rows
         await _named(client, s, **dict.fromkeys(set(named) - {"id"}, False))
         assert await _scope(harness, ws["id"]) == OPEN
@@ -342,6 +349,36 @@ async def test_the_card_of_the_handoff_confirms_adds_and_clears(harness: Harness
         await _say(harness, client, s, ws, sess, _read("c3"))
     last = {c["name"]: c for c in json.loads(_received(s, "c3"))["columns"]}
     assert last["city"].get("personal") and "levels" not in last["city"] and "levels" in last["age"]
+
+
+async def test_a_yes_on_a_card_opens_a_hidden_column_at_once(harness: Harness):
+    """A frozen run asked twice for the code of each person, was told yes twice, and the column
+    stayed hidden: no act of theirs in the study could open it."""
+    async with harness.client() as client:
+        s, ws, _ = await _prepared(harness, client, content=people(), personal=tuple(NAMED))
+        sess = await agent_session(client, s, ws["id"])
+        async with harness.app.state.session_factory() as db:
+            source = await db.scalar(select(Dataset.name))
+        ask = {"columns": ["patient_code"], "datasets": [source],
+               "why_text": "It tells which rows are one person's."}  # fmt: skip
+        s.model.extend([[function_call("data_open_columns", {**ask, "columns": ["age"]},
+                                       call_id="no")],
+                        [function_call("data_open_columns", {**ask, "datasets": ["Another table"]},
+                                       call_id="other")],
+                        [function_call("data_open_columns", ask, call_id="open")]])  # fmt: skip
+        await turn(harness, client, s, ws["id"], sess["id"])
+        assert "not hidden: age" in _received(s, "no")
+        assert f"the datasets that have them are: {source}" in _received(s, "other")
+        rows = await records(harness, ws["id"])
+        (asked,) = [json.dumps(r.payload) for r in rows if r.kind == "approval.requested"]
+        # what it is for, and whose column it is, before they agree
+        assert ask["why_text"] in asked and f"patient_code in {source}" in asked
+        assert (await _classified(client, s))["patient_code"][0]
+        s.model.extend([[_read("c1")], [assistant_message("Read.")]])
+        await _approve(harness, client, s, ws, sess, "open")
+        read = {c["name"]: c for c in json.loads(_received(s, "c1"))["columns"]}
+        assert (await _classified(client, s))["patient_code"] == (False, "confirmed")
+    assert not read["patient_code"].get("personal") and read["full_name"]["personal"]
 
 
 async def test_the_level_the_person_chose_is_stronger_and_tells_only_how_far(harness: Harness):

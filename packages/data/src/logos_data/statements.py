@@ -101,6 +101,17 @@ def size(known: Known, outcomes: Iterable[str]) -> Statement | None:
     return next((s for s in given if s.status in SETTLED), given[0] if given else None)
 
 
+def as_sesoi(made: Statement, unsaid: str) -> dict[str, Any]:
+    """A size as the question stage writes it; ``unsaid``: its source when no words came with it."""
+    held = made.value
+    return {
+        "value": held["amount"],
+        "metric": held["unit"],
+        "source": made.words or unsaid,
+        **({"as_recorded": True} if held.get("as_recorded") else {}),
+    }
+
+
 def in_words(made: Statement) -> str:
     """What a statement says, without its subject."""
     if made.aspect == "timing":
@@ -113,6 +124,8 @@ def in_words(made: Statement) -> str:
 
 #: why a data handoff forbids a column by its time
 KNOWN_LATE = "known only after the outcome"
+#: why it forbids a name as a predictor: it leaks nothing, and says which rows belong together
+NAMES_A_UNIT = "names the case a row belongs to, measures nothing of it"
 
 
 def lifted(rule: Mapping[str, Any], known: Mapping[str, Statement]) -> bool:

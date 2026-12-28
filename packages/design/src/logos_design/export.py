@@ -106,7 +106,7 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
                     [
                         r.column,
                         _plain(r.use) + (f" ({r.role})" if r.role else ""),
-                        r.timing,
+                        r.timing or _DASH,
                         r.ground,
                     ]
                     for r in shown

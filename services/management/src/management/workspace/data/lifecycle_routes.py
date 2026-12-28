@@ -726,14 +726,8 @@ async def same_contract(
 ) -> bool:
     """Whether ``version`` handed on all the next stage would read in ``contract``."""
     frozen = await lifecycle.frozen_contract(db, held.id, version)
-    both = [frozen or {}, json.loads(json.dumps(contract, default=str))]
-    # the same review, with the same answers, may be worded another way by a later platform
-    said = [{k: (c.get("critic_review") or {}).get(k) for k in ("object_id", "version", "state")}
-            for c in both]  # fmt: skip
-    if said[0] == said[1]:
-        both = [{**c, "limitations": [x for x in c.get("limitations", [])
-                                      if x.get("kind") != "critique"]} for c in both]  # fmt: skip
-    return service.contract_content(both[0]) == service.contract_content(both[1])
+    was, is_ = service.handed(frozen or {}, json.loads(json.dumps(contract, default=str)))
+    return was == is_
 
 
 async def _publishable(
@@ -910,22 +904,29 @@ async def refused_now(app_state, db, principal, project_id, workspace_id, number
     return None
 
 
-async def publication_open(app_state, db, workspace: Workspace, number: int) -> bool:
-    """Whether publishing revision ``number`` would hand on anything new: it is not published, or
-    what the next stage would read changed since."""
+async def changed_since_agreed(
+    app_state, db, workspace: Workspace, number: int, steps_approved: bool = False
+) -> list[str] | None:
+    """What publishing revision ``number`` would hand on that the person did not agree to with the
+    version published before (``service.changed_to_agree``), in words; None when none was."""
     published = await lifecycle.published_of_revision(db, workspace, number)
-    if published is None:
-        return True
+    before = published or await lifecycle.published_of_revision(db, workspace, None)
+    if before is None:
+        return None
+    changed = [] if published or steps_approved else ["the table itself"]
     latest = await lifecycle.latest_revision(db, workspace)
     record = await store.load(db, app_state, workspace)
     await at_revision(app_state, db, record, latest)
     if service.decided_since_verified(record):  # publishing verifies it again first
-        return True
+        return [*changed, "a decision made after the last check"]
     try:
         contract = await contract_now(app_state, db, workspace, latest, None)
     except APIError:  # its review is not done: the publication says what is missing
-        return True
-    return not await same_contract(db, workspace, published, contract)
+        return [*changed, "a review that is not finished"]
+    frozen = await lifecycle.frozen_contract(db, workspace.id, before)
+    return changed + service.changed_to_agree(
+        frozen or {}, json.loads(json.dumps(contract, default=str)), steps_approved
+    )
 
 
 async def reviewed_terms(writes, held, record, restatement: str | None):

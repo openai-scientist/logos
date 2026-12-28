@@ -33,8 +33,7 @@ def _left(cleaning, finding: str) -> bool:
     """Whether the finding is handed on as an error left as it is."""
     from logos_dataset.handoff import errors_left
 
-    now = cleaning.finding(finding).id  # judged since, it is a new version of the finding
-    return any(x["id"].endswith(now) for x in errors_left(cleaning, cleaning.head()))
+    return any(x["id"].endswith(finding) for x in errors_left(cleaning, cleaning.head()))
 
 
 def _clean(n=400, seed=2) -> pd.DataFrame:

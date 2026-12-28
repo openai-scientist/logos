@@ -204,6 +204,7 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
         "features": list(protocol.features),
         "time_by": list(v.time_by),
         "group_by": list(v.group_by),
+        **({"group_together": True} if v.group_together else {}),
         **({"own_methods": sorted(own.names(protocol))} if own.names(protocol) else {}),
         "scheme": v.scheme,
         "folds": v.folds,
@@ -567,7 +568,11 @@ def leakage(
             add("L3.1", "pass", f"Split by {', '.join(protocol.validation.time_by)}: training "
                 "rows all come before the scoring rows.")  # fmt: skip
         else:
-            add("L3.1", "fail", "A training row comes after a scoring row.")
+            add("L3.1", "fail", "A training row comes after a scoring row." + (
+                " The units overlap in time, so no split keeps them whole and in time order: ask "
+                "the researcher whether the answer is for units never seen or for later times of "
+                "these units, and have the question say it (the second is a forecast)."
+                if protocol.validation.scheme == "rolling_origin_grouped" else ""))
     elif protocol.validation.scheme.startswith("rolling"):
         ordered = [s.get("train_before_test") for s in splits]
         add("L3.1", "pass" if ordered and all(o is True for o in ordered) else "fail",
@@ -579,7 +584,10 @@ def leakage(
     if protocol.validation.group_by:
         both = sum(s.get("units_on_both_sides", 0) for s in splits)
         apart = sorted({c for s in splits for c in s.get("units_apart") or []})
-        if both == 0 and apart:
+        if both and protocol.question_type == "forecast":
+            add("L3.2", "pass", "Each series is forecast from its own earlier rows: one unit is on "
+                "both sides, never at the same time.")  # fmt: skip
+        elif both == 0 and apart:
             add("L3.2", "warn", f"Units that cross ({', '.join(protocol.validation.group_by)}) "
                 f"cannot all be kept whole: rows of one {' or one '.join(apart)} are on both "
                 "sides.")  # fmt: skip

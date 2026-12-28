@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.objects import NO_REASON, Run
 from logos_data.record import StudyRecord
-from logos_data.statements import known_of, size
+from logos_data.statements import as_sesoi, known_of, size
 from logos_question import ethics, framing, hypothesis_candidates, studies, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import (
@@ -324,10 +324,7 @@ def _size(record: StudyRecord, h: Any, columns: Mapping[str, list[str]]) -> dict
     held = size(known_of(record), outcomes(columns))
     if held is None or held.status != "said":
         return h.sesoi.model_dump()
-    return h.sesoi.model_dump() | {
-        "value": held.value["amount"], "metric": held.value["unit"],
-        "source": held.words or NO_REASON, "given_by": "researcher",
-    }  # fmt: skip
+    return as_sesoi(held, NO_REASON) | {"given_by": "researcher"}
 
 
 def _looked_after(h: Any, data: DataView | None) -> list[str]:
@@ -574,7 +571,7 @@ def _left_open(record: StudyRecord) -> list[str]:
     decides to hand on with them. One kept as a limit, or never answered, is such a limit too (a
     missed study, a screening the reviewer reads otherwise)."""
     review_ = critique_of(record)
-    missing = [] if review_ is not None else ["Not reviewed independently at this step."]
+    missing = [] if review_ is not None else ["No independent reviewer read the question."]
     if review_ is not None and review_.state == "not_independent":
         missing = ["Not reviewed independently: no other model than the assistant's was available."]
     if review_ is not None and critique_state(record) in ("unavailable", "failed"):

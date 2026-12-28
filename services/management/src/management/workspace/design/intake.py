@@ -15,6 +15,7 @@ from logos_data.statements import (
 from logos_design import fill as fill_design
 from logos_design import inputs, load
 from logos_design.critique import NEWER, NOT_INDEPENDENT
+from logos_design.decide import offered_metrics
 from logos_design.model import (
     DataFacts,
     DataLimit,
@@ -23,6 +24,7 @@ from logos_design.model import (
     FamilyMember,
     QuestionFacts,
 )
+from logos_design.parts import same_unit
 from logos_design.problems import DesignError
 from logos_question import design_input
 from logos_question.framing import HYPOTHESIS_WITHDRAWN
@@ -153,11 +155,16 @@ def first_choices(
     decisions, proposals = inputs.prefilled(doc, hid, offered)
     if agent:
         given = doc.hypothesis(hid).asked
-        theirs = (
-            given is not None
-            and given.sesoi_given_by == "researcher"
-            and _same_unit(given, doc, decisions.primary_metric)
-        )
+        theirs = given is not None and given.sesoi_given_by == "researcher"
+        if theirs and given is not None:
+            outcome = doc.data.column(given.outcome or "")
+            unit = given.sesoi_unit if given.sesoi_as_recorded else outcome and outcome.unit
+            metric = decisions.primary_metric
+            if metric is None and decisions.groups is not None:
+                # the one the plan takes when nobody names another (``fill``)
+                usual, _ = offered_metrics("compare_groups", data, standard)
+                metric = next(iter(usual), None)
+            theirs = bool(same_unit(given.sesoi_unit, metric, unit))
         decisions = decisions.model_copy(
             update={"sesoi": given.sesoi, "sesoi_unknown": False} if theirs else
             {"sesoi": None, "sesoi_basis": None, "sesoi_source": None, "sesoi_unknown": False}
@@ -173,14 +180,6 @@ def first_choices(
         if ceiling is not None and ceiling.level == "exploration":
             decisions = decisions.model_copy(update={"level": "exploration"})
     return decisions, proposals, asked
-
-
-def _same_unit(asked: inputs.QuestionAsked, doc: inputs.DesignInput, metric: str | None) -> bool:
-    """Whether the size is in what the plan measures: its metric, or for a difference of averages
-    the outcome's own unit, as written."""
-    outcome = doc.data.column(asked.outcome or "")
-    units = [metric, outcome.unit if outcome and metric == "mean_difference" else None]
-    return asked.sesoi_unit is not None and asked.sesoi_unit in units
 
 
 def with_conditions(data: DataFacts, approved: ApprovedInput) -> DataFacts:

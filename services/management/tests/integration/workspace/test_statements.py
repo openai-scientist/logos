@@ -8,6 +8,8 @@ from pathlib import Path
 from uuid import UUID
 
 from logos_design import inputs
+from logos_design.model import DataFacts, Exposure
+from logos_design.parts import same_unit
 from logos_question.objects import Sesoi
 from sqlalchemy import select
 
@@ -126,9 +128,26 @@ async def test_what_the_person_said_reaches_the_plan_and_no_assistant_writes_ove
     assert (h.asked.sesoi, h.asked.sesoi_given_by) == (250, "researcher")
     assert h.asked.sesoi_source == said[119]["payload"]["answer"]
     # a size in another unit than the plan measures is a proposal, never a bare number
-    assert not intake._same_unit(h.asked, doc, "mean_difference")
-    points = h.asked.model_copy(update={"sesoi_unit": "roc_auc"})
-    assert intake._same_unit(points, doc, "roc_auc")
+    outcome = doc.data.column(h.asked.outcome)
+    assert not same_unit(h.asked.sesoi_unit, "mean_difference", outcome.unit)
+    asks = inputs.question_of(doc, h.id)
+    facts = DataFacts(handoff_schema_version="1", workspace_id="w", data_version_id="v1",
+                      clean_version_id="v1", clean_sha256="a", rows=100, columns=[],
+                      outcome=outcome.name, outcome_kind="continuous",
+                      readiness="exploration", published=True)  # fmt: skip
+
+    def start(one):
+        given = doc.model_copy(update={"hypotheses": [one]})
+        return intake.first_choices(asks, facts, given, one.id, agent=True)[0]
+
+    h = h.model_copy(update={"summary_measure": None})
+    assert start(h).sesoi is None
+    # in the unit the column holds it is theirs from the plan's first version, in their own words
+    # for the unit, before anyone names a measure; not for a slope, which is per step of an amount
+    own = h.model_copy(update={"asked": h.asked.model_copy(update={"sesoi_as_recorded": True})})
+    assert start(own).sesoi == 250
+    slope = inputs.Contrast(kind="amount", text="More", exposure=Exposure(column="age"))
+    assert start(own.model_copy(update={"contrast": slope})).sesoi is None
     # and the first choices of the plan start from it
     first, _ = inputs.prefilled(doc, h.id, [])
     answers = {v.column: (v.before, v.changed_by_exposure) for v in first.variables}

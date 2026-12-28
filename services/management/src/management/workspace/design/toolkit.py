@@ -19,11 +19,12 @@ from uuid import UUID
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_data.objects import NO_REASON
 from logos_data.review import ASKED, answerable
+from logos_data.statements import timing
 from logos_design import check as dry_check
 from logos_design import critique as review
-from logos_design import own
+from logos_design import inputs, own
 from logos_design.brief import label as field_label
-from logos_design.decide import held
+from logos_design.decide import held, own_column_problems
 from logos_design.explain import STEP_OF, why
 from logos_design.export import MOST_UNLIKE
 from logos_design.model import OwnMethod
@@ -56,6 +57,7 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
+from management.workspace.statements import known
 
 #: how often a call that waits for a rehearsal looks whether it ended
 STEP_SECONDS = 2
@@ -111,8 +113,14 @@ def _result(data: Any) -> Result:
 
 
 def _effect(p) -> dict[str, Any]:
-    """The decisions that do not reach the main number, or nothing at all."""
-    found = {"only_beside": p.only_beside, "changes_nothing_in_the_plan": p.no_effect}
+    """The decisions that do not reach the main number, or nothing at all, and the explanations
+    and doubts nothing in the plan tries, with why."""
+    left = {r.id or r.statement: f"{r.statement.rstrip('.')}. {r.how}" for r in p.rivals
+            if not (r.testable or r.why_not)}  # fmt: skip
+    found = {"only_beside": p.only_beside, "changes_nothing_in_the_plan": p.no_effect,
+             "not_tried_nor_answered": left,
+             "a_check_leaves_out": {r.id or r.statement: f"{r.statement.rstrip('.')}. {r.how}"
+                                    for r in p.rivals if r.leaves_out}}  # fmt: skip
     return {k: v for k, v in found.items() if v}
 
 
@@ -653,10 +661,16 @@ def design_toolkit(context) -> list[ToolSpec]:
         - intercurrent: only what happens to a case after the start and changes what its outcome
           means (a patient moved before the end), with how it is handled
         - rival_checks, the whole list: [{"rival": its id or words, "kind": "adjust_for" with
-          "column", "restrict" with "filter", "negative_control_outcome" with "column", or
-          "model" with "arm"}]. A result no other explanation was tried against convinces nobody:
-          one for each rival a column can speak to, and any explanation of your own. Execution
-          carries them out after the lock (``checks_beside_it``)
+          "column", "restrict" with "filter", "negative_control_outcome" with "column",
+          "model" with "arm" (one of the matrix; "own:<id>", a way you wrote ``beside``; or
+          "as_recorded:<column>", which runs by itself where Data changed the unit of some rows of
+          a column the main number reads), or "none" with "why_not"}].
+          The plan's ``rivals`` hold every other explanation Question named and every doubt
+          Data left open about a column the main number reads. Try each on the open rows first
+          (design_compute); where the answer moves, ask the person what only they know, with
+          both numbers. Then give each its check, or "none" with what they answered or why it
+          cannot be tried. A check tries a doubt only where it leaves out, or reads otherwise,
+          the rows in doubt. Execution carries them out after the lock (``checks_beside_it``)
         - diagram {"nodes": [{"name", "measured"}], "edges": [["cause", "effect"]]}, which the
           columns held equal are checked against; prior_evidence [{"source", "metric", "low",
           "high"}], the published effects the size is read beside"""
@@ -737,6 +751,7 @@ def design_toolkit(context) -> list[ToolSpec]:
             await aggregates.ensure(context.app_state, db, workspace, design, actor)
         async with study_reads(context.app_state, context.workspace_id) as db:
             _, design = await _load(db, design.object_id)
+            when = timing(await known(db, workspace.project_id)) if "variables" in choices else {}
         decided = [*choices, *(["statement"] if words is not None else [])]
         said = {"decided": ", ".join(decided)} | opened
         if wrong:
@@ -756,6 +771,10 @@ def design_toolkit(context) -> list[ToolSpec]:
             if told and plan.question_type == "compare_groups":
                 said |= _adjustment(plan)
         if "variables" in choices:
+            if other := inputs.against_the_word(design.decisions, when):
+                said["against_what_was_said"] = (
+                    f"{'; '.join(other)}. Set it as they said, or ask them again."
+                )
             if gone := [c for c in had if c not in held(design.decisions)]:
                 said["no_longer_held_equal"] = gone
             counted = [a.get("held_levels") or {} for a in design.aggregates.values()]
@@ -779,7 +798,7 @@ def design_toolkit(context) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Critique the protocol")
     async def design_critique(design_id: str = "") -> Result:
         """Ask the independent reviewer to read the plan: whole the first time; later only what
-        changed in what makes the main number, with the points still standing.
+        changed in the main number or a check beside it, with the points still standing.
         The plan is rehearsed first when it was not: one whose rehearsal then fails comes back to
         you unread, and is read as it is when you ask again."""
         from management.workspace.design.routes import _filled_or_refused, critique_design
@@ -820,8 +839,8 @@ def design_toolkit(context) -> list[ToolSpec]:
         if found.get("seq") is not None:
             return _result({
                 "critiqued": design.object_id,
-                "stands": "nothing that makes the main number changed since the reviewer "
-                "read it: no other review is needed",
+                "stands": "the main number and the checks beside it are as the reviewer "
+                "read them: no other review is needed",
             })  # fmt: skip
         return _result(
             {
@@ -913,7 +932,10 @@ def design_toolkit(context) -> list[ToolSpec]:
             ]
             made = [] if remove else [method]
             proposed = decision.changed(design, {"own_methods": [*methods, *made]})
-            if problems := own.plan_problems(proposed.decisions, design.question.question_type):
+            if problems := (
+                own.plan_problems(proposed.decisions, design.question.question_type)
+                + own_column_problems(design.data, proposed.decisions)
+            ):
                 raise Refused(problems[0].message)
             approved_by = await decision.approver(db, context, design, proposed)
             await service.change(

@@ -119,7 +119,7 @@ def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed()
     # that no reviewer read it stops nothing: it is a limit of what is handed
     assert document["ready_for_design"] is False
     assert not any("review" in r for r in document["not_ready"])
-    assert "Not reviewed independently at this step." in document["limitations"]
+    assert "No independent reviewer read the question." in document["limitations"]
     # a hypothesis is handed as a proposal, with what it rests on and what is not known
     first = document["hypotheses"][0]
     assert first["status"] == "proposed, not tested"

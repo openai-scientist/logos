@@ -2,8 +2,19 @@
 tool. Classifying a finding moves it from the diagnosis to the treatment; a step proposed for it
 moves it to the researcher's decision."""
 
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from logos_data.objects import DatasetVersion
+from logos_data.record import MemoryRecord
 from logos_dataset import worklist
 from logos_dataset.cleaning import Cleaning
+from logos_dataset.dictionary import propose_meaning
+from logos_dataset.study import check
+from logos_dataset.verify import verify
 from tests.bank_like import bank_like, checked_bank
 
 
@@ -22,6 +33,54 @@ def test_diagnosis_lists_each_unclassified_finding_with_its_readings_and_skill(t
     assert "999" not in str([i["text"] for i in items])  # names and ids, never a value of a row
 
 
+def test_what_each_share_can_read_is_told_before_the_seal_and_says_nothing_of_the_groups(tmp_path):
+    """Told in the units of the outcome, to set beside the size that matters. The outcome dealt out
+    anew, with a code on a few rows, changes no word that counts: only its spread is read. Rows that
+    repeat a unit count as that unit."""
+    frame, told = _slow_and_fast(), []
+    dealt = frame.y.sample(frac=1, random_state=1).to_numpy()
+    coded = np.where(np.arange(300) < 6, 999, dealt)
+    for name, y in (("a", frame.y * 10), ("b", dealt * 10), ("c", coded * 10)):
+        path = tmp_path / f"{name}.csv"
+        frame.assign(y=y).to_csv(path, index=False)
+        record = MemoryRecord()
+        check(path, record, outcome="y")
+        cleaning = Cleaning(record, next(record.items(DatasetVersion)))
+        (item,) = [i for i in worklist.worklist(cleaning, "intake", []) if i["tool"] == "data_seal"]
+        told.append(item["text"])
+    assert told[0] == told[1] and "in the units of y, by the rows kept: 20% (60): 7.2" in told[0]
+    assert "20% (60): 7.7" in told[2]  # six cells of 9990 would make its deviation 1,400
+    # 300 rows of 30 units reach as far as 30 rows do
+    declare = dict(meaning="the pupil", role="unit", by="ana")
+    propose_meaning(cleaning, column="unit", **declare)
+    (item,) = [i for i in worklist.worklist(cleaning, "intake", []) if i["tool"] == "data_seal"]
+    units, rows = item["text"].split("; by the rows, when each unit is found in both groups: ")
+    assert "50% (15): 16" in units and "20% (" not in units and "20% (60): 7.7" in rows
+    # of two units that cross, the ranges are read over the fewer: 6 here, not 180 pairs of them
+    propose_meaning(cleaning, column="task", **declare)
+    (item,) = [i for i in worklist.worklist(cleaning, "intake", []) if i["tool"] == "data_seal"]
+    assert "6 units are too few" in item["text"] and "smallest difference" in item["text"]
+
+
+def test_the_spread_told_before_the_seal_holds_for_tails_and_zeros_and_not_for_half_read_text():
+    def spread(cells):
+        return worklist.spread_of(SimpleNamespace(outcome="y", frame=pd.DataFrame({"y": cells})))
+
+    rng = np.random.default_rng(4)
+    zeros = pd.Series(np.where(rng.random(400) < 0.85, 0, rng.integers(1, 60, 400)))
+    assert spread(zeros) > 0.9 * zeros.std()  # its middle eight tenths would say a quarter of it
+    prices = pd.Series([f"{v:,}" for v in rng.integers(100, 5000, 400)])  # "1,250" beside "900"
+    assert spread(prices) is None and spread(pd.Series([None] * 5, dtype="Float64")) is None
+
+
+def _slow_and_fast():
+    rng = np.random.default_rng(2)
+    pupils = np.repeat([f"p{i}" for i in range(30)], 10)
+    return pd.DataFrame({"unit": pupils,
+                         "task": np.tile(list("abcdef"), 50),
+                         "y": rng.normal(size=300)})  # fmt: skip
+
+
 def test_exploration_offers_the_methods_the_columns_allow_and_never_the_outcome(tmp_path):
     cleaning = _fresh(tmp_path)
     items = worklist.worklist(cleaning, "explore", [])
@@ -31,3 +90,55 @@ def test_exploration_offers_the_methods_the_columns_allow_and_never_the_outcome(
     # with an outcome, the structure of the features is work only where the question asks it
     assert "rules (" in texts and "Only where the research question asks it" in texts
     assert all("y" not in (i.get("columns") or []) for i in items)
+
+
+@pytest.mark.parametrize(("code", "asked"), [(-1, True), (0, False)])
+def test_a_code_in_the_outcome_is_told_or_seen_with_its_rows(tmp_path, code, asked):
+    """Every check of codes read the other columns only: a frozen run saw that the resistance of a
+    hull went down to -1, asked nobody, and averaged it. A zero may be an amount: it is counted."""
+    rng = np.random.default_rng(4)
+    y = rng.gamma(4, 5, 300).round(2) + 1
+    y[[3, 50, 99, 200, 280]] = code  # the last of them among the rows kept aside
+    y[7] = 200.0  # one far value that is no code
+    pd.DataFrame({"x": rng.normal(size=300), "y": y}).to_csv(tmp_path / "t.csv", index=False)
+    record = MemoryRecord()
+    check(tmp_path / "t.csv", record, outcome="y", seal_text="tail_by_order:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    ends = worklist.outcome_range(cleaning)
+    assert ends["lowest"][0] == [code, 4] and ends["highest"][0] == [200.0, 1]
+    told = [i for i in worklist.worklist(cleaning, "diagnose", []) if "end_code on" in i["text"]]
+    assert bool(told) is asked and bool(ends["measured"]) is asked
+    if asked:  # nor does the check after a step count those kept aside
+        (f,) = [f for f in cleaning.findings() if f.kind == "end_code"]
+        step = cleaning.propose("normalize_text", ["x"], reason="r", by="ana", findings=[f.id])
+        cleaning.approve(step.id, "binh")
+        held = next(c for c in verify(cleaning, cleaning.head()).conditions
+                    if c["name"] == "findings")  # fmt: skip
+        assert held["rechecked"][f.id] == 4
+
+
+def test_a_slip_of_unit_in_the_outcome_stays_told_until_a_step_answers_it(tmp_path):
+    """1227-180243-fae2: the check measured 836 prices in cents and no tool said so; the assistant
+    guessed a bound of its own, and a step on the negative prices hid the outcome's own line."""
+    rng = np.random.default_rng(3)
+    carat = rng.uniform(0.2, 3, 4000)
+    price = 4000 * carat**1.7 * np.exp(rng.normal(0, 0.25, 4000))
+    price = np.where(rng.random(4000) < 0.03, price * 100, price)
+    pd.DataFrame({"carat": carat, "price": price}).to_csv(tmp_path / "t.csv", index=False)
+    record = MemoryRecord()
+    checked = check(tmp_path / "t.csv", record, outcome="price", seal_text="random:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    (slip,) = [f for f in checked.findings if f.kind == "unit_scale"]
+    measured = worklist.outcome_range(cleaning)["measured"]
+    assert f"{slip.statistics['bound']:g} parts them best" in measured[slip.id]
+    assert "carat" not in str(measured)  # how the outcome goes with a column is not told
+
+    def told(*steps, phase="diagnose"):
+        return [i for i in worklist.worklist(cleaning, phase, list(steps))
+                if "unit_scale on the outcome" in i["text"]]  # fmt: skip
+
+    other = {"columns": ["price"], "findings": [], "state": "approved"}
+    assert told() and told(other) and told(other, phase="treat")
+    assert not told({**other, "findings": [slip.id]})
+    cleaning.keep_as_is(slip.id, "large stones", "ana")
+    assert not told() and not worklist.outcome_range(cleaning)["measured"]

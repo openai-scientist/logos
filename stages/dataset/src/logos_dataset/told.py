@@ -441,15 +441,17 @@ def step_question(
         why = near if near and way == "high" else "written in another unit"
         return f"{n} values of {column} look {times:,.4g} times too {way}. Were they {why}?"
     if kind == "to_missing":
-        if values := params.get("values"):
-            held = " or ".join(str(v) for v in values[:4])
-            stand = "Do these stand" if len(values) > 1 else "Does it stand"
-            return (
-                f"{n} rows of {column} hold {held}{among(params.get('where'))}. {stand} for no "
-                "answer, not a real value?"
-            )
-        ends = [f"{word} {params[k]:g}" for k, word in (("below", "below"), ("above", "above"))
+        ends = [f"{k} {params[k]:g}" for k in ("below", "above")
                 if isinstance(params.get(k), int | float)]  # fmt: skip
+        if values := params.get("values"):
+            shown, more = [str(v) for v in values[:4]], len(values) - 4
+            shown += [f"one of {more} other values"] if more > 0 else []
+            shown += [f"a number {end}" for end in ends]
+            stand = "Do these stand" if len(shown) > 1 else "Does it stand"
+            return (
+                f"{n} rows of {column} hold {' or '.join(shown)}{among(params.get('where'))}. "
+                f"{stand} for no answer, not a real value?"
+            )
         if ends:
             return (
                 f"{n} values of {column} are {' or '.join(ends)}{among(params.get('where'))}. "

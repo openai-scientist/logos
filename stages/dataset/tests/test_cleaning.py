@@ -193,6 +193,39 @@ def test_verify_on_bank_gives_its_label_with_unknown_findings_and_unchecked_kind
         assert next(c for c in result.conditions if c["name"] == name)["holds"], name
 
 
+def test_a_finding_no_check_confirms_closes_once_it_is_kept_with_its_reason(tmp_path):
+    # a live study sorted its rows by time and said that answered two gaps: keeping the gaps as a
+    # limitation, three times, never closed the verification
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    seen = cleaning.add_finding(
+        name="order", kind="order", columns=["age"],
+        evidence_id=_finding(cleaning, "end_code", "pdays"),
+    )  # fmt: skip
+    step = cleaning.propose(
+        "normalize_text", ["job"], reason="claims it", by="ana", findings=[seen.id]
+    )
+    cleaning.approve(step.id, "binh")
+
+    def treated():
+        result = verify(cleaning, cleaning.head())
+        return next(c for c in result.conditions if c["name"] == "findings")
+
+    assert treated()["not_rechecked"] == [seen.id]
+    # keeping what it cites decides nothing about it
+    cleaning.keep_as_is(_finding(cleaning, "end_code", "pdays"), "a real code", "ana")
+    assert treated()["not_rechecked"] == [seen.id]
+    cleaning.keep_as_is(seen.id, "the order cannot be known", "ana")
+    result = verify(cleaning, cleaning.head())
+    assert treated()["not_rechecked"] == []
+    # closed, and whoever takes the table is told that nothing confirmed it
+    (told,) = [x for x in result.limitations if x.get("id") == seen.id]
+    assert told["note"] == "not checked again"
+    # judged again after that, the old word no longer closes it
+    again = cleaning.classify(seen.id, "error", "the source says it is wrong", "ana")
+    assert treated()["not_rechecked"] == [again.id]
+
+
 def test_a_step_that_claims_a_finding_it_leaves_in_place_does_not_fix_it(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)

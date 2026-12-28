@@ -4,6 +4,7 @@ fourth decimal is a difference."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import runpy
@@ -91,6 +92,18 @@ def test_the_table_in_the_package_is_read_and_one_made_before_asks_for_it(
     assert run(before, "clean.parquet") == 0
     enclosed = {**before, "table": "clean.parquet", "blank": {"y": "int64"}}
     assert run(enclosed) == 0
+    # a check on a column as it was recorded is never told as run when the package lacks the column
+    capsys.readouterr()
+    recorded = {"d-sealed-as_recorded-y": {"design": "d", "part": "sealed", "as_recorded": "y"}}
+    assert run(enclosed | {"forks": recorded}) == 0
+    told = "NOT RUN: it reads y as it was recorded" in capsys.readouterr().out
+    assert told is (script is rerun_package)
+    # nor when it is asked for by name on a copy of the very table that lacks it
+    sha = hashlib.sha256((tmp_path / "clean.parquet").read_bytes()).hexdigest()
+    if script is rerun_package:
+        name = "d-sealed-as_recorded-y"
+        assert run(before | {"forks": recorded, "clean_sha256": sha}, "clean.parquet", name) == 0
+        assert f'<that table> "{name}"' in capsys.readouterr().out
     shutil.copy(tmp_path / "clean.parquet", tmp_path / "other.parquet")
     capsys.readouterr()
     told = [run(enclosed, x) == 0 and "not the table" in capsys.readouterr().out

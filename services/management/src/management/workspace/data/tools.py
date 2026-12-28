@@ -57,8 +57,9 @@ AFTER_TEST = {
     ),
     "falls": "look at what accounts for it instead: that is the lead now",
     "cannot_tell": (
-        "see whether a narrower comparison in these rows can separate the two; if none can, the "
-        "question says what data would"
+        "see whether a narrower comparison in these rows can separate the two; if none can, work "
+        "out how large the unknown would have to be to change the answer, and set it beside the "
+        "values these rows hold: that goes on as a limitation, an assumption and no proof"
     ),
 }
 #: What an applied change means for the figures read before it.
@@ -111,10 +112,16 @@ class ToMissing(BaseModel):
 
     kind: Literal["to_missing"]
     columns: Columns
-    values: Annotated[list[str | float], Field(description="The codes or words, such as 999.")]
+    values: Annotated[
+        list[str | float],
+        Field(
+            description="The codes or words, such as 999. What the outcome cannot be is a bound "
+            "(above, below), not a list of the values seen: rows kept aside may hold others."
+        ),
+    ] = []
     means: Annotated[
         Literal[MISSING_REASONS],  # type: ignore[valid-type]
-        Field(description="What the source says the code means."),
+        Field(description="What the source says the code means; unknown where no source says it."),
     ]
     below: Annotated[
         float | None,
@@ -325,8 +332,9 @@ class PatternRecord(BaseModel):
 
 
 class Assessment(BaseModel):
-    """What the pattern is worth: relevant and opportunity (worth a research question) need it
-    checked against chance; unstable: it does not hold when the rows are drawn again."""
+    """What the pattern is worth. Check it against chance before calling it relevant or an
+    opportunity (worth a research question): its label says when nobody did. unstable: it does not
+    hold when the rows are drawn again."""
 
     status: PatternStatus
     reason: Annotated[str, Field(description="What it means in practice, which no p value says.")]
@@ -695,6 +703,11 @@ def data_toolkit(context) -> list[ToolSpec]:
         )
         title = "Make these changes to the data" if approve else "Take back these changes"
         shown = next(iter(cards.values())) if len(cards) == 1 else {"steps": cards}
+        if approve and all(
+            str(x.get("reviewer") or "agent:").startswith("agent:") for x in held.values()
+        ):  # until they have decided one: once is enough
+            shown = {**shown, "try_first": PLAN.to_try("diagnose")}
+            lines.append(shown["try_first"])
         return card(context, agreeing, title, lines, **shown)
 
     @tool(
@@ -766,22 +779,32 @@ def data_toolkit(context) -> list[ToolSpec]:
         method: Literal["none", "random", "by_group", "by_time", "tail_by_order"],
         fraction: float | None = None,
         columns: list[str] | None = None,
+        together: bool = False,
         reason: str = "",
     ) -> Result:
         """Keep rows aside to confirm on, before anything reads the outcome: a pattern found and
         confirmed on the same rows is confirmed by nothing. Whether and how many is your choice,
-        from the question and the size of the data, with ``reason``; never a question to the
-        researcher, and one who says they want it otherwise is followed. When study_record gives a
-        ``split_in_use``, take that one unless the question needs another: other rows would be
-        ones another study already read. by_group
+        from the question and the size of the data, with ``reason``; not a question to the
+        researcher, though one who says they want it otherwise is followed. What only they can say
+        comes first: the outcome, and when their question compares, the smallest difference that
+        would change what they do (data_settle_context, ``size_that_matters``). When study_record
+        gives a ``split_in_use``, take that one unless the question needs another: other rows would
+        be ones another study already read. by_group
         with the group columns when rows repeat a unit; tail_by_order (order column, or none for
         the file's order) or by_time (time column) when a source says the rows follow time, since
         a random draw mixes the periods (columns that change along the file may only be a sort);
-        none keeps no row aside, and every claim stays exploratory. ``fraction``: the share kept
-        aside, by default the Workspace's. It can be changed until the outcome is first read."""
+        none keeps no row aside, and every claim stays exploratory: for a table no share of which
+        can find the size that matters, or where nothing is decided by a comparison. ``fraction``:
+        the share kept aside, the smallest that finds that size (the work left in the phase says
+        what each share finds); left out, the Workspace's own.
+        ``together``, for several group columns: true only when one of them
+        says nothing alone (pupil 3 of one school is not pupil 3 of the next) and a source or the
+        researcher says so; false when each may make rows alike by itself (machines that share a
+        processor or a card), which gives the wider, safer range. It
+        can be changed until the outcome is first read."""
 
         def sealing(r):
-            done = service.seal(r, method, fraction, list(columns or []))
+            done = service.seal(r, method, fraction, list(columns or []), together)
             now = service.cleaning(r).limitations()
             return done, [x.text for x in now if done["seal"]["id"] in x.based_on]
 
@@ -814,9 +837,25 @@ def data_toolkit(context) -> list[ToolSpec]:
         from management.workspace.data import critic, reading  # they import this module
 
         result = await run(lambda r: service.verify(r, None))
+        found = {f["id"]: f for f in await run(service.findings)}
+
+        def untreated(c) -> list[str]:
+            """Each finding that keeps the condition open, and what closes it."""
+            ways = (
+                ("errors_unfixed", "an error no step mends"),
+                ("not_rechecked", "a step says it answers this, and no check can confirm it"),
+            )
+            return [
+                f"; {i}, {found[i]['check']} on {', '.join(found[i]['columns'])}: {why}; keep it "
+                "as a limitation, with the reason, if it stays"
+                if i in found else "; one that reads the outcome, told once the outcome is opened"
+                for key, why in ways for i in c.get(key) or []
+            ]  # fmt: skip
+
         not_met = [
             f"{NAMES[c['name']]}: not met"
-            + "".join(f"; {x['check']} on {', '.join(x['columns'])}"
+            + "".join(untreated(c))
+            + "".join(f"; {x['id']}, {x['check']} on {', '.join(x['columns'])}"
                       for x in c.get("new_unhandled") or [])
             + (f"; {c['error']}" if c.get("error") else "")
             for c in result["conditions"] if not c["holds"]
@@ -881,6 +920,13 @@ def data_toolkit(context) -> list[ToolSpec]:
                 out["next"] = AFTER_TEST.get(made["stands"], UNTESTED)
             elif assess is None:
                 out["next"] = UNTIED
+            if made["challenge_run"] is None and (
+                record.challenge or record.challenge_run_id or record.stands
+            ):
+                out["not_kept"] = (
+                    "the challenge: it needs the other explanation with what came out, its run "
+                    "and what is left of the pattern. The pattern counts as not challenged"
+                )
         kind = "pattern"
         if p_values_run:
             try:
@@ -1071,8 +1117,9 @@ def data_toolkit(context) -> list[ToolSpec]:
         """Read the outcome with a method of the platform, on the exploration rows. Each call is
         one recorded look. Before the seal it reads every row: a later seal is then late, and every
         claim stays exploratory. How a column relates to the outcome is no reason to clean it; only
-        a value the outcome itself cannot take is one (range). Your own tests read the outcome
-        through data_load_outcome."""
+        a value the outcome itself cannot take is one (range, which gives its lowest and highest
+        values, each with its rows: Skill codes-and-zeros for one that several rows share there).
+        Your own tests read the outcome through data_load_outcome."""
         if isinstance(look, OutcomeChart):
             return await chart_of(look)
         if isinstance(look, Subgroups):

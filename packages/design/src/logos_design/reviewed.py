@@ -3,8 +3,10 @@
 A review holds while what makes the main number is the same: the data version, the outcome, the
 groups, the population, the columns held equal, the method and its code, the validation, the rule,
 the size, the level, the assignment and the seal. A change of one of these is read by the reviewer
-again, as a difference made by code. Any other change (a way beside the main one, a rival's check, a
-reason) keeps the review and is told to the researcher at the lock."""
+again, as a difference made by code. Any other change keeps the review and is told to the researcher
+at the lock as one the reviewer has not read. A check beside the main number (a rival's, a way of
+the study's own) may still change how the answer is taken: asked again, the reviewer reads it; a
+change of words alone starts no reading."""
 
 from __future__ import annotations
 
@@ -94,14 +96,25 @@ def beside(p: Protocol) -> dict[str, Any]:
     }
 
 
+def checks(p: Protocol) -> dict[str, Any]:
+    """What is computed beside the main number, by what it does: never by why it is there. One
+    that is all in its words (a standard check, another outcome) is there or not."""
+    ways = {m.id: m for m in p.decisions.own_methods}
+    code = {f"own method: {m.label}": m.code for m in ways.values() if m.beside}
+    plain = (f for f in p.forks if f.kept and not f.id.startswith(own.PREFIX))
+    return {**{f.change: f.check or True for f in plain}, **code}
+
+
 def digest(part: dict[str, Any]) -> str:
     return sha256(json.dumps(part, sort_keys=True, separators=(",", ":"), default=str))
 
 
 def reading(p: Protocol) -> dict[str, Any]:
-    """What a review keeps of the plan it read."""
+    """What a review keeps of the plan it read. It is written beside what the review said, whose
+    ``checks`` are the reviewer's word on each point."""
     main = main_part(p)
-    return {"main": main, "main_sha256": digest(main), "beside": beside(p)}
+    return {"main": main, "main_sha256": digest(main), "beside": beside(p),
+            "checks_read": checks(p)}  # fmt: skip
 
 
 def difference(before: dict[str, Any], now: dict[str, Any]) -> list[dict[str, Any]]:
@@ -127,4 +140,4 @@ def changed_after(before: dict[str, Any], now: dict[str, Any]) -> list[str]:
 
 def told(changes: list[str]) -> str:
     """The limitation that lists them for the person who locks the plan."""
-    return f"{CHANGED_AFTER} {'; '.join(changes)}."
+    return f"{CHANGED_AFTER} {'; '.join(changes)}. The reviewer has not read this."

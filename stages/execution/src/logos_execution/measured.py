@@ -10,8 +10,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from logos_data.cells import is_class, keeps, main_unit, unit_codes
-from logos_design import survey
+from logos_data.cells import is_class, keeps, main_unit, unit_codes, unit_columns
+from logos_design import own, survey
 from logos_design.check import blanks
 from logos_design.model import Protocol
 
@@ -126,6 +126,28 @@ def _spread(values: dict[str, pd.Series], binary: bool, min_rows: int) -> list[d
     return out
 
 
+def _blank_outcomes(
+    y: pd.Series, masks: dict[str, np.ndarray], binary: bool, min_rows: int
+) -> list[dict[str, Any]]:
+    """By group: how many rows have no outcome, and what the known ones are, so that what the
+    blank ones would have to be can be read against them (``family.if_blanks_differ``). None when
+    a group has too few of either to show."""
+    out = []
+    for name, mask in masks.items():
+        known, blank = y[mask].dropna(), int(y[mask].isna().sum())
+        few = (int(known.sum()), int((1 - known).sum())) if binary else (len(known),)
+        if not blank:
+            continue
+        if min(blank, *few) < min_rows:
+            return []
+        g = {"group": name, "blank": blank, "known": len(known), "mean": float(known.mean())}
+        if not binary and 0.05 * len(known) >= min_rows:  # no end rests on fewer rows
+            low, high = np.quantile(known, [0.05, 0.95])
+            g |= {"low": float(low), "high": float(high)}
+        out.append(g)
+    return out
+
+
 def describe(
     protocol: Protocol,
     table: pd.DataFrame,
@@ -139,7 +161,8 @@ def describe(
     y = outcome_of(protocol, table)
     groups = protocol.decisions.groups
     by = [c for c in protocol.validation.group_by if c in table]
-    codes = unit_codes(table, by) if by else {}
+    held = unit_columns(table, by, protocol.validation.group_together)
+    codes = unit_codes(held, list(held)) if by else {}
     unit = main_unit(codes) if by else None
     flow = [{"step": "version", "rows": rows_total}]
     if rows_sealed:
@@ -166,6 +189,15 @@ def describe(
     amount = protocol.decisions.exposure if groups is None else None
     if amount is not None:
         leave("exposure_missing", table[amount.column].notna().to_numpy())
+    weight = (survey.drawing(protocol.data) or {}).get("weight")
+    blanks_of = []
+    # only where the estimate is the plain difference of two means or shares: elsewhere a blank
+    # row does not count by its number alone
+    plain = not (protocol.adjust_for or weight or own.estimator(protocol.decisions))
+    if y is not None and plain:
+        sides = {k: m[keep] for k, m in masks.items()}
+        binary = protocol.data.outcome_kind == "binary"
+        blanks_of = _blank_outcomes(y[keep], sides, binary, min_rows)
     if y is not None:
         leave("outcome_missing", y.notna().to_numpy())
     held = [c for c in protocol.adjust_for if c in table]
@@ -175,10 +207,8 @@ def describe(
             drawn = int(table.loc[keep, held].isna().any(axis=1).sum())
         else:
             leave("held_equal_missing", table[held].notna().all(axis=1).to_numpy())
-    if survey.followed(protocol.question_type, protocol.decisions):
-        weight = (survey.drawing(protocol.data) or {}).get("weight")
-        if weight in table:
-            leave("weight_missing", (pd.to_numeric(table[weight], errors="coerce") > 0).to_numpy())
+    if survey.followed(protocol.question_type, protocol.decisions) and weight in table:
+        leave("weight_missing", (pd.to_numeric(table[weight], errors="coerce") > 0).to_numpy())
     flow = [
         {**s, "dropped": None if 0 < s.get("dropped", 0) < min_rows else s.get("dropped", 0)}
         for s in flow
@@ -199,6 +229,7 @@ def describe(
         "flow": flow,
         # every one of ``rows`` is read; these had a blank cell of a column held equal filled
         **({"rows_with_drawn_cells": drawn} if drawn else {}),
+        **({"blank_outcomes": blanks_of} if blanks_of else {}),
         "columns": [],
         "outcome": [],
     }

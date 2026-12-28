@@ -128,23 +128,3 @@ def _confirmed(*estimates):
                 level="confirmation", reasons=["sealed"], decision=d)
         for d in decide(claimed, within={}, family="holm", level="confirmation")
     ]  # fmt: skip
-
-
-def _beside(design, estimate, main="better_size_unclear", half=1.0):
-    from logos_execution.forks import ForkReading
-
-    rule = LOWER.model_copy(update={"higher_is_better": True})
-    [d] = decide([Claimed(key="E1", design=design, member=design, rule=rule,
-                          evidence=registered(estimate, estimate - half, estimate + half, n=1000))],
-                 within={}, family=None, level="exploration")  # fmt: skip
-    return ForkReading(design=design, member=design, part="sealed", fork=f"f{estimate}", kind="run",
-                       name=f"check {estimate}", key="E1", decision=d, main=main,
-                       holds=d.conclusion == main)  # fmt: skip
-
-
-def test_checks_that_contradict_a_claim_are_told_and_leave_its_level():
-    from logos_execution.family import with_forks
-
-    checks = [_beside("A", x, "better_meaningful") for x in (0.0, 0.5)]
-    [r] = with_forks(_confirmed(("A", 4.0)), checks)
-    assert r.level == "confirmation" and len(r.fragile) == 2

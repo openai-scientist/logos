@@ -23,10 +23,18 @@ off the plan itself (``parts.received``, its problems and its review)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from logos_data.objects import TOO_LATE
-from logos_data.statements import SETTLED, Moment, Status, before_groups, before_outcome
+from logos_data.statements import (
+    SETTLED,
+    Moment,
+    Status,
+    before_groups,
+    before_outcome,
+    in_words,
+)
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logos_design.model import (
@@ -265,6 +273,10 @@ class QuestionAsked(_Doc):
     sesoi_given_by: Literal["researcher"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    #: set when it is a difference in the unit the outcome's column holds, whatever words name it
+    sesoi_as_recorded: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     #: the columns whose groups or amount the question compares
     compared: list[str] = Field(default=[], exclude_if=lambda value: not value)
     #: of an input made before ``ColumnSpec.timing``: the columns said to be known too late
@@ -449,6 +461,10 @@ def question_of(doc: DesignInput, hid: str, object_id: str | None = None, versio
 
     h = doc.hypothesis(hid)
     assert h is not None
+    hypothesis = h.model_dump(mode="json")
+    spec = doc.data.column(h.outcome.column) if h.outcome else None
+    if spec is not None and spec.unit:  # what a size is read in, for a difference of averages
+        hypothesis["outcome"]["unit"] = spec.unit
     return QuestionFacts(
         family=family_of(doc),
         object_id=object_id or f"input:{h.id}",
@@ -461,7 +477,7 @@ def question_of(doc: DesignInput, hid: str, object_id: str | None = None, versio
         max_claim=h.claim,
         why_matters=doc.researcher.intended_use,
         rivals=[r.statement for r in h.rivals],
-        hypothesis=h.model_dump(mode="json"),
+        hypothesis=hypothesis,
     )
 
 
@@ -529,6 +545,19 @@ def _answer_of(spec: ColumnSpec) -> Any:
         column=spec.name, before=before,
         changed_by_exposure="no" if before == "yes" else "unknown",
     )  # fmt: skip
+
+
+def against_the_word(d: Any, when: Mapping[str, Any]) -> list[str]:
+    """The columns the plan answers for otherwise than a person or a source did, with their words.
+    ``when``: what stands in the project now on when each column was measured."""
+    out = []
+    for a in d.variables:
+        made = when.get(a.column)
+        told = before_groups(made.value) if made and made.status in SETTLED else "unknown"
+        if told not in ("unknown", a.before):
+            out.append(f"{a.column}: {in_words(made)} (“{made.words}”); the plan says "
+                       f"before = {a.before}")  # fmt: skip
+    return out
 
 
 def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list[dict[str, Any]]]:

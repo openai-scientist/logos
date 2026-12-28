@@ -59,6 +59,13 @@ WORDS: dict[str, str] = {
     "zero_inflation": "a very large share of zeros",
 }
 
+#: the limitation a finding nobody settled is handed on as, one each: a doubt a plan answers
+DOUBT = "finding_open"
+#: a finding judged an error that no step fixed and nobody decided to keep
+ERROR_LEFT = "error_left"
+#: what the plan tries, or says why not
+DOUBTS = (DOUBT, ERROR_LEFT)
+
 #: kinds that are no problem of the data: a check that found nothing or did not run, what the
 #: outcome looks like, what goes with it, and the bars the other checks are read against
 NOT_PROBLEMS = (

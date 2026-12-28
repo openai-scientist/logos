@@ -178,6 +178,30 @@ def together(table, by):
             return pd.factorize(group)[0]
 
 
+def ids(table, by):
+    """The columns ``by`` as names of units: a text is read without its edge spaces, so ``12`` and
+    ``12 `` are one unit, and an empty text is a blank, which names none."""
+    out = {}
+    for c in by:
+        cells = table[c]
+        if pd.api.types.is_string_dtype(cells) or cells.dtype == object:
+            text = cells.astype("string").str.strip()
+            cells = text.where(text != "")
+        out[c] = cells
+    return pd.DataFrame(out, index=table.index)
+
+
+def unit_columns(table, by, as_one):
+    """The columns that name the units: ``by`` of ``table`` or, where those name one unit
+    together (``as_one``), one column that holds it, blank where any of them is."""
+    table = ids(table, by)
+    if not as_one or len(by) < 2:
+        return table
+    codes = table.groupby(by, sort=False).ngroup().astype("float64")
+    known = table[by].notna().all(axis=1)
+    return pd.DataFrame({" with ".join(by): codes.where(known)}, index=table.index)
+
+
 def unit_codes(table, by):
     """The independent units of the rows, as ``{name: a code for each row}``. One entry when the
     units lie inside each other: the one that holds the others. Else one for each column, for the
@@ -199,11 +223,10 @@ def main_unit(codes):
 
 def unit_key():
     """The one unit a split keeps whole, as a code for each row."""
-    by = PLAN.get("group_by") or []
-    if not by:
+    if not PLAN.get("group_by"):
         return None
-    codes = unit_codes(TABLE, by)
-    joined = together(TABLE, by)
+    table = unit_columns(TABLE, PLAN["group_by"], PLAN.get("group_together"))
+    codes, joined = unit_codes(table, list(table)), together(table, list(table))
     # units that cross (pupils who changed school) are kept whole together while that leaves parts
     if len(codes) > 1 and np.bincount(joined).max() <= len(TABLE) / int(PLAN.get("folds") or 2):
         return pd.Series(joined, index=TABLE.index)
@@ -232,7 +255,7 @@ def repeated_units(keep, facts):
     the rows were drawn in (numbered within their stratum). ``facts`` is told what a reader needs:
     units that cross, and rows with no id."""
     by, drawn = list(PLAN.get("group_by") or []), PLAN.get("survey") or {}
-    table = TABLE[by].copy()
+    table = unit_columns(TABLE, by, PLAN.get("group_together")).copy()
     if clusters := drawn.get("clusters"):
         inside = [*(drawn.get("strata") or []), *clusters]
         number = TABLE.groupby(inside, dropna=False, sort=False).ngroup().astype("float64")
@@ -293,16 +316,18 @@ def features():
 
 
 def known(train, test):
-    """The training rows whose outcome is known when the first forecast is made, ``horizon`` steps
-    ahead: not the last ``horizon - 1`` of a series that goes on in the test rows."""
+    """The training rows, in time order where there is one (the folds a model is tuned on follow
+    the order they are given in), whose outcome is known when the first forecast is made,
+    ``horizon`` steps ahead: not the last ``horizon - 1`` of a series that goes on in the test
+    rows."""
+    if (key := order_key()) is not None:
+        train = train[np.argsort(key.to_numpy()[train], kind="stable")]
     late = int(PLAN.get("horizon") or 1) - 1
     if not late:
         return train
     of = own_series()
-    in_time = train[np.argsort(order_key().to_numpy()[train], kind="stable")]
-    left = pd.Series(in_time).groupby(of[in_time]).cumcount(ascending=False).to_numpy()
-    unknown = in_time[(left < late) & np.isin(of[in_time], of[test])]
-    return train[~np.isin(train, unknown)]
+    left = pd.Series(train).groupby(of[train]).cumcount(ascending=False).to_numpy()
+    return train[~((left < late) & np.isin(of[train], of[test]))]
 
 
 def splits(y):
@@ -384,7 +409,8 @@ def leakage_facts(train, test, hashes):
     if units is not None:
         u = units.to_numpy()
         facts["units_on_both_sides"] = int(len(np.intersect1d(u[train], u[test])))
-        codes = unit_codes(TABLE, PLAN["group_by"])
+        held = unit_columns(TABLE, PLAN["group_by"], PLAN.get("group_together"))
+        codes = unit_codes(held, list(held))
         if len(codes) > 1:  # units that cross: which of them the split could not keep whole
             facts["units_apart"] = [c for c, code in codes.items()
                                     if len(np.intersect1d(code[train], code[test]))]  # fmt: skip
@@ -1744,7 +1770,8 @@ def main():
         pd.DataFrame({"row": np.arange(len(y)), "y": y}).to_parquet("truth.parquet")
     by = PLAN.get("group_by") or []
     if by and PLAN.get("paired"):  # the scorer's bootstrap draws whole units, of each kind
-        codes = unit_codes(TABLE, by)
+        held = unit_columns(TABLE, by, PLAN.get("group_together"))
+        codes = unit_codes(held, list(held))
         main = codes.pop(main_unit(codes))
         pd.DataFrame({"row": np.arange(len(TABLE)), "unit": main, **codes}).to_parquet(
             "units.parquet"

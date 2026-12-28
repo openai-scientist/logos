@@ -510,7 +510,9 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         ],
         "variables": [x.model_dump(mode="json") for x in p.variables],
         "readings": [x.model_dump(mode="json") for x in p.readings],
-        "rivals": [x.model_dump(mode="json") for x in p.rivals],
+        "rivals": [
+            {**x.model_dump(mode="json"), "statement": r.text(x.statement)} for x in p.rivals
+        ],
         "received": [x.model_dump(mode="json") for x in p.received],
         "if_then": [x.model_dump(mode="json") for x in p.if_then],
         "forks": [x.model_dump(mode="json") | {"name": name_of(x)} for x in p.forks],
@@ -611,6 +613,7 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "read_with": list(d.read_with) if d else [],
                 "units": x.units,
                 "notes": list(x.notes),
+                **({"if_blanks_differ": x.if_blanks_differ} if x.if_blanks_differ else {}),
                 "sensitivity": None
                 if x.sensitivity is None
                 else x.sensitivity.model_dump(mode="json", exclude={"note"}),
@@ -1151,7 +1154,7 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     "why": None if m in scored else "not_scored",
                 }
             )
-        rival_forks = {f.id for f in p.forks if f.source == "rival" and f.kept}
+        kept = {f.id for f in p.forks if f.kept}
         for i, rival in enumerate(p.rivals, start=1):
             if not rival.testable:
                 out.append(
@@ -1166,7 +1169,7 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     }
                 )
                 continue
-            own = f"rival:{i}"
+            own = rival.fork or f"rival:{i}"
             # one with no fork is told apart by the main run: a model of the matrix, or a column
             # it already holds equal
             done = (
@@ -1175,7 +1178,7 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     for x in out
                     if x["kind"] == "fork" and x["design"] == design and x["id"] == own
                 )
-                if own in rival_forks
+                if own in kept or rival.fork
                 else any(d == design for (d, _) in work.runs)
             )
             out.append(
@@ -1187,6 +1190,7 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     "state": DELIVERED if done else MISSING,
                     "why": None if done else "not_checked",
                     "detail": rival.how,
+                    "fork": own if own in kept else None,
                 }
             )
         for g in p.subgroups.subgroups if p.subgroups else []:

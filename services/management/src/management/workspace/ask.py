@@ -294,7 +294,7 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
     problem = plan.problem(asked.arguments())
     if problem:
         raise Refused(problem)
-    if asked.kind == "method":
+    if not waits(asked.arguments()):
         chosen = next(o for o in asked.options if o.recommended)
         await note(
             METHOD_CHOSEN,

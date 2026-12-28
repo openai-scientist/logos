@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from logos_data import cells
+from logos_dataset.seal import group_codes
 from logos_design.check import sandbox_files
 from logos_design.model import RowFilter
 from logos_design.rules import comparison
@@ -206,11 +207,25 @@ def _second(tmp_path, table, *, kind="continuous", question="describe", by=(), r
     ev = registered(*np.load(tmp_path / "estimate.npy"), n, df=facts["df"])
     protocol = {
         "question_type": question, "decisions": {"outcome": "y", "groups": plan["groups"]},
-        "data": data, "adjust_for": list(plan["adjust_for"]), "validation": {"group_by": list(by)},
+        "data": data, "adjust_for": list(plan["adjust_for"]), "validation": {
+            "group_by": list(by), "group_together": bool(more.get("group_together"))},
         "missing": {"primary": "complete_case"},
     }  # fmt: skip
     item = {"method": facts["method"], "evidence": ev.model_dump()}
     return ev, recount.check(table, protocol, {"part": "sealed", "items": [item]}), item, protocol
+
+
+@pytest.mark.parametrize(("rows", "state"), [(300, "unproven"), (299, "mismatch")])
+def test_an_estimator_of_the_study_is_held_to_the_rows_it_read(tmp_path, rows, state):
+    """It gives the rows it read, 4,834 of 19 machines in a frozen run: no other answer."""
+    rng = np.random.default_rng(4)
+    t = pd.DataFrame({"g": rng.choice(["a", "b"], 300), "pc": np.arange(300) % 19,
+                      "y": rng.normal(size=300)})  # fmt: skip
+    _, _, item, protocol = _second(tmp_path, t, question="compare_groups", by=["pc"])
+    item["method"] = "The estimator written for this study (clustered), t interval"
+    item["evidence"]["n"] = rows
+    found = recount.check(t, protocol, {"part": "sealed", "items": [item]})
+    assert found["state"] == state
 
 
 def test_one_row_of_the_class_too_many_is_another_count():
@@ -279,3 +294,20 @@ def test_both_computations_read_units_that_nest_cross_or_are_blank(tmp_path, by)
     assert second["state"] == "match" and second["interval"]
     # rows of pupils nobody named still belong to a school, and alone they are five more units
     assert ev.n == {"task": 9, "school": 6, "pupil": 29}[by[-1]]
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_the_same_columns_name_one_unit_together_or_two_that_cross(tmp_path, together):
+    """Pupil 3 of one school is not pupil 3 of the next; a processor two machines share is one.
+    The columns look the same, so the plan says which, and both computations read it."""
+    rng = np.random.default_rng(3)
+    school, nr = rng.integers(0, 6, 400), rng.integers(0, 8, 400)
+    unit = rng.normal(size=48)[school * 8 + nr]
+    name = [f"P{n}" + " " * (i % 2) for i, n in enumerate(nr)]  # typed with a space or without
+    t = pd.DataFrame({"g": rng.choice(["a", "b"], 400), "school": school, "nr": name,
+                      "y": unit + rng.normal(size=400)})  # fmt: skip
+    ev, second, *_ = _second(tmp_path, t, question="compare_groups", by=["school", "nr"],
+                             **({"group_together": True} if together else {}))  # fmt: skip
+    assert second["state"] == "match" and ev.n == (48 if together else 6)
+    if together:  # the rows kept aside are drawn by the same units
+        assert len(set(group_codes(t, ["school", "nr"]))) == 48

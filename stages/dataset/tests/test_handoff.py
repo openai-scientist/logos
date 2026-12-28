@@ -178,7 +178,10 @@ def test_findings_left_open_are_stated_and_only_a_broken_rebuild_lowers_the_leve
     reached, unmet, _ = read(opened, rerun)
     assert reached is True and set(unmet) == {"verified_clean"}
     reached, _, limits = read({"name": "rebuild", "holds": False})
-    assert not reached and limits == []
+    assert not reached
+    # each open finding goes on whole, with its columns, never as a count
+    nines = next(x for x in limits if x["columns"] == ["pdays"])
+    assert nines["kind"] == "finding_open" and "1,096 of 1,200" in nines["text"]
 
 
 # ---- the fixes after review: the gate, branches, readiness --------------------------------------

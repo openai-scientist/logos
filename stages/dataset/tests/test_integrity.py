@@ -212,6 +212,22 @@ def test_a_seal_changes_while_nothing_read_the_outcome_and_is_kept_after(tmp_pat
         check(path, record, seal_text="random:0.3", p=FAST)
 
 
+@pytest.mark.parametrize(("said", "value"), [(":together", {"together": True}), ("", None)])
+def test_a_seal_says_whether_its_columns_name_one_unit_together(tmp_path, said, value):
+    """The rows kept aside are the same either way: what differs is which rows count as alike, so
+    it is handed on as said, never read from the way the rows were drawn."""
+    path = tmp_path / "table.csv"
+    at = np.arange(len(_table()))
+    _table().assign(school=at % 5, nr=at % 7).to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, seal_text=f"by_group:0.2:school,nr{said}", p=FAST)
+    (rule,) = [c for c in record.items(Constraint) if c.kind == "split_by_group"]
+    assert (rule.columns, rule.value) == (["school", "nr"], value)
+    if said:  # with another seal it would be lost, and nobody told
+        with pytest.raises(SealError, match="by_group"):
+            check(path, record, seal_text="by_time:0.2:nr:together", p=FAST)
+
+
 def test_reading_the_rows_again_shuffled_draws_no_new_seal(tmp_path):
     frame = _table()
     record, first = _checked(tmp_path, frame)

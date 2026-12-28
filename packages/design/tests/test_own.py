@@ -73,3 +73,32 @@ def test_own_rejects_unplanned_columns():
     facts = _facts(protocol)
     facts["configs"][-1]["columns"] = [*protocol.features, "duration"]
     assert any("outside" in p.message for p in alignment(protocol, facts, load()))
+
+
+def test_a_way_of_its_own_may_group_by_the_unit_and_reads_no_column_that_leaks():
+    from logos_data.statements import KNOWN_LATE, NAMES_A_UNIT
+
+    from logos_design import decide
+    from logos_design.model import ColumnFact, HandedRule
+
+    barred = {"forbidden": True, "measured_after_outcome": True}
+    columns = [*bank_data().columns,
+               *(ColumnFact(name=c, **barred) for c in ("client", "paid", "late_id"))]  # fmt: skip
+    rules = [HandedRule(kind="forbidden_column", columns=[c], value={"why": why}) for c, why in (
+        ("client", NAMES_A_UNIT), ("paid", KNOWN_LATE),
+        ("late_id", NAMES_A_UNIT), ("late_id", KNOWN_LATE),
+    )]  # fmt: skip
+    data = bank_data(columns=columns, constraints=rules)
+    assert data.leaking() == {"duration", "paid", "late_id"}
+
+    def problems(column):
+        way = OwnMethod(id="alike", kind="estimator", label="Calls of one client alike",
+                        learns=False, code="def estimate(): ...", why="Rows repeat.",
+                        columns=[column], beside=True)  # fmt: skip
+        return decide.own_column_problems(data, bank_decisions(own_methods=[way]))
+
+    assert problems("client") == []
+    assert [p.code for p in problems("paid")] == ["COLUMN_FORBIDDEN"]
+    assert [p.code for p in problems("nowhere")] == ["COLUMN_UNKNOWN"]
+    # still no predictor, no group and nothing to hold equal
+    assert decide._usable(data, "client", "features")

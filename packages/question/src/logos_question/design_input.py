@@ -11,7 +11,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from logos_data.objects import NO_REASON, TOO_LATE
-from logos_data.statements import Known, size
+from logos_data.statements import Known, as_sesoi, size
 from logos_question.families import EXPOSURE_ROLES, OUTCOME_ROLES, compared, outcomes
 from logos_question.feasibility import NEW_DATA
 from logos_question.handoff import read_snapshot
@@ -72,11 +72,8 @@ def _with_size(h: dict[str, Any], question: Mapping[str, Any], known: Known) -> 
         return h
     if h["sesoi"] and held.status != "said":
         return h
-    return h | {"sesoi": {
-        "value": held.value["amount"], "metric": held.value["unit"],
-        "source": held.words or NO_REASON,
-        **({"given_by": "researcher"} if held.status == "said" else {}),
-    }}  # fmt: skip
+    by = {"given_by": "researcher"} if held.status == "said" else {}
+    return h | {"sesoi": as_sesoi(held, NO_REASON) | by}
 
 
 def build(
@@ -120,7 +117,7 @@ def build(
         if origin is not None:
             model["origin"] = origin
         if "refuted_if" in original:
-            model["falsification"] = original["refuted_if"]
+            model["falsification"] = original["refuted_if"] or "not stated"
         else:
             _as_question(model, document["question"])
         model["rivals"] = _rivals(document, hypothesis_id, spec.get("rivals"))
@@ -255,6 +252,7 @@ def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
         "sesoi_unit": (h.get("sesoi") or {}).get("metric"),
         "sesoi_source": (h.get("sesoi") or {}).get("source"),
         "sesoi_given_by": (h.get("sesoi") or {}).get("given_by"),
+        "sesoi_as_recorded": (h.get("sesoi") or {}).get("as_recorded"),
         # a hypothesis that names its own comparison is not held to its question's
         "compared": compared(h.get("columns") or {}) or compared(q.get("targets") or {}),
         # the source's own words, checked by the question stage before it lets a question be causal

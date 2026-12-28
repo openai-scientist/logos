@@ -130,3 +130,14 @@ def test_a_guessed_meaning_is_no_evidence_for_a_step(tmp_path):
     assert basis() == "assumption"
     confirm_role(work, "kg", "measure", "ana")
     assert basis() == "evidence"
+
+
+def test_the_card_says_when_it_empties_more_values_than_it_names():
+    def asked(values, **bounds):
+        params = {"values": values, **bounds}
+        step = {"kind": "to_missing", "columns": ["albumin"], "params": params}
+        return told.step_question(step, 23)
+
+    assert "hold 99 or 30.2. Do these" in asked([99, 30.2])
+    assert "or 33.6 or one of 2 other values. Do" in asked([99, 30.2, 30.3, 33.6, 34.6, 35.7])
+    assert "hold 99 or a number above 10. Do these" in asked([99], above=10)

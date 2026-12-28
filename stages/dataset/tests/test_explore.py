@@ -172,7 +172,6 @@ def test_a_pattern_about_the_outcome_is_tested_against_another_explanation(tmp_p
 
     blind = _run(record, version.id, {"n": 80})
     for run, said, reason in (
-        (None, "the job explains it", "challenge_incomplete"),
         (found.id, "the job explains it", "not_a_challenge"),
         (blind.id, "the job explains it", "challenge_without_outcome"),
     ):
@@ -201,6 +200,14 @@ def test_a_pattern_about_the_outcome_is_tested_against_another_explanation(tmp_p
     )
     (last,) = explore.patterns()  # a further test is a new version of the same pattern
     assert last.stands == "cannot_tell" and tested.id in last.based_on
+    # a challenge with a part missing is no challenge: the pattern is kept, and says so
+    half = explore.add_pattern(
+        **{**asked, "columns": ["job"]}, challenge="the job explains it", stands="holds"
+    )  # fmt: skip
+    assert half.challenge_run is None and half.stands is None and state() == "unknown"
+    # called relevant with no check against chance, its label still says so
+    called = explore.assess_pattern(half.id, "relevant", "worth a look", [found.id])
+    assert called.status == "relevant" and called.claim == "exploratory_uncorrected"
 
 
 def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_path):

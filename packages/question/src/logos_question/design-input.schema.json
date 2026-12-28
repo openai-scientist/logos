@@ -1302,6 +1302,19 @@
           "default": null,
           "title": "Sesoi Given By"
         },
+        "sesoi_as_recorded": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi As Recorded"
+        },
         "compared": {
           "default": [],
           "items": {

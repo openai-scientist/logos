@@ -89,6 +89,7 @@ class SealDecision(BaseModel):
     method: Literal["none", "random", "tail_by_order", "by_time", "by_group"]
     fraction: float | None = Field(default=None, ge=0, lt=1)
     columns: list[str] = Field(default_factory=list)
+    together: bool = False
 
 
 class Classification(BaseModel):
@@ -112,11 +113,11 @@ class RoleConfirmation(BaseModel):
 class ParamsChangeAsk(BaseModel):
     field: str = Field(min_length=1, max_length=100)
     value: Any
-    reason: str = Field(min_length=1, max_length=4000)
+    reason: str = Field(default="", max_length=4000)
 
 
 class ContextCorrection(BaseModel):
-    reason: str = Field(min_length=1, max_length=4000)
+    reason: str = Field(default="", max_length=4000)
     domain: str | None = Field(default=None, max_length=1000)
     datasheet: dict[str, str] = Field(default_factory=dict)
 
@@ -461,7 +462,7 @@ async def decide_seal(
         workspace,
         principal,
         "seal",
-        lambda r: service.seal(r, body.method, body.fraction, body.columns),
+        lambda r: service.seal(r, body.method, body.fraction, body.columns, body.together),
     )
 
 

@@ -14,7 +14,7 @@ from typing import Any
 from logos_data.kinds import among
 from logos_design.critique import NOT_INDEPENDENT
 from logos_design.own import MIXED_UP
-from logos_design.parts import UNADJUSTED, drawn
+from logos_design.parts import AS_RECORDED, UNADJUSTED, drawn
 from logos_design.standard import ALPHA, alpha_of, exact, number
 
 from logos_execution.contents import earlier_studies
@@ -242,9 +242,38 @@ def _unproven(run: dict) -> list[str]:
             f"one, written apart from the first, found: {second.get('why')}.", ""]  # fmt: skip
 
 
-def _doubts(found: dict, run: dict, design: dict) -> list[str]:
+def _rests_on_units(f: dict) -> bool:
+    """Whether a check with a column as it was recorded gives another answer than the main one."""
+    return f["analysis"].startswith(AS_RECORDED) and f.get("holds") is False
+
+
+def _doubts(found: dict, run: dict, design: dict, s: Scale) -> list[str]:
     """What else stands against the number itself, said right after it."""
     out = []
+    rests: dict[str, list[tuple[Any, str]]] = {}
+    for f in _checks(found, design["design"]):
+        if _rests_on_units(f) and (n := s.of(f)):
+            reads = ("leaves the question open" if f.get("conclusion") == "inconclusive"
+                     else "gives another answer")  # fmt: skip
+            rests.setdefault(f["analysis"].removeprefix(AS_RECORDED), []).append(
+                (f.get("result"), f"{_short(design, n, s)} and {reads}"))  # fmt: skip
+    for column, each in rests.items():
+        finds = "; ".join(f"for {r}, {x}" if len(each) > 1 and r else x for r, x in each)
+        # the check leaves out only what changed some of the rows: which ones is the judgement
+        made = [x for x in found["data"].get("cleaning") or []
+                if x.get("kind") == "convert_units" and column in (x.get("columns") or [])
+                and any((x.get("params") or {}).get(k) is not None for k in ("above", "below"))]
+        steps = "; ".join(_cleaned(x).removeprefix("- ").rstrip(".") for x in made)
+        whys = dict.fromkeys(_sentence(x["reason"]) for x in made if x.get("reason"))
+        why = " ".join(f"“{x.rstrip('.')}.”" for x in whys)
+        out.append(
+            f"**This answer rests on the change of unit made in {column}.** It holds if that "
+            f"change is right{f' ({steps})' if steps else ''}. If the values were right as they "
+            f"were recorded, the same comparison finds {finds}."
+            + (f" The reason given for the change: {why}" if why else "")
+            + " If no original document confirms the unit, check with whoever recorded the values "
+            "before you act on this answer."
+        )
     second = run.get("recount") or {}
     weighed = any(c["kind"] == "weights" for c in found["data"].get("constraints") or [])
     if weighed and not design.get("drawing") and second.get("state") != "match":
@@ -361,17 +390,17 @@ def _sure(found: dict, a: dict, design: dict, s: Scale, results: list[dict]) -> 
         )
     out += dict.fromkeys(
         x for r in found["results"] if (r["design"], r["part"]) == (a["design"], a["part"])
-        for x in r.get("counted") or []
+        for x in [*(r.get("counted") or []), *(r.get("if_blanks_differ") or [])]
     )  # fmt: skip
     beside = _checks(found, a["design"])
     held = [f for f in beside if agrees(f["analysis"], f.get("holds")) is not None]
     if not held and a["results"]:
         out.append("No analysis made another way has checked this number.")
-    if held:
+    if any(not _rests_on_units(f) for f in held):
         out.append("The planned checks that ran, each beside the answer above:")
         out += dict.fromkeys(
             f"- {'' if f['holds'] else '**Differs:** '}{f['name']}: {_short(design, n, s)}."
-            for f in held if (n := s.of(f))
+            for f in held if (n := s.of(f)) and not _rests_on_units(f)  # said by the answer
         )  # fmt: skip
     crude = next((f for f in beside if f["analysis"] == UNADJUSTED), None)
     if crude and (n := s.of(crude)):
@@ -463,10 +492,39 @@ def _named(found: dict, design: dict, check: dict) -> str:
     return said
 
 
-def _rivals(design: dict) -> dict[str, str]:
-    """The rival explanations of a plan, by the name of the check each would have."""
-    rows = enumerate(design.get("rivals") or [], start=1)
-    return {f"rival:{i}": r["statement"] for i, r in rows if r.get("statement")}
+def _rivals(found: dict, design: dict) -> dict[str, str]:
+    """The rival explanations and the doubts about the data of a plan, by what each says: how it
+    was tried, with the rows its check left out, or that it was not, and why."""
+    kept = {p["id"]: p for p in found.get("promises") or []
+            if (p["kind"], p["design"]) == ("rival", design["design"])}  # fmt: skip
+    tried: dict[str, list[str]] = {}
+    left: dict[str, str] = {}
+    by_fork: dict[str, set[str]] = {}
+    for i, r in enumerate(design.get("rivals") or [], start=1):
+        if (fork := (kept.get(f"R{i}") or {}).get("fork")):
+            by_fork.setdefault(fork, set()).add(r["statement"])
+    for i, r in enumerate(design.get("rivals") or [], start=1):
+        said, promise = r["statement"], kept.get(f"R{i}") or {}
+        tried.setdefault(said, [])
+        fork = promise.get("fork")
+        name = _named(found, design, {"id": fork}) if fork else "the main analysis itself"
+        if promise.get("state") == "delivered":
+            if away := r.get("leaves_out"):
+                on = f", {d[0]:,} of the {d[1]:,} in doubt" if (d := r.get("in_doubt")) else ""
+                name += f" ({away[0]:,} of {away[1]:,} open rows left out{on})"
+            if len(shared := by_fork.get(fork, set())) > 1:
+                name += f", one analysis for {len(shared)} of these explanations"
+            if name not in tried[said]:
+                tried[said].append(name)
+        elif why := r.get("why_not"):
+            left[said] = f"Not tried: {why}"
+        elif promise.get("state") == "not_delivered":
+            left[said] = f"The check planned for it gave no number: {name}"
+    return {
+        said: f"{said.rstrip('.')}. "
+        + (f"Tried by: {'; '.join(by)}" if by else left.get(said, "Nothing in the plan tries it"))
+        for said, by in tried.items()
+    }
 
 
 def _cleaned(step: dict) -> str:
@@ -564,6 +622,7 @@ def _limits(found: dict, designs: list[dict]) -> list[str]:
     used = {c for d in designs for c in _used(d)}
     q = (found.get("question") or {}).get("question") or {}
     told, others, points = [], [], []
+    doubted = {r.get("statement") for d in designs for r in d.get("rivals") or []}
     for x in found.get("limitations") or []:
         text = str(x.get("text") or "").removeprefix("critique: ")
         columns = x.get("columns") or []
@@ -574,16 +633,16 @@ def _limits(found: dict, designs: list[dict]) -> list[str]:
             told.append(_limit(x))
         elif x["source"] == "review":
             points.append(_point(x))
+        elif x["source"] == "data" and text in doubted:
+            continue  # said below with what the plan did about it
         elif x["source"] == "data" and (mine or not columns):
             told.append(TIMING.format(listed(mine)) if x.get("kind") == "timing_open" else text)
         else:
             others.append(x)
     threats = (q.get("threats") or []) if isinstance(q, dict) else []
     for d in designs:  # what a check of one plan answers stays open in another plan
-        ran = {f["analysis"] for f in _checks(found, d["design"]) if f.get("estimate") is not None}
-        rivals = _rivals(d)
-        answered = {t for k, t in rivals.items() if k in ran}
-        told += [t for t in (*threats, *rivals.values()) if t not in answered]
+        rivals = _rivals(found, d)
+        told += [rivals.get(t, t) for t in dict.fromkeys((*threats, *rivals))]
     out = [f"- {_sentence(x)}" for x in dict.fromkeys(told) if x]
     if more := len({_limit(x) for x in others}):
         out.append(f"- {more} more: see Limitations in the appendix.")
@@ -682,7 +741,7 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
         said[a["design"]] = verdict({**a, "size_that_matters": size}, bends)
         out += [f"The hypothesis said: “{design['question']}” {said[a['design']]}"
                 + left_open(a), ""]
-        doubts = [*_doubts(found, _run(found, a), design), *_odd(found, a, design, s)]
+        doubts = [*_doubts(found, _run(found, a), design, s), *_odd(found, a, design, s)]
         out += [x for d in doubts for x in (d, "")]
         out += [x for x in (a.get("size_unconfirmed"), "") if a.get("size_unconfirmed")]
         out += [f"## How sure this is{which}", ""]
@@ -707,7 +766,13 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
         for a in answers:
             if a.get("member") == member:
                 level = " It is a lead." if a["level"] == "exploration" else ""
-                out += [f"Beside these words, what the results say: {said[a["design"]]}{level}", ""]
+                # said of an observed difference beside "does it raise the price?" (e80d)
+                asked = (designs[a["design"]].get("estimand") or {}).get("claim")
+                cause = "" if asked == "causal" else (
+                    " The study did not ask what causes what, so nothing here shows that.")
+                out += ["Beside these words: the results speak of the hypothesis under “What was "
+                        f"found”, not of each thing said here. {said[a["design"]]}{level}{cause}",
+                        ""]  # fmt: skip
         if wrong := (found.get("numbers_not_in_results") or {}).get(member):
             out += [f"Not found among this study's results: {', '.join(wrong)}. If it is meant "
                     "as a result, check it.", ""]  # fmt: skip

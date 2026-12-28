@@ -652,10 +652,77 @@ def apply_step(frame: pd.DataFrame, step: Mapping[str, Any], outcome: Outcomes) 
 def apply_recipe(
     frame: pd.DataFrame, recipe: list[Mapping[str, Any]], outcome: Outcomes
 ) -> pd.DataFrame:
+    """The table after every step in order. A code that a step emptied is no measurement in the
+    finished table either: part of a column put back in its unit is read for it again (99 emptied,
+    then 990 divided by ten is 99 once more, on rows nobody may have seen). Only a code still past
+    the bound of the conversion: 9 made from 90 is in its place, and a measurement."""
     out = frame
-    for step in recipe:
+    for i, step in enumerate(recipe):
         out = apply_step(out, step, outcome)
+        for code in _codes_of(recipe[:i], step) if part_converted(step) else ():
+            out = apply_step(out, code, outcome)
     return out
+
+
+def _codes_of(
+    recipe: list[Mapping[str, Any]], step: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """The steps of ``recipe`` that emptied a code of a column of ``step``, on those columns, for
+    the codes past the bound of ``step``."""
+    above, below = (step["params"].get(k) for k in ("above", "below"))
+
+    def past(code: Any) -> bool:
+        try:
+            v = float(code)
+        except (TypeError, ValueError):
+            return False
+        return (above is None or v > float(above)) and (below is None or v < float(below))
+
+    return [
+        {**s, "columns": both, "params": {**s["params"], "values": codes}}
+        for s in recipe
+        if s["kind"] == "to_missing"
+        and (codes := [v for v in s["params"].get("values") or [] if past(v)])
+        and (both := [c for c in s["columns"] if c in step["columns"]])
+    ]  # fmt: skip
+
+
+def part_converted(step: Mapping[str, Any]) -> bool:
+    """Whether the step changed the unit of some rows of a column and not of the others: which
+    ones were in another unit is a judgement, and the values as recorded are the other reading."""
+    limits = step.get("params") or {}
+    return step["kind"] == "convert_units" and any(
+        limits.get(k) is not None for k in ("above", "below")
+    )
+
+
+def as_recorded(
+    frame: pd.DataFrame, recipe: list[Mapping[str, Any]], outcome: Outcomes, column: str
+) -> pd.DataFrame | None:
+    """The table ``recipe`` gives with no part of ``column`` converted, every other step kept.
+    None when a later step rests on the converted values: the rows are then no longer the same
+    ones, or a cell holds neither its value as recorded nor that value converted."""
+    factors = [
+        float(s["params"]["factor"]) for s in recipe if part_converted(s) and column in s["columns"]
+    ]
+    kept = [
+        {**s, "columns": [c for c in s["columns"] if c != column]} if part_converted(s) else s
+        for s in recipe
+    ]
+    raw = apply_recipe(frame, [s for s in kept if s["columns"] or not part_converted(s)], outcome)
+    clean = apply_recipe(frame, recipe, outcome)
+    if not raw.index.equals(clean.index):
+        return None
+    known = same_cells(raw[column], clean[column])
+    codes = {cell_key(v) for i, s in enumerate(recipe) if part_converted(s)
+             for code in _codes_of(recipe[:i], s) if column in code["columns"]
+             for v in code["params"]["values"]}  # fmt: skip
+    was, now = _numbers(raw[column]), _numbers(clean[column])
+    for factor in factors:
+        known |= np.isclose(was * factor, now, rtol=RTOL, atol=ATOL)
+        gone = clean[column].isna().to_numpy()  # a code again once converted: emptied with it
+        known |= gone & map_once(was * factor, cell_key).isin(codes).to_numpy()
+    return raw if known.all() else None
 
 
 # ---- row locality -------------------------------------------------------------------------------

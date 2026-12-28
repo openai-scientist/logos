@@ -16,15 +16,23 @@ from typing import Any
 
 from logos_design.check import ahead
 from logos_design.model import MODEL_COMPARISONS, Protocol
-from logos_design.standard import exact, standard_of
+from logos_design.standard import exact, number, standard_of
 from pydantic import BaseModel, ConfigDict
 
-from logos_execution.decide import COMPARISON, Adjustment, Claimed, Decision, decide
+from logos_execution.decide import (
+    COMPARISON,
+    OPEN,
+    Adjustment,
+    Claimed,
+    Decision,
+    answer_of,
+    decide,
+)
 from logos_execution.evidence import fewest_apart, fewest_units
-from logos_execution.forks import ForkReading, agrees
 from logos_execution.label import Deviation, Label
 from logos_execution.results import Item, Result
 from logos_execution.sensitivity import Sensitivity, retrodesign, spread_of
+from logos_execution.words import SAID
 
 ADJUSTMENTS: dict[str, Adjustment] = {
     "holm": "holm",
@@ -46,6 +54,8 @@ class Member(_Frozen):
     label: Label
     #: what the second computation of the run found (``recount``)
     second: dict[str, Any] | None = None
+    #: what the run counted of its rows (``measured.describe``)
+    rows: dict[str, Any] | None = None
 
 
 class Reading(_Frozen):
@@ -72,6 +82,8 @@ class Reading(_Frozen):
     fragile: list[str] = []
     #: what bears on this one result and is read with it
     notes: list[str] = []
+    #: how far the blank outcomes would have to lie from the known ones to change the conclusion
+    if_blanks_differ: list[str] = []
 
 
 def few_groups(units: dict[str, int], alpha: float) -> str | None:
@@ -139,19 +151,6 @@ def before_seal(protocol: Protocol, development: Result, units: int | None) -> l
     return [*([few] if few else []), *no_room(protocol, development).values()]
 
 
-def with_forks(readings: list[Reading], forks: list[ForkReading]) -> list[Reading]:
-    """The readings, each one a locked analysis beside it disagrees with marked fragile."""
-    other: dict[str, list[str]] = {}
-    for f in forks:
-        if f.decision and agrees(f.fork, f.holds) is False:
-            said = f"{f.name}: {f.decision.text}"
-            other.setdefault(f"{f.design}/{f.part}/{f.key}", []).append(said)
-    return [
-        r.model_copy(update={"fragile": other.get(r.key, [])}) if r.decision else r
-        for r in readings
-    ]
-
-
 def lowered(reading: Reading, why: str) -> Reading:
     """The reading with its claim brought down to an exploration. Only ever after the family was
     read: a result taken out of the confirmations before would shrink the family the others are
@@ -192,6 +191,80 @@ def _sensitivity(protocol: Protocol, item: Item, alpha: float) -> Sensitivity | 
     if not se:
         return None
     return retrodesign(rule.sesoi, se, alpha, item.evidence.df)
+
+
+def if_blanks_differ(
+    protocol: Protocol, item: Item, decision: Decision, rows: dict[str, Any] | None
+) -> list[str]:
+    """What the blank outcomes would have to average before the locked rule, or the answer to the
+    hypothesis, comes out otherwise: the estimate is moved, each end of its range to each line the
+    rule reads, until it does. Where both groups hold blanks, both move at once, away from their
+    known ones. The spread the blank ones would add is not known: the text says it is left out.
+    Nothing for a result that is open already."""
+    rule, e = protocol.analysis.rule, item.evidence
+    blank = (rows or {}).get("blank_outcomes") or []
+    groups = protocol.decisions.groups
+    if not blank or groups is None or rule.template not in COMPARISON or not e.tested:
+        return []
+    # read with others, it is moved on the range wide enough for all of them
+    alpha = decision.alpha / (len(decision.read_with) + 1)
+
+    def found(by: float) -> tuple[str | None, str]:
+        moved = e.model_copy(update={
+            "estimate": e.estimate + by, "draws": [d + by for d in e.draws],
+            "centre": None if e.centre is None else e.centre + by,
+        })  # fmt: skip
+        one = Claimed(key="", design="", member="", rule=rule, evidence=moved)
+        (d,) = decide([one], within={}, family=None, level="exploration", alpha=alpha)
+        return d.conclusion, answer_of(d, protocol)
+
+    now = found(0.0)
+    if now != (decision.conclusion, answer_of(decision, protocol)) or (
+        now[0] in OPEN and now[1] in ("inconclusive", "not_answerable")
+    ):
+        return []
+    size, share = rule.sesoi or 0.0, protocol.data.outcome_kind == "binary"
+    moves = sorted((line - end for line in {-size, 0.0, size} for end in e.interval(1 - alpha)),
+                   key=abs)  # fmt: skip
+    what, ways = "share with the outcome" if share else "average", []
+    for way in (1, -1):
+        move = next((abs(m) for m in moves if m * way > 0 and found(m * 1.001) != now), None)
+        # how far each group's blanks can pull the difference this way: a share stops at 0 and 1
+        sides = [way if g["group"] == groups.a_label else -way for g in blank]
+        room = [(1 - g["mean"] if x > 0 else g["mean"]) if share else 1.0
+                for g, x in zip(blank, sides, strict=True)]  # fmt: skip
+        pull = sum(g["blank"] / (g["blank"] + g["known"]) * r
+                   for g, r in zip(blank, room, strict=True))  # fmt: skip
+        if move is None or (share and pull < move):
+            continue
+        said = found(move * way * 1.001)[1]
+        then = f"the answer would then be: {SAID[said]}" if said != now[1] else (
+            f"the answer would still be: {SAID[said]}, for another reason")  # fmt: skip
+        needs = [g["mean"] + x * r * move / pull
+                 for g, x, r in zip(blank, sides, room, strict=True)]  # fmt: skip
+        ways.append(" and ".join(
+            f"{'above' if x > 0 else 'below'} about "
+            + (f"{number(100 * n)}%" if share else number(n))
+            + (f" in {g['group']}" if blank[1:] else "")
+            for g, x, n in zip(blank, sides, needs, strict=True)
+        ) + f" ({then})")  # fmt: skip
+    held = " and ".join(f"{g['blank']:,} rows of {g['group']}" for g in blank)
+    out = f"{held} have no outcome. "
+    if ways:
+        only = "" if blank[1:] else " only"
+        out += f"The conclusion would change{only} if their {what} were {', or '.join(ways)}"
+    else:
+        out += "No value they could have would change the conclusion"
+    out += (". This keeps the range as wide as it is now; blank ones far from the known ones "
+            "would widen it.")  # fmt: skip
+    for g in blank:
+        out += f" The {what} of the {g['known']:,} known ones"
+        out += f" of {g['group']} is " if blank[1:] else " is "
+        out += f"{number(100 * g['mean'])}%" if share else number(g["mean"])
+        if "low" in g:
+            out += f"; 90 in 100 single rows lie from {number(g['low'])} to {number(g['high'])}"
+        out += "."
+    return [out]
 
 
 def _alpha(protocol: Protocol) -> float:
@@ -299,6 +372,7 @@ def read_family(members: list[Member]) -> list[Reading]:
                     conditions=m.label.conditions,
                     units=_units(item), loss_only=item.key in room,
                     sensitivity=_sensitivity(m.protocol, item, alpha) if decision.p else None,
+                    if_blanks_differ=if_blanks_differ(m.protocol, item, decision, m.rows),
                 )
             )  # fmt: skip
     order = list(found)

@@ -50,10 +50,8 @@ def test_an_end_code_keeps_both_readings_and_a_zero_is_no_finding(tmp_path):
     assert codes == [["visits"]]  # the card of glucose counts its zeros
 
 
-def test_a_change_of_params_needs_a_reason_is_recorded_and_keeps_the_integrity_bounds():
+def test_a_change_of_params_is_recorded_and_keeps_the_integrity_bounds():
     record = MemoryRecord()
-    with pytest.raises(ParamsRefused, match="reason"):
-        change_params(record, "min_cell", 10, "  ", "user-1")
     with pytest.raises(ParamsRefused, match="integrity rule"):
         change_params(record, "min_cell", 4, "smaller cells", "user-1")
     with pytest.raises(ParamsRefused, match="integrity rule"):

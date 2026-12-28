@@ -137,8 +137,11 @@ def together(kinds: list[Kind], *, every: bool) -> Kind:
     return "yes"
 
 
-def causes(reading: Reading, p: Protocol, evidence: Evidence | None) -> list[dict[str, Any]]:
-    """Why a result settles nothing, as far as its own numbers show it."""
+def causes(
+    reading: Reading, p: Protocol, evidence: Evidence | None, open_rows: Evidence | None = None
+) -> list[dict[str, Any]]:
+    """Why a result settles nothing, as far as its own numbers show it. ``open_rows``: what the
+    same result was read from on the development rows, for one on the rows kept aside."""
     d, sesoi = reading.decision, p.analysis.rule.sesoi
     if d is None:
         return []
@@ -148,6 +151,7 @@ def causes(reading: Reading, p: Protocol, evidence: Evidence | None) -> list[dic
     needed = sesoi and se and sesoi / detectable(
         1.0, d.alpha, standard_of(p).power_target, evidence.df)  # fmt: skip
     if needed and se > needed:
+        before = open_rows and spread_of(open_rows)
         found.append(
             {
                 "code": "too_imprecise",
@@ -157,6 +161,10 @@ def causes(reading: Reading, p: Protocol, evidence: Evidence | None) -> list[dic
                 "size_that_matters": sesoi,
                 # rows scale the variance (the degrees of freedom held: a little generous)
                 "times_more_data": math.ceil((se / needed) ** 2),
+                # how many times as far one opened row lies out: far from 1, a value may be wrong
+                **({"spread_beside_open_rows":
+                    se * math.sqrt(evidence.n) / (before * math.sqrt(open_rows.n))}
+                   if before else {}),
             }
         )
     if any(d.p[k] < d.alpha <= d.p_adjusted.get(k, 0) for k in d.p):
@@ -211,7 +219,12 @@ def answers(
         kinds = [kind_of(r, p) for r in used]
         kind = together(kinds, every=any(c.columns for c in p.matrix))
         open_ = [r for r, k in zip(used, kinds, strict=True) if k == "inconclusive"]
-        why = causes(open_[0], p, evidence.get(open_[0].key)) if open_ else []
+        why = []
+        if open_:
+            key = open_[0].key
+            looked = f"{design}/development/{key.removeprefix(f'{design}/sealed/')}"
+            why = causes(open_[0], p, evidence.get(key),
+                         evidence.get(looked) if open_[0].part == "sealed" else None)  # fmt: skip
         if kind == "inconclusive" and not open_:
             why = [{"code": "comparisons_disagree"}]
         out.append(

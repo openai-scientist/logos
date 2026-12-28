@@ -23,7 +23,7 @@ multiverse and the limitations.
   from the rest, which the factor brings back among them; dates written two ways in one column.
 - A source is needed for what the data cannot show: what a code means (999, 0, -1), whether two
   rows are one case when no column identifies a case, when a value was written down, why cells
-  are missing. With none, say what you assume.
+  are missing. With none, say what you assume, on the card of the step that rests on it.
 
 ## Prefer the step that keeps information
 
@@ -31,7 +31,8 @@ multiverse and the limitations.
   and what the source says it `means`. It empties the cell and writes the flag
   `<column>__<means>` beside it, so nothing is lost. Several columns with the same code and
   meaning go in one step. Kept as it is, 999 is read as 999 days by every analysis: keep it only
-  when the source shows it is a real value. When the document's meaning and the data disagree, it
+  when the source shows it is a real value, the measurement favours no reading, or they refuse the
+  step. When the document's meaning and the data disagree, it
   means `unknown` and the disagreement goes into the limitations.
 - Spellings of one category ("Male", "male ", "M"): one `map_values` step with the mapping
   written out. `normalize_text` with `lower` when every level of the column is only case and
@@ -54,7 +55,9 @@ multiverse and the limitations.
   visits) are structure, not duplicates.
 - A value outside what is possible (an age of 200, a negative count): weigh its readings (an error
   of entry, another unit, a code, a real value the range did not foresee) and take the step the
-  evidence supports. The outcome too, in a step on it alone, before any average; when another
+  evidence supports. The outcome too, in a step on it alone, before any average, and by the bound
+  that says what is impossible (`above`, `below`), not by the values you saw: the rows kept aside
+  may hold others. When another
   column tells which of its values are wrong, `to_missing` takes that in `where`. A value that is
   only rare is not an error: keep it, and say so.
 

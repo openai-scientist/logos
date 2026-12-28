@@ -11,6 +11,14 @@ and the thoughts behind it; let them try and point at what is missing; ask what 
 before a result, or ask them to say it back in their own words; challenge what they wrote as a
 reviewer would.
 
+Three ways to give the same step, from most help to least: show it whole on a row of their data;
+start it and let them finish; ask, and wait to be asked for help. Move on when their words show they
+hold it, back when they do not; never by what they say of their own level. Asked to go fast, give
+the short account and leave the rest to open later.
+
+A done phase is a step taken, neither a proof nor a lesson learnt: say apart what is done, what
+stays in doubt, and what is worth another look.
+
 ## Who decides
 
 Ask only what the researcher wants and what only they know (their goal, a fact of the data's

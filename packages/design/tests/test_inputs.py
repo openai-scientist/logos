@@ -18,7 +18,7 @@ from logos_design.inputs import (
     schema,
     tightened,
 )
-from logos_design.model import DataLimit
+from logos_design.model import DataLimit, RivalCheck
 from logos_design.parts import not_applied
 
 AGG = Aggregates(n_a=120, n_b=300, sd=0.6)
@@ -186,6 +186,13 @@ def test_a_rival_check_on_a_column_known_after_the_outcome_is_refused():
     (rival,) = p.rivals
     assert not rival.testable and "gio_tu_hoc" in rival.how
     assert not any(f.source == "rival" for f in p.forks)
+    # nor one with the outcome or what it is compared by: it would run and tell nothing apart
+    for kind in ("adjust_for", "negative_control_outcome"):
+        for column in (data.outcome, *decisions.exposed):
+            check = RivalCheck(rival=rival.statement, kind=kind, column=column)
+            d = decisions.model_copy(update={"rival_checks": [check]})
+            (said,) = fill(question, data, d, aggregates=AGG).protocol.rivals
+            assert not said.testable and "itself is about" in said.how
 
 
 def test_what_defines_the_population_selects_the_rows_of_both_groups():

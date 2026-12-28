@@ -288,8 +288,6 @@ def correct_context(
         raise ContextRefused(
             "an agent settles the context again with evidence; it does not correct"
         )
-    if not reason.strip():
-        raise ContextRefused("a correction needs its reason")
     before = context_of(record)
     if before is None:
         raise ContextRefused("no context to correct yet")
@@ -299,12 +297,12 @@ def correct_context(
     }
     made = DataContext(
         domain=(domain or "").strip() or before.domain,
-        evidence=[*before.evidence, {"ref": f"person:{by}", "said": reason.strip()}],
+        evidence=[*before.evidence, {"ref": f"person:{by}", "said": reason.strip() or NO_REASON}],
         alternatives=list(before.alternatives),
         certainty="settled",
         datasheet=sheet,
         by=by,
-        reason=reason.strip(),
+        reason=reason.strip() or NO_REASON,
         domain_source="documented",  # a person's words
         unknowns=list(before.unknowns),
         history=before.history,

@@ -167,6 +167,11 @@ def test_the_assignment_decides_the_claim_not_the_family_nor_a_quote_alone():
         assert plain.ceiling == "association"
     unread = asked("drawn at random for each student", drawn=False)
     assert unread.ceiling == "adjusted_association"
+    # sent again with its passage and no reading, the question keeps the one it had
+    record, given = MemoryRecord(), {**fields, "assigned": "drawn at random for each student"}
+    first = proposals.new_question(record, data, **given, drawn=True)
+    again = proposals.new_question(record, data, replaces=first.id, **given, unit="a student")
+    assert again.ceiling == "causal"
     # a prediction, a description and an exploration compare nothing
     for family in ("predict", "describe", "explore"):
         assert rules.ceiling(family, data, randomised=True)[0] != "causal"

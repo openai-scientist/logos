@@ -18,7 +18,9 @@ from management.workspace.record import Actor
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
+    add_step,
     agent_session,
+    approve_step,
     at_phase,
     change,
     phases_url,
@@ -168,6 +170,74 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
 
 
 # ---- the nine phases ----------------------------------------------------------------------------
+
+
+async def test_an_explanation_added_goes_on_without_a_card_and_a_change_says_what_it_is(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client)
+        sess = await agent_session(client, s, ws["id"])
+
+        def context(call_id: str, **parts):
+            return function_call("data_settle_context", {
+                "domain": "bank calls", "certainty": "uncertain",
+                "evidence": [{"ref": "column:age"}], **parts}, call_id=call_id)  # fmt: skip
+
+        def topic(name: str, conclusion: str) -> dict:
+            return {"topic": name, "conclusion": conclusion, "confidence": "medium",
+                    "implication": "", "evidence": [{"ref": "column:age"}]}  # fmt: skip
+
+        def hand_on(call_id: str):
+            return function_call("data_request_handoff", {"summary": "Checked."}, call_id=call_id)
+
+        async def cards() -> list[str]:
+            return [r.payload["preview"]["agreeing"] for r in await records(harness, ws["id"])
+                    if r.kind == "approval.requested"]  # fmt: skip
+
+        async def approve(call_id: str) -> None:
+            await _approve(harness, client, s, ws, sess, call_id)
+
+        who = {"what": "Who was called twice", "implication": "Rows may repeat a person."}
+        await at_phase(harness, ws["id"], "understand")
+        await _say(harness, client, s, ws, sess, context(
+            "first", unknowns=[who], understanding=[topic("entity", "A call.")]))  # fmt: skip
+        await verify(harness, client, s, base)
+        await at_phase(harness, ws["id"], "handoff")
+        await _say(harness, client, s, ws, sess, hand_on("h1"))
+        (first,) = await cards()
+        assert "changed" not in first
+        await approve("h1")
+
+        # an unknown and a topic more: handed on with no card, and what was unknown still is
+        when = {"what": "When the calls were made", "implication": "It may not hold today."}
+        await _say(harness, client, s, ws, sess, context(
+            "more", unknowns=[when], understanding=[topic("environment", "A bank.")]),
+            hand_on("h2"))  # fmt: skip
+        assert len(await cards()) == 1
+        told = json.loads(_received(s, "h2"))
+        assert told["changed"] == [] and not told["unchanged"]
+        assert json.loads(_received(s, "more"))["still_unknown"] == [who["what"], when["what"]]
+
+        # a doubt taken away and a conclusion turned round are theirs to agree to
+        await _say(harness, client, s, ws, sess, context(
+            "less", now_known=[who["what"]], understanding=[topic("entity", "A person.")]),
+            hand_on("h3"))  # fmt: skip
+        _, last = await cards()
+        assert who["what"] in last and "concluded about entity" in last
+        assert when["what"] not in last and "environment" not in last
+        await approve("h3")
+
+        # a step they approved is agreed to; what is told anew beside it is not
+        step = await add_step(
+            harness, client, s, ws, kind="to_missing", columns=["pdays"],
+            params={"values": [999], "reason": "not_applicable"}, reason="a code",
+        )  # fmt: skip
+        await approve_step(harness, client, s, ws, step.json()["data"]["steps"][-1]["id"])
+        await verify(harness, client, s, base)
+        await _say(harness, client, s, ws, sess, context(
+            "other", understanding=[topic("entity", "A whole bank.")]), hand_on("h4"))  # fmt: skip
+        assert "concluded about entity" in (await cards())[2]
 
 
 async def test_the_nine_phases_reach_the_handoff(harness: Harness):

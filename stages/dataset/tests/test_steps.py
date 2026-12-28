@@ -133,6 +133,66 @@ def test_a_bounded_conversion_keeps_every_other_cell_and_a_date_format_must_be_a
             spec("parse_date", ["j"], {"formats": bad}, ["j", "y"], "y")
 
 
+def test_the_values_as_recorded_are_the_table_without_that_one_conversion():
+    """1227-202941-3645: the prices before the conversion were promised beside the answer, and
+    nothing could give them back."""
+    from logos_dataset.steps import apply_recipe, as_recorded
+
+    frame = pd.DataFrame({"w": [60000.0, -1.0, 55.0], "h": [1.0, 2.0, 3000.0], "y": [1, 0, 1]})
+    recipe = [
+        {"kind": "to_missing", "step_class": "outcome", "columns": ["w"],
+         "params": {"below": 0, "reason": "invalid"}},
+        {"kind": "convert_units", "step_class": "outcome", "columns": ["w"],
+         "params": {"factor": 0.001, "above": 1000}},
+        {"kind": "convert_units", "step_class": "deterministic", "columns": ["h"],
+         "params": {"factor": 0.001, "above": 1000}},
+    ]  # fmt: skip
+    raw = as_recorded(frame, recipe, ["w"], "w")
+    assert raw["w"].tolist()[::2] == [60000.0, 55.0] and pd.isna(raw["w"][1])
+    assert raw["h"].tolist() == apply_recipe(frame, recipe, ["w"])["h"].tolist() == [1, 2, 3]
+    # emptied or cut by the converted value: neither as recorded nor converted
+    late = {"step_class": "outcome", "columns": ["w"]}
+    for rests in ({"kind": "to_missing", "params": {"above": 100, "reason": "invalid"}, **late},
+                  {"kind": "clip", "params": {"upper": 100}, **late}):
+        assert as_recorded(frame, [*recipe, rests], ["w"], "w") is None
+    # rows kept by the converted value: the table as recorded is no longer the same rows
+    dropped = {"kind": "drop_duplicates", "step_class": "deterministic", "columns": ["w"],
+               "params": {}}  # fmt: skip
+    twice = pd.DataFrame({"w": [60000.0, 60.0, 5.0], "y": [1, 1, 0]})
+    assert as_recorded(twice, [{**recipe[1], "step_class": "deterministic"}, dropped], ["y"],
+                       "w") is None  # fmt: skip
+
+
+def test_a_code_emptied_does_not_come_back_through_a_conversion():
+    """1228-091137-492a: 99 was approved as no result; a 990 among the rows kept aside became 99
+    once divided by ten, and that one cell decided the confirmed range."""
+    from logos_dataset.steps import apply_recipe, as_recorded
+
+    frame = pd.DataFrame({"w": [99.0, 990.0, 35.0, 4.1, 999000.0], "y": [1, 0, 1, 0, 1]})
+    own = {"step_class": "outcome", "columns": ["w"]}
+    emptied = {"kind": "to_missing", "params": {"values": [99], "reason": "invalid"}, **own}
+    tens = {"kind": "convert_units", "params": {"factor": 0.1, "above": 10}, **own}
+    clean = apply_recipe(frame, [emptied, tens], ["w"])["w"]
+    assert clean.isna().tolist() == [True, True, False, False, False]
+    assert clean.tolist()[2:4] == [3.5, 4.1]
+    assert as_recorded(frame, [emptied, tens], ["w"], "w")["w"].tolist()[1:4] == [990, 35, 4.1]
+    # a whole column in another unit: its numbers are no longer those the code was said of
+    whole = {**tens, "params": {"factor": 0.1}}
+    assert apply_recipe(frame, [emptied, whole], ["w"])["w"][1] == 99
+    # a value that is in its place once converted is a measurement, whatever code it looks like
+    marks = pd.DataFrame({"w": [9.0, 90.0, 990.0, 7.0], "y": [1, 0, 1, 0]})
+    nine = {**emptied, "params": {"values": [9, 99], "reason": "invalid"}}
+    assert apply_recipe(marks, [nine, tens], ["w"])["w"].fillna(-1).tolist() == [-1, 9, -1, 7]
+    assert as_recorded(marks, [nine, tens], ["w"], "w")["w"].tolist()[1:] == [90, 990, 7]
+    # the product of a conversion is not always written like the code
+    for code, factor in ((-999, 0.001), (99, 0.01), (-99, 0.0254), (999, 2.2)):
+        many = pd.DataFrame({"w": [code / factor, 1.0], "y": [0, 1]})
+        side = {"below": -20} if code < 0 else {"above": 20}
+        steps = [{**emptied, "params": {"values": [code], "reason": "invalid"}},
+                 {**tens, "params": {"factor": factor, **side}}]  # fmt: skip
+        assert apply_recipe(many, steps, ["w"])["w"].isna().tolist() == [True, False], code
+
+
 def test_values_of_the_outcome_wrong_by_another_column_are_emptied_there_alone(tmp_path):
     """As in the newcomer's trial of 2026-12-27: the owner names the wrong prices by the weight of
     the stone, and a large stone may cost as much."""

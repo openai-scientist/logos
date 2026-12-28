@@ -65,10 +65,6 @@ async def test_a_change_of_a_threshold_is_recorded_and_marks_what_it_made_stale(
             headers=s.headers,
         )
         assert below.status_code == 409 and "integrity rule" in below.text
-        silent = await client.post(
-            f"{base}/params", json={"field": "min_cell", "value": 10}, headers=s.headers
-        )
-        assert silent.status_code == 422
 
         changed = await client.post(
             f"{base}/params",

@@ -6,9 +6,12 @@ its hash is in ``splits.json``). A package made before the table was put in it n
 For each run it takes the rows ``splits.json`` gives that run,
 writes them with the run's plan and code in an empty folder, runs the platform's harness and
 scorer (``code/platform/``) as the platform did, and compares every number with the frozen
-result in ``results/``. It needs the packages the harness imports (pandas, pyarrow,
-scikit-learn, statsmodels, SciPy); another version of them may change a digit, so a difference
-is printed with both values. It exits 0 only when every number agrees.
+result in ``results/``; the checks beside the plan (``forks/``) run again the same way. One of
+them reads a column as it was recorded, before its unit was changed: that column is not in the
+package, so it runs only by its name and on a table that holds it. It needs the packages the
+harness imports (pandas, pyarrow, scikit-learn, statsmodels, SciPy); another version of them may
+change a digit, so a difference is printed with both values. It exits 0 only when every number it
+ran again agrees.
 
 Two numbers agree when ``|then - now| <= absolute + relative * size`` (``TOLERANCE``, by kind
 of number); ``size`` is the number itself, or for a difference of two scores the larger of the
@@ -143,7 +146,8 @@ def main(argv: list[str]) -> int:
     here = Path(__file__).resolve().parent
     splits = json.loads((here / "splits.json").read_text("utf-8"))
     enclosed = (here / splits["table"]).resolve() if splits.get("table") else None
-    if enclosed and (not argv or argv[0] in splits["runs"]):
+    known = splits["runs"] | (splits.get("forks") or {})
+    if enclosed and (not argv or argv[0] in known):
         argv = [str(enclosed), *argv]
     if not argv:
         print(__doc__)
@@ -153,25 +157,40 @@ def main(argv: list[str]) -> int:
     if len(table) != splits["rows"]:
         print(f"the table has {len(table)} rows; the plan was locked on {splits['rows']}")
         return 2
+    clean = path == enclosed or (
+        hashlib.sha256(path.read_bytes()).hexdigest() == splits.get("clean_sha256")
+    )
     if path.suffix != ".parquet":
         print("read from text: a column may get another type than the plan's; Parquet keeps them")
-    elif path != enclosed and (
-        hashlib.sha256(path.read_bytes()).hexdigest() != splits.get("clean_sha256")
-    ):
+    elif not clean:
         print(
             "This is not the table the plan was locked on: its sha256 is not the one in "
             "splits.json. A number that differs below may come from the table, not the method.",
             flush=True,
         )
     wrong = 0
-    for name in argv[1:] or sorted(splits["runs"]):
-        run = splits["runs"][name]
+    for name in argv[1:] or [*sorted(splits["runs"]), *sorted(splits.get("forks") or {})]:
+        run = known[name]
+        if run.get("as_recorded") and (clean or not argv[1:]):
+            print(
+                f"{name}: NOT RUN: it reads {run['as_recorded']} as it was recorded, which is "
+                "not in this package. Ask whoever holds the data as first read for the clean "
+                "table without that change of unit, then: python rerun.py <that table> "
+                f'"{name}"'
+            )
+            continue
+        if name in splits["runs"]:
+            result = json.loads((here / "results" / f"{name}.json").read_text("utf-8"))
+            plan = json.loads((here / "plans" / f"{name}.json").read_text("utf-8"))
+        else:
+            held = json.loads((here / "forks" / f"{name}.json").read_text("utf-8"))
+            result, plan = held["result"], held["plan"]
         with tempfile.TemporaryDirectory() as folder:
             to = Path(folder)
             for script in ("harness.py", "score.py"):
                 shutil.copy(here / "code" / "platform" / script, to / script)
-            shutil.copy(here / "code" / f"{run['design']}.py", to / "runfn.py")
-            shutil.copy(here / "plans" / f"{name}.json", to / "plan.json")
+            shutil.copy(here / "code" / f"{run.get('code') or run['design']}.py", to / "runfn.py")
+            (to / "plan.json").write_text(json.dumps(plan), "utf-8")
             rows = table.iloc[rows_of(run, splits)][run["columns"]].reset_index(drop=True)
             # a column blank in the unopened rows was read as another type: here it has its own
             blank = {c: t for c, t in (splits.get("blank") or {}).items() if c in rows}
@@ -183,13 +202,14 @@ def main(argv: list[str]) -> int:
                     print(f"{name}: {script} stopped\n{done.stderr.decode('utf-8', 'replace')}")
                     return 1
             scores = json.loads((to / "scores.json").read_text("utf-8"))
-        result = json.loads((here / "results" / f"{name}.json").read_text("utf-8"))
-        plan = json.loads((here / "plans" / f"{name}.json").read_text("utf-8"))
         found = differences(result, scores, float(plan.get("alpha") or 0.05))
         wrong += bool(found)
         print(f"{name}: " + ("the same numbers" if not found else "DIFFERENT"))
         for line in found:
             print(f"  {line}")
+    held = {p.stem for p in (here / "forks").glob("*.json")} if not argv[1:] else set()
+    for name in sorted(held - set(known)):
+        print(f"{name}: NOT RUN: the package does not say which rows it read")
     return 1 if wrong else 0
 
 

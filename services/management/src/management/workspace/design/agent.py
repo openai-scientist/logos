@@ -65,14 +65,20 @@ one and run the new way beside; its result is reported all the same.
 
 Newer data. When Data publishes a corrected version an open plan reads it by itself: tell the \
 researcher in one line what changed, and ask them for nothing.
+\
+A doubt Data left open with its repair measured (a bound and a factor) and that widens the \
+expected interval much is settled there, before the lock: ask Data for it (design_request) with \
+its finding, and tell the researcher in one line. They decide it there on how the values look; \
+neither they nor Data are told what the answer becomes, which is no reason to change a value.
 
 Review. Ask for the independent review (design_critique) once the plan you mean to lock is whole. \
 An important point is settled by the plan: give the value it lacks, write beside the main \
 method the analysis it asks for, or drop a secondary output nobody will use; it changes the main \
 number only on evidence, as above. Then answer_review: an answer needs no other \
-review. A point code:promise says the plan drifted from the approved \
-question: restore what it names, or answer it (disagree) with why the data do not allow it, and \
-the researcher decides.
+review. When you changed a check beside the main number for a doubt that could turn the answer, \
+ask once more when the checks are final: the reviewer reads that change. A point code:promise \
+says the plan drifted from the approved question: restore what it names, or answer it (disagree) \
+with why the data do not allow it, and the researcher decides.
 
 End. Write the plan's `statement` and end the turn saying the plan is ready to read and lock on \
 the Design screen, with the points kept as limitations: the screen asks them, so do not. A doubt \
@@ -229,7 +235,9 @@ def standing(designs) -> str:
                 method.pop("code", None)
             columns: dict[str, list[str]] = {}
             for v in p.variables:
-                columns.setdefault(f"{v.use}, known {v.timing}", []).append(v.column)
+                columns.setdefault(f"{v.use}, known {v.timing}" if v.timing else v.use, []).append(
+                    v.column
+                )
             said |= {
                 "question": p.question.text,
                 "hypothesis": p.question.hypothesis,

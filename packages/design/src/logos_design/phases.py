@@ -88,11 +88,35 @@ PROBLEM_EXIT = {
 }
 
 
+#: What each phase is worth to the study, in the words a newcomer reads.
+VALUES: dict[str, str] = {
+    "estimand": "Says whose difference is measured, at what moment and in which direction, so "
+    "that the number answers the question that was asked.",
+    "analysis": "Picks a way to compute the answer whose assumptions these data can bear, and "
+    "says them.",
+    "decision": "Fixes before any result what size would matter and how the answer will be "
+    "read, so that the result cannot choose its own rule.",
+    "robustness": "Finds what else could give the same result, and runs the checks that would "
+    "come out differently if it did.",
+    "dry_run": "Runs the whole plan on made-up results, so that a fault shows before the real "
+    "ones are seen.",
+    "lock": "Has the plan attacked by a reader who did not write it, then fixes it: what "
+    "changes later is told as a change.",
+}
+#: What a newcomer can try before the answer (``Phase.ask``).
+ASKS: dict[str, str] = {
+    "robustness": "Before a check runs: which rows or which assumption does it change, and is "
+    "that what is in doubt? One that leaves those rows in place says nothing about "
+    "them.",
+}
+
+
 def _phase(key, name, tools, minimum, additional="", integrity="") -> Phase:
     return Phase(
         key,
         name,
-        value=f"Complete the {name.lower()} evidence for the design family.",
+        value=VALUES[key],
+        ask=ASKS.get(key, ""),
         roles=Roles(
             code="checks each design against its record",
             agent="prepares the design and explains the evidence",

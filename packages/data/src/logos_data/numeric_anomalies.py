@@ -188,6 +188,35 @@ def _power(ratio: float, p: Params) -> int | None:
     return power
 
 
+def _usual(logs: pd.Series, numbers: pd.DataFrame, ranks: pd.DataFrame) -> tuple[Any, pd.Series]:
+    """The usual value of the rows like each row, as a logarithm: like on the one of ``numbers``
+    the column goes with most (by their ``ranks``), read in twenty parts; of the whole column when
+    there is none."""
+    known = ranks.loc[logs.index]
+    known = known.loc[:, known.nunique() > 2]
+    goes = known.corrwith(logs.rank()).abs().dropna()
+    if goes.empty:
+        return None, pd.Series(float(logs.median()), index=logs.index)
+    like = goes.idxmax()
+    by = numbers.loc[logs.index, like]
+    cuts = np.unique(by.quantile(np.arange(1, 20) / 20))
+    part = pd.Series(np.searchsorted(cuts, by), index=by.index).where(by.notna(), -1)
+    return like, logs.groupby(part).transform("median")
+
+
+def _parted(moved: pd.Series, rest: pd.Series, side: str) -> tuple[float, int, int]:
+    """The bound that parts the two groups best, how many of the moved rows it leaves among the
+    others, and how many of the others it takes with them."""
+    high, low = (moved, rest) if side == "above" else (rest, moved)
+    values = np.unique(np.concatenate([high, low]))
+    highs = np.searchsorted(np.sort(high), values[:-1], side="right")
+    lows = len(low) - np.searchsorted(np.sort(low), values[:-1], side="right")
+    at = int(np.argmin(highs + lows))
+    missed, taken = (highs, lows) if side == "above" else (lows, highs)
+    bound = math.sqrt(values[at] * values[at + 1])
+    return bound, int(missed[at]), int(taken[at])
+
+
 def scaled_rows(
     frame: pd.DataFrame,
     numeric: Sequence[str],
@@ -196,72 +225,91 @@ def scaled_rows(
     min_cell: int,
     max_columns: int,
     *,
+    others: Sequence[str] = (),
     p: Params | None = None,
 ) -> list[dict[str, Any]]:
     """Rows of a positive numeric column recorded in another unit, with no column that names
-    them: the values more than ``distance`` robust spreads of the column's logarithm above (or
-    below) its median, when at least ``min_cell`` rows and ``min_cell`` distinct values sit there
-    (one repeated value is a code, not a unit), the ratio of their median to the rest's lies
-    within ``scale_tolerance`` of a power of ten, and once divided by it their median falls in
-    the middle half of the rest (between its quartiles): grams among kilograms, thousands among
-    units. ``bound`` lies between the two groups, for a conversion of the values past it;
-    ``power`` is the factor; ``edges``: the last value of the rest and the first of the moved rows,
-    with no row between; ``back_median``: the moved rows' median brought back by ``power``,
-    within ``quartiles``, those of the rest."""
+    them. Each value is read as a ratio to a usual one: the column's own, and where that shows
+    nothing the one of the rows alike on ``others`` (``_usual``), since a small thing written in
+    a small unit need not be far out in the whole column. Another unit leaves a gap: the rows
+    are those past the widest one of their side that enough rows lie past (``min_cell``, or
+    ``min_code_share`` of the column when that is more), wider than the column's robust spread
+    and than ``scale_gap`` of the factor (as logarithms): the far rows of a long tail lie apart
+    too, but not by a part of the factor they happen to be at. Their median lies more than
+    ``distance`` spreads out, within ``scale_tolerance`` of a power of ten, and once divided by
+    it in the middle half of the rest; ``min_cell`` distinct values sit there (one repeated
+    value is a code, not a unit): grams among kilograms, thousands among units. A tail of real
+    values goes on.
+    ``like``: the column that says which rows are alike, None when each was read beside the whole
+    column; ``power``: the factor; ``bound``: the value that parts the two groups best, for a
+    conversion of those past it, which misses ``n_missed`` of them and takes ``n_taken`` others;
+    ``edges``: the ratio of the last of the rest and of the first of the moved; ``rows``: the index
+    of the moved, for whoever follows them through a cleaning, never told."""
     p = p or Params()
     found: list[dict[str, Any]] = []
+    beside_them = [c for c in others if c in frame.columns]
+    measures = frame[beside_them].apply(pd.to_numeric, errors="coerce").astype("float64")
+    ranks = measures.rank()
     for column in list(numeric)[:max_columns]:
         if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
             continue
         numbers = _without_codes(frame[column], _declared_numbers(declared.get(column, [])), p)
-        positive = numbers[numbers > 0]
+        positive = numbers[numbers > 0].astype("float64")
         if len(positive) < p.near_copy_rows:
             continue
         logs = np.log10(positive)
-        far = _far_from_median(logs, distance)
-        for side, rows in (
-            ("above", far & (logs > logs.median())),
-            ("below", far & (logs < logs.median())),
-        ):
-            moved, rest = positive[rows], positive[~far]
-            if len(moved) < min_cell or moved.nunique() < min_cell or len(rest) < min_cell:
-                continue
-            high, low = (moved, rest) if side == "above" else (rest, moved)
-            power = _power(float(high.median() / low.median()), p)
-            if power is None:
-                continue
-            back = (
-                float(moved.median()) / power if side == "above" else float(moved.median()) * power
-            )
-            q1, q3 = (float(q) for q in rest.quantile([0.25, 0.75]))
-            if not q1 <= back <= q3:
-                continue
-            # another unit leaves a gap; a tail of real values goes on: the gap between the two
-            # groups is the widest of the column, or they are one tail
-            ordered = np.sort(logs.to_numpy())
-            steps = np.diff(ordered)
-            # the step from the last of the rest to the first of the moved rows, read in place
-            edge = float(np.log10(rest.max() if side == "above" else moved.max()))
-            at = int(np.searchsorted(ordered, edge, side="right")) - 1
-            if steps[at] < steps.max():
-                continue
-            # the last value of the rest and the first of the moved rows: no row lies between
-            edges = (
-                (float(rest.max()), float(moved.min()))
-                if side == "above"
-                else (float(rest.min()), float(moved.max()))
-            )
-            found.append(
-                {
-                    "column": str(column),
-                    "side": side,
-                    "n_rows": int(len(moved)),
-                    "n_filled": int(len(numbers)),
-                    "power": power,
-                    "bound": float(f"{math.sqrt(edges[0] * edges[1]):.6g}"),
-                    "edges": [float(f"{e:.6g}") for e in edges],
-                    "back_median": float(f"{back:.6g}"),
-                    "quartiles": [float(f"{q1:.6g}"), float(f"{q3:.6g}")],
-                }
-            )
+        # a few odd rows are no unit: the share that makes a pile of one value a code
+        enough = max(min_cell, math.ceil(p.min_code_share * len(positive)))
+        whole = pd.Series(float(logs.median()), index=logs.index)
+        like, usual = _usual(logs, measures, ranks.drop(columns=column, errors="ignore"))
+        for side in ("above", "below"):
+            for by, middle in ((None, whole), *(((like, usual),) if like is not None else ())):
+                item = _moved(positive, logs - middle, side, distance, enough, p)
+                if item is None:
+                    continue
+                found.append({"column": str(column), "side": side, "like": by,
+                              "n_filled": int(len(numbers)), **item})  # fmt: skip
+                break
     return found
+
+
+def _moved(
+    positive: pd.Series, beside: pd.Series, side: str, distance: float, min_cell: int, p: Params
+) -> dict[str, Any] | None:
+    """The rows of ``positive`` past the widest gap of ``beside`` (each value's distance from its
+    usual one, as a logarithm) on one side, when they read as another unit: see ``scaled_rows``."""
+    sign = 1 if side == "above" else -1
+    out = np.sort(sign * (beside - float(beside.median())).to_numpy())
+    out = out[out >= 0]
+    # a gap with fewer than min_cell rows past it is a stray value's
+    steps = np.diff(out)[: max(len(out) - min_cell, 0)]
+    spread = _spread(beside)
+    if not len(steps) or spread <= 0:
+        return None
+    at = int(np.argmax(steps))
+    past = sign * (beside - float(beside.median())) > (out[at] + out[at + 1]) / 2
+    moved, rest = beside[past], beside[~past]
+    if abs(float(moved.median() - beside.median())) <= distance * spread:
+        return None
+    if positive[past].nunique() < p.min_cell or len(rest) < min_cell:
+        return None
+    times = 10 ** (sign * float(moved.median() - rest.median()))
+    power = _power(times, p)
+    if power is None or steps[at] <= max(spread, p.scale_gap * math.log10(power)):
+        return None
+    q1, q3 = (float(q) for q in rest.quantile([0.25, 0.75]))
+    if not q1 <= float(moved.median()) - sign * math.log10(power) <= q3:
+        return None
+    bound, missed, taken = _parted(positive[past], positive[~past], side)
+    if 2 * missed > len(moved):  # the bound marks other rows than these
+        return None
+    return {
+        "n_rows": int(len(moved)),
+        "power": power,
+        "times": float(f"{times:.3g}"),
+        "bound": float(f"{bound:.6g}"),
+        "n_missed": missed,
+        "n_taken": taken,
+        "edges": [float(f"{10 ** float(sign * e):.3g}") for e in (out[at], out[at + 1])],
+        "rows": moved.index,
+    }

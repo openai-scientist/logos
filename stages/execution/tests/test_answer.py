@@ -129,6 +129,16 @@ def test_how_many_more_rows_is_read_under_the_t_the_result_was_read_with():
     assert why["df"] == 4 and before < 0.8 <= chance
 
 
+def test_opened_rows_that_spread_unlike_the_open_ones_say_so_beside_the_missing_rows():
+    """1228-091137-492a: one 99 among 84 opened rows; the reading asked for 5093 times the data."""
+    p = _protocol()
+    lead, sealed = _read(p, 0.05, 0.01), _read(p, 0.014, 0.5, part="sealed")
+    [why] = _answer(p, lead, sealed)["causes"]
+    assert why["spread_beside_open_rows"] == pytest.approx(50)  # both of 100 rows
+    [alone] = _answer(p, sealed)["causes"]
+    assert "spread_beside_open_rows" not in alone
+
+
 def test_rows_already_opened_confirm_nothing_a_second_time():
     p = _protocol()  # they were closed when the plan was locked
     lead = _read(p, 0.05, 0.01)

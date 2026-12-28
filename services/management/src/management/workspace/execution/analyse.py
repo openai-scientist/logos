@@ -44,7 +44,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
-from logos_data.cells import is_class, main_unit, together, unit_codes
+from logos_data.cells import ids, is_class, main_unit, together, unit_codes, unit_columns
 from logos_design import check
 from logos_design.runfn import NO_PREPROCESSING
 from logos_design.standard import alpha_of
@@ -75,7 +75,7 @@ RESULTS_READ = "logos:results_read "
 
 PRELUDE = (
     "\n"
-    + "\n\n".join(map(getsource, (is_class, together, unit_codes, main_unit)))
+    + "\n\n".join(map(getsource, (is_class, together, ids, unit_columns, unit_codes, main_unit)))
     + """
 import io
 import json
@@ -201,12 +201,11 @@ def folds(config):
                          "y": truth, "p": got["value"].to_numpy()}, index=at)
 
 
-units = (
-    pd.Series((lambda codes: codes[main_unit(codes)])(unit_codes(table, plan["group_by"])),
-              index=table.index)
-    if plan.get("group_by") and set(plan["group_by"]) <= set(table.columns)
-    else pd.Series(np.arange(len(table)), index=table.index)
-)
+units = pd.Series(np.arange(len(table)), index=table.index)
+if plan.get("group_by") and set(plan["group_by"]) <= set(table.columns):
+    _named = unit_columns(table, plan["group_by"], plan.get("group_together"))
+    _codes = unit_codes(_named, list(_named))
+    units = pd.Series(_codes[main_unit(_codes)], index=table.index)
 
 
 _intervals = []
@@ -728,12 +727,11 @@ async def analyse(
     hidden = await service.concealed(
         app_state, protocol, UUID(member["data_workspace_id"]), Actor("user", user_id, "execution")
     )
+    leaking = protocol.data.leaking()
     beside = [
         c.name
         for c in protocol.data.columns
-        if not (c.forbidden or c.measured_after_outcome)
-        and c.name in whole.columns
-        and c.name not in hidden
+        if c.name not in leaking and c.name in whole.columns and c.name not in hidden
     ]
     seen, _, wide = await run_in_threadpool(
         service._table, protocol, part, whole, development, beside

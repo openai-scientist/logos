@@ -519,9 +519,8 @@ class Exploration:
     ) -> Pattern:
         """The pattern's place in the registry of candidates, as a new version of it. Every
         status but ``pending`` gives its reason and evidence of the record; ``duplicate`` names
-        the pattern it repeats; ``relevant`` and ``opportunity`` need the pattern checked against
-        chance first (a p value does not make it relevant, nor its absence irrelevant: the
-        reason says what it means in practice)."""
+        the pattern it repeats. No status changes the pattern's claim: one never checked against
+        chance stays "exploratory, not corrected" wherever it is shown."""
         # the id of any version of the pattern names it: its latest version is assessed
         every = [p for p in self.record.items(Pattern) if self.version.id in p.based_on]
         pattern = next((p for p in self.patterns() if pattern_id in lineage(p, every)), None)
@@ -546,14 +545,6 @@ class Exploration:
                 raise ExploreRefused("no_original", "a duplicate names the pattern it repeats")
         elif duplicate_of is not None:
             raise ExploreRefused("no_original", "only a duplicate names another pattern")
-        if status in ("relevant", "opportunity") and pattern.claim == "exploratory_uncorrected":
-            raise ExploreRefused(
-                "unchecked",
-                f"{pattern.id} rests on {pattern.run}, which gives no p value: check it against "
-                "chance (data_mine with method code, or a run of your own that prints "
-                '{"tests": [{"p_value": ...}]}), then give that run as p_values_run, before '
-                "calling it relevant or an opportunity",
-            )
         return self._append(
             _next(pattern, status=status, status_reason=reason.strip() or None,
                   status_evidence=list(evidence), duplicate_of=duplicate_of)
@@ -563,16 +554,10 @@ class Exploration:
         self, run: str, challenge: str | None, by_run: str | None, stands: str | None
     ) -> Run | None:
         """The run that tried another explanation of a pattern: another run than the
-        pattern's, and one that read the outcome when the pattern did."""
-        given = [(challenge or "").strip(), by_run, stands]
-        if not any(given):
+        pattern's, and one that read the outcome when the pattern did. None when a part of the
+        challenge is missing: the pattern then counts as not challenged."""
+        if not (challenge or "").strip() or not by_run or stands not in STANDS:
             return None
-        if not all(given) or stands not in STANDS:
-            raise ExploreRefused(
-                "challenge_incomplete",
-                "a challenge is the other explanation tried with what came out, its run, and what "
-                f"is left of the pattern: one of {', '.join(STANDS)}",
-            )
         tried = self.run(by_run)
         if tried.id == run:
             raise ExploreRefused(

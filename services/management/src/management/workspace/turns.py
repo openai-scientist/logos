@@ -604,12 +604,11 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
             raise Refused(f"{object_id} has no version {version}: read it without a version")
         if row.object_kind == "question.proposedsources":
             raise Refused("Approve the proposed papers before citing them as evidence.")
+        earlier = False
         if context.kind == "question" and row.workspace_id == context.workspace_id:
             workspace = await db.get(Workspace, context.workspace_id)
             run = await intake.current(db, workspace)
-            if run is not None and row.seq <= run.since:
-                raise Refused("This object was produced outside the current Research Run: read "
-                              "what this Run made or was given.")  # fmt: skip
+            earlier = run is not None and row.seq <= run.since
         data = row.payload.get("data", {})
         if context.kind == "data":  # an item on a column of personal data: what it is, no more
             workspace = await db.get(Workspace, context.workspace_id)
@@ -645,6 +644,9 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
             data = _said_once(data)
         if context.role == Role.CRITIC:
             data = for_a_critic(data)
+        if earlier:
+            data = {"from_an_earlier_run": "made before this Research Run: it may be out of date, "
+                    "so do not cite it as this Run's work", **data}  # fmt: skip
         return data, objects.ref(row.object_kind, object_id, version)
 
     async def reading(

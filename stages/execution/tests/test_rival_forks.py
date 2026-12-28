@@ -38,6 +38,14 @@ def test_a_rival_check_is_the_plan_with_its_one_change():
     assert control.kind == "agent"
 
 
+def test_the_values_as_recorded_run_the_same_plan_on_another_table():
+    p = _protocol(**{"as_recorded:y": {"as_recorded": "y"}})
+    (raw,) = variants(p)
+    plan = {"groups": GROUPS, "adjust_for": ["age"]}
+    assert (raw.kind, raw.as_recorded, raw.reads) == ("run", "y", [])
+    assert plan_of(p, raw, plan) == {**plan, "fork": "as_recorded:y"}
+
+
 def _planned(check, *, sesoi=1.0):
     p = _protocol(r1=check)
     p.analysis = N(rule=comparison(sesoi=sesoi, higher_is_better=True, compared="A", reference="B",

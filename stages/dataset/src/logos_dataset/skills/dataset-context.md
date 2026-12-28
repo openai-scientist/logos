@@ -72,11 +72,15 @@ the range did not foresee, a code) for the decision that follows.
 
 ## Rows in another unit
 
-A `unit_scale` finding is a measurement of the rows, not a guess: the factor is `power`, and
-`bound` lies between the two groups. Check it in the sandbox (the rows past the bound, divided by the factor, fall among the
-others); then the repair is `convert_units` on the column with `factor` 1/`power` and `above` (or
-`below`) the bound. A rate that is truly that far apart reads as a real value only with a source
-that says so.
+A `unit_scale` finding is a measurement, not a guess: each value was read beside the column's usual
+one, or beside that of the rows alike on `like`. `power` is the factor, and `bound` parts the two
+groups best: past it lie all of them but `n_missed`, with `n_taken` that are not. The repair is
+`convert_units` on the column with `factor` 1/`power` and `above` (or `below`) the bound; where many
+are missed, one bound cannot repair the column, and that is said. It changes what those cells mean,
+so the person decides, on the card of the step: propose it, its reason showing a few of the rows
+beside ordinary ones and the average as it is and once converted. Few people hold a receipt: the
+measurement, with their word where they gave one, is a reason to convert, written as just that.
+Where they refuse, the values stay, the finding is `kept`, and the plan shows the answer both ways.
 
 Sources: Gebru et al. 2021, "Datasheets for Datasets", CACM 64(12); Pushkarna et al. 2022, "Data
 Cards", FAccT.

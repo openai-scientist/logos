@@ -14,7 +14,8 @@ from logos_design import own
 from logos_design.critique import SHOWN
 from logos_design.export import MOST_UNLIKE, _grid, _pairs, _plain, _section, balance_grid
 from logos_design.model import Protocol, RivalCheck
-from logos_design.parts import drawn, not_in_main, other_metric
+from logos_design.parts import drawn, not_in_main, same_unit
+from logos_design.phases import PLAN
 from logos_design.standard import standard_of
 
 _LABELS = {
@@ -97,6 +98,7 @@ def _rival(p: Protocol, c: RivalCheck) -> str:
         "restrict": f"compare again on the rows where {rows}",
         "negative_control_outcome": f"look at {c.column}, which should not differ",
         "model": f"compare with {c.arm and _arm(p, c.arm)}",
+        "none": f"not tried: {(c.why_not or 'no reason given').rstrip('.')}",
     }
     return f"“{said}”: {does[c.kind]}"
 
@@ -168,8 +170,10 @@ def _details(p: Protocol) -> list[tuple[str, str, str, list[str]]]:
     """The long lists: the id and title of each, the line that counts it, and its items."""
     items = p.critique.items if p.critique is not None else []
     rivals = [r.statement for r in p.rivals if not r.testable]
-    limits = [r.asked for r in p.received if r.state == "limit" and r.kind != "rival"]
-    limits += p.ceiling.conditions
+    limits = [f"{r.asked}: {r.plan}" if r.kind == "confounder" else r.asked
+              for r in p.received if r.state == "limit" and r.kind != "rival"]  # fmt: skip
+    told = {r.statement for r in p.rivals}  # a doubt about the data is among the explanations
+    limits += [x for x in p.ceiling.conditions if x not in told]
     remarks = [
         i.text
         for i in items
@@ -286,10 +290,12 @@ def brief(
     accepted: Sequence[str] = (),
     whys: Mapping[str, str] | None = None,
     size_from: str | None = None,
+    locked: bool = False,
 ) -> dict[str, Any]:
     """The page. ``alone`` and ``accepted``: the fields the assistant set with nobody asked, and
     those it proposed and the researcher approved; ``whys``: its reason for each; ``size_from``:
-    where the size that matters came from, when it is the question's own."""
+    where the size that matters came from, when it is the question's own; ``locked``: nothing
+    is left to try before a lock."""
     p, d = protocol, protocol.decisions
     held, more = ", ".join(p.adjust_for[:6]), len(p.adjust_for) - 6
     held += f" and {more} more (named in the full plan)" if more > 0 else ""
@@ -303,7 +309,9 @@ def brief(
     if d.sesoi is not None:
         source = "; ".join(x for x in (size_from, d.sesoi_source) if x)
         asked = (p.question.hypothesis or {}).get("asked") or {}
-        same = asked.get("sesoi") == d.sesoi and not other_metric(asked, d, standard_of(p))
+        same = asked.get("sesoi") == d.sesoi and (
+            same_unit(asked.get("sesoi_unit"), d.primary_metric) is not False
+        )
         unit = asked.get("sesoi_unit") if same else None
         size = f"{d.sesoi:g}" + (f" {unit}" if unit else "") + (f" ({source})" if source else "")
         does.append(("Smallest difference that matters", size))
@@ -314,7 +322,7 @@ def brief(
             summary = summary.replace(", ".join(p.adjust_for), held)
         does += [("Works out", summary), ("Speaks for", p.estimand.population)]
     for r in p.received:  # both texts, for the person to compare
-        if r.kind in ("population", "answered_when") and r.state == "stated" and r.plan:
+        if r.kind in ("population", "answered_when", "size") and r.state == "stated" and r.plan:
             what = _asked_of(r.kind)
             does += [(f"{what}: the question", r.asked), (f"{what}: the plan", r.plan)]
     rows = [(_LABELS["level"], _LEVEL[p.level])]
@@ -365,6 +373,8 @@ def brief(
         _section("balance", "How unlike the two groups are",
                  *([{"type": "text", "text": p.balance.text}, *first] if first else [])),
         _section("reads", "What would change the answer", {"type": "list", "items": reads}),
+        _section("try", "Before you lock it",
+                 *([] if locked else [{"type": "text", "text": PLAN.to_try("robustness")}])),
         _section("unsure", "Weak points", {"type": "list", "items": unsure[:WEAK_POINTS]}),
         _section(
             "lock",

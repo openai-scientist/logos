@@ -91,8 +91,9 @@ async def read(
                     told.append(
                         f"{len(now.hidden)} of {len(known)} columns are hidden from you "
                         "and from every computation as personal data, read from their names: "
-                        f"{', '.join(sorted(now.hidden)) or 'none'}. Tell the researcher which, "
-                        "and that they can change it on the dataset's page."
+                        f"{', '.join(sorted(now.hidden)) or 'none'}. Tell the researcher which. "
+                        "One the study needs is theirs to open: Data asks them on a card "
+                        "(data_open_columns)."
                     )
                     break
             else:

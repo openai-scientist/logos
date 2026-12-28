@@ -519,7 +519,7 @@ async def test_a_study_that_ends_at_data_has_one_review_and_one_that_goes_on_has
             assert f"{name}: not reviewed independently" in page["not_done"], page
     assert await _reviews(harness, ws) == 0
     assert contract["critic_review"]["state"] == "not_reviewed"
-    assert "not reviewed independently" in json.dumps(contract["limitations"])
+    assert "critique" in [x["kind"] for x in contract["limitations"]]
 
 
 async def test_a_failed_attempt_never_hides_the_review_before_it(harness: Harness, monkeypatch):

@@ -528,7 +528,7 @@ def _summary(item: Stored) -> str:
             chosen = f", chosen by {item.chosen_by}" if item.chosen_by else ""
             return f"Question ({item.family}, ceiling {item.ceiling}{chosen}): {item.text}"
         case Hypothesis():
-            return f"Hypothesis ({item.form}): {item.statement}"
+            return f"Hypothesis{f' ({item.form})' if item.form else ''}: {item.statement}"
         case Decision():
             return f"Decision at {item.stop} on {item.subject}: {item.choice}"
         case PhaseEntered():

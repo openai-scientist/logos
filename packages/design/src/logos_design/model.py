@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from logos_data.statements import NAMES_A_UNIT
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logos_design.standard import ALPHA
@@ -81,6 +82,10 @@ class HandedRule(_Strict):
     value: Any = None
 
 
+def _names_a_unit(rule: HandedRule) -> bool:
+    return isinstance(rule.value, dict) and rule.value.get("why") == NAMES_A_UNIT
+
+
 class DataLimit(_Strict):
     """A limit the data version carries (handoff 1.3): a criterion not met when the study moved
     on, a finding kept as it is by decision, a check that could not run. No columns: the whole
@@ -90,6 +95,9 @@ class DataLimit(_Strict):
     kind: str
     text: str
     columns: list[str] = []
+    #: the rows a doubt is about, when its finding says it: those that meet every condition of any
+    #: one list
+    rows: list[list[RowFilter]] | None = Field(default=None, exclude_if=_none)
 
 
 class Sealed(_Strict):
@@ -113,6 +121,21 @@ class Unmet(_Strict):
 
     name: str
     why: str
+
+
+class Converted(_Strict):
+    """A column the data stage changed the unit of on some rows only: those past a bound."""
+
+    column: str
+    factor: float
+    above: float | None = Field(default=None, exclude_if=_none)
+    below: float | None = Field(default=None, exclude_if=_none)
+
+    def said(self) -> str:
+        """Which rows, as a reader knows them."""
+        past = [f"{word} {v:,g}" for word, v in (("above", self.above), ("below", self.below))
+                if v is not None]  # fmt: skip
+        return f"the {self.column} values {' and '.join(past)}"
 
 
 SealedState = Literal["unseen", "read_with_every_row", "opened"]
@@ -145,6 +168,7 @@ class DataFacts(_Strict):
     sealed: Sealed | None = None
     looks: list[LookFact] = []
     limitations: list[DataLimit] = Field(default=[], exclude_if=_empty)
+    converted: list[Converted] = Field(default=[], exclude_if=_empty)
     #: the conditions of the confirmation level the data stage did not meet (handoff readiness)
     unmet: list[Unmet] = Field(default=[], exclude_if=_empty)
     published: bool
@@ -154,6 +178,17 @@ class DataFacts(_Strict):
 
     def column(self, name: str) -> ColumnFact | None:
         return next((c for c in self.columns if c.name == name), None)
+
+    def leaking(self) -> set[str]:
+        """The columns no code of the study may read: every forbidden one but a name of the unit,
+        which is no predictor yet says which rows belong together."""
+        rules = [r for r in self.constraints if r.kind == "forbidden_column"]
+        names = {c for r in rules if _names_a_unit(r) for c in r.columns}
+        names -= {c for r in rules if not _names_a_unit(r) for c in r.columns}
+        return {
+            c.name for c in self.columns
+            if (c.forbidden or c.measured_after_outcome) and c.name not in names
+        }  # fmt: skip
 
     def sealed_state(self) -> SealedState | None:
         """Whether the outcome of the sealed rows was read, and how; None with no sealed rows. An
@@ -362,17 +397,20 @@ class SubgroupAnswer(_Strict):
 
 
 class RivalCheck(_Strict):
-    """How the plan tells one rival explanation apart: the main analysis with ``column`` held
-    equal (``adjust_for``), on the rows ``filter`` keeps (``restrict``), with ``column`` as an
-    outcome the exposure cannot change (``negative_control_outcome``), or against ``arm`` of the
-    matrix (``model``). ``rival``: the id or words of a rival the question named; other words add
-    a rival the design thought of."""
+    """How the plan tells one rival explanation, or one doubt about the data, apart: the main
+    analysis with ``column`` held equal (``adjust_for``), on the rows ``filter`` keeps
+    (``restrict``), with ``column`` as an outcome the exposure cannot change
+    (``negative_control_outcome``), or against ``arm`` of the matrix or a method of the design's own
+    beside it (``model``). ``none``: nothing is tried, and ``why_not`` says why, or what the person
+    answered. ``rival``: the id or words of one that was named; other words add one the design
+    thought of."""
 
     rival: str = Field(min_length=1)
-    kind: Literal["adjust_for", "restrict", "negative_control_outcome", "model"]
+    kind: Literal["adjust_for", "restrict", "negative_control_outcome", "model", "none"]
     column: str | None = Field(default=None, exclude_if=_none)
     filter: RowFilter | None = Field(default=None, exclude_if=_none)
     arm: str | None = Field(default=None, exclude_if=_none)
+    why_not: str | None = Field(default=None, min_length=3, exclude_if=_none)
 
 
 class OwnMethod(_Strict):
@@ -527,6 +565,9 @@ class Validation(_Strict):
     origins: int | None = None
     resamples: int | None = None
     group_by: list[str] = []
+    #: the columns of ``group_by`` name one unit together (a school and a pupil's number in it);
+    #: else each names a kind of unit of its own, and rows that share any of them are alike
+    group_together: bool = Field(default=False, exclude_if=_empty)
     time_by: list[str] = []
     sealed: bool = False
     blind: bool = False
@@ -731,7 +772,10 @@ class VariableRow(_Strict):
     column: str
     use: Literal["outcome", "group", "feature", "adjust", "split_key", "excluded", "unused"]
     role: str | None = None
-    timing: Literal["before", "after", "open", "unknown"] = "unknown"
+    #: against the exposure or the outcome; None for those two themselves
+    timing: Literal["before", "after", "open", "unknown"] | None = Field(
+        default=None, exclude_if=_none
+    )
     ground: str
     by: Literal["researcher", "data_stage", "standard"]
 
@@ -839,6 +883,13 @@ class Rival(_Strict):
     how: str
     id: str | None = Field(default=None, exclude_if=_none)
     why_not: str | None = Field(default=None, exclude_if=_none)
+    #: the analysis beside the main one that tells it apart, a method of the design's own among them
+    fork: str | None = Field(default=None, exclude_if=_none)
+    #: the open rows its check leaves out, and of how many: whether those are the rows in doubt is
+    #: for the reader to see
+    leaves_out: list[int] | None = Field(default=None, exclude_if=_none)
+    #: of the open rows in doubt on the column of its check, how many it leaves out, and of how many
+    in_doubt: list[int] | None = Field(default=None, exclude_if=_none)
 
 
 class Received(_Strict):

@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from logos_design.model import Protocol
+from logos_design.parts import AS_RECORDED
 from logos_design.standard import ALPHA, coverage, exact
 
 from logos_execution.answer import widened
@@ -375,7 +376,7 @@ def render(
         "whose interval lies within the margin can still be inconclusive.",
         "",
     ]
-    noted = [(r, x) for r in readings for x in r.notes]
+    noted = [(r, x) for r in readings for x in [*r.notes, *r.if_blanks_differ]]
     noted += [(r, x) for r in readings if r.units is not None and r.level == "exploration"
               for x in r.reasons]  # fmt: skip
     if noted:
@@ -611,9 +612,14 @@ def render(
         + "`code/` holds each "
         "design's run function and, under `code/platform/`, the harness and scorer every run "
         "used; `plans/` what each run was told to do; `splits.json` which rows of the data "
-        f"version each run read, so `python rerun.py{given}` runs the main runs again and "
-        "compares each model's score, each difference by fold and each bootstrap interval; it "
-        "does not run `forks/` (the other analyses' results) or `analyses/` again. Two numbers "
+        f"version each run read, so `python rerun.py{given}` runs the main runs and "
+        "the checks beside the plan (`forks/`) again and compares each model's score, each "
+        "difference by fold and each bootstrap interval; it does not run `analyses/` again"
+        + (". The check with a column as it was recorded needs a table that is not here: the data "
+           "as first read with every cleaning step but that conversion. `rerun.py` says how to "
+           "give it"
+           if any(f.fork.startswith(AS_RECORDED) for f in forks) else "")
+        + ". Two numbers "
         "agree when they differ by at most an absolute plus a relative part of the number: "
         "1e-5 plus 1e-5 of the value for a score or a difference of scores, 1e-5 plus 1e-4 of "
         "the value for an interval's width; a random forest moves by about 1e-6 in a fold "

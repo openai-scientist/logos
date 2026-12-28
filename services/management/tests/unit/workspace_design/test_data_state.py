@@ -69,6 +69,7 @@ async def _from_publication(
     part = {"seal_id": "seal-1", "method": "by_group", "source_exploration_digest": "e",
             "source_confirmation_digest": "c"}  # fmt: skip
     version = SimpleNamespace(
+        parent_version_id=None,
         id=version_id, kind="published", status="active", sha256="p", row_count=10,
         column_names=[*FRAME.columns, *columns],
         source_details={"workspace_id": str(workspace), "seal_part": part},

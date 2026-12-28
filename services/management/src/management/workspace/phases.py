@@ -213,12 +213,19 @@ GO_ON_OR_SAY = (
 
 #: The way out, told at every phase of every kind and nowhere else.
 WAY_OUT = (
-    "The study can end well in any phase. When something you cannot clear stands in the way, or "
-    "the researcher says they hold an answer they can act on, tell them once that they may stop "
-    "here, and what the steps still to come would check. When they finish the Run as stopped, "
-    "BeyondAI writes one page with the best answer so far, how sure it is, its numbers and their "
-    "source, what was not done and what could change it. Offer it; only the researcher ends the "
-    "Run."
+    "The study can end well in any phase. What the data cannot tell (values nobody can explain, a "
+    "date in doubt) does not stand in the way: recommend going on, for the checked answer carries "
+    "it as a limitation and says how far it could move the result, and name beside it what they "
+    "can look up meanwhile. When no next step can be made at all, or the researcher says they "
+    "hold an answer they can act on (asking for no more than a number is not saying so), tell "
+    "them once that they may stop here, and what the steps "
+    "still to come would check; first give what this data can still say "
+    "(a comparison of what is known, and how far what is missing could move it). When they finish "
+    "the Run as stopped, BeyondAI writes one page with the best answer so far, how sure it is, its "
+    "numbers and their source, what was not done and what could change it. Offer it; only the "
+    "researcher ends the Run. Once they have chosen to stop, start nothing, hand nothing on and "
+    "ask nothing: say once that finishing the Run as stopped gives them the page, and end the "
+    "turn."
 )
 
 
@@ -239,7 +246,7 @@ def once_a_phase() -> Callable[[str], str | None]:
 def going_on(phase, last: str, at_last=None):
     """The settle hook of a phased kind: before ``last``, the model is told once in each phase to
     go on or to say what stands in its way (``GO_ON_OR_SAY``). In ``last``, what ``at_last`` says
-    is left to do, if given; None otherwise."""
+    is left to do, if given; None otherwise. Handed on from an earlier phase, nothing is left."""
 
     say = once_a_phase()
 
@@ -247,9 +254,9 @@ def going_on(phase, last: str, at_last=None):
         now = await phase()
         if now is None:
             return None
-        if now.key != last:
-            return say(now.key)
-        return None if at_last is None else await at_last()
+        left = None if at_last is None else await at_last()
+        handed = at_last is not None and left is None
+        return left if handed or now.key == last else say(now.key)
 
     return check
 

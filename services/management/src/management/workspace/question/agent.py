@@ -99,6 +99,9 @@ Settles = Literal[
 ]  # fmt: skip
 
 
+#: how the assistant reads a passage on how the units were given; a word, since a model that has to
+#: fill a yes or no wrote "no" beside the very passage that says they were drawn by lot
+Drawn = Literal["", "at random", "not at random"]
 #: When a column was measured (``logos_data.statements``), or that they were asked and cannot say
 Measured = Literal["before_groups", "after_groups", "before_outcome", "after_outcome", "not_known"]
 
@@ -512,7 +515,8 @@ def _value(measured: str) -> str | None:
 
 
 def _amount(size: Sesoi) -> dict[str, Any]:
-    return {"amount": size.value, "unit": size.metric}
+    recorded = {"as_recorded": True} if size.as_recorded else {}
+    return {"amount": size.value, "unit": size.metric, **recorded}
 
 
 def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
@@ -788,7 +792,7 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
     def changed_question(text, done_when, unit, population, targets, drawn) -> dict[str, Any]:
         given = {"text": text, "done_when": done_when, "unit": unit, "population": population}
         given = {k: v.strip() for k, v in given.items()} | {"targets": _roles(targets)}
-        return given if drawn is None else given | {"drawn": drawn}
+        return given | ({"drawn": drawn == "at random"} if drawn else {})
 
     def change(record, question: dict[str, Any], purpose: NewPurpose | None):
         """What a change card would change of the chosen question and of the purpose."""
@@ -814,7 +818,7 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         unit: str = "",
         population: str = "",
         targets: list[ColumnRole] | None = None,
-        drawn: bool | None = None,
+        drawn: Drawn = "",
         purpose: NewPurpose | None = None,
     ) -> Result:
         given = changed_question(text, done_when, unit, population, targets, drawn)
@@ -864,7 +868,7 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         unit: str = "",
         population: str = "",
         targets: list[ColumnRole] | None = None,
-        drawn: bool | None = None,
+        drawn: Drawn = "",
         purpose: NewPurpose | None = None,
     ) -> Result:
         """Ask the researcher to approve a change of the chosen main question, or of the purpose
@@ -872,9 +876,9 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         method named for what it is not, a column left out, an answer nobody computes. Only for
         what would mean something else to them; a further check goes to the design, and a repair of
         a hypothesis is its next version. Give the fields that change, and in ``reason`` what was
-        wrong and what shows it, in their words; ``drawn`` false when the source does not say the
-        units were drawn at random after all. The purpose is theirs: ask to change it only when
-        they said something that changes it, never to fit it to what the evidence covers. The
+        wrong and what shows it, in their words; ``drawn`` "not at random" when the source does not
+        say the units were drawn at random after all. The purpose is theirs: ask to change it only
+        when they said something that changes it, never to fit it to what the evidence covers. The
         question stays chosen and its hypotheses go on with it."""
         given = changed_question(text, done_when, unit, population, targets, drawn)
 
@@ -1752,7 +1756,7 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         rivals: list[str] | None = None,
         graph: list[Edge] | None = None,
         assigned: str = "",
-        drawn: bool | None = None,
+        drawn: Drawn = "",
         replaces: str = "",
     ) -> Result:
         """Open a question, or give one its next version (``replaces``: what you leave out is
@@ -1763,9 +1767,12 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         groups. ``done_when``: what answer settles it.
         When the source says the exposure was given at random, "does it raise or lower" is an
         effect question: ask it as they did, with ``assigned`` the passage the data dictionary
-        quotes for how that column was given, and ``drawn`` true only when you read it as units
-        drawn at random: chosen, sorted or matched by someone is not; false takes a reading
-        back. When the groups differ in what else drives the outcome, ask for the difference between
+        quotes for how that column was given, and in ``drawn`` how you read that passage: by lot
+        for each unit is "at random"; chosen, sorted or matched by someone is "not at random".
+        Whether the draw was carried out as told is no other reading: the platform says it beside
+        the answer. It is a threat to list when something in the data or the source speaks
+        against the draw.
+        When the groups differ in what else drives the outcome, ask for the difference between
         comparable units and name what is held equal (covariates): that no row can prove a cause
         limits what the answer means, and is no reason to ask for less.
         ``threats``: what else could explain the answer (confounding, selection, reverse
@@ -1776,7 +1783,7 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
             "text": text, "kind": kind, "family": family, "why_it_matters": why_it_matters,
             "unit": unit, "population": population, "targets": _roles(targets),
             "done_when": done_when, "assigned": assigned.strip(),
-            **({} if drawn is None else {"drawn": drawn}),
+            **({"drawn": drawn == "at random"} if drawn else {}),
         }  # fmt: skip
         named = {k: v for k, v in (("threats", threats), ("rivals", rivals)) if v is not None}
 
@@ -1939,6 +1946,7 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
                 "look": made.look,
                 "looked": made.looked,
                 "refuted_if": made.refuted_if,
+                "limits": made.limits,
                 "reading": rules.against_pilot(made),
                 "package_on_its_columns": near,
                 # the study's other explanations, shown while they can still become rivals
@@ -2120,9 +2128,9 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         preview=preview_handoff_card,
     )
     async def question_request_handoff(summary: str) -> Result:
-        """Ask the researcher to hand the study on: the main question with its hypotheses. When this
-        data cannot answer what they care about, say so in the conversation, with why and what
-        would let it: finishing the Run as stopped gives them the page with that. The card is the
+        """Ask the researcher to hand the study on: the main question with its hypotheses. What this
+        data leaves in doubt goes on with it as a limitation, with how far it could move the
+        result. The card is the
         preview, with every limit code found; the package is refused, with why, when a claim rests
         on a quote code did not find or a column known only after the outcome is used as a cause or
         predictor. ``summary``: what is handed and what it is good for, in their words; when the

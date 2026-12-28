@@ -20,7 +20,6 @@ from logos_data.review import Point
 from logos_design.model import Critique, CritiqueItem, Protocol
 from logos_design.parts import SENSITIVITY, received
 from logos_design.problems import Problem
-from logos_design.standard import standard_of
 
 #: the same whether no reviewer was set or the review failed: the record of the review says which
 NOT_INDEPENDENT = "Not reviewed independently"
@@ -134,8 +133,7 @@ _LOST = {
 def promise(protocol: Protocol) -> list[str]:
     """What the approved hypothesis asked for and the plan no longer does. The plan may differ,
     but then it answers another question, which only the researcher can decide."""
-    found = received(protocol.question, protocol.decisions, protocol.rivals, protocol.level,
-                     standard=standard_of(protocol))  # fmt: skip
+    found = received(protocol.question, protocol.decisions, protocol.rivals, protocol.level)
     return [_LOST[x.kind].format(asked=x.asked, plan=x.plan) for x in found if x.state == "changed"]
 
 

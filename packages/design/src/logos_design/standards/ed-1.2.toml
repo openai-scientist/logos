@@ -507,12 +507,12 @@ sens_complete_case = "The models are run again on the rows with every value pres
 sens_drawn = "The comparison is run again on every row, the blank cells drawn {draws} times (multiple imputation)."
 sens_complete_rows = "The comparison is run again on the rows with every value present."
 sens_imputation = "The analysis is run again with the missing values filled (other ways of handling missing values)."
-sens_tipping = "A tipping-point analysis: the filled values are shifted step by step until the conclusion changes, and the shift is reported."
+sens_tipping = "A tipping-point analysis: if the result settles the question, what the blank outcomes would have to average before the conclusion changes is said beside it, next to what the known ones are. It is computed for a plain comparison of two groups with enough blank rows to show, and not where the rows are weighted."
 limit_mar = "Values missing for a reason linked to the data would bias the complete-case result; the analysis with filled values is reported beside it."
 limit_filled = "A filled value holds its column equal only in part: a difference between the groups in the values that are missing can remain."
 limit_drawn = "The drawn cells hold a column equal as far as the other columns, the group and the outcome tell its blanks: a reason that none of them shows can still move the result."
 limit_small = "The result speaks for the rows with every value present (at most {share} of rows lose one), and holds for all the rows only if those values are missing for reasons unrelated to the outcome within each group; with so small a share, a different reason could move the result only a little."
-limit_mnar = "Values are missing for a reason linked to the missing value itself: no analysis removes that bias; the tipping point says how large it would have to be."
+limit_mnar = "Values are missing for a reason linked to the missing value itself: no analysis removes that bias."
 
 # --- balance of the two groups (Austin 2009) --------------------------------------------------------
 

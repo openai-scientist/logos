@@ -134,6 +134,10 @@ class Seal(Stored):
     method: Method
     fraction: float = Field(ge=0, lt=1)
     columns: list[str] = []
+    #: a value of one of ``columns`` means nothing without the others (pupil 3 of one school is
+    #: not pupil 3 of the next): rows are alike only where all match. Else, as when machines
+    #: share a processor or a card, rows that share any one of them may be alike
+    together: bool = Field(default=False, exclude_if=lambda value: not value)
     # the content sealed: one seal per raw file and per readable table, whatever their name, and
     # per set of rows whatever their order (``rows_sha256``, ``seal.rows_sha256``)
     raw_sha256: str

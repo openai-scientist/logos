@@ -92,10 +92,12 @@ def _missing_word(f: Finding) -> tuple[str, str]:
 def _end_code(f: Finding) -> tuple[str, str]:
     value = f.statistics.get("value")
     return (
-        f"{f.columns[0]} holds {value:g} on {count(f.counts.get('n_rows'))} rows, far from its "
-        "other values: it looks like a code, not a measure.",
-        "A code read as a number pulls every mean and every fit towards it; what it stands for "
-        "(not asked, not known, never contacted) is for the people who made the file to say.",
+        f"{f.columns[0]} holds {value:g} on {count(f.counts.get('n_rows'))} rows, "
+        + ("its only value below zero: it may be a code or a real answer."
+           if value < 0 else "far from its other values: it looks like a code, not a measure."),
+        "A code read as a number pulls every mean and every fit towards it. That it is no measure "
+        "can show in how far it stands from the other values, also where nobody can say what it "
+        "stands for (not asked, not known, never contacted).",
     )
 
 
@@ -318,20 +320,28 @@ def _label_variant(f: Finding) -> tuple[str, str]:
 def _unit_scale(f: Finding) -> tuple[str, str]:
     s = f.statistics
     side = "above" if s.get("side") == "above" else "below"
+    what = f"in the usual unit times {s.get('power'):g}" if side == "below" else (
+        f"in a unit {s.get('power'):g} times smaller")  # fmt: skip
     measured = ""
-    if s.get("edges") and s.get("quartiles"):
-        (last, first), (q1, q3) = s["edges"], s["quartiles"]
+    if s.get("times") and s.get("edges"):
+        usual = "the column's usual one"
+        if s.get("like") or f.reads_outcome:
+            usual = f"the usual one of rows alike{' on ' + s['like'] if s.get('like') else ''}"
+        last, first = s["edges"]
         measured = (
-            f" Brought back, their median is {s.get('back_median'):g}, between the quartiles of "
-            f"the rest ({q1:g} and {q3:g}); no row lies between {last:g}, the last of the rest, "
-            f"and {first:g}, the first of them: a tail of real values seldom leaves such a gap."
+            f" Read beside {usual}, they are {s['times']:g} times {side} it, and once converted "
+            f"they are usual ones; no row lies between {last:g} and {first:g} times: a tail of "
+            "real values seldom leaves such a gap, a rare kind of its own can: see if these rows "
+            "are one kind, and what the source says of them."
         )
+    missed, taken = s.get("n_missed") or 0, s.get("n_taken") or 0
+    apart = [f"{count(missed)} of them sit among the others, on the near side of it"] * bool(missed)
+    apart += [f"{count(taken)} past it are none of them"] * bool(taken)
     return (
-        f"{_of_rows(f, 'n_scaled')} of {f.columns[0]} sit {s.get('power'):g} times {side} the "
-        f"rest, and divided by {s.get('power'):g} they sit among the others: the mark of "
-        f"another unit. The values {side} {s.get('bound'):g} are those rows.{measured}",
-        f"Read as they are, those rows are {s.get('power'):g} times what they would be in the "
-        "column's unit.",
+        f"{_of_rows(f, 'n_scaled')} of {f.columns[0]} look written {what}. {s.get('bound'):g} "
+        f"parts them best: they are {side} it{'; ' + ' and '.join(apart) if apart else ''}."
+        f"{measured}",
+        "An average over them as they are is wrong by that factor on each, if it is another unit.",
     )
 
 

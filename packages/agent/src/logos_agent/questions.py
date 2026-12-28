@@ -39,7 +39,7 @@ class Evidence(BaseModel):
 
 class Context(BaseModel):
     # each field is said in ``EASY``
-    seen: str
+    seen: str = ""
     evidence: list[Evidence] = []
     unsure: str = ""
 
@@ -107,32 +107,21 @@ def _text(value: Any) -> str:
 
 
 def question_problem(arguments: dict[str, Any]) -> str | None:
-    """Why a question cannot be put (a JSON refusal with its ``code``), or None: it has no text or
-    no reason to need the researcher, an option has no label to choose it by, or a ``method`` does
-    not say which one way was chosen. Everything else of its form is advice (``EASY``)."""
+    """Why a question cannot be put (a JSON refusal with its ``code``), or None: it has no text,
+    no kind, or an option has no label to choose it by. Everything else is advice (``EASY``)."""
     if not _text(arguments.get("question")):
         return refusal("missing_question", "a question needs its text")
-    kind = arguments.get("kind")
-    if kind not in KINDS:
+    if arguments.get("kind") not in KINDS:
         return refusal("unknown_kind", "kind is method, fact or value")
-    context = arguments.get("context")
-    seen = context.get("seen") if isinstance(context, dict) else context
-    if not _text(seen):
-        return refusal("missing_context", "say in context.seen why it needs the researcher")
     options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
     if not all(_text(o.get("label")) for o in options):
         return refusal("option_without_label", "give each option the words it is chosen by")
-    recommended = [o for o in options if o.get("recommended")]
-    if kind == "method" and not (
-        len(recommended) == 1 and _text(recommended[0].get("consequence"))
-    ):
-        return refusal(
-            "method_needs_choice",
-            "a method you choose is the one recommended option, with its consequence",
-        )
     return None
 
 
 def waits(arguments: dict[str, Any]) -> bool:
-    """A method the agent chose does not wait: the researcher is told and may change it."""
-    return arguments.get("kind") != "method"
+    """A method the agent chose does not wait: the researcher is told and may change it. With no
+    one option recommended it chose none, and the researcher does."""
+    options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
+    chosen = [o for o in options if o.get("recommended")]
+    return arguments.get("kind") != "method" or len(chosen) != 1

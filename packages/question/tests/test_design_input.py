@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import UTC, datetime
 
 import pytest
@@ -213,6 +214,12 @@ def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
     for h in ({"id": "h", "sesoi": None}, {"id": "h", "sesoi": copy}):
         held = design_input._with_size(h, asked, record.known)["sesoi"]
         assert (held["value"], held["source"], held["given_by"]) == (0.03, said, "researcher")
+    own = {("y", "size_that_matters"): standing([dataclasses.replace(
+        told, value={**told.value, "as_recorded": True})])[("y", "size_that_matters")]}
+    (made,) = design_input.build(
+        snapshot, fields, at=datetime(2026, 12, 20, tzinfo=UTC), known=own
+    )["hypotheses"]
+    assert made["asked"]["sesoi_as_recorded"] is True
     rival = {"id": "h", "sesoi": None, "rival": True}
     assert design_input._with_size(rival, asked, record.known)["sesoi"] is None
 

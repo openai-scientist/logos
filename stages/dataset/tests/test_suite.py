@@ -142,21 +142,46 @@ def test_rows_recorded_in_another_unit_are_measured_and_a_conversion_clears_them
     (moved,) = [f for f in checked.findings if f.check == "unit_scale"]
     assert moved.columns == ["weight"] and moved.counts["n_scaled"] == 24
     assert moved.statistics["power"] == 1_000_000 and moved.statistics["side"] == "above"
-    # brought back, they sit in the middle half of the rest; no row lies in the gap
+    # no row lies in the gap, read as times the usual weight; the bound parts them wholly
     last, first = moved.statistics["edges"]
-    rest = frame["weight"].drop(range(300, 324))
-    assert last == pytest.approx(rest.max()) and first > last * 100_000
-    assert not ((frame["weight"] > last) & (frame["weight"] < first)).any()
-    q1, q3 = moved.statistics["quartiles"]
-    assert q1 <= moved.statistics["back_median"] <= q3
+    assert first > last * 100_000 and moved.statistics["n_missed"] == 0
     fixed = frame.copy()
     past = fixed["weight"] > moved.statistics["bound"]
     fixed.loc[past, "weight"] /= moved.statistics["power"]
     assert recheck(fixed, moved) == 0
+    own_words = moved.model_copy(update={"statistics": {}})  # no bound: nothing to count again
+    assert recheck(fixed, own_words) is None
     # a code repeated on many rows is no unit, and a plain column has nothing to report
     frame.loc[300:323, "weight"] = 9_999_999.0
     frame.to_csv(path, index=False)
     assert not [f for f in check(path, MemoryRecord()).findings if f.check == "unit_scale"]
+
+
+def test_an_outcome_in_two_units_is_found_beside_the_rows_alike_though_no_gap_parts_the_column(
+    tmp_path,
+):
+    """1227-164433-ea23: 1,032 prices of diamonds a hundred times too high, those of small stones
+    among the prices of large ones. No check read the outcome's units, and the answer stayed
+    open; three stray prices of 1 or 2 at the other end hid them from the first mend."""
+    rng = np.random.default_rng(3)
+    carat = rng.uniform(0.2, 3, 4000)
+    price = 4000 * carat**1.7 * np.exp(rng.normal(0, 0.25, 4000))
+    cents = rng.random(4000) < 0.03
+    price = np.where(cents, price * 100, price)
+    price[:3] = 1
+    frame = pd.DataFrame({"carat": carat, "depth": rng.normal(61, 1, 4000), "price": price})
+    result = _run(tmp_path, frame, outcome="price", seal_text="random:0.2")
+    (found,) = [f for f in result.findings if f.check == "unit_scale"]
+    assert found.columns == ["price"] and found.reads_outcome and found.part == "exploration"
+    s = found.statistics
+    # which column the outcome goes with is not told before the outcome is opened
+    assert (s["power"], s["side"], "like" in s) == (100, "above", False)
+    assert abs(found.counts["n_scaled"] - cents.sum() * 0.8) < 25
+    # real prices as far apart, of stones as large as that, are none
+    size = np.exp(rng.normal(3, 1.2, 4000))
+    frame = pd.DataFrame({"size": size, "cost": 50 * size * np.exp(rng.normal(0, 0.3, 4000))})
+    result = _run(tmp_path, frame, "real.csv", outcome="cost", seal_text="random:0.2")
+    assert not [f for f in result.findings if f.check == "unit_scale"]
 
 
 def test_a_part_above_its_whole_is_told_and_sound_columns_are_not(tmp_path):

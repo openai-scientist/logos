@@ -54,6 +54,19 @@ def held(decisions: Decisions) -> list[str]:
     return [c for c, role in roles(decisions).items() if role in ("confounder", "unclear")]
 
 
+def own_column_problems(data: DataFacts, decisions: Decisions) -> list[Problem]:
+    """A way of comparing written for this study may read the name of the unit, to keep the rows of
+    one together; no other forbidden column."""
+    leaking = data.leaking()
+    return [
+        p
+        for written in own.estimators(decisions)
+        for column in written.columns
+        if data.column(column) is None or column in leaking
+        for p in _usable(data, column, "own_methods")
+    ]
+
+
 def _usable(data: DataFacts, column: str, field: str) -> list[Problem]:
     found = data.column(column)
     if found is None:
@@ -136,9 +149,7 @@ def check(
     """Every problem of the decisions as they stand."""
     qtype = question.question_type
     problems: list[Problem] = own.plan_problems(decisions, qtype)
-    for written in own.estimators(decisions):
-        for column in written.columns:
-            problems += _usable(data, column, "own_methods")
+    problems += own_column_problems(data, decisions)
 
     results = {decisions.outcome, data.outcome} - {None}
     for field, read, what in (

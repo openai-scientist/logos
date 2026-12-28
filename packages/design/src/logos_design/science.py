@@ -114,7 +114,10 @@ def missing_plan(
             # few values missing still say which rows the result speaks for, and what it assumes
             limit = texts.get("limit_small", "").format(share=f"{largest:.1%}")
     if mechanism == "mnar" and largest > 0:
-        sensitivity.append(texts.get("sens_tipping", ""))
+        if question.question_type == "compare_groups" and not held and any(
+            r.use == "outcome" and r.share for r in rows
+        ):  # computed with the result (``family.if_blanks_differ``), promised nowhere else
+            sensitivity.append(texts.get("sens_tipping", ""))
         limit = texts.get("limit_mnar", "")
     said = {"cap": f"{cap:.0%}", "least": f"{least:.0%}", "draws": draws,
             "complete": f"{complete:.1%}"}  # fmt: skip

@@ -43,13 +43,21 @@ class Chain(BaseModel):
 
 class Sesoi(BaseModel):
     """The smallest effect of interest: ``value`` in ``metric``, and where it comes from
-    (``source``: the decision it serves, or a published effect)."""
+    (``source``: the decision it serves, or a published effect). ``as_recorded``: the amount is a
+    difference in the very unit the outcome's column holds, in whatever words ``metric`` says it.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     value: float = Field(gt=0)
     metric: str = Field(min_length=1)
     source: str = Field(min_length=1)
+    as_recorded: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description="true when the amount is a difference in the very unit the outcome's column "
+        "is recorded in; false when it would first be converted, or is a percentage",
+    )
 
 
 class Expected(BaseModel):
@@ -141,10 +149,11 @@ class Hypothesis(Stored):
     (``falsification``). A ``rival`` says how its prediction differs (``rival_prediction``)."""
 
     question: str = Field(min_length=1)
-    form: str = Field(min_length=1)
+    #: this and ``refuted_if`` are empty when nobody said it, which ``limits`` then says
+    form: str
     reasoning: list[str] = []
     statement: str = Field(min_length=1)
-    refuted_if: str = Field(min_length=1)
+    refuted_if: str
     chain: Chain | None = None
     prediction: Prediction | None = None
     sesoi: Sesoi | None = None

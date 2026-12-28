@@ -114,6 +114,11 @@ class Aggregates:
     outcome_quantiles: list[float] | None = None
     #: The first and third quarter of the exposure when it is an amount, on the exploration rows.
     exposure_quarters: list[float] | None = None
+    #: How many of the open rows with an outcome each ``restrict`` check leaves out, and of how
+    #: many, by its filter: one that leaves out none, or all, tries nothing.
+    left_out: dict[str, list[int]] | None = None
+    #: The same among the rows each doubt of the data stage is about, by the id of the doubt.
+    in_doubt: dict[str, dict[str, list[int]]] | None = None
 
     def planned(self, share: float | None, data: DataFacts) -> float:
         """The share a comparison of groups is planned with (``precision.planning_share``), over
@@ -424,7 +429,12 @@ def _validation(
             for c in r.columns
         }
     )
-    group_by = sorted({c for r in data.constrained("split_by_group") for c in r.columns})
+    rules = data.constrained("split_by_group")
+    group_by = sorted({c for r in rules for c in r.columns})
+    together = any(
+        isinstance(r.value, dict) and r.value.get("together") and set(r.columns) == set(group_by)
+        for r in rules
+    )
     has_time = bool(data.constrained("time_index") or data.constrained("keep_row_order"))
     sealed = level == "confirmation" and ceil.basis == "sealed_part"
     blind = level == "confirmation" and ceil.basis == "blind_all_rows"
@@ -446,7 +456,7 @@ def _validation(
                 learned.append(f"ablation:{name}")
 
     if qtype in PREDICTIVE:
-        if has_time and group_by:
+        if has_time and group_by and qtype != "forecast":  # a series is forecast from its own past
             scheme = "rolling_origin_grouped"
         elif has_time:
             scheme = "rolling_origin"
@@ -474,6 +484,7 @@ def _validation(
             repeats=defaults["repeats"] if scheme == "repeated_kfold" else None,
             origins=defaults["origins"] if scheme.startswith("rolling") else None,
             group_by=group_by,
+            group_together=together,
             time_by=time_by,
             sealed=sealed,
             blind=blind,
@@ -494,6 +505,7 @@ def _validation(
         v = Validation(
             scheme=scheme,
             group_by=group_by,
+            group_together=together,
             time_by=time_by,
             sealed=sealed,
             blind=blind,
@@ -997,18 +1009,28 @@ def fill(
         shape=_shape(aggregates, data, adjust_for, validation),
     )
     found, found_diagnosis, told = _rehearsed(qtype, decisions, dry, rules_of, found, counted, s)
+    reads = parts.main_reads(data, decisions, features, adjust_for)
     rivals_found, rival_forks = parts.rivals(
         question,
         data,
-        [x for c in matrix for x in (c.model, c.arm, f"model:{c.model}") if x],
+        parts.compared(matrix, decisions, data, reads),
         decisions.rival_checks,
         adjust_for,
+        reads=reads,
+        left_out=(aggregates.left_out if aggregates else None) or {},
+        in_doubt=(aggregates.in_doubt if aggregates else None) or {},
+        main={c for c in (decisions.outcome or data.outcome, *decisions.exposed) if c},
     )
     off = {f.id: f.reason for f in decisions.forks_off}
     rival_forks = [
         f.model_copy(update={"kept": False, "reason_off": off[f.id]}) if f.id in off else f
         for f in rival_forks
     ]
+    rivals_found = [  # its check is off, whoever else shares it: nothing tries it
+        r.model_copy(update={"testable": False, "fork": None, "why_not": r.why_not or off[r.fork]})
+        if r.fork in off and r.testable else r
+        for r in rivals_found
+    ]  # fmt: skip
     dag_found = parts.dag_check(
         question, decisions, decisions.outcome or data.outcome, adjust_for, data
     )
@@ -1044,6 +1066,7 @@ def fill(
             main=adjust_for if qtype == "compare_groups" else features,
             left_out=left_out,
             in_doubt=unclear,
+            reads=reads,
         )
         + rival_forks
     )  # fmt: skip
@@ -1061,7 +1084,6 @@ def fill(
     )
     received = parts.received(
         question, decisions, rivals_found, level, level_asked=level_asked, level_by=level_by,
-        standard=s,
     )
     protocol = Protocol(
         standard=s.id,

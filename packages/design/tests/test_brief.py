@@ -30,6 +30,7 @@ def test_approving_the_plan_approves_its_final_check_in_one_sentence():
     assert final_check(p) in _body(page, "lock")
     assert "checks the answer once more on 1,821 rows it has not used" in _body(page, "lock")
     front = str([s for s in page["sections"] if not s.get("folded")])
+    assert "which assumption does it change" in front  # a learner's question, where they lock
     assert "How sure the answer can be" not in front and _body(page, "rows")
 
 

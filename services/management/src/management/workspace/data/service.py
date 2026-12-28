@@ -19,6 +19,7 @@ from uuid import UUID
 from logos_agent.disclosure import FURTHEST
 from logos_data import statements
 from logos_data.harmonise import numbers_of
+from logos_data.kinds import DOUBT
 from logos_data.masks import dates_of
 from logos_data.objects import (
     CleanVersion,
@@ -273,6 +274,7 @@ def as_proposed(seal: Seal) -> dict[str, Any]:
         "method": seal.method,
         "fraction": seal.fraction,
         "columns": seal.columns,
+        **({"together": True} if seal.together else {}),
         "reason": "Another study of this project already keeps these rows aside: with the same "
         "split and the same outcome, they stay unseen until the first final check, which opens "
         "them for both.",
@@ -398,7 +400,11 @@ def _prepare_seal(record: WorkspaceRecord) -> Cleaning:
 
 
 def seal(
-    record: WorkspaceRecord, method: str, fraction: float | None, columns: list[str]
+    record: WorkspaceRecord,
+    method: str,
+    fraction: float | None,
+    columns: list[str],
+    together: bool = False,
 ) -> dict[str, Any]:
     """Seal the latest data version and run the suite again, its outcome checks now on the
     exploration rows."""
@@ -416,7 +422,7 @@ def seal(
     if fraction is not None or columns:
         text += f":{'' if fraction is None else fraction}"
     if columns:
-        text += ":" + ",".join(columns)
+        text += ":" + ",".join(columns) + (":together" if together else "")
     made = _check(
         record,
         record.raw(version.raw_sha256),
@@ -870,13 +876,20 @@ AGENT_DECIDES = ("format", "value")
 
 def researcher_approves(record: WorkspaceRecord, step_id: str) -> bool:
     """Whether the step waits for the researcher: a step that drops or merges rows,
-    touches the outcome, or changes values on an assumption. How the step is written, of the
-    catalogue or as code, changes nothing: its class is what it measurably changed."""
+    touches the outcome, changes values on an assumption, or empties a number whose meaning nobody
+    knows, whatever was measured of it. How the step is written, of the catalogue or as code,
+    changes nothing: its class is what it measurably changed."""
     step = next((s for s in cleaning(record).steps() if s.id == step_id), None)
     if step is None:
         return True  # refused when it runs: nothing to decide
     if step.step_class not in AGENT_DECIDES:
         return True
+    if step.kind == "to_missing" and step.params.get("reason") == "unknown":
+        import pandas as pd
+
+        values = [str(v) for v in step.params.get("values", ())]
+        if numbers_of(pd.Series(values, dtype=str)).notna().any():  # "NA" says itself it is missing
+            return True
     return step.step_class == "value" and step.basis == "assumption"
 
 
@@ -1195,7 +1208,8 @@ def data_context(record: WorkspaceRecord) -> dict[str, Any] | None:
 
 def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     """The agent settles the context; a part not given stays as the version before has it, topic by
-    topic of the understanding. ``replaced``: the core id of the version before, whose
+    topic of the understanding and one by one of what is unknown: an unknown leaves only by
+    ``now_known``, its words. ``replaced``: the core id of the version before, whose
     dependents ``mark_stale_after_context`` marks stale."""
     before = context_of(record)
     kept = {} if before is None else {k: getattr(before, k) for k in CONTEXT_PARTS}
@@ -1207,6 +1221,10 @@ def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[
         else {}
     )
     asked["understanding"] = list(topics.values())
+    known = set(asked.pop("now_known", None) or [])
+    if known or "unknowns" in asked:
+        open_ = {x["what"]: x for x in [*kept.get("unknowns", []), *asked.get("unknowns", [])]}
+        asked["unknowns"] = [x for what, x in open_.items() if what not in known]
     asked.setdefault("domain", "")
     asked.setdefault("certainty", "uncertain" if asked.get("unknowns") else "settled")
     evidence = asked.pop("evidence", None) or []
@@ -1422,6 +1440,84 @@ _REFERENCES = frozenset({"id", "based_on", "limitation", "evidence", "clean_vers
                          "critic_findings", "critic_review"})  # fmt: skip
 
 
+def handed(before: dict[str, Any], now: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the next stage reads of two contracts, each beside the other: the same review, with the
+    same answers, may be worded another way by a later platform, and that is no difference."""
+    both = [before, now]
+    said = [{k: (c.get("critic_review") or {}).get(k) for k in ("object_id", "version", "state")}
+            for c in both]  # fmt: skip
+    if said[0] == said[1]:
+        both = [{**c, "limitations": [x for x in c.get("limitations", [])
+                                      if x.get("kind") != "critique"]} for c in both]  # fmt: skip
+    return [contract_content(c) for c in both]
+
+
+#: what only explains, once added; said another way or taken away, it is a change
+EXPLAINS = ("topic", "unknown", "source")
+#: what an approved step brings with it: the person agreed to it there
+OF_A_STEP = ("table", "limit")
+
+
+def _agreed(contract: dict[str, Any]) -> dict[tuple[str, str], Any]:
+    """The parts of ``contract_content`` a person agrees to, each by its group and its name in
+    words. The leads to look at (patterns, candidate questions) are none of them."""
+    out: dict[tuple[str, str], Any] = {}
+    ready, checks = contract.get("readiness") or {}, contract.get("verification") or {}
+    for key, name in (("outcome", "what is measured"),
+                      ("positive_class", "which value counts as the outcome")):  # fmt: skip
+        out["use", name] = contract.get(key)
+    # a level by its conditions, not by the words they are told in
+    out["table", "what the table is good enough for"] = (
+        ready.get("level"), ready.get("scoped"),
+        [[(c["name"], c["holds"]) for c in x["conditions"]] for x in ready.get("levels") or []],
+    )  # fmt: skip
+    out["table", "what the checks found"] = (checks.get("clean"), checks.get("limitations"))
+    for key in ("dataset_version", "views", "decisions"):
+        out["table", key.replace("_", " ")] = contract.get(key)
+    for x in contract.get("constraints") or []:
+        name = f"{', '.join(x['columns']) or 'the rows'}: {x['rule']}"
+        out["use", name] = (x["kind"], x["binding"], x["value"])
+    for x in contract.get("limitations") or []:
+        if x.get("kind") != "phase_exit_unmet":  # of the work, not of the table: in the readiness
+            out["limit", f"the limit “{x['text']}”"] = x.get("columns")
+    for x in contract.get("dictionary") or []:
+        out["column", f"the meaning of {x['column']}"] = (x["meaning"], x["unit"], x["role"])
+    known = contract.get("understanding") or {}
+    for q, answer in (known.get("datasheet") or {}).items():
+        out["source", f"where the data come from ({q.replace('_', ' ')})"] = answer
+    for key, name in (("domain", "what the data are about"), ("certainty", "how sure that is"),
+                      ("history", "whether the file was cleaned before")):  # fmt: skip
+        out["source", name] = known.get(key)
+    if known.get("domain") in (None, UNKNOWN):  # nothing yet to be sure of
+        out["source", "how sure that is"] = None
+    for x in known.get("prior_processing") or []:
+        out["source", f"done to the data before: {x['operation']}"] = True
+    for x in known.get("items") or []:
+        out["topic", f"what was concluded about {x['topic'].replace('_', ' ')}"] = x
+    for x in known.get("unknowns") or []:
+        out["unknown", f"what is not known: {x['what']}"] = x["implication"]
+    return {k: v for k, v in out.items() if k[0] != "source" or v not in (None, UNKNOWN)}
+
+
+def changed_to_agree(
+    before: dict[str, Any], now: dict[str, Any], steps_approved: bool = False
+) -> list[str]:
+    """What of ``now`` a person who agreed to the contract ``before`` has not agreed to, in words.
+    ``steps_approved``: they approved every step between the two, and what those bring."""
+    old, new = map(_agreed, handed(before, now))
+    out = []
+    for group, name in [*old, *(k for k in new if k not in old)]:
+        was, is_ = (x.get((group, name)) for x in (old, new))
+        added, gone = (group, name) not in old, (group, name) not in new
+        if was == is_ and not added and not gone or added and group in EXPLAINS:
+            continue
+        # a step may make a column or take one away, and what is said of it goes with it
+        if steps_approved and (group in OF_A_STEP or added or gone and group == "column"):
+            continue
+        out.append(name + (" (new)" if added else " (taken away)" if gone else ""))
+    return out
+
+
 def contract_content(contract: Any) -> Any:
     """What the next stage reads of a research contract, without the ids of the objects behind
     it: two contracts of equal content say the same of the data."""
@@ -1450,6 +1546,7 @@ def readiness_of(
             **({"findings": found} if (found := about.get(x["id"])) else {}),
         }
         for x in handoff_core.handed_limitations(work, work.head(), ready, gated=True)
+        if x["kind"] != DOUBT  # the label counts them already
     ]
 
 

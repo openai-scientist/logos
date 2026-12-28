@@ -7,6 +7,7 @@ Code carries out the forks the standard makes part of the contract, the same way
   used before (``unseen_seeds_recheck``, ``other_seeds``), or with the library
   defaults the platform generates (``no_tuning``), or with the one change that tells a rival
   explanation apart (a column more held equal, or only the rows where the rival cannot act),
+  or on a column as it was recorded, before some of its rows were converted,
   or without the columns a data limit is on, with the unclear columns held equal too, with robust
   standard errors, without the weights, or by another estimator the design wrote (``own:<id>``);
 - ``computed``: read from the frozen evidence of the main run, with no run
@@ -31,7 +32,7 @@ from typing import Any, Literal
 
 from logos_design import own, survey
 from logos_design.model import Fork, Protocol
-from logos_design.parts import PLATFORM_METHOD, STRAIGHT, UNADJUSTED, WITH_OPEN
+from logos_design.parts import AS_RECORDED, PLATFORM_METHOD, STRAIGHT, UNADJUSTED, WITH_OPEN
 from logos_design.rules import text_of
 from logos_design.runfn import source, tuned
 from pydantic import BaseModel, ConfigDict
@@ -71,6 +72,8 @@ class Variant(_Frozen):
     #: rows
     adjust: tuple[str, ...] = ()
     restrict: dict[str, Any] | None = None
+    #: for a ``run`` on a column as it was recorded: that column
+    as_recorded: str | None = None
     #: for a ``run`` with the predictors left out because their timing is open: those predictors
     add: tuple[str, ...] = ()
 
@@ -148,6 +151,8 @@ def variants(protocol: Protocol) -> list[Variant]:
         elif drop and len(drop) < len(used):
             # the main run without the predictors the limit is on: code runs it as planned
             out.append(Variant(**base, kind="run", drop=drop))
+        elif f.id.startswith(AS_RECORDED):
+            out.append(Variant(**base, kind="run", as_recorded=f.check["as_recorded"]))
         elif f.id == WITH_OPEN:
             out.append(Variant(**base, kind="run", add=tuple(f.check["features"])))
         elif f.id in (UNADJUSTED, PLATFORM_METHOD) or f.id.startswith(own.PREFIX):

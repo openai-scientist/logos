@@ -39,6 +39,8 @@ SPLINES = (
     "65th and 95th percentiles"
 )
 #: what this file computes, by the words a run says its interval with
+#: how the method of a study's own estimator is named
+WRITTEN = "The estimator written"
 INTERVALS = {
     "by Agresti and Caffo's method (a success and a failure more on each side)": "shares",
     "by Student's method (pooled spread), the wider of Student's and Welch's intervals": "means",
@@ -82,6 +84,11 @@ class Apart(Exception):  # noqa: N818 - a reason, not an error
 
 def blank(cell: Any) -> bool:
     return cell is None or cell is pd.NA or cell is pd.NaT or cell != cell
+
+
+def named(cell: Any) -> Any:
+    """A cell that names a unit: spaces at the edges of a text are no part of the name."""
+    return (cell.strip() or None) if isinstance(cell, str) else cell
 
 
 def by_value(column: pd.Series, keeps: Any) -> np.ndarray:
@@ -371,9 +378,13 @@ def units_of(table: pd.DataFrame, plan: dict[str, Any], drawn: dict[str, Any] | 
     """The units the rows repeat: of units inside each other the one that holds the others, else
     each kind, the one with the fewest first. A blank id is a unit of its own row."""
     columns = [
-        table[c].to_numpy(dtype=object)
+        np.array([named(cell) for cell in table[c]], dtype=object)
         for c in (plan.get("validation") or {}).get("group_by") or [] if c in table
     ]  # fmt: skip
+    if (plan.get("validation") or {}).get("group_together") and len(columns) > 1:
+        ids = np.empty(len(table), dtype=object)
+        ids[:] = [None if any(map(blank, one)) else one for one in zip(*columns, strict=True)]
+        columns = [ids]  # they name one unit together
     if drawn and drawn["cluster"]:
         inside = [table[c].tolist() for c in [*drawn["stratum"], *drawn["cluster"]]]
         empty = [table[c].tolist() for c in drawn["cluster"]]
@@ -462,7 +473,7 @@ def _unweighted(plan: dict[str, Any]) -> dict[str, Any]:
 def compute(table: pd.DataFrame, plan: dict[str, Any], method: str) -> dict[str, Any]:
     """This file's own answer, with ``why`` where it stops at the rows."""
     try:
-        written = method.startswith("The estimator written")  # it is given no weights
+        written = method.startswith(WRITTEN)  # it is given no weights
         y, a, kinds, more, drawn = rows_read(table, _unweighted(plan) if written else plan)
     except Apart as why:
         return {"why": str(why)}
@@ -578,17 +589,19 @@ def check(table: pd.DataFrame, plan: dict[str, Any], result: dict[str, Any]) -> 
         return shares(table, plan, result)
     said, how = item["evidence"], item.get("method") or ""
     weight = (drawing(plan) or {}).get("weight")
-    if weight and WEIGHTED not in how and not how.startswith("The estimator written"):
+    if weight and WEIGHTED not in how and not how.startswith(WRITTEN):
         return {"state": "mismatch",
                 "why": f"the plan weighs each row by {weight}, and the result counts them alike"}
     mine = compute(table, plan, item.get("method") or "")
     middle = said["estimate"] if said.get("centre") is None else said["centre"]
     if "rows" not in mine:
         return {**mine, "state": "unproven"}
-    counts = mine["rows"] if mine["units"] is None else mine["units"]
+    # an estimator written for the study is told no units: the rows it read are what it counts
+    by_rows = mine["units"] is None or how.startswith(WRITTEN)
+    counts = mine["rows"] if by_rows else mine["units"]
     if counts != said["n"]:
         return {**mine, "state": "mismatch",
-                "why": f"{counts:,} {'rows' if mine['units'] is None else 'units'} by this count, "
+                "why": f"{counts:,} {'rows' if by_rows else 'units'} by this count, "
                 f"{said['n']:,} in the result"}  # fmt: skip
     if "why" in mine:
         return {**mine, "state": "unproven"}

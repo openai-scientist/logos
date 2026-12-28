@@ -16,7 +16,8 @@ from logos_design.lifecycle import lock_hash
 from management.workspace import objects, turns
 from management.workspace.design import aggregates, decision, initiative, service
 from management.workspace.models import AgentSession, Workspace
-from management.workspace.record import CORE, append_record, study_reads, study_writes
+from management.workspace.record import CORE, Actor, append_record, study_reads, study_writes
+from management.workspace.statements import state
 from tests.integration.workspace.helpers import (
     agent_session,
     records,
@@ -135,13 +136,23 @@ async def test_a_decision_says_back_what_only_a_side_comparison_holds(harness, m
         )  # fmt: skip
         session = await agent_session(client, s, ws["id"])
         await _in_decision(harness, s, ws)
+        # what the person said of a column stands, and the assistant is told where it differs
+        unsure = [{**v, "before": "unknown"} for v in decisions["variables"]]
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            person = Actor("user", UUID(s.session["user"]["id"]))
+            await state(db, UUID(ws["id"]), person, "sex", "timing", "before_groups",
+                        because="It is on the admission form.")  # fmt: skip
+            await state(db, UUID(ws["id"]), person, "age", "timing", "before_outcome")
         await _say(harness, client, s, ws, session, function_call("design_decide", {
             "design_id": design, "why_text": "Severity may explain it.", "refs": [],
-            "fields": [{"field": "rival_checks", "value_json": json.dumps(checks)}],
+            "fields": [{"field": "rival_checks", "value_json": json.dumps(checks)},
+                       {"field": "variables", "value_json": json.dumps(unsure)}],
         }, call_id="beside"))  # fmt: skip
         ran = _finished(await records(harness, ws["id"]))["beside"]
     assert ran["status"] == "ran", ran
     said = json.loads(json.loads(ran["sent_text"])["design"])
+    other = said["against_what_was_said"]
+    assert "sex" in other and "on the admission form" in other and "age" not in other
     assert said["held_equal"] == ["age", "sex", "dzgroup"] and said["only_beside"] == ["sps"]
     assert "Only beside the main comparison: sps" in said["what_that_means"]
     most = said["most_unlike"][0]

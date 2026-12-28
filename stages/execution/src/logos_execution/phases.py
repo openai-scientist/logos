@@ -196,6 +196,8 @@ PLAN = PhasePlan(
                 "break, sets it beside the papers the question rests on, and drafts a conclusion.",
                 researcher="Writes what they conclude for each hypothesis, in their own words.",
             ),
+            ask="In one sentence, what does this result show? In another, what does it leave open, "
+            "and which check speaks to that?",
             outputs=(
                 Output("reading", "The reading", "Each result, its level and its conclusion"),
                 Output("conclusions", "The conclusions", "The researcher's own words"),

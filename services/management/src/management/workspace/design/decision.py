@@ -12,7 +12,7 @@ from logos_agent import Refused, Result
 from logos_design.brief import label, shown
 from logos_design.critique import text_hash
 from logos_design.model import Decisions
-from logos_design.parts import received
+from logos_design.parts import as_asked, received
 from logos_design.problems import DesignError, blocking
 from logos_design.steps import steps
 from pydantic import TypeAdapter, ValidationError
@@ -48,7 +48,7 @@ def changed(design, values):
         wrong = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()[:5])
         shapes = "; ".join(f"{f} takes {_shape(f)}" for f in values if f in Decisions.model_fields)
         raise Refused(f"Invalid decision: {wrong}. {shapes}") from error
-    asked = []
+    made, asked = as_asked(design.question, made), []
     if values.get("groups") and made.groups is not None:
         asked += [("groups", f) for f in (*made.groups.a, *made.groups.b)]
     if values.get("rival_checks"):
@@ -79,6 +79,11 @@ def carried(design, values):
         and not (another and f in _OF_THE_OUTCOME)
         and not (f in ("groups", "exposure") and (now.groups or now.exposure))
     }  # fmt: skip
+    if was.get("own_methods"):  # one that reads a column forbidden since does not come back
+        leaking = design.data.leaking()
+        was["own_methods"] = [
+            m for m in was["own_methods"] if not leaking.intersection(m.get("columns") or [])
+        ]
     try:
         return changed(design, {**was, **values})
     except Refused:

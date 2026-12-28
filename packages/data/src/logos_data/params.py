@@ -16,7 +16,7 @@ from typing import Any
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from logos_data.objects import ParamsChange
+from logos_data.objects import NO_REASON, ParamsChange
 from logos_data.record import StudyRecord
 from logos_data.screening.model import ScreeningArgs, Table
 
@@ -90,6 +90,7 @@ class Params(BaseModel):
     pattern_max_share: float = _of(0.05, "Largest share of rows that a code such as 999 can hold")
     near_copy_rows: int = _of(30, "Fewest rows two columns share to compare as copies")
     scale_tolerance: float = _of(0.25, "Distance from a power of ten allowed for a unit slip")
+    scale_gap: float = _of(0.3, "Least share of the factor two units leave empty between them")
     item_block_min: int = _of(5, "Fewest questions of one scale that make a block")
     item_min_levels: int = _of(3, "Fewest steps of a question's scale")
     item_max_levels: int = _of(11, "Most steps of a question's scale")
@@ -203,18 +204,17 @@ def params_of(record: StudyRecord) -> Params:
 def change_params(
     record: StudyRecord, field: str, value: Any, reason: str, by: str
 ) -> ParamsChange:
-    """Change one field of this record's ``Params``: it needs a reason, a field that exists, a
-    value of the field's type and, for an integrity rule, one inside its bound (``INTEGRITY``).
-    The change is appended; what depends on it is marked stale by the Workspace."""
-    if not reason.strip():
-        raise ParamsRefused("a change of a threshold needs its reason")
+    """Change one field of this record's ``Params``: it needs a field that exists, a value of the
+    field's type and, for an integrity rule, one inside its bound (``INTEGRITY``). The change is
+    appended; what depends on it is marked stale by the Workspace."""
     new = checked_value(field, value)
     current = params_of(record)
     old = getattr(current, field)
     if new == old:
         raise ParamsRefused(f"{field} is already {old!r}")
     number = sum(1 for _ in record.items(ParamsChange)) + 1
-    made = ParamsChange(field=field, old=old, new=new, reason=reason.strip(), by=by, number=number)
+    why = reason.strip() or NO_REASON
+    made = ParamsChange(field=field, old=old, new=new, reason=why, by=by, number=number)
     record.append(made)
     return made
 

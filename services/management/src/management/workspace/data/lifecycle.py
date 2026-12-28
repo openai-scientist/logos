@@ -72,6 +72,7 @@ from logos_dataset.seal import (
     seal_mask,
 )
 from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
+from logos_dataset.steps import as_recorded as recipe_as_recorded
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -83,6 +84,7 @@ from management.datasets.models import SEALED_POSITIONS, Dataset, DatasetVersion
 from management.datasets.personal_columns import record_reading, shown
 from management.infra.file_store import FileStore, discard
 from management.workspace import objects, runs, settled
+from management.workspace.data.code import runner
 from management.workspace.data.store import KIND_PREFIX, facts_of
 from management.workspace.data.tables import (
     RECIPE,
@@ -641,6 +643,52 @@ async def _rebuilt(run_code, table: bytes, recipe, hidden) -> tuple[dict | None,
             failed = str(error)
             logger.warning("rebuild failed: %s", failed)
     return None, failed
+
+
+async def whole_line(db: AsyncSession, version: DatasetVersion | None) -> list[DatasetVersion]:
+    """The versions ``version`` comes from, the first first, and itself."""
+    line: list[DatasetVersion] = []
+    while version is not None:
+        line.insert(0, version)
+        parent = version.parent_version_id
+        version = await db.get(DatasetVersion, parent) if parent else None
+    return line
+
+
+def line_recipe(line: Sequence[DatasetVersion]) -> list[dict[str, Any]]:
+    """The steps of every version of ``line``, in order."""
+    return [s for v in line for s in (v.source_details or {}).get("recipe") or []]
+
+
+async def as_recorded(
+    app_state, db: AsyncSession, version: DatasetVersion, column: str
+) -> pd.DataFrame:
+    """The published table with no part of ``column`` converted to another unit, row for row."""
+    line = await whole_line(db, version)
+    made = [v for v in line if v.kind == "published"]
+    if any((v.source_details or {}).get("inputs") for v in made[1:]):
+        raise ParentUnreadable(
+            "joined_since", f"other files were joined after {column} was converted"
+        )
+    first = await db.get(DatasetVersion, made[0].parent_version_id)
+    table = await line_table(app_state, db, first, made[0].source_details.get("inputs") or [])
+    run_code = runner(app_state, asyncio.get_running_loop())
+
+    def make() -> pd.DataFrame | None:
+        with code_runner(run_code):
+            return recipe_as_recorded(
+                table_from_bytes(table),
+                recipe_of(line_recipe(made)),
+                version.source_details["outcomes"],
+                column,
+            )
+
+    raw = await run_in_threadpool(make)
+    if raw is None or len(raw) != version.row_count:
+        raise ParentUnreadable(
+            "converted_since", f"a later step of the cleaning rests on the converted {column}"
+        )
+    return raw.reset_index(drop=True)
 
 
 async def assess(

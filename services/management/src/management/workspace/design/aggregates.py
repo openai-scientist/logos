@@ -23,8 +23,8 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_data.cells import is_class, keeps, main_unit, unit_codes
-from logos_design.model import Protocol
+from logos_data.cells import is_class, keeps, main_unit, unit_codes, unit_columns
+from logos_design.model import Protocol, RowFilter
 
 from management.datasets.models import DatasetVersion
 from management.datasets.personal_columns import personal_of
@@ -59,7 +59,12 @@ def key_of(protocol: Protocol) -> str | None:
         "columns": sorted(set(protocol.features) | set(protocol.adjust_for)),
         "named": sorted(_named(protocol)),
         "controls": sorted(_controls(protocol)),
-        "version": 6,
+        "version": 8,
+        "tried": sorted(f.model_dump_json() for f in _tried(protocol)),
+        "in_doubt": {
+            x: [[f.model_dump_json() for f in each] for each in rows]
+            for x, rows in _doubted(protocol)
+        },
         # rows that repeat a unit: how alike they are is read too
         **({"units": by} if (by := protocol.validation.group_by) else {}),
     }
@@ -73,11 +78,25 @@ def _named(protocol: Protocol) -> set[str]:
     return {*protocol.adjust_for, *protocol.only_beside, *answered}
 
 
+def _checks(protocol: Protocol) -> list[dict[str, Any]]:
+    """The checks that tell the plan's rivals and doubts apart, as the question or the plan gave."""
+    asked = [r.get("check") or {} for r in (protocol.question.hypothesis or {}).get("rivals") or []]
+    return asked + [c.model_dump() for c in protocol.decisions.rival_checks]
+
+
+def _tried(protocol: Protocol) -> list[RowFilter]:
+    return [RowFilter.model_validate(c["filter"]) for c in _checks(protocol)
+            if c.get("kind") == "restrict" and c.get("filter")]  # fmt: skip
+
+
+def _doubted(protocol: Protocol) -> list[tuple[str, list[list[RowFilter]]]]:
+    """The rows each doubt of the data stage is about, where it says them."""
+    return [(x.id, x.rows) for x in protocol.data.limitations if x.rows]
+
+
 def _controls(protocol: Protocol) -> set[str]:
     """The outcomes a check of the plan reads to tell a rival apart: results, like its own."""
-    asked = [r.get("check") or {} for r in (protocol.question.hypothesis or {}).get("rivals") or []]
-    asked += [c.model_dump() for c in protocol.decisions.rival_checks]
-    return {c["column"] for c in asked
+    return {c["column"] for c in _checks(protocol)
             if c.get("kind") == "negative_control_outcome" and c.get("column")}  # fmt: skip
 
 
@@ -155,7 +174,8 @@ def _compute(
         found["n"] = int(there[amount].notna().sum() if amount in there.columns else len(there))
     by = [c for c in protocol.validation.group_by if c in whole.columns]
     if by and (found.get("n") or (found.get("n_a") and found.get("n_b"))):
-        codes = unit_codes(whole, by)
+        held = unit_columns(whole, by, protocol.validation.group_together)
+        codes = unit_codes(held, list(held))
         units = pd.Series(codes[main_unit(codes)], index=whole.index)  # the one the plan splits by
         icc = _alike(read, units.loc[read.index])  # the exploration rows, both groups together
         if icc is not None:
@@ -294,6 +314,24 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome, kept) -> dict[st
         c: int(answered[c].nunique()) for c in protocol.adjust_for
         if c in answered.columns and wordy(answered[c])
     }  # fmt: skip
+    if tried := [f for f in _tried(protocol) if f.column in explore.columns]:
+        # the open rows alone, and those with an outcome: a blank price is left out already. A
+        # blank in a column held equal may be filled in, so such a row counts
+        read = {*d.exposed, outcome} & {*explore.columns}
+        rows = explore[explore[sorted(read)].notna().all(axis=1)]
+        if d.groups is not None:
+            rows = rows[keeps(rows, d.groups.a) | keeps(rows, d.groups.b)]
+        found["left_out"] = {
+            f.model_dump_json(): [int((~keeps(rows, [f])).sum()), len(rows)] for f in tried
+        }
+        found["in_doubt"] = {}
+        for x, marks in _doubted(protocol):
+            if all(m.column in rows.columns for each in marks for m in each):
+                about = rows[np.logical_or.reduce([keeps(rows, each) for each in marks])]
+                found["in_doubt"][x] = {
+                    f.model_dump_json(): [int((~keeps(about, [f])).sum()), len(about)]
+                    for f in tried
+                }
     # groups cut by the outcome, set beside the columns, would read it before any result
     by_outcome = outcome in d.exposed
     held = [c for c in protocol.adjust_for if c in answered.columns]

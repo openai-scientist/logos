@@ -48,6 +48,13 @@ def rows_for(given: dict, outcomes: set[str | None]) -> dict:
     return {**given, "table": table_bytes(table)}
 
 
+def open_to(looks: list, designs: list) -> bool:
+    """Whether the rows read are open to every plan: read under the division its own kept rows are
+    from. A plan that keeps none aside may read them all."""
+    kept = {d.data.sealed.id for d in designs if d.data.sealed is not None}
+    return bool(looks) and all(look.seal == id_ for look in looks for id_ in kept)
+
+
 def toolkit(context) -> list[ToolSpec]:
     """Compute design trade-offs with the same notebook as Question."""
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
@@ -124,12 +131,7 @@ def toolkit(context) -> list[ToolSpec]:
             open_ = await scope_of(db, source) == OPEN
         earlier = prior["code"] if prior else LOADED
         read = list(dict.fromkeys([*(prior["columns"] if prior else []), *columns]))
-        forbidden = {
-            c.name
-            for design in designs
-            for c in design.data.columns
-            if c.forbidden or c.measured_after_outcome
-        }
+        forbidden = {c for design in designs for c in design.data.leaking()}
         # a plan of the family studies it: no leak on these rows
         outcomes = {
             o for design in designs
@@ -146,11 +148,7 @@ def toolkit(context) -> list[ToolSpec]:
         policy = sandbox.disclosure(least, open_=open_ and not given["limited"])
         given = rows_for(given, outcomes)
         looks = [look for line in given["lines"] if isinstance(look := parse(line), Look)]
-        if not looks or any(
-            design.data.sealed is None or look.seal != design.data.sealed.id
-            for design in designs
-            for look in looks
-        ):
+        if not open_to(looks, designs):
             raise Refused(NO_ROWS)
         done = await notebook.run_step(sandbox, backend, given, earlier, code, policy)
         record = MemoryRecord()

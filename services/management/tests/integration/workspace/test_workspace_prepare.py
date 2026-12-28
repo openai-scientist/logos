@@ -241,7 +241,9 @@ async def test_who_decides_each_change_and_what_one_card_does(harness: Harness, 
 
         # one feature declined is closed: left proposed, it was asked for again five times
         share = (await held("features", "name"))["city_share"]
-        await card("share", {"approve": [share["id"]]}, {"approve": False})
+        # a learner's question stands on the first card itself: told with its phase, it came late
+        first = await card("share", {"approve": [share["id"]]}, {"approve": False})
+        assert "mistakes" in first["try_first"]
         made = await held("features", "name")
         assert made["city_share"]["state"] == "rejected"
         assert made["city_share"]["reviewer"] == person
@@ -252,6 +254,7 @@ async def test_who_decides_each_change_and_what_one_card_does(harness: Harness, 
         shown = await card("no", {"approve": ids}, {"approve": False})
         assert shown["agreeing"].startswith("Your uploaded file stays as it is")
         assert set(shown["steps"]) == set(ids)
+        assert "try_first" not in shown
         assert shown["steps"][nines["id"]]["cells_changed"]["n"] > 0
         now = await held("steps", "id")
         assert [now[i]["state"] for i in ids] == ["proposed", "proposed"]

@@ -5263,15 +5263,12 @@
             "title": "Domain"
           },
           "reason": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "Reason",
             "type": "string"
           }
         },
-        "required": [
-          "reason"
-        ],
         "title": "ContextCorrection",
         "type": "object"
       },
@@ -11015,8 +11012,8 @@
             "type": "string"
           },
           "reason": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "Reason",
             "type": "string"
           },
@@ -11026,8 +11023,7 @@
         },
         "required": [
           "field",
-          "value",
-          "reason"
+          "value"
         ],
         "title": "ParamsChangeAsk",
         "type": "object"
@@ -14630,6 +14626,11 @@
             ],
             "title": "Method",
             "type": "string"
+          },
+          "together": {
+            "default": false,
+            "title": "Together",
+            "type": "boolean"
           }
         },
         "required": [
@@ -14936,8 +14937,14 @@
       },
       "Sesoi": {
         "additionalProperties": false,
-        "description": "The smallest effect of interest: ``value`` in ``metric``, and where it comes from\n(``source``: the decision it serves, or a published effect).",
+        "description": "The smallest effect of interest: ``value`` in ``metric``, and where it comes from\n(``source``: the decision it serves, or a published effect). ``as_recorded``: the amount is a\ndifference in the very unit the outcome's column holds, in whatever words ``metric`` says it.",
         "properties": {
+          "as_recorded": {
+            "default": false,
+            "description": "true when the amount is a difference in the very unit the outcome's column is recorded in; false when it would first be converted, or is a percentage",
+            "title": "As Recorded",
+            "type": "boolean"
+          },
           "metric": {
             "minLength": 1,
             "title": "Metric",
@@ -38633,7 +38640,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/critique": {
       "post": {
-        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds, once for each version of the plan. When what\nmakes the main number changed since, it reads that change and the points still open; else,\nanswered or not, the plan comes back as it is. With no independent model it records \"not\nreviewed independently\".",
+        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds, once for each version of the plan. When what\nmakes the main number or a check beside it changed since, it reads that change and the points\nstill open; else, answered or not, the plan comes back as it is. With no independent model it\nrecords \"not reviewed independently\".",
         "operationId": "run_critique_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__critique_post",
         "parameters": [
           {

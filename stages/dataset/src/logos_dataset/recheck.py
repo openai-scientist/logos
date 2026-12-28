@@ -13,6 +13,7 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Callable
 
+import numpy as np
 import pandas as pd
 
 from logos_data.objects import Finding
@@ -121,10 +122,20 @@ def _unit_scale(frame: pd.DataFrame, finding: Finding) -> int:
     """The rows still past the bound between the two units."""
     if finding.statistics.get("bound") is None:
         return -1  # recorded by the agent in its own words
-    numbers = pd.to_numeric(frame[finding.columns[0]], errors="coerce")
-    bound = float(finding.statistics["bound"])
-    past = numbers > bound if finding.statistics.get("side") == "above" else numbers < bound
+    s, numbers = finding.statistics, pd.to_numeric(frame[finding.columns[0]], errors="coerce")
+    above = s.get("side") == "above"
+    past = numbers > s["bound"] if above else (numbers > 0) & (numbers < s["bound"])
     return int(past.sum())
+
+
+def _out_of_range(frame: pd.DataFrame, finding: Finding) -> int:
+    """The cells still outside the range it was recorded with."""
+    low, high = finding.statistics.get("low"), finding.statistics.get("high")
+    if low is None and high is None:
+        return -1
+    numbers = pd.to_numeric(frame[finding.columns[0]], errors="coerce")
+    outside = numbers < low if low is not None else numbers > high
+    return int((outside | (numbers > high) if high is not None else outside).sum())
 
 
 #: the kinds whose condition is a count, by kind; the count is -1 when the finding does not say
@@ -136,12 +147,42 @@ COUNTS: dict[str, Callable[[pd.DataFrame, Finding], int]] = {
     "exact_duplicates": _exact_duplicates,
     "label_variant": _label_variant,
     "unit_scale": _unit_scale,
+    "out_of_range": _out_of_range,
 }
+
+
+#: how far, as a ratio, a converted value may lie from the exact power: rounding, no more
+ROUNDED = 1.05
+
+
+def unit_left(
+    was: pd.Series, now: pd.Series, marked: pd.Index, power: float, side: str
+) -> int | None:
+    """How many rows of a column were not put right, row by row: those of ``marked`` whose value
+    did not move by ``power`` against the others (by another factor, or to a value of its own, zero
+    among them, is not right either), and the others that did, whichever way. A row dropped or a
+    cell emptied is in no unit. ``was`` and ``now``: the column before and after, by one index.
+    Whichever of the two units the column was put in, the rows end in the same one. None when the
+    others did not move alike: there is then nothing to follow the marked ones against."""
+    kept = now.dropna().index.intersection(was[was > 0].index)
+    before, after = was[kept].astype("float64"), now[kept].astype("float64")
+    moved = np.log10(after.where(after > 0) / before)
+    of_marked = pd.Series(kept.isin(marked), index=kept)
+    usual = moved[~of_marked].median()
+    apart = (moved - usual) * (-1 if side == "above" else 1)
+    near = np.log10(ROUNDED)
+    if not (apart[~of_marked].abs() <= near).mean() > 0.5:
+        return None
+    # a price now zero or below it has no ratio: it did not move by the power
+    left = ~((apart - np.log10(power)).abs() <= near)
+    turned = (apart.abs() - np.log10(power)).abs() <= near
+    return int(left.where(of_marked, turned).sum())
 
 
 def recheck(frame: pd.DataFrame, finding: Finding) -> int | None:
     """How many rows or cells of ``frame`` still meet ``finding``'s condition: 0 means fixed;
-    None for a kind with no count, or a finding that does not say what it counted."""
+    None for a kind with no count, or a finding that does not say what it counted. A bound between
+    two units says nothing of a row once its column was changed: ``unit_left`` follows the rows."""
     count = COUNTS.get(finding.kind)
     if count is None or not finding.columns:
         return None

@@ -595,6 +595,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         (data_ws,) = [r["id"] for r in sent.refs if r["kind"] == "workspace"]
         assert [r for r in await records(harness, data_ws) if r.object_kind == "data_request"]
         assert view["conclusions"] == {}  # a draft is never the researcher's conclusion
+        assert "leave open" in view["try_first"]  # a learner may try before they write theirs
         before = len((await client.get(base)).json()["data"]["deviations"])
         approved = await client.post(
             f"{s.base}/{exec_ws['id']}/sessions/{sess['id']}/approvals",
@@ -705,7 +706,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             here.setattr(subprocess, "run", python_here.run)  # the scripts it starts, too
             again = python_here.run_script(["rerun.py"], package)
         assert again.returncode == 0, again.stdout + again.stderr
-        assert again.stdout.count("the same numbers") == 4
+        beside = json.loads((package / "splits.json").read_text("utf-8"))["forks"]
+        assert len(beside) == len(list((package / "forks").iterdir())) > 0
+        assert again.stdout.count("the same numbers") == 4 + len(beside), again.stdout
         # untouched, it passes its own check, each plan and result held to its hash in the record
         untouched = python_here.run_script(["verify.py"], package)
         assert untouched.returncode == 0, untouched.stdout + untouched.stderr
@@ -1014,6 +1017,17 @@ async def test_the_final_check_starts_only_when_the_assistant_starts_it(
             line = await initiative.stands(harness.app.state, db, at)
         assert "you wrote or decided something after the assistant started it" in line.what
 
+        # the database is lost once between the opening and its runs: the step is done again
+        begin, lost = execution.start_runs, []
+
+        async def lost_once(app_state, workspace, part, *args, **kwargs):
+            if part == "sealed" and not lost:
+                lost.append(part)
+                raise OSError("the connection was lost")
+            return await begin(app_state, workspace, part, *args, **kwargs)
+
+        monkeypatch.setattr(execution, "start_runs", lost_once)
+        monkeypatch.setattr(initiative, "DATABASE_LOST", (0.0,))
         # what they ask a tutor is no word to this step
         s.model.extend([[start], *[[assistant_message("Done.")]] * 6])
         await starts_then("turn.started", {"role": "tutor", "said": "Why?"}, design_ws["id"])
@@ -1021,7 +1035,19 @@ async def test_the_final_check_starts_only_when_the_assistant_starts_it(
         assert state["reading"] is not None, state["runs"]
         (opened,) = [r for r in await records(harness, exec_id)
                      if r.kind == "execution.seal_opened"]  # fmt: skip
-        assert opened.actor_kind == "agent" and "with the plan" in opened.payload["reason"]
+        assert lost and opened.actor_kind == "agent" and "with the plan" in opened.payload["reason"]
+        # the one opening, and each run on it, names the call that asked for it
+        held = {r.id: r for r in await records(harness, exec_id)}
+        runs = [r for r in held.values()
+                if r.kind == "execution.run_started" and r.payload["part"] == "sealed"]  # fmt: skip
+        assert runs and {held[r.causation_id].payload["tool"] if r.causation_id else None
+                         for r in (opened, *runs)} == {"execution_final_check"}  # fmt: skip
+        # what follows them was not asked for by that call
+        last = max(x.seq for x in runs)
+        follows = ("execution.run_done", "execution.turn_asked", "turn.started")
+        later = [r for r in held.values() if r.seq > last and r.kind in follows]
+        assert {r.kind for r in later} >= {"execution.run_done", "turn.started"}
+        assert not {r.causation_id for r in later} & {opened.causation_id}
         made = (await client.get(f"{root}/execution/package/contents")).json()["data"]["seal"]
         assert [(a["design"], a["name"]) for a in made["approved"]] == [
             (v["id"], "Ana") for v in views
@@ -1295,7 +1321,8 @@ async def test_a_run_is_stopped_at_the_platforms_limit(harness: Harness, confirm
         assert again.is_success, again.text
         await _quiet(harness)
         state = (await client.get(f"{root}/execution")).json()["data"]
-        assert {r["status"] for r in state["runs"] if r["part"] == "sealed"} == {"done"}
+        sealed = [r for r in state["runs"] if r["part"] == "sealed" and not r.get("fork")]
+        assert [r["failure"] for r in sealed] == [None, None]  # one that failed is "done" too
 
 
 async def test_runs_a_restart_cut_off_start_again_by_themselves(

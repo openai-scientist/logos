@@ -26,6 +26,11 @@ BESIDE = {
         {"rival_checks": [RivalCheck(rival="Age", kind="adjust_for", column="nam_hoc")]},
         "How other explanations are checked (added)",
     ),
+    "another outcome": (
+        {"rival_checks": [RivalCheck(rival="Age", kind="negative_control_outcome",
+                                     column="gio_tu_hoc")]},
+        "How other explanations are checked (added)",
+    ),
     "why values are missing": ({"missing_mechanism": "mnar"}, "Why values are missing (added)"),
 }
 
@@ -36,6 +41,10 @@ def test_a_change_beside_the_main_number_keeps_the_review_and_is_told(change):
     before, now = _read(), _read(**decisions)
     assert now["main_sha256"] == before["main_sha256"]
     assert changed_after(before["beside"], now["beside"]) == [said]
+    # the reviewer is given what computes another number: not a reason, nor a check nothing runs
+    new = [x["part"] for x in difference(before["checks_read"], now["checks_read"])]
+    seen = {"a way beside": "own method: Matched pairs", "another outcome": "gio_tu_hoc"}
+    assert len(new) == (change in seen) and all(seen[change] in x for x in new)
 
 
 def _variables(**answers):

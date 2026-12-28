@@ -28,7 +28,7 @@ from typing import Any
 from logos_data.review import Point, counts
 from logos_design.critique import points
 from logos_design.model import Critique, Protocol
-from logos_design.parts import received, rivals
+from logos_design.parts import compared, received, rivals
 from logos_design.standard import CURRENT, exact, load
 
 from management.workspace import drawn, guard, report, requests, timeline
@@ -291,7 +291,7 @@ class One:
         p = Protocol.model_validate({**self.p, "dry_run": None, "critique": None})
         if p.rivals:
             return p
-        arms = [x for c in p.matrix for x in (c.model, c.arm, f"model:{c.model}") if x]
+        arms = compared(p.matrix, p.decisions, p.data, ())
         found, _ = rivals(p.question, p.data, arms, p.decisions.rival_checks, p.adjust_for)
         return p.model_copy(update={"rivals": found})
 
@@ -976,9 +976,10 @@ def question_and_design(d: One) -> list[dict[str, Any]]:
         return []
     p = d.plan
     by = next((c.set_by for c in p.choices if c.field == "level"), "researcher")
-    lines = [x.model_dump() for x in received(
-        p.question, p.decisions, p.rivals, p.level, level_asked=p.level_asked, level_by=by,
-        standard=d.standard)]  # fmt: skip
+    found = received(
+        p.question, p.decisions, p.rivals, p.level, level_asked=p.level_asked, level_by=by
+    )
+    lines = [x.model_dump() for x in found]
     return [{"design": d.title, "hypothesis": d.hyp.get("id"),
              "field": ASKED.get(r["kind"], r["kind"]), "question": r.get("asked"),
              "design_holds": r.get("plan"), "state": r.get("state"),
@@ -1568,7 +1569,8 @@ def _preregistration(d: One | None) -> str:
            f"Status: {d.status}" + (f"; lock hash {lock}" if lock else " (not locked)"), "",
            "## Hypothesis", "", str(d.hyp.get("statement") or d.q.get("text") or ""), "",
            f"Prediction: {est.get('prediction') or d.hyp.get('prediction')}",
-           f"Falsified if: {est.get('falsification') or d.hyp.get('falsification')}", "",
+           "Falsified if: "
+           f"{est.get('falsification') or d.hyp.get('falsification') or 'not stated'}", "",
            "## Estimand", "",
            *(f"- {k}: {est.get(k)}" for k in ("claim", "population", "unit", "exposure",
                                               "contrast", "outcome", "measure", "summary")),

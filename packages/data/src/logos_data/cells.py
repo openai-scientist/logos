@@ -64,6 +64,30 @@ def together(table, by):
             return pd.factorize(group)[0]
 
 
+def ids(table, by):
+    """The columns ``by`` as names of units: a text is read without its edge spaces, so ``12`` and
+    ``12 `` are one unit, and an empty text is a blank, which names none."""
+    out = {}
+    for c in by:
+        cells = table[c]
+        if pd.api.types.is_string_dtype(cells) or cells.dtype == object:
+            text = cells.astype("string").str.strip()
+            cells = text.where(text != "")
+        out[c] = cells
+    return pd.DataFrame(out, index=table.index)
+
+
+def unit_columns(table, by, as_one):
+    """The columns that name the units: ``by`` of ``table`` or, where those name one unit
+    together (``as_one``), one column that holds it, blank where any of them is."""
+    table = ids(table, by)
+    if not as_one or len(by) < 2:
+        return table
+    codes = table.groupby(by, sort=False).ngroup().astype("float64")
+    known = table[by].notna().all(axis=1)
+    return pd.DataFrame({" with ".join(by): codes.where(known)}, index=table.index)
+
+
 def unit_codes(table, by):
     """The independent units of the rows, as ``{name: a code for each row}``. One entry when the
     units lie inside each other: the one that holds the others. Else one for each column, for the

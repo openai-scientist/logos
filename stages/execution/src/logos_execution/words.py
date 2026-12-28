@@ -10,14 +10,15 @@ from logos_design.standard import alpha_of, coverage, exact, number
 from logos_execution.decide import OPEN as UNSETTLED
 from logos_execution.forks import MANY
 
-#: the answer to what the hypothesis said, second to the finding itself
-SIDE_ONLY = "on the side it said, but the size is not settled"
+#: the answer to what the hypothesis said, second to the finding itself. Each names the
+#: hypothesis: it is printed beside the researcher's words too, where "it" read as those
+SIDE_ONLY = "on the side the hypothesis said, but the size is not settled"
 VERDICT = {
-    "yes": "The result fits it.",
+    "yes": "The result fits the hypothesis.",
     "more_unclear_size": f"The result is {SIDE_ONLY}.",
-    "no": "The result goes against it.",
-    "inconclusive": "The data do not settle it.",
-    "not_answerable": "No result answers it.",
+    "no": "The result goes against the hypothesis.",
+    "inconclusive": "The data do not settle the hypothesis.",
+    "not_answerable": "No result answers the hypothesis.",
 }
 #: why the data do not settle it, by the code of ``answer.causes``
 OPEN = {
@@ -31,8 +32,8 @@ OPEN = {
 
 
 #: each answer of a study, as a person would say it after "if the answer is"
-_SAID = {"yes": "yes", "more_unclear_size": "yes, of a size not settled", "no": "no",
-         "inconclusive": "not settled", "not_answerable": "not answerable"}  # fmt: skip
+SAID = {"yes": "yes", "more_unclear_size": "yes, of a size not settled", "no": "no",
+        "inconclusive": "not settled", "not_answerable": "not answerable"}  # fmt: skip
 
 
 def actions(purpose: dict[str, Any]) -> list[dict[str, Any]]:
@@ -45,7 +46,7 @@ def actions(purpose: dict[str, Any]) -> list[dict[str, Any]]:
 def led_to(found: list[dict[str, Any]]) -> str:
     """The ``actions`` in one sentence, before any answer is known."""
     text = "; ".join(
-        (f"if the answer is {' or '.join(_SAID[w] for w in x['when'])}, " if x["when"] else "")
+        (f"if the answer is {' or '.join(SAID[w] for w in x['when'])}, " if x["when"] else "")
         + x["action"].rstrip(".")
         for x in found
     )

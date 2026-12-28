@@ -22,7 +22,8 @@ def _contents(*results, answer=None, unit=None, measure="risk_difference", **mor
             "state": "delivered", "positive_class": "1",
             "dictionary": [{"column": "died", "unit": unit}],
             "cleaning": [{"kind": "convert_units", "columns": ["price"], "cells_changed": 1031,
-                          "rows_dropped": 0, "params": {"above": 33720, "factor": 0.01}}],
+                          "rows_dropped": 0, "params": {"above": 33720, "factor": 0.01},
+                          "reason": "The till slips of shop B are in cents."}],
         },
         "designs": [{
             "design": "d", "question": "Early visits raise deaths.", "outcome": "died",
@@ -52,6 +53,55 @@ def test_the_page_opens_with_the_question_and_the_finding_and_draws_it():
     assert "price: 1,031 cells divided by 100 (values above 33,720)" in text
     (path, drawn), *_ = files.items()
     assert f"]({path})" in text and b"By category" in drawn
+
+
+def test_an_answer_that_rests_on_a_change_of_unit_says_what_it_holds_on():
+    """A person who has the till slips reads their own ground, not that the unit is a guess."""
+    check = {"analysis": "as_recorded:price", "name": "With price as it was recorded",
+             "holds": False, "conclusion": "inconclusive", "estimate": -0.2, "low": -0.9,
+             "high": 0.5}  # fmt: skip
+    text, _ = first_page(_contents(SEALED, beside={"d": [{"analysis": "main"}, check]}))
+    beside = text[text.index("rests on the change"):text.index("## How sure this is")]
+    assert "It holds if that change is right (price: 1,031 cells divided by 100" in beside
+    assert "“The till slips of shop B are in cents.”" in beside and "judgement" not in beside
+
+
+@pytest.mark.parametrize("claim", ["associational", "causal"])
+def test_the_result_beside_the_researchers_words_is_never_read_as_a_yes_to_them(claim):
+    """After "can I tell my partner the video makes our stones sell for more?" stood "The result
+    fits it.", said of the hypothesis (run e80d)."""
+    held = _contents(SEALED)
+    held["designs"][0]["estimand"] = {**(held["designs"][0].get("estimand") or {}), "claim": claim}
+    held["answers"][0]["member"] = "h"
+    held["conclusions"] = {"h": "So the video makes our stones sell for more, right?"}
+    text, _ = first_page(held)
+    after = text[text.index("sell for more, right?") :]
+    assert "speak of the hypothesis" in after and "not of each thing said here" in after
+    assert "fits it" not in text and "goes against it" not in text
+    assert ("nothing here shows that" in after) is (claim == "associational")
+
+
+@pytest.mark.parametrize(("holds", "conclusion", "says"), [
+    (False, "inconclusive", "leaves the question open"), (False, "worse", "gives another answer"),
+    (True, "better", None),
+])  # fmt: skip
+def test_an_answer_that_rests_on_a_change_of_unit_says_so_beside_it(holds, conclusion, says):
+    """1227-214405-3c9d: 28.8 (-19.8 to 77.4) once 1,031 prices were read as cents, -837 (-3,832 to
+    2,158) as recorded; the page said it fourth in a list, and "the result fits it" above."""
+    check = {"analysis": "as_recorded:age", "name": "With age as it was recorded", "holds": holds,
+             "conclusion": conclusion, "estimate": -0.2, "low": -0.9, "high": 0.5}  # fmt: skip
+    text, _ = first_page(_contents(SEALED, beside={"d": [{"analysis": "main"}, check]}))
+    beside = text[text.index("6.4 percentage points higher"):text.index("## How sure this is")]
+    assert ("rests on the change of unit made in age" in beside) == (says is not None)
+    if says:
+        assert says in beside and "20 percentage points lower" in beside
+    # told once, also of a design with several results
+    assert text.count("20 percentage points lower") == 1
+    each = [check | {"result": r} for r in ("E1", "E2")]
+    text, _ = first_page(_contents(SEALED, beside={"d": [{"analysis": "main"}, *each]}))
+    assert text.count("rests on the change of unit") == int(says is not None)
+    assert ("finds for E1, 20 percentage" in text and "; for E2, 20" in text) == (says is not None)
+    assert "No analysis made another way" not in text
 
 
 @pytest.mark.parametrize(("first", "last", "says"), [
@@ -114,6 +164,40 @@ def test_a_final_check_that_settles_nothing_is_not_no_difference():
                             "diagnosis": {"power_at_sesoi": 0.08}}  # fmt: skip
     text, _ = first_page(found)
     assert "Not settled does not mean there is no difference" in text
+
+
+def test_a_doubt_about_the_data_is_told_once_with_how_it_ended():
+    found = _contents(SEALED)
+    seen = "out of range in age: 14 values above 120"
+    rival = {"statement": seen, "why_not": "The clinic says they are typing errors."}
+    found["designs"][0]["rivals"] = [rival]
+    found["limitations"] = [
+        {"source": "data", "kind": "finding_open", "columns": ["age"], "text": seen}
+    ]
+    said = first_page(found)[0]
+    assert said.count(seen) == 1
+    assert f"{seen}. Not tried: The clinic says they are typing errors." in said
+
+
+def test_a_check_that_ran_is_told_with_the_doubt_and_the_rows_it_left_out():
+    """The report of 1227-133939-5ea0 lost its doubt about large prices once "price > 0" ran."""
+    found = _contents(SEALED)
+    design = found["designs"][0]
+    design["rivals"] = [
+        {"statement": "Large ages", "fork": "rival:1", "leaves_out": [4, 1690]},
+        {"statement": "Large ages", "fork": "rival:2"},
+        {"statement": "Nobody asked"},
+    ]
+    design["forks"] = [{"id": "rival:1", "name": "Only the rows where age > 0"},
+                       {"id": "rival:2", "name": "Ages in months"}]  # fmt: skip
+    found["promises"] = [
+        {"kind": "rival", "design": design["design"], "id": f"R{i}", "fork": f"rival:{i}",
+         "state": state, "name": "", "why": None}
+        for i, state in ((1, "delivered"), (2, "not_delivered"))
+    ]  # fmt: skip
+    said = first_page(found)[0]
+    told = "Large ages. Tried by: Only the rows where age > 0 (4 of 1,690 open rows left out)"
+    assert told in said and "Nobody asked. Nothing in the plan tries it" in said
 
 
 def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_printed():

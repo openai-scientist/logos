@@ -32,6 +32,7 @@ import zipfile
 from collections import OrderedDict
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import IO, Any
@@ -40,12 +41,13 @@ from uuid import UUID, uuid4
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_data.cells import main_unit, unit_codes
+from logos_data.cells import main_unit, unit_codes, unit_columns
 from logos_data.review import MENTIONED, Point, as_it_stands
 from logos_dataset.layers import frame_sha256
 from logos_design import check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
+from logos_design.parts import AS_RECORDED
 from logos_design.standard import coverage, standard_of
 from logos_execution import contents, package, page, recount, report
 from logos_execution.family import (
@@ -93,10 +95,12 @@ from management.workspace.opened import (
 )
 from management.workspace.opened import RUN_DONE as DONE
 from management.workspace.record import (
+    CAUSATION,
     CONCLUSION,
     INITIAL,
     Actor,
     append_record,
+    caused_by,
     study_reads,
     study_writes,
     work_of,
@@ -301,6 +305,8 @@ class State:
     reviews: list[dict[str, Any]] = field(default_factory=list)
     #: every point of the reviews as it stands, by id
     points: dict[str, Point] = field(default_factory=dict)
+    #: the call the one opening came from: the cause of each run on the opened rows
+    opened_by: UUID | None = None
     #: the turns the platform asked of the assistant
     asked: list[dict[str, Any]] = field(default_factory=list)
     #: the first record after which the assistant had seen a result, before the reading
@@ -674,6 +680,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             state.done[key] = {**body, "seq": row.seq, "at": row.created_at.isoformat()}
         elif row.kind == CONFIRMED:
             state.seal = {**body, "seq": row.seq, "at": row.created_at.isoformat()}
+            state.opened_by = row.causation_id
         elif row.kind == DEVIATION:
             deviation = Deviation.model_validate(body["deviation"])
             state.deviations.append(deviation)
@@ -856,16 +863,26 @@ def run_coverage(state: State) -> list[dict[str, Any]]:
 # ---- the rows a run reads ----------------------------------------------------------------------
 
 
-async def _rows(app_state, protocol: Protocol, data_workspace_id: UUID, actor: Actor):
+async def _rows(
+    app_state, protocol: Protocol, data_workspace_id: UUID, actor: Actor,
+    as_recorded: str | None = None,
+):  # fmt: skip
     """Every row of the version the family was locked on, and its development rows (the
-    exploration part, or every row with no seal), read on the data host."""
+    exploration part, or every row with no seal), read on the data host. ``as_recorded``: a column
+    read as it was before the data stage changed its unit on some rows."""
+    from management.workspace.data import lifecycle
     from management.workspace.data import service as data_service
     from management.workspace.data.jobs import jobs_of
     from management.workspace.design import facts as input_facts
 
     if protocol.data.publication_id is not None:
         async with study_reads(app_state, data_workspace_id) as db:
-            return await input_facts.publication_rows(app_state, db, protocol.data)
+            whole, development = await input_facts.publication_rows(app_state, db, protocol.data)
+            if as_recorded is not None:
+                version = await db.get(DatasetVersion, UUID(protocol.data.publication_id))
+                whole = await lifecycle.as_recorded(app_state, db, version, as_recorded)
+                development = whole.loc[development.index]
+            return whole, development
 
     def split(record):
         work = data_service.cleaning(record)
@@ -972,7 +989,8 @@ def _sealed_units(protocol: Protocol, whole: pd.DataFrame, development: pd.DataF
     by = [c for c in protocol.validation.group_by if c in sealed.columns]
     if not by:
         return -(-len(sealed) // check.ahead(protocol))
-    codes = unit_codes(sealed, by)
+    held = unit_columns(sealed, by, protocol.validation.group_together)
+    codes = unit_codes(held, list(held))
     return len(np.unique(codes[main_unit(codes)]))
 
 
@@ -1005,7 +1023,11 @@ async def _execute(
         async with _semaphore(app_state):
             actor = Actor("user", user_id, "execution")
             whole, development = await _rows(
-                app_state, protocol, UUID(member["data_workspace_id"]), actor
+                app_state,
+                protocol,
+                UUID(member["data_workspace_id"]),
+                actor,
+                variant.as_recorded if variant else None,
             )
             async with study_reads(app_state, UUID(member["data_workspace_id"])) as db:
                 min_cell = await min_cell_of(app_state, db, UUID(member["data_workspace_id"]))
@@ -1221,32 +1243,37 @@ async def start_runs(
             what = f"{family.name(design)} on {plain.PART[part]}" + (
                 " (an extra check)" if fork else ""
             )
-            await append_record(
-                db,
-                workspace.id,
-                kind=STARTED,
-                actor_kind="platform" if by_code else "agent" if by_agent else "user",
-                actor_label=by_agent,
-                actor_user_id=user_id,
-                payload={
-                    "family": family.ref,
-                    "design": design,
-                    "part": part,
-                    "job_id": job_id,
-                    "worker": WORKER,
-                    "deadline": deadline.isoformat(),
-                    **({"fork": fork} if fork else {}),
-                    "summary": f"Started {what}.",
-                },
-            )
+            with caused_by(state.opened_by if part == "sealed" else None):
+                await append_record(
+                    db,
+                    workspace.id,
+                    kind=STARTED,
+                    actor_kind="platform" if by_code else "agent" if by_agent else "user",
+                    actor_label=by_agent,
+                    actor_user_id=user_id,
+                    payload={
+                        "family": family.ref,
+                        "design": design,
+                        "part": part,
+                        "job_id": job_id,
+                        "worker": WORKER,
+                        "deadline": deadline.isoformat(),
+                        **({"fork": fork} if fork else {}),
+                        "summary": f"Started {what}.",
+                    },
+                )
             started.append({"design": design, "part": part, "job_id": job_id, "fork": fork})
+    # what a run is followed by (its reading, the next turn, a review) was not asked for by the call
+    # that started it: each finds its own cause
+    after = copy_context()
+    after.run(CAUSATION.set, None)
     for job in started:
         task = asyncio.create_task(
             _execute(
                 app_state, workspace.id, family, job["design"], job["part"], job["job_id"],
                 user_id, job["fork"],
             ),
-            name=work_of(workspace.id),
+            name=work_of(workspace.id), context=after,
         )  # fmt: skip
         _tasks[job["job_id"]] = task
 
@@ -1255,7 +1282,7 @@ async def start_runs(
             if not done.cancelled():
                 initiative.go_on(app_state, workspace.id, user_id)
 
-        task.add_done_callback(ended)
+        task.add_done_callback(ended, context=after)
     return started
 
 
@@ -1341,26 +1368,30 @@ async def open_seal(
         await ensure_data(db, family, lock=True)  # the one opening is not spent on withdrawn data
         seal_id = _seal_id(family)
         opened = state.opened
-        await append_record(
-            db,
-            workspace.id,
-            kind=CONFIRMED,
-            actor_kind="agent" if by_agent else "user",
-            actor_label=call and call.actor_label,
-            actor_user_id=user_id,
-            payload={
-                "family": family.ref,
-                "seal_id": seal_id,
-                "designs": family.confirms,
-                "reason": reason.strip(),
-                # who approved it with the plan, when, and which plan
-                "approved": [{"design": m["design_id"], "version": m["version"], **m["final_check"]}
-                             for m in family.members if m.get("final_check")],
-                "opened_before": state.rows_opened,
-                "summary": "The rows kept aside were opened, once, for the final check."
-                + (f" Before it, {opened.text}." if opened else ""),
-            },
-        )  # fmt: skip
+        # it opens after the turn that asked: the call is the cause of the opening
+        with caused_by(call and call.id):
+            await append_record(
+                db,
+                workspace.id,
+                kind=CONFIRMED,
+                actor_kind="agent" if by_agent else "user",
+                actor_label=call and call.actor_label,
+                actor_user_id=user_id,
+                payload={
+                    "family": family.ref,
+                    "seal_id": seal_id,
+                    "designs": family.confirms,
+                    "reason": reason.strip(),
+                    # who approved it with the plan, when, and which plan
+                    "approved": [
+                        {"design": m["design_id"], "version": m["version"], **m["final_check"]}
+                        for m in family.members if m.get("final_check")
+                    ],
+                    "opened_before": state.rows_opened,
+                    "summary": "The rows kept aside were opened, once, for the final check."
+                    + (f" Before it, {opened.text}." if opened else ""),
+                },
+            )  # fmt: skip
     await start_runs(app_state, workspace, "sealed", None, user_id=user_id,
                      by_agent=call and call.actor_label)  # fmt: skip
     async with study_reads(app_state, workspace.id) as db:
@@ -1482,6 +1513,7 @@ def members_of(
                     seal_opened_before=part == "sealed" and state.opened_before,
                 ),
                 second=done.get("recount"),
+                rows=(done.get("shown") or {}).get("rows"),
             )
         )
     return found, missing
@@ -1580,6 +1612,8 @@ def _fork_readings(state: State, members: list[Member], readings) -> list:
         )  # fmt: skip
         for i, f in enumerate(found):
             run = state.forks.get((m.design, m.result.part, f.fork)) or {}
+            if "failure" in run and f.decision is None:
+                found[i] = f.model_copy(update={"why": run["failure"]})
             second = run.get("recount") or {}
             if second.get("state") == "mismatch":  # it speaks for nothing until that is cleared
                 found[i] = f.model_copy(update={
@@ -1723,14 +1757,20 @@ async def approve_round_two(
 async def _products(db: AsyncSession, workspace: Workspace, state: State) -> list[package.Product]:
     """Every product of the four Workspaces the family rests on, by the hash it was handed on
     with, and its hash now."""
+    from management.workspace.data.lifecycle import replacement
+
     f = state.family
     assert f is not None
+    newer = None
+    if read := f.data.get("publication_id"):  # a table corrected since, as Data published it
+        newer = await replacement(db, await db.get(DatasetVersion, UUID(read)))
     found = [
         package.Product(
             stage="data",
             kind="data.version",
             title=f"Data version {f.data['clean_version_id']}",
             sha256=f.data["clean_sha256"],
+            current_sha256=newer and newer.sha256,
             ref={
                 "workspace_id": f.data["workspace_id"],
                 "publication_id": f.data.get("publication_id"),
@@ -1835,21 +1875,43 @@ def _splits(state: State) -> dict[str, Any] | None:
     first = next(iter(runs.values()))["split"]
     if any(d["split"] != first for d in runs.values()):
         return None
+
+    def rows(design: str, part: str, d: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "design": design,
+            "part": part,
+            "columns": d["data"]["columns"],
+            # a registered method reads the sealed rows alone, a model the development ones too
+            "sealed_only": "train_rows" not in d["plan"],
+        }
+
+    forks = {}
+    for (design, part, fork), d in state.forks.items():
+        if "result" in d and d.get("plan") and d.get("split") == first:
+            column = fork.removeprefix(AS_RECORDED) if fork.startswith(AS_RECORDED) else None
+            forks[_fork_file(design, part, fork)] = {
+                **rows(design, part, d),
+                **({"as_recorded": column} if column else {}),
+                **({"code": f"{design}-{fork}"} if _fork_code(f, design, fork) else {}),
+            }
     return {
         "clean_version_id": f.data["clean_version_id"],
         "clean_sha256": f.data["clean_sha256"],
         **first,
-        "runs": {
-            f"{design}-{part}": {
-                "design": design,
-                "part": part,
-                "columns": d["data"]["columns"],
-                # a registered method reads the sealed rows alone, a model the development ones too
-                "sealed_only": "train_rows" not in d["plan"],
-            }
-            for (design, part), d in runs.items()
-        },
+        "runs": {f"{design}-{part}": rows(design, part, d) for (design, part), d in runs.items()},
+        "forks": forks,
     }
+
+
+def _fork_file(design: str, part: str, fork: str) -> str:
+    return f"{design}-{part}-{fork.replace(':', '-')}"
+
+
+def _fork_code(f: Family, design: str, fork: str) -> str | None:
+    """The run function of a check that builds other models; None when it runs the main one."""
+    protocol = f.protocols[design]
+    variant = next(v for v in variants(protocol) if v.id == fork)
+    return source_of(protocol, variant, f.member(design)["run_source"])
 
 
 async def _enclosed(app_state, workspace: Workspace, state: State, actor: Actor):
@@ -1857,7 +1919,7 @@ async def _enclosed(app_state, workspace: Workspace, state: State, actor: Actor)
     contents), where it is kept, and the type of each column left blank: those that say the outcome
     are, in the rows kept aside, unless they ``may_be_read``. The package is made without a
     table that cannot be read, and says why."""
-    from management.workspace.data.lifecycle import core_items, outcomes
+    from management.workspace.data.lifecycle import core_items, line_recipe, outcomes, whole_line
     from management.workspace.design.service import tells_outcome
     from management.workspace.exposure import versions_now
 
@@ -1880,12 +1942,7 @@ async def _enclosed(app_state, workspace: Workspace, state: State, actor: Actor)
             # one a step made in a version never published was read by nobody
             kept = spoken.kept_of(columns) - spoken.hidden
             unread = [c for c in columns if c in kept]
-            recipe: list[dict[str, Any]] = []
-            line = version
-            while line:  # the steps of each version it comes from, the first first
-                recipe = [*((line.source_details or {}).get("recipe") or []), *recipe]
-                parent = line.parent_version_id
-                line = await db.get(DatasetVersion, parent) if parent else None
+            recipe = line_recipe(await whole_line(db, version))
             held = await core_items(db, source, ["cleanversion"])  # one never published
             recipe += next((x.recipe for x in held if x.id == data.clean_version_id), [])
             telling = await tells_outcome(
@@ -2008,8 +2065,9 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
             files[f"analyses/{a['seq']}.py"] = str(a.get("code") or "").encode("utf-8")
         for (design, part, fork), done in state.forks.items():
             if "result" in done:
-                fork_name = fork.replace(":", "-")
-                files[f"forks/{design}-{part}-{fork_name}.json"] = json.dumps(
+                if own := _fork_code(state.family, design, fork):
+                    files[f"code/{design}-{fork}.py"] = own.encode("utf-8")
+                files[f"forks/{_fork_file(design, part, fork)}.json"] = json.dumps(
                     {"result": done["result"], "plan": done.get("plan")}, indent=2
                 ).encode("utf-8")
         if state.seal is not None:  # the one opening of the sealed rows, as the record holds it

@@ -42,7 +42,8 @@ def ceiling(
     if randomised and family in RANDOMISABLE:
         claim = "causal"
     elif family == "effect":
-        why.append("causal needs a random assignment quoted from the data's documents")
+        why.append("causal needs a passage of the data's documents on how the units were given "
+                   "(assigned), read as drawn at random (drawn)")  # fmt: skip
     if data is None or data.version is None:
         if (claim := weaker(lowered := claim, "explore")) != lowered:
             why.append("no data version: nothing has been checked yet")

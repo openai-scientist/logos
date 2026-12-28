@@ -11,6 +11,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from logos_execution.contents import answers_section, review_rounds
+from logos_execution.phases import PLAN
 from logos_execution.words import verdict
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -140,6 +141,8 @@ def _view(state: service.State, usable: bool | None) -> dict[str, Any]:
         "initial": state.initial,
         # the assistant's drafts wait for the researcher; they are never a conclusion
         "drafts": state.drafts,
+        # beside the field they write in, until they have concluded something
+        "try_first": PLAN.to_try("read") if state.reading and not state.conclusions else None,
         "analyses": [
             {
                 k: a.get(k)

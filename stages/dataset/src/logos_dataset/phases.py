@@ -16,6 +16,11 @@ from logos_data.objects import DatasetVersion
 from logos_data.phase_plan import Criterion, Exit, Output, Phase, PhasePlan, Roles, Row
 from logos_dataset.handoff import EXITS, FIRST, GOALS, INTEGRITY, PHASE_EXIT, PHASES, WITH_DATA
 
+#: What a newcomer can try before the answer (``Phase.ask``).
+ASKS: dict[str, str] = {
+    "diagnose": "What would these odd values look like if they are mistakes, and what if they are "
+    "real? What would you look at to tell the two apart?",
+}
 #: Who does what in each phase.
 ROLES: dict[str, Roles] = {
     "choose": Roles(
@@ -171,6 +176,7 @@ PLAN = PhasePlan(
                 )
                 for k, text in EXITS[key]
             ),
+            ask=ASKS.get(key, ""),
         )
         for key, name in PHASES
     ),

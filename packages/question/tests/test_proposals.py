@@ -166,20 +166,35 @@ def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect(
         prediction="< 0", proposed_by=BY, replaces=grows.id,
     )  # fmt: skip
     assert kept.refuted_if == "The gap is as wide at 30 hours as at 10." and kept.zone == []
+    # its words were written for another size: they stand, and the page says so
+    resized = kept
+    for value in (0.15, 0.3):
+        resized = proposals.new_hypothesis(
+            record, data, question_id=effect.id, proposed_by=BY, replaces=resized.id,
+            statement=kept.statement, prediction="< 0",
+            sesoi={"value": value, "metric": "GPA points", "source": "the fund"},
+        )  # fmt: skip
+    assert resized.refuted_if == kept.refuted_if
+    assert any("was 0.15; it is 0.3 now" in x for x in resized.limits)
     # new words on what refutes it drop the old direction, which they may not mean
     turned = proposals.new_hypothesis(
         record, data, question_id=effect.id, proposed_by=BY, replaces=again.id,
         statement="The gap between schools grows.", refuted_if="The schools stay as far apart.",
     )  # fmt: skip
     assert turned.prediction is None and turned.zone == []
-    with pytest.raises(ValueError, match="refuted_if"):
-        proposals.new_hypothesis(record, data, question_id=effect.id, form="effect",
-                                 statement="x", refuted_if="  ", proposed_by=BY)  # fmt: skip
-    with pytest.raises(ValueError, match="name its columns by those two roles"):
-        proposals.new_hypothesis(
-            record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
-            prediction="< 0", columns={"exposure": ["work_hours"]}, proposed_by=BY,
-        )  # fmt: skip
+    # what nobody said is kept as a limit, not refused; said later, the limit goes
+    for said in ({"form": "", "refuted_if": "  "},
+                 {"form": "effect", "prediction": "< 0",
+                  "columns": {"exposure": ["work_hours"]}}):  # fmt: skip
+        bare = proposals.new_hypothesis(
+            record, data, question_id=effect.id, statement="x", proposed_by=BY, **said
+        )
+        assert bare.refuted_if == "" and any("show it wrong" in x for x in bare.limits)
+    full = proposals.new_hypothesis(
+        record, data, question_id=effect.id, replaces=bare.id, refuted_if="No gap.",
+        proposed_by=BY,
+    )  # fmt: skip
+    assert full.refuted_if and not any("show it wrong" in x for x in full.limits)
     with pytest.raises(ValueError, match="kept cards"):
         proposals.new_hypothesis(
             record, data, question_id=effect.id, form="effect", statement="x", prediction="< 0",

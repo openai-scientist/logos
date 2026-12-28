@@ -121,3 +121,13 @@ async def test_a_turn_that_ends_with_no_reply_is_asked_for_one():
     async for _ in rt.stream(asked, said=asked):
         pass
     assert rt.outcome.output == "The rule is saved." and len(model.calls) == 2
+
+
+def test_a_method_waits_for_the_researcher_only_when_the_agent_chose_none():
+    from logos_agent import questions
+
+    ways = [{"label": "drop"}, {"label": "keep"}]
+    asked = {"question": "Drop or keep?", "kind": "method", "context": {}, "options": ways}
+    assert questions.question_problem(asked) is None and questions.waits(asked)
+    ways[0]["recommended"] = True
+    assert not questions.waits(asked)

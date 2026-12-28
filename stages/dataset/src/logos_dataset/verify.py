@@ -38,20 +38,23 @@ import pandas as pd
 from pandas.api.types import is_numeric_dtype
 
 from logos_data.objects import CleanVersion, Finding, Verification
+from logos_data.reads import date_orders_of
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.cleaning import latest as newest
 from logos_dataset.coverage import INFORMATIONAL, unchecked
 from logos_dataset.decisions import same_code
+from logos_dataset.dictionary import roles_of
 from logos_dataset.findings import SKIPPED
 from logos_dataset.impact import findings_of, frame_change, signature
 from logos_dataset.layers import frame_sha256
+from logos_dataset.profile import profile
 from logos_dataset.rebuild import (
     RebuildError,
     readable_from_bytes,
     rebuild_elsewhere,
     recipe_sha256,
 )
-from logos_dataset.recheck import COUNTS, recheck
+from logos_dataset.recheck import COUNTS, recheck, unit_left
 from logos_dataset.steps import (
     CATALOGUE,
     CODE,
@@ -61,6 +64,7 @@ from logos_dataset.steps import (
     fresh,
     outcome_rule,
 )
+from logos_dataset.suite import unit_rows
 
 CODE_LIMITATION = "code_step_rebuild_only"
 CODE_LIMITATION_TEXT = (
@@ -96,6 +100,31 @@ def _claimed(cleaning: Cleaning, version: CleanVersion) -> set[str]:
 
 def _answered(f: Finding, claimed: set[str]) -> bool:
     return bool({f.id, *f.based_on} & claimed)
+
+
+def _unit_left(cleaning: Cleaning, table: pd.DataFrame, f: Finding) -> int | None:
+    """How many of the rows a finding of two units is about, or rows beside them, are in the wrong
+    one in ``table``: each row before and after, on the rows the check read. None when those rows
+    cannot be found again: nothing then says they were put right."""
+    column, rows = f.columns[0], cleaning.frame
+    if column not in table.columns:
+        return 0
+    if f.part == "exploration":
+        rows = cleaning.exploration(rows)
+    outcomes = cleaning.protected
+    if f.reads_outcome:  # the finding is on this one of the outcomes
+        outcomes = [column, *(o for o in outcomes if o != column)]
+    view = profile(cleaning.ingested, outcomes, cleaning.p,
+                   roles_of(cleaning.record, cleaning.version.id),
+                   date_orders_of(cleaning.record, cleaning.version.id)).view  # fmt: skip
+    marked = unit_rows(view, rows, f, cleaning.p)
+    cells = table.loc[table.index.isin(rows.index), column]
+    now, was = (pd.to_numeric(x, errors="coerce") for x in (cells, rows[column]))
+    # a cell that was a number and is now filled with something else is not an emptied one
+    unread = cells.notna() & now.isna() & was.reindex(cells.index).notna()
+    if marked is None or not len(now) or unread.any():
+        return None
+    return unit_left(was, now, marked, f.statistics["power"], f.statistics["side"])
 
 
 def _treatments(
@@ -156,7 +185,13 @@ def _treatments(
         """``fixed``, ``present`` or ``unseen``: a count of the finding's own condition on
         layer 2 where its kind has one (``recheck``), else the rerun's word on its column."""
         # a pile at an end that is the rows of a code is counted as that code
-        count = None if table is None else recheck(table, same_code(f, every) or f)
+        if table is not None and f.kind == "unit_scale" and f.statistics.get("bound") is not None:
+            count = _unit_left(cleaning, table, f)
+        else:
+            # a finding of the rows open to a look is counted on those: the rest stay unread
+            seen = cleaning.exploration(table) if table is not None and f.part == "exploration" \
+                else table  # fmt: skip
+            count = None if seen is None else recheck(seen, same_code(f, every) or f)
         if count is not None:
             detail["rechecked"][f.id] = count
             return "fixed" if count == 0 else "present"
@@ -196,8 +231,11 @@ def _treatments(
         if _answered(f, claimed) and seen == "unseen":
             # the rerun reads no outcome, runs no check of the agent, or fell silent on the
             # column: its silence says nothing
-            detail["not_rechecked"].append(f.id)
             unseen.append(f)
+            if f.id in kept:  # kept as it was last judged: closed, and still told as unseen
+                detail["kept"] += 1
+            else:
+                detail["not_rechecked"].append(f.id)
         elif _answered(f, claimed) and seen == "fixed":
             detail["fixed"] += 1
             detail["fixed_ids"].append(f.id)
@@ -435,7 +473,7 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
             "check": f.check,
             "finding": f.kind,
             "columns": f.columns,
-            **({"note": "not checked again"} if f.id in treated["not_rechecked"] else {}),
+            **({"note": "not checked again"} if f in unseen else {}),
         }
         for f in [*unknown, *unseen]
     ] + [{"kind": "coverage", "error": e["kind"], "name": e["name"]} for e in gaps]

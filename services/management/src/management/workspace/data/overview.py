@@ -510,7 +510,8 @@ def _from_outcome(h: Any, found: dict) -> list[dict[str, Any]]:
                 3, "open", "understanding", "understand",
                 f"Nobody said yet whether {_count(len(unsaid), 'column')} "
                 f"{'is' if len(unsaid) == 1 else 'are'} known before {y}: "
-                + _listed([r["column"] for r in unsaid]) + ".",
+                + _listed([r["column"] for r in unsaid])
+                + ". The researcher is asked it on the page that hands the data on.",
                 why="A column filled in later would make a prediction look better than it is.",
                 columns=[r["column"] for r in unsaid], figure=_shown("outcome_relations", y),
             )

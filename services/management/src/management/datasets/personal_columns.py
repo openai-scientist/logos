@@ -44,8 +44,9 @@ HOLDS_PERSONAL_DATA = (
     "A column holds personal data when its values say who a person is: a person's name, a way to "
     "reach them (an address, a phone number, an e-mail), or an identifier of one person (a "
     "patient, client or staff number). A measurement or a fact about a person does not: age, sex, "
-    "glucose, temperature, a diagnosis, a score, an income, a date of a visit; nor does a row "
-    "number, or the name or code of a place, a product or a group."
+    "glucose, temperature, a diagnosis, a score, an income, a date of birth or of a visit; nor "
+    "does a free-text note or comment, a row number, or the name or code of a place, a product "
+    "or a group."
 )
 
 router = APIRouter(

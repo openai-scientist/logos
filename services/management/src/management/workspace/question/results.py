@@ -102,8 +102,6 @@ FILES: dict[str, tuple[str, str]] = {
     "results.json": ("application/json", "everything above, for a program to read"),
     "package.zip": ("application/zip", "all the files, with their hashes"),
 }
-#: the fields whose change changes what a hypothesis claims
-HYPOTHESIS_MEANING = ("statement", "form", "prediction", "refuted_if")
 #: screening states beside ``review``'s: passed a round and waiting for the next; or stopped at a
 #: round whose text (an abstract, the full text) could not be had
 AWAITING = "awaiting_next_round"
@@ -538,15 +536,20 @@ def _history(h: Held) -> dict[str, Any]:
                     if k not in ("id", "version", "based_on") and _dump(before).get(k) != v
                 )
             )
-            d = decided.get(before.id) if before is not None else None
+            # what a person last approved of it: a draft nobody chose is the assistant's to rewrite
+            asked = before
+            while asked is not None and not getattr(asked, "chosen_by", None):
+                asked = next((by_id[b] for b in asked.based_on
+                              if b in by_id and type(by_id[b]) is type(x)), None)  # fmt: skip
+            d = decided.get(asked.id) if asked is not None else None
             rows.append(
                 {"id": x.id, "kind": kind, "version": x.version,
                  "replaces": before.id if before is not None else None,
                  "replaces_version": before.version if before is not None else None,
                  "text": x.text if kind == "question" else x.statement,
                  "changed": ", ".join(changed) or None,
-                 "meaning_changed": bool(set(changed) & set(
-                     rules.MEANING if kind == "question" else HYPOTHESIS_MEANING)),
+                 "meaning_changed": asked is not None and any(
+                     getattr(x, k) != getattr(asked, k) for k in rules.MEANING),
                  "decided": None if d is None else d.choice,
                  "decided_by": None if d is None else d.by,
                  "current": x.id in now, "withdrawn": x.id in gone,
@@ -944,20 +947,18 @@ def _t_question(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
             out.append(_takeaway(5, "warning", "context", framing.SAME_ACTION,
                                  ids=[h.purpose.id], section="limits"))  # fmt: skip
     for row in _of(made, "history"):
-        if row["meaning_changed"] and row["replaces"]:
-            what = "question" if row["kind"] == "question" else "hypothesis"
-            person = row["decided"] is not None and not str(row["decided_by"]).startswith("agent:")
+        person = row["decided"] is not None and not str(row["decided_by"]).startswith("agent:")
+        # one chosen again as it reads now was approved by that choice
+        if row["meaning_changed"] and (person or (row["current"] and not row["chosen_by"])):
             out.append(_takeaway(
-                3 if person else 5, "changed" if person else "warning",
-                "question" if what == "question" else "hypothesis",
-                f"The {what} changed its meaning ({row['changed']}) from version "
-                f"{row['version'] - 1} to {row['version']}: now \"{row['text']}\"."
+                3 if person else 5, "changed" if person else "warning", "question",
+                f"The question changed its meaning by version {row['version']}: now "
+                f"\"{row['text']}\"."
                 + ("" if person else " No person's decision on this change is recorded."),
                 why=(f"A person decided: {row['decided']}." if person else
                      "A change of meaning is the person's to decide; until they do, what is "
                      "handed on was not approved as it reads now."),
-                decided=None if row["decided"] is None else {"choice": row["decided"],
-                                                             "by": row["decided_by"]},
+                decided={"choice": row["decided"], "by": row["decided_by"]} if person else None,
                 ids=[row["id"], row["replaces"]], section="question" if person else "limits",
                 basis=[_cell("history", f, id=row["id"]) for f in ("version", "text")]
                 + [_cell("history", "version", id=row["replaces"])],
@@ -976,7 +977,8 @@ def _t_hypotheses(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
                  "refute it.")  # fmt: skip
         out.append(_takeaway(
             4, "finding", "hypothesis", f"Expected: {x.statement}",
-            why=f"Refuted if: {x.refuted_if.rstrip('.')}.{sesoi}", ids=[x.id, *x.grounds],
+            why=f"Refuted if: {x.refuted_if.rstrip('.') or 'not stated'}.{sesoi}",
+            ids=[x.id, *x.grounds],
             basis=[_cell("hypotheses", f, id=x.id) for f in ("statement", "sesoi")],
             figure=_shown("hypotheses", id=x.id),
         ))  # fmt: skip

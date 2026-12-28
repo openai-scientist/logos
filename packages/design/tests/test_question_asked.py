@@ -16,6 +16,7 @@ from logos_design.critique import (
     text_hash,
 )
 from logos_design.model import Groups, RowFilter, Sealed
+from logos_design.parts import as_asked
 from tests.fixtures import (
     bank_data,
     bank_decisions,
@@ -87,7 +88,8 @@ def test_the_level_asked_the_level_allowed_and_who_chose_are_kept_apart():
 
 
 def test_a_margin_the_researcher_changes_on_purpose_is_theirs_and_the_rule_uses_it():
-    for size, state in ((0.01, "kept"), (0.02, "changed")):
+    # asked with no unit, the same number is words to compare, not the same size
+    for size, state in ((0.01, "stated"), (0.02, "changed")):
         p = _plan(sesoi=size)
         assert p.analysis.rule.sesoi == size and f"{size:g}" in p.analysis.rule.text
         assert next(c for c in p.choices if c.field == "sesoi").set_by == "researcher"
@@ -111,6 +113,52 @@ def test_a_confounder_left_out_of_a_comparison_of_groups_waits_for_the_researche
     found = {x.kind: x for x in fill(question, bank_data(), bank_decisions()).protocol.received}
     assert found["confounder"].asked == "age"
     assert found["confounder"].state == "changed"
+
+
+def _held(name="nam_hoc", hypothesis=None, **decisions):
+    question = gpa_question(hypothesis={"asked": {"confounders": [name]}, **(hypothesis or {})})
+    protocol = fill(question, gpa_data(), gpa_decisions(**decisions)).protocol
+    return next(x for x in protocol.received if x.kind == "confounder"), protocol
+
+
+def test_a_confounder_is_kept_by_what_the_main_number_holds_equal_never_by_its_name():
+    """The word in the hypothesis was enough: the state went from changed to kept while the
+    adjustment stayed the same."""
+    by = {v.column: v for v in gpa_decisions().variables}
+    found, protocol = _held()
+    assert found.state == "kept" and "nam_hoc" in protocol.adjust_for
+    named = {"confounders": [{"name": "nam_hoc", "measured": True, "reason": "both"}]}
+    without = [v for c, v in by.items() if c != "nam_hoc"]
+    for hypothesis in (None, named):
+        found, protocol = _held(hypothesis=hypothesis, variables=without)
+        assert "nam_hoc" not in protocol.adjust_for
+        assert (found.state, "nothing says why" in found.plan) == ("changed", True)
+    late = by["nam_hoc"].model_copy(update={"before": "no", "changed_by_exposure": "no"})
+    found, _ = _held(variables=[*without, late])
+    assert (found.state, "after the groups were set" in found.plan) == ("limit", True)
+    unseen = {"confounders": [{"name": "talent", "measured": False, "reason": "both"}]}
+    assert _held("talent", unseen)[0].state == "limit"
+
+
+def test_a_size_is_kept_in_the_unit_the_plan_measures_and_told_in_another():
+    """0.15 USD was the plan's 0.15 of grade points."""
+    def read(unit, of="points", size=0.15, column="", **asked):
+        question = gpa_question(hypothesis={
+            "outcome": {"column": column or gpa_data().outcome, "unit": of},
+            "asked": {"sesoi": 0.15, "sesoi_unit": unit, **asked}})  # fmt: skip
+        made = fill(question, gpa_data(),
+                    gpa_decisions(sesoi=size, primary_metric="mean_difference"))  # fmt: skip
+        (x,) = [x for x in made.protocol.received if x.kind == "size"]
+        return x.state, x.plan
+
+    assert read("Points") == ("kept", "0.15") and read("mean_difference")[0] == "kept"
+    assert read("USD") == ("stated", "0.15 points")
+    assert read("USD", None) == ("stated", "0.15 mean_difference")
+    # said to be in the unit the column holds, in other words: of that column, and no other
+    recorded = {"sesoi_as_recorded": True}
+    assert read("grade steps", **recorded)[0] == "kept"
+    assert read("grade steps", column="weight", **recorded)[0] == "stated"
+    assert read("roc_auc")[0] == read("points", size=15)[0] == "changed"
 
 
 def _read(protocol, answers, **more):
@@ -172,9 +220,13 @@ def test_another_compared_column_or_other_groups_change_the_question():
     for a, b in ((asked.a, [RowFilter(column="gio_lam", op="in", value=[0])]),
                  ([RowFilter(column="gio_lam", op=">", value=15.0)], asked.b)):  # fmt: skip
         assert _compared(asked.model_copy(update={"a": a, "b": b}))[0].state == "kept"
-    # the same groups the other way round are told by the side they predict
-    turned = asked.model_copy(update={"a": asked.b, "b": asked.a})
-    assert _compared(turned)[0].state == "kept"
+    # the same groups the other way round go back to the question's order, each with its name:
+    # the rule reads the first minus the second, and the answer came out with the other sign
+    turned = asked.model_copy(update={"a": asked.b, "b": asked.a, "a_label": asked.b_label,
+                                      "b_label": asked.a_label})  # fmt: skip
+    question = gpa_question(hypothesis={"contrast": {"groups": asked.model_dump(mode="json")}})
+    assert as_asked(question, gpa_decisions(groups=turned)).groups == asked
+    assert as_asked(question, gpa_decisions(groups=values)).groups == values
 
 
 def _effect(assigned, **decisions):

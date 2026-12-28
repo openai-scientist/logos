@@ -30,9 +30,11 @@ from logos_data.cells import is_class
 from logos_data.objects import Look
 from logos_data.statements import SETTLED, before_outcome, lifted
 from logos_dataset.dictionary import confirmed_roles
+from logos_dataset.steps import part_converted
 from logos_design import ceiling, inputs
 from logos_design.model import (
     ColumnFact,
+    Converted,
     DataFacts,
     DataLimit,
     HandedRule,
@@ -50,7 +52,13 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace import objects, products
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
-from management.workspace.data.lifecycle import published_from_recipe, recipe_id, replacement
+from management.workspace.data.lifecycle import (
+    line_recipe,
+    published_from_recipe,
+    recipe_id,
+    replacement,
+    whole_line,
+)
 from management.workspace.data.tables import ParentUnreadable, exploration_rows, parent_table
 from management.workspace.data_use import IN_USE, require_usable, usable, use_of
 from management.workspace.design.service import UNIT_DOUBT
@@ -340,6 +348,7 @@ def _read(record, workspace_id: str, published: bool, revision: int | None) -> d
                 kind=str(x["kind"]),
                 text=str(x["text"]),
                 columns=[str(c) for c in x.get("columns") or []],
+                rows=x.get("rows"),
             )
             for x in document.get("limitations") or []
         ],
@@ -525,13 +534,27 @@ async def published_input(
         sealed=_sealed(seal, len(whole) - len(exploration), len(exploration), looks),
         looks=looks,
         limitations=[
-            DataLimit(id=x["id"], kind=x["kind"], text=x["text"], columns=x.get("columns", []))
+            DataLimit(
+                id=x["id"],
+                kind=x["kind"],
+                text=x["text"],
+                columns=x.get("columns", []),
+                rows=x.get("rows"),
+            )  # fmt: skip
             for x in document.get("limitations", [])
         ],
+        converted=_converted(line_recipe(await whole_line(db, version))),
         unmet=_unmet(document),
         published=True,
         published_revision=details.get("revision"),
     )
+
+
+def _converted(recipe: list[dict[str, Any]]) -> list[Converted]:
+    return [
+        Converted(column=c, **{k: s["params"].get(k) for k in ("factor", "above", "below")})
+        for s in recipe if part_converted(s) for c in s["columns"]
+    ]  # fmt: skip
 
 
 async def _publication_rows(app_state, db, version, document):

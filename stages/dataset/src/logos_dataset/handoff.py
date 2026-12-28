@@ -32,7 +32,6 @@ Publishing a version (frozen) comes with the version lifecycle, not here."""
 from __future__ import annotations
 
 import json
-from collections import Counter
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal, get_args
 
@@ -40,7 +39,7 @@ import pandas as pd
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from logos_data.kinds import NOT_PROBLEMS, among, words
+from logos_data.kinds import DOUBT, ERROR_LEFT, NOT_PROBLEMS, among, words
 from logos_data.objects import (
     NO_REASON,
     CleanVersion,
@@ -66,6 +65,7 @@ from logos_data.reads import current as newest
 from logos_data.reads import latest_meanings, lineage, sealing
 from logos_data.statements import (
     KNOWN_LATE,
+    NAMES_A_UNIT,
     SETTLED,
     Statement,
     before_outcome,
@@ -73,7 +73,7 @@ from logos_data.statements import (
     timing,
 )
 from logos_dataset.cleaning import LATE_OUTCOME, Cleaning, CleaningError
-from logos_dataset.coverage import touches
+from logos_dataset.coverage import touches, unknown_findings
 from logos_dataset.decisions import decisions, same_code, still_present
 from logos_dataset.dictionary import (
     confirmed_roles,
@@ -104,7 +104,6 @@ SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = KNOWN_LATE
 #: Why another column declared an outcome is handed on as a forbidden predictor.
 OTHER_OUTCOME = "another outcome of the study"
-NAMES_A_UNIT = "names the case a row belongs to, measures nothing of it"
 WITHHELD = "withheld until the chart of the outcome is opened (eda/outcome)"
 
 #: What each kind of constraint asks of the stages after this one.
@@ -221,7 +220,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
 ENDS_AT_DATA = "prepare_for_others"
 #: Why a version goes on without a review elsewhere, by how the last one stands: a limitation.
 UNREVIEWED = {
-    None: "not reviewed independently at this step",
+    None: "the cleaning of the data was not read by an independent reviewer",
     "stale": "not reviewed independently as it is now: the review read the table before it changed",
     "failed": "not reviewed independently: the review that was asked for did not finish",
 }
@@ -384,12 +383,14 @@ class CandidateQuestion(_Strict):
 class HandedLimitation(_Strict):
     """A limit the data version carries: what kind, what it says and the columns it limits (the
     whole table when none): a criterion of a phase not met when the study moved on, a finding
-    kept as it is by decision, a check that could not run."""
+    kept as it is by decision, a check that could not run. ``rows``: which rows a doubt is about,
+    when its finding says it: those that meet every condition of any one list."""
 
     id: str
     kind: str
     text: str
     columns: list[str]
+    rows: list[list[dict[str, Any]]] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class HandedDecision(_Strict):
@@ -834,12 +835,6 @@ def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, An
     ]
 
 
-#: The limit a version carries whose checks left findings open.
-FINDINGS_OPEN = "findings_open"
-#: The limit of a finding judged an error that no step fixed and nobody decided to keep.
-ERROR_LEFT = "error_left"
-
-
 def _only_open(checked: Verification | None) -> bool:
     """Whether all a verification missed is bookkeeping of findings: the version rebuilds and its
     steps hold; some findings were not checked again, were found again after the steps, or are
@@ -870,36 +865,75 @@ def errors_left(
     left.sort(key=lambda f: cleaning.outcome not in f.columns)
     return [
         {
-            "id": f"{ERROR_LEFT}-{f.id}",
+            "id": f"{ERROR_LEFT}-{_first(f, every)}",
             "kind": ERROR_LEFT,
-            "text": f"judged an error and left as it is in {names(f.columns) or 'the table'}: "
+            "text": f"judged an error and {_still(cleaning, f, held)} in "
+            f"{names(f.columns) or 'the table'}: "
             + explained(f).see,
             "columns": list(f.columns),
+            **_in_doubt(f),
         }
         for f in left
     ]
 
 
+def _still(cleaning: Cleaning, f: Finding, held: dict[str, Any]) -> str:
+    """How much of an error the recipe left, where its condition was counted again."""
+    after = (held.get("rechecked") or {}).get(f.id)
+    before = f.kind == "unit_scale" and f.counts.get("n_scaled")
+    if after and before and after < before:
+        return f"mended but for {after} of its {before} cells"
+    return "left as it is"
+
+
 def findings_open(
     cleaning: Cleaning, version: CleanVersion, *, gated: bool = False
 ) -> list[dict[str, Any]]:
-    """The limitation of the findings a verification left open (``_only_open``)."""
+    """Each finding nobody settled on a column in use, whole, that no step answered and no one
+    decided to keep: the plan tries it, or says why not."""
     checked = _verification(cleaning, version)
-    if checked is None or not _only_open(checked):
-        return []
-    left = [x for x in _limits(cleaning, version, checked, gated)["limitations"] if x.get("note")]
-    kinds = Counter(f"{words(x['finding'])} ({x['note']})" for x in left)
-    said = ", ".join(k if n == 1 else f"{k} x{n}" for k, n in sorted(kinds.items()))
-    if not said:
-        return []
+    held = next((c for c in checked.conditions if c["name"] == "findings"), {}) if checked else {}
+    done = {*cleaning.kept(), *held.get("fixed_ids", [])}
+    done |= withheld_ids(cleaning) if gated else set()
+    every, in_use = list(cleaning.record.items(Finding)), cleaning.columns_in_use(version)
     return [
-        {
-            "id": f"{FINDINGS_OPEN}-{checked.id}",
-            "kind": FINDINGS_OPEN,
-            "text": f"left open after cleaning, so they may still affect a result: {said}",
-            "columns": [],
-        }
-    ]
+        {"id": _first(f, every), "kind": DOUBT, "text": _doubt(f), "columns": list(f.columns),
+         **_in_doubt(f)}
+        for f in unknown_findings(cleaning.findings())
+        if f.check not in CHECKS_BEHIND_THE_GATE and not lineage(f, every) & done
+        and touches(f.columns, f.reads_outcome, in_use)
+    ]  # fmt: skip
+
+
+def _in_doubt(f: Finding) -> dict[str, Any]:
+    """The rows a finding is about, where it measured them by a value of its column."""
+    s, column = f.statistics, next(iter(f.columns), None)
+    marks = [[("<", s.get("low"))], [(">", s.get("high"))]]
+    if s.get("bound") is not None:  # a unit is read on the values above 0
+        marks = [[(">", s["bound"] if s.get("side") == "above" else 0)]]
+        marks[0] += [("<", s["bound"])] * (s.get("side") != "above")
+    rows = [[{"column": column, "op": op, "value": v} for op, v in each] for each in marks
+            if all(v is not None for _, v in each)]  # fmt: skip
+    return {"rows": rows} if column and rows else {}
+
+
+def _first(f: Finding, every: list[Finding]) -> str:
+    """The id a finding had when it was first recorded: judging it again gives it another one,
+    and the plan's check of it must still find it."""
+    mine = lineage(f, every)
+    return next(x.id for x in every if x.id in mine)
+
+
+def _doubt(f: Finding) -> str:
+    """What was seen, in the words of whoever found it, with its numbers."""
+    if f.source != "agent":
+        return explained(f).see
+    numbers = ", ".join(
+        f"{k.replace('_', ' ')} {v:,g}" if abs(v) < 1e6 else f"{k.replace('_', ' ')} {v:,.0f}"
+        for k, v in {**f.counts, **f.statistics}.items()
+        if isinstance(v, int | float) and not isinstance(v, bool)
+    )
+    return f"{words(f.kind)} in {names(f.columns)}: {f.reason}" + (f" ({numbers})" * bool(numbers))
 
 
 def cleaning_capped(cleaning: Cleaning) -> list[dict[str, Any]]:
@@ -1231,7 +1265,8 @@ def readiness(
                     "why": f"late seal: {len(seen_first)} looks at the outcome before the seal "
                     f"read up to {max(k.rows_read for k in seen_first)} rows"
                     if seen_first
-                    else "no look at the outcome came before the seal",
+                    else "no look at the outcome came before the seal; its spread over "
+                    "every row, no group told apart, may have set the share",
                 },
                 {
                     "name": "unit_known",

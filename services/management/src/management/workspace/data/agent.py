@@ -52,10 +52,13 @@ from logos_dataset.rebuild import readable_from_bytes
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from management.access.service import require_project_access
 from management.core.errors import APIError
 from management.core.sessions import Principal
+from management.datasets import personal_columns
 from management.datasets.dataset_ingest import create_dataset_with_version, upload_target
 from management.datasets.intake import raw_bytes
+from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
@@ -97,19 +100,20 @@ from management.workspace.data.lifecycle import (
     published_of_revision,
 )
 from management.workspace.data.lifecycle_routes import (
-    publication_open,
+    changed_since_agreed,
     publish_revision_as,
     refused_now,
 )
 from management.workspace.data.reading import gathered
 from management.workspace.data.sandbox import STARTS_AGAIN
 from management.workspace.data.tables import TABLE_NAME, cached_parent
-from management.workspace.data.tools import range_source
+from management.workspace.data.tools import READ_AGAIN, range_source
 from management.workspace.exposure import (
     OPEN,
     STRICT,
     may_see,
     personal_now,
+    versions_now,
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.phases import PhaseAccess, once_a_phase
@@ -196,7 +200,9 @@ class ColumnItem(BaseModel):
         list[Evidence],
         Field(
             description="What you read it in. When it was measured is kept as theirs only with "
-            f"{NAME_IT}."
+            f"{NAME_IT}. For what somebody gave or set (a treatment, a version), the first quote "
+            "is the passage on how it was given, by a draw or by choice: a later stage reads "
+            "whether a cause can be told from that quote alone."
         ),
     ] = []
     rests_on: Annotated[
@@ -216,6 +222,13 @@ class SizeSaid(BaseModel):
     outcome: Annotated[str, Field(description="The outcome column it is a difference in.")]
     amount: Annotated[float, Field(gt=0)]
     unit: Annotated[str, Field(description="Its unit in their words, such as minutes per visit.")]
+    as_recorded: Annotated[
+        bool,
+        Field(
+            description="True when the amount is a difference in the very unit the outcome's "
+            "column is recorded in; false when it would first be converted, or is a percentage."
+        ),
+    ]
     evidence: Annotated[
         list[Evidence], Field(description=f"The passage of a document, or {NAME_IT}.")
     ] = []
@@ -291,7 +304,11 @@ class Number(BaseModel):
 
 class FindingItem(BaseModel):
     """What your code found that no finding of the library reports. With ``low`` or ``high``: a
-    valid range of the columns, and code counts what lies outside."""
+    valid range of the columns, and code counts what lies outside; look at both ends. One nobody
+    settles goes to Design whole, as a doubt its plan tries: far values you cannot explain in a
+    column the answer rests on are one. Give the range their like rows sit in, and code measures
+    what they are beside those rows: the same number of times off everywhere is another unit.
+    A look that found nothing wrong is no finding."""
 
     name: str
     kind: Annotated[str, Field(description=KIND)] = OUT_OF_RANGE
@@ -321,9 +338,11 @@ class ClassifyItem(BaseModel):
         Field(
             description="error: wrong, or in a form an analysis would misread, so a step answers "
             "it. signal: real and usable as it is, rare or far values with no sign of an error "
-            "included. unknown: signs of both, named; it goes into the multiverse. false_alarm: "
-            "the check is mistaken here, as a run shows. kept: a defect left as it is, which "
-            "becomes a limitation."
+            "included. unknown: signs of both and no measurement favours one; it goes into the "
+            "multiverse. Where one is favoured and nobody can confirm it, that is no unknown: "
+            "propose the change it asks for, with the other reading in its reason, and they decide "
+            "with both before them. false_alarm: the check is mistaken here, as a run shows. "
+            "kept: a defect left as it is, which becomes a limitation."
         ),
     ]
     reason: str
@@ -809,6 +828,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
         alternatives: list[Alternative] | None = None,
         datasheet: Datasheet | None = None,
         unknowns: list[Unknown] | None = None,
+        now_known: Annotated[
+            list[str] | None,
+            Field(description="The ``what`` of each unknown that is answered now, word for word."),
+        ] = None,
         history: Annotated[
             Literal["raw", "cleaned", "unknown"] | None,
             Field(
@@ -831,10 +854,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
         """Settle where the data come from and what they are, from the columns, the documents and
         what the researcher said; what you conclude here says what a value can be and what the
         results hold for. It takes no confirmation. A part left out stays as it was, and a topic
-        given again replaces that topic. A part that does not hold is refused alone. The size that
-        matters to them (``size_that_matters``) is kept for the whole study, from the first time
-        they say it. What nobody can
-        say is concluded so (``unknowns``, low confidence) and goes on as a limitation."""
+        given again replaces that topic; an unknown stays until ``now_known`` names it. A part
+        that does not hold is refused alone. The size that matters to them
+        (``size_that_matters``) is kept for the whole study, from the first time they say it.
+        What nobody can say is concluded so (``unknowns``, low confidence) and goes on as a
+        limitation."""
         refused: dict[str, str] = {}
 
         async def holds(part: str, work) -> Any:
@@ -863,6 +887,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             else [a.model_dump() for a in alternatives],
             "datasheet": None if datasheet is None else datasheet.model_dump(exclude_none=True),
             "unknowns": None if unknowns is None else [u.model_dump() for u in unknowns],
+            "now_known": now_known,
             "history": history,
             "history_evidence": await cited("history_evidence", history_evidence),
             "prior_processing": await topics(prior_processing, "history_evidence"),
@@ -913,7 +938,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 if size.outcome not in await run(lambda r: list(service.cleaning(r).frame.columns)):
                     raise Refused(f"{size.outcome!r} is not a column: name the outcome column")
                 _, on = await cited_in(size.evidence)
-                amount = {"amount": size.amount, "unit": size.unit}
+                recorded = {"as_recorded": True} if size.as_recorded else {}
+                amount = {"amount": size.amount, "unit": size.unit, **recorded}
                 return await keep([size.outcome], "size_that_matters", amount, on, size.reason)
 
             if (held := await holds("size_that_matters", size_kept())) is not None:
@@ -937,6 +963,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 "context": settled["id"], "certainty": settled["certainty"],
                 "topics_left": [t for t in UNDERSTANDING
                                 if t not in {x["topic"] for x in settled["understanding"]}],
+                "still_unknown": [x["what"] for x in settled["unknowns"]],
             }  # fmt: skip
             refs.append(ref("datacontext", settled["id"]))
         if rows is not None and "rows" in made:
@@ -1192,6 +1219,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
             now = await personal_now(db, workspace)
+            changed = await changed_since_agreed(
+                context.app_state, db, workspace, await revision_now(revision)
+            )
         # each opens with its number, which is for the assistant
         asked = await critic.still_asks(context.app_state, workspace)
         left = [text.partition(": ")[2] for text in asked]
@@ -1201,6 +1231,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
             "is, and a corrected version can take its place later. If you do not agree, this "
             "version is not handed on and the work here stays open."
         )
+        if changed:
+            more = f"; and {len(changed) - 8} more" if changed[8:] else ""
+            agreeing = (
+                "Since the version you agreed to before, this changed: "
+                f"{'; '.join(changed[:8])}{more}. {agreeing}"
+            )
         # those a step made from one of them are hidden with it; untold while names are unread
         made_of = [] if now.unread else sorted(await run(service.concealed) - now.hidden)
         lists = {"personal": sorted([*now.hidden, *made_of]), "derived": made_of,
@@ -1229,16 +1265,84 @@ def agent_toolkit(context) -> list[ToolSpec]:
         words = [*made.words, *lists, *(c for held in lists.values() for c in held)]
         return dataclasses.replace(made, data={**made.data, **lists}, words=words)
 
+    async def holding(db, columns: list[str], datasets: list[str]) -> list[PlatformVersion]:
+        """Every source that has one of the hidden ``columns``, or a refusal: a column is hidden
+        by its name wherever it stands, so one source left out would keep it hidden. They are
+        named in the call, for the yes to hold for those on the card and no data changed since."""
+        wanted = set(columns)
+        hidden = (await personal_now(db, await db.get(Workspace, context.workspace_id))).withheld
+        if not wanted or (other := sorted(wanted - hidden)):
+            raise Refused(f"not hidden: {', '.join(other)}" if wanted else "name the columns")
+        who = await publisher(db)
+        _, membership = await require_project_access(db, who, context.study_id)
+        found = {}
+        for version in await versions_now(db, context.workspace_id):
+            if wanted & set(await personal_columns.columns_of(db, version)):
+                source = await db.get(Dataset, version.dataset_id)
+                if not personal_columns.can_edit(source, who, membership):
+                    raise Refused(personal_columns.STEWARD_ONLY)
+                found[source.name] = version
+        if set(datasets) != set(found):
+            raise Refused(f"the datasets that have them are: {', '.join(sorted(found)) or 'none'}")
+        return list(found.values())
+
+    async def cannot_open(arguments) -> str | None:
+        """Why the researcher cannot open these columns here, told before they are asked."""
+        asked = arguments or {}
+        async with context.app_state.session_factory() as db:
+            try:
+                await holding(db, asked.get("columns") or [], asked.get("datasets") or [])
+            except Refused as why:
+                return str(why)
+        return None
+
+    async def open_card(columns: list[str], datasets: list[str], why_text: str) -> Result:
+        named, source = ", ".join(columns), " and ".join(datasets)
+        return card(
+            context,
+            f"What it is for: {why_text.strip()} If you agree, the values of {named} in {source} "
+            "are shown to the assistant and to its computations from now on, in this project's "
+            "work with this data. Do not agree when they name, reach or identify a person. If you "
+            "do not agree, they stay hidden and the study says what it could not do without them.",
+            title=f"Use {named} of {source}, hidden until now as personal data",
+            columns=list(columns),
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        preview=open_card,
+        refuses=cannot_open,
+        title="Use a column hidden as personal data",
+    )
+    async def data_open_columns(columns: list[str], datasets: list[str], why_text: str) -> Result:
+        """Ask the researcher, on one card, to let you use columns hidden as personal data that the
+        study cannot do without, such as the code that tells which rows are one person's. Their
+        words in a chat open nothing: this card does, at once. ``datasets``: the names of all the
+        datasets that have them (a wrong one is answered with the right names). ``why_text``: what
+        cannot be answered without them, as the researcher reads it on the card."""
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            await personal_columns.answered(
+                db, await publisher(db), context.study_id,
+                await holding(db, columns, datasets), frozenset(columns), frozenset(), [],
+            )  # fmt: skip
+        return open_result(context, {"opened": columns, "next": READ_AGAIN})
+
     async def needs_the_researcher(arguments: dict[str, Any]) -> bool:
         """The first version waits for the researcher. A correction of it does not when they
-        approved every step it adds: they agreed to it there, for the whole study. Nor does a
-        revision published before with nothing new to hand on: there is nothing to approve."""
+        approved every step it adds, which they agreed to there for the whole study, nor does a
+        revision published before: as long as all else that is new explains it
+        (``changed_to_agree``)."""
         number = await revision_now((arguments or {}).get("revision"))
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
-            if await published_of_revision(db, workspace, number):
-                return await publication_open(context.app_state, db, workspace, number)
-            return not await corrected_by_the_researcher(db, workspace, number)
+            corrected = await corrected_by_the_researcher(db, workspace, number)
+            if not corrected and await published_of_revision(db, workspace, number) is None:
+                return True
+            return bool(
+                await changed_since_agreed(context.app_state, db, workspace, number, corrected)
+            )
 
     @tool(
         reads_outcome=False,
@@ -1253,12 +1357,17 @@ def agent_toolkit(context) -> list[ToolSpec]:
         """Ask the researcher to hand on the latest version, the one every next stage builds on,
         once it is verified and the report is written. ``summary`` is what they decide on: what you
         checked and found in each column ("nothing wrong" too), what you repaired, what you left as
-        it is and why, what stays open and what that means for their use. A correction whose every
-        step they approved goes on without a card. A refusal says what to repair. Once it is
+        it is and why, what stays open and what that means for their use; not when a column is
+        known, which is asked beside this card. A correction whose every
+        step they approved goes on without a card, and so does a table they agreed to before with
+        only an explanation added: then say in one line what was added and that the table is the
+        same (``changed`` is empty). A refusal says what to repair. Once it is
         published (``version``, or ``unchanged`` when nothing new was to hand on), end the turn with
         a short summary of it and its limits, from this result."""
         number = await revision_now(revision)
         async with context.app_state.session_factory() as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            changed = await changed_since_agreed(context.app_state, db, workspace, number)
             try:
                 version, made = await publish_revision_as(
                     context.app_state, db, await publisher(db), context.study_id,
@@ -1272,6 +1381,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             context,
             {
                 "version": str(version.id), "revision": number, "unchanged": not made,
+                **({} if changed is None else {"changed": changed}),
                 "label": quality.get("text"),
                 "limitations": [str(x.get("text")) for x in quality.get("limitations") or []],
             },
@@ -1488,6 +1598,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         ask_researcher,
         data_add_chart,
         data_propose_params,
+        data_open_columns,
         data_request_handoff,
         data_search,
         data_take_in,

@@ -181,7 +181,7 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
     asked = Question(
         text="How many students work?", source="agent", kind="describe", family="describe",
         ceiling="describe", proposed_by=ASSISTANT, why_it_matters="plan student support",
-        done_when="estimate the share with uncertainty",
+        done_when="estimate the share with uncertainty", drawn=True,
     )  # fmt: skip
     steps = [
         [call("question_read_data", "c1")],
@@ -197,7 +197,7 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
             {"kind": "context", "text": "No study of Vietnam.", "scope": "the sources searched",
              "sources": ["sourcecard-unknown"]}])],
         [call("question_propose", "c6", text="How many students work?", kind="describe",
-              family="describe", why_it_matters="plan student support",
+              family="describe", why_it_matters="plan student support", drawn="at random",
               done_when="estimate the share with uncertainty")],
         [call("question_propose_hypothesis", "c7", question_id=asked.id, form="effect",
               statement="Most students work.", refuted_if="Under half work.")],
@@ -242,6 +242,8 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
 
         assert literature.asked == [["student work grades"]]
         rows = await records(harness, ws["id"])
+        (made,) = [r for r in rows if r.object_kind == "question.question"]
+        assert made.payload["data"]["drawn"] is True  # the word the model sent is its reading
         kinds = [
             r.object_kind
             for r in rows

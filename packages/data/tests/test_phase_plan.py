@@ -109,3 +109,14 @@ def test_a_minimum_may_be_left_open_never_an_integrity_one():
     refusal = "cannot be left open, so do its work on the current version first: v"
     with pytest.raises(ValueError, match=refusal):
         lenient.change(lenient.progress(rows, "a"), "b", {"x": "a", "v": "b"})
+
+
+def test_a_question_to_try_is_told_and_nothing_waits_for_it():
+    from dataclasses import replace
+
+    first = replace(PLAN.phases[0], ask="Which rows would tell the two apart?")
+    plan = replace(PLAN, phases=(first, *PLAN.phases[1:]))
+    rows = _rows(x=passed("ok"))
+    assert first.ask in plan.to_try("a") and "skip" in plan.to_try("a")
+    # moving on is the same with it and without it
+    assert plan.change(plan.progress(rows, "a"), "b") == PLAN.change(PLAN.progress(rows, "a"), "b")

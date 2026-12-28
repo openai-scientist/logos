@@ -98,10 +98,12 @@ COUNTED = (
 )  # fmt: skip
 #: said when the plan is read again
 CHANGED = (
-    f"You read this plan before. {AGAIN} `changed` gives each part of what makes the main number "
-    "as it was and as it is: read it against the whole Protocol. Does the change let a column "
-    "leak, answer another question, or bend the main number? Anything that breaks a rule named "
-    "above is new, whether or not it changed. "
+    f"You read this plan before. {AGAIN} `changed` gives each part of what makes the main number, "
+    "and each check beside it, as it was and as it is: read it against the whole Protocol. Does "
+    "the change let a column leak, answer another question, or bend the main number? Does a new "
+    "check touch the rows or the assumption in doubt (`leaves_out`, `in_doubt`), and what stays "
+    "open whatever it gives? Anything that breaks a rule named above is new, whether or not it "
+    "changed. "
 )
 
 
@@ -228,8 +230,9 @@ async def read(
     standing: list[Point], change: list[dict[str, Any]] | None,
 ) -> dict[str, Any]:  # fmt: skip
     """Have the critic read the Protocol: whole, or, with ``change`` (each part of the main number
-    as it was and as it is, empty when none did), again beside the points ``standing``. Returns the
-    new ``items``, its word on each point (``checks``), whether it was independent and the model."""
+    and each check beside it as it was and as it is, empty when no copy was kept), again beside the
+    points ``standing``. Returns the new ``items``, its word on each point (``checks``), whether it
+    was independent and the model."""
     reviewer = await critic_of(app_state, workspace.id)
     name = reviewer.name
     text = protocol_text(protocol)
@@ -262,7 +265,7 @@ async def read(
     if change is not None:
         before |= {
             "standing": [p.row() for p in standing],
-            "changed": change or "no part of the main number, or no copy was kept: read it whole",
+            "changed": change or "no copy of what you read was kept: read it whole",
         }
     notes: list[dict[str, Any]] = []
     checks: dict[str, dict[str, Any]] = {}

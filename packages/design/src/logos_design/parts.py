@@ -7,8 +7,11 @@ same inputs give the same parts; an agent may propose a decision, never a part."
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
+
+from logos_data.kinds import DOUBTS
 
 from logos_design import dag as causal
 from logos_design import decide, own
@@ -145,8 +148,9 @@ def estimand(
     rules = data.constrained("split_by_group")
     single = [r for r in rules if isinstance(r.value, dict) and r.value.get("repeats") is False]
     units = sorted({c for r in rules if r not in single for c in r.columns})
+    alike = "all of " * validation.group_together + ", ".join(units)
     unit = (
-        f"one row; the rows that share {', '.join(units)} are one independent unit, so the "
+        f"one row; the rows that share {alike} are one independent unit, so the "
         "estimate weighs rows and its uncertainty is over the units"
         if units
         else f"one row, one unit: no two rows share {', '.join(single[0].columns)}"
@@ -341,7 +345,7 @@ def variables(
             row = VariableRow(
                 column=name,
                 use="outcome",
-                timing=timing,
+                timing=None,
                 by="researcher" if d.outcome else "data_stage",
                 ground="The outcome the question asks about.",
             )
@@ -349,7 +353,7 @@ def variables(
             row = VariableRow(
                 column=name,
                 use="group",
-                timing=timing,
+                timing=None,
                 by="researcher",
                 ground="Defines the two sides of the comparison.",
             )
@@ -545,6 +549,9 @@ WITH_OPEN, WITHOUT_OPEN = "with_open_timing", "without_open_timing"
 WITHOUT_DOUBT = "without_columns_in_doubt"
 #: the platform's own method, run beside an estimator written for the study
 PLATFORM_METHOD = "platform_method"
+#: the main analysis on a column as it was recorded, before the data stage changed its unit on some
+#: rows; followed by the column
+AS_RECORDED = "as_recorded:"
 #: the analyses the standard runs beside the main one, by the short title a person reads
 SENSITIVITY = {
     "unweighted": "Without weights",
@@ -573,8 +580,10 @@ def forks(
     main: Sequence[str] = (),
     left_out: Sequence[str] = (),
     in_doubt: Sequence[str] = (),
+    reads: Collection[str] = (),
 ) -> list[Fork]:
-    """The analyses kept beside the main one. ``main``: the predictors, or the columns held
+    """The analyses kept beside the main one. ``reads``: every column the main number reads
+    (``main_reads``). ``main``: the predictors, or the columns held
     equal; ``left_out``: the predictors left out only because their timing is open; ``in_doubt``:
     the columns held equal though the group may change them."""
     off = {f.id: f.reason for f in d.forks_off}
@@ -666,10 +675,40 @@ def forks(
                 check={"without": columns},
             )
         )
+    for column in converted(data, reads):
+        rows = " and ".join(c.said() for c in data.converted if c.column == column)
+        found.append(
+            Fork(
+                id=AS_RECORDED + column,
+                name=f"With {column} as it was recorded",
+                change=f"Repeat the main analysis with {rows} in the unit they were recorded in.",
+                why="Which rows were in another unit is a judgement: whether the conclusion rests "
+                "on it is shown beside it.",
+                source="data_stage",
+                check={"as_recorded": column},
+            )
+        )
     return [
         f.model_copy(update={"kept": False, "reason_off": off[f.id]}) if f.id in off else f
         for f in found
     ]
+
+
+def converted(data: DataFacts, reads: Collection[str]) -> list[str]:
+    """The columns the main number reads whose unit the data stage changed on some rows."""
+    return list(dict.fromkeys(c.column for c in data.converted if c.column in reads))
+
+
+def _tried_as_recorded(limit: Any, data: DataFacts) -> dict[str, Any] | None:
+    """The check of a doubt about the very rows a conversion changed: the values as recorded."""
+    for column in dict.fromkeys(c.column for c in data.converted):
+        past = [{(op, v) for op, v in ((">", c.above), ("<", c.below)) if v is not None}
+                for c in data.converted if c.column == column]  # fmt: skip
+        doubted = [{(f.op, f.value) for f in each if f.column == column}
+                   for each in limit.rows or []]  # fmt: skip
+        if doubted and all(any(p <= each for p in past) for each in doubted):
+            return {"kind": "model", "arm": AS_RECORDED + column}
+    return None
 
 
 def not_in_main(d: Decisions, beside: Sequence[str]) -> str | None:
@@ -688,6 +727,10 @@ def not_in_main(d: Decisions, beside: Sequence[str]) -> str | None:
     drew, what = ("made the groups", "groups") if d.groups else ("set the amount", "rows")
     return (f"{said}: unless a draw {drew}, how the {what} already differed at the start stays in "
             "the main number and can look like an effect.")  # fmt: skip
+
+
+#: a check that names a finding by its id
+GONE = re.compile(r"(error_left-)?finding-\w+")
 
 
 def _rival_check(
@@ -715,6 +758,13 @@ def _rival_check(
             )
     if kind == "model" and check.get("arm") in arms:
         arm = check["arm"]
+        if arm.startswith(AS_RECORDED):
+            column = arm.removeprefix(AS_RECORDED)
+            return "", "", (f"The main analysis runs again with {column} as it was recorded: "
+                            "both numbers are told.")  # fmt: skip
+        if arm.startswith(own.PREFIX):
+            way = arm.removeprefix(own.PREFIX)
+            return "", "", f"The way {way} runs beside the main analysis: both numbers are told."
         return (
             "",
             "",
@@ -730,17 +780,46 @@ def _rival_check(
     return None
 
 
+def compared(
+    matrix: Sequence[Any], d: Decisions, data: DataFacts, reads: Collection[str]
+) -> list[str]:
+    """What a check may name as another model: the arms of the matrix, the design's own methods
+    that run beside the main one, and the columns read as they were recorded."""
+    arms = [x for c in matrix for x in (c.model, c.arm, f"model:{c.model}") if x]
+    recorded = [AS_RECORDED + c for c in converted(data, reads)]
+    return arms + [own.PREFIX + m.id for m in own.beside(d)] + recorded
+
+
+def main_reads(
+    data: DataFacts, d: Decisions, features: Sequence[str], adjusted: Sequence[str]
+) -> set[str]:
+    """The columns the main number reads: a doubt about another one cannot change it."""
+    mine = own.estimator(d)
+    more = mine.columns if mine else []
+    return {c for c in (d.outcome or data.outcome, *d.exposed, *features, *adjusted, *more) if c}
+
+
 def rivals(
     question: QuestionFacts,
     data: DataFacts,
     arms: list[str] | None = None,
     checks: Sequence[RivalCheck] = (),
     adjusted: Sequence[str] = (),
+    *,
+    reads: Collection[str] = (),
+    left_out: Mapping[str, Sequence[int]] = {},
+    in_doubt: Mapping[str, Mapping[str, Sequence[int]]] = {},
+    main: Collection[str] = (),
 ) -> tuple[list[Rival], list[Fork]]:
-    """The rivals, and a robustness check for each one the data can tell apart. ``arms``: the
+    """The rivals, and a robustness check for each one the data can tell apart; with them each
+    doubt the data stage handed on about a column the main number ``reads``.
+    ``left_out``: the rows each filter takes away, of how many, ``in_doubt``: the same
+    among the rows each doubt is about (``fill.Aggregates``). Explanations told apart by one same
+    analysis share it: it is run, and counts, once. ``arms``: the
     arms of the plan's matrix, which tell apart a rival that is another model. ``checks``: how
     the design tells a rival apart, over what the question stage said of it. ``adjusted``: the
-    columns the main analysis already holds equal."""
+    columns the main analysis already holds equal. ``main``: the outcome and what it is compared
+    by, which a check cannot hold equal nor read in the outcome's place."""
     # a check may not read a column known after the outcome or a forbidden one: adjusting for an
     # outcome's descendant, or restricting on it, cannot tell a rival apart (Kapoor & Narayanan
     # 2023; Tennant et al. 2021). One whose time is still open may be read: the plan says it is
@@ -751,25 +830,58 @@ def rivals(
         {"statement": r, "check": {"kind": "none"}} for r in question.rivals
     ]
     specs = [dict(s) for s in specs]
+    asked = {c.rival.strip() for c in checks}
+    specs += [
+        {"id": x.id, "statement": x.text, "doubt": True, "check": _tried_as_recorded(x, data)}
+        for x in data.limitations if x.kind in DOUBTS
+        and (not x.columns or set(x.columns) & set(reads) or x.id in asked)
+    ]  # fmt: skip
     taken: set[int] = set()  # the explanations a check of the design was already given to
     for c in checks:
         same = (s for s in specs if c.rival.strip() in (s.get("id"), str(s["statement"]).strip()))
         spec = next(same, None)
+        if spec is None and GONE.fullmatch(c.rival.strip()):
+            continue  # settled in the data version the plan now reads
         if spec is None:  # an explanation the design thought of joins those of the question
             specs.append(spec := {"statement": c.rival.strip()})
         elif id(spec) in taken:  # a second check of one explanation stands beside the first
             specs.append(spec := {**spec})
         taken.add(id(spec))
-        spec["check"] = c.model_dump(mode="json", exclude={"rival"})
+        spec["check"] = c.model_dump(mode="json", exclude={"rival", "why_not"})
+        spec["why_not"] = c.why_not or spec.get("why_not")
     found: list[Rival] = []
     forks: list[Fork] = []
-    for i, spec in enumerate(specs):
+    by_check: dict[tuple, str] = {}
+    told: dict[str, set[str]] = {}
+    number, used = 0, set()  # a doubt takes no number: the others keep theirs when one comes
+    for spec in specs:
+        if spec.get("doubt"):
+            fork_id = f"rival:{spec['id']}"
+            fork_id += f":{n}" if (n := sum(u.startswith(fork_id) for u in used)) else ""
+        else:
+            fork_id = f"rival:{(number := number + 1)}"
+        used.add(fork_id)
         statement = str(spec.get("statement") or "").strip()
         if not statement:
             continue
         check = spec.get("check") or {}
         allowed = outcomes if check.get("kind") == "negative_control_outcome" else names
-        made = _rival_check(check, allowed, frozenset(arms or []))
+        itself = check.get("kind") != "restrict" and check.get("column") in main
+        made = None if itself else _rival_check(check, allowed, frozenset(arms or []))
+        rows = RowFilter.model_validate(check["filter"]) if (
+            made and check["kind"] == "restrict") else None  # fmt: skip
+        away = left_out.get(rows.model_dump_json()) if rows else None
+        # the rows in doubt themselves: of this doubt, or of any on the column the check reads
+        about = [
+            x.id for x in data.limitations if x.kind in DOUBTS and rows
+            and (x.id == spec["id"] if spec.get("doubt") else rows.column in x.columns)
+        ]  # fmt: skip
+        counts = [n for x in about if (n := in_doubt.get(x, {}).get(rows.model_dump_json()))]
+        # of two doubts on the column, no one count says which rows it is about
+        doubted = counts[0] if len(counts) == 1 and counts[0][1] else None
+        missed = bool(spec.get("doubt") and doubted and not doubted[0])
+        if away and away[0] in (0, away[1]) or missed:
+            made = None
         if made and check["kind"] == "adjust_for" and check["column"] in adjusted:
             made = ("", "", f"The main analysis already holds {check['column']} equal: its result "
                             "is read with this explanation taken out.")  # fmt: skip
@@ -781,11 +893,21 @@ def rivals(
                 Rival(
                     statement=statement,
                     testable=False,
-                    how=f"The check reads {late}, which is known after the outcome or "
+                    how=f"The check keeps all of the {doubted[1]:,} open rows in doubt, so it does "
+                    "not try this doubt. Take them out, or say why not."
+                    if missed
+                    else f"{'No' if away[0] else 'Every'} row with an outcome is one where "
+                    f"{rows.said()}: the check leaves out {'all' if away[0] else 'none'} of them, "
+                    "so it tries nothing. Choose one that does, or say why not."
+                    if away
+                    else f"{late} is what the main comparison itself is about: a check with it "
+                    "tells nothing apart. Name another column, or say why not."
+                    if itself
+                    else f"The check reads {late}, which is known after the outcome or "
                     "forbidden: it cannot tell the rival apart. Stated as a limit."
                     if refused
-                    else f"The model {check.get('arm')} is not in the matrix: add it, or say why "
-                    "not."
+                    else f"The model {check.get('arm')} is not in the matrix, nor a way of your "
+                    "own ``beside`` the main one: add it, or say why not."
                     if check.get("kind") == "model"
                     else f"The data have no column {late} for its check: name one they have, "
                     "or say why not."
@@ -797,12 +919,27 @@ def rivals(
             )
             continue
         name, change, how = made
-        found.append(Rival(statement=statement, testable=True, how=how, **named))
-        if not change:
+        if away:
+            on = f", {doubted[0]:,} of the {doubted[1]:,} in doubt among them" if doubted else ""
+            how = f"It leaves out {away[0]:,} of {away[1]:,} open rows with an outcome{on}. {how}"
+        same = None
+        if change:
+            asks = (check["kind"], rows.key() if rows else check.get("column"))
+            fork_id = by_check.setdefault(asks, fork_id)
+            same = next((f for f in forks if f.id == fork_id), None)
+        if same and statement not in told[fork_id]:
+            forks[forks.index(same)] = same.model_copy(
+                update={"why": f"{same.why.rstrip('.')}; and: {statement}"})  # fmt: skip
+        told.setdefault(fork_id, set()).add(statement)
+        arm = str(check.get("arm") or "")
+        by = arm if check["kind"] == "model" and arm.startswith((own.PREFIX, AS_RECORDED)) else None
+        found.append(Rival(statement=statement, testable=True, how=how, leaves_out=away,
+                           in_doubt=doubted, fork=fork_id if change else by, **named))  # fmt: skip
+        if not change or same:
             continue
         forks.append(
             Fork(
-                id=f"rival:{i + 1}",
+                id=fork_id,
                 name=name,
                 change=change,
                 why=f"Tells the rival apart: {statement}",
@@ -853,17 +990,20 @@ def _sides(h: dict[str, Any], d: Decisions) -> tuple[list[set], list[set]] | Non
     return tuple([{f.key() for f in side} - held for side in pair] for pair in pairs)  # type: ignore[return-value]
 
 
-def _swapped(h: dict[str, Any], d: Decisions) -> bool:
-    """Whether the plan compares the question's two groups the other way round (b against a):
-    the rule reads the first minus the second, so the side the hypothesis predicts flips."""
-    sides = _sides(h, d)
-    return sides is not None and sides[0] != sides[1] and sides[0] == sides[1][::-1]
+def as_asked(question: QuestionFacts, d: Decisions) -> Decisions:
+    """The decisions with the question's two groups in the question's order: the rule reads the
+    first minus the second, so groups turned round gave the answer the other sign."""
+    sides, g = _sides(question.hypothesis or {}, d), d.groups
+    if g is None or sides is None or sides[0] == sides[1] or sides[0] != sides[1][::-1]:
+        return d
+    turned = {"a": g.b, "b": g.a, "a_label": g.b_label, "b_label": g.a_label}
+    return d.model_copy(update={"groups": g.model_copy(update=turned)})
 
 
 def _comparison(h: dict[str, Any], d: Decisions) -> tuple[str, str, str | None]:
     """(state, what was asked, what the plan holds) of what is compared: its columns by name
-    (``asked``, copied by code), then its groups by their values. Groups turned round are the same
-    ones: ``_swapped`` tells that. ``stated`` when there is nothing to compare."""
+    (``asked``, copied by code), then its groups by their values, written in the question's order
+    (``as_asked``). ``stated`` when there is nothing to compare."""
     words = str((h.get("asked") or {}).get("contrast") or "")
     text = (h.get("contrast") or {}).get("text")
     named, planned = set((h.get("asked") or {}).get("compared") or []), set(_compared(h, d))
@@ -872,20 +1012,48 @@ def _comparison(h: dict[str, Any], d: Decisions) -> tuple[str, str, str | None]:
         asked = f"{words} (by {', '.join(sorted(named))})".strip()
         return "changed", asked, f"by {', '.join(sorted(planned))}"
     sides = _sides(h, d)
-    if sides is not None and sides[0] not in (sides[1], sides[1][::-1]):
+    if sides is not None and sides[0] != sides[1]:
         pairs = _asked_groups(h), [d.groups.a, d.groups.b]  # type: ignore[union-attr]
         asked, plan = (" against ".join(map(_filters, pair)) for pair in pairs)
         return "changed", asked, plan
     return "kept" if sides is not None or (named and planned) else "stated", words, text
 
 
-def other_metric(asked: dict[str, Any], d: Decisions, s: Standard) -> bool:
-    """Whether the size the question set is in another metric than the one the plan measures. A
-    unit that is no metric of the plan's standard (minutes, a share of clients) has nothing here
-    to differ from."""
-    unit = asked.get("sesoi_unit")
-    known = s.data["metrics"]["higher_is_better"]
-    return unit in known and d.primary_metric not in (None, unit)
+def same_unit(unit: str | None, metric: str | None, outcome_unit: str | None = None) -> bool | None:
+    """Whether a size in ``unit`` is in what the plan measures: its metric, or for a difference of
+    averages the outcome's own unit, as written. False in another metric of the standard; None
+    where only words are left to compare (cents and dollars, a share of clients)."""
+    own_unit = outcome_unit if metric == "mean_difference" else None
+    if unit and _words(unit) in {_words(x) for x in (metric, own_unit) if x}:
+        return True
+    known = load().data["metrics"]["higher_is_better"]
+    return False if unit in known and metric is not None else None
+
+
+#: why the main comparison does not hold a column equal, by the role its answers give it
+_NOT_HELD = {
+    "mediator": "the groups may have changed it",
+    "collider": "the outcome changes it",
+    "late": "it came after the groups were set",
+}
+
+
+def _confounder(name: str, h: dict[str, Any], d: Decisions) -> tuple[str, str]:
+    """What the main comparison does with a confounder the question names: read off what it
+    computes, never off a text that names it."""
+    role = decide.roles(d).get(name, "")
+    if name in decide.held(d):
+        if own.estimator(d) is not None:
+            return "stated", "given to the plan's own method, whose code says if it is held equal"
+        return "kept", "held equal" + (", its timing still open" if role == "unclear" else "")
+    if why := _NOT_HELD.get(role):
+        return "limit", f"not held equal: {why}"
+    unseen = {c.get("name") for c in h.get("confounders") or [] if c.get("measured") is False}
+    if name in unseen:
+        return "limit", "not held equal: these data do not hold it"
+    if any(c.kind == "adjust_for" and c.column == name for c in d.rival_checks):
+        return "changed", "held equal beside the main comparison only"
+    return "changed", "not held equal, and nothing says why"
 
 
 def received(
@@ -896,14 +1064,12 @@ def received(
     *,
     level_asked: str | None = None,
     level_by: str = "researcher",
-    standard: Standard | None = None,
 ) -> list[Received]:
     """What the question stage asked for, each with what the plan does with it. ``found``: the
     rivals as the robustness step accounts for them; ``level``: the level the plan reaches. Empty
     for a question typed in by hand. What the question stage handed on itself (``asked``, copied
     by code) is read first: a design field filled in otherwise is a change of meaning. An input with
-    no such copy still asked for a level (``level_asked``): a confirmation not reached is said.
-    ``standard``: the plan's; a draft is made on the current one."""
+    no such copy still asked for a level (``level_asked``): a confirmation not reached is said."""
     h = question.hypothesis or {}
     asked = h.get("asked") or {}
     out: list[Received] = []
@@ -937,11 +1103,7 @@ def received(
     if (sign := asked.get("direction")) in _DIRECTIONS:
         plan = h.get("direction") or "none"
         state = "kept" if plan == _DIRECTIONS[sign] else "changed"
-        plan = plan.replace("_", " ")
-        if state == "kept" and plan not in ("differ", "no difference") and _swapped(h, d):
-            # the groups compared the other way round predict the other side
-            state, plan = "changed", f"{plan}, with the two groups swapped"
-        say("direction", f"{sign} ({_DIRECTIONS[sign]})", state, plan)
+        say("direction", f"{sign} ({_DIRECTIONS[sign]})", state, plan.replace("_", " "))
     rows = asked.get("confirm_on")
     confirm = rows == "unseen rows" or (
         asked.get("level") == "confirmatory" and rows != "new data or a replication"
@@ -976,13 +1138,9 @@ def received(
     state, words, plan = _comparison(h, d)
     if words and (state == "changed" or asked.get("contrast")):
         say("contrast", words, state, plan)
-    planned = {c.get("name") for c in h.get("confounders") or []}
-    planned |= {v.column for v in d.variables if v.before == "yes"} | set(decide.held(d))
     for name in asked.get("confounders") or []:
-        if name in planned:
-            say("confounder", name, "kept", "adjusted for or named")
-        elif question.question_type == "compare_groups":
-            say("confounder", name, "changed", "neither adjusted for nor named")
+        if question.question_type == "compare_groups":
+            say("confounder", name, *_confounder(name, h, d))
         else:
             say("confounder", name, "stated")
     contrast = h.get("contrast") or {}
@@ -998,14 +1156,23 @@ def received(
     if size is None:
         size = (h.get("sesoi_suggestion") or {}).get("value")
     if size is not None:
-        other = bool(asked.get("sesoi")) and other_metric(asked, d, standard or load())
-        same = d.sesoi == size and not other
-        state = "undecided" if d.sesoi is None else "kept" if same else "changed"
-        unit = f" {asked['sesoi_unit']}" if asked.get("sesoi") and asked.get("sesoi_unit") else ""
-        say("size", f"{size:g}{unit}", state, None if d.sesoi is None
-            else f"{d.sesoi:g}" + (f" {d.primary_metric}" if other else ""))  # fmt: skip
+        unit = asked.get("sesoi_unit") if asked.get("sesoi") else None
+        of = h.get("outcome") or {}
+        theirs = d.outcome in (None, of.get("column"))  # of another outcome it says nothing
+        outcome_unit = of.get("unit") if theirs else None
+        own_unit = unit if theirs and asked.get("sesoi_as_recorded") else outcome_unit
+        same = same_unit(unit, d.primary_metric, own_unit)
+        state, plan = "undecided", None
+        if d.sesoi is not None:
+            state = "changed" if d.sesoi != size or same is False else "kept" if same else "stated"
+            read = outcome_unit if d.primary_metric == "mean_difference" else None
+            plan = f"{d.sesoi:g}" + (
+                f" {read or d.primary_metric or ''}".rstrip()
+                if same is not True and (unit or state == "stated") else ""
+            )
+        say("size", f"{size:g} {unit or ''}".rstrip(), state, plan)
     for r in found if h else []:
-        say("rival", r.statement, "kept" if r.testable else "limit", r.how)
+        say("rival", r.statement, "kept" if r.testable else "limit", r.why_not or r.how)
     # a rival handed on that the plan no longer names is told, never lost in silence
     named_rivals = {_words(r.statement) for r in found}
     for statement in asked.get("rivals") or []:

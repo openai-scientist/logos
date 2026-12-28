@@ -35,8 +35,9 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
         table = pd.DataFrame({"died": column, "ward": np.repeat(range(5), 2)})
         protocol = N(
             strategy=None,
-            validation=N(group_by=["ward"]),
-            decisions=N(outcome="died", groups=None, exposure=None, exposed=[]),
+            validation=N(group_by=["ward"], group_together=False),
+            decisions=N(outcome="died", groups=None, exposure=None, exposed=[], rival_checks=[]),
+            question=N(hypothesis=None),
             data=N(outcome="died", outcome_kind="binary", positive_class="1"),
             question_type="estimate",
             features=[],
@@ -45,6 +46,33 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
         found = aggregates._compute(table, table, protocol)
         assert found["p_a"] == found["p_b"] == 0.3
         assert found["icc"] == 0 and found["units"] == 5  # the rows of a ward are read too
+
+
+def test_the_rows_a_check_leaves_out_are_counted_among_those_the_main_number_reads():
+    """A blank price is out of the comparison already: "price above 0" left out nothing more."""
+    from types import SimpleNamespace as N
+
+    from logos_design.model import RowFilter
+
+    table = pd.DataFrame({"price": [5.0, None, 7.0, 900.0, 6.0, 8.0], "kind": list("aaabbc")})
+    side = lambda v: [RowFilter(column="kind", op="==", value=v)]  # noqa: E731
+    checks = [("price", ">", 0), ("price", "<", 100), ("kind", "!=", "c")]
+    asked = [{"check": {"kind": "restrict", "filter": {"column": c, "op": o, "value": v}}}
+             for c, o, v in checks]  # fmt: skip
+    doubt = N(id="finding-1", rows=[[RowFilter(column="price", op=">", value=800)]])
+    protocol = N(
+        strategy=None, validation=N(group_by=[]), question_type="compare_groups", features=[],
+        data=N(outcome="price", outcome_kind="continuous", positive_class=None, columns=[],
+               limitations=[doubt, N(id="finding-2", rows=None)]),
+        adjust_for=[],
+        question=N(hypothesis={"rivals": asked}), only_beside=[],
+        decisions=N(outcome="price", groups=N(a=side("a"), b=side("b")), exposure=None,
+                    exposed=["kind"], variables=[], rival_checks=[]),
+    )  # fmt: skip
+    found = aggregates._compute(table, table, protocol)
+    assert list(found["left_out"].values()) == [[0, 4], [1, 4], [0, 4]]
+    # and among the rows a doubt is about: only the second check takes the price of 900 out
+    assert [list(x.values()) for x in found["in_doubt"].values()] == [[[0, 1], [1, 1], [0, 1]]]
 
 
 def test_rows_that_repeat_a_unit_are_planned_as_fewer_whatever_the_groups_show():
@@ -97,7 +125,8 @@ def test_the_reviewer_reads_the_spread_of_the_outcome_and_no_number_of_a_group()
         strategy=N(part="sealed_part"), validation=N(group_by=[]),
         decisions=N(outcome="days", groups=groups, exposure=None, exposed=["arm"],
                     variables=[], rival_checks=[]),
-        data=N(outcome="days", outcome_kind="continuous", positive_class=None, columns=[]),
+        data=N(outcome="days", outcome_kind="continuous", positive_class=None, columns=[],
+               limitations=[]),
         question_type="compare_groups", features=["arm", "age"], adjust_for=["age"], only_beside=[],
         question=N(hypothesis=None),
     )  # fmt: skip

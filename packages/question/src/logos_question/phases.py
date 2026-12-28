@@ -497,7 +497,8 @@ PLAN = PhasePlan(
                     "chosen",
                     "brief",
                     "the researcher chose the main question",
-                    "Choose one main question. If the data cannot answer any, finish the Run as "
+                    "Choose one main question. What the data leaves in doubt goes on with it as a "
+                    "limitation. If it holds no column that any question needs, finish the Run as "
                     "stopped: its page says why, and that is a valid result too.",
                 ),
                 Exit(

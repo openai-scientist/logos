@@ -437,18 +437,23 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
         elif row.kind == AGGREGATES:
             design.aggregates[row.payload["key"]] = row.payload["aggregates"]
         elif row.kind == VERIFIED:
-            design.rounds.append((_checks(design, row.payload.get("checks", {})), []))
-            if row.payload.get("main") and design.critic is not None:
-                # the reviewer read what changed: its new points join those of the review
-                design.critic = {
-                    **design.critic,
-                    "independent": bool(row.payload.get("independent")),
-                    "items": [*design.critic["items"], *row.payload.get("items", [])],
-                    "main_sha256": row.payload["main_sha256"],
-                }
-                if row.payload.get("independent"):
-                    design.read = {**row.payload, "seq": row.seq}
+            _reread(design, row)
     return design
+
+
+def _reread(design: Design, row: StudyRecord) -> None:
+    """A later reading: the reviewer's word on each point, and what it read of the plan."""
+    design.rounds.append((_checks(design, row.payload.get("checks", {})), []))
+    if row.payload.get("main") is not None and design.critic is not None:
+        # the reviewer read what changed: its new points join those of the review
+        design.critic = {
+            **design.critic,
+            "independent": bool(row.payload.get("independent")),
+            "items": [*design.critic["items"], *row.payload.get("items", [])],
+            "main_sha256": row.payload["main_sha256"],
+        }
+        if row.payload.get("independent"):
+            design.read = {**row.payload, "seq": row.seq}
 
 
 def _checks(design: Design, checks: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -1040,6 +1045,16 @@ def main_change(design: Design, now: dict[str, Any]) -> list[dict[str, Any]]:
     reading kept no copy of it."""
     before = (design.read or {}).get("main")
     return reviewed.difference(before, now["main"]) if before else []
+
+
+def checks_change(design: Design, now: dict[str, Any]) -> list[dict[str, Any]]:
+    """The checks beside the main number that are others since the last independent reading; none
+    when that reading kept no copy of them."""
+    before = (design.read or {}).get("checks_read")
+    if before is None:
+        return []
+    return [{**x, "part": f"check beside the main number: {x['part']}"}
+            for x in reviewed.difference(before, now["checks_read"])]  # fmt: skip
 
 
 def changed_after(design: Design, now: dict[str, Any]) -> list[str]:

@@ -349,14 +349,17 @@ async def open_text(app_state, workspace_id: UUID) -> str | None:
         lines.append(
             f'- contradiction on "{p.get("question")}" '
             f'(the researcher answered "{p.get("answer")}"): {p.get("text")}.'
-            f" Evidence: {evidence}. You judge what it changes: a question that puts it "
-            f'to the researcher takes follows_check="{p.get("check_id")}"; what you leave '
-            "as it is, carry as a limitation. Never change their answer yourself."
+            f" Evidence: {evidence}. The critic can be wrong: read its quote beside the answer. "
+            "Where both can be true, there is nothing to ask and no limitation. Where they "
+            "cannot, and it matters to the result, a question that puts it to the researcher "
+            f'takes follows_check="{p.get("check_id")}", or carry it as a limitation. Never '
+            "change their answer yourself."
         )
     for p in standing:
         lines.append(
             f'- the researcher answered "{p.get("answer")}" to "{p.get("question")}" after '
             f"seeing the critic's evidence; the critic still finds: {p.get('text')}. The answer "
-            "stands as theirs: do not ask it again; carry this as a limitation of the study."
+            "stands as theirs: do not ask it again. Carry this as a limitation only where the "
+            "two cannot both be true."
         )
     return "\n".join(lines)

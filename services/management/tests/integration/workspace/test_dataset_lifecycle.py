@@ -4,6 +4,7 @@ refused by each integrity error and labelled with each quality limitation, linea
 withdrawal, and the seal made optional by purpose."""
 
 import io
+from types import SimpleNamespace
 from uuid import UUID
 
 import numpy as np
@@ -22,6 +23,8 @@ from management.main import create_app
 from management.workspace import products, runs
 from management.workspace.data import lifecycle
 from management.workspace.data.jobs import jobs_of
+from management.workspace.design import facts
+from management.workspace.execution import service as execution
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 from management.workspace.question import store as question_store
 from management.workspace.record import Actor, study_writes
@@ -333,6 +336,47 @@ async def test_each_change_of_a_step_is_a_new_revision_and_revisions_outlive_the
 
 
 # ---- publishing -----------------------------------------------------------------------------
+
+
+async def test_a_unit_changed_by_one_workspace_is_known_and_undone_two_workspaces_later(
+    harness: Harness,
+):
+    """What Data converts, a later Workspace cleans on; Design still hears of the conversion, and
+    Execution reads the same rows with the values as recorded, every other step kept."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        dataset = await _upload(client, s, SCORES, "Scores")
+        await read_names(client, s, dataset["id"])
+        parent = await _intake(client, s, dataset)
+        steps = (
+            {"kind": "convert_units", "params": {"above": 14, "factor": 0.1}},
+            {"kind": "to_missing", "params": {"values": [12], "reason": "not_applicable"}},
+        )
+        for n, step in enumerate(steps):
+            ws = await _opened(client, s, parent["id"], name=f"W{n}")
+            revision = await _step(client, s, ws, 1, columns=["score"], **step)
+            revision = await _approve(client, s, ws, revision)
+            parent = await _published(harness, client, s, ws, revision["number"])
+    state = harness.app.state
+    async with harness.factory() as db:
+        version = await db.get(DatasetVersion, UUID(parent["id"]))
+        (told,) = facts._converted(lifecycle.line_recipe(await lifecycle.whole_line(db, version)))
+        assert (told.column, told.factor, told.above) == ("score", 0.1, 14)
+        pinned = SimpleNamespace(publication_id=str(version.id), clean_sha256=version.sha256,
+                                 workspace_id=ws["id"])  # fmt: skip
+    protocol = SimpleNamespace(data=pinned)
+    actor = Actor("user", None, "execution")
+    clean, _ = await execution._rows(state, protocol, UUID(ws["id"]), actor)
+    raw, opened = await execution._rows(state, protocol, UUID(ws["id"]), actor, told.column)
+
+    def scores(frame):
+        return pd.to_numeric(frame["score"], errors="coerce").round(6).fillna(-1).tolist()
+
+    assert [scores(clean)[i] for i in (1, 5, 7)] == [-1, 1.5, 2]
+    assert [scores(raw)[i] for i in (1, 5, 7)] == [-1, 15, 20]
+    assert [i for i, (a, b) in enumerate(zip(scores(clean), scores(raw), strict=True))
+            if a != b] == [5, 7]  # fmt: skip
+    assert raw["city"].tolist() == clean["city"].tolist() and len(opened) == len(raw)
 
 
 async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_older_version(

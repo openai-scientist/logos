@@ -9,7 +9,7 @@ from typing import Any
 
 from logos_data.objects import NO_REASON
 from logos_data.record import StudyRecord
-from logos_data.statements import known_of, size
+from logos_data.statements import as_sesoi, known_of, size
 from logos_question import (
     cards,
     framing,
@@ -125,9 +125,7 @@ def agreed_size(record: StudyRecord, columns: Mapping[str, list[str]]) -> Sesoi 
     """The size that matters on the outcome of ``columns`` as it stands, from whichever Workspace
     it was told in."""
     held = size(known_of(record), outcomes(columns))
-    return held and Sesoi(
-        value=held.value["amount"], metric=held.value["unit"], source=held.words or NO_REASON
-    )
+    return held and Sesoi(**as_sesoi(held, NO_REASON))
 
 
 def outcome_of(record: StudyRecord, named: str = "", columns: Iterable[str] = ()) -> str | None:
@@ -190,7 +188,7 @@ def new_question(
     if old.source != "agent":
         raise ValueError(f"{replaces} is the researcher's question: propose yours beside it")
     changes = {k: v for k, v in fields.items() if (v or v is False) and k != "proposed_by"}
-    if "assigned" in changes:  # another passage is read anew
+    if changes.get("assigned", old.assigned) != old.assigned:  # another passage is read anew
         changes["drawn"] = bool(fields.get("drawn"))
     if "targets" in changes and changes.get("family", old.family) == old.family:
         changes["targets"] = _targets(old, changes["targets"])
@@ -406,8 +404,7 @@ def new_hypothesis(
     if replaced is not None:  # after the candidate: what it gives is not the old version's
         fields = _kept(replaced, fields)
     fields["rival"] = bool(fields.get("rival"))
-    if not str(fields.get("form") or "").strip():
-        raise ValueError("a hypothesis says what kind of claim it makes (form)")
+    fields["form"] = str(fields.get("form") or "").strip()
     if not str(fields.get("statement") or "").strip():
         raise ValueError("a hypothesis states what it expects (statement)")
     grounds = list(fields.pop("grounds", None) or [])
@@ -464,31 +461,31 @@ def new_hypothesis(
                 **{role: cs for role, cs in columns.items() if role not in named},
                 **dict(zip(PAIRS[question.family], sides, strict=True)),
             }
-    if not fields.get("refuted_if"):
-        if prediction is None:
-            raise ValueError("a hypothesis says what result would show it wrong (refuted_if)")
-        if sides is None and question.family in PAIRS:
-            roles = PAIRS[question.family]
-            raise ValueError(
-                f"a {question.family} question's prediction reads the columns named {roles[0]!r} "
-                f"and {roles[1]!r}; this hypothesis names {sorted(columns)}, the question "
-                f"{dict(question.targets)}: name its columns by those two roles (or leave "
-                "columns out to take the question's), or say in refuted_if what would refute it"
-            )
-        if sides is None:
-            raise ValueError(
-                f"a {question.family} question has no pair a prediction reads: state refuted_if "
-                "in words"
-            )
+    if not fields.get("refuted_if") and prediction is not None and sides is not None:
         sesoi = fields.get("sesoi")
         sesoi = sesoi.model_dump() if hasattr(sesoi, "model_dump") else sesoi
         made = falsification(prediction, *sides, sesoi=sesoi, causal=question.ceiling == "causal")
         fields.update(refuted_if=made["text"], zone=made["zone"], unit=made["unit"])
+    size = fields.get("sesoi")
+    size = size.model_dump() if hasattr(size, "model_dump") else size
+    before = replaced and replaced.sesoi and replaced.sesoi.model_dump()
+    if before and size and before["value"] != size["value"] and (
+        fields["refuted_if"] == replaced.refuted_if
+    ):  # its writer's words, which code cannot write again
+        fields["limits"] = [
+            *(fields.get("limits") or []),
+            f"what would refute it was written when the size that matters was {before['value']:g}; "
+            f"it is {size['value']:g} now",
+        ]
     _nested(fields.get("test"), columns.get("predictors", []))
     look, looked = rules.look_of(columns, data)
     given = fields.get("chain") or {}
     given = given if isinstance(given, dict) else given.model_dump()
+    given = {**given, "form": fields["form"], "refuted_if": fields["refuted_if"]}
     unsaid = {
+        "form": "the kind of claim it makes is not stated (form)",
+        "refuted_if": "what result would show it wrong is not stated (refuted_if): code writes it "
+        "only from a prediction on the two columns its question compares",
         "theory": "no general theory is stated",
         "mechanism": "no mechanism is stated: nothing says how it would come about here",
     }

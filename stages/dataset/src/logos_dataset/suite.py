@@ -32,6 +32,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -121,33 +122,37 @@ def _moved(view: View, groupings: list[str], p: Params, based_on: list[str]) -> 
     return found
 
 
-def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+def _end_codes(
+    rows: pd.DataFrame, numeric: list[str], declared: dict[str, list[str]], p: Params,
+    based_on: list[str], **read: Any,
+) -> list[Finding]:  # fmt: skip
     """Codes at an end of a numeric column: the moved ``suspect_codes``, and a run of nines above
     the rest at any share of the rows, at least ``end_code_gap_steps`` steps of the column's own
     grid from the next value, or a -1 or a negative run of nines below a column of no other
-    negative value: there the sign is the gap, a -1 beside 0 as much as a -99. A zero is no code:
-    the card of its column counts it."""
-    numeric = view.numeric
+    negative value: there the sign is the gap, a -1 beside 0 as much as a -99, and two rows that
+    share it are enough, for a small table holds few. A zero is no code: the card of its column
+    counts it. ``read``: the part of the rows, for the outcome."""
     params = {"min_cell": p.min_cell, "end_code_gap_steps": p.end_code_gap_steps}
     seen: set[tuple[str, float]] = set()
     found: list[Finding] = []
-    for item in suspect_codes(view.typed, numeric, view.declared, NO_SUPPRESSION, p=p):
+    for item in suspect_codes(rows, numeric, declared, NO_SUPPRESSION, p=p):
         value = -item["value"] if item["negative"] else item["value"]
         seen.add((item["column"], float(value)))
-        rows = int((view.typed[item["column"]] == value).sum())
+        held = int((rows[item["column"]] == value).sum())
         found.append(
             make(
                 "end_codes",
                 "end_code",
                 [item["column"]],
-                counts={"n_rows": rows},
+                counts={"n_rows": held},
                 statistics={"value": value, "source": "suspect_codes"},
                 params=params,
                 based_on=based_on,
+                **read,
             )
         )
     for column in numeric:
-        numbers = view.typed[column].dropna()
+        numbers = rows[column].dropna()
         distinct = np.sort(numbers.unique())
         if len(distinct) < 3:
             continue
@@ -160,20 +165,21 @@ def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
                 continue
             step = float(np.median(np.diff(rest))) if len(rest) > 1 else 0.0
             nearest = rest[-1] if value > 0 else rest[0]
-            rows = int((numbers == value).sum())
+            held = int((numbers == value).sum())
             # below a column of no other negative value, the sign is the gap: a -1 beside 0
             gapped = value < 0 or abs(value - nearest) >= p.end_code_gap_steps * step
-            if step <= 0 or not gapped or rows < p.min_cell:
+            if step <= 0 or not gapped or held < (2 if value < 0 else p.min_cell):
                 continue
             found.append(
                 make(
                     "end_codes",
                     "end_code",
                     [column],
-                    counts={"n_rows": rows, "n_filled": len(numbers)},
+                    counts={"n_rows": held, "n_filled": len(numbers)},
                     statistics={"value": float(value), "source": "end_sentinel"},
                     params=params,
                     based_on=based_on,
+                    **read,
                 )
             )
     return found
@@ -200,17 +206,22 @@ def _measured_numbers(view: View) -> list[str]:
     return [c for c in view.numeric if c not in design]
 
 
-def _unit_scale(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+def _unit_scale(
+    view: View, rows: pd.DataFrame, columns: list[str], others: list[str], p: Params,
+    based_on: list[str], **read: Any,
+) -> list[Finding]:  # fmt: skip
     """Rows of a measure recorded in another unit (``scaled_rows``): how many, by which power of
     ten, and the bound past which a conversion (``convert_units``) changes them."""
-    params = {"outlier_distance": p.outlier_distance, "scale_tolerance": p.scale_tolerance}
+    used = ("outlier_distance", "scale_tolerance", "scale_gap")
+    params = {k: getattr(p, k) for k in used}
     found = scaled_rows(
-        view.typed,
-        _measured_numbers(view),
+        rows,
+        columns,
         view.declared,
         p.outlier_distance,
         p.min_cell,
         p.max_columns,
+        others=others,
         p=p,
     )
     return [
@@ -220,13 +231,37 @@ def _unit_scale(view: View, p: Params, based_on: list[str]) -> list[Finding]:
             [item["column"]],
             counts={"n_rows": item["n_filled"], "n_scaled": item["n_rows"]},
             statistics={
-                k: item[k] for k in ("side", "power", "bound", "edges", "back_median", "quartiles")
+                k: item[k]
+                for k in ("side", "power", "times", "like", "bound", "n_missed", "n_taken", "edges")
+                # which column the outcome goes with is not told before the outcome is opened
+                if k != "like" or not read
             },
             params=params,
             based_on=based_on,
+            **read,
         )
         for item in found
     ]
+
+
+def unit_rows(view: View, rows: pd.DataFrame, finding: Finding, p: Params) -> pd.Index | None:
+    """The rows ``finding`` (``_unit_scale``) is about, by their index in ``rows``, the table it
+    was made on: the check run again on its column. None when it does not find the same ones."""
+    column, s = finding.columns[0], finding.statistics
+    others, beside = _measured_numbers(view), view.typed.loc[rows.index]
+    if finding.reads_outcome:
+        target, numeric = _outcome_values(view, rows)
+        if not numeric:
+            return None
+        others = [c for c in [*view.numeric, *view.categorical][: p.max_candidates]
+                  if c in view.numeric]  # fmt: skip
+        beside = beside.assign(**{column: target})
+    again = scaled_rows(beside, [column], view.declared, p.outlier_distance, p.min_cell, 1,
+                        others=others, p=p)  # fmt: skip
+    for item in again:
+        if (item["side"], item["power"]) == (s.get("side"), s.get("power")):
+            return item["rows"] if item["n_rows"] == finding.counts.get("n_scaled") else None
+    return None
 
 
 def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
@@ -818,6 +853,10 @@ def _outcome_profile(
         q = filled.quantile([0.0, 0.25, 0.5, 0.75, 1.0]).round(6).tolist()
         statistics = {"quantiles_0_25_50_75_100": q, "mean": round(float(filled.mean()), 6)}
         counts = {"n_rows": len(rows), "n_filled": len(filled)}
+        # how many rows hold each value at the ends: a pile there may be a code, also at zero
+        held = filled.value_counts().sort_index()
+        for end, few in (("lowest", held.head(3)), ("highest", held.tail(3)[::-1])):
+            statistics[end] = [[round(float(v), 6), int(n)] for v, n in few.items()]
     else:
         tally = filled.map(cell_key).value_counts()
         levels = {str(k): int(v) for k, v in sorted(tally.items())}
@@ -830,7 +869,10 @@ def _outcome_profile(
     if along := _along_the_file(filled, numeric, positive):
         statistics["along_the_file"] = along
     written = (
-        []
+        _end_codes(
+            values.to_frame(view.outcome), [view.outcome], view.declared, p, based_on,
+            part=_part(gate), reads_outcome=True,
+        )  # fmt: skip
         if numeric
         else structured_text.grouped(
             filled, view.outcome, based_on, part=_part(gate), reads_outcome=True
@@ -924,6 +966,11 @@ def _outcome_relation(
     params = {"permutations": p.permutations, "level": p.noise_level, "candidates": len(cells)}
     common = {"params": params, "seed": seed, "part": _part(gate), "reads_outcome": True}
     found: list[Finding] = []
+    if numeric:
+        beside = view.typed.loc[rows.index].assign(**{view.outcome: target})
+        read = {"part": _part(gate), "reads_outcome": True}
+        near = [c for c in candidates if c in view.numeric]
+        found += _unit_scale(view, beside, [view.outcome], near, p, based_on, **read)
     above = [t for t in answer["tests"] if bar is not None and t["p_value"] < bar]
     for test in sorted(above, key=lambda t: (t["p_value"], t["column"])):
         found.append(
@@ -1266,8 +1313,10 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
     view = profile.view
     based_on = [version.id]
     found: list[Finding] = _moved(view, list(profile.units), p, based_on)
-    found += _guarded("end_codes", lambda: _end_codes(view, p, based_on))
-    found += _guarded("unit_scale", lambda: _unit_scale(view, p, based_on))
+    found += _guarded("end_codes", lambda: _end_codes(
+        view.typed, view.numeric, view.declared, p, based_on))  # fmt: skip
+    found += _guarded("unit_scale", lambda: _unit_scale(
+        view, view.typed, *[_measured_numbers(view)] * 2, p, based_on))  # fmt: skip
     found += _guarded("cross_rules", lambda: _cross_rules(view, p, based_on))
     found += _guarded("missing_words", lambda: _missing_words(view, based_on))
     found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))

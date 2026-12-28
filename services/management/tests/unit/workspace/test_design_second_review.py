@@ -145,11 +145,12 @@ def test_answering_a_point_starts_no_review_only_a_changed_plan_does(monkeypatch
              if r["kind"] == "final_review.started"]  # fmt: skip
     answered = CritiqueItem.model_validate(RAW[0] | {"resolution": "fixed", "reason": "Done."})
     design = N(object_id="d", read=None, critic=None, rounds=[])
-    read = []
+    read, checks = [], {}
 
     async def run(*_args, work, **_more):
         read.append(work)
-        design.read = design.critic = {"main_sha256": work, "seq": len(read)}
+        design.read = {"main_sha256": work, "seq": len(read), "checks_read": dict(checks)}
+        design.critic = design.read
         return {"items": [], "independent": True, "model": "other"}
 
     async def same(*_args, **_kwargs):
@@ -165,7 +166,8 @@ def test_answering_a_point_starts_no_review_only_a_changed_plan_does(monkeypatch
         async def __aexit__(self, *_):
             return None
 
-    monkeypatch.setattr(routes.reviewed, "reading", lambda p: {"main_sha256": p.work, "main": {}})
+    monkeypatch.setattr(routes.reviewed, "reading", lambda p: {
+        "main_sha256": p.work, "main": {}, "checks_read": dict(checks)})  # fmt: skip
     monkeypatch.setattr(routes.reviews, "run", run)
     monkeypatch.setattr(routes, "study_writes", Writes)
     monkeypatch.setattr(routes, "append_record", same)
@@ -177,3 +179,26 @@ def test_answering_a_point_starts_no_review_only_a_changed_plan_does(monkeypatch
         asyncio.run(routes.critique_design(None, N(id="w"), design, made, None, "code"))
     print("asked", len(asked), "read", len(read))
     assert len(asked) == 7 and read == list(dict.fromkeys(asked))
+    # another check beside the same main number is read, once
+    checks["Only the rows where price <= 50000"] = {"restrict": {"column": "price"}}
+    for _ in range(2):
+        asyncio.run(routes.critique_design(None, N(id="w"), design, made, None, "code"))
+    assert len(read) == len(set(asked)) + 1
+
+
+def test_what_the_plan_computes_beside_never_takes_the_place_of_the_reviewers_word():
+    """The payload of a second reading as ``critique_design`` writes it, read back."""
+    plan = {"main": {}, "main_sha256": "m", "beside": {}, "checks_read": {"without pairs": True}}
+
+    def row(seq, kind, **payload):
+        return N(object_id="d", version=1, object_kind=service.KIND if kind is None else "x",
+                 kind=kind, seq=seq, created_at=None, payload=payload)  # fmt: skip
+
+    first = row(1, service.CRITIQUE, independent=True, items=RAW[:1], **plan)
+    again = {"independent": True, "items": [], "checks": {"critic:a": _word(True)}}
+    design = service.Design.__new__(service.Design)
+    design.critic = design.read = {**first.payload, "seq": 1}
+    design.rounds, design.promised = [], None
+    service._reread(design, row(2, service.VERIFIED, **again, **plan))
+    _, answers = service.reviewed_items(design)
+    assert answers["critic:a"]["closed"] and design.read["checks_read"] == plan["checks_read"]
