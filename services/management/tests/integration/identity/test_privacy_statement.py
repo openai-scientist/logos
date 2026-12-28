@@ -34,4 +34,7 @@ async def test_the_statement_names_what_leaves_and_where_it_goes(harness: Harnes
         assert topic in headings
     # It promises nothing about sensitive data staying on the machine, and names no router host.
     assert "does not promise that sensitive data never leaves" in text
+    # It says that rows can reach a model, and when they are held back (`workspace/exposure.py`).
+    assert "Rows and values of your table can reach a model" in text
+    assert "never sees a row" not in text
     assert "oraltest" not in text and "9router" not in text

@@ -1695,6 +1695,77 @@ async def test_the_assistant_writes_the_code_of_the_run_without_a_card(harness: 
         assert (await client.get(f"{url}/run-function")).json()["data"]["by"] == "agent"
 
 
+async def test_what_waits_on_an_absent_member_is_dismissed_by_who_may_change_it(harness: Harness):
+    """A proposal that waits on a member who is away keeps the Run open. Whoever may change the
+    design takes it back; nothing is applied, nobody answers for the member, and the member can go
+    on with their conversation."""
+    from management.workspace.design.toolkit import design_toolkit
+    from tests.helpers.identity import login, mutation_headers
+    from tests.helpers.projects import add_member
+
+    async with harness.client() as client, harness.client() as away, harness.client() as third:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = {"design": _on_a_card(design_toolkit)}
+        _, design_ws, url, view = await _decided(harness, client, s)
+        run = await open_run(client, s, design_ws["id"])
+        headers = []
+        for who, session in (("away", away), ("third", third)):
+            made = await login(harness, session, uid=who, email=f"{who}@example.com")
+            await add_member(
+                client, s.session, s.project["id"], f"{who}@example.com", "researcher"
+            )
+            headers.append((mutation_headers(made["csrf_token"]), made["user"]["id"]))
+        (theirs, away_id), (others, _) = headers
+        base = f"{s.base}/{design_ws['id']}"
+        platform = (await client.get(f"{url}/run-function")).json()["data"]["source"]
+        given = {"design_id": view["id"], "source": "# x\n" + platform, "why_text": "A test."}
+        s.model.extend([[function_call("design_write_run_function", given, call_id="held")]])
+        asked = await away.post(f"{url}/ask", json={"text": "Fix it."}, headers=theirs)
+        assert asked.status_code == 202, asked.text
+        await settle(harness)
+        turn = asked.json()["data"]
+
+        waiting = f"{base}/design/sessions/waiting"
+        assert (await client.get(waiting)).json()["data"] == []
+        seen = {"design_id": view["id"], "others": True}
+        assert (await client.get(waiting, params=seen)).json()["data"] == [
+            {"id": turn["session_id"], "turn_id": turn["turn_id"], "design_id": view["id"],
+             "asked_user_id": away_id}
+        ]  # fmt: skip
+        assert (await away.get(waiting, params=seen)).json()["data"] == []
+
+        async def finish():
+            return await client.post(
+                f"{base}/runs/{run}/finish", json={"status": "completed"}, headers=s.headers
+            )
+
+        assert "RUN_BUSY" in (await finish()).text
+        dismiss = f"{url}/sessions/{turn['session_id']}/dismiss"
+        refused = await third.post(dismiss, headers=others)
+        assert refused.status_code == 403 and "DESIGN_NOT_YOURS" in refused.text
+        done = await client.post(dismiss, headers=s.headers)
+        assert done.status_code == 200, done.text
+        again = await client.post(dismiss, headers=s.headers)
+        assert again.status_code == 409 and "NOTHING_WAITING" in again.text
+        assert (await client.get(waiting, params=seen)).json()["data"] == []
+        assert (await client.get(f"{url}/run-function")).json()["data"]["by"] == "platform"
+        ended = [r for r in await records(harness, design_ws["id"]) if r.kind == "turn.finished"]
+        assert ended[-1].payload["status"] == "cancelled"
+        assert str(ended[-1].actor_user_id) != away_id
+
+        # the member comes back: the conversation goes on, with no call left without its result
+        s.model.extend([[assistant_message("Hello again.")]])
+        back = await away.post(f"{url}/ask", json={"text": "Still there?"}, headers=theirs)
+        assert back.status_code == 202, back.text
+        await settle(harness)
+        sent = s.model.last_call.input
+        calls = {i["call_id"] for i in sent if i.get("type") == "function_call"}
+        results = {i["call_id"] for i in sent if i.get("type") == "function_call_output"}
+        assert calls == results
+        finished = await finish()
+        assert finished.status_code == 200, finished.text
+
+
 async def test_design_assistant_rechecks_the_saved_revision_on_approval(harness: Harness):
     """A change that waits for the researcher: nothing changes while it waits or when they reject
     it, and an approval of a plan that changed since is refused. Writing the platform's

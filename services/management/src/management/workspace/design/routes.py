@@ -538,19 +538,26 @@ async def waiting_sessions(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
     design_id: str | None = None,
+    others: bool = False,
 ) -> ApiResponse[list[dict[str, Any]]]:
-    """Find the sessions behind approvals the screen can show after a reload."""
+    """Find the sessions behind approvals the screen can show after a reload. ``others``: instead,
+    the conversations of other members that wait for them, with whom each one waits for: they keep
+    the Run open, and only their member can answer in them."""
     from sqlalchemy import and_, or_, select
 
     from management.workspace.models import AgentSession
 
     workspace, _ = await _workspace(db, principal, project_id, workspace_id)
-    mine = and_(AgentSession.created_by == principal.user.id, AgentSession.design_id.is_not(None))
-    scope = (
-        and_(mine, AgentSession.design_id == design_id)
-        if design_id is not None
-        else or_(AgentSession.design_id.is_(None), mine)
+    whose = (
+        AgentSession.created_by.is_distinct_from(principal.user.id)
+        if others
+        else AgentSession.created_by == principal.user.id
     )
+    owned = and_(whose, AgentSession.design_id.is_not(None))
+    if design_id is not None:
+        scope = and_(owned, AgentSession.design_id == design_id)
+    else:
+        scope = owned if others else or_(AgentSession.design_id.is_(None), owned)
     from management.workspace.session_scope import current_sessions
 
     query = select(AgentSession).where(
@@ -564,11 +571,53 @@ async def waiting_sessions(
             "id": str(r.id),
             "turn_id": r.turn_id,
             **({"design_id": r.design_id} if r.design_id is not None else {}),
+            **({"asked_user_id": str(r.created_by) if r.created_by else None} if others else {}),
         }
         for r in rows
     ]
     await db.commit()
     return ok(found)
+
+
+@router.post(
+    "/designs/{design_id}/sessions/{session_id}/dismiss",
+    response_model=ApiResponse[None],
+    summary="Take back what the assistant waits on a member for",
+)
+async def dismiss_waiting(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    session_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[None]:
+    """For when the member asked is away: nothing of the proposal is applied, the paused turn ends
+    cancelled in the name of who dismissed it, and the Run can be finished again. It answers
+    nothing for them: their conversation stays their own. 409 ``NOTHING_WAITING`` when they
+    answered meanwhile."""
+    from management.workspace.models import AgentSession
+
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        await _ensure_editor(writes, workspace, design, membership, principal.user.id)
+        session = await writes.get(AgentSession, session_id)
+        found = (
+            session is not None
+            and session.workspace_id == workspace.id
+            and session.design_id == design_id
+            and session.run_id is not None
+        )
+        if not found or not await runs.put_down_questions(
+            writes, workspace, session.run_id, principal.user.id, session_id=session_id
+        ):
+            raise APIError(
+                409, "NOTHING_WAITING", "Nothing waits here any more: it was answered or taken back"
+            )
+    return ok(None, "Proposal dismissed")
 
 
 @router.post(

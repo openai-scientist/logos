@@ -733,10 +733,16 @@ async def requested_of(
 
 
 async def put_down_questions(
-    db: AsyncSession, workspace: Workspace, run_id: str, actor_user_id: UUID | None
-) -> None:
+    db: AsyncSession,
+    workspace: Workspace,
+    run_id: str,
+    actor_user_id: UUID | None,
+    *,
+    session_id: UUID | None = None,
+) -> int:
     """The questions of the agent nobody answered, taken back so that the Run can be ended: each
-    paused turn ends cancelled, as when a person stops it."""
+    paused turn ends cancelled, as when a person stops it. ``session_id``: only that
+    conversation's. How many were taken back."""
     waiting = await db.scalars(
         select(AgentSession)
         .where(
@@ -744,10 +750,12 @@ async def put_down_questions(
             AgentSession.run_id == run_id,
             AgentSession.status == "waiting_approval",
             AgentSession.role != "tutor",
+            *([AgentSession.id == session_id] if session_id is not None else []),
         )
         .with_for_update()
     )
-    for session in list(waiting):
+    taken = list(waiting)
+    for session in taken:
         session.status, session.run_state = "idle", None
         await append_record(
             db, workspace.id, kind=TURN_FINISHED, actor_kind="user", actor_user_id=actor_user_id,
@@ -756,6 +764,7 @@ async def put_down_questions(
                      "summary": TURN_ENDS["cancelled"]},
         )  # fmt: skip
     await db.flush()
+    return len(taken)
 
 
 async def ensure_finishable(db: AsyncSession, workspace: Workspace, run: Run) -> None:

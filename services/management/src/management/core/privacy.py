@@ -35,13 +35,18 @@ SECTIONS = [
     PrivacySection(
         heading="What leaves the host",
         paragraphs=[
-            "A model never sees a row of your table. The following do leave the host, in "
-            "requests to the services named in the next section:",
+            "Rows and values of your table can reach a model. The agents read the data as it is "
+            "unless a column of the dataset is marked or found as personal data while the "
+            "project masks personal data, or the dataset is classified confidential or "
+            "restricted. For those datasets the agents get names, labels and summaries computed "
+            "by code instead of rows. The following leave the host, in requests to the services "
+            "named in the next section:",
         ],
         points=[
+            "Rows and values of a dataset that is not held back as described above.",
             "Column names and the types the Platform finds for them.",
-            "Level labels of a categorical column, only when at least 5 rows hold the level "
-            "(the minimum cell count, 5 by default).",
+            "Level labels of a categorical column. For a dataset held back, only when at least 5 "
+            "rows hold the level (the minimum cell count, 5 by default).",
             "Aggregates computed by code: counts, means, estimates and similar summaries.",
             "What you write to an agent, and the research context and documents it reads to "
             "answer.",
@@ -100,8 +105,9 @@ SECTIONS = [
         paragraphs=[
             "Copies that the operator of the host makes, such as backups of the database and "
             "of the storage, and copies that a model, literature, repository, email or storage "
-            "service keeps under its own terms. A flag on a column that may hold personal data "
-            "is a warning to you: the Platform does not block the column.",
+            "service keeps under its own terms. The Platform finds columns of personal data by "
+            "their names and values and can miss one: check the marks of a dataset before you "
+            "use it.",
         ],
     ),
 ]
