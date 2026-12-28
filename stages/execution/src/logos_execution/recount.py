@@ -1,5 +1,5 @@
 """A second computation of an estimate, written apart from the harness that made it:
-``python recount.py <clean table> [run ...]``.
+``python recount.py [clean table] [run ...]`` (the one in the package when none is named).
 
 A run done again by the same code repeats that code's mistake. This file reads the clean table and
 the locked plan (``protocols/``) and codes them itself: which rows each filter keeps, which cells
@@ -606,12 +606,16 @@ def check(table: pd.DataFrame, plan: dict[str, Any], result: dict[str, Any]) -> 
 
 
 def main(argv: list[str]) -> int:
+    here = Path(__file__).resolve().parent
+    splits = json.loads((here / "splits.json").read_text("utf-8"))
+    enclosed = (here / splits["table"]).resolve() if splits.get("table") else None
+    if enclosed and (not argv or argv[0] in splits["runs"]):
+        argv = [str(enclosed), *argv]
     if not argv:
         print(__doc__)
         return 2
-    here, path = Path(__file__).resolve().parent, Path(argv[0])
+    path = Path(argv[0]).resolve()
     table = pd.read_parquet(path) if path.suffix == ".parquet" else pd.read_csv(path)
-    splits = json.loads((here / "splits.json").read_text("utf-8"))
     bits = np.frombuffer(base64.b64decode(splits["sealed"]), dtype=np.uint8)
     sealed = np.unpackbits(bits)[: splits["rows"]].astype(bool)
     wrong = 0
@@ -620,6 +624,7 @@ def main(argv: list[str]) -> int:
         plan = json.loads((here / "protocols" / f"{run['design']}.json").read_text("utf-8"))
         result = json.loads((here / "results" / f"{name}.json").read_text("utf-8"))
         rows = table[sealed if run["part"] == "sealed" else ~sealed].reset_index(drop=True)
+        rows = rows.astype((splits.get("blank") or {}) if path == enclosed else {})
         found = check(rows, plan, result)
         wrong += found["state"] == "mismatch"
         print(f"{name}: {found['state']}" + (f" ({found['why']})" if found.get("why") else ""))

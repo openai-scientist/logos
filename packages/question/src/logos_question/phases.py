@@ -32,16 +32,27 @@ from logos_data.phase_plan import (
 from logos_data.product import sha256
 from logos_data.reads import current as latest
 from logos_data.record import StudyRecord
-from logos_data.review import COMPLETE, ENDED, ReviewFinding, standing
+from logos_data.review import (
+    COMPLETE,
+    ENDED,
+    PERSON,
+    Point,
+    answerable,
+    as_it_stands,
+    standing,
+)
 from logos_data.review import open_blockers as unmet_findings
-from logos_question import ethics, framing, review, rules, synthesis
+from logos_question import ethics, framing, rules, studies, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView, evidence_ids, leads, meaning
 from logos_question.families import NEEDS_HYPOTHESIS
 from logos_question.feasibility import feasibility, feasible, issues_for
 from logos_question.objects import (
     Appraisal,
+    BlindReview,
     CausalSketch,
+    Challenge,
+    ChallengeCheck,
     Critique,
     Decision,
     EvidenceComparison,
@@ -52,6 +63,7 @@ from logos_question.objects import (
     Hypothesis,
     HypothesisCandidate,
     Intake,
+    Objection,
     Protocol,
     Purpose,
     Question,
@@ -561,8 +573,6 @@ TOOLS: dict[str, tuple[str, ...]] = {
 }  # fmt: skip
 PLAN = replace(
     PLAN,
-    open_with_reasons=True,
-    no_empty=True,
     guidance=(
         "How far to go: a request for one thing (a paper, a reading of a column) is answered and "
         "the turn ends; a request for the study is worked through to the handoff without waiting "
@@ -664,10 +674,14 @@ def sensitive_of(record: StudyRecord) -> bool | None:
     return not last.known or meaning(last) != "no"  # type: ignore[arg-type,attr-defined]
 
 
+def _attempts(record: StudyRecord) -> list[Critique]:
+    return [c for c in record.items(Critique) if not c.early]  # type: ignore[attr-defined,misc]
+
+
 def critique_of(record: StudyRecord) -> Critique | None:
-    """The latest critique that ended, else the last attempt; None when none ran. An attempt that
-    failed since never hides the findings of the one before."""
-    found = list(record.items(Critique))
+    """The latest critique of the whole work that ended, else the last attempt; None when none ran.
+    An attempt that failed since never hides the findings of the one before."""
+    found = _attempts(record)
     ended = [c for c in found if c.state in ENDED]  # type: ignore[attr-defined]
     return next(reversed(ended or found), None)  # type: ignore[return-value]
 
@@ -740,7 +754,7 @@ def review_basis(record: StudyRecord, *, include_stop: bool = False) -> str:
         "timing",
         "attribute",
         "values",
-        review.LITERATURE_SCOPE,
+        studies.LITERATURE_SCOPE,
     }
     framing_decisions = sorted(
         {item.id for item in record.items(Decision) if item.stop in review_stops}
@@ -769,8 +783,7 @@ def critique_state(record: StudyRecord) -> str | None:
     found = critique_of(record)
     if found is None:
         return None
-    states = [c.state for c in record.items(Critique)]  # type: ignore[attr-defined]
-    return standing(states, bool(_unread(record, found)))
+    return standing([c.state for c in _attempts(record)], bool(_unread(record, found)))
 
 
 def _words(record: StudyRecord, item: Any) -> str:
@@ -832,44 +845,176 @@ def intake_of(record: StudyRecord) -> Intake | None:
     return found[-1] if found else None  # type: ignore[return-value]
 
 
-def open_blockers(record: StudyRecord, *, include_stale: bool = False) -> list[dict]:
-    review = critique_of(record)
-    if (
-        review is None
-        or review.state != "done"
-        or (not include_stale and critique_state(record) != "done")
-    ):
-        return []
-    return unmet_findings(review_points(record, review))
+def open_blockers(record: StudyRecord) -> list[dict]:
+    """A point that stops the handoff does until its reviewer closes it or it is answered, however
+    the last reading ended; the first reading alone stops nothing."""
+    return [] if critique_of(record) is None else unmet_findings(review_points(record))
 
 
-def review_points(record: StudyRecord, critique: Critique) -> list[ReviewFinding]:
-    """The findings of ``critique`` that stand on the record, each with the answer it got."""
-    answered = resolutions(record, critique)
-    return [
-        ReviewFinding(
-            index=index,
-            severity=o.severity,
-            purpose="research",
+#: What a question, a hypothesis or a draft claims, and what would refute it.
+_CLAIMS: dict[type, tuple[str, ...]] = {
+    Question: rules.MEANING,
+    Hypothesis: ("statement", "form", "prediction", "refuted_if", "columns", "sesoi", "test"),
+    HypothesisCandidate: ("statement", "mechanism", "distinguishes", "columns"),
+}
+
+
+def _claims_else(record: StudyRecord, item_id: str) -> bool:
+    """Whether an item was taken back, or its latest version claims something else."""
+    gone = {d.subject for d in record.items(Decision)
+            if d.stop in (rules.QUESTION_WITHDRAWN, framing.HYPOTHESIS_WITHDRAWN)}  # fmt: skip
+    for kind, fields in _CLAIMS.items():
+        held = {i.id: i for i in record.items(kind)}
+        if item_id in held:
+            line = [i for i in held.values() if item_id in _line(i.id, held)]
+            return bool({i.id for i in line} & gone) or any(
+                getattr(line[-1], f) != getattr(held[item_id], f) for f in fields
+            )
+    return False
+
+
+def _challenged(record: StudyRecord) -> tuple[Critique, list[Resolution]] | None:
+    """An older record's ``Challenge`` as the first reading of the review, with the answers it got
+    (decisions of the stop ``challenge``); ``checks`` is what is known of them since. It asked for
+    no answer (minor), and one nobody answered was over once what it is on claimed something
+    else."""
+    done = [c for c in record.items(Challenge) if c.state == "done"]  # type: ignore[attr-defined]
+    if not done:
+        return None
+    made = done[-1]
+    answers = [
+        Resolution(critique=made.id, objection=int(d.subject.rsplit("#", 1)[1]),
+                   outcome="fixed" if d.choice == "accepted" else "disagree",
+                   why=d.reason or d.choice, by=d.by)
+        for d in record.items(Decision)
+        if d.stop == "challenge" and d.subject.startswith(f"{made.id}#")
+    ]  # fmt: skip
+    said = {a.objection: a for a in answers}
+    read = [c for c in record.items(ChallengeCheck) if c.challenge == made.id][-1:]
+    verdicts = {v.index: v for c in read for v in c.verdicts if c.state == "done"}
+    checks = {
+        str(n): {"closed": False, "why": "the recheck gave no verdict on it"}
+        | ({"closed": v.resolved, "why": v.reason} if (v := verdicts.get(n)) else {})
+        | {"answer": said[n].outcome, "reason": said[n].why}
+        for c in read if c.state == "done" for n in map(int, c.answers) if n in said
+    } | {
+        str(n): {"closed": True, "why": "what it was on was taken back or claims something else"}
+        for n, p in enumerate(made.points) if n not in said and _claims_else(record, p.on)
+    }  # fmt: skip
+    return Critique(
+        id=made.id, state="done", early=True, model=made.model, on=made.on, checks=checks,
+        objections=[
+            Objection(subject=p.on, text=" ".join(filter(None, [p.text, p.change])),
+                      severity="low", evidence=p.evidence, blocking=False)
+            for p in made.points
+        ],
+    ), answers  # fmt: skip
+
+
+def readings(record: StudyRecord) -> list[Critique]:
+    """The readings the review is made of, oldest first: those done among the last that ended and
+    each it went on from. A point is known by its number over all of them."""
+    known: dict[str | None, Critique] = {}
+    if (old := _challenged(record)) is not None:
+        known[old[0].id] = old[0]
+    known |= {c.id: c for c in record.items(Critique) if c.state in ENDED}  # type: ignore[attr-defined,misc]
+    out: list[Critique] = []
+    at = next(reversed(known), None)
+    while at in known:
+        out.insert(0, known[at])
+        at = known[at].goes_on
+    if old is not None and old[0] not in out:
+        out.insert(0, old[0])
+    return [r for r in out if r.state == "done"]
+
+
+def _numbered(record: StudyRecord) -> dict[tuple[str, int], int]:
+    """The number of each objection in the whole review, by its reading and its place there."""
+    every = [(r.id, n) for r in readings(record) for n in range(len(r.objections))]
+    return {at: i for i, at in enumerate(every)}
+
+
+def _answers(record: StudyRecord) -> list[tuple[int, int, Resolution | None]]:
+    """Each answer in order, in the words of now: the reading it came after (its place in
+    ``readings``), the number of its point, and it. An older record's ``limitation``, or
+    ``confirmed`` with what it needs, is a limit; confirmed with nothing said of its repair is
+    none."""
+    numbers, places = _numbered(record), {r.id: n for n, r in enumerate(readings(record))}
+    old = _challenged(record)
+    out: list[tuple[int, int, Resolution | None]] = [
+        (0, numbers[r.critique, r.objection], r) for r in (old[1] if old else [])
+    ]
+    at = 0
+    for r in record.items():
+        at = places.get(r.id, at)
+        if isinstance(r, Resolution) and (n := numbers.get((r.critique, r.objection))) is not None:
+            if r.outcome in ("limitation", "confirmed"):
+                bare = r.outcome == "confirmed" and not r.needs
+                r = r.model_copy(update={"outcome": "limit", "why": r.needs or r.why})
+                out.append((at, n, None if bare else r))
+            else:
+                out.append((at, n, r))
+    return out
+
+
+def resolutions(record: StudyRecord) -> dict[int, Resolution]:
+    """The latest answer to each objection of the review, by its number."""
+    latest_ = {n: r for _, n, r in _answers(record)}
+    return {n: r for n, r in latest_.items() if r is not None}
+
+
+def review_points(record: StudyRecord) -> list[Point]:
+    """The points of the review that stand on the record (``logos_data.review.as_it_stands``)."""
+    old, answers = _challenged(record), _answers(record)
+    first = [
+        Point(
+            id=index,
             text=o.text,
-            evidence=[o.subject],
+            important=o.severity == "high",
+            where=o.subject,
+            harm=o.harm,
+            evidence=[o.subject, *(e for e in o.evidence if e != o.subject)],
             clear_when=o.clear_when,
             rule=o.rule if o.blocking else None,
-            outcome=answered[index].outcome if index in answered else None,
-            needs=answered[index].needs if index in answered else "",
         )
-        for index, o in enumerate(critique.objections)
+        for index, o in enumerate(o for r in readings(record) for o in r.objections)
         if o.status == "open"
-    ]
+    ]  # fmt: skip
+
+    def said(r: Resolution | None) -> dict[str, Any]:
+        if r is None:
+            return {"answer": None, "reason": ""}
+        by = "the assistant" if r.by.startswith("agent") else PERSON
+        return {"answer": r.outcome, "reason": r.why, "by": by}
+
+    rounds: list[tuple[dict, list]] = []
+    for place, r in enumerate(readings(record)):
+        after = [(n, said(a)) for at, n, a in answers if at == place]
+        # what an older challenge's reviewer said came after the answers to it
+        rounds += [({}, after), (r.checks, [])] if old and r == old[0] else [(r.checks, after)]
+    return as_it_stands(first, rounds)
 
 
-def resolutions(record: StudyRecord, critique: Critique) -> dict[int, Resolution]:
-    """The latest answer to each objection of ``critique``, by its number."""
-    out: dict[int, Resolution] = {}
-    for r in record.items(Resolution):
-        if r.critique == critique.id:  # type: ignore[attr-defined]
-            out[r.objection] = r  # type: ignore[attr-defined,assignment]
-    return out
+def review_rows(record: StudyRecord) -> list[dict[str, Any]]:
+    """Every objection of the review, those code set aside too, with its answer and how it stands:
+    what the screens, the results and the handoff show."""
+    answers, stands = resolutions(record), {p.id: p for p in review_points(record)}
+    rows = []
+    for i, o in enumerate(o for r in readings(record) for o in r.objections):
+        p = stands.get(i)
+        rows.append({
+            **o.model_dump(mode="json"),
+            "number": i,
+            "severity": o.severity,
+            # as the reviewer puts it now
+            **({k: getattr(p, k) for k in ("text", "harm", "rule", "clear_when")} if p else {}),
+            "blocking": p is not None and p.level == "blocks" and not p.closed,
+            "asks": p is not None and p.asks,
+            "stands": p.stands if p else None,
+            "answer": answers[i].model_dump(include={"outcome", "why", "by", "evidence"})
+            if i in answers and p is not None and p.answer else None,
+        })  # fmt: skip
+    return rows
 
 
 def resolve(
@@ -880,27 +1025,30 @@ def resolve(
     why: str,
     by: str,
     evidence: list[str] | None = None,
-    needs: str = "",
 ) -> Resolution:
-    """The researcher's answer to objection ``objection`` of the latest critique."""
-    found = critique_of(record)
-    if found is None:
-        raise ValueError("no critique ran: there is no objection to answer")
-    if not 0 <= objection < len(found.objections):
-        raise ValueError(f"the critique has {len(found.objections)} objections, numbered from 0")
+    """The answer to the objection numbered ``objection`` over the whole review."""
+    answerable(review_points(record), objection, outcome, by_agent=by.startswith("agent"))
     if not why.strip():
         raise ValueError("say why: an objection is answered with a reason")
+    reading, place = list(_numbered(record))[objection]
     made = Resolution(
-        critique=found.id,
-        objection=objection,
+        critique=reading,
+        objection=place,
         outcome=outcome,  # type: ignore[arg-type]
         why=why.strip(),
         by=by,
         evidence=evidence or [],
-        needs=needs.strip() if outcome == "confirmed" else "",
-        based_on=[found.id],
+        based_on=[reading],
     )
     return record.append(made)  # type: ignore[return-value]
+
+
+def repairs(record: StudyRecord) -> dict[int, Resolution]:
+    """The repairs shown (``fixed``, with evidence) since the last review of the whole work."""
+    found = critique_of(record)
+    since = {i.id for i in _after(record, found.id)} if found is not None else set()
+    return {n: r for n, r in resolutions(record).items()
+            if r.outcome == "fixed" and r.evidence and r.id in since}  # fmt: skip
 
 
 def unreviewed(record: StudyRecord) -> list[str]:
@@ -915,8 +1063,7 @@ def unreviewed(record: StudyRecord) -> list[str]:
     if found is None or found.state != "done":
         return [main[0].id, *(h.id for h in current_hypotheses(record)
                               if h.question == main[0].id)]  # fmt: skip
-    cited = {e for r in resolutions(record, found).values() if r.outcome == "fixed"
-             for e in r.evidence}  # fmt: skip
+    cited = {e for r in repairs(record).values() for e in r.evidence}
     read, by_id = set(found.on), _stated(record)
     return [i for i in _unread(record, found)
             if not ((line := _line(i, by_id)) & read and line & cited)]  # fmt: skip
@@ -937,22 +1084,25 @@ def _line(item_id: str, by_id: Mapping[str, Any]) -> set[str]:
     return seen
 
 
+def _after(record: StudyRecord, item_id: str) -> list[Any]:
+    """What the record holds after ``item_id``."""
+    items = list(record.items())
+    at = next((i for i, item in enumerate(items) if item.id == item_id), len(items))
+    return items[at + 1 :]
+
+
 def made_since(record: StudyRecord, critique: Critique) -> set[str]:
-    """What the study recorded after ``critique`` (a revision, a run, a decision), the answers to
-    it left out: what can show an objection repaired."""
-    ids = [(item.id, type(item)) for item in record.items()]
-    at = next((i for i, (key, _) in enumerate(ids) if key == critique.id), len(ids))
-    return {key for key, kind in ids[at + 1 :] if kind is not Resolution}
+    """What the study recorded after ``critique`` (a revision, a run, a decision), the review's own
+    objects left out: what can show an objection repaired."""
+    own = (Resolution, Critique, BlindReview)
+    return {i.id for i in _after(record, critique.id) if not isinstance(i, own)}
 
 
-def review_left(record: StudyRecord) -> tuple[list[int], list[int]]:
-    """What the review of the study still asks of it, by objection number: those not answered,
-    and those confirmed that the study can repair itself (``Resolution.needs`` empty)."""
-    found = critique_of(record)
-    if found is None or found.state != "done":
-        return [], []
-    asked = [p for p in review_points(record, found) if p.asks]
-    return [p.index for p in asked if not p.rechecked], [p.index for p in asked if p.rechecked]
+def review_left(record: StudyRecord) -> list[int | str]:
+    """The points of the review that still ask for an answer, by number."""
+    return [] if critique_of(record) is None else [
+        p.id for p in review_points(record) if p.asks
+    ]  # fmt: skip
 
 
 def evidence_matrix(record: StudyRecord) -> dict[str, list[str]]:
@@ -1218,9 +1368,9 @@ def _literature_row(record: StudyRecord) -> Row:
         scope = not_applicable("every card is a study a person read: nothing was searched")
     else:
         scope = unknown("no search is recorded yet")
-    flow, undecided = review.prisma(record), review.undecided(record)
+    flow, undecided = studies.prisma(record), studies.undecided(record)
     left = flow["not_screened"]
-    scoped = review.scoped(record)
+    scoped = studies.scoped(record)
     if not cards and scoped:
         screened = not_applicable("the review records its assessed scope and limitations")
     elif not flow["screened"]:
@@ -1247,7 +1397,7 @@ def _literature_row(record: StudyRecord) -> Row:
          if kept else not_applicable("no study is kept yet")},
         bool(cards) or bool(runs),
         {"screened": len(cards), "kept": len(kept), "prisma": flow,
-         "unappraised": review.unappraised(record)},
+         "unappraised": studies.unappraised(record)},
         work=work,
     )  # fmt: skip
 
@@ -1256,14 +1406,14 @@ def _synthesis_row(record: StudyRecord, questions: list[Question]) -> Row:
     from logos_question.literature import work as review_work
 
     kept = [c for c in current_cards(record) if c.included]
-    unappraised = review.unappraised(record)
+    unappraised = studies.unappraised(record)
     every_gap = synthesis.gaps(record)
     ungrounded = [g.id for g in every_gap if synthesis.gap_issues(record, g)]
-    scoped = review.scoped(record)
+    scoped = studies.scoped(record)
     causal = [q for q in questions if q.family == "effect"]
     sketches = {q.id: framing.sketch(record, q.id) for q in causal}
     unsketched = [k for k, v in sketches.items() if v is None]
-    protocol = review.protocol(record)
+    protocol = studies.protocol(record)
     coverage = (
         review_work.progress(record, limit=1)["coverage"] if protocol and protocol.staged else {}
     )
@@ -1307,10 +1457,9 @@ def _synthesis_row(record: StudyRecord, questions: list[Question]) -> Row:
             work.append(_work("kept studies no open question takes in: open or revise a question "
                               "where one disagrees with the rows or asks what they can answer",
                               "question_propose", untaken))  # fmt: skip
-        from logos_question import challenge
-
         ids = [q.id for q in questions]
-        if questions and challenge.latest(record) is None:
+        read = any(c.early for c in record.items(Critique)) or any(record.items(Challenge))
+        if questions and not read:
             work.append(_work("have the open questions challenged while they are easy to change",
                               "question_request_challenge", ids))  # fmt: skip
         work.append(_work("ask the researcher to choose the main question",
@@ -1461,14 +1610,12 @@ def _critique_row(
         critiqued = failed("no critique ran")
     elif critique == "stale":
         unread = unreviewed(record)
-        answers = resolutions(record, found).values() if found is not None else ()
-        fixed = any(a.outcome == "fixed" and a.evidence for a in answers)
         critiqued = check(
-            fixed and not unread,
+            bool(repairs(record)) and not unread,
             "the critique ran, and what changed since repairs what it found",
             "changed since the critique: "
             + ", ".join(unread)
-            + " (cite it as the repair of the objection it answers with record_finding_recheck, "
+            + " (cite it as the repair of the objection it answers with answer_review, "
             "or have the review read it: read_review_feedback, again)",
         )
     elif critique == "failed":
@@ -1480,20 +1627,18 @@ def _critique_row(
     else:
         assert found is not None
         critiqued = passed(f"the critique ran on {found.model or 'another model'}")
-    answers = {} if found is None else resolutions(record, found)
-    reviewed = found is not None and found.state == "done"
+    reviewed = found is not None and found.state == "done" or bool(review_left(record))
     if critique in COMPLETE and not reviewed:
         resolved = not_applicable("no independent critique ran: there is no objection to answer")
     elif not reviewed:
         resolved = unknown("no independent critique of the current version to answer yet")
     else:
-        unanswered, to_repair = review_left(record)
+        unanswered = review_left(record)
         resolved = check(
-            not unanswered and not to_repair,
+            not unanswered,
             "every objection that matters is answered, and what the study can repair is repaired",
-            f"{len(unanswered)} objections are not answered and {len(to_repair)} confirmed ones "
-            "are not repaired",
-            objections=[f"{found.id}#{i}" for i in [*unanswered, *to_repair]],
+            f"{len(unanswered)} objections are not answered",
+            objections=[f"#{i}" for i in unanswered],
         )
     chosen = check(len(main) == 1, "the main question is chosen", "no main question is chosen")
     if chosen.state != "pass":
@@ -1523,9 +1668,9 @@ def _critique_row(
                           "read_review_feedback"))  # fmt: skip
     if resolved.state == "fail":
         work.append(_work("repair in the study what each objection shows wrong, the question's "
-                          "own words included, or say why it does not hold; needs is for what "
+                          "own words included, or say why it does not hold; limit is for what "
                           "takes new rows or something only a person knows",
-                          "record_finding_recheck", _scope_of(resolved)))  # fmt: skip
+                          "answer_review", _scope_of(resolved)))  # fmt: skip
     if refused:
         work.append(_work("repair what experiment design would refuse: " + "; ".join(refused),
                           "question_propose_hypothesis"))  # fmt: skip
@@ -1558,12 +1703,7 @@ def _critique_row(
             "critique": critique,
             "feasibility": checks,
             "data_issues": {q.id: issues_for(q, hypotheses, data) for q in questions},
-            "objections": [] if found is None else [
-                {**o.model_dump(), "number": i,
-                 "answer": None if i not in answers
-                 else answers[i].model_dump(include={"outcome", "why", "by"})}
-                for i, o in enumerate(found.objections)
-            ],
+            "objections": review_rows(record),
             "chosen": len(main),
             "stopped": stopped is not None,
             # handing on is an action of its own (the handoff), not an exit condition

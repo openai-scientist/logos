@@ -1,6 +1,5 @@
 """The data chat's model from the Platform's profiles, session discovery, and question stream."""
 
-import pytest
 from agents.testing import assistant_message, function_call
 
 from management.research.models import CredentialVersion, ModelProfile
@@ -8,10 +7,8 @@ from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     agent_session,
     open_stream,
-    records,
     settle,
     study,
-    turn,
     workspace,
 )
 from tests.integration.workspace.test_workspace_data_agent import ask, ready
@@ -142,17 +139,3 @@ async def test_question_and_answer_on_stream(harness: Harness):
             assert decided["payload"]["response"] == "choose"
             assert decided["payload"]["answer"] == "one client"
             assert later[-1]["payload"]["status"] == "done"
-
-
-@pytest.mark.parametrize("kind", ["data", "design"])
-async def test_the_message_of_a_session_reaches_the_researcher_in_words(harness: Harness, kind):
-    """The door reads the study's columns first: a door that fails shows the text as it was."""
-    async with harness.client() as client:
-        said = [assistant_message("The first group is better_meaningful.")]
-        s = await study(harness, client, steps=[said] * 4)
-        harness.app.state.workspace_toolkits = {kind: lambda _context: []}
-        ws = await workspace(client, s, kind=kind)
-        await turn(harness, client, s, ws["id"], (await agent_session(client, s, ws["id"]))["id"])
-        done = [r.payload["text"] for r in await records(harness, ws["id"])
-                if r.kind == "message.done"]  # fmt: skip
-    assert done and set(done) == {"The first group is better by a meaningful amount."}

@@ -6,7 +6,8 @@ from uuid import uuid4
 
 from agents.function_schema import function_schema
 
-from management.workspace import configuration_proposal
+import management.workspace.every_kind  # noqa: F401 - registers the kinds
+from management.workspace import configuration_proposal, kinds
 from management.workspace.data.tools import data_toolkit
 
 
@@ -34,6 +35,40 @@ def test_every_parameter_of_the_workspace_tools_names_its_type():
     assert {name: paths for name, paths in untyped.items() if paths} == {}
 
 
+def test_a_card_reads_what_its_tool_is_given():
+    """A card whose parameter had another type than its tool's was lost without a word."""
+    context = SimpleNamespace(
+        app_state=None, workspace_id=uuid4(), study_id=uuid4(), user_id=uuid4(), design_id=None,
+        session_id=uuid4(), role="assistant", model="m", kind="data", reading="each",
+    )  # fmt: skip
+    specs = [*configuration_proposal.toolkit(context)]
+    specs += [spec for toolkit in kinds.toolkits().values() for spec in toolkit(context)]
+    cards = [spec for spec in specs if spec.preview is not None]
+    assert len(cards) > 5
+    for spec in cards:
+        given, read = (
+            function_schema(fn).params_json_schema["properties"] for fn in (spec.fn, spec.preview)
+        )
+        typed = {name: shape for name, shape in read.items() if shape.keys() - {"title", "default"}}
+        assert typed == {name: given.get(name) for name in typed}, spec.name
+
+
+def test_an_open_question_needs_no_options():
+    from management.workspace.data.agent import agent_toolkit
+    from management.workspace.design import researcher
+    from management.workspace.question import agent as question
+
+    context = SimpleNamespace(
+        app_state=None, workspace_id=uuid4(), study_id=uuid4(), user_id=uuid4(),
+        role="assistant", model="m", kind="data", reading="each",
+    )  # fmt: skip
+    for specs in (agent_toolkit(context), question.question_toolkit(context),
+                  researcher.toolkit(context, None, None)):  # fmt: skip
+        (ask,) = [spec for spec in specs if spec.name == "ask_researcher"]
+        schema = function_schema(ask.fn, strict_json_schema=False).params_json_schema
+        assert "options" not in schema["required"]
+
+
 def test_every_tool_the_phases_name_is_given_to_the_data_agent():
     """A phase that asks for a tool (in what its exit says to do) the agent was
     never given cannot be left: the agent can only say the tool is missing."""
@@ -41,14 +76,14 @@ def test_every_tool_the_phases_name_is_given_to_the_data_agent():
 
     from logos_dataset import phases
 
-    from management.workspace import final_review
+    from management.workspace import review as reviews
     from management.workspace.data.agent import agent_toolkit
 
     context = SimpleNamespace(
         app_state=None, workspace_id=uuid4(), study_id=uuid4(), user_id=uuid4(),
         role="assistant", model="m", kind="data",
     )  # fmt: skip
-    specs = [*data_toolkit(context), *agent_toolkit(context), *final_review.toolkit(context)]
+    specs = [*data_toolkit(context), *agent_toolkit(context), *reviews.toolkit(context)]
     given = {spec.name for spec in specs} | {"data_load_outcome"}  # the sandbox's own
     named = {n for text in phases.HINTS.values() for n in re.findall(r"\bdata_\w+", text)}
     assert named - given == set()

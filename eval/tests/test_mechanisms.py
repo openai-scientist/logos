@@ -347,8 +347,6 @@ def test_a_plan_that_changes_what_was_asked_says_so_and_a_faithful_one_does_not(
         "the groups swapped": dict(groups=swapped),
         "another outcome": dict(outcome="site"),
         "an exploration for a confirmation": dict(level="exploration"),
-        "another population": dict(population="The units of the first site"),
-        "another moment to answer": dict(given={"answered_when": "Never."}),
         "a confounder left out": dict(variables=[]),
     }
     through = [name for name, changed in changes.items() if not _received(**changed)]

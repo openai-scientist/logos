@@ -1,6 +1,6 @@
 ---
 name: structured-text
-when: When a finding names a structured text candidate, or a text column holds an order of words, numbers with a unit, money, percents, bands, durations, lists or several spellings of yes and no.
+when: When a text column holds an order of words, numbers with a unit, money, percents, bands, durations, lists or several spellings of yes and no.
 phases: [survey, diagnose, treat]
 ---
 
@@ -8,8 +8,8 @@ phases: [survey, diagnose, treat]
 
 A text column often carries more than a category: "new / mid / old" is an order, "5 kg" is a
 number with a unit, "25-34" is a band. Read as plain text, the order is lost; read as numbers,
-those cells become empty. Code flags a column that looks structured (a structured text candidate)
-and never says which structure: you propose it, with evidence, and the researcher approves it.
+those cells become empty. No check looks for it: read the levels of each text column and how many
+of its cells are numbers (`data_columns`), and propose the structure with evidence.
 
 ## The kinds
 
@@ -28,8 +28,7 @@ and never says which structure: you propose it, with evidence, and the researche
 ## How to propose
 
 1. Read the levels of the column (those held by at least `min_cell` rows are visible; rarer ones
-   are counts). A finding may carry a `hint` from the scale library (source `library`): take it,
-   change it or leave it, it is checked like your own proposal.
+   are counts).
 2. Find the evidence: the level names themselves when they say it ("new < mid < old" in a column
    of product age), a quote of the codebook or questionnaire, or the settled data context.
 3. Propose it with `data_propose` (change `structure`), its evidence and reason. Code checks it:
@@ -40,14 +39,9 @@ and never says which structure: you propose it, with evidence, and the researche
 
 ## When the order is not clear
 
-Put your reading in the terms of the researcher's data, never a technical label, and only when
-the evidence does not settle it:
-
-- Right: "I take 'mid' to be between 'new' and 'old', because the column is the age of the
-  product. Is that right?"
-- Wrong: "Is this column ordinal or nominal?"
-
-If the names say it plainly (low / medium / high), do not ask: propose and cite the names.
+Say your reading in the terms of the researcher's data: "I take 'mid' to be between 'new' and
+'old', because the column is the age of the product." Where the names say it plainly (low /
+medium / high), cite the names.
 
 ## Right and wrong
 

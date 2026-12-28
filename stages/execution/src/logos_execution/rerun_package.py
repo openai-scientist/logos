@@ -1,8 +1,9 @@
-"""Run a LOGOS research package again from the data: ``python rerun.py <clean table> [run ...]``.
+"""Run a LOGOS research package again from the data: ``python rerun.py [clean table] [run ...]``.
 
-Every package carries this file as ``rerun.py``. The package holds no row of data, so it needs
-the clean data version the plan was locked on (CSV or Parquet, its rows in their own order; its
-hash is in ``splits.json``). For each run it takes the rows ``splits.json`` gives that run,
+Every package carries this file as ``rerun.py``. It reads the clean table in the package, or the
+one named: the data version the plan was locked on (CSV or Parquet, its rows in their own order;
+its hash is in ``splits.json``). A package made before the table was put in it needs one named.
+For each run it takes the rows ``splits.json`` gives that run,
 writes them with the run's plan and code in an empty folder, runs the platform's harness and
 scorer (``code/platform/``) as the platform did, and compares every number with the frozen
 result in ``results/``. It needs the packages the harness imports (pandas, pyarrow,
@@ -139,19 +140,24 @@ def differences(result: dict, scores: dict, alpha: float = 0.05) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    here = Path(__file__).resolve().parent
+    splits = json.loads((here / "splits.json").read_text("utf-8"))
+    enclosed = (here / splits["table"]).resolve() if splits.get("table") else None
+    if enclosed and (not argv or argv[0] in splits["runs"]):
+        argv = [str(enclosed), *argv]
     if not argv:
         print(__doc__)
         return 2
-    here = Path(__file__).resolve().parent
-    splits = json.loads((here / "splits.json").read_text("utf-8"))
-    path = Path(argv[0])
+    path = Path(argv[0]).resolve()
     table = pd.read_parquet(path) if path.suffix == ".parquet" else pd.read_csv(path)
     if len(table) != splits["rows"]:
         print(f"the table has {len(table)} rows; the plan was locked on {splits['rows']}")
         return 2
     if path.suffix != ".parquet":
         print("read from text: a column may get another type than the plan's; Parquet keeps them")
-    elif hashlib.sha256(path.read_bytes()).hexdigest() != splits.get("clean_sha256"):
+    elif path != enclosed and (
+        hashlib.sha256(path.read_bytes()).hexdigest() != splits.get("clean_sha256")
+    ):
         print(
             "This is not the table the plan was locked on: its sha256 is not the one in "
             "splits.json. A number that differs below may come from the table, not the method.",
@@ -167,6 +173,9 @@ def main(argv: list[str]) -> int:
             shutil.copy(here / "code" / f"{run['design']}.py", to / "runfn.py")
             shutil.copy(here / "plans" / f"{name}.json", to / "plan.json")
             rows = table.iloc[rows_of(run, splits)][run["columns"]].reset_index(drop=True)
+            # a column blank in the unopened rows was read as another type: here it has its own
+            blank = {c: t for c, t in (splits.get("blank") or {}).items() if c in rows}
+            rows = rows.astype(blank if path == enclosed else {})
             rows.to_parquet(to / "table.parquet")
             for script in ("harness.py", "score.py"):
                 done = subprocess.run([sys.executable, script], cwd=to, capture_output=True)  # noqa: S603

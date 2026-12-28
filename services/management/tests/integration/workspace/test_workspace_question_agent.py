@@ -2,6 +2,7 @@
 paper into a card whose quote code checks, names a gap that card grounds and proposes a question;
 code sets the ceiling, refuses an ungrounded gap; the person's choice keeps the agent's words."""
 
+import asyncio
 import json
 from uuid import UUID
 
@@ -10,7 +11,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Refused, Role
 from logos_agent.runtime import SETTLE_NUDGES
 from logos_data.record import MemoryRecord
-from logos_question import review
+from logos_question import studies
 from logos_question.cards import card, found_paper
 from logos_question.literature import fulltext
 from logos_question.literature.models import Paper, SearchReport
@@ -118,10 +119,12 @@ async def test_the_reviewer_can_read_every_paper_it_found_and_is_told_what_faile
 
 async def test_the_independent_screener_accepts_the_same_criterion_ids_as_the_lead():
     record = MemoryRecord()
-    review.write_protocol(record, include=["Studies of work and grades"], by=ASSISTANT)
+    studies.write_protocol(record, include=["Studies of work and grades"], by=ASSISTANT)
     paper = found_paper(PAPER)
-    review.log_search(record, queries=["grades"], found=1, records=[paper], errors=[], by=ASSISTANT)
-    review.screen(record, card(
+    studies.log_search(
+        record, queries=["grades"], found=1, records=[paper], errors=[], by=ASSISTANT
+    )
+    studies.screen(record, card(
         paper, included=True, reason="Matches", by=ASSISTANT, quote=ABSTRACT,
         criterion="Studies of work and grades",
     ))  # fmt: skip
@@ -315,6 +318,8 @@ async def test_search_respects_the_public_source_policy(harness: Harness, policy
     assert (await read()).data["papers"] == []
     approve = tools["question_approve_sources"]
     assert approve.labels.decision
+    card = (await approve.preview(proposal["proposal"], ["p1"])).data
+    assert card["brief"]["if_you_do_not"] and [p["id"] for p in card["papers"]] == ["p1"]
     await approve.fn(proposal["proposal"], ["p1"])
     assert [p["id"] for p in (await read()).data["papers"]] == ["p1"]
 
@@ -561,14 +566,15 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
                 [assistant_message("locked")],
                 # 2. comparison: the work beside the locked analysis
                 [call("question_critic_read", "k1")],
-                [call("question_critic_object", "k2", subject="question-unknown", text="x",
-                      evidence=[])],
-                [call("question_critic_object", "k3", subject=question["id"], check="feasible",
+                [call("review_point", "k2", where="question-unknown", text="x", harm="none",
+                      level="minor", evidence=[question["id"]])],
+                [call("review_point", "k3", where=question["id"], check="feasible",
+                      harm="The answer would be read of all clients.", level="important",
                       text="No population is named: clients of which campaign?",
                       evidence=[question["id"]], rule="claim_above_evidence",
                       clear_when="the question names the campaign")],
-                [call("question_critic_object", "k4", subject=question["id"], check="chain",
-                      text="It feels thin.", evidence=[])],
+                [call("review_point", "k4", where=question["id"], check="chain", level="minor",
+                      harm="Read as settled.", text="It feels thin.", evidence=["nowhere"])],
                 [assistant_message("compared")],
             ]
         )  # fmt: skip
@@ -588,7 +594,7 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
         assert found == [
             ("missed_study", "open", "code"),  # its own search found it; the review holds none
             ("feasible", "open", "critic"),
-            ("chain", "rejected", "critic"),  # cites nothing: shown, never in the way
+            ("chain", "rejected", "critic"),  # cites nothing on the record: shown, never in the way
         ]
         assert critique["objections"][1]["rule"] == "claim_above_evidence"
         progress = (await client.get(phases_url)).json()["data"]["phases"]
@@ -608,7 +614,12 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
         assert second.status_code == 201, second.text
         assert second.json()["data"]["state"] == "done", second.json()["data"]
         assert second.json()["data"]["blind"] == critique["blind"]
-        assert second.json()["data"]["objections"][0]["check"] == "missed_study"
+        # the points of the round before are the same ones, still there: none is made again
+        assert second.json()["data"]["objections"] == []
+        progress = (await client.get(phases_url)).json()["data"]["phases"]
+        shown = next(p for p in progress if p["key"] == "critique")["objections"]
+        assert [o["number"] for o in shown] == [0, 1, 2]
+        assert "still stands" in shown[1]["stands"]
 
         # blind means blind: the first run has no tool that reads the work, and asking for one
         # ends the review failed on the record, never in an error
@@ -686,7 +697,7 @@ async def test_the_blind_analysis_runs_ahead_and_the_review_only_compares(harnes
 
 
 async def test_entering_the_last_phase_starts_the_review_in_the_background(harness: Harness):
-    from management.workspace import final_review
+    from management.workspace import review as reviews
     from management.workspace.question import phase_hooks as question_critic
 
     async with harness.client() as client:
@@ -701,15 +712,15 @@ async def test_entering_the_last_phase_starts_the_review_in_the_background(harne
         state = harness.app.state
         user = UUID(s.session["user"]["id"])
         question_critic.entered(state, UUID(ws["id"]), user, "hypothesis")  # not the last phase
-        assert not final_review.background_of(state).running(UUID(ws["id"]))
+        assert not reviews.background_of(state).running(UUID(ws["id"]))
         question_critic.entered(state, UUID(ws["id"]), user, "critique")
-        assert final_review.background_of(state).running(UUID(ws["id"]))
-        await final_review.background_of(state).settle()
+        assert reviews.background_of(state).running(UUID(ws["id"]))
+        await reviews.background_of(state).settle()
         progress = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]["phases"]
         check = next(p for p in progress if p["key"] == "critique")
         assert check["critique"] == "not_independent"  # the test's critic is the assistant's
         question_critic.entered(state, UUID(ws["id"]), user, "critique")  # a current one stands
-        await final_review.background_of(state).settle()
+        await reviews.background_of(state).settle()
     kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]
     assert kinds.count("question.critique") == 1
 
@@ -1115,7 +1126,7 @@ async def test_a_phase_whose_minimum_holds_waits_for_the_agent_to_end_it(
             )  # fmt: skip
             assert said.status_code == 201, said.text
         now = await runtime.phase()
-        assert now.key == "context" and "propose the next phase" in now.text
+        assert now.key == "context" and "minimum met" in now.text
         moved = await client.post(
             f"{s.base}/{ws['id']}/phases",
             headers=s.headers,
@@ -1184,16 +1195,16 @@ async def test_the_agent_looks_up_a_doi_reads_its_full_text_and_quotes_it(harnes
         await turn(harness, client, s, ws["id"], sess["id"])
         rows = await records(harness, ws["id"])
         from logos_question import cards as card_core
-        from logos_question import review
+        from logos_question import studies
 
         from management.workspace.models import Workspace
         from management.workspace.question import store
 
         async with harness.factory() as db:
             record = await store.load(db, await db.get(Workspace, UUID(ws["id"])))
-        paper = review.found(record)["p3"]
+        paper = studies.found(record)["p3"]
         made = card_core.card(paper, included=True, reason="r", by=ASSISTANT, quote=quote,
-                              text=review.source_text(record, paper))  # fmt: skip
+                              text=studies.source_text(record, paper))  # fmt: skip
     # every address, the PDF first; fetched once, then read from the record
     assert asked == ["https://europepmc.org/a/3.pdf", "https://europepmc.org/a/3"]
     runs = [r.payload["data"] for r in rows if r.object_kind == "question.searchrun"]
@@ -1340,3 +1351,149 @@ async def test_an_answer_of_fact_the_documents_contradict_is_checked_and_told(
     answers = {e["source"]["question"]: e["verification"] for e in got.json()["data"]["entries"]
                if e["source"]["kind"] == "researcher"}  # fmt: skip
     assert answers == {asked["question"]: "contradicted"}
+
+
+class Routed(ScriptedModel):
+    """One script for the assistant and one for each reader, told apart by their instructions and
+    the direction they were given: readers run side by side, in no fixed order."""
+
+    def __init__(self, main, readers: dict[str, list]) -> None:
+        super().__init__(main)
+        self.readers = {name: ScriptedModel(steps) for name, steps in readers.items()}
+
+    def _of(self, instructions, given):
+        if not str(instructions).startswith("You read the literature for one direction"):
+            return None
+        text = json.dumps(given, ensure_ascii=False, default=str)
+        return next(m for name, m in self.readers.items() if f"Yours: {name}" in text)
+
+    async def get_response(self, system_instructions, input, *args, **kwargs):  # noqa: A002
+        mine = self._of(system_instructions, input)
+        ask = super().get_response if mine is None else mine.get_response
+        return await ask(system_instructions, input, *args, **kwargs)
+
+    async def stream_response(self, system_instructions, input, *args, **kwargs):  # noqa: A002
+        mine = self._of(system_instructions, input)
+        ask = super().stream_response if mine is None else mine.stream_response
+        async for event in ask(system_instructions, input, *args, **kwargs):
+            yield event
+
+
+def noted(call_id: str, keep: bool, *quotes: str):
+    findings = [{"quote": q, "claim": f"claim {n}", "direction": "against"}
+                for n, q in enumerate(quotes)]  # fmt: skip
+    return call("question_note_papers", call_id, notes=[
+        {"paper_id": "p1", "keep": keep, "reason": call_id, "findings": findings}])  # fmt: skip
+
+
+async def test_each_direction_is_read_apart_and_one_that_fails_is_said(harness: Harness):
+    both = asyncio.Event()
+
+    class SideBySide(Literature):
+        async def search(self, queries, **given):
+            found = await super().search(queries, **given)
+            if len(self.asked) == 2:
+                both.set()
+            await asyncio.wait_for(both.wait(), 10)  # each waits for the other: they run at once
+            return found
+
+    def reader(word: str, *then):
+        return [[call("question_search_literature", f"s-{word}", queries=[word])], *then]
+
+    main = [
+        [call("question_read_directions", "each", directions=[
+            {"direction": "hours lower grades"}, {"direction": "grades lower hours"},
+            {"direction": "nothing links them"}])],
+        [assistant_message("joined")],
+    ]  # fmt: skip
+    model = Routed(main, {
+        "hours lower grades": reader(
+            "hours", [noted("n-kept", True, "report lower grades", "a passage it does not hold")],
+            [assistant_message("one study speaks for it")]),
+        "grades lower hours": reader("grades", [assistant_message("nothing speaks of it")]),
+        "nothing links them": [RuntimeError("the text of the error")],
+    })  # fmt: skip
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_models = lambda role: model
+        harness.app.state.workspace_toolkits = None
+        harness.app.state.question_literature = SideBySide()
+        harness.settings.question_reading = "each"
+        ws = await workspace(client, s, kind="question", name="Questions")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        rows = await records(harness, ws["id"])
+        runs = (await client.get(f"{s.base}/{ws['id']}/runs")).json()["data"]
+    hours, grades, failed = json.loads(sent(model, "each"))["directions"]
+    assert "one study speaks for it" in hours["said"] and "nothing speaks of it" in grades["said"]
+    assert hours["said"].startswith("<<outside:")  # what a reader says is outside text
+    ((paper,), none) = hours["papers"], grades["papers"]
+    assert paper["kept"] and none == [] and "failed" not in hours and "failed" not in grades
+    (finding,) = paper["findings"]  # the passage the abstract does not hold was left out
+    assert finding["direction"] == "against" and "report lower grades" in finding["quote"]
+    assert "not_saved" in sent(model.readers["hours lower grades"], "n-kept")
+    assert "RuntimeError" in failed["failed"] and "the text of" not in json.dumps(failed)
+    # the paper one reader's search found is new to the other too
+    for word, asked in (("hours", "hours lower grades"), ("grades", "grades lower hours")):
+        (search,) = json.loads(sent(model.readers[asked], f"s-{word}"))["searches"]
+        assert [p["id"] for p in search["papers"]] == ["p1"]
+    begun = [r.payload for r in rows if r.kind == "turn.started"]
+    assert [p["role"] for p in begun] == ["assistant", *["reader"] * 3]
+    assert not {"set_plan", "ask_researcher", "question_propose"} & set(begun[1]["tools"])
+    assert [r["environment"]["question_reading"] for r in runs] == ["each"]
+
+
+async def test_a_paper_another_reader_decided_the_other_way_is_shown_with_what_stands(harness):
+    kept = asyncio.Event()
+
+    class InTurn(Literature):
+        async def search(self, queries, **given):
+            if queries == ["second"]:
+                await asyncio.wait_for(kept.wait(), 10)
+            elif queries == ["done"]:
+                kept.set()
+            return await super().search(queries, **given)
+
+    def search(word: str):
+        return [call("question_search_literature", f"s-{word}", queries=[word])]
+
+    model = Routed(
+        [[call("question_read_directions", "each",
+               directions=[{"direction": "first way"}, {"direction": "second way"}])],
+         [assistant_message("joined")]],
+        {"first way": [search("first"), [noted("n1", True, "report lower grades")],
+                       search("done"), [assistant_message("for")]],
+         "second way": [search("second"), [noted("n2", False)], [assistant_message("off")]]},
+    )  # fmt: skip
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_models = lambda role: model
+        harness.app.state.workspace_toolkits = None
+        harness.app.state.question_literature = InTurn()
+        harness.settings.question_reading = "each"
+        ws = await workspace(client, s, kind="question", name="Questions")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+    first, second = json.loads(sent(model, "each"))["directions"]
+    (kept_it,), (set_aside,) = first["papers"], second["papers"]
+    assert (kept_it["kept"], kept_it["now"]) == (True, "excluded")
+    assert set_aside["kept"] is False and "now" not in set_aside
+    # what each rests on, so the assistant can judge between them
+    assert "report lower grades" in kept_it["findings"][0]["quote"]
+    assert "n1" in kept_it["reason"] and "n2" in set_aside["reason"]
+
+
+async def test_a_run_keeps_the_way_of_reading_it_opened_with(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("a")], [assistant_message("b")]])
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="question", name="Questions")
+        made = await client.post(f"{s.base}/{ws['id']}/runs", headers=s.headers,
+                                 json={"title": "Review"})  # fmt: skip
+        assert made.json()["data"]["environment"]["question_reading"] == "one"
+        harness.settings.question_reading = "each"  # the next Run's
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        rows = await records(harness, ws["id"])
+    (begun, *_) = [r.payload for r in rows if r.kind == "turn.started"]
+    assert "question_read_directions" not in begun["tools"]

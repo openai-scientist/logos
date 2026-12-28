@@ -1084,3 +1084,13 @@ def test_inspect_counts_stack_links_and_unlinked_tables():
     assert result["counts"]["suggested_stack_links"] == 1
     assert result["counts"]["suggested_relationships"] == 1
     assert result["counts"]["unlinked_tables"] == 1
+
+
+def test_a_workbook_in_a_collection_says_which_sheet_was_read_and_which_were_not():
+    from management.datasets.package import inspect_collection
+    from tests.integration.datasets.test_datasets_api import xlsx
+
+    book = xlsx([["id", "value"], [1, 2]], [["id", "score"], [1, 90]])
+    made = inspect_collection([("a.xlsx", book), ("b.csv", b"id,x\n1,3\n")], 100_000)
+    told = {r["name"]: (r.get("sheet"), r.get("sheets")) for r in made["resources"]}
+    assert told == {"a": ("Sheet0", ["Sheet0", "Sheet1"]), "b": (None, None)}

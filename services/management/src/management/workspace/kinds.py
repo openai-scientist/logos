@@ -45,20 +45,19 @@ class ResultsOf:
 
 @dataclass(frozen=True)
 class ReviewOf:
-    """The independent review of a kind whose agent reads and answers it with the platform's review
-    tools (``final_review``). ``report(db, workspace)`` gives the latest one as that agent reads it
-    (``review_id``, ``version``, ``state``, ``findings``), None before any;
+    """The independent review of a kind, which ``review`` runs and reports. ``report(db,
+    workspace)`` gives the latest one, None before any: its ``state``, its ``points``
+    (``logos_data.review.Point``), what more of each its agent reads (``detail``, by id), and
+    whatever else the kind says of it;
+    ``answer(context, actor, workspace, given, on)`` records the answer to one point
+    (``review.answer_tool``) and gives what that adds to the result;
     ``perform(app_state, workspace, user_id)`` runs one and gives its critique;
-    ``task(app_state, workspace_id)`` is the one code started that runs now, or None;
-    ``recheck(context, actor, workspace, review_id, version, index, verdict, evidence, reason,
-    needs)`` records the recheck of one finding and gives what the answer adds;
     ``current(db, workspace)`` says whether the review already reads this version, None for a kind
     that leaves it to its critic."""
 
     report: Callable[..., Any]
-    perform: Callable[..., Any]
-    task: Callable[..., Any]
-    recheck: Callable[..., Any]
+    answer: Callable[..., Any]
+    perform: Callable[..., Any] | None = None
     current: Callable[..., Any] | None = None
 
 
@@ -142,7 +141,7 @@ class WorkspaceKind:
     handoff_current: Callable[..., Any] | None = None
     prepare_completion: Callable[..., Any] | None = None
     #: a completed Run hands on only through the kind's completion, after its independent review
-    #: (``final_review``: one round per Run, only open blockers stop it); False: the kind gates
+    #: (``review``: one round per Run, only open blockers stop it); False: the kind gates
     #: its review in a phase of its own (the data Workspace's Verify) and publishes as before
     review_gates_completion: bool = False
     review: ReviewOf | None = None
@@ -191,8 +190,6 @@ class WorkspaceKind:
     #: what is left in its last phase: ``handing_on(app_state, workspace_id)`` gives the check
     #: ``phases.going_on`` asks there
     handing_on: Callable[..., Any] | None = None
-    #: the codes its records hold, in words: ``titles(db, workspace_id)`` gives code -> title
-    titles: Callable[..., Any] | None = None
     #: the dataset files a Run of it may be started on; None: it reads what a link hands on
     run_files: RunFilesOf | None = None
     #: the dataset versions it reads by itself, beside its pinned inputs: ``datasets(db,

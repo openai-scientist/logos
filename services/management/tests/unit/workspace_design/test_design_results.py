@@ -51,9 +51,9 @@ def _protocol() -> dict[str, Any]:
                 aggregates=Aggregates(n_a=100, n_b=200, p_a=0.2, p_b=0.2)).protocol  # fmt: skip
     p = made.model_dump(mode="json")
     # what a reviewed, rehearsed plan holds besides
-    p["critique"] = {"model": "other", "independent": True, "items": [
-        {"id": f"c{i}", "ref": f"SPIRIT {i}", "verdict": v, "text": f"Point {i} on 1,234 rows.",
-         "resolution": r} for i, (v, r) in enumerate(
+    p["critique"] = {"plan_hash": "p", "model": "other", "independent": True, "items": [
+        {"id": f"c{i}", "source": "critic", "ref": f"SPIRIT {i}", "verdict": v,
+         "text": f"Point {i} on 1,234 rows.", "resolution": r} for i, (v, r) in enumerate(
             [("pass", None)] * 3 + [("fix", "limit")] * 5 + [("limit", None)])]}  # fmt: skip
     p["dry_run"] = {
         "status": "passed",

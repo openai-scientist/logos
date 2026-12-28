@@ -1,12 +1,12 @@
 from logos_data.record import MemoryRecord
-from logos_question import review, synthesis
+from logos_question import studies, synthesis
 from logos_question.literature import screening, work
 from logos_question.objects import FoundPaper, FullText, ScreeningDecision, SourceCard, UnreadText
 
 
 def _record(*ids, staged=True, kind="scoping"):
     record = MemoryRecord()
-    review.write_protocol(
+    studies.write_protocol(
         record,
         include=["students"],
         exclude=["no grades"],
@@ -14,7 +14,7 @@ def _record(*ids, staged=True, kind="scoping"):
         staged=staged,
         kind=kind,
     )
-    review.log_search(
+    studies.log_search(
         record,
         queries=["students"],
         found=len(ids),
@@ -51,7 +51,7 @@ def _full_text(record, paper):
 def test_relevance_counts_are_unpaginated_exclusive_and_use_deepest_observed_basis():
     record = _record("abstract", "full", "excluded", "title", "unavailable", "retracted")
     # Repeated discovery of the same canonical report must not inflate counts.
-    review.log_search(
+    studies.log_search(
         record,
         queries=["working"],
         found=1,
@@ -68,7 +68,7 @@ def test_relevance_counts_are_unpaginated_exclusive_and_use_deepest_observed_bas
         _full_text(record, paper)
     _screen(record, "full", "full_text")
     _screen(record, "excluded", "full_text", "exclude", "exclude_1")
-    review.log_search(
+    studies.log_search(
         record,
         queries=["retraction"],
         found=1,
@@ -114,7 +114,7 @@ def test_a_revision_of_the_criteria_retains_the_assessments():
     _screen(record, "paper", "abstract")
     # Relevance is observed at abstract depth even when systematic extraction needs full text.
     assert work.progress(record)["coverage"]["relevance"]["judged_relevant"] == 1
-    review.write_protocol(
+    studies.write_protocol(
         record,
         include=["students"],
         exclude=["no grades"],
@@ -125,7 +125,7 @@ def test_a_revision_of_the_criteria_retains_the_assessments():
         kind="systematic",
     )
     assert work.progress(record)["coverage"]["relevance"]["judged_relevant"] == 1
-    review.write_protocol(
+    studies.write_protocol(
         record,
         include=["graduates"],
         by="person:test",
@@ -160,7 +160,7 @@ def test_checked_card_fallback_requires_a_checked_quote():
 
 def test_unverifiable_exclusion_does_not_claim_protocol_exclusion_or_relevance():
     record = _record("paper")
-    protocol = review.protocol(record)
+    protocol = studies.protocol(record)
     record.append(
         ScreeningDecision(
             paper_id="paper",
@@ -187,7 +187,7 @@ def test_retrieval_and_full_text_assessment_are_independent_observations():
         record.append(
             ScreeningDecision(
                 paper_id=paper,
-                protocol_id=review.protocol(record).id,
+                protocol_id=studies.protocol(record).id,
                 round="full_text",
                 outcome="pass",
                 criterion="include_1",
@@ -207,7 +207,7 @@ def test_retrieval_and_full_text_assessment_are_independent_observations():
 
 def test_reports_without_a_protocol_remain_unresolved_even_with_a_checked_card():
     record = MemoryRecord()
-    review.log_search(
+    studies.log_search(
         record,
         queries=["students"],
         found=1,
@@ -240,7 +240,7 @@ def test_a_systematic_review_keeps_a_paper_on_its_abstract_once_its_full_text_is
     record = _record("paper", kind="systematic")
     _screen(record, "paper", "title")
     _screen(record, "paper", "abstract")
-    protocol = review.protocol(record)
+    protocol = studies.protocol(record)
     assert screening.eligible_depth(protocol, screening.decisions(record), "paper") is None
     _screen(record, "paper", "full_text", outcome="unavailable")
     current = screening.decisions(record)

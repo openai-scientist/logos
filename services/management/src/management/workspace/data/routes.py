@@ -11,13 +11,14 @@ project gets the same refusal as on the other routes of the project."""
 from __future__ import annotations
 
 import io
+from pathlib import PurePath
 from typing import Any, Literal
 from uuid import UUID
 
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Request, UploadFile
-from logos_contract.delimited import delimiter_of
-from logos_data.review import split_review_work
+from logos_data.review import Answer
+from logos_dataset.layers import delimiter_of
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +32,7 @@ from management.datasets.models import Dataset, DatasetVersionResource
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.package import resource_bytes
 from management.db.session import get_db
-from management.workspace import plain, skill_context
+from management.workspace import skill_context
 from management.workspace.access import open_workspace
 from management.workspace.data import critic, dossier, evidence, formulator, service
 from management.workspace.data.jobs import FINISHED, KNOWN, QUEUED, job_state, jobs_of, refusal
@@ -42,9 +43,9 @@ from management.workspace.data.tables import (
     cached_parent,
     workspace_table,
 )
-from management.workspace.exposure import study_columns
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, study_reads
+from management.workspace.review import background_of
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}/workspaces/{workspace_id}/data", tags=["workspace data"])
@@ -355,12 +356,8 @@ async def read_version_schema(
         if resource.format not in ("csv", "tsv"):
             raise APIError(422, "RESOURCE_FORMAT_UNSUPPORTED", "Checks support CSV and TSV tables.")
         content = await resource_bytes(request.app.state.file_store, resource)
-        first_line = content.decode("utf-8-sig", errors="replace").partition("\n")[0]
-        sep = (
-            "\t"
-            if resource.format == "tsv"
-            else delimiter_of(first_line, resource.name or "data.csv")
-        )
+        text = content.decode("utf-8-sig", errors="replace")
+        sep = delimiter_of(text, f".{resource.format}")
         try:
             frame = pd.read_csv(
                 io.BytesIO(content),
@@ -398,8 +395,8 @@ async def read_version_schema(
             break
     if len(head) >= SCHEMA_SAMPLE_BYTES:
         head = head[: head.rfind(b"\n") + 1] or head
-    first_line = head.decode("utf-8-sig", errors="replace").partition("\n")[0]
-    sep = delimiter_of(first_line, version.original_filename or "data.csv")
+    suffix = PurePath(version.original_filename or "data.csv").suffix.lower()
+    sep = delimiter_of(head.decode("utf-8-sig", errors="replace"), suffix)
     try:
         frame = pd.read_csv(io.BytesIO(head), nrows=SCHEMA_SAMPLE_ROWS, sep=sep)
     except (ValueError, pd.errors.ParserError) as error:
@@ -820,24 +817,13 @@ async def verify_version(
     )
     # the verification starts the independent critique, by code: the assistant cannot skip it
     verifying = jobs_of(request.app.state).tasks.get(answer.data.id)
-    critic.critics_of(request.app.state).start(
-        request.app.state, workspace.id, principal.user.id, after=verifying
-    )
+    critic.start(request.app.state, workspace.id, principal.user.id, after=verifying)
     return answer
 
 
 class Decision(BaseModel):
-    choice: Literal["assistant", "critic", "neither", "fixed"]
+    answer: Answer = Field(description="`limit`: it stands and travels on the label")
     reason: str = Field(min_length=1, max_length=4000)
-    needs: str = Field(
-        default="",
-        max_length=4000,
-        description=(
-            "With `critic`: what the repair takes beyond this stage (the sealed part, a later "
-            "stage's plan, new rows), or that you accept the finding as a limitation. The "
-            "finding then travels on the label as a limitation and no longer stops the handoff."
-        ),
-    )
 
 
 @router.post("/critique", status_code=202, response_model=ApiResponse[dict[str, Any]])
@@ -853,10 +839,7 @@ async def start_critic_review(
     ``critique``."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    started = critic.critics_of(request.app.state).start(
-        request.app.state, workspace.id, principal.user.id
-    )
-    if not started:
+    if not critic.start(request.app.state, workspace.id, principal.user.id, asked=True):
         raise APIError(409, "CRITIQUE_RUNNING", "A critique of this Workspace is running")
     return ok({"state": "running"})
 
@@ -875,11 +858,10 @@ async def read_critic_review(
     label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    if critic.critics_of(request.app.state).running(workspace.id):
+    if background_of(request.app.state).running(workspace.id):
         return ok({"state": "running"})
     async with study_reads(request.app.state, workspace.id) as reads:
-        found = await critic.latest(reads, workspace)
-        return ok(plain.say(found, columns=await study_columns(reads, workspace.project_id)))
+        return ok(await critic.latest(reads, workspace))
 
 
 @router.post("/critique/disagreements/{index}/decision", response_model=ApiResponse[dict[str, Any]])
@@ -892,8 +874,8 @@ async def decide_disagreement(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """The researcher decides an open difference (whose treatment to keep, and why); it leaves
-    the label. Nothing is applied by itself: a step goes through its own review."""
+    """The researcher answers a point of the review, and why. Nothing is applied by itself: a step
+    goes through its own review."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     return ok(
@@ -902,9 +884,8 @@ async def decide_disagreement(
             workspace,
             principal.user.id,
             index,
-            body.choice,
+            body.answer,
             body.reason,
-            needs=body.needs,
         )
     )
 
@@ -1175,9 +1156,7 @@ async def read_progress(
             principal,
             lambda r: {
                 **service.progress(r, published, critique),
-                **split_review_work(
-                    critic.open_blockers(critique, service.purpose_of(r), include_stale=True)
-                ),
+                "open_blockers": critic.open_blockers(critique),
             },
         )
     )

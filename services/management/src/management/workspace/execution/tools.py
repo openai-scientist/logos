@@ -16,6 +16,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from logos_agent import Refused, Result, ToolSpec, tool
+from logos_data.objects import NO_REASON
 from logos_execution.contents import answers_section, papers_of
 from logos_execution.forks import variants
 from logos_execution.plan import run_plan
@@ -23,12 +24,14 @@ from pydantic import BaseModel
 
 from management.core.errors import APIError
 from management.workspace import objects, report
+from management.workspace import review as reviews
 from management.workspace.continuity import deliver
 from management.workspace.execution import results, service
 from management.workspace.execution.analyse import analyse, sealed_looks
 from management.workspace.execution.service import DRAFTED, REQUEST
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.show import persons_words
 
 
 def _result(data: Any) -> Result:
@@ -63,6 +66,9 @@ def _forks_left(state: service.State) -> list[dict[str, str]]:
         for v in variants(p)
         if v.kind == "agent" and (d, v.id) not in done
     ]
+
+
+NO_FAMILY = "no family yet: the researcher accepts a link from Experimental Design first"
 
 
 def _next(state: service.State) -> str:
@@ -137,8 +143,6 @@ def _named(value: Any, name: str) -> list[Any]:
 
 
 class AgainstPaper(BaseModel):
-    """How one result stands beside one paper of the question."""
-
     #: its label in the study: "paper 3"
     paper: str
     relation: Literal["agrees", "differs", "extends", "not_comparable"]
@@ -214,7 +218,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
                           "failure", "reproduced")} for a in state.analyses],
             "read": state.reading is not None,
             "sealed_looks_beside_the_plan": {d: sealed_looks(state, d) for d in f.confirms},
-            "open_points": state.open_points(),
+            "review": [p.row() for p in state.points.values()],
             "requests": state.requests,
             "conclusions": sorted(state.conclusions),
             "initial_conclusions": sorted(state.initial),
@@ -228,7 +232,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
             workspace = await db.get(Workspace, context.workspace_id)
             state = await service.state_of(db, workspace)
             if state.family is None:
-                raise Refused("no family yet: the researcher accepts a link from the design")
+                raise Refused(NO_FAMILY)
             found = await service.contents_of(db, workspace, state, "Research package (draft)")
         if part and part not in found:
             held = ", ".join(_overview(found)["parts"])
@@ -261,7 +265,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
         _, state = await _state()
         f = state.family
         if f is None:
-            raise Refused("no family yet: accept a link from Experimental Design")
+            raise Refused(NO_FAMILY)
         if state.reading is None:
             frozen = {
                 f"{d}/{p}": [
@@ -315,7 +319,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
 
         - empty: the family handed on (hypotheses, levels, rules, and in ``reads`` the columns
           and config ids of each design), each run with its code check and any failure, the seal,
-          the deviations, your analyses and requests, the review's open points, the next step;
+          the deviations, your analyses and requests, the points of the independent review, the
+          next step;
         - ``study``: the question, its hypotheses, the papers and gaps it rests on, every
           limitation, what the plan promised and is not there yet, and the names of the other
           parts, each read in full by its name (data, designs, figures, explorations ...);
@@ -375,23 +380,28 @@ def execution_toolkit(context) -> list[ToolSpec]:
         return None
 
     async def _deviation_impact(design: str, what: str, reason: str, changes_test: bool) -> Result:
-        """What the deviation touches, shown with its approval: the runs of the design, whether
-        a result was already seen, and what that does to the design's level."""
+        """What the deviation touches, shown with its approval: whether a result was already seen,
+        what that does to the claim, and what each answer does."""
         _, state = await _state()
         f = state.family
         if f is None or design not in f.protocols:
             held = ", ".join(f.protocols) if f is not None else "none yet"
             raise Refused(f"no design {design} in this family: one of {held}")
         seen = any(d == design and "result" in v for (d, _p), v in state.done.items())
-        runs = sorted(f"{d}/{p}" for (d, p) in state.done if d == design)
         if changes_test and seen:
-            effect = "lowers this design to exploration: a test changed after a result was seen"
+            effect = "A result was seen before, so this one counts as a first look, not confirmed."
         elif changes_test:
-            effect = "the test changes before any result: the design keeps its level"
+            effect = "No result was seen yet, so the plan can show as much as before."
         else:
-            effect = "reported only: no test changes, no level changes"
-        return _result({"design": design, "runs": runs, "after_results": seen, "effect": effect,
-                        "read_already": state.reading is not None})  # fmt: skip
+            effect = "No test changes, so its result counts as much as before."
+        brief = {
+            "if_you_agree": f"The report says what changed and why. {effect}",
+            "if_you_do_not": "The plan stays as it was locked, and the work goes on with it.",
+            "plan": f.member(design)["title"],
+            "change": what,
+            "reason": reason,
+        }
+        return Result({"brief": brief}, words=["brief", *brief, *brief.values()])
 
     @tool(
         reads_outcome=False, changes_data=False, decision=True,
@@ -422,15 +432,14 @@ def execution_toolkit(context) -> list[ToolSpec]:
     )  # fmt: skip
     async def execution_analyse(
         design: str,
-        part: str,
+        part: Literal["development", "sealed"],
         purpose: str,
         code: str,
         fork: str = "",
-        answers: list[str] | None = None,
     ) -> Result:
         """Run your own Python analysis beside the locked one, in the sandbox (network off): a
         fork of the plan that code does not run (name it in ``fork``), a check of a review's
-        point (its ids in ``answers``), or whatever would change how the result is understood.
+        point, or whatever would change how the result is understood.
         ``part``: development, as often as you like; or sealed, once the family is read and
         only for a design that confirms there. A look beside the forks explores: each is counted
         (``sealed_looks_beside_the_plan``) and told. The code starts as in a
@@ -464,16 +473,14 @@ def execution_toolkit(context) -> list[ToolSpec]:
         ``predictions(config_id, without=["a", "b"])`` of both arms with the plan's metric
         (scikit-learn is there), and save their difference with a bootstrap interval.
 
-        What the code prints comes back as ``output``: look first when you need to. An analysis
-        that gave no
-        result is not done: correct the code and run it again. Only aggregates over enough rows
-        leave. It runs twice in fresh sandboxes; the record says whether the numbers were the
-        same. Its result is exploration: it never changes a conclusion."""
+        What the code prints comes back as ``output``: look first when you need to. Only aggregates
+        over enough rows leave. It runs twice in fresh sandboxes; the record says whether the
+        numbers were the same. Its result is exploration: it never changes a conclusion."""
         workspace, _ = await _state()
         try:
             done = await analyse(
                 context.app_state, workspace, design=design, part=part, purpose=purpose,
-                code=code, fork=fork or None, answers=answers, user_id=context.user_id,
+                code=code, fork=fork or None, user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",
             )  # fmt: skip
         except APIError as error:
@@ -505,16 +512,14 @@ def execution_toolkit(context) -> list[ToolSpec]:
         member: str,
         text: str,
         papers: list[AgainstPaper] | None = None,
-        answers: list[str] | None = None,
     ) -> Result:
         """Draft the conclusion of one hypothesis for the researcher, on the results there are:
         what was found and how sure it is, what could explain it or break it, what it adds to
         what was known, and what would settle the rest. Every result of the
         hypothesis is shown beside it by the platform: do not list them. ``papers``: how the
         result stands beside papers the question kept; only one whose quoted passage was
-        checked can agree or differ. ``answers``: the ids of the review's points this draft
-        takes up. A draft after the review carries its corrections. A new draft replaces the one
-        before. It waits for the researcher, who
+        checked can agree or differ. A draft after the review carries its corrections. A new
+        draft replaces the one before. It waits for the researcher, who
         rewrites it in their own words or not; it is never their conclusion."""
         workspace, state = await _state()
         if state.family is None or service.standing(state) is None:
@@ -522,9 +527,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
         if member not in (held := {m["member"] for m in state.family.members}):
             raise Refused(f"no hypothesis {member} in the family: one of {sorted(held)}")
         if not text.strip():
-            raise Refused("the draft is empty")
-        if unknown := service.unknown_points(state, answers):
-            raise Refused(unknown)
+            raise Refused("the draft is empty: give the conclusion in text")
         if papers:
             async with study_reads(context.app_state, context.workspace_id) as db:
                 study = papers_of(await service.sources(db, workspace, state))
@@ -539,14 +542,14 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 db, context.workspace_id, kind=DRAFTED,
                 payload={"family": state.family.ref, "member": member, "text": text.strip(),
                          "papers": [x.model_dump() for x in papers or []],
-                         "answers": list(dict.fromkeys(answers or [])),
                          "summary": f"A draft conclusion on {state.family.hypothesis(member)}, "
                          "for the researcher."},
                 actor_kind="agent", actor_user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",
             )  # fmt: skip
+        said = await persons_words(context.app_state, context.workspace_id)
         return _result({"drafted": member, "waits_for": "the researcher",
-                        "numbers_not_in_results": service.numbers_not_shown(state, text),
+                        "numbers_not_in_results": service.numbers_not_shown(state, text, said),
                         "forks_left": _forks_left(state)})  # fmt: skip
 
     @tool(
@@ -560,13 +563,10 @@ def execution_toolkit(context) -> list[ToolSpec]:
         listed in the package. Its answer comes back to you in a new turn: do not wait for it or
         send it again; go on with what does not depend on it, then end the turn. A change there
         is a new family. ``requests`` of execution_read lists what you sent."""
-        if to not in ("design", "data"):
-            raise Refused("to is design or data")
-        if not reason.strip():
-            raise Refused("say why")
         _, state = await _state()
+        why = reason.strip() or NO_REASON
         if state.family is None:
-            raise Refused("no family yet")
+            raise Refused(NO_FAMILY)
         locked = next(iter(state.family.protocols.values()))
         target_id = UUID(
             state.family.source_workspace_id if to == "design" else locked.data.workspace_id
@@ -575,17 +575,18 @@ def execution_toolkit(context) -> list[ToolSpec]:
             workspace = await db.get(Workspace, context.workspace_id)
             target = await db.get(Workspace, target_id)
             if target is None or target.project_id != workspace.project_id or target.kind != to:
-                raise Refused(f"the {to} Workspace of this family is unavailable")
+                raise Refused(f"the {to} Workspace of this family is unavailable: say in the draft "
+                              "what is missing")  # fmt: skip
             made = await objects.create_request(
                 db, workspace, target, kind="data_request" if to == "data" else "scope_change",
                 message=what.strip(), based_on=[], actor_user_id=context.user_id,
-                extra={"why": reason.strip()},
+                extra={"why": why},
                 by_agent=f"{context.role}:{context.model}",
             )  # fmt: skip
             row = await append_record(
                 db, context.workspace_id, kind=REQUEST,
                 payload={"family": state.family.ref, "to": to, "request_id": made.object_id,
-                         "what": what.strip(), "why": reason.strip(),
+                         "what": what.strip(), "why": why,
                          "summary": f"A request to the {to} Workspace: {what[:80]}"},
                 actor_kind="agent", actor_user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",
@@ -601,4 +602,5 @@ def execution_toolkit(context) -> list[ToolSpec]:
         execution_run,
         execution_propose_deviation,
         execution_analyse,
+        reviews.answer_tool(context),
     ]

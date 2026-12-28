@@ -13,7 +13,7 @@ still a question.
 
 ## Weigh the leads
 
-Weigh every lead of the data handoff and of your analysis on the same footing: its size, not only
+Weigh the leads of the data handoff and of your analysis on the same footing: the size, not only
 its p; on which rows; how many comparisons its search made; measurement and timing; and what the
 researcher could act on (who is at risk, not only who is safe).
 
@@ -36,8 +36,7 @@ A study that tests one explanation cannot say why it held, so look for what else
 confounding, reverse order, selection, measurement, another mechanism. Several can hold together; a
 rival is worth testing when something would come out differently if it is at work (weak students
 choose to work: then GPA before the job already differs). Does the effect hold in every period and
-group? Does it vanish once something is held? For an effect, draw the graph, each arrow with its
-source or none.
+group? Does it vanish once something is held?
 
 A rival may be tested on the exploration rows only (say so in the test's `rows`), so the main test
 keeps its precision on the rows held out. Say of a draft you leave why.
@@ -46,15 +45,7 @@ keeps its precision on the rows held out. Say of a draft you leave why.
 
 The smallest effect that matters comes from the decision: a cost, a margin, what they would act on.
 Work it out from what is at stake or the literature, put it to them as your reading, and mark it as
-yours unless they gave it. Never take it from the effect the data show.
+yours unless they gave it.
 
-Write the test as design would run it: what is computed, the unit, the rows and whether their split
-allows it, what result supports, refutes or leaves it undecided, and what each changes for the
-researcher's purpose. A doubt no document can settle is an assumption named beside the answer, never
+A doubt no document can settle is an assumption named beside the answer, never
 a condition of it: test what the answer becomes if the assumption fails.
-
-## The challenge
-
-A reviewer on another model reads the questions and drafts while they are easy to change
-(`question_request_challenge`). Check a serious point on the data and change what it shows wrong;
-the points stand beside the researcher's choice as the reviewer gave them.

@@ -94,12 +94,12 @@ def current(record: StudyRecord) -> list[SourceCard]:
     protocols = list(record.items(Protocol))
     if not protocols or not protocols[-1].staged:
         return live
-    from logos_question import review
+    from logos_question import studies
     from logos_question.literature import screening
 
     protocol = protocols[-1]
     decisions = screening.decisions(record)
-    papers = review.found(record)
+    papers = studies.found(record)
     return [
         c
         for c in live
@@ -133,11 +133,11 @@ def gap_problems(gap: Gap, record: StudyRecord) -> list[str]:
     (nothing answers it) rests on the papers screened in its search, kept or set aside, by their
     card or, for one set aside with no card, their paper id; never on a retracted one."""
     if gap.kind == "new":
-        from logos_question import review
+        from logos_question import studies
 
-        decided = {p for p, s in review.statuses(record).items() if s != review.NOT_SCREENED}
+        decided = {p for p, s in studies.statuses(record).items() if s != studies.NOT_SCREENED}
         decided |= {c.id for c in record.items(SourceCard)}
-        gone = {p.id for p in review.found(record).values() if p.retracted}
+        gone = {p.id for p in studies.found(record).values() if p.retracted}
         decided -= gone | {c.id for c in record.items(SourceCard)
                            if c.paper in gone or c.reason == RETRACTED}  # fmt: skip
         if not gap.based_on or set(gap.based_on) - decided:
@@ -173,7 +173,7 @@ def recheck(record: StudyRecord, card_id: str, text: str, quote: str | None = No
         raise ValueError(f"no source card {card_id}")
     old: SourceCard = found[-1]  # type: ignore[assignment]
     if old.reason == RETRACTED:
-        raise ValueError("a retracted study is set aside")
+        raise ValueError("this study was retracted and is no evidence: use another source card")
     quote = old.quote if quote is None else quote
     fields = old.model_dump(exclude={"id", "based_on", "version"})
     new = SourceCard(

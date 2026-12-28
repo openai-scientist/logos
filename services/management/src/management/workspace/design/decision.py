@@ -15,7 +15,7 @@ from logos_design.parts import received
 from logos_design.problems import DesignError, blocking
 from logos_design.steps import steps
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from management.workspace.design import service
 from management.workspace.models import StudyRecord
@@ -223,7 +223,8 @@ async def declined(db, workspace_id, made: dict) -> bool:
 
 
 async def approval(db, context):
-    """The approval request this call answered, None when it ran without asking."""
+    """The approval request this call answered, None when it ran without asking for one (a pause
+    for the budget asks to go on spending, and nothing about the plan)."""
     started = await db.get(StudyRecord, CAUSATION.get()) if CAUSATION.get() else None
     if started is None:
         return None
@@ -235,6 +236,7 @@ async def approval(db, context):
             StudyRecord.payload["session_id"].as_string() == str(context.session_id),
             StudyRecord.payload["turn_id"].as_string() == started.payload["turn_id"],
             StudyRecord.payload["call_id"].as_string() == started.payload["call_id"],
+            func.coalesce(StudyRecord.payload["reason"].as_string(), "approval") != "budget",
         )
         .order_by(StudyRecord.seq.desc())
         .limit(1)
@@ -249,7 +251,10 @@ async def approver(db, context, before, after, why: str = "") -> str | None:
     if asks_another(before, after):
         if await declined(db, context.workspace_id, made := card(before, after, why)):
             raise Refused(declined_text(made))
-        raise Refused("The design changed since this was proposed. Propose it again.")
+        raise Refused(
+            "The design changed since the card: call the tool again, its new card shows the plan "
+            "as it is now."
+        )
     return None
 
 

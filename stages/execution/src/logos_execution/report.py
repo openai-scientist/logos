@@ -63,30 +63,32 @@ def _limit(x: dict) -> str:
         )
     elif x["source"] == "request":
         text = f"Asked of the {x['to']} Workspace and not part of this result: {text} ({x['why']})"
-    elif x.get("on"):
+    elif x.get("stands"):
         by = f" ({x['model']})" if x.get("model") else ""
-        text = f"An independent reviewer{by} noted, on {x['on']}: {text}"
+        text = f"An independent reviewer{by} noted, on {_point(x)}"
     elif x["source"] == "review" and x["kind"] != "not_current":
         text = f"Not independently reviewed: {text}"
     return who + text.rstrip()
 
 
+def _point(x: Mapping) -> str:
+    """A point of the review: what it is on, what is wrong, what harm it does, how it stands."""
+    said = (f"{x['where']}: {x['text']}", x["harm"], f"How it stands: {x['stands']}")
+    return " ".join(f"{t.strip().rstrip('.')}." for t in said if t.strip())
+
+
 def _limitations(held: Mapping) -> list[str]:
-    """Every limit the contents hold, a point only an earlier review made marked as such, then
-    what became of the points of the independent reviews."""
+    """Every limit the contents hold, then the minor points of the independent reviews and what
+    became of all of them."""
     done = [x for x in held.get("reviews") or [] if x["state"] == "done"]
-    last = {p["text"] for x in done[-1:] for p in x["points"]}
-    earlier = {p["text"] for x in done[:-1] for p in x["points"]} - last
-    out = list(dict.fromkeys(
-        f"- {'From an earlier review. ' * (x['source'] == 'review' and x['text'] in earlier)}"
-        f"{_limit(x)}" for x in held.get("limitations") or []
-    ))  # fmt: skip
+    out = list(dict.fromkeys(f"- {_limit(x)}" for x in held.get("limitations") or []))
+    points = [p for x in done for p in x["points"]]
+    if minor := [f"- On {_point(p)}" for p in points if p["level"] == "minor"]:
+        out += ["", "Minor points of the review:", "", *minor]
     if done:
-        points = [p for x in done for p in x["points"]]
         out += ["", f"Independent reviews that read the work: {len(done)} "
-                f"({', '.join(dict.fromkeys(x['model'] or '' for x in done))}). They noted "
-                f"{len(points)} points; {sum(bool(p['taken_up_by']) for p in points)} were taken "
-                "up since, the others stand above."]  # fmt: skip
+                f"({', '.join(dict.fromkeys(x['model'] or '' for x in done))}). "
+                f"{held.get('review_counts') or 'They noted nothing'}."]  # fmt: skip
     return out or ["- None recorded."]
 
 
@@ -565,6 +567,9 @@ def render(
     if conclusions:
         for member, text in conclusions.items():
             out += [f"**{member}** (the researcher's own words): {text}", ""]
+            if named := (held.get("named_in_conclusions") or {}).get(member):
+                ids = ", ".join(f"{i} is {n}" for i, n in named.items())
+                out += [f"In these words, {ids}.", ""]
     else:
         out += ["Not written yet.", ""]
     out += ["## 7. Reporting guidelines to check this report against", ""]
@@ -588,16 +593,20 @@ def render(
                 ),
             ),
         ]
+    table = ((held.get("data") or {}).get("table") or {}).get("file")
+    given = "" if table else " <clean table>"
     out += [
         "",
         "## 8. How to check it",
         "",
         "Every file of this folder is listed with its sha256 in `SHA256SUMS` "
         "(`sha256sum -c SHA256SUMS`) and in `ro-crate-metadata.json`, with each run's inputs, "
-        "code and outputs. The data are named by their hash, not included. `code/` holds each "
+        "code and outputs. "
+        + (f"`{table}` is the cleaned table. " if table else "The cleaned table is not here. ")
+        + "`code/` holds each "
         "design's run function and, under `code/platform/`, the harness and scorer every run "
         "used; `plans/` what each run was told to do; `splits.json` which rows of the data "
-        "version each run read, so `python rerun.py <clean table>` runs the main runs again and "
+        f"version each run read, so `python rerun.py{given}` runs the main runs again and "
         "compares each model's score, each difference by fold and each bootstrap interval; it "
         "does not run `forks/` (the other analyses' results) or `analyses/` again. Two numbers "
         "agree when they differ by at most an absolute plus a relative part of the number: "
@@ -607,7 +616,7 @@ def render(
         "different (`TOLERANCE` in `rerun.py` says why); "
         "`seal.json` is the one opening of the sealed rows, with its reason.",
         "",
-        "`python recount.py <clean table>` computes each estimate a second time from the clean "
+        f"`python recount.py{given}` computes each estimate a second time from the clean "
         "table and the locked plan, by code that shares nothing with the harness, and says where "
         "the two differ or what it does not compute.",
         "",

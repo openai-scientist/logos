@@ -531,7 +531,8 @@ def design(products: Json, scored: Json, key: Json | None = None) -> list[Json]:
     reviews = [p.get("critique") or {} for p in plans]
     asks = [i for c in reviews for i in c.get("items") or [] if i.get("verdict") == "fix"]
     # an item of the platform's own code states a limit the plan already tells: no reply is owed
-    due = [i["id"] for i in asks if not i.get("resolution") and i.get("source") != "code"]
+    due = [i["id"] for i in asks
+           if i.get("source") != "code" and not (i.get("resolution") or i.get("closed"))]
     say("the reviewer's requests were answered",
         not due if any(i.get("source") != "code" for i in asks) else None,
         f"{len(due)} of {len(asks)} left: {due[:5]}", "critique/items")  # fmt: skip

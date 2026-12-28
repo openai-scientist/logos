@@ -79,7 +79,7 @@ async def rechecked(harness, client) -> dict:
         way: the blind analysis, then one difference for each text it has not raised yet, citing a
         library finding it was given."""
         sent = str(call.input)
-        if "critic_disagree" not in {t.name for t in call.tools}:
+        if "review_point" not in {t.name for t in call.tools}:
             return [assistant_message("Blind analysis done.")]
         # the first id of the library's findings (keys of "findings")
         found = re.findall(r'findings\\*": \{\\*"([^"\\]+)', sent)
@@ -87,11 +87,10 @@ async def rechecked(harness, client) -> dict:
             return [assistant_message("No finding to cite.")]
         for text in (holdout, dependence):
             if text not in sent:
-                return [function_call("critic_disagree", {
-                    "kind": "missed", "rule": "no_peeking", "text": text,
-                    "critic_evidence": [found[0]],
-                    "assistant_evidence": [], "severity": "high",
-                    "blocking_purposes": ["predict_or_test"],
+                return [function_call("review_point", {
+                    "where": "the sealed part", "rule": "no_peeking", "text": text,
+                    "harm": "The rows would be read as unseen.",
+                    "evidence": [found[0]], "level": "important",
                     "clear_when": "Record it as a limitation of the handoff.",
                 }, call_id=_new("disagree"))]  # fmt: skip
         return [assistant_message("Comparison done.")]

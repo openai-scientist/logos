@@ -2,24 +2,19 @@
 aside before anything is computed, and only how many of its cells are empty is counted.
 
 It gives each column's storage type, distinct values, missing share and suggested role; the
-candidates for a key and for the unit of observation; the drift of the measured columns along the
-row order; the repeated configurations (the same unit measured several times); and from these a
-recommendation of how to keep a confirmation part aside:
+candidates for a key and for the unit of observation; the repeated configurations (the same unit
+measured several times); and from these a recommendation of how to keep a confirmation part aside:
 
 - a column the researcher gave the role ``unit``: ``by_group`` on it; one of role ``time``:
   ``by_time`` on it (the roles come before anything read from the values, and need no outcome);
-- a repeated unit or configuration: ``by_group`` on it;
-- otherwise ``random``, with the number of rows and the columns that drift along the row order
-  told beside it: a file sorted by its outcome drifts the same way as a file ordered in time, so
-  which of the two it is, and whether the rows are enough to keep some aside, is not said here.
+- otherwise ``random``, with what the table shows told beside it: the number of rows, the columns
+  that may name a unit and the configurations that repeat, none of them chosen, and the columns
+  that change along the file.
 
-A unit candidate whose own values drift along the row order is a period of time (a monthly index),
-not a unit: it counts as order, not as a group.
-
-A column of role ``unit`` is read as an identifier and one of role ``time`` as a time, however
-they are written (a code ``P0001`` or a number, a date, a year or ``yyyymm``). The columns of
-role ``outcome`` or ``measure`` are no part of a configuration. With a unit declared, the rows of
-several units follow each other in the file, so a drift along the row order is not read.
+A column of role ``unit`` or ``identifier`` is read as an identifier and one of role ``time`` as a
+time, however they are written (a code ``P0001`` or a number, a date, a year or ``yyyymm``); no
+column is taken for an identifier from its values. The columns of role ``outcome`` or ``measure``
+are no part of a configuration.
 
 Every other column declared an outcome is set aside the same way: it is in the list of columns,
 with only its empty cells counted, and in no frame of the view, so no check reads it."""
@@ -31,27 +26,23 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from logos_data import keys, units
 from logos_data.harmonise import numbers_of
-from logos_data.masks import NUMERIC_SHARE, coded_cells, date_format, dates_of
+from logos_data.masks import MISSING_WORDS, coded_cells, date_format, dates_of
 from logos_data.objects import Column, Finding, Method
-from logos_data.params import Params, screening_args, screening_table
+from logos_data.params import Params
 from logos_data.row_groups import row_groups
-from logos_data.screening import structure
 from logos_data.unit_icc import intraclass
-from logos_dataset.findings import from_found, make, skipped
+from logos_dataset.explain import names
+from logos_dataset.findings import make
 from logos_dataset.layers import Ingested
 from logos_dataset.seal import orderable, unsure_dates
 from logos_dataset.steps import Outcomes, protected_of
 
 DATE_SHARE = 0.9  # share of a column's filled cells that read as dates in its format: a date column
 MEASURED = ("binary", "categorical", "discrete", "continuous")
-#: The skip of the checks along the row order when a unit is declared: the rows of several units
-#: follow each other, so the row order is no order of time.
-SEVERAL_UNITS = "rows_of_several_units"
-
-
 @dataclass
 class View:
     """The table as the checks read it. ``raw`` holds the cells of layer 1; ``typed`` the same
@@ -127,7 +118,7 @@ class Profile:
     columns: list[Column]
     findings: list[Finding]
     recommendation: Recommendation
-    units: list[str] = field(default_factory=list)  # unit candidates that are no period of time
+    units: list[str] = field(default_factory=list)  # the unit declared, else the candidates
 
 
 def _text(series: pd.Series) -> pd.Series:
@@ -136,19 +127,19 @@ def _text(series: pd.Series) -> pd.Series:
 
 
 def _is_number_column(series: pd.Series) -> tuple[bool, pd.Series]:
+    """Whether every filled cell but the missing words is a number, and the numbers."""
     if pd.api.types.is_bool_dtype(series):
         return False, series
     if pd.api.types.is_numeric_dtype(series):
         return True, series.astype(float)
     text = _text(series)
-    present = text.dropna()
+    present = text[text.notna() & ~text.str.lower().isin(MISSING_WORDS)]
     if present.empty:
         return False, text
     numbers = numbers_of(text)
     # a number written with a leading zero ("00123") is a code: as a number it would lose it
-    padded = present.str.strip().str.match(r"^[+-]?0\d")
-    read = numbers[present.index].notna() & ~padded
-    return bool(read.mean() >= NUMERIC_SHARE), numbers
+    padded = present.str.match(r"^[+-]?0\d")
+    return bool((numbers[present.index].notna() & ~padded).all()), numbers
 
 
 def _is_date(series: pd.Series) -> bool:
@@ -170,7 +161,7 @@ def role_of(series: pd.Series, max_levels: int) -> str:
     present = series.dropna()
     if pd.api.types.is_string_dtype(series) or series.dtype == object:
         present = _text(series).dropna()
-    n, distinct = len(present), present.nunique()
+    distinct = present.nunique()
     if distinct <= 1:
         return "constant"
     if _is_date(series):
@@ -181,15 +172,11 @@ def role_of(series: pd.Series, max_levels: int) -> str:
         whole = bool((values == np.round(values)).all())
         if values.nunique() == 2:
             return "binary"
-        if whole and len(values) >= 20 and values.nunique() == len(values):
-            return "identifier"
         if whole and values.nunique() <= 25:
             return "discrete"
         return "continuous"
     if distinct == 2:
         return "binary"
-    if n >= 20 and distinct > 0.5 * n:
-        return "identifier" if float(present.str.len().mean()) < 20 else "text"
     return "categorical" if distinct <= max_levels else "text"
 
 
@@ -216,7 +203,7 @@ def declared_mask(series: pd.Series, codes: list[str]) -> pd.Series:
 
 
 #: What a column of a structural role is read as, whatever its values look like.
-READ_AS = {"unit": "identifier", "time": "datetime"}
+READ_AS = {"unit": "identifier", "identifier": "identifier", "time": "datetime"}
 
 
 def view_of(ingested: Ingested, outcome: Outcomes, max_levels: int) -> View:
@@ -340,15 +327,6 @@ def repeated_configuration(view: View, p: Params, based_on: list[str]) -> list[F
             )
         )
     return sorted(found, key=lambda f: f.counts["n_configurations"])
-
-
-def _drift(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    if view.having("unit"):
-        return [skipped("drift", [], SEVERAL_UNITS, based_on=based_on)]
-    args = screening_args(p, view.numeric, view.of("datetime"), [])
-    table = screening_table(view.timed, view.raw, view.numeric, view.categorical, args)
-    params = {k: getattr(p, k) for k in ("drift_fraction", "drift_min_d", "drift_alpha")}
-    return from_found("drift", structure.drift(table), params=params, based_on=based_on)
 
 
 def _fractional(cells: pd.Series) -> bool:
@@ -476,17 +454,6 @@ def _within_units(view: View, unit: str) -> dict[str, float | int]:
     return {"icc_median": round(float(np.median(held)), 3), "icc_columns": len(held)}
 
 
-def _steady_units(findings: list[Finding]) -> list[Finding]:
-    """The unit candidates whose values do not drift along the row order."""
-    periods = {f.columns[0] for f in findings if f.kind == "drift" and len(f.columns) == 1}
-    return [f for f in findings if f.kind == "unit_candidate" and f.columns[0] not in periods]
-
-
-def real_units(findings: list[Finding]) -> list[Finding]:
-    """The unit candidates that held the unit check and do not drift along the row order."""
-    return [f for f in _steady_units(findings) if not unheld(f)]
-
-
 def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
     """The seal the table asks for. A time column whose dates may be read two ways is no
     recommendation until its meaning says which: it is named, with the question."""
@@ -515,53 +482,64 @@ def _recommend(view: View, findings: list[Finding], p: Params) -> Recommendation
     if times:
         why = f"{times[0]} is the time of each row: the latest times stay aside"
         return Recommendation("by_time", p.seal_fraction, [times[0]], why)
-    drifting = [f for f in findings if f.kind == "drift" and len(f.columns) == 1]
-    unit_hits = real_units(findings)
+    return _undeclared(view, findings, p)
+
+
+def _undeclared(view: View, findings: list[Finding], p: Params) -> Recommendation:
+    """The seal while nobody declared what names a row or its time: ``random``, with what the
+    values raise told beside it. Which of it names a unit is for whoever declares the role."""
+    parts = [f"{len(view.raw)} rows, with no unit and no time declared"]
+    candidates = [f for f in findings if f.kind == "unit_candidate"]
+    if held := [f.columns[0] for f in candidates if not unheld(f)]:
+        parts.append(
+            f"rows repeat values of {names(held)}: one of them may name a unit, such as a person, "
+            "or may be a measure, a category or a period"
+        )
+    for f in (f for f in candidates if unheld(f)):
+        s = f.statistics
+        parts.append(
+            f"{f.columns[0]} may name the unit, but only {', '.join(s['attributes_held'])} is "
+            f"constant within it ({s['attributes_needed']} needed)"
+        )
     repeated = [f for f in findings if f.kind == "repeated_configuration"]
-    if unit_hits:
-        unit = unit_hits[0]
-        why = f"rows repeat units of {unit.columns[0]}: whole units stay on one side"
-        return Recommendation("by_group", p.seal_fraction, list(unit.columns), why, [unit.id])
-    unheld_units = [f for f in _steady_units(findings) if unheld(f)]
-    if repeated and unheld_units:
-        # a repeated configuration is evidence of a unit only when no column may name one
-        return _asking(_recommend_rest(view, drifting, p), unheld_units)
-    if repeated:
-        best = repeated[0]
-        group = list(best.statistics["configuration_columns"])
-        why = f"the same configuration is measured at several {best.statistics['varies']}"
-        return Recommendation("by_group", p.seal_fraction, group, why, [best.id])
-    return _recommend_rest(view, drifting, p)
-
-
-def _recommend_rest(view: View, drifting: list[Finding], p: Params) -> Recommendation:
-    why = f"{len(view.raw)} rows, with no time declared and no repeated unit found"
+    for f in repeated:
+        s = f.statistics
+        parts.append(
+            f"the same values of {names(list(s['configuration_columns']))} are measured at several "
+            f"{s['varies']}"
+        )
+    if candidates or repeated:
+        parts.append(
+            "declare the column that names the unit of each row, if one does, and seal by_group"
+        )
     if dates := view.of("datetime"):
-        why += (
-            f"; {', '.join(dates)} hold dates: if one says when a row was observed, give it the "
+        parts.append(
+            f"{', '.join(dates)} hold dates: if one says when a row was observed, give it the "
             "role time and seal by it"
         )
-    if drifting:
-        why += (
-            f"; {', '.join(f.columns[0] for f in drifting)} change along the row order: if the "
-            "sources say the rows follow time, keep the last rows aside instead"
-        )
-    return Recommendation("random", p.seal_fraction, [], why, [f.id for f in drifting])
+    if moved := along_the_file(view.typed, view.numeric, p):
+        parts.append(moved)
+    raised = [f.id for f in (*candidates, *repeated)]
+    return Recommendation("random", p.seal_fraction, [], "; ".join(parts), raised)
 
 
-def _asking(rest: Recommendation, unheld_units: list[Finding]) -> Recommendation:
-    """``rest`` with the unit candidates that did not hold named: whether one names the unit is a
-    question for whoever declares the role ``unit``, never a split by a repeated configuration."""
-    parts = []
-    for f in unheld_units:
-        s = f.statistics
-        held = ", ".join(s["attributes_held"])
-        parts.append(
-            f"{f.columns[0]} may name the unit, but only {held} is constant within it "
-            f"({s['attributes_needed']} needed)"
-        )
-    why = "; ".join(parts) + "; declare the unit to seal by it. Until then: " + rest.reason
-    return replace(rest, reason=why, based_on=[*rest.based_on, *(f.id for f in unheld_units)])
+def along_the_file(frame: pd.DataFrame, columns: list[str], p: Params) -> str:
+    """The numeric columns whose values change with the place of the row, the most first, in
+    words: their rank correlation with it, where chance alone gives one as strong less often than
+    ``order_alpha`` over all the columns read. A fact of the file: a time or a sort makes it."""
+    read = []
+    for name in columns:
+        values = frame[name].to_numpy(dtype=float, na_value=np.nan)
+        held = np.flatnonzero(~np.isnan(values))
+        if len(np.unique(values[held])) > 1:
+            strength, chance = stats.spearmanr(held, values[held])
+            read.append((name, float(strength), float(chance)))
+    moved = [(n, r) for n, r, chance in read if chance * len(read) < p.order_alpha]
+    moved.sort(key=lambda x: -abs(x[1]))
+    if not moved:
+        return ""
+    told = names([f"{n} ({r:+.2f})" for n, r in moved])
+    return f"along the file, by rank correlation with the place of the row, these change: {told}"
 
 
 def profile(
@@ -588,8 +566,9 @@ def profile(
     columns = columns_of(full, ingested.version.id)
     findings = [
         *_keys_and_units(view, based_on),
-        *_drift(view, p, based_on),
         *repeated_configuration(view, p, based_on),
     ]
-    units_found = view.having("unit") or [f.columns[0] for f in real_units(findings)]
+    units_found = view.having("unit") or [
+        f.columns[0] for f in findings if f.kind == "unit_candidate" and not unheld(f)
+    ]
     return Profile(view, columns, findings, recommend(view, findings, p), units_found)

@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from functools import partial
-from typing import Any
+from typing import IO, Any
 
 from sqlalchemy import select
 
@@ -99,7 +99,7 @@ def _report(made: dict[str, Any]) -> bytes:
         _rows(made, "forks"),
         ("analysis", "name", "status", "estimate", "low", "high", "conclusion", "change"),
     )
-    points = [f"- {p['point']} [{'taken up' if p['taken_up'] else 'open'}] {p['text']}"
+    points = [f"- {p['point']} [{p['stands']}] {p['text']}"
               for p in _rows(made, "reviews")]  # fmt: skip
     nxt = [f"- {x['hypothesis']}: {json.dumps(x['draft'], ensure_ascii=False)}"
            for x in (o.get("next") or {}).get("round_two") or []]  # fmt: skip
@@ -161,7 +161,7 @@ def _package(made: dict[str, Any], contents: bytes) -> bytes:
 
 async def filed(
     app_state, workspace: Workspace, actor: Actor, name: str, made: dict[str, Any]
-) -> bytes | None:
+) -> bytes | IO[bytes] | None:
     if name not in results.FILES or not made.get("overview"):
         return None
     if name in MAKERS:
@@ -170,7 +170,9 @@ async def filed(
     if name == "research-package.zip":
         # the assembled package as it was kept: none before it is assembled (``take_away``
         # says how to assemble it)
-        return None if state.package is None else service.zipped(state.package["files"])
+        if state.package is None:
+            return None
+        return await service.zipped(app_state.file_store, state.package)
     if found is None:
         return None
     contents = result_files.json_bytes(found)

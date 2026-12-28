@@ -13,9 +13,9 @@ from logos_dataset.intake import (
     IntakeError,
     build_intake,
     mismatches,
-    reconstructs,
 )
 from logos_dataset.rebuild import readable_from_bytes
+from tests.bank_like import reconstructs
 
 CSV = (
     b"id,score,city\n"
@@ -30,24 +30,25 @@ CSV = (
 )
 
 
-def test_a_cell_the_column_cannot_type_keeps_its_text_and_is_not_missing():
+def test_a_column_with_a_cell_that_is_no_number_stays_as_written():
     intake = build_intake(CSV, "scores.csv")
-    assert intake.types["score"] == "integer"
-    assert str(intake.frame["score"].dtype) == "Int64"
-    kept = {(e["row"], e["text"], e["reason"]) for e in intake.exceptions}
+    assert intake.types["score"] in ("text", "categorical")
+    # nothing a person wrote is empty before someone decides: only the empty cell is missing
+    assert intake.frame["score"].tolist()[:4] == ["10", "12", "007", "1,5"]
+    assert intake.missing("score") == 1 and intake.state(6, "score") == "missing"
+
+    # an Intake recorded before this is built again as it was read then
+    before = build_intake(CSV, "scores.csv", every_cell=False)
+    assert before.types["score"] == "integer"
+    kept = {(e["row"], e["text"], e["reason"]) for e in before.exceptions}
     assert kept == {
         (2, "007", ROUND_TRIP_DIFFERS),
         (3, "1,5", NOT_A_NUMBER),
         (4, "N/A", NOT_A_NUMBER),
     }
-    assert all(e["column"] == "score" for e in intake.exceptions)
     # "007" is a number written another way: read as 7, its text kept to write the file back
-    assert intake.frame["score"].iloc[2] == 7 and intake.state(2, "score") == "value"
-    assert [intake.state(r, "score") for r in (3, 4)] == ["unreadable"] * 2
-    # only the empty cell of the file is missing
-    assert intake.state(6, "score") == "missing"
-    assert intake.missing("score") == 1
-    assert intake.state(0, "score") == "value"
+    assert before.frame["score"].iloc[2] == 7 and before.state(2, "score") == "value"
+    assert [before.state(r, "score") for r in (3, 4)] == ["unreadable"] * 2
 
 
 def test_the_intake_gives_back_every_cell_of_the_raw_file():
@@ -103,8 +104,8 @@ def test_a_number_written_another_way_is_read_as_a_number_and_written_back_as_it
 
 def test_every_numeric_cell_of_a_table_with_codes_decimals_and_two_units_keeps_its_value():
     """intake-empties-numeric-cells: a number written another way (Airfoil ``0.00266337``,
-    ``71.30``, ``2.66E-3``), the code -999 and values in another unit are numbers; only a cell
-    that is no number is left empty, its text in the ledger."""
+    ``71.30``, ``2.66E-3``), the code -999 and values in another unit are numbers; a column with a
+    cell that is no number keeps every cell as written."""
     rows = [("0.00266337", "71.3", "-999", "812"), ("2.66E-3", "71.30", "12", "0.812"),
             ("0.0310000", "-999", "7", "795"), ("1e2", "39.60", "-999", "0.795"),
             ("0.5", "31.7", "3", "805 mm")]  # fmt: skip
@@ -113,13 +114,12 @@ def test_every_numeric_cell_of_a_table_with_codes_decimals_and_two_units_keeps_i
     intake = build_intake(raw, "air.csv", header=True)
     for j, name in enumerate(names):
         for i, row in enumerate(rows):
-            if row[j] == "805 mm":
-                assert intake.state(i, name) != "value"
+            if name == "length":
+                assert intake.frame[name].iloc[i] == row[j]
                 continue
             assert float(intake.frame[name].iloc[i]) == float(row[j]), (name, row[j])
             assert intake.state(i, name) == "value"
-    (kept_as_text,) = [e for e in intake.exceptions if not e["value_kept"]]
-    assert kept_as_text["text"] == "805 mm"
+    assert all(e["value_kept"] for e in intake.exceptions)
     assert reconstructs(intake, raw, "air.csv", header=True)
 
 
@@ -176,17 +176,15 @@ def test_a_column_of_whole_numbers_with_some_decimal_commas_keeps_every_value():
 def test_a_column_of_whole_numbers_with_a_thousands_comma_reads_no_decimal_comma():
     raw = b'id;amount\n1;"1,500"\n2;"2,5"\n3;12\n4;7\n5;9\n'
     intake = build_intake(raw, "amounts.csv", header=True)
-    assert intake.forms["amount"] == "int"
-    # "1,500" is never one and a half: both commas stay as text in the ledger
-    assert intake.frame["amount"].dropna().tolist() == [12, 7, 9]
+    # "1,500" is never one and a half: the column stays as written
+    assert intake.frame["amount"].tolist() == ["1,500", "2,5", "12", "7", "9"]
     assert reconstructs(intake, raw, "amounts.csv", header=True)
 
 
 def test_whole_numbers_past_a_floats_precision_stay_whole_beside_a_decimal_comma():
     raw = b"id;n\n9007199254740993;1\n9007199254740995;2\n12,5;3\n"
     intake = build_intake(raw, "ids.csv", header=True)
-    assert intake.forms["id"] == "int"
-    assert intake.frame["id"].tolist()[:2] == [9007199254740993, 9007199254740995]
+    assert intake.frame["id"].tolist() == ["9007199254740993", "9007199254740995", "12,5"]
     assert reconstructs(intake, raw, "ids.csv", header=True)
 
 

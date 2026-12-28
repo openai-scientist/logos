@@ -37,7 +37,7 @@ class CsvSummary:
     column_names: list[str]
     #: what the file holds that a plain UTF-8 CSV would not, kept as found: ``encoding`` (when not
     #: UTF-8) and ``renamed_columns`` (each positional name given to a missing or repeated one,
-    #: with the name the header gave)
+    #: with the name the header gave); of a workbook, the ``sheet`` read and all its ``sheets``
     exceptions: dict[str, Any] = field(default_factory=dict)
 
 

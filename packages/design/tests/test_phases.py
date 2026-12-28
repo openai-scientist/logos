@@ -200,33 +200,22 @@ def _walk(record, *moves, ready=True, by="agent:a"):
             for p in PLAN.phases
         }, PLAN.current(record))  # fmt: skip
 
-    note = ""
     for to in moves:
-        note = PLAN.back_note(record, progress(), to)
         PLAN.move(record, progress(), to, by=by, summary="done", reason="to mend it")
-    return note
 
 
-def test_after_a_review_the_plan_is_mended_once_and_goes_straight_to_what_runs_again():
-    from logos_data.objects import Limitation
+def test_after_a_review_the_plan_goes_straight_to_what_runs_again():
     from logos_data.record import MemoryRecord
 
     record = MemoryRecord()
     _walk(record, "analysis", "decision")
     _walk(record, "analysis", by="user:r")
     _walk(record, "decision", "robustness", "dry_run", "lock")
-    record.append(Limitation(id="review-1", kind="design.critique", text=""))
     _walk(record, "analysis")
     _walk(record, "lock", ready=False)  # the changed plan is not rehearsed: the plan says so
     assert any("Dry run" in text for text in PLAN.carried(record))
     _walk(record, "dry_run", "lock")
     assert not any("Dry run" in text for text in PLAN.carried(record))
-    assert "nothing new came" in _walk(record, "analysis")  # told, and the move is made
-    assert PLAN.current(record) == "analysis"
-    _walk(record, "lock")
-    record.append(Limitation(id="review-2", kind="design.critique", text=""))
-    assert _walk(record, "analysis") == ""
-    _walk(record, "lock")
     assert PLAN.current(record) == "lock"
 
 

@@ -15,7 +15,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
-from logos_agent.glossary import terms_in
+from logos_data.review import answerable
 from logos_design import (
     Decisions,
     DesignError,
@@ -34,7 +34,7 @@ from logos_design.ceiling import check_pinnable
 from logos_design.critique import WAITING
 from logos_design.fill import Filled
 from logos_design.model import Protocol
-from logos_design.problems import blocking
+from logos_design.problems import Problem, blocking
 from logos_design.steps import steps
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,7 +46,8 @@ from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.projects.settings_service import effective_section
-from management.workspace import objects, plain
+from management.workspace import links, objects
+from management.workspace import review as reviews
 from management.workspace.access import workspace_in
 from management.workspace.configuration import in_use
 from management.workspace.data.store import Actor
@@ -151,7 +152,7 @@ class RunFunctionPut(BaseModel):
 
 
 class AnswerPut(BaseModel):
-    resolution: Literal["fixed", "answered", "limit"]
+    resolution: Literal["fixed", "disagree", "limit", "answered"]
     reason: str | None = Field(default=None, max_length=4000)
     base_seq: int = Field(ge=0)
 
@@ -268,21 +269,6 @@ def _refused(error: DesignError) -> APIError:
 # --- views ---------------------------------------------------------------------------------------
 
 
-def _said(protocol: Protocol, shown: Any) -> Any:
-    """``shown`` as a person reads it, the plan's own methods by their titles."""
-    return plain.say(
-        shown,
-        columns=[c.name for c in protocol.data.columns],
-        more={m.id: m.label for m in protocol.decisions.own_methods},
-    )
-
-
-def _shown(protocol: Protocol) -> dict[str, Any]:
-    """The plan, with the notes of its review in words; its hash is that of the plan itself."""
-    body = protocol.model_dump(mode="json")
-    return body | {"critique": _said(protocol, body.get("critique"))}
-
-
 async def _plan(db: AsyncSession, project_id: UUID, design: Design) -> tuple[bool, Filled | None]:
     """Whether the design stands locked, and its plan: word for word the Protocol it was locked
     with or submitted with, or the draft filled now, with the limits it would be submitted with."""
@@ -357,23 +343,17 @@ async def _view(
         "deviations": [d.model_dump(mode="json") for d in design.deviations],
         "statement": design.statement,
         "base_seq": design.last_seq,
-        "protocol": None if protocol is None else _shown(protocol),
+        "protocol": None if protocol is None else protocol.model_dump(mode="json"),
         # the plan on one page, for the person who locks it
         "brief": None
         if protocol is None
-        else (
-            page := _said(
-                protocol,
-                brief(
-                    protocol,
-                    alone=design.unasked,
-                    accepted=design.accepted,
-                    whys=design.whys,
-                    size_from=service.size_from(design),
-                ),
-            )
-        )
-        | {"terms": terms_in(page)},
+        else brief(
+            protocol,
+            alone=design.unasked,
+            accepted=design.accepted,
+            whys=design.whys,
+            size_from=service.size_from(design),
+        ),
         "problems": [p.model_dump() for p in problems],
         "submit_blockers": [p.model_dump() for p in blockers],
         "limits": list(dict.fromkeys(limits)),
@@ -399,20 +379,10 @@ async def _view(
             "budget": int(load().budgets["critique_runs"]),
         },
         "suggestions": await toolkit.suggestions_of(db, workspace.id, design.object_id),
-        "drafts": design.drafts,
         "family": await _family_light(db, workspace, design),
-        # what the critic's checks were made on: they hold for this hash
         "content_hash": None if protocol is None else dry_check.content_hash(protocol),
-        "fix_checks": _fix_checks(design, protocol),
         "steps": steps(design.status, protocol, problems, running),
     }
-
-
-def _fix_checks(design: Design, protocol: Protocol | None) -> dict[str, Any]:
-    """The critic's verdict on each item it checked, while the main part is what it read."""
-    if protocol is None or not design.verified:
-        return {}
-    return service.checks_now(design, protocol, reviewed.reading(protocol))
 
 
 async def _family_light(db: AsyncSession, workspace: Workspace, design: Design):
@@ -854,9 +824,7 @@ async def _create_from_input(
             if not await intake.still_current(
                 writes, workspace, approved.provenance, lock_source=True
             ):
-                raise APIError(
-                    409, "HANDOFF_STALE", "Publish and approve the current inputs again."
-                )
+                raise APIError(409, "HANDOFF_STALE", links.STUDY_CHANGED)
             refs = approved.refs
             source = approved.provenance["question"]
             question = inputs.question_of(doc, hid, source["id"], source["version"])
@@ -1199,7 +1167,7 @@ async def _ensure_current_handoff(db: AsyncSession, workspace: Workspace, design
     if design.handoff is not None and not await intake.still_current(
         db, workspace, design.handoff, reads=design.data.publication_id, lock_source=True
     ):
-        raise APIError(409, "HANDOFF_STALE", "Publish and approve the current inputs again.")
+        raise APIError(409, "HANDOFF_STALE", links.STUDY_CHANGED)
     await service.with_exposure(db, workspace.id, [design])  # as it stands under the lock
 
 
@@ -1590,7 +1558,7 @@ async def run_critique(
 ) -> ApiResponse[dict[str, Any]]:
     """The independent critique: a model of another family reads the Protocol alone (not the
     assistant's reasoning) and notes what it finds, once. When what makes the main number changed
-    since, it reads that change and the points still open; when nothing there changed, the plan
+    since, or an answer waits for it, it reads that change and the points still open; else the plan
     comes back as it is. With no independent model it records "not reviewed independently"."""
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
@@ -1604,37 +1572,43 @@ async def run_critique(
 
 
 async def critique_design(app_state, workspace, design, made, user_id):
-    """Have the reviewer read the plan: whole the first time, then only what changed in the main
-    part and the answers it has not read (``check_fixes``). With neither, its last reading is the
-    answer. Returns the review, or why none was made (``independent`` false)."""
-    design_id = design.object_id
-    now = reviewed.reading(made.protocol)
+    """Have the reviewer read the plan: whole the first time, then what changed in the main part,
+    the points still standing and the answers it has not read. With none of these, its last reading
+    is the answer. Returns the reading, or why none was made (``independent`` false)."""
+    now, change = reviewed.reading(made.protocol), None
+    standing = []
     if design.read is not None:
-        return await check_fixes(app_state, workspace, design_id, user_id)
+        standing = [p for p in review.points(made.protocol.critique)
+                    if str(p.id).startswith("critic:") and not p.closed]  # fmt: skip
+        unread = any(p.answer in ("fixed", "disagree") and p.closed is None for p in standing)
+        if service.read_independently(design, made.protocol, now) and not unread:
+            return {"items": [], "independent": True, "seq": design.critic["seq"]}
+        change = service.main_change(design, now)
     try:
-        found = await critic.run_critic(app_state, workspace, design_id, made.protocol, user_id)
-    except Exception as error:
-        why = await critic.gave_up(app_state, workspace.id, design_id, user_id, error)
-        found = {"items": [], "independent": False, "model": None, "reason": why}
+        found = await reviews.run(
+            app_state, workspace.id, user_id,
+            lambda: critic.read(app_state, workspace, design.object_id, made.protocol, user_id,
+                                standing, change),
+            subject=design.object_id, work=now["main_sha256"], retry=True,
+        )  # fmt: skip
+    except APIError as error:
+        if error.code != "REVIEW_LIMIT":
+            raise
+        found = {"items": [], "independent": False, "model": None, "reason": error.message}
     async with study_writes(app_state, workspace.id) as writes:
         await writes.get(Workspace, workspace.id, with_for_update=True)
-        current = await _design(writes, workspace, design_id)
+        current = await _design(writes, workspace, design.object_id)
         _ensure_editable(current)
-        if current.read is not None:  # another request had it read meanwhile
-            return current.critic
         await append_record(
             writes,
             workspace.id,
-            kind=service.CRITIQUE,
-            payload={
-                "summary": "Independent review of the plan.",
-                **found,
-                **now,
-            },
+            # another request may have had it read meanwhile
+            kind=service.CRITIQUE if current.read is None else service.VERIFIED,
+            payload={"summary": "Independent review of the plan.", **found, **now},
             actor_kind="agent" if found["independent"] else "user",
             actor_user_id=user_id,
             actor_label=f"critic:{found['model']}" if found.get("model") else None,
-            object_id=design_id,
+            object_id=design.object_id,
             object_kind=KIND,
         )
     return found
@@ -1661,7 +1635,11 @@ async def answer_critique(
     item = items.get(item_id)
     if item is None:
         raise APIError(404, "NOT_FOUND", "No such critique item on this version")
-    found = review.answer_problems(item, body.resolution, body.reason)
+    found = review.answer_problems(item, body.resolution)
+    try:
+        answerable(review.points(made.protocol.critique), item_id, body.resolution, by_agent=False)
+    except ValueError as error:
+        found.append(Problem(code="POINT_NOT_OPEN", field=item_id, message=str(error)))
     if found:
         raise APIError(
             422,
@@ -1697,115 +1675,6 @@ async def answer_critique(
             "so the conclusion carries it.",
         }
     return ok(recorded)
-
-
-@router.post("/designs/{design_id}/critique/verify", response_model=ApiResponse[dict[str, Any]])
-async def verify_critique_fixes(
-    project_id: UUID,
-    workspace_id: UUID,
-    design_id: str,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """The critic reads the plan as it is now and says, for each of its items the researcher
-    marked fixed, whether the plan addresses it; the answer holds until the main part changes."""
-    return await run_critique(project_id, workspace_id, design_id, request, principal, db)
-
-
-async def check_fixes(app_state, workspace: Workspace, design_id: str, user_id: UUID) -> dict:
-    """Ask the reviewer whether the plan as it is now settles the points answered as fixed or with
-    evidence, and record what it says: an answer alone settles none, whoever gave it. When what
-    makes the main number changed since it last read the plan, the same check reads that difference
-    too, with every point of the review: it takes the place of a second review. With nothing new
-    to read, its last check is the answer."""
-    async with study_reads(app_state, workspace.id) as reads:
-        design = await _design(reads, workspace, design_id)
-        made = _filled_or_refused(design)
-    now = reviewed.reading(made.protocol)
-    moved = design.read is not None and not service.read_independently(
-        design, made.protocol, now
-    )  # fmt: skip
-    before = design.verified or {}
-    valid = service.checks_now(design, made.protocol, now)
-    asked, answers = [], {}
-    for item in (design.critic or {}).get("items", []):
-        answer = design.answers.get(item["id"])
-        given = (answer or {}).get("resolution") or "none given"
-        if not moved and given not in ("fixed", "answered"):
-            continue
-        said = review.text_hash(service.answer_text(answer))
-        earlier = before.get("checks", {}).get(item["id"]) or {}
-        same = before.get("answers", {}).get(item["id"]) == said
-        if not moved and same and item["id"] in valid and earlier.get("resolved"):
-            continue  # settled with this very answer
-        answers[item["id"]] = said
-        asked.append(
-            {
-                "id": item["id"],
-                "text": item["text"],
-                "answer": given,
-                "reason": (answer or {}).get("reason") or "",
-                # a verdict that found a point settled is shown again, so a re-check overturns it
-                # only when the plan changed where it pointed (live run v5: the same fix flipped
-                # between two checks)
-                "earlier": earlier if earlier.get("resolved") else None,
-            }
-        )
-    if not asked and not moved:
-        stands = {"seq": (design.critic or {}).get("seq")}
-        return {"items": [], "independent": True, **stands, **before, "checks": valid}
-    try:
-        found = await critic.verify_fixes(
-            app_state, workspace, design_id, made.protocol, asked, user_id,
-            change=service.main_change(design, now) if moved else None,
-        )  # fmt: skip
-    except Exception as error:
-        why = await critic.gave_up(app_state, workspace.id, design_id, user_id, error)
-        found = {"checks": {}, "items": [], "independent": False, "model": None, "reason": why}
-    content = dry_check.content_hash(made.protocol)
-    if not found["independent"]:
-        # a repair nobody could read goes with the plan as a limitation, but not one the reviewer
-        # read in this very plan and found not repaired
-        earlier = before.get("checks", {})
-        read = valid if (before.get("content_hash") or before.get("plan_hash")) == content else {}
-        found["checks"] = {
-            i["id"]: {
-                "resolved": None,
-                "why": review.REFUSED_BEFORE
-                if earlier.get(i["id"], {}).get("resolved") is False
-                or earlier.get(i["id"], {}).get("why") == review.REFUSED_BEFORE
-                else review.UNCHECKED,
-            }
-            for i in asked
-            if i["answer"] == "fixed" and read.get(i["id"], {}).get("resolved") is not False
-        }  # fmt: skip
-    if not moved:
-        found["checks"] = {**valid, **found["checks"]}
-        answers = {**before.get("answers", {}), **answers}
-    async with study_writes(app_state, workspace.id) as writes:
-        await append_record(
-            writes,
-            workspace.id,
-            kind=service.VERIFIED,
-            payload={
-                "summary": "The reviewer did not read it: its repairs go unchecked."
-                if not found["independent"]
-                else "The reviewer read what changed since the review."
-                if moved
-                else "The reviewer checked what was repaired.",
-                "content_hash": content,
-                "answers": answers,
-                **found,
-                **(now if moved else {"main_sha256": now["main_sha256"]}),
-            },
-            actor_kind="agent" if found["independent"] else "platform",
-            actor_user_id=user_id,
-            actor_label=f"critic:{found['model']}" if found.get("model") else None,
-            object_id=design_id,
-            object_kind=KIND,
-        )
-    return found
 
 
 # --- exports ----------------------------------------------------------------

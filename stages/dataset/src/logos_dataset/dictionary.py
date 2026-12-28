@@ -469,7 +469,7 @@ def search_document(
 # ---- what a document says --------------------------------------------------------------------
 
 #: The finding kinds that ask what a value of a column stands for.
-CODE_FINDINGS = ("end_code", "zero_at_end", "missing_word")
+CODE_FINDINGS = ("end_code", "missing_word")
 
 
 def extracts(record: StudyRecord) -> list[DocumentExtract]:

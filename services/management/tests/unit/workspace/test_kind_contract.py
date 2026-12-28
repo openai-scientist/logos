@@ -50,8 +50,8 @@ def test_the_kernel_reads_state_readiness_and_the_agent_text_the_same_way(name):
 
 #: Where each kind's agent tools are defined.
 TOOL_SOURCES = {"data": "data", "question": "question", "execution": "execution"}
-#: The kernel's tools a phase may own in any kind: the final review a Run hands on through.
-SHARED_TOOLS = ("final_review.py",)
+#: The kernel's tools a phase may own in any kind: the review a Run hands on through.
+SHARED_TOOLS = ("review.py",)
 
 
 def _tool_names(name: str) -> set[str]:

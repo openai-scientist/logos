@@ -42,6 +42,7 @@ import pandas as pd
 
 from logos_data.kinds import words
 from logos_data.objects import (
+    NO_REASON,
     CleanVersion,
     ColumnMeaning,
     Constraint,
@@ -142,7 +143,7 @@ DATE_ORDER_ASSUMED = "date_order_not_confirmed"
 #: The kind of the limitation a decision to keep a finding's columns as they are writes.
 KEPT_AS_IS = "kept_as_is"
 #: Findings about whole rows: the columns they list say how the rows were compared.
-ROW_FINDINGS = frozenset({"exact_duplicates", "multivariate_outlier"})
+ROW_FINDINGS = frozenset({"exact_duplicates"})
 #: The limitation of an outcome declared after code ran on a table that held it.
 LATE_OUTCOME = "outcome_read_before_declared"
 LATE_LOOK = "late_outcome"
@@ -1318,13 +1319,12 @@ class Cleaning:
         step = self.step(step_id)
         if step.state not in ("proposed", "approved"):
             raise CleaningError(f"this step is {step.state}: nothing to reject")
-        if not reason.strip():
-            raise CleaningError("a rejection needs a reason")
         if step.state == "approved":
             needing = set(self.failing(without=step.id)) - set(self.failing())
             if needing:
                 raise CleaningError(f"reject first what needs this step: {', '.join(needing)}")
-        return self._put(_reviewed(step, state="rejected", reviewer=reviewer, review_reason=reason))
+        why = reason.strip() or NO_REASON
+        return self._put(_reviewed(step, state="rejected", reviewer=reviewer, review_reason=why))
 
     # ---- comparing two versions ------------------------------------------------------------
 

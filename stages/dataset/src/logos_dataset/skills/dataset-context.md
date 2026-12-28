@@ -20,17 +20,15 @@ the data or confirm your conclusion. Ask for context, not technical classificati
 
 ## What to ask
 
-Read first, then ask only what is left and changes the work, as your own reading: "I take one row
-to be one visit, because the same patient comes back on later dates. Is that right?" Whoever holds
+Read first, then ask only what is left and changes the work, as your own reading. Whoever holds
 the data can say where it came from, what one row is, what they want to learn, and whether a
 document came with it. The domain, the type of a variable and why values are missing are your
 conclusions to draw. What nobody confirms stands as your assumption: say how sure you are.
 
 ## The datasheet
 
-Following Datasheets for Datasets (Gebru et al. 2021), answer each, or write `unknown`:
-creator, purpose, funding, unit_of_observation, sampling, collection, time_and_place,
-intended_uses.
+`datasheet` follows Datasheets for Datasets (Gebru et al. 2021): what the sources do not answer is
+left out and stands as `unknown`.
 
 ## How to settle it
 
@@ -42,14 +40,12 @@ intended_uses.
   settled: work goes on, and the uncertainty is written where it matters.
 - The researcher may correct it at any time; a correction is a new version and what rested on the
   old one goes stale.
-- What stays open after you searched (`unknowns`), each with what it implies: an
-  `uncertain` context names one at least.
+- What stays open after you searched (`unknowns`), each with what it implies.
 
 ## Understanding, topic by topic
 
-The context is settled once you concluded on every topic (`understanding`): `domain`,
-`environment` (the setting the rows come from: the institution, the market, the system),
-`entity` (what the rows describe), `observation_unit` (what one row is), `data_generation` (how
+What the later stages read (`understanding`): `domain`, `environment` (the setting the rows come
+from: the institution, the market, the system), `entity` (what the rows describe), `observation_unit` (what one row is), `data_generation` (how
 the values came to be: a survey, a log, a sensor, a form), `attribute_semantics` (what the columns
 mean, quoting the codebook), `provenance` (who holds it, from where, through what hands) and
 `potential_problems` (the questions the data could answer, and those it could not). Each item
@@ -61,7 +57,7 @@ made; say what the gap changes.
 
 `history` is apart from how clean the data looks. `raw` needs a document or the researcher saying
 the file is the source as collected: a column with no trace of processing proves nothing.
-`cleaned` names each operation done before it came (`prior_processing`), with its evidence.
+`cleaned` rests on such words, or on the operations done before it came (`prior_processing`).
 Otherwise it is `unknown`, and the next stage reads it so.
 
 ## Valid ranges from the context
@@ -76,10 +72,8 @@ the range did not foresee, a code) for the decision that follows.
 
 ## Rows in another unit
 
-`unit_scale` names rows of a measure that sit a power of ten away from the rest and, divided by
-it, land in the middle of the rest: grams among kilograms, thousands among units. That is a
-measurement of the rows, not a guess: the factor is `power`, and `bound` lies between the two
-groups. Check it in the sandbox (the rows past the bound, divided by the factor, fall among the
+A `unit_scale` finding is a measurement of the rows, not a guess: the factor is `power`, and
+`bound` lies between the two groups. Check it in the sandbox (the rows past the bound, divided by the factor, fall among the
 others); then the repair is `convert_units` on the column with `factor` 1/`power` and `above` (or
 `below`) the bound. A rate that is truly that far apart reads as a real value only with a source
 that says so.

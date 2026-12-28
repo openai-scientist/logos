@@ -422,7 +422,7 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
     assert same.kind == "same" and same.why
 
 
-def _contents(family_run, question=None, sources=None):
+def _contents(family_run, question=None, sources=None, **more):
     from logos_execution.results import Result
 
     protocols, members = family_run
@@ -436,6 +436,7 @@ def _contents(family_run, question=None, sources=None):
             for m in members
         },
         readings=read_family(members),
+        **more,
     )
     sources = sources or contents.Sources(
         question=question, question_why=None if question else "typed_in", data_why="not_published"
@@ -503,6 +504,14 @@ def test_the_contents_carry_the_persons_own_words_and_their_size_with_its_unit(f
     found = _contents(family_run, sources=contents.Sources(question=doc, person=kept))
     assert found["person"] == kept
     assert found["question"]["hypotheses"][0]["smallest_difference"] == size
+
+
+def test_a_conclusion_stays_as_written_and_the_ids_in_it_are_named_beside(family_run):
+    doc = {"question": {"id": "q", "text": "?"}, "hypotheses": [{"id": "hyp-1"}, {"id": "hyp-12"}]}
+    said = {"H1": "As hyp-12 says, video pays."}
+    found = _contents(family_run, sources=contents.Sources(question=doc), conclusions=said)
+    assert found["conclusions"] == said
+    assert found["named_in_conclusions"] == {"H1": {"hyp-12": "hypothesis 2"}}
 
 
 def test_the_contents_carry_the_text_of_a_cleaning_step_written_as_code(family_run):

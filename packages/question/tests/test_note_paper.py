@@ -3,7 +3,7 @@
 import pytest
 
 from logos_data.record import MemoryRecord
-from logos_question import review
+from logos_question import studies
 from logos_question.literature import screening, work
 from logos_question.literature.note import PaperAppraisal, PaperFinding, PaperNote
 from logos_question.literature.note import note_paper as write
@@ -26,9 +26,9 @@ def note_paper(record, *, by=BY, **fields):
 
 def _record():
     record = MemoryRecord()
-    review.write_protocol(record, include=["students"], exclude=["no grades"], by="person:t",
+    studies.write_protocol(record, include=["students"], exclude=["no grades"], by="person:t",
                           staged=True, kind="scoping")  # fmt: skip
-    review.log_search(record, queries=["students"], found=3, errors=[], by="person:t", records=[
+    studies.log_search(record, queries=["students"], found=3, errors=[], by="person:t", records=[
         FoundPaper(id=i, title=i, abstract="Working students had lower grades.")
         for i in ("p1", "p2", "p3")
     ])  # fmt: skip
@@ -64,7 +64,7 @@ def test_a_paper_read_in_full_and_kept_is_screened_carded_extracted_and_appraise
     assert _rounds(record, "p1") == {"title": "pass", "abstract": "pass", "full_text": "pass"}
     (finding,) = record.items(EvidenceFinding)
     assert finding.evidence_depth == "full_text" and made["card"] == finding.card
-    assert review.appraisals(record)[finding.card].design == "cohort"
+    assert studies.appraisals(record)[finding.card].design == "cohort"
 
 
 def test_a_paper_set_aside_after_its_abstract_leaves_the_title_round_pending():
@@ -92,7 +92,7 @@ def test_a_criterion_that_is_no_line_yet_is_added_to_the_criteria_and_an_unknown
     note_paper(record, paper_id="p2", keep=True, reason="students")
     made = note_paper(record, paper_id="p3", keep=False, reason="r", criterion="not in English")
     assert made["criterion"] == "exclude_2"
-    assert review.protocol(record).exclude == ["no grades", "not in English"]
+    assert studies.protocol(record).exclude == ["no grades", "not in English"]
     assert _rounds(record, "p2")["abstract"] == "pass", "a line added sets no decision aside"
     with pytest.raises(ValueError, match="exclude_2"):
         note_paper(record, paper_id="p3", keep=False, reason="r", criterion="exclude_9")
@@ -103,15 +103,15 @@ def test_a_reason_given_with_no_line_stays_on_its_paper_and_changes_no_criteria(
     made = note_paper(record, paper_id="p2", keep=False, reason="an opinion piece with no data")
     assert made["criterion"] == "" and record.count(Protocol) == 1
     assert work.progress(record)["coverage"]["relevance"]["excluded_by_protocol"] == 1
-    assert review.prisma(record)["excluded_by_reason"] == {"an opinion piece with no data": 1}
+    assert studies.prisma(record)["excluded_by_reason"] == {"an opinion piece with no data": 1}
 
 
 def test_a_paper_is_decided_before_any_criteria_and_one_set_aside_early_can_come_back():
     record = MemoryRecord()
-    review.log_search(record, queries=["q"], found=1, errors=[], by=BY,
+    studies.log_search(record, queries=["q"], found=1, errors=[], by=BY,
                       records=[FoundPaper(id="p", title="p", abstract="Grades fell.")])  # fmt: skip
     note_paper(record, paper_id="p", keep=False, read="title", reason="not about students")
-    assert review.statuses(record)["p"] == "excluded"
+    assert studies.statuses(record)["p"] == "excluded"
     note_paper(record, paper_id="p", keep=True, reason="its abstract is about students")
     assert _rounds(record, "p") == {"title": "pass", "abstract": "pass"}
 
@@ -135,6 +135,6 @@ def test_a_paper_with_nothing_usable_for_the_question_says_why():
 def test_a_text_fetched_ahead_and_not_opened_is_no_ground_for_a_full_text_decision():
     record = MemoryRecord()
     record.append(FullText(paper="p", url="u", text="Results", by="agent:a", ahead=True))
-    assert "p" in review.fetched_texts(record) and "p" not in review.full_texts(record)
+    assert "p" in studies.fetched_texts(record) and "p" not in studies.full_texts(record)
     record.append(FullText(paper="p", url="u", text="Results", by="agent:a"))
-    assert review.full_texts(record)["p"].text == "Results"
+    assert studies.full_texts(record)["p"].text == "Results"

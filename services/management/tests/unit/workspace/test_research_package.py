@@ -4,7 +4,6 @@ does not carry, and one broken stage leaves the rest."""
 
 from __future__ import annotations
 
-import io
 import zipfile
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -12,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from management.workspace import research
+from management.workspace.execution.results import listed
 
 
 def _ws(kind: str, day: int = 1, name: str | None = None):
@@ -332,6 +332,12 @@ async def test_a_stage_file_that_holds_rows_or_does_not_say_never_goes_in_the_zi
     assert all(f["available"] is False for f in offered if f.get("inside"))
 
 
+def test_the_research_package_goes_in_the_zip_with_the_rows_it_holds():
+    made = {"execution": _made()}
+    made["execution"]["overview"]["take_away"] = listed()
+    assert research._offered(made, "execution", "research-package.zip")["available"] is True
+
+
 def test_the_cache_keeps_a_bounded_number_of_projects(monkeypatch):
     monkeypatch.setattr(research, "_CACHE", {})
     for n in range(research.KEPT + 5):
@@ -345,7 +351,7 @@ def test_the_zip_holds_each_stage_and_the_rerunnable_packages_or_why_not():
     page = research.build(chosen, {}, made)
     extra = {"workspaces/execution/research-package.zip": b"PK..",
              "workspaces/data/notebook.ipynb": "no Dataset results yet"}  # fmt: skip
-    z = zipfile.ZipFile(io.BytesIO(research.file(page, made, "research.zip", extra)))
+    z = zipfile.ZipFile(research.file(page, made, "research.zip", extra))
     names = set(z.namelist())
     assert {"research.json", "report.md", "columns.csv", "SHA256SUMS",
             "workspaces/question/results.json",

@@ -18,7 +18,7 @@ from logos_design.parts import UNADJUSTED, drawn
 from logos_execution.contents import earlier_studies
 from logos_execution.forks import agrees, apart, contradicts
 from logos_execution.measured import LEFT
-from logos_execution.report import _limit
+from logos_execution.report import _limit, _point
 from logos_execution.words import Scale, exact, left_open, number, range_of, verdict
 
 TIMING = "Nobody said for sure when this was measured; it is taken as known before the outcome: {}"
@@ -224,9 +224,13 @@ def _run(found: dict, a: dict) -> dict:
                  if (c["design"], c["part"]) == (a["design"], a["part"])), {})  # fmt: skip
 
 
+def _steps(run: dict) -> list[dict]:
+    return [s for s in run.get("flow") or [] if s["step"] in LEFT]
+
+
 def _count(run: dict) -> str | None:
     """The rows of this look, and where each went: the numbers add up."""
-    steps = [s for s in run.get("flow") or [] if s["step"] in LEFT]
+    steps = _steps(run)
     if not steps or run.get("scope_rows") is None:
         return None
     used = steps[-1]["rows"]
@@ -282,9 +286,10 @@ def _rows(found: dict, design: dict) -> dict[str, int | None]:
 
 
 def _at_rows(found: dict, design: dict, said: str) -> list[str]:
-    """How many rows the first look and the final check each read, in words."""
-    rows = _rows(found, design)
-    return [said.format(rows[k]) if rows.get(k) else "" for k in ("development", "sealed")]
+    """How many rows the first look and the final check each analysed, in words."""
+    runs = [_run(found, design | {"part": k}) for k in ("development", "sealed")]
+    rows = [steps[-1]["rows"] if (steps := _steps(r)) else r.get("scope_rows") for r in runs]
+    return [said.format(n) if n else "" for n in rows]
 
 
 def _odd(found: dict, design: dict, s: Scale) -> list[str]:
@@ -360,7 +365,7 @@ def _sure(found: dict, a: dict, design: dict, s: Scale, results: list[dict]) -> 
         out.append(counted)
     units = next((r.get("units") for r in found["results"] if r["design"] == a["design"]
                   and r["part"] == a["part"] and r.get("units")), None)  # fmt: skip
-    steps = [x for x in run.get("flow") or [] if x["step"] in LEFT]
+    steps = _steps(run)
     if units and steps and units < steps[-1]["rows"]:
         out.append(
             f"The rows depend on each other: {units:,} separate cases (or stretches of time) stand "
@@ -548,6 +553,39 @@ def _data(found: dict) -> list[str]:
     return steps or ["Nothing was changed."]
 
 
+def _enclosed(table: dict) -> list[str]:
+    """What whoever passes the package on must know: it holds every row, and whose data."""
+    if not table.get("file"):
+        return [f"The cleaned table is not in this package: {table['why']}."]
+
+    def names(columns: list[str]) -> str:
+        return ", ".join(f"`{c}`" for c in columns)
+
+    personal, unread, blank = table["personal"], table["unread"], table["blank"]
+    out = [f"**This package holds every row of the cleaned table**: {table['rows']:,} rows and "
+           f"{table['columns']:,} columns, in `{table['file']}`. Whoever you pass it on to can "
+           "read them all."]  # fmt: skip
+    if personal:
+        out.append(f"Columns that hold personal data: {names(personal)}.")
+    if len(unread) == table["columns"]:
+        out.append("Nobody has read the column names to say which hold personal data, so any "
+                   "column may.")  # fmt: skip
+    elif unread:
+        out.append(f"Nobody has said whether these hold personal data: {names(unread)}.")
+    elif not personal:
+        out.append("No column was named as holding personal data.")
+    if blank:
+        out.append(f"{blank['rows']:,} rows were kept aside for a final check and are not known "
+                   "to be opened: there, the columns known to say the outcome, or written by code "
+                   f"that could read such a column, are left blank: {names(blank['columns'])}. "
+                   "Columns made in a file that was joined in are not traced.")  # fmt: skip
+        if blank["timing_open"]:
+            out.append("Columns whose timing is still open are not blanked: "
+                       f"{names(blank['timing_open'])}.")  # fmt: skip
+        out.append("After the kept rows are opened and read, assemble the package again.")
+    return out
+
+
 def _used(design: dict) -> list[str]:
     """The columns the answer of a design is read from."""
     groups = design.get("groups") or {}
@@ -560,11 +598,10 @@ def _used(design: dict) -> list[str]:
 def _limits(found: dict, designs: list[dict]) -> list[str]:
     """The doubts that bear on the answer: whether somebody independent read the work, every limit
     of the columns it uses or of the whole table, every threat and rival no check above answers,
-    and what the last independent review still holds against it. How many others the appendix
-    has."""
+    and what the independent review still holds against it. How many others the appendix has."""
     used = {c for d in designs for c in _used(d)}
     q = (found.get("question") or {}).get("question") or {}
-    told, others = [], []
+    told, others, points = [], [], []
     for x in found.get("limitations") or []:
         text = str(x.get("text") or "").removeprefix("critique: ")
         columns = x.get("columns") or []
@@ -573,6 +610,8 @@ def _limits(found: dict, designs: list[dict]) -> list[str]:
             continue  # said before the number
         if x["source"] == "review" and x.get("kind") or text.startswith(NOT_INDEPENDENT):
             told.append(_limit(x))
+        elif x["source"] == "review":
+            points.append(_point(x))
         elif x["source"] == "data" and (mine or not columns):
             told.append(TIMING.format(", ".join(mine)) if x.get("kind") == "timing_open" else text)
         else:
@@ -583,15 +622,12 @@ def _limits(found: dict, designs: list[dict]) -> list[str]:
         rivals = _rivals(d)
         answered = {t for k, t in rivals.items() if k in ran}
         told += [t for t in (*threats, *rivals.values()) if t not in answered]
-    done = [x for x in found.get("reviews") or [] if x["state"] == "done"]
-    points = [p for x in done[-1:] for p in x["points"] if not p["taken_up_by"]]
-    here = {p["text"] for p in points}
     out = [f"- {_sentence(x)}" for x in dict.fromkeys(told) if x]
-    if more := len({_limit(x) for x in others if x["text"] not in here}):
+    if more := len({_limit(x) for x in others}):
         out.append(f"- {more} more: see Limitations in the appendix.")
     if points:
-        out += ["", "In the independent reviewer's opinion, still open (in full in the appendix):"]
-        out += ["", *(f"- {_sentence(f"{p['on']}: {p['text']}")}" for p in points)]
+        out += ["", "What the independent reviewer noted and did not close:", ""]
+        out += [f"- {p}" for p in points]
     return out
 
 
@@ -697,6 +733,8 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
             path = FIGURE.format("" if i == 1 else f"-{i}")
             files[path] = drawn.encode("utf-8")
             out += [f"![The result, each look and each planned check on one scale]({path})", ""]
+    if table := (found.get("data") or {}).get("table"):
+        out += ["## The data in this package", "", " ".join(_enclosed(table)), ""]
     out += ["## What was changed in the data", "", *_data(found), ""]
     if limits := _limits(found, [designs[a["design"]] for a in answers]):
         out += ["## What could change this answer", "", *limits, ""]
@@ -712,7 +750,11 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
                          "exploration": " It is a lead."}.get(a["level"], "")  # fmt: skip
                 out += [f"Beside these words, what the results say: {said[a["design"]]}{level}", ""]
         if wrong := (found.get("numbers_not_in_results") or {}).get(member):
-            out += [f"No result here gives {', '.join(wrong)}: check it before you use it.", ""]
+            out += [f"Not found among this study's results: {', '.join(wrong)}. If it is meant "
+                    "as a result, check it.", ""]  # fmt: skip
+        if named := (found.get("named_in_conclusions") or {}).get(member):
+            out += ["In these words, " + ", ".join(f"{i} is {n}" for i, n in named.items()) + ".",
+                    ""]  # fmt: skip
     if not theirs:
         out += ["Not written yet.", ""]
     if step := _next(answers):

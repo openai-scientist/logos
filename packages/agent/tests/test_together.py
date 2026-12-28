@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from logos_agent import CellDisclosure, MemoryRecord, PhaseNow, Role, Runtime, tool
-from logos_agent.runtime import TOGETHER
+from logos_agent.runtime import BUDGET_SPENT, TOGETHER
 
 WROTE: list[str] = []
 
@@ -78,6 +79,20 @@ async def test_a_group_keeps_the_phase_and_the_budget():
     assert {e["phase"] for e in record.entries if e["type"] == "tool.started"} == {"frame"}
     _, record, sent, _ = await _run([("count_rows", {"group": "a"})], budget=lambda: True)
     assert "alone" in sent and not [e for e in record.entries if e["type"] == "tool.started"]
+
+
+@pytest.mark.parametrize("role", [Role.CRITIC, Role.READER])
+async def test_a_spent_budget_refuses_who_nobody_can_answer_and_never_pauses_them(role):
+    group = {"tool": "count_rows", "why": "", "arguments": '{"group": "a"}'}
+    calls = [function_call("count_rows", {"group": "a"}, call_id="c1")]
+    if role == Role.READER:
+        calls.append(function_call(TOGETHER, {"calls": [group]}, call_id="c2"))
+    model, record = ScriptedModel([calls, [assistant_message("what I have")]]), MemoryRecord()
+    done = await _runtime(model, record, role=role, budget=lambda: True).run("go")
+    assert (done.status, done.output) == ("incomplete", "what I have")
+    ends = [e for e in record.entries if e["type"] == "tool.finished"]
+    assert len(ends) == len(calls) and {e["refusal"] for e in ends} == {BUDGET_SPENT}
+    assert not [e for e in record.entries if e["type"] == "approval.requested"]
 
 
 def test_only_the_assistant_groups_its_calls():

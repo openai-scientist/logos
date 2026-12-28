@@ -1,5 +1,5 @@
 """What holds when the work of a Workspace overlaps: approvals and turns sent twice at once,
-the evidence that lets a value change run in auto mode, a resume that fails, the claim after an
+the evidence that lets a value change run in auto mode, a resume that fails, the label after an
 input is unpinned, stale marks given twice, and stale marks reaching another Study."""
 
 import asyncio
@@ -285,7 +285,9 @@ async def test_a_session_whose_turn_never_started_is_not_busy_for_ever(harness, 
         assert (await session_row(harness, sess["id"])).status == "idle"
 
 
-async def test_an_unpinned_external_source_still_lowers_the_claim(harness: Harness):
+async def test_an_object_of_an_external_source_keeps_its_label_once_unpinned(
+    harness: Harness,
+):
     async with harness.client() as client:
         s = await study(
             harness,
@@ -324,25 +326,6 @@ async def test_an_unpinned_external_source_still_lowers_the_claim(harness: Harne
     rows = await records(harness, ws["id"])
     (made,) = [r for r in rows if r.object_id == built["id"] and r.kind == "object.committed"]
     assert made.labels == [objects.EXTERNAL]
-    (done,) = [r for r in rows if r.kind == "message.done"]
-    assert done.payload["claim"] == "exploratory"
-
-
-async def test_an_external_label_written_before_the_core_spoke_english_still_counts(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s)
-    async with study_writes(harness.app.state) as db:
-        row = await db.get(Workspace, UUID(ws["id"]))
-        await objects.create_object(
-            db, row, object_kind="finding", data={"n": 1}, status="committed",
-            actor_kind="agent", actor_user_id=None, labels=["nguồn ngoài, chưa kiểm"],
-        )  # fmt: skip
-    async with study_reads(harness.app.state) as db:
-        assert await objects.labelled(db, UUID(ws["id"]), *objects.EXTERNAL_LABELS)
-        assert not await objects.labelled(db, UUID(ws["id"]), "another label")
 
 
 async def test_an_object_is_marked_stale_once_for_an_input_replaced_twice(harness: Harness):

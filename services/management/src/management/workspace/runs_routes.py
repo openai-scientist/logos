@@ -297,8 +297,7 @@ async def finish_run(
 ) -> ApiResponse[dict[str, Any]]:
     """Its outputs and metrics are frozen with it. Refused for a finished Run (409
     ``RUN_FINISHED``), while a turn runs, or waits and the Run is to end completed
-    (409 ``RUN_BUSY``), and without a reason for a Run that does not end completed (422
-    ``REASON_REQUIRED``)."""
+    (409 ``RUN_BUSY``); one that ends without its reason says so."""
     await _contributes(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     # a kind whose review gates its completion hands on once, through the review and handoff

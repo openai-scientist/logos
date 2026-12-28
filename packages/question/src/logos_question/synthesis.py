@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from logos_data.reads import quoted
 from logos_data.record import StudyRecord
-from logos_question import cards, evidence_comparison, hypothesis_candidates, review
+from logos_question import cards, evidence_comparison, hypothesis_candidates, studies
 from logos_question.literature import screening
 from logos_question.objects import (
     Bearing,
@@ -31,7 +31,7 @@ def group_reports(
     by: str,
 ) -> StudyGroup:
     ids = sorted(set(reports))
-    if len(ids) < 2 or set(ids) - review.found(record).keys():
+    if len(ids) < 2 or set(ids) - studies.found(record).keys():
         raise ValueError("Identify two or more reports held in this review.")
     joined = [g for g in current_groups(record) if set(ids).intersection(g.reports)]
     ids = sorted({*ids, *(r for g in joined for r in g.reports)})
@@ -58,7 +58,7 @@ def _save_finding(record: StudyRecord, finding: EvidenceFinding) -> EvidenceFind
 
 def source_text_and_version(record: StudyRecord, paper: FoundPaper, depth: str) -> tuple[str, str]:
     if depth == "full_text":
-        full = review.full_texts(record).get(paper.id)
+        full = studies.full_texts(record).get(paper.id)
         return (full.text, full.id) if full else ("", "")
     for search in record.items(SearchRun):
         if any(p.id == paper.id and p.abstract == paper.abstract for p in search.records):
@@ -78,8 +78,8 @@ def extract(
 ) -> EvidenceFinding:
     """Check a passage and save a finding while reading the paper. ``bears_on``: what its results
     show for the candidate answers it speaks to, each with the passage."""
-    protocol = review.protocol(record)
-    paper = review.found(record).get(paper_id)
+    protocol = studies.protocol(record)
+    paper = studies.found(record).get(paper_id)
     if protocol is None or not protocol.staged or paper is None:
         raise ValueError(f"no search of this review found {paper_id}")
     decisions = screening.decisions(record)
@@ -104,7 +104,7 @@ def extract(
     if source is None:
         selection = decisions[(paper_id, eligible)]
         criterion = screening.lines(record).get((selection.protocol_id, selection.criterion), "")
-        source = review.screen(
+        source = studies.screen(
             record,
             cards.card(
                 paper, included=True, reason=selection.reason, by=draft.by, quote=quote, text=text,
@@ -140,7 +140,7 @@ def matrix(record: StudyRecord) -> dict[str, Any]:
     """Every finding of a kept study with the study it is of; which ones speak of the same thing
     is said by a comparison, never worked out from their words."""
     sources = {c.id: c for c in cards.citable(record)}
-    appraisal = review.appraisals(record)
+    appraisal = studies.appraisals(record)
     groups = {report: group.id for group in record.items(StudyGroup) for report in group.reports}
     rows, stale = [], []
     for item in record.items(EvidenceFinding):
@@ -196,7 +196,7 @@ def gap_news(record: StudyRecord, gap: Gap) -> str:
     so it is said, never a reason the gap no longer stands."""
     if gap.justification is None:
         return ""
-    seen, rules = set(gap.corpus), review.protocol(record)
+    seen, rules = set(gap.corpus), studies.protocol(record)
     added = [
         c.id
         for c in cards.current(record)

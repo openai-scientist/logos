@@ -27,7 +27,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from logos_data.review import ReviewFinding
+from logos_data.review import Point, counts
 from logos_design import survey
 from logos_design.check import worst
 from logos_design.model import FigurePlan, Protocol, TablePlan
@@ -38,7 +38,7 @@ from logos_design.standard import standard_of
 from logos_execution.answer import answers, widened
 from logos_execution.decide import COMPARISON, read_as
 from logos_execution.family import Reading
-from logos_execution.forks import ForkReading, variants
+from logos_execution.forks import ForkReading, name_of, variants
 from logos_execution.ids import Reader
 from logos_execution.label import Deviation
 from logos_execution.reporting import checklist
@@ -102,15 +102,15 @@ class Work:
     #: the numbers of a conclusion that no result gives, by hypothesis
     unmatched: dict[str, list[str]] = field(default_factory=dict)
     drafts: dict[str, str] = field(default_factory=dict)
-    #: every independent review, in order; a point has an ``id`` (``review_rounds``)
+    #: every independent review, in order, with the ids of the ``points`` it made
     reviews: list[dict[str, Any]] = field(default_factory=list)
     #: the last record that changed the main part of the work: a review covers it when it read
     #: up to there
     main: int = 0
     #: the hypotheses whose conclusion the researcher wrote again after the last review
     rewritten: list[str] = field(default_factory=list)
-    #: what took up a review's point: ``{point, by: analysis | draft, ref}``
-    answers: list[dict[str, Any]] = field(default_factory=list)
+    #: every point of the reviews as it stands, by id
+    points: dict[str, Point] = field(default_factory=dict)
     #: each result set beside a paper: ``{member, paper, relation, why}``
     literature: list[dict[str, Any]] = field(default_factory=list)
     requests: list[dict[str, Any]] = field(default_factory=list)
@@ -505,7 +505,7 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         "rivals": [x.model_dump(mode="json") for x in p.rivals],
         "received": [x.model_dump(mode="json") for x in p.received],
         "if_then": [x.model_dump(mode="json") for x in p.if_then],
-        "forks": [x.model_dump(mode="json") for x in p.forks],
+        "forks": [x.model_dump(mode="json") | {"name": name_of(x)} for x in p.forks],
         "diagnosis": None
         if dg is None
         else {
@@ -1196,44 +1196,14 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
 # ---- beside the plan ----------------------------------------------------------------------------
 
 
-def review_points(
-    reviews: list[dict[str, Any]], answers: list[dict[str, Any]]
-) -> list[ReviewFinding]:
-    """The points of every review, each settled once an analysis or a draft named it. None names
-    an integrity rule: an open one is a limitation of the package, never a stop."""
-    taken = {a["point"] for a in answers}
-    return [
-        ReviewFinding(
-            index=pt["id"],
-            text=pt["text"],
-            evidence=pt.get("evidence") or [],
-            outcome="fixed" if pt["id"] in taken else None,
-        )
-        for x in reviews
-        for pt in x.get("points") or []
-    ]
-
-
 def review_rounds(work: Work) -> list[dict[str, Any]]:
-    """Each review with its points, and what took each one up since; none: the point is open."""
+    """Each review with its points as they stand now (``logos_data.review.Point``)."""
     return [
         {
             **{k: x.get(k) for k in ("state", "model", "reason", "seq")},
             "covers_current_work": x.get("state") == "done"
             and (x.get("read_to") or 0) >= work.main,
-            "points": [
-                {
-                    **{k: pt.get(k) for k in ("id", "on", "text", "evidence")},
-                    # an older point does not say what it asks for
-                    "asks": pt.get("asks", "correct"),
-                    "taken_up_by": [
-                        {"kind": a["by"], "ref": a["ref"]}
-                        for a in work.answers
-                        if a["point"] == pt.get("id")
-                    ],
-                }
-                for pt in x.get("points") or []
-            ],
+            "points": [work.points[i].row() for i in x.get("points") or []],
         }
         for x in work.reviews
     ]
@@ -1381,12 +1351,12 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
         for q in work.requests
     ]
     rounds = review_rounds(work)
-    standing = {p.index for p in review_points(work.reviews, work.answers) if not p.resolved}
     out += [
-        {"source": "review", "model": x["model"], "on": pt["on"], "text": pt["text"]}
+        {"source": "review", "model": x["model"]}
+        | {k: pt[k] for k in ("where", "text", "harm", "stands")}
         for x in rounds
         for pt in x["points"]
-        if pt["id"] in standing
+        if pt["level"] != "minor" and work.points[pt["id"]].travels
     ]
     if rounds and rounds[-1]["state"] != "done":
         last = rounds[-1]
@@ -1419,6 +1389,8 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
     first = next(iter(work.protocols.values()))
     figures = [figure(work, d, f) for d, p in work.protocols.items() for f in p.figures]
     tables = [table(work, d, t) for d, p in work.protocols.items() for t in p.tables]
+    # the researcher's words stay as written: what an id in them is, is said beside them
+    named = {m: ids for m, text in work.conclusions.items() if (ids := r.names(text))}
     made = {
         "schema": SCHEMA,
         "title": title,
@@ -1440,9 +1412,11 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         if work.seal is None
         else {k: work.seal.get(k) for k in ("reason", "opened_before", "designs", "at")},
         "reviews": review_rounds(work),
+        "review_counts": counts(work.points.values()),
         "literature": literature(work, papers_of(sources)),
         "drafts": work.drafts,
         "conclusions": work.conclusions,
+        **({"named_in_conclusions": named} if named else {}),
         **({"numbers_not_in_results": work.unmatched} if work.unmatched else {}),
         "limitations": limitations(work, sources, r),
         "guidelines": sorted(

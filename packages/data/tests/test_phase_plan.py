@@ -108,19 +108,17 @@ def test_a_move_forward_carries_what_the_phases_it_leaves_did_not_meet():
 
 
 def test_a_phase_passed_over_leaves_its_open_conditions_with_the_handoff():
-    from dataclasses import replace
-
     from logos_data.record import MemoryRecord
 
-    lenient, record = replace(PLAN, open_with_reasons=True), MemoryRecord()
+    record = MemoryRecord()
     rows = _rows(x=passed("ok"), y=passed("ok"))
-    lenient.move(record, lenient.progress(rows, "a"), "c", by="ana", summary="on")
-    assert lenient.current(record) == "c"
-    assert lenient.carried(record) == ["Second: z holds (not met: not yet)"]
+    PLAN.move(record, PLAN.progress(rows, "a"), "c", by="ana", summary="on")
+    assert PLAN.current(record) == "c"
+    assert PLAN.carried(record) == ["Second: z holds (not met: not yet)"]
     # one of integrity is never passed over
-    held = lenient.progress(_rows(x=passed("ok")), "a")
+    held = PLAN.progress(_rows(x=passed("ok")), "a")
     with pytest.raises(ValueError, match="Second is not done: an integrity condition"):
-        lenient.change(held, "c")
+        PLAN.change(held, "c")
 
 
 def test_a_condition_met_after_going_back_is_no_longer_carried():
@@ -174,12 +172,11 @@ def test_the_agent_reads_the_phase_who_does_what_the_work_left_and_the_guide():
     assert "do y" not in other
 
 
-def test_a_plan_that_allows_it_leaves_a_minimum_open_never_an_integrity_one():
+def test_a_minimum_may_be_left_open_never_an_integrity_one():
     from dataclasses import replace
 
-    lenient = replace(PLAN, open_with_reasons=True)
     two = PLAN.phases[0]
-    lenient = replace(lenient, phases=(
+    lenient = replace(PLAN, phases=(
         replace(two, exits=(*two.exits, Exit("v", "oa", "v holds", "make v", integrity=True,
                                               minimum=True))),
         *PLAN.phases[1:],
@@ -195,24 +192,3 @@ def test_a_plan_that_allows_it_leaves_a_minimum_open_never_an_integrity_one():
     refusal = "cannot be left open, so do its work on the current version first: v"
     with pytest.raises(ValueError, match=refusal):
         lenient.change(lenient.progress(rows, "a"), "b", {"x": "a", "v": "b"})
-
-
-def test_a_plan_with_no_empty_hands_on_that_a_phase_added_nothing():
-    """39 moves of 40 runs were refused for it, and nothing it protects is an integrity rule."""
-    from dataclasses import replace
-
-    from logos_data.objects import Constraint
-    from logos_data.record import MemoryRecord
-
-    strict = replace(PLAN, no_empty=True)
-    done = strict.progress(_rows(x=passed("ok")), "a")
-    said = strict.change(done, "b", added=[])
-    assert said["to"] == "b" and said["counts"]["added"] == 0
-    assert any("added nothing" in line for line in said["carried"])
-    held = strict.change(done, "b", added=["decision-1"])
-    assert held["counts"]["added"] == 1 and "added nothing" not in str(held["carried"])
-    assert "added nothing" not in str(PLAN.change(done, "b", added=[])["carried"])
-    record = MemoryRecord()
-    kept = record.append(Constraint(kind="kept", columns=["x"]))
-    strict.move(record, done, "b", by="person:a", summary="kept x")
-    assert strict.added(record) == [] and kept.id not in strict.added(record)

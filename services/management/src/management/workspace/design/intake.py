@@ -45,9 +45,9 @@ async def received(
 ) -> tuple[StudyRecord, list[Handed]]:
     link = await links.current(db, workspace.project_id, link_id)
     if link.payload["data"]["target"]["workspace_id"] != str(workspace.id):
-        raise APIError(404, "NOT_FOUND", "Design handoff was not found")
+        raise APIError(404, "NOT_FOUND", "Not a link to this Workspace: choose one in its inbox")
     if link.status != links.ACCEPTED:
-        raise APIError(409, "HANDOFF_NOT_ACCEPTED", "The design link has not been accepted")
+        raise APIError(409, "HANDOFF_NOT_ACCEPTED", "Accept the link to this Workspace first")
     return link, await links.question_snapshots(db, workspace.project_id, link)
 
 
@@ -80,7 +80,7 @@ async def build_input(
     reviewed = review.get("state") in ("done", "repaired") and review.get("basis_sha256")
     source = await db.get(Workspace, link.workspace_id)
     if not await _current(db, source, snapshot):
-        raise APIError(409, "HANDOFF_STALE", "The study changed. Publish and approve it again.")
+        raise APIError(409, "HANDOFF_STALE", links.STUDY_CHANGED)
     data = await _verified_data(db, workspace, snapshot, result["data"])
     question_ref = objects.ref("question.handed", item["object_id"], item["version"])
     data_ref = objects.ref("data.handoff", data.object_id, data.version)
@@ -190,19 +190,19 @@ async def _verified_data(
 ) -> StudyRecord:
     binding = snapshot.data_handoff
     if binding is None:
-        raise APIError(409, "INPUT_DATA_MISMATCH", "The snapshot has no pinned data handoff")
+        raise APIError(409, "INPUT_DATA_MISMATCH", "Hand the question on again with its data")
     row = await objects.creation(db, workspace.project_id, binding.object_id, binding.version)
     if (
         row is None
         or row.object_kind != "data.handoff"
         or str(row.workspace_id) != binding.workspace_id
     ):
-        raise APIError(409, "INPUT_DATA_MISMATCH", "The pinned data handoff is missing")
+        raise APIError(409, "INPUT_DATA_MISMATCH", "Hand the question on again with its data")
     manifest = products.verified(row)
     if binding.product_sha256 and (
         manifest is None or binding.product_sha256 != manifest["sha256"]
     ):
-        raise APIError(409, "PRODUCT_INTEGRITY", "The pinned data handoff hash changed")
+        raise APIError(409, "PRODUCT_INTEGRITY", links.STUDY_CHANGED)
     published_id = row.payload["data"].get("dataset_version_id")
     if data["workspace_id"] != binding.workspace_id or data["clean_version_id"] != published_id:
         raise APIError(

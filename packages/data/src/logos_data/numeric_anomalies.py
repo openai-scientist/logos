@@ -1,11 +1,9 @@
 """Measurable oddities of numeric columns that code reports, so that no agent has to notice them:
-a code that many rows share at an end of a column, far from every other value, values far from
-the median or a lopsided middle in one column, two columns that move almost together, and a
-column recorded in another unit in some groups of rows or from one point of an ordered column on.
+a code that many rows share at an end of a column, far from every other value, and rows recorded in
+another unit.
 
 Each function returns names, levels and counts only. A value leaves only when at least five rows
-hold it; a relation between a column and another leaves as the fact that they move together, with
-no coefficient."""
+hold it."""
 
 from __future__ import annotations
 
@@ -65,28 +63,22 @@ def _lone_negatives(numbers: pd.Series, floor: int, p: Params) -> set[float]:
     return {float(v) for v in counts.index}
 
 
-def _is_pattern_code(
-    value: float, side: int, rest: pd.Series, total: int, rows: int, p: Params
-) -> bool:
+def _is_pattern_code(value: float, rest: pd.Series, total: int, rows: int, p: Params) -> bool:
     """A value that looks typed in as a code: nines or a 97/98 sibling (9, 99, 98, 997) above every
-    other value, in a small part of the column, or zero below every other value, in any share of
-    it: a measure that cannot be 0 (a blood pressure, a glucose) holds 0 as often as it was not
-    taken, so no share rules it out. It stands at least ``pattern_gap_steps`` steps of the column's
-    own grid (the median gap between neighbouring distinct values) from the next value, so a scale
-    or a count that runs on from 0 or up to 99 does not count. Such a code can lie within ten
+    other value, in a small part of the column. It stands at least ``pattern_gap_steps`` steps of
+    the column's own grid (the median gap between neighbouring distinct values) from the next
+    value, so a count that runs on up to 99 does not count. Such a code can lie within ten
     spreads. Only a candidate: the researcher's data says whether it is a code."""
     steps = np.diff(np.sort(rest.unique()))
-    nearest = float(rest.max() if side > 0 else rest.min())
-    if steps.size == 0 or abs(value - nearest) < p.pattern_gap_steps * float(np.median(steps)):
+    gap = value - float(rest.max())
+    if steps.size == 0 or gap < p.pattern_gap_steps * float(np.median(steps)):
         return False
-    if side > 0:
-        return (
-            rows <= p.pattern_max_share * total
-            and value > 0
-            and value.is_integer()
-            and bool(NINES.match(str(int(value))))
-        )
-    return value == 0
+    return (
+        rows <= p.pattern_max_share * total
+        and value > 0
+        and value.is_integer()
+        and bool(NINES.match(str(int(value))))
+    )
 
 
 def _stranded(numbers: pd.Series, floor: int, side: int, p: Params) -> list[tuple[float, int]]:
@@ -113,7 +105,7 @@ def _stranded(numbers: pd.Series, floor: int, side: int, p: Params) -> list[tupl
         if (
             value not in lone
             and not far
-            and not _is_pattern_code(value, side, rest, len(numbers), rows, p)
+            and not (side > 0 and _is_pattern_code(value, rest, len(numbers), rows, p))
         ):
             break
         found.append((value, rows))
@@ -131,10 +123,9 @@ def suspect_codes(
     """A value at an end of a column that at least ``min_code_rows`` rows (and ``min_code_share``
     of the filled ones) share, with more than ``code_distance`` robust spreads between it and every
     other value, or that is negative where no other value is, or that is a short row of nines (or
-    97/98) above the rest of the column or a zero below it (``_is_pattern_code``). A value inside
-    the column's range is
-    never a suspect, so a rounded salary with
-    higher salaries above it is left alone. A declared missing code is no suspect, and a column
+    97/98) above the rest of the column (``_is_pattern_code``). A value inside the column's range
+    is never a suspect, so a rounded salary with higher salaries above it is left alone; nor is a
+    zero. A declared missing code is no suspect, and a column
     whose other rows barely vary is left alone. A negative value leaves as its magnitude with
     ``negative`` true."""
     p = p or Params()
@@ -148,6 +139,8 @@ def suspect_codes(
         floor = max(p.min_code_rows, math.ceil(p.min_code_share * len(numbers)))
         for side in (1, -1):
             for value, rows in _stranded(numbers, floor, side, p):
+                if value == 0:  # an amount like any other: its rows are counted, not suspected
+                    continue
                 found.append(
                     {
                         "column": str(column),
@@ -178,85 +171,9 @@ def _far_from_median(numbers: pd.Series, distance: float) -> pd.Series:
     return (numbers - float(numbers.median())).abs() > distance * spread
 
 
-def _apart(numbers: pd.Series, p: Params) -> int:
-    """How many numbers stand apart from the rest: past Tukey's fence and across an empty stretch
-    at least as wide as the middle half of the column. A long tail goes on from the rest with no
-    such stretch, so a lopsided column of real values has none; a few rows in another unit, or a
-    code just past the largest value, do."""
-    ordered = np.sort(numbers.to_numpy(dtype=float))
-    first, third = np.quantile(ordered, [0.25, 0.75])
-    middle = third - first
-    if not middle > 0:
-        return 0
-    steps = np.diff(ordered) >= p.apart_stretch * middle
-    above = np.flatnonzero(steps & (ordered[1:] > third + p.apart_fence * middle))
-    below = np.flatnonzero(steps & (ordered[:-1] < first - p.apart_fence * middle))
-    return (len(ordered) - 1 - int(above[0]) if len(above) else 0) + (
-        int(below[-1]) + 1 if len(below) else 0
-    )
-
-
 def _declared_numbers(declared: Sequence[str]) -> list[float]:
     """The declared missing codes of a column that are numbers."""
     return [c for c in (number_of(str(t)) for t in declared) if c is not None]
-
-
-def extreme_values(
-    frame: pd.DataFrame,
-    numeric: Sequence[str],
-    declared: Mapping[str, Sequence[str]],
-    distance: float,
-    skew_max: float,
-    min_cell: int,
-    max_columns: int,
-    ordinal_max_levels: int = 11,
-    *,
-    p: Params | None = None,
-) -> list[dict[str, Any]]:
-    """Numeric columns with values far from the rest or with a lopsided middle, by two robust
-    measures that need no assumption of a normal shape. Both are in units of the column's own
-    spread, so one setting serves every scale.
-
-    ``n_beyond`` counts the values more than ``distance`` robust spreads from the median (the
-    median absolute deviation, scaled to a standard deviation of normal data; see Leys et al.
-    2013, J Exp Soc Psychol). ``skew`` is Bowley's quartile skewness, (Q3 + Q1 - 2 Q2) / (Q3 - Q1),
-    between -1 and 1; a column is lopsided when its size reaches ``skew_max``. The skew leaves as
-    its size with ``negative`` true for a long left tail, because an answer never holds a negative
-    number. A column of whole numbers with at most ``ordinal_max_levels`` distinct values is a
-    coded scale, whose quartiles sit on a few steps, so it is never lopsided. A column with fewer
-    than ``near_copy_rows`` filled rows is left alone. A declared
-    missing code and a suspect code (``suspect_codes``) are set aside first, so that a code is
-    reported once. ``n_apart`` counts the values an empty stretch parts from the rest (``_apart``).
-    At most ``max_columns`` columns are read; a count is None when it lies between 1 and
-    ``min_cell - 1``."""
-    p = p or Params()
-    found: list[dict[str, Any]] = []
-    for column in list(numeric)[:max_columns]:
-        if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
-            continue
-        numbers = _without_codes(frame[column], _declared_numbers(declared.get(column, [])), p)
-        if len(numbers) < p.near_copy_rows:
-            continue
-        median = float(numbers.median())
-        beyond = int(_far_from_median(numbers, distance).sum())
-        q1, q3 = (float(q) for q in numbers.quantile([0.25, 0.75]))
-        skew = (q3 + q1 - 2 * median) / (q3 - q1) if q3 > q1 else 0.0
-        coded = numbers.nunique() <= ordinal_max_levels and bool((numbers == numbers.round()).all())
-        lopsided = abs(skew) >= skew_max and not coded
-        apart = _apart(numbers, p)
-        if beyond == 0 and apart == 0 and not lopsided:
-            continue
-        found.append(
-            {
-                "column": str(column),
-                "n_beyond": suppress_counts({"n": beyond}, min_cell)["n"],
-                "n_apart": suppress_counts({"n": apart}, min_cell)["n"],
-                "skew": round(abs(skew), 2),
-                "negative": skew < 0,
-                "lopsided": lopsided,
-            }
-        )
-    return found
 
 
 def _power(ratio: float, p: Params) -> int | None:
@@ -348,5 +265,3 @@ def scaled_rows(
                 }
             )
     return found
-
-

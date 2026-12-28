@@ -30,8 +30,8 @@ from uuid import UUID, uuid4
 from fastapi.concurrency import run_in_threadpool
 from logos_agent import Option, Refused, Result, ToolSpec, tool
 from logos_agent.questions import EASY, Context, Pick, Picture
-from logos_data.objects import Document, PhaseSummary
-from logos_data.params import SETTABLE
+from logos_data.objects import NO_REASON, Document, PhaseSummary
+from logos_data.params import SETTABLE, Params
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.context import OUT_OF_RANGE, UNDERSTANDING
 from logos_dataset.coverage import CATALOGUE
@@ -57,7 +57,7 @@ from management.datasets.intake import raw_bytes
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
-from management.workspace import answer_check, objects, plain, report
+from management.workspace import answer_check, objects, report
 from management.workspace import ask as ask_flow
 from management.workspace.ask import (  # noqa: F401 - names other modules read here
     ASK,
@@ -69,7 +69,6 @@ from management.workspace.ask import (  # noqa: F401 - names other modules read 
     Answered,
     Asked,
     AskPlan,
-    answer_given,
     answered,
     blocked_of,
     open_questions,
@@ -94,9 +93,9 @@ from management.workspace.data.lifecycle import (
     published_of_revision,
 )
 from management.workspace.data.lifecycle_routes import (
-    PublishBlocked,
     publication_open,
     publish_revision_as,
+    refused_now,
 )
 from management.workspace.data.reading import gathered
 from management.workspace.data.sandbox import STARTS_AGAIN
@@ -201,6 +200,13 @@ class Topic(BaseModel):
     confidence: Literal["high", "medium", "low"]
     unknowns: Annotated[list[str], Field(description="What stays open, below high.")] = []
     implication: Annotated[str, Field(description="What it means for the analysis.")]
+
+
+#: the parts of a context that rest on each part that cites
+RESTS_ON = {
+    "evidence": ("domain", "certainty", "alternatives", "datasheet", "compares"),
+    "history_evidence": ("history", "prior_processing"),
+}
 
 
 class Alternative(BaseModel):
@@ -367,12 +373,17 @@ def agent_toolkit(context) -> list[ToolSpec]:
         words=["columns"],
         title="Read the columns of the data",
     )
-    async def data_columns(levels: int = 20, rows: int = 5) -> Result:
+    async def data_columns(
+        levels: int = 20, rows: int = 5, only: list[str] | None = None
+    ) -> Result:
         """Every column: its type, role, distinct and missing counts, meaning, most common values
-        and, for numbers, quantiles; then a few rows. Read it before you describe or clean them. The
-        outcome shows its name and meaning only."""
+        and, for numbers, quantiles, zeros and how far the smallest and largest lie from the rest;
+        then a few rows; ``only``: of the columns named. No check flags a value for being far away,
+        so a unit, a code or a 0 that is no amount shows here, and a text column says how many of
+        its cells are numbers. The outcome shows its name, its meaning and any words among its
+        numbers, such as "?"."""
         if context.scope != OPEN:
-            made = await run(lambda r: service.columns_view(r, 0, 0))
+            made = await run(lambda r: service.columns_view(r, 0, 0, only))
             counts = {
                 c["name"]: {
                     "n": made["n_rows"],
@@ -381,7 +392,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 for c in made["columns"]
             }
             return Result({"columns": counts}, words=list(counts))
-        made = await run(lambda r: service.columns_view(r, max(0, levels), max(0, rows)))
+        made = await run(lambda r: service.columns_view(r, max(0, levels), max(0, rows), only))
         return Result(made, rows=len(made["sample"]))
 
     @tool(
@@ -601,9 +612,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_describe_columns(items: list[ColumnItem]) -> Result:
         """Write down what the columns are: meaning, role, unit, codes, and whether each is known
-        before the outcome. Read the table and its documents first, then write every column in one
-        call: every stage after reads this in place of guessing from the names. The structural roles
-        set how rows are split and checked, so the checks run again. The researcher reads the whole
+        before the outcome, as the table and its documents show it. Every stage after reads this
+        in place of guessing from the names. The structural roles set how rows are split and
+        checked, so the checks run again. The researcher reads the whole
         table once and corrects it: do not ask them column by column. When two columns could each
         name the case (a patient, a visit), which one must stay independent is their question. An
         item that is wrong is refused alone."""
@@ -633,7 +644,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         title = "Go on with no result to explain or predict yet"
         agreeing = (
             "The work describes the data and looks for patterns in it. You can name the result you "
-            "care about at any time later."
+            "care about at any time later. If you do not agree, name that result now."
         )
         return card(context, agreeing, title)
 
@@ -668,8 +679,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Say which column the study wants to explain or predict, and which of its levels counts as
         the event; or that there is none yet. From then on it is hidden from your code until you ask
-        for it, and data_seal can keep rows aside: declare it before you run code, since code that
-        ran before is counted as having read it. Read the event from the documents, the column's
+        for it, and data_seal can keep rows aside. Read the event from the documents, the column's
         meaning or the usual coding, never from the outcome's values; what nobody confirmed is
         recorded as your assumption, with its limitation, and confirming it later lifts that.
         Several outcomes are declared one by one: the cleaning follows the first."""
@@ -750,8 +760,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         history: Annotated[
             Literal["raw", "cleaned", "unknown"] | None,
             Field(
-                description="raw: a source says the file is as collected; cleaned: "
-                "prior_processing names what was done."
+                description="raw: a source says the file is as collected; cleaned: a source "
+                "says it was cleaned, or prior_processing names what was done."
             ),
         ] = None,
         history_evidence: list[Evidence] | None = None,
@@ -767,84 +777,114 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Settle where the data come from and what they are, from the columns, the documents and
         what the researcher said; what you conclude here says what a value can be and what the
-        results hold for. It takes no confirmation. Give the parts you have, in as few calls as you
-        can: a part left out stays as it was, and a topic given again replaces that topic. One part
-        refused saves none of the call. What
-        nobody can say is concluded so (``unknowns``, low confidence) and goes on as a limitation.
-        Read the Skill dataset-context first."""
+        results hold for. It takes no confirmation. A part left out stays as it was, and a topic
+        given again replaces that topic. A part that does not hold is refused alone. What nobody can
+        say is concluded so (``unknowns``, low confidence) and goes on as a limitation."""
+        refused: dict[str, str] = {}
 
-        async def topics(items: list[Any] | None) -> list[dict[str, Any]] | None:
-            if items is None:
-                return None
-            return [{**i.model_dump(), "evidence": await cites.all(i.evidence)} for i in items]
+        async def holds(part: str, work) -> Any:
+            """What ``work`` gives, None once refused: the other parts of the call are kept."""
+            try:
+                return await work
+            except Refused as error:
+                refused[part] = error.reason
+
+        async def cited(part: str, ids: list[str] | None) -> list[str] | None:
+            return None if ids is None else await holds(part, cites.all(ids))
+
+        async def topics(items: list[Any] | None, part: str = "") -> list[dict[str, Any]] | None:
+            """Each with its evidence; an empty list clears, one refused whole changes nothing."""
+            if not items:
+                return items
+            backed = [(i, await cited(part or i.topic, i.evidence)) for i in items]
+            return [{**i.model_dump(), "evidence": e} for i, e in backed if e is not None] or None
 
         parts = {
             "domain": domain,
             "certainty": certainty,
-            "evidence": None if evidence is None else await cites.all(evidence),
+            "evidence": await cited("evidence", evidence),
             "alternatives": None
             if alternatives is None
             else [a.model_dump() for a in alternatives],
             "datasheet": None if datasheet is None else datasheet.model_dump(exclude_none=True),
             "unknowns": None if unknowns is None else [u.model_dump() for u in unknowns],
             "history": history,
-            "history_evidence": (
-                None if history_evidence is None else await cites.all(history_evidence)
-            ),
-            "prior_processing": await topics(prior_processing),
+            "history_evidence": await cited("history_evidence", history_evidence),
+            "prior_processing": await topics(prior_processing, "history_evidence"),
             "understanding": await topics(understanding),
             "compares": compares,
         }
+        # a value and its evidence stand or fall together: never the new on what backed the old
+        now = await run(service.data_context) or {}
+        for (backing, resting), said_by in zip(
+            RESTS_ON.items(), (parts["evidence"], history_evidence or prior_processing), strict=True
+        ):
+            claim = parts[resting[0]] or "unknown"
+            if claim not in ("unknown", now.get(resting[0])) and not said_by:
+                refused.setdefault(backing, f"a new {resting[0]} comes with the words it rests on")
+            if why := refused.pop(backing, None):
+                named = [backing, *(p for p in resting if parts[p] is not None)]
+                refused[", ".join(named)] = why
+                parts |= dict.fromkeys((backing, *resting))
         given = {k: v for k, v in parts.items() if v is not None}
-        said = [] if rows is None else await cites.all(rows.evidence)
-        if not (given or rows or score):
-            raise Refused("nothing to settle: give at least one part")
+        said = [] if rows is None else await cited("rows", rows.evidence)
+        if said is None:
+            rows = None
 
-        def settle(r) -> dict[str, Any]:
-            """Every part in one write: one that is refused leaves nothing of the others saved."""
+        def settle_rows(r) -> dict[str, Any]:
             made: dict[str, Any] = {}
-            if given:
-                made["context"] = service.settle_data_context(r, by, reason=reason or None, **given)
-            if rows is not None and rows.one_row == "one_case":
+            if rows.one_row == "one_case":
                 made["unit"] = service.one_row_per_case(r, by)
-            elif rows is not None and rows.one_row == "unknown":
+            elif rows.one_row == "unknown":
                 made["unit"] = service.unit_unknown(r, rows.reason)
-            if rows is not None and rows.in_time_order:
+            if rows.in_time_order:
                 made["order"] = service.time_order(r, rows.reason, by, said)
-            if score is not None:
-                made["score"] = service.settle_metric(
-                    r, score.metric, score.baseline, score.reason, by
-                )
             return made
 
-        made = await run(settle)
-        out, refs = {}, []
-        if given:
+        work = {
+            "context": given and (
+                lambda r: service.settle_data_context(r, by, reason=reason or None, **given)
+            ),
+            "rows": rows and settle_rows,
+            "score": score and (
+                lambda r: service.settle_metric(r, score.metric, score.baseline, score.reason, by)
+            ),
+        }  # fmt: skip
+        made = {k: m for k, w in work.items() if w and (m := await holds(k, run(w))) is not None}
+        if not made:
+            raise Refused("; ".join(f"{k}: {v}" for k, v in refused.items())
+                          or "nothing to settle: give at least one part")  # fmt: skip
+        out: dict[str, Any] = {"refused": refused} if refused else {}
+        named = [t["topic"] for t in given.get("understanding", [])]
+        if twice := sorted({t for t in named if named.count(t) > 1}):
+            out["given_twice_the_last_is_kept"] = twice
+        refs = []
+        if "context" in made:
             settled = made["context"]["context"]
             await service.mark_stale_after_context(
                 context.app_state, context.workspace_id, settled, made["context"]["replaced"]
             )
-            out = {
+            out |= {
                 "context": settled["id"], "certainty": settled["certainty"],
                 "topics_left": [t for t in UNDERSTANDING
                                 if t not in {x["topic"] for x in settled["understanding"]}],
             }  # fmt: skip
             refs.append(ref("datacontext", settled["id"]))
-        if rows is not None:
+        if rows is not None and "rows" in made:
             if rows.one_row == "one_case":
-                refs.append(ref("constraint", made["unit"]["id"]))
+                refs.append(ref("constraint", made["rows"]["unit"]["id"]))
                 await told("unit.settled", "each row is one case", evidence=said,
                            reason=rows.reason)  # fmt: skip
             elif rows.one_row == "unknown":
-                refs.append(ref("limitation", made["unit"]["id"]))
+                refs.append(ref("limitation", made["rows"]["unit"]["id"]))
                 await told("unit.unknown", "what one row is cannot be established", evidence=said,
                            reason=rows.reason)  # fmt: skip
             if rows.in_time_order:
-                refs.append(ref("constraint", made["order"]["id"]))
+                refs.append(ref("constraint", made["rows"]["order"]["id"]))
                 await told("order.settled", "the rows are in time order", evidence=said,
                            reason=rows.reason)  # fmt: skip
             out["rows"] = {"one_row": rows.one_row, "in_time_order": rows.in_time_order}
-        if score is not None:
+        if score is not None and "score" in made:
             refs.append(ref("limitation", made["score"]["id"]))
             await told("metric.settled", f"{score.metric} against {score.baseline}",
                        metric=score.metric, baseline=score.baseline,
@@ -963,9 +1003,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         question: str,
         kind: Literal["method", "fact", "value"],
         context: Context,
-        options: list[Option],
         scope: list[str],
         blocks: list[str],
+        options: list[Option] | None = None,
         detail: str | None = None,
         follows_check: str | None = None,
         picture: Picture | None = None,
@@ -973,7 +1013,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         settles: str | None = None,
     ) -> Result:
         asked = Asked(
-            question, kind, context, options, list(scope), list(blocks), detail,
+            question, kind, context, options or [], list(scope), list(blocks), detail,
             follows_check, settles, picture, pick,
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, DATA_ASK, asked)
@@ -997,10 +1037,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
         value), bars from 0, a subtitle with n and the rows read, usermeta.logos with n and part."""
         try:
             spec = json.loads(spec_json)
-        except ValueError as error:
-            raise Refused("spec_json is not JSON") from error
+        except ValueError:
+            spec = None
         if not isinstance(spec, dict):
-            raise Refused("spec_json is no Vega-Lite object")
+            raise Refused("spec_json is no JSON object: print json.dumps(chart.to_dict())")
         made = await run(lambda r: service.chart(r, core_id(run_id), spec))
         chart = await context.create_object(
             object_kind="data.chart",
@@ -1014,17 +1054,21 @@ def agent_toolkit(context) -> list[ToolSpec]:
     # ---- the thresholds -------------------------------------------------------------------------
 
     async def no_such_limit(arguments) -> str | None:
-        field = str((arguments or {}).get("field") or "")
-        return None if field in SETTABLE else f"no limit {field}: one of {', '.join(SETTABLE)}"
+        field, value = str((arguments or {}).get("field") or ""), (arguments or {}).get("value")
+        if field not in SETTABLE:
+            return f"no limit {field}: one of {', '.join(SETTABLE)}"
+        same = value is not None and value == (await run(service.params))["params"][field]
+        return f"{field} is {value} already" if same else None
 
-    async def params_card(field: str, value: str, reason: str) -> Result:
+    async def params_card(field: str, value: int | float, reason: str) -> Result:
         now = (await run(service.params))["params"].get(field)
-        title = f"Change the limit {plain.capital(field.replace('_', ' '))} from {now} to {value}"
+        title = f"{Params.model_fields[field].title}: from {now} to {value}"
         agreeing = (
             "The checks use the new limit from now on, and what the old one found is marked out of "
-            "date until it runs again."
+            "date until it runs again. If you do not agree, the limit stays as it is."
         )
-        return card(context, agreeing, title)
+        why = reason.strip() or NO_REASON
+        return card(context, agreeing, title, [f"The assistant's reason: {why}"], reason=why)
 
     @tool(
         reads_outcome=False,
@@ -1034,24 +1078,17 @@ def agent_toolkit(context) -> list[ToolSpec]:
         refuses=no_such_limit,
         title="Change a limit of the checks",
     )
-    async def data_propose_params(
-        field: str,
-        value: Annotated[str, Field(description="As JSON: 10 or 0.05.")],
-        reason: str,
-    ) -> Result:
+    async def data_propose_params(field: str, value: int | float, reason: str) -> Result:
         """Ask the researcher to change one threshold of the checks when it does not fit this data:
-        never to make a finding go away. What the old one made is marked stale."""
-        try:
-            parsed = json.loads(value)
-        except ValueError:
-            parsed = value
+        never to make a finding go away. ``reason`` says in plain words what the limit decides and
+        why it does not fit. What the old one made is marked stale."""
         who = f"{reviewer} (proposed by {by})"
-        made = await run(lambda r: service.change_param(r, field, parsed, reason, who))
+        made = await run(lambda r: service.change_param(r, field, value, reason, who))
         stale = await service.mark_stale_after_params(
             context.app_state, context.workspace_id, made["change"], made["computed"]
         )
         return open_result(
-            context, {"field": field, "value": parsed, "marked_stale": stale},
+            context, {"field": field, "value": value, "marked_stale": stale},
             refs=[ref("paramschange", made["change"]["id"])],
         )  # fmt: skip
 
@@ -1060,10 +1097,18 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def not_ready(arguments) -> str | None:
         """Why this revision cannot be handed on, told before the researcher is asked for it."""
         try:
-            await revision_now((arguments or {}).get("revision"))
+            number = await revision_now((arguments or {}).get("revision"))
         except Refused as refused:
             return refused.reason
-        return None
+        async with context.app_state.session_factory() as db:
+            return await refused_now(
+                context.app_state, db, await publisher(db), context.study_id,
+                context.workspace_id, number,
+            )  # fmt: skip
+
+    async def publisher(db) -> Principal:
+        """The researcher who approves the card is the one who publishes."""
+        return Principal(user=await db.get(User, context.user_id), session=None, raw_secret="")
 
     async def revision_now(asked: int | None) -> int:
         async with context.app_state.session_factory() as db:
@@ -1077,11 +1122,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def handoff_card(summary: str, revision: int | None = None) -> Result:
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
-        left = await critic.still_asks(context.app_state, workspace)
+        # each opens with its number, which is for the assistant
+        asked = await critic.still_asks(context.app_state, workspace)
+        left = [text.partition(": ")[2] for text in asked]
         agreeing = (
             "This version of the table is kept and does not change any more; the next step, "
             "choosing the question, works from it with its limits beside it. Your file stays as it "
-            "is, and a corrected version can take its place later."
+            "is, and a corrected version can take its place later. If you do not agree, this "
+            "version is not handed on and the work here stays open."
         )
         return card(context, agreeing, asks=left, **({"not_settled": left} if left else {}))
 
@@ -1115,17 +1163,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
         a short summary of it and its limits, from this result."""
         number = await revision_now(revision)
         async with context.app_state.session_factory() as db:
-            # the researcher who approved the card is the publisher
-            principal = Principal(
-                user=await db.get(User, context.user_id), session=None, raw_secret=""
-            )
             try:
                 version, made = await publish_revision_as(
-                    context.app_state, db, principal, context.study_id,
+                    context.app_state, db, await publisher(db), context.study_id,
                     context.workspace_id, number, "", None,
                 )  # fmt: skip
-            except PublishBlocked as blocked:
-                raise Refused(str(blocked)) from blocked
             except APIError as error:
                 raise Refused(error.message) from error
         # what the summary rests on: the label and the limits the version carries
@@ -1233,13 +1275,20 @@ def agent_toolkit(context) -> list[ToolSpec]:
         shown = known[key]
         agreeing = (
             f"{shown['name']} is downloaded into the project with its source and licence, and this "
-            "work reads it from then on."
+            "work reads it from then on. If you do not agree, nothing is added to the project."
         )
         kept = ("key", "name", "rows", "columns", "license")
         candidates = [{k: c.get(k) for k in kept} for c in known.values()]
-        lines = [", ".join(f"{k} {v}" for k, v in c.items() if v is not None) for c in candidates]
-        title = f"Use the dataset {shown['name']} ({key})"
-        return card(context, agreeing, title, lines, candidates=candidates)
+        lines = [
+            f"{'The one proposed' if c['key'] == key else 'Another'}, {c['name']}: "
+            f"{c['rows'] or 'unknown'} rows, {c['columns'] or 'unknown'} columns, "
+            f"licence {c['license'] or 'not said'}"
+            for c in candidates
+        ]
+        why = reason.strip() or NO_REASON
+        lines.append(f"The assistant's reason: {why}")
+        title = f"Use the public dataset {shown['name']}"
+        return card(context, agreeing, title, lines, candidates=candidates, reason=why)
 
     def held_by(tables: list[str], table: str) -> None:
         if table and table not in tables or len(tables) > 1 and not table:
@@ -1373,8 +1422,8 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
 #: published: a refusal it read is work left, not the end of the walk.
 HANDOFF_ON = (
     "The study is at the handoff and this version is not published yet. Go on: repair what "
-    "refused it, put to the researcher what only they hold (ask_researcher), then request the "
-    "handoff (data_request_handoff)."
+    "refused it, then request the handoff (data_request_handoff). Ask what only the researcher "
+    "holds when it clears a blocker; the rest they did not say is a limitation on its card."
 )
 #: What the model is told once the version is published with no report of it
 REPORT_ON = (
@@ -1466,7 +1515,7 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, phase=None, until: s
         return (
             "Before the handoff, answer these points of the independent critic: repair what is "
             "right, show with a run what is wrong, or say what it takes that this data does not "
-            f"have (record_finding_recheck): {' | '.join(left)}. {HANDOFF_ON}"
+            f"have (answer_review): {' | '.join(left)}. {HANDOFF_ON}"
         )
 
     return hanging

@@ -3,16 +3,17 @@ put to the researcher; the agent only words it.
 
 A question states what must be decided (``question``), what the agent already knows and the records
 it knows it from, and why it needs the researcher (``context``), and the valid choices, each with
-its consequence (``options``). The recommended option is what the agent would decide from the goal
-and the evidence. An optional ``detail`` explains the question in plain words to someone new to it.
+its consequence (``options``), if any. The recommended one is what the agent would
+decide from the goal and the evidence. An optional ``detail`` explains the
+question in plain words to someone new to it.
 
 Its ``kind`` says who answers:
 
 - ``method``: how to do something. The agent chooses (the recommended option) and the researcher
   is told and may change it later. Nobody waits.
-- ``fact``: only the data's source knows it. Options, one recommended, an answer kept as given
+- ``fact``: only the data's source knows it. An answer is kept as given
   (an independent critic may check it against the documents).
-- ``value``: a goal or a value. Options, one recommended, each with its consequence.
+- ``value``: a goal or a value. Options, each with its consequence.
 
 What the agent can find itself is no question. The rules are the same in every Workspace."""
 
@@ -24,36 +25,26 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 KINDS = ("method", "fact", "value")
-#: The longest ``detail``: a plain explanation, not a document.
-DETAIL_MAX = 1500
 
 
 class Evidence(BaseModel):
     """One reason, as the researcher reads it: ``says`` in their words; ``source`` where it comes
     from in two to four words ("counted in the table", "your own words"); ``ref`` the id of the
-    record that gives it, empty only for the researcher's own words. ``numbers``: the recorded
-    numbers behind those ``says`` writes another way: -57.91 for "57.91 less", 1500000 for "1.5
-    million"."""
+    record that gives it, empty only for the researcher's own words."""
 
     says: str
     source: str
     ref: str = ""
-    numbers: list[float] = []
 
 
 class Context(BaseModel):
-    """Why the question needs the researcher (``seen``), and why the agent recommends what it
-    does, each reason with its record."""
-
+    # each field is said in ``EASY``
     seen: str
     evidence: list[Evidence] = []
-    #: what could still make the recommendation wrong
     unsure: str = ""
 
 
 class PictureItem(BaseModel):
-    """One bar or one range: its label in the researcher's words, and its number."""
-
     label: str
     value: float
     #: the two ends of a range
@@ -87,8 +78,8 @@ EASY = """
 
 Find out first, then ask: the card carries your own reading and why, so that someone new to this
 can decide on it at once. ``question`` is one sentence that says what you take to be so, or would
-do, and asks whether that is right. Never an open question they must fill, nor one that only hands
-your uncertainty over. When what you found settles it, do not ask: say it and go on.
+do, and asks whether that is right. An open question, with no options, is for what only
+they can say. When what you found settles it, do not ask: say it and go on.
 ``context.seen``: why it needs them, that is what would come out differently if you were wrong; at
 most two sentences. ``context.evidence``: one to three reasons for your reading, each one short
 sentence on their own data, documents or words, with its record. ``context.unsure``: what could
@@ -96,8 +87,9 @@ make you wrong, never left out when there is something. With nothing to go on, s
 reason made up is worse than none, and one that took a forbidden look at the outcome is no reason.
 ``picture``: draw what the question rests on when a run or finding holds it, with ``stands_out``
 on the group in question.
-``options``: the first is your reading, recommended; the others are the readings or ways that
-truly differ, each consequence one short sentence on what happens next and what it costs them.
+``options``: the first is your reading, recommended when something speaks for it; none is when
+nothing does, and one alone asks them to confirm. The others are the readings or ways that truly
+differ, each consequence one short sentence on what happens next and what it costs them.
 ``pick`` fits the card: ``yes_no`` to check your reading, ``one`` to choose a way, ``several``
 when more than one may hold (recommend each you would take), ``amount`` for a number (likely
 values, and the one you would take when you have a reason for it). An everyday example goes in
@@ -115,43 +107,22 @@ def _text(value: Any) -> str:
 
 
 def question_problem(arguments: dict[str, Any]) -> str | None:
-    """Why a question is not fit to ask (a JSON refusal with its ``code``), or None. Every
-    question needs its text and its context; a ``value`` or ``fact`` one needs options, each with
-    its consequence, one of them recommended; a ``method`` one needs the option chosen (the
-    recommended one). A ``detail`` longer than ``DETAIL_MAX`` is refused."""
-    kind = arguments.get("kind")
+    """Why a question cannot be put (a JSON refusal with its ``code``), or None: it has no text or
+    no reason to need the researcher, an option has no label to choose it by, or a ``method`` does
+    not say which one way was chosen. Everything else of its form is advice (``EASY``)."""
     if not _text(arguments.get("question")):
         return refusal("missing_question", "a question needs its text")
+    kind = arguments.get("kind")
     if kind not in KINDS:
         return refusal("unknown_kind", "kind is method, fact or value")
     context = arguments.get("context")
     seen = context.get("seen") if isinstance(context, dict) else context
     if not _text(seen):
         return refusal("missing_context", "say in context.seen why it needs the researcher")
-    if len(_text(arguments.get("detail"))) > DETAIL_MAX:
-        return refusal(
-            "detail_too_long",
-            f"keep detail under {DETAIL_MAX} characters: what is asked, why it matters, what each "
-            "option changes",
-        )
     options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
+    if not all(_text(o.get("label")) for o in options):
+        return refusal("option_without_label", "give each option the words it is chosen by")
     recommended = [o for o in options if o.get("recommended")]
-    pick = arguments.get("pick") or "one"
-    fits = {"several": len(recommended) >= 1, "amount": True}.get(pick, len(recommended) == 1)
-    if kind in ("value", "fact") and (
-        len(options) < 2
-        or not fits
-        or not all(
-            _text(o.get("label")) and (pick == "amount" or _text(o.get("consequence")))
-            for o in options
-        )
-    ):
-        return refusal(
-            "needs_options",
-            "a question needs two or more specific options, each with its consequence, and "
-            "exactly one recommended (pick several: one or more; pick amount: none needed): the "
-            "researcher chooses, never types",
-        )
     if kind == "method" and not (
         len(recommended) == 1 and _text(recommended[0].get("consequence"))
     ):

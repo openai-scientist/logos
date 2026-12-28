@@ -32,7 +32,7 @@ class CandidateColumnRole(BaseModel):
 
 
 class CandidateInput(BaseModel):
-    """An idea of what the answer could be: a line is enough."""
+    """An idea of what the answer could be."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

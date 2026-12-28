@@ -471,9 +471,9 @@ class Intake(Stored):
     by: str = Field(min_length=1)
 
 
-#: What the researcher did about an objection: changed the work, carried it as a limitation, or
-#: disagreed with a reason.
-Outcome = Literal["fixed", "limitation", "disagree", "confirmed"]
+#: The answer to an objection (``logos_data.review.Answer``); the last two are older records'
+#: words for a limit (``phases.resolutions``).
+Outcome = Literal["fixed", "limit", "disagree", "limitation", "confirmed"]
 
 
 class Resolution(Stored):
@@ -487,8 +487,7 @@ class Resolution(Stored):
     why: str = Field(min_length=1)
     by: str = Field(min_length=1)
     evidence: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
-    #: what a confirmed objection waits for that this study cannot give (new rows, a fact or a
-    #: choice only a person holds); empty: the study can repair it, and has not yet
+    #: of an older record: what a confirmed objection waits for; empty: still to repair
     needs: str = Field(default="", exclude_if=lambda value: not value)
 
 
@@ -534,6 +533,8 @@ class Objection(BaseModel):
     subject: str = Field(min_length=1)
     check: CriticCheck = "other"
     text: str = Field(min_length=1)
+    #: what a reader would then believe or decide wrongly
+    harm: str = Field(default="", exclude_if=lambda value: not value)
     severity: Severity = Field(default="high", exclude_if=lambda value: value == "high")
     blocking: bool = Field(default=True, exclude_if=lambda value: value is True)
     #: the integrity rule it breaks: only a finding that names one stops a handoff
@@ -606,9 +607,8 @@ class Agreement(BaseModel):
 
 
 class ChallengePoint(BaseModel):
-    """One point of a challenge: the id it is on (a question, a hypothesis, a candidate), what is
-    wrong or missing, the ids of the record it rests on, and what the work should change. Only
-    one of high ``severity`` waits for an answer; any other is a limitation."""
+    """One point of a ``Challenge``: the id it is on, what is wrong or missing, the ids of the
+    record it rests on, and what the work should change."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -620,13 +620,8 @@ class ChallengePoint(BaseModel):
 
 
 class Challenge(Stored):
-    """An independent challenge by a model other than the assistant's (``done``), or
-    ``not_independent`` with its ``reason``. ``stage``: ``questions``, of the open questions
-    before the researcher chooses the main one, its points shown on the choice; or
-    ``hypotheses``, of the chosen question's candidates, rivals and hypotheses before they are
-    fixed, each point that could change the answer answered by a decision of the stop
-    ``challenge`` (a change made for it does not undo it). ``set_aside``: points code did not
-    keep, each with why."""
+    """How the first reading of the review (``Critique.early``) was recorded before it was one;
+    ``phases`` reads it as one, and nothing writes it."""
 
     stage: Literal["questions", "hypotheses"] = "hypotheses"
     state: Literal["done", "not_independent", "failed"]
@@ -641,9 +636,7 @@ class Challenge(Stored):
 
 
 class CheckVerdict(BaseModel):
-    """The reviewer's verdict on the answer to one point of a challenge: whether the change made
-    for it (or the evidence that rejects it) resolves what the point raised, why, and the ids
-    read."""
+    """The reviewer's verdict on the answer to one point of a ``Challenge``."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -654,12 +647,7 @@ class CheckVerdict(BaseModel):
 
 
 class ChallengeCheck(Stored):
-    """The reviewer of a ``challenge`` rereads each answer against the work as it now stands:
-    ``done`` with a verdict per answered point, or ``not_independent``/``failed`` with its
-    ``reason``.
-    ``answers``: the decision answering each point when it ran (by index), so an answer given
-    after it needs another recheck. A point it does not find resolved is carried as a limitation
-    of the handoff; it does not hold the study back."""
+    """What the reviewer of a ``Challenge`` found when it reread the answers; none is made now."""
 
     challenge: str
     state: Literal["done", "not_independent", "failed"]
@@ -675,7 +663,10 @@ class Critique(Stored):
     ``done`` by a model other than the assistant's, or ``not_independent`` (no critic model, or
     the assistant's own) with its ``reason``. ``blind``: the reviewer's blind analysis, committed
     first; ``agreement``: its screening against the review's. It changes nothing: each finding is
-    rechecked and answered. Once the research basis changes, it is stale. ``failed``: one attempt,
+    rechecked and answered. Once the research basis changes, it is stale. ``early``: the first
+    reading, of the open questions while they are easy to change, which no handoff waits for.
+    ``goes_on``: the reading before, whose points stay in the review; ``checks``: what this one
+    says of those still standing, by their number in the whole review. ``failed``: one attempt,
     which the platform counts; ``unavailable``: no review can be had (the Run's rounds are spent;
     in an older record, it failed again), so the study goes on without one, a limitation."""
 
@@ -688,6 +679,9 @@ class Critique(Stored):
     basis_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
     blind: str | None = Field(default=None, exclude_if=lambda value: value is None)
     agreement: Agreement | None = Field(default=None, exclude_if=lambda value: value is None)
+    early: bool = Field(default=False, exclude_if=lambda value: not value)
+    goes_on: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    checks: dict[str, dict[str, Any]] = Field(default={}, exclude_if=lambda value: not value)
 
 
 #: what a study may answer of a hypothesis (``logos_execution.decide.Kind``)

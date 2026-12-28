@@ -17,7 +17,7 @@ KEY_DIR = tables.ROOT / "eval" / "data_bench"
 FROZEN = KEY_DIR / "FROZEN.md"
 ANSWERS = KEY_DIR / "answers.mvp.json"
 PLANTED = KEY_DIR / "planted" / "answers.json"
-#: the raw files of the 31-item key, in the layout the key names them by
+#: the raw files of the 30-item key, in the layout the key names them by
 RAW = tables.CACHE / "data_bench" / "raw"
 #: an earlier cache that holds the same raw files
 OLD_RAW = tables.CACHE / "s1" / "raw"

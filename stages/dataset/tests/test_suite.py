@@ -9,6 +9,7 @@ import pytest
 from logos_data.record import MemoryRecord
 from logos_dataset.explain import finding as explain
 from logos_dataset.layers import ingest
+from logos_dataset.seal import SealError
 from logos_dataset.study import check
 
 MISSING_KINDS = {"missing_word", "co_missing", "little_mcar", "end_code"}
@@ -58,13 +59,16 @@ def test_each_planted_problem_gives_its_finding(tmp_path):
         (f.columns[0], f.statistics["value"]): f.counts["n_rows"] for f in _of(checked, "end_code")
     }
     assert codes == {("pdays", 999.0): 40}
-    (mixed,) = _of(checked, "mixed_types")
+    assert not _of(checked, "mixed_types")  # "?" is told once, as a missing word
+    typed = _planted().replace({"score": {"?": "12 kg"}})
+    (mixed,) = _of(_run(tmp_path, typed, "typed.csv"), "mixed_types")
     assert (mixed.columns, mixed.counts["n_minority"]) == (["score"], 12)
     (copies,) = _of(checked, "exact_duplicates")
     assert copies.counts["n_duplicates"] == 5
-    assert {f.columns[0] for f in _of(checked, "drift")} >= {"macro", "index"}
-    (spread,) = _of(checked, "scale_spread")
-    assert spread.columns == ["income", "rate"] and spread.statistics["ratio"] > 1000
+    # how a column is spread or moves along the file is on its card, never a finding to judge
+    shape = {"drift", "scale_spread", "extreme_values", "rounding", "change_point", "zero_at_end",
+             "multivariate_outlier", "structured_text_candidate"}  # fmt: skip
+    assert not shape & {f.kind for f in checked.findings}
     (zeros,) = _of(checked, "zero_inflation")
     assert zeros.columns == ["slag"]
     assert not [f for f in checked.findings if f.kind in MISSING_KINDS and "slag" in f.columns]
@@ -135,25 +139,13 @@ def test_a_mix_measured_at_several_ages_is_a_repeated_configuration(tmp_path):
         150,
         600,
     )
-    rec = checked.profile.recommendation
-    assert (rec.method, rec.columns) == ("by_group", [f"c{i}" for i in range(7)])
+    rec = checked.profile.recommendation  # told, never taken for a unit
+    assert (rec.method, rec.columns) == ("random", []) and repeated.id in rec.based_on
+    assert "c0, c1, c2 and 4 more columns are measured at several age" in rec.reason
 
 
-def test_the_recommendation_follows_units_and_tells_the_rows_and_the_drift(tmp_path):
+def test_the_recommendation_follows_units_and_tells_the_rows(tmp_path):
     rng = np.random.default_rng(9)
-    n = 800
-    ordered = pd.DataFrame(
-        {
-            "rate": (np.linspace(1, 5, n) + rng.normal(0, 0.6, n)).round(3),
-            "index": (np.linspace(90, 95, n) + rng.normal(0, 0.8, n)).round(3),
-            "x": rng.normal(size=n).round(3),
-        }
-    )
-    rec = _run(tmp_path, ordered, "o.csv").profile.recommendation
-    # a drift may be time or a sort: it is told, the last rows are not taken on its count
-    assert rec.method == "random" and len(rec.based_on) == 2
-    assert "800 rows" in rec.reason and "rate, index change along the row order" in rec.reason
-
     patients = np.repeat(np.arange(150), 4)
     visits = pd.DataFrame(
         {
@@ -164,11 +156,27 @@ def test_the_recommendation_follows_units_and_tells_the_rows_and_the_drift(tmp_p
         }
     ).sample(frac=1, random_state=2)
     rec = _run(tmp_path, visits, "v.csv").profile.recommendation
-    assert (rec.method, rec.columns) == ("by_group", ["patient"])
+    assert (rec.method, rec.columns) == ("random", []) and "values of patient" in rec.reason
+    with pytest.raises(SealError, match="name the one that says the unit"):
+        _run(tmp_path, visits, "v.csv", seal_text="by_group:0.2")  # no candidate is taken
+    said = _run(tmp_path, visits, "v.csv", roles={"patient": "unit"}).profile.recommendation
+    assert (said.method, said.columns) == ("by_group", ["patient"])
 
     small = pd.DataFrame({"x": rng.normal(size=200).round(3), "z": rng.normal(size=200).round(3)})
     rec = _run(tmp_path, small, "s.csv").profile.recommendation
     assert (rec.method, rec.fraction) == ("random", 0.2) and "200 rows" in rec.reason
+
+
+def test_the_columns_that_change_along_the_file_are_told_with_no_advice(tmp_path):
+    rng = np.random.default_rng(2)
+    n = 400
+    table = pd.DataFrame({"index": np.linspace(90, 95, n).round(3),
+                          "rate": (4 - np.arange(n) / 200 + rng.normal(0, 0.4, n)).round(3),
+                          "steady": rng.normal(size=n).round(3)})  # fmt: skip
+    rec = _run(tmp_path, table, "a.csv").profile.recommendation
+    told = next(x for x in rec.reason.split("; ") if x.startswith("along the file"))
+    assert "these change: index (+1.00), rate (-0." in told and "steady" not in told
+    assert (rec.method, rec.columns) == ("random", [])
 
 
 def test_an_outcome_is_read_without_its_declared_missing_codes(tmp_path):
@@ -267,8 +275,6 @@ def test_digits_written_with_leading_zeros_are_a_code_not_a_measure(tmp_path):
     (column,) = [c for c in checked.profile.columns if c.name == "zip"]
     assert column.role_suggested not in ("continuous", "discrete")
     assert "zip" not in checked.profile.view.numeric
-    flagged = [f for f in checked.findings if f.check in ("mcd", "isolation_forest")]
-    assert all("zip" not in f.columns for f in flagged)
 
 
 def test_rows_recorded_in_another_unit_are_measured_and_a_conversion_clears_them(tmp_path):
@@ -322,7 +328,7 @@ def test_copies_that_hold_a_value_no_other_row_has_are_counted(tmp_path):
     assert agree.counts["n_only_in_copies"] == 0
 
 
-def test_a_part_above_its_whole_and_a_wrong_year_are_told_and_sound_ones_are_not(tmp_path):
+def test_a_part_above_its_whole_is_told_and_sound_columns_are_not(tmp_path):
     """The order of two columns is told only where their names say they are of one thing: height
     and weight are in one order by size alone."""
     n = 500
@@ -331,7 +337,6 @@ def test_a_part_above_its_whole_and_a_wrong_year_are_told_and_sound_ones_are_not
     frame = pd.DataFrame({
         "free_acid": total * rng.uniform(0.2, 0.95, n), "total_acid": total,
         "height": total * 2 + rng.normal(0, 40, n),
-        "taken": pd.date_range("2024-01-01", periods=n, freq="6h").strftime("%Y-%m-%d"),
     })  # fmt: skip
 
     def told(table):
@@ -339,13 +344,12 @@ def test_a_part_above_its_whole_and_a_wrong_year_are_told_and_sound_ones_are_not
         table.to_csv(path, index=False)
         found = check(str(path), MemoryRecord(), header=True, source="lab").findings
         return {
-            (tuple(f.columns), f.counts.get("n_violations", f.counts.get("n_beyond")))
+            (tuple(f.columns), f.counts["n_violations"])
             for f in found
-            if f.statistics.get("family") == "not_greater" or f.statistics.get("basis") == "dates"
+            if f.statistics.get("family") == "not_greater"
         }
 
     assert not told(frame)
     parts = frame["free_acid"].copy()
     frame.loc[:3, "free_acid"], frame.loc[:3, "total_acid"] = total[:4], parts[:4]
-    frame.loc[10:12, "taken"] = "2034-01-04"
-    assert told(frame) == {(("free_acid", "total_acid"), 4), (("taken",), 3)}
+    assert told(frame) == {(("free_acid", "total_acid"), 4)}

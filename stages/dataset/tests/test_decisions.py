@@ -14,10 +14,6 @@ from tests.bank_like import bank_like
 from tests.test_phase_contract import _states, _study
 
 
-def _owed(cleaning, key: str) -> list[dict]:
-    return [d for d in decisions(cleaning) if d["key"] == key]
-
-
 def test_columns_that_change_along_the_file_owe_nothing_and_a_declared_time_is_told(tmp_path):
     from logos_dataset.dictionary import declare_time_order, propose_meaning
     from logos_dataset.handoff import readiness
@@ -34,7 +30,6 @@ def test_columns_that_change_along_the_file_owe_nothing_and_a_declared_time_is_t
                    if c["name"] == "seal_fits_time_order"]  # fmt: skip
         return said, fits
 
-    assert any(f.kind == "drift" for f in cleaning.findings())
     assert mixed() == ([], True)
     propose_meaning(cleaning, column="euribor3m", meaning="the day", role="time", by="ana")
     (text,), fits = mixed()
@@ -49,34 +44,12 @@ def test_columns_that_change_along_the_file_owe_nothing_and_a_declared_time_is_t
     assert "resemble each other" in text and fits
 
 
-def test_a_code_waits_until_a_step_takes_that_value_or_someone_keeps_it(tmp_path):
+def test_codes_and_repeated_rows_owe_no_decision_each_and_a_class_outcome_does(tmp_path):
     cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
-
-    def open_on(column: str) -> bool:
-        return any(
-            d["state"] == "open" for d in _owed(cleaning, "code") if d["columns"] == [column]
-        )
-
-    # a step on the column that takes another value out decides nothing about 999
-    for value, reason in ((-7, "invalid"), (999, "not_applicable")):
-        assert open_on("pdays")
-        step = cleaning.propose("to_missing", ["pdays"], {"values": [value], "reason": reason},
-                                reason="the codebook", by="agent:a")  # fmt: skip
-        cleaning.approve(step.id, "ana", "the codebook")
-    assert not open_on("pdays")
-    (pdays,) = [d for d in _owed(cleaning, "code") if d["columns"] == ["pdays"]]
-    assert pdays["how"] == "to_missing as not_applicable"
-    word = next(f for f in cleaning.findings() if f.kind == "missing_word" and f.columns == ["job"])
-    cleaning.keep_as_is(word.id, "a group of its own", "ana")
-    assert not open_on("job")
-
-
-def test_repeated_rows_and_a_class_outcome_wait_for_a_decision(tmp_path):
-    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
-    (repeats,) = _owed(cleaning, "duplicates")
-    assert repeats["state"] == "open"
-    kept = cleaning.keep_as_is(repeats["findings"][0], "two clients may be alike", "ana")
-    assert _owed(cleaning, "duplicates")[0]["how"] == "kept as it is"
+    assert {"end_code", "missing_word", "exact_duplicates"} <= {f.kind for f in cleaning.findings()}
+    assert {d["key"] for d in decisions(cleaning)} == {"class_metric"}
+    repeats = next(f for f in cleaning.findings() if f.kind == "exact_duplicates")
+    kept = cleaning.keep_as_is(repeats.id, "two clients may be alike", "ana")
     assert kept.columns == []  # repeated rows limit the table, not the first column compared
 
     assert _states(cleaning, "explore")["metric_settled"] == "unknown"
@@ -100,34 +73,47 @@ def test_a_column_a_document_times_waits_for_its_answer_and_the_handoff_lists_it
     document = handoff(cleaning, gated=False)
     assert not schema_errors(document)
     said = {(d["key"], d["state"]) for d in document["decisions"]}
-    assert ("timing", "decided") in said and ("code", "open") in said
+    assert ("timing", "decided") in said
 
 
-def test_words_for_one_reason_go_in_one_step_and_a_value_mapped_to_itself_stays(tmp_path):
+def test_a_step_that_leaves_the_code_it_names_has_not_decided_it(tmp_path):
+    from logos_dataset.worklist import worklist
+
+    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
+    (code,) = [f for f in cleaning.findings() if f.kind == "end_code" and f.columns == ["pdays"]]
+    code = cleaning.classify(code.id, "error", "never contacted", "ana")
+
+    def says() -> tuple[str, bool]:
+        steps = [s.model_dump() for s in cleaning.steps()]
+        items = worklist(cleaning, "treat", steps)
+        return _states(cleaning, "treat")["decided"], any(
+            code.id in (i.get("findings") or []) for i in items
+        )
+
+    def step(value: int) -> None:
+        made = cleaning.propose("to_missing", ["pdays"], {"values": [value], "reason": "unknown"},
+                                reason="r", by="agent:a", findings=[code.id])  # fmt: skip
+        cleaning.approve(made.id, "ana", "r")
+        verify(cleaning, cleaning.head())
+
+    for f in cleaning.findings():  # the code is the one error left to decide
+        if f.id != code.id and f.status == "error":
+            cleaning.keep_as_is(f.id, "real", "ana")
+    step(3)  # it names the code and takes another value away
+    assert says() == ("unknown", True)
+    step(999)
+    assert says() == ("pass", False)
+
+
+def test_words_for_one_reason_go_in_one_step(tmp_path):
     table = bank_like(n=400)
     table["job"] = table["job"].mask(table.index % 40 == 3, "N/A")
     cleaning = _study(tmp_path, table, outcome="y")
-    (job,) = [d for d in _owed(cleaning, "code") if d["columns"] == ["job"]]
+    (job,) = [f for f in cleaning.findings() if f.kind == "missing_word" and f.columns == ["job"]]
     (shown,) = [
-        o for o in treatment_options(cleaning, job["findings"])[job["findings"][0]]
-        if o["option"] == "to_missing"
-    ]  # fmt: skip
+        o for o in treatment_options(cleaning, [job.id])[job.id] if o["option"] == "to_missing"
+    ]
     assert len(shown["step"]["params"]["values"]) == 2
-
-    def decided() -> bool:
-        return [d for d in _owed(cleaning, "code") if d["columns"] == ["job"]][0][
-            "state"
-        ] == "decided"
-
-    def approve(kind: str, params: dict) -> None:
-        step = cleaning.propose(kind, ["job"], params, reason="r", by="agent:a",
-                                findings=job["findings"])  # fmt: skip
-        cleaning.approve(step.id, "ana", "r")
-
-    approve("map_values", {"mapping": {"unknown": "unknown", "N/A": "N/A"}})
-    assert not decided()
-    approve("to_missing", shown["step"]["params"])  # the option shown can be proposed as it is
-    assert decided()
 
 
 def test_a_step_on_a_column_named_the_outcome_later_can_be_withdrawn(tmp_path):

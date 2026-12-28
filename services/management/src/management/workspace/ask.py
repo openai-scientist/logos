@@ -1,13 +1,13 @@
 """The question to the researcher, one flow for every Workspace kind.
 
 The contract (``logos_agent.questions``) says whether a question may be put; this module runs it on
-the Study Record: a question already answered in the Workspace is refused with its answer, a method
-the agent chose is told and does not wait, and the researcher's response is one of four, each
+the Study Record: a question answered here before comes back with both answers, a method the agent
+chose is told and does not wait, and the researcher's response is one of four, each
 written as a record of the Workspace (``ask.*``):
 
 - ``choose`` (one of the options) or ``answer`` (Other, their own words): kept as given
   (``ask.resolved``); what their own words mean, the agent reads in their context;
-- ``clarify``: they asked back, the agent answers then asks again (``ask.clarified``);
+- ``clarify``: they asked back, the agent answers (``ask.clarified``);
 - ``defer``: the question stays open and the tools it ``blocks`` wait (``ask.deferred``).
 
 A Workspace kind gives an ``AskPlan``: a hook ``after`` that does what an answer means there (the
@@ -18,7 +18,6 @@ stay readable."""
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -48,7 +47,7 @@ OWN_WORDS_NEXT = (
 )
 #: The words of a result of the flow, besides the researcher's own.
 WORDS = ("response", "answer", "still_open", "chosen", "clarify", "blocked", "next",
-         "method", "choose", "defer")  # fmt: skip
+         "method", "choose", "defer", "marked_on_the_card", "answered_before")  # fmt: skip
 
 
 def _text(value: Any) -> str:
@@ -128,23 +127,23 @@ async def _decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
         return [{**(r.payload or {}), "record": r.kind} for r in rows]
 
 
-async def answer_given(app_state, workspace_id: UUID, question: str) -> str | None:
-    """The researcher's answer (``choose`` or ``answer``) to the same question asked before in
-    this Workspace, or None."""
+async def answer_before(app_state, workspace_id: UUID, question: str) -> str | None:
+    """The researcher's answer (``choose`` or ``answer``) to the same question put before the
+    card they answered last, or None."""
     rows = await _decisions(app_state, workspace_id)
     asked = {
         r.get("call_id"): _text(r.get("question"))
         for r in rows
         if r["record"] == "approval.requested" and r.get("tool") == ASK
     }
-    for r in reversed(rows):
-        if (
-            r["record"] == "approval.decided"
-            and r.get("response") in ("choose", "answer")
-            and asked.get(r.get("call_id")) == _text(question)
-        ):
-            return str(r.get("answer"))
-    return None
+    given = [
+        str(r.get("answer"))
+        for r in rows
+        if r["record"] == "approval.decided"
+        and r.get("response") in ("choose", "answer")
+        and asked.get(r.get("call_id")) == _text(question)
+    ]
+    return given[-2] if len(given) > 1 else None
 
 
 async def own_words(
@@ -171,8 +170,7 @@ async def own_words(
 
 
 def asks_for(app_state, workspace_id: UUID, plan: AskPlan):
-    """The check of a question in this Workspace: the contract, then a question already answered
-    here is refused with its answer."""
+    """The check of a question in this Workspace: the contract, then its picture."""
 
     async def check(arguments: dict[str, Any]) -> str | None:
         problem = plan.problem(arguments)
@@ -183,25 +181,14 @@ def asks_for(app_state, workspace_id: UUID, plan: AskPlan):
         except ValidationError as error:
             wrong = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
             return _refusal("card_not_readable", f"picture or evidence is not well formed: {wrong}")
-        if problem is not None:
-            return problem
-        given = await answer_given(app_state, workspace_id, str(arguments.get("question")))
-        if given is not None:
-            return _refusal(
-                "already_answered", "the researcher answered this already", answer=given
-            )
-        return None
+        return problem
 
     async def shown_problem(arguments: dict[str, Any]) -> str | None:
-        problem = await show.picture_problem(app_state, workspace_id, arguments.get("picture"))
-        if problem is not None:
-            return _refusal("picture_not_measured", problem)
         context = arguments.get("context")
         for one in (context.get("evidence") if isinstance(context, dict) else None) or []:
-            problem = await show.evidence_problem(app_state, workspace_id, one)
-            if problem is not None:
-                return _refusal("evidence_not_recorded", problem)
-        return None
+            questions.Evidence.model_validate(one)
+        problem = await show.picture_problem(app_state, workspace_id, arguments.get("picture"))
+        return None if problem is None else _refusal("picture_not_measured", problem)
 
     return check
 
@@ -248,50 +235,6 @@ async def open_questions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
             .order_by(StudyRecord.seq.asc())
         )
         return list(left_open(rows).values())
-
-
-#: What the model is told when it ends a turn after the researcher asked back, not asking again.
-ASK_AGAIN = (
-    "The researcher asked back about your question: {question}. Answer them and ask your question "
-    "again now with ask_researcher, in new words; do not end the turn before."
-)
-
-
-async def asked_back(app_state, workspace_id: UUID) -> str | None:
-    """The question the researcher last asked back about, when no question was put to them since;
-    None otherwise."""
-    async with study_reads(app_state, workspace_id) as db:
-        rows = await db.scalars(
-            select(StudyRecord)
-            .where(
-                StudyRecord.workspace_id == workspace_id,
-                StudyRecord.kind.in_((CLARIFIED, "approval.requested")),
-            )
-            .order_by(StudyRecord.seq.asc())
-        )
-        open_: str | None = None
-        for r in rows:
-            if r.kind == CLARIFIED:
-                open_ = _text((r.payload or {}).get("question"))
-            elif (r.payload or {}).get("tool") == ASK:
-                open_ = None
-        return open_
-
-
-def with_asked_back(app_state, workspace_id: UUID, settle=None):
-    """The settle hook of a turn: a question asked back and not asked again comes first, then
-    ``settle`` (what the Workspace kind adds), if any."""
-
-    async def check() -> str | None:
-        question = await asked_back(app_state, workspace_id)
-        if question:
-            return ASK_AGAIN.format(question=question)
-        if settle is None:
-            return None
-        told = settle()
-        return await told if inspect.isawaitable(told) else told
-
-    return check
 
 
 def blocked_of(app_state, workspace_id: UUID):
@@ -370,14 +313,18 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
     given = answer_of()
     if given is None:  # it did not wait: the check of this Workspace refused it
         problem = await asks_for(context.app_state, context.workspace_id, plan)(asked.arguments())
-        raise Refused(problem or "the researcher gave no answer")
+        raise Refused(problem or "the researcher gave no answer: ask again")
     response, text = given["response"], str(given.get("text") or "")
+    wrong = show.to_correct(await show.marked(
+        context.app_state, context.workspace_id, asked.context.model_dump()["evidence"]
+    ))  # fmt: skip
+    marks = {"marked_on_the_card": wrong} if wrong else {}
     if response == "clarify":
-        again = "answer the researcher's question, then ask your question again"
+        again = "answer the researcher; ask your question again when it is still open"
         await note(CLARIFIED, f"You asked back: {text}", question=asked.question, clarify=text)
         return Answered(
-            "clarify", text, {"response": "clarify", "clarify": text, "next": again},
-            [text, again],
+            "clarify", text, {"response": "clarify", "clarify": text, "next": again, **marks},
+            [text, again, *wrong],
         )  # fmt: skip
     old = await settled_by(context.app_state, context.workspace_id, asked)
     names = {"settles": old} if old else {}
@@ -391,16 +338,21 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
             blocks=list(asked.blocks), scope=list(asked.scope), **names,
         )  # fmt: skip
         return Answered(
-            "defer", text, {"response": "defer", "blocked": list(asked.blocks), "next": later},
-            [*asked.blocks, later],
+            "defer", text,
+            {"response": "defer", "blocked": list(asked.blocks), "next": later, **marks},
+            [*asked.blocks, later, *wrong],
         )  # fmt: skip
     await note(
         RESOLVED, f"Answered: {asked.question}", question=asked.question, response=response,
         answer=text, **names,
         **({"follows_check": asked.follows_check} if asked.follows_check else {}),
     )  # fmt: skip
-    data: dict[str, Any] = {"response": response, "answer": text}
-    words = [text]
+    data: dict[str, Any] = {"response": response, "answer": text, **marks}
+    words = [text, *wrong]
+    before = await answer_before(context.app_state, context.workspace_id, asked.question)
+    if before is not None:
+        data["answered_before"] = before
+        words.append(before)
     if response == "answer":
         data["next"] = OWN_WORDS_NEXT
         words.append(OWN_WORDS_NEXT)

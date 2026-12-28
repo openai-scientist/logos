@@ -35,8 +35,9 @@ from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
 from management.infra.file_store import discard
-from management.workspace import final_review, kinds, objects, results, runs
+from management.workspace import kinds, objects, results, runs
 from management.workspace import phases as phase_service
+from management.workspace import review as reviews
 from management.workspace.data import code, critic, dossier, lifecycle, service, store
 from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, min_cell_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
@@ -693,7 +694,8 @@ class PublishBlocked(APIError):
         super().__init__(
             409,
             "PUBLISH_BLOCKED",
-            "Integrity errors refuse this publication: " + ", ".join(e["code"] for e in errors),
+            "Integrity errors refuse this publication: "
+            + "; ".join(f"{e['message']} ({e['code']})" for e in errors),
             reason="integrity_errors",
             details=[{"field": e["code"], "message": e["message"]} for e in errors],
         )
@@ -717,9 +719,14 @@ async def same_contract(
 ) -> bool:
     """Whether ``version`` handed on all the next stage would read in ``contract``."""
     frozen = await lifecycle.frozen_contract(db, held.id, version)
-    return service.contract_content(frozen or {}) == service.contract_content(
-        json.loads(json.dumps(contract, default=str))
-    )
+    both = [frozen or {}, json.loads(json.dumps(contract, default=str))]
+    # the same review, with the same answers, may be worded another way by a later platform
+    said = [{k: (c.get("critic_review") or {}).get(k) for k in ("object_id", "version", "state")}
+            for c in both]  # fmt: skip
+    if said[0] == said[1]:
+        both = [{**c, "limitations": [x for x in c.get("limitations", [])
+                                      if x.get("kind") != "critique"]} for c in both]  # fmt: skip
+    return service.contract_content(both[0]) == service.contract_content(both[1])
 
 
 async def _publishable(
@@ -868,6 +875,27 @@ async def publish_revision_as(
     return version, made
 
 
+async def refused_now(app_state, db, principal, project_id, workspace_id, number) -> str | None:
+    """Why publishing revision ``number`` would be refused as it stands, read before anyone is
+    asked for it: a refusal after their yes has them asked twice."""
+    try:
+        # publishing verifies a version older than a decision again: what that finds is read now
+        await jobs_of(app_state).run(
+            app_state, workspace_id, service.verify_newer_decisions, _user(principal)
+        )
+        workspace, revision, assessment, _ = await _assessed(
+            app_state, db, principal, project_id, workspace_id, number, rebuild=False
+        )
+        record = await store.load(db, app_state, workspace)
+        await at_revision(app_state, db, record, revision)
+        if assessment.errors:
+            raise PublishBlocked(assessment.errors)
+        await reviewed_terms(db, workspace, record, None)
+    except APIError as error:
+        return error.message
+    return None
+
+
 async def publication_open(app_state, db, workspace: Workspace, number: int) -> bool:
     """Whether publishing revision ``number`` would hand on anything new: it is not published, or
     what the next stage would read changed since."""
@@ -896,15 +924,13 @@ async def reviewed_terms(writes, held, record, restatement: str | None):
     if review is None or review["state"] == "failed":
         raise APIError(
             409, "REVIEW_REQUIRED",
-            "Complete an independent final review: verify again, which starts it",
+            "An independent final review comes first. If it runs, end the turn: its answer comes "
+            "by itself. If not, verify again, which starts it",
         )  # fmt: skip
     # a review of the version before still speaks for what it read
     changed = review["object_id"] is not None and review["state"] not in critic.ENDED
-    findings = review["critique"].get("disagreements", [])
-    final_review.require_clear(
-        critic.open_blockers(review, service.purpose_of(record), include_stale=True),
-        review=f"review_id {review['object_id']}, version {review['version']}",
-    )
+    findings = review["points"]
+    reviews.require_clear(critic.open_blockers(review))
     state = review["critique"]["state"]
     limits = list(review["limitations"])
     if state == "not_independent":

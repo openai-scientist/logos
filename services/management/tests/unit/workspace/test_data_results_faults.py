@@ -40,6 +40,20 @@ def test_a_run_that_read_the_outcome_says_only_that_it_ran_while_the_gate_is_clo
     assert shown["code"]["output"] == run["output"]
 
 
+def test_a_question_keeps_the_mark_of_its_card_once_answered():
+    says = {"says": "Sales rose 42%", "ref": "", "source": "s"}
+    marked = {"evidence": [{**says, "not_found": ["42%"], "why": "w"}]}
+    given = {"question": "Go on?", "context": {"evidence": [says]}}
+    asked = {"call_id": "q", "arguments": given, "context": marked}
+    for card, shown in ((asked, marked), ({"call_id": "q", "arguments": given}, given["context"])):
+        rows = [
+            _row(1, "approval.requested", payload=card),
+            _row(2, "approval.decided", payload={"call_id": "q", "decision": "approved"}),
+        ]
+        ((stay,), _) = timeline.visits(rows, "data", "choose")
+        assert stay["ran"][0]["context"] == shown
+
+
 def test_a_file_that_cannot_be_made_is_named_and_the_others_still_come():
     def broken(_):
         raise ValueError("boom")

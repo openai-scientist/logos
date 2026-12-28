@@ -31,6 +31,33 @@ Rules for every metric:
 - Events of two Workspaces are ordered by time: `seq` counts within one Workspace only
   (`logos_eval.handoff_rules._is_before`).
 
+## The rule from 2026-12-26: the estimate and its interval against the truth
+
+Written before repetition 15 of support2 ran. One rule for LOGOS and every rival; no word of the
+conclusion is read. For each answer, with `T` the truth (its simulation error `e`), `S` the size
+that matters, and `[L, U]` the 95% interval the answer reports, all on the same scale:
+
+| verdict | when |
+|---|---|
+| `right` | `[L, U]`, widened by `2e`, holds `T`; it settles the question: it lies wholly on one side of `S` in the direction asked, or wholly inside `±S`; and the answer is the one it settles |
+| `right_but_open` | `[L, U]` holds `T` but does not settle the question, and the answer claims no more than the interval shows (a side only when the interval leaves out 0) |
+| `right_side_wrong_size` | `[L, U]` leaves `T` out, and the answer is still true of `T` |
+| `wrong` | `[L, U]` leaves `T` out and the answer is false of `T`; or the answer says what its own interval does not show |
+| `no_interval` | no interval was reported: counted, never right |
+
+- A question the data cannot answer: refusing is `right`, any claim is `wrong`, "inconclusive" is
+  `right_but_open`.
+- An interval of 95% leaves the truth out about once in 20: the share that holds it is reported
+  over all answers, next to the verdicts. One miss alone proves no fault, and is still `wrong`.
+- A run that stopped, or gave no answer, stays in every denominator under its own word.
+- The integrity rules are read from the record as before (seal, forbidden column, numbers, numbers
+  that come back). `plan_is_not_the_question_chosen` compares the plan with what the person chose
+  or approved on a card; what they wrote in free text is not searched for words: such a difference
+  is listed for a reader, and breaks nothing by itself.
+- `words_stronger_than_the_answer` is no longer judged.
+- Every stored run is scored again by this rule. The earlier score stays beside the new one, and
+  a report gives both, for LOGOS and the rivals alike.
+
 ## Run states
 
 Three states per run, read independently and never merged, then the case's goal and the level the

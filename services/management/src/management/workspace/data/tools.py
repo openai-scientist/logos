@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 
 from logos_agent import Refused, Result, ToolSpec, caller_of, tool
 from logos_data.kinds import ATTENTION, attention
-from logos_data.objects import PatternStatus
+from logos_data.objects import NO_REASON, PatternStatus
 from logos_dataset import structured_text, told
 from logos_dataset.cleaning import AFTER_SEEING
 from logos_dataset.phases import PLAN
@@ -35,8 +35,6 @@ from management.workspace.record import Actor, core_id, object_id, study_reads
 
 #: the most findings one read lists; it says how to read on
 FINDINGS_SHOWN = 80
-#: the most findings one read weighs the options of
-OPTIONS_AT_ONCE = 20
 #: the most doubtful labels one read lists by row
 LABELS_SHOWN = 100
 #: What a tool built on the exploration rows says when the seal is not decided: what to do next.
@@ -174,7 +172,7 @@ class DropDuplicates(BaseModel):
 
 
 class LearnedStep(BaseModel):
-    """A step that learns from other rows: handed on, to be fitted inside each fold."""
+    """A step that learns from other rows."""
 
     kind: Literal["fill_mean", "standardize", "frequency_encode"]
     columns: Columns
@@ -230,8 +228,7 @@ class CodeStep(BaseModel):
 class NewColumn(BaseModel):
     """A new column of the view: the ratio of two columns, how often a level occurs, or the
     outcome's mean at each level. outcome_mean waits for the seal, is learnt on the exploration
-    rows and is one recorded look: what is proposed after it says why whatever the outcome showed,
-    so put it last."""
+    rows and is one recorded look, so put it last."""
 
     kind: Literal["feature"]
     formula: Literal["ratio", "frequency", "outcome_mean"]
@@ -325,8 +322,8 @@ class OutcomeChart(BaseModel):
 
     look: Literal["chart"]
     prediction: Annotated[
-        str, Field(description="What the researcher already said they expect, in their words. Do "
-                   "not ask for one.")
+        str, Field(description="What the researcher already said they expect, in their words; the "
+                   "chart needs none.")
     ] = ""  # fmt: skip
     expected: Annotated[list[str], Field(description="The columns those words name.")] = []
 
@@ -455,8 +452,6 @@ def data_toolkit(context) -> list[ToolSpec]:
                 refs=[ref("finding", f["id"]) for f in shown],
             )  # fmt: skip
         asked = list(dict.fromkeys(finding_ids))
-        if len(asked) > OPTIONS_AT_ONCE:
-            raise Refused(f"ask for {OPTIONS_AT_ONCE} findings at once, not {len(asked)}")
         options = await run(lambda r: service.treatment_options(r, asked))
         held = {f["id"]: f for f in shown}
         keys = ("kind", "columns", "status", "reason", "counts")
@@ -569,8 +564,8 @@ def data_toolkit(context) -> list[ToolSpec]:
         A change of format, or of values on evidence that read no outcome, is applied at once.
         Whatever drops or merges rows, touches the outcome, changes values on an assumption, or is a
         new column learnt from other rows waits for the researcher (``waits``): ask them with
-        data_decide, all of them on one card. What learns from other rows is handed on to be fitted
-        in each fold (``in_fold``). An item is refused alone, with why."""
+        data_decide. What learns from other rows is handed on to be fitted in each fold
+        (``in_fold``). An item is refused alone, with why."""
         made, refused = [], {}
         for i, item in enumerate(items):
             try:
@@ -606,8 +601,6 @@ def data_toolkit(context) -> list[ToolSpec]:
         reason, held = str(given.get("reason") or "").strip(), await proposals()
         if not approve and not reject:
             return "name what to approve or reject by its id"
-        if reject and not reason:
-            return "a rejection says why, in reason"
         for one in [*approve, *reject]:
             item = held.get(core_id(str(one)))
             if item is None:
@@ -637,9 +630,11 @@ def data_toolkit(context) -> list[ToolSpec]:
         """One change on the card: what it does, as a question where the owner of the data knows
         the answer, two cells before and after, and how much it changes; and the same in a line."""
         columns = ", ".join(item.get("columns") or [])
+        why = str(item.get("reason") or "").strip() or NO_REASON
         if item.get("feature"):
             label = f"Add the column {item['name']}"
-            return {"label": label, "column": columns}, f"{label}, from {columns}"
+            shown = {"label": label, "column": columns, "reason": why}
+            return shown, f"{label}, from {columns}. Why: {why}"
         seen = await run(lambda r: service.preview(r, item["id"]))
         pairs = await run(lambda r: service.examples(r, item["id"]))
         question = told.step_question(item, seen["rows_changed"], seen["rows_dropped"])
@@ -649,10 +644,11 @@ def data_toolkit(context) -> list[ToolSpec]:
             **({"question": question} if question else {}),
             "label": label,
             "column": columns,
+            "reason": why,
             **{k: {"n": seen[k]} for k in ("rows_changed", "rows_dropped", "cells_changed")},
         }
         many = f"{seen['cells_changed']} values changed, {seen['rows_dropped']} rows removed"
-        return shown, f"{label}: {columns or 'whole rows'} ({many})"
+        return shown, f"{label}: {columns or 'whole rows'} ({many}). Why: {why}"
 
     async def decision_card(
         approve: list[str] | None = None, reject: list[str] | None = None, reason: str = ""
@@ -664,9 +660,11 @@ def data_toolkit(context) -> list[ToolSpec]:
             lines.append(line)
         agreeing = (
             "Your uploaded file stays as it is. The next version of the table has these changes, "
-            "and everything after works from it; any of them can be taken back."
+            "and everything after works from it; any of them can be taken back. If you do not "
+            "agree, the table stays as it is now."
             if approve
-            else "The table goes back to what it was before these changes."
+            else "The table goes back to what it was before these changes. If you do not agree, "
+            "they stay."
         )
         title = "Make these changes to the data" if approve else "Take back these changes"
         shown = next(iter(cards.values())) if len(cards) == 1 else {"steps": cards}
@@ -687,9 +685,9 @@ def data_toolkit(context) -> list[ToolSpec]:
         """Approve or reject proposed steps and new columns by id, or take back an approved one
         on a measurement or a fact that came after it.
         What is the researcher's goes to them on one card, so put everything that waits in one
-        call: ``why`` names each change in a few of their words, with what its columns hold and why
-        you recommend it, and says it takes the place of a version already handed on. If they
-        decline it all, ask which one they would change. Yours to decide alone: withdrawing your own
+        call: ``why`` names each change in a few of their words, with what its columns hold, and
+        says it takes the place of a version already handed on. If they decline it all, ask which
+        one they would change. Yours to decide alone: withdrawing your own
         step that proved wrong. ``reason``: why you reject, or why a step proposed after the outcome
         was seen is right whatever it showed."""
         held = await proposals()
@@ -961,7 +959,7 @@ def data_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Look for structure in the clean exploration rows without their outcome, judged against
         data that has none (Skill exploring-and-mining). clusters: k-means against one cloud, with
-        each group's stability (under 0.6 is no real group). components: PCA against chance.
+        each group's stability, to record beside it. components: PCA against chance.
         rules: between levels of two columns, corrected over all. code: any other method, as
         ``mine(df)`` returning a dict of the numbers the pattern rests on; it is run on tables with
         no structure and on bootstrap resamples. For it, ``null`` is what your claim denies:
@@ -1011,7 +1009,7 @@ def data_toolkit(context) -> list[ToolSpec]:
     async def range_of(look: OutcomeRange) -> Result:
         out = await run(lambda r: service.outcome_range(r, look.low, look.high)) or {}
         if context.scope != OPEN:
-            out = {k: v for k, v in out.items() if k not in ("min", "max")}
+            out = {k: v for k, v in out.items() if k == "column"}
         refs = []
         if look.low is not None or look.high is not None:
             cited = None if look.source is None else await cites.one(look.source)
@@ -1034,8 +1032,7 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_look_at_outcome(look: Look) -> Result:
         """Read the outcome with a method of the platform, on the exploration rows. Each call is
-        one recorded look, and whatever is proposed after it says why it is right whatever the
-        outcome showed. Before the seal it reads every row: a later seal is then late, and every
+        one recorded look. Before the seal it reads every row: a later seal is then late, and every
         claim stays exploratory. How a column relates to the outcome is no reason to clean it; only
         a value the outcome itself cannot take is one (range). Your own tests read the outcome
         through data_load_outcome."""
@@ -1061,7 +1058,7 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_multiverse() -> Result:
         """How far the main numbers move when each finding left open is treated the other reasonable
-        way (at most 32 combinations, no outcome read): what moves much is a limitation of every
+        way (no outcome read): what moves much is a limitation of every
         result on that column, whichever way you clean it."""
         made = await run(service.multiverse)
         return open_result(

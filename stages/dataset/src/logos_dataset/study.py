@@ -44,7 +44,7 @@ from logos_dataset.seal import (
     unit_limitation,
     units_split,
 )
-from logos_dataset.suite import _outcome_values
+from logos_dataset.suite import number_outcome
 
 
 @dataclass
@@ -123,7 +123,7 @@ def check(
     unreadable: Mapping[str, Any] | None = None,
 ) -> Checked:
     """``seal_text`` is ``method[:fraction[:col,col]]``, e.g. ``tail_by_order:0.2``; for
-    ``by_group`` and ``by_time`` with no columns, those of the recommendation. With
+    ``by_group`` and ``by_time`` with no columns, the declared ones, else it is refused. With
     ``allow_unsealed`` and no seal, the checks that read the outcome read every row, each read
     recorded as a ``Look`` (the seal is optional, by the Workspace's purpose). ``header``: whether
     a text file's first row names its columns (None guesses). ``roles``: the role of each column;
@@ -179,8 +179,7 @@ def _checked(
         strata = None
         by_order = (method if seal is None else seal.method) in ORDER_CUTS
         if outcome is not None and outcome in ingested.frame.columns and not by_order:
-            _, numeric = _outcome_values(prof.view, ingested.frame, p.ordinal_max_levels)
-            strata = None if numeric else outcome
+            strata = None if number_outcome(prof.view.typed[outcome]) else outcome
         asked = decide(ingested.frame, version, method, fraction, columns, strata,
                        day_first=day_first.get(columns[0]) if columns else None)  # type: ignore[arg-type]  # fmt: skip
         if seal is None:
@@ -200,7 +199,7 @@ def _checked(
                 )
                 _append_new(record, [seal])
         if strata is not None and seal.strata is None and seal.method != "none":
-            _append_new(record, [strata_limitation(ingested.frame, seal, strata, version)])
+            _append_new(record, [strata_limitation(seal, strata, version)])
         unsure = order_limitation(
             ingested.frame, seal, day_first.get(seal.columns[0]) if seal.columns else None, version
         )
@@ -209,7 +208,7 @@ def _checked(
         # another outcome of classes: the seal keeps its class shares only by chance
         for other in protected[1:]:
             aside = view_of(ingested, other, p.max_levels)
-            if _outcome_values(aside, ingested.frame, p.ordinal_max_levels)[1]:
+            if number_outcome(aside.typed[other]):
                 continue
             limited = aside_limitation(ingested.frame, seal, other, version)
             if limited is not None:

@@ -20,9 +20,6 @@ suits best finding which clients come back; you could use it to choose where to 
 what you need?" A newcomer can answer that at once; "what is your research goal?" they cannot.
 Name another goal only when the table serves it as well.
 
-Where nobody confirms, go on with that goal as your proposal (`confirmed` false): the handoff names
-it so. Every kind of question stays open.
-
 Look for what answer A and answer B would each lead to. When both lead to the same action the
 question carries no information: say so kindly, and look for one that does.
 

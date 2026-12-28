@@ -131,13 +131,14 @@ async def test_the_options_of_several_findings_come_side_by_side_in_one_call(har
     from tests.integration.workspace.test_workspace_documents import bank
 
     async with harness.client() as client:
-        frame = bank()
+        frame = bank().assign(city=["hue", "unknown", "hanoi"] * 100)
+        frame.loc[::9, "job"] = "unknown"
         w = await checked(harness, client, pd.concat([frame, frame.head(12)], ignore_index=True))
         await at_phase(harness, w.ws["id"], "diagnose")
         found = (await client.get(f"{w.base}/findings")).json()["data"]
         code = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
         dup = next(f for f in found if f["kind"] == "exact_duplicates")
-        outliers = [f["id"] for f in found if f["kind"] == "multivariate_outlier"]
+        words = [f["id"] for f in found if f["kind"] == "missing_word"]
         script(harness, w, [
             [function_call("data_findings", {}, call_id="list")],
             [function_call("data_findings", {"finding_ids": [code["id"], dup["id"]]},
@@ -147,8 +148,8 @@ async def test_the_options_of_several_findings_come_side_by_side_in_one_call(har
                  "evidence": [{"ref": "column:pdays"}]},
                 {"finding_ids": ["finding-none"], "status": "signal", "reason": "no such one"},
                 # one reason and one evidence decide two findings of one kind alike
-                {"finding_ids": outliers, "status": "error", "reason": "apart from the rest",
-                 "evidence": [{"ref": "column:age"}]},
+                {"finding_ids": words, "status": "error", "reason": "unknown is no answer",
+                 "evidence": [{"ref": "column:job"}]},
             ]}, call_id="classify")],
             [assistant_message("weighed")],
         ])  # fmt: skip
@@ -166,7 +167,7 @@ async def test_the_options_of_several_findings_come_side_by_side_in_one_call(har
             "means": by[code["id"]]["to_missing"]["step"]["means"],
         }  # fmt: skip
         classified = json.loads(sent(w.s.model, "classify"))
-        assert len(outliers) == 2 and set(classified["classified"]) == {code["id"], *outliers}
+        assert len(words) == 2 and set(classified["classified"]) == {code["id"], *words}
         assert list(classified["refused"]) == ["finding-none"]
 
 

@@ -397,7 +397,9 @@ async def question_facts(
     now. Its data must hold the question's fields."""
     row = await objects.creation(db, project_id, object_id, version)
     if row is None:
-        raise APIError(404, "NOT_FOUND", "The question was not found in this project")
+        raise APIError(
+            404, "NOT_FOUND", "No such question: give the id and version of one in this project"
+        )
     status = await objects.status_of(db, project_id, object_id, version) or "draft"
     data = dict((row.payload or {}).get("data") or {})
     fields = {k: data[k] for k in EXTERNAL_FIELDS if k in data}
@@ -429,7 +431,7 @@ async def published_input(
     try:
         version_id = UUID(spec.clean_version_id)
     except ValueError as error:
-        raise _input_mismatch("Use the id of the published dataset version") from error
+        raise _input_mismatch("Give the version_id design_inputs shows") from error
     version = require_usable(await db.get(PlatformVersion, version_id), "design")
     details = version.source_details or {}
     if (
@@ -438,7 +440,7 @@ async def published_input(
         or version.sha256 != spec.sha256
         or version.row_count != spec.rows
     ):
-        raise _input_mismatch("Input does not match a publication of this data Workspace")
+        raise _input_mismatch("Take the version, its hash and its rows from design_inputs")
     await ensure_publication_use(db, project_id, version)
     row = await db.scalar(
         select(StudyRecord)
@@ -452,15 +454,15 @@ async def published_input(
         .limit(1)
     )
     if row is None:
-        raise _input_mismatch("The publication has no data handoff")
+        raise _input_mismatch("Hand this table on from its Data Workspace first")
     manifest = products.verified(row)
     if manifest is not None and manifest["result"].get("dataset_sha256") != version.sha256:
-        raise _input_mismatch("The publication hash differs from the data handoff")
+        raise _input_mismatch("The table changed: hand it on again from its Data Workspace")
     payload = row.payload["data"]
     document = payload["research_contract"]
     frozen = payload.get("facts") or document.get("facts") or {}
-    if {c.name for c in spec.dictionary} - set(version.column_names):
-        raise _input_mismatch("The dictionary names unpublished columns")
+    if strange := {c.name for c in spec.dictionary} - set(version.column_names):
+        raise _input_mismatch(f"Not columns of the table: {', '.join(sorted(strange))}")
     constraints = [
         HandedRule(kind=c["kind"], columns=c.get("columns", []), value=c.get("value"))
         for c in document["constraints"]
@@ -533,7 +535,7 @@ async def _publication_rows(app_state, db, version, document):
     """Read a verified publication and its exploration part. An untraceable seal blocks reading."""
     table = await parent_table(db, app_state.file_store, version)
     if hashlib.sha256(table).hexdigest() != version.sha256:
-        raise ParentUnreadable("publication_hash", "The published file does not match its hash")
+        raise ParentUnreadable("publication_hash", "The published file changed: publish it again")
     frame = await run_in_threadpool(pd.read_parquet, io.BytesIO(table))
     part = (version.source_details or {}).get("seal_part")
     if part is None and not any(c["kind"] == "sealed_part" for c in document["constraints"]):
@@ -547,7 +549,7 @@ async def _publication_rows(app_state, db, version, document):
                 return frame, explore
             except (NotSealed, SealBroken, ValueError, KeyError):
                 pass
-    raise ParentUnreadable("publication_seal", "The published seal cannot be verified")
+    raise ParentUnreadable("publication_seal", "The seal cannot be checked: publish the data again")
 
 
 async def publication_rows(app_state, db, data: DataFacts):
@@ -562,10 +564,14 @@ async def publication_rows(app_state, db, data: DataFacts):
         or version.sha256 != data.clean_sha256
         or details.get("workspace_id") != data.workspace_id
     ):
-        raise ParentUnreadable("publication_unavailable", "The pinned publication cannot be read")
+        raise ParentUnreadable(
+            "publication_unavailable", "This data was withdrawn or replaced: choose the newest"
+        )
     source = await db.get(Workspace, UUID(data.workspace_id))
     if source is None:
-        raise ParentUnreadable("publication_unavailable", "The data Workspace is unavailable")
+        raise ParentUnreadable(
+            "publication_unavailable", "Its Data Workspace is gone: choose other data"
+        )
     await ensure_publication_use(db, source.project_id, version)
     return await _publication_rows(app_state, db, version, details["research_contract"])
 
@@ -778,10 +784,11 @@ def with_outcome(data: DataFacts, outcome, *, declared_binary: bool = False) -> 
         return data
     column = data.column(outcome.column)
     if column is None or column.kind is None:
-        raise _input_mismatch("The publication does not identify the selected outcome's type")
+        known = ", ".join(c.name for c in data.columns if c.kind)
+        raise _input_mismatch(f"{outcome.column} has no known type: choose one of {known}")
     if data.outcome == outcome.column and data.positive_class is not None:
         if outcome.positive_class not in (None, data.positive_class):
-            raise _input_mismatch("Use the positive class declared by the data publication")
+            raise _input_mismatch(f"Give {data.positive_class} or none: Data declared it positive")
         return data
     if declared_binary and outcome.positive_class is None:
         raise APIError(

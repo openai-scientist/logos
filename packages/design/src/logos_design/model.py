@@ -676,11 +676,23 @@ class CritiqueItem(_Strict):
     text: str
     verdict: Literal["pass", "fix", "limit"]
     blocking: bool = False
-    resolution: Literal["fixed", "answered", "limit"] | None = None
+    #: ``answered`` is how an older plan writes ``disagree``
+    resolution: Literal["fixed", "disagree", "limit", "answered"] | None = None
     reason: str | None = None
+    #: what more a point of the reviewer says (``logos_data.review.Point``), and who answered it;
+    #: ``closed`` and ``why`` are the reviewer's word when it read the plan again
+    where: str = Field(default="", exclude_if=_empty)
+    harm: str = Field(default="", exclude_if=_empty)
+    rule: str = Field(default="", exclude_if=_empty)
+    by: str = Field(default="", exclude_if=_empty)
+    closed: bool | None = Field(default=None, exclude_if=lambda v: v is None)
+    why: str = Field(default="", exclude_if=_empty)
 
 
 class Critique(_Strict):
+    #: the answers are as they were given and ``closed`` is the reviewer's word. A plan from before
+    #: kept a fix only once the reviewer had confirmed it, and turned any other into a limit
+    by_point: bool = Field(default=False, exclude_if=lambda v: not v)
     plan_hash: str
     items: list[CritiqueItem] = []
     independent: bool = False

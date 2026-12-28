@@ -6,7 +6,7 @@ from management.workspace import settled
 
 
 def _row(kind, **payload):
-    return N(kind=kind, payload=payload, refs=[])
+    return N(kind=kind, payload=payload, refs=[], seq=7)
 
 
 def test_the_persons_words_travel_and_an_approval_does_not_verify():
@@ -35,6 +35,15 @@ def test_the_persons_words_travel_and_an_approval_does_not_verify():
     assert "Approved by the person. Not verified" in lines[-1]
 
 
+def test_a_long_message_travels_whole_with_its_record():
+    """Live (support2): of a message of 3,417 characters 2,000 went on, and the end said they could
+    not confirm that the values of day 3 were taken before the decision."""
+    last = "I still cannot give the order within that day."
+    long = _row("turn.started", role="assistant", said=f"{'The plan. ' * 340}{last}")
+    lines = settled.lines([*[_row("turn.started", role="assistant", said="Go on.")] * 9, long])
+    assert len(lines) == 10 and last in lines[-1] and lines[-1].startswith("record 7: ")
+
+
 def test_an_answer_says_whose_words_it_is_and_what_the_critic_found():
     """Live (real-8): "No" to sensitive data went on as settled after the critic showed loans."""
     lines = settled.lines(
@@ -46,6 +55,20 @@ def test_an_answer_says_whose_words_it_is_and_what_the_critic_found():
     )
     assert "chose the option" in lines[0] and "contradict it" in lines[0]
     assert 'answered: "I sell in dollars"' in lines[1] and "critic" not in lines[1]
+
+
+def test_what_was_said_later_stands_later_whatever_its_kind():
+    lines = settled.lines(
+        [
+            _row("ask.resolved", question="Unit?", answer="dollars"),
+            _row("approval.decided", decision="rejected", summary="You rejected: Drop them.",
+                 reason="Keep every row."),
+            _row("turn.started", role="assistant", said="The unit is euros after all."),
+            _row("ask.resolved", question="Since when?", answer="2010"),
+        ]
+    )  # fmt: skip
+    told = ["dollars", "Keep every row.", "euros after all", "2010"]
+    assert [next(t for t in told if t in line) for line in lines] == told
 
 
 def test_what_was_turned_down_then_approved_says_so():

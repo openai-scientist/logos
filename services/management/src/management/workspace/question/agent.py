@@ -22,7 +22,7 @@ from typing import Any, Literal
 from logos_agent import Option, Refused, Result, ToolSpec, tool
 from logos_agent.framing import frame, nonce_for
 from logos_agent.questions import EASY, Context, Pick, Picture
-from logos_data.objects import Run, Stored
+from logos_data.objects import NO_REASON, Run, Stored
 from logos_data.reads import quoted
 from logos_question import (
     cards,
@@ -33,11 +33,10 @@ from logos_question import (
     hypothesis_candidates,
     phases,
     proposals,
-    review,
     rules,
+    studies,
     synthesis,
 )
-from logos_question import challenge as challenge_core
 from logos_question.data_view import ATTRIBUTE, KNOWN_AFTER, KNOWN_BEFORE, ROW_ORDER, TIMING, VALUES
 from logos_question.families import Family
 from logos_question.handoff import REQUEST_BACK
@@ -126,7 +125,11 @@ SHOWN = 30
 READ_CHARS = 30_000
 #: How many places of a word in a full text one read shows.
 PLACES = 25
-#: How long one run of the agent's code on the exploration rows may take.
+NO_ROWS = (
+    "No data handoff is pinned, so there are no rows to analyse: work from the papers, or ask the "
+    "researcher to accept a Data Link."
+)
+NOT_DATA = "Only a handoff of a Data Workspace holds rows to analyse: name one of those."
 
 
 def _first(texts: list[Any]) -> dict[str, Any]:
@@ -286,7 +289,7 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
 
 
 class Settled(BaseModel):
-    """One thing settled, and what it rests on (``question_settle``)."""
+    """One thing settled, and what it rests on."""
 
     stop: Settles
     subject: str = Field(
@@ -324,7 +327,7 @@ class Settled(BaseModel):
 
 
 class Weighed(BaseModel):
-    """Another open question the proposed one is set beside (``question_request_choose``)."""
+    """Another open question the proposed one is set beside."""
 
     question_id: str
     why_not: str = Field(
@@ -335,9 +338,8 @@ class Weighed(BaseModel):
 
 class SizeThatMatters(Sesoi):
     """The smallest difference that would change the researcher's decision, put on the card of the
-    question's choice. ``stated_by_researcher``: they gave it (their brief, a document, an
-    answer); False: your suggestion, from the literature or what is at stake, never from the effect
-    these data show."""
+    question's choice: from the literature or what is at stake, never from the effect these data
+    show."""
 
     stated_by_researcher: bool = Field(
         description="They gave it (their brief, a document, an answer); false for your suggestion."
@@ -345,16 +347,24 @@ class SizeThatMatters(Sesoi):
 
 
 class NewPurpose(BaseModel):
-    """The purpose as it would read after a change (``question_request_change``)."""
+    """The purpose as it would read after a change."""
 
     use: str = Field(description="What the answer is for, in the researcher's words.")
     if_a: str = ""
     if_b: str = ""
 
 
+@dataclasses.dataclass
+class Stream:
+    """What one reader of a direction was shown and wrote (``readers``)."""
+
+    shown: set[str] = dataclasses.field(default_factory=set)
+    notes: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    proposals: list[str] = dataclasses.field(default_factory=list)
+
+
 class SelectedPaper(BaseModel):
-    """A paper that is itself a project document (``question_search_literature``), its details
-    copied word for word from it."""
+    """A paper that is itself a project document, its details copied word for word from it."""
 
     document_id: str = Field(description="Its id (doc:...); read_input with no id lists them.")
     title: str
@@ -364,7 +374,7 @@ class SelectedPaper(BaseModel):
 
 
 class NewGap(BaseModel):
-    """What the literature has not answered (``question_synthesize``)."""
+    """What the literature has not answered."""
 
     kind: GapKind
     text: str
@@ -379,14 +389,14 @@ class NewGap(BaseModel):
 
 
 class SameStudy(BaseModel):
-    """Papers that report one study or one sample (``question_synthesize``)."""
+    """Papers that report one study or one sample."""
 
     reports: list[str] = Field(description="The paper ids.")
     reason: str
 
 
 class Criteria(BaseModel):
-    """The review's criteria (``question_synthesize``)."""
+    """The review's criteria."""
 
     include: list[str] = Field(description="What a study must be to be kept.")
     exclude: list[str] = []
@@ -432,8 +442,7 @@ def _settled(
     subject = subject or asked
     if stop in NAMED and not subject:
         raise ValueError("name its subject: the column, the item or the hypothesis")
-    if not item.because.strip():
-        raise ValueError("because: say what it rests on")
+    item = item.model_copy(update={"because": item.because.strip() or NO_REASON})
     if stop == phases.ETHICS and subject not in ethics.KEYS:
         raise ValueError(f"subject is one of {list(ethics.KEYS)}")
     if stop in YES_NO and item.reads_as is None:
@@ -503,7 +512,9 @@ def _settled(
     ]  # fmt: skip
 
 
-def question_toolkit(context) -> list[ToolSpec]:
+def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
+    """``stream``: kept for the reader of one direction, to whom a paper is new until its own
+    searches showed it."""
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
     by = f"agent:{context.role}"
 
@@ -559,7 +570,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def card_state(db, workspace):
         current = await runs.open_run(db, workspace.id)
         if current is None:
-            raise Refused("Open a Research Run to make this decision.")
+            raise Refused("no Run is open: the researcher starts one, then this can be decided")
         record = await store.load(db, workspace)
         if record.question_intake:
             await intake.check_documents(db, workspace.project_id, record.question_intake)
@@ -587,7 +598,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                         refs=[record.ref(item, workspace.id)],
                     )
             if preview.get("basis") != basis:
-                raise Refused("The research changed after this card. Request a new decision.")
+                raise Refused(f"the study changed after this card: call {tool_name} again")
             try:
                 subject = work(record, data_view.read(record, None, record.facts), key)
                 refs = await store.flush(
@@ -611,13 +622,14 @@ def question_toolkit(context) -> list[ToolSpec]:
             purpose = framing.purpose(record)
             # the kept studies each question takes in, and those none takes in, beside the choice
             papers, untaken = synthesis.papers_of_questions(record, options)
-            # what the reviewer of the open questions found on each
-            challenged = challenge_core.latest(record)
+            # what the reviewer of the open questions found on each, and nobody closed
+            seen = {i for reading in phases.readings(record) for i in reading.on}
+            stand = [p for p in phases.review_points(record) if not p.closed]
 
             def reviewed(q):
-                if challenged is None or q.id not in challenged.on:
+                if q.id not in seen:
                     return None
-                return {"points": [p.model_dump() for p in challenged.points if p.on == q.id]}
+                return {"points": [p.row() for p in stand if p.where == q.id]}
 
             return {
                 # what the card shows; the rest is there for who opens it
@@ -627,9 +639,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                     "if_you_do_not": "No question is chosen; name another, or say what is missing.",
                     "question": selected.text,
                     "why_it_matters": selected.why_it_matters,
-                    "reason": reason,
+                    "reason": reason.strip() or NO_REASON,
                     "weighed": [
-                        {"question": q.text, "why_not": why_not.get(q.id, "")}
+                        {"question": q.text, "why_not": why_not.get(q.id) or NO_REASON}
                         for q in options
                         if q != selected
                     ],
@@ -706,8 +718,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         their goal and say why the two differ. ``reason`` is read by someone who may never have
         studied research: what each question would tell them about what they want to decide, without
         column names or terms of statistics. ``size``: for a question that compares or predicts,
-        the smallest difference that would change their decision, settled on the same card; a
-        suggestion they let stand stays yours."""
+        settled on the same card; a suggestion they let stand stays yours."""
         weighed = list(weighed or [])
         arguments = {"question_id": question_id, "weighed": [w.model_dump() for w in weighed]}
         if why := await refused_choice(arguments):
@@ -769,7 +780,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "if_you_agree": "The study goes on with what is written here; what was built on "
                 "the question goes on with it.",
                 "if_you_do_not": "Everything stays as it was.",
-                "what_was_wrong": reason,
+                "what_was_wrong": reason.strip() or NO_REASON,
             }
             if old is not None:
                 brief["question"] = changed.get("text") or old.text
@@ -854,11 +865,11 @@ def question_toolkit(context) -> list[ToolSpec]:
             held = await store.load(db, workspace)
         source, version = held.data_workspace, (held.facts or {}).get("version")
         if source is None or not held.pinned or version is None:
-            raise Refused("No data handoff is pinned: there are no rows to analyse.")
+            raise Refused(NO_ROWS)
 
         mine = kinds.kind_of(source.kind).mine
         if mine is None:
-            raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
+            raise Refused(NOT_DATA)
         clean = held.facts.get("clean_version") or version
         found, lines = await mine(context.app_state, source.id, clean, method, columns, actor)
         kept = [item for item in map(parse, lines) if isinstance(item, Run | Look)]
@@ -924,18 +935,18 @@ def question_toolkit(context) -> list[ToolSpec]:
             source, version = held.data_workspace, (held.facts or {}).get("version")
             clean = (held.facts or {}).get("clean_version") or version
             if source is None or not held.pinned or version is None:
-                raise Refused("No data handoff is pinned: there are no rows to analyse.")
+                raise Refused(NO_ROWS)
             # the output answers to the data's own exposure, not to this Workspace's
             min_cell = kinds.kind_of(source.kind).min_cell
             if min_cell is None:
-                raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
+                raise Refused(NOT_DATA)
             policy = sandbox.disclosure(
                 await min_cell(context.app_state, db, source.id),
                 open_=await scope_of(db, source) == OPEN,
             )
         rows = kinds.kind_of(source.kind).rows
         if rows is None:
-            raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
+            raise Refused(NOT_DATA)
         found = sandbox.client_and_options(context.app_state)
         if found is None:
             raise Refused("No sandbox is available: the comparison stays a check for design.")
@@ -1009,10 +1020,10 @@ def question_toolkit(context) -> list[ToolSpec]:
     )
     async def question_settle(items: list[Settled]) -> Result:
         """Record what you settled, several at once, each with what it rests on. Find it out first:
-        most of it stands in the documents, the data handoff or the columns themselves, and what is
-        plain there is not asked. What the researcher answered in their own words is recorded here
-        too, as what it means in the whole conversation. What nobody confirmed goes on as your
-        reading (``rests_on`` assumed) and the handoff names it.
+        most of it stands in the documents, the data handoff or the columns themselves. What the
+        researcher answered in their own words is recorded here too, as what it means in the whole
+        conversation. What nobody confirmed goes on as your reading (``rests_on`` assumed) and the
+        handoff names it.
 
         timing: whether a column is known when the prediction is made (one they plan, set or read
         from an earlier release is); after needs a reason it could not be known; when it is close,
@@ -1073,11 +1084,11 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the settled data")
     async def question_read_data(part: str = "") -> Result:
-        """What the data stage settled, and its whole handoff at once (``package``): the
-        dictionary, every finding with its numbers, the patterns, the subgroups and rules its
-        mining kept, the looks, limits, timing and the directions it left; each item's id is what
-        a question rests on (refs), and read_input gives an item whole. ``part``: one part by its
-        name here or in ``package``, once you have read the whole."""
+        """What the data stage settled, and its handoff (``package``): the dictionary,
+        every finding with its numbers, the patterns, the subgroups and rules its mining kept, the
+        looks, limits, timing and the directions it left; each item's id is what a question rests
+        on (refs), and read_input gives an item whole. ``part``: the one you
+        need, by its name here or in ``package``; empty reads it whole, which is long."""
 
         def work(record, data):
             return {
@@ -1161,7 +1172,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def public_policy() -> str:
         policy = await look(lambda r: (r.question_intake or {}).get("public_sources"))
         if policy == "selected_only":
-            raise Refused("This Run uses only the sources selected in its intake.")
+            raise Refused("This Run uses only the sources selected in its intake: read those.")
         return policy or "search_allowed"
 
     async def logged(
@@ -1176,7 +1187,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         """Put a search's papers on the record with its log, and say what it found."""
         records = [cards.found_paper(p) for p in report.papers]
         hits = sum(stats.papers for stats in report.per_source.values())
-        plan = await look(review.protocol)
+        plan = await look(studies.protocol)
         provenance = trace.explain(report, purpose=purpose, target=target, filters=filters or {})
         provenance["protocol_id"] = plan.id if plan else None
         if policy == "propose_first" and records:
@@ -1189,6 +1200,8 @@ def question_toolkit(context) -> list[ToolSpec]:
                 trace=provenance,
             )
             await run(lambda record, _: record.append(proposal))
+            if stream is not None:
+                stream.proposals.append(proposal.id)
             return {
                 "status": "awaiting_approval",
                 "proposal": proposal.id,
@@ -1198,8 +1211,8 @@ def question_toolkit(context) -> list[ToolSpec]:
             }
 
         def work(record, _data):
-            seen = set(review.found(record))
-            made = review.log_search(
+            seen = set(studies.found(record)) if stream is None else set(stream.shown)
+            made = studies.log_search(
                 record, queries=queries, found=max(hits, len(records)), records=records,
                 errors=report.errors, by=by, sources=sorted(report.per_source),
                 trace=provenance,
@@ -1207,6 +1220,8 @@ def question_toolkit(context) -> list[ToolSpec]:
             return made, [r for r in made.records if r.id not in seen]
 
         (made, new), _ = await run(work)
+        if stream is not None:
+            stream.shown |= {p.id for p in new}
         return {
             "search_id": made.id,
             "retrieved": made.found,
@@ -1220,14 +1235,29 @@ def question_toolkit(context) -> list[ToolSpec]:
             "errors": report.errors,
         }
 
+    def offered(record, proposal_id: str, paper_ids: list[str]) -> tuple[ProposedSources, list]:
+        """The proposal and the papers of it asked for, or why there is nothing to approve."""
+        if (record.question_intake or {}).get("public_sources") != "propose_first":
+            raise Refused("This Run takes no proposed sources: use the papers it has.")
+        proposal = next((p for p in record.items(ProposedSources) if p.id == proposal_id), None)
+        if proposal is None:
+            raise Refused("No such proposal in this Run: search again for one.")
+        selected = [p for p in proposal.records if p.id in paper_ids]
+        if not selected or {p.id for p in selected} != set(paper_ids):
+            held = ", ".join(p.id for p in proposal.records)
+            raise Refused(f"Choose the paper ids this proposal offers: {held}")
+        return proposal, selected
+
     async def preview_sources(proposal_id: str, paper_ids: list[str]) -> Result:
-        proposal = await look(
-            lambda r: next((p for p in r.items(ProposedSources) if p.id == proposal_id), None)
-        )
-        papers = (
-            [_compact(p, code) for p in proposal.records if p.id in paper_ids] if proposal else []
-        )
-        return Result({"papers": papers}, words=_strings(papers))
+        proposal, selected = await look(lambda r: offered(r, proposal_id, paper_ids))
+        papers = [_compact(p, code) for p in selected]
+        brief = {
+            "looked_for": "; ".join(proposal.queries),
+            "reason": proposal.trace.get("purpose") or NO_REASON,
+            "if_you_agree": "These papers join the review: they are read and may be cited.",
+            "if_you_do_not": "None is added, and the review goes on with the papers it has.",
+        }
+        return Result({"brief": brief, "papers": papers}, words=_strings([brief, papers]))
 
     @tool(
         reads_outcome=False,
@@ -1240,24 +1270,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         """Ask the researcher to add these papers from a source proposal to the Run's corpus."""
 
         def work(record, _data):
-            if (record.question_intake or {}).get("public_sources") != "propose_first":
-                raise Refused("This Run does not accept proposed sources.")
-            proposal = next((p for p in record.items(ProposedSources) if p.id == proposal_id), None)
-            if proposal is None:
-                raise Refused("This source proposal is outside the current Run.")
-            wanted = set(paper_ids)
-            selected = [p for p in proposal.records if p.id in wanted]
-            if not selected or {p.id for p in selected} != wanted:
-                raise Refused("Choose the paper IDs offered by this proposal.")
+            proposal, selected = offered(record, proposal_id, paper_ids)
             existing = next(
                 (
                     r
                     for r in record.items(SearchRun)
-                    if proposal.id in r.based_on and set(r.papers) == wanted
+                    if proposal.id in r.based_on and set(r.papers) == set(paper_ids)
                 ),
                 None,
             )
-            return existing or review.log_search(
+            return existing or studies.log_search(
                 record,
                 queries=proposal.queries,
                 found=proposal.found,
@@ -1318,7 +1340,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             made["not_found"] = [d for d in wanted if normalise_doi(d) not in got]
             out.append(made)
         if citations_of:
-            found = await look(review.found)
+            found = await look(studies.found)
             if unknown := [i for i in citations_of if i not in found]:
                 raise Refused(f"no search of this review found {unknown}: name papers by the ids "
                               "question_read_papers lists")  # fmt: skip
@@ -1366,8 +1388,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         )  # fmt: skip
 
         def work(record, _data):
-            protocol = review.protocol(record)
-            made = review.log_search(
+            protocol = studies.protocol(record)
+            made = studies.log_search(
                 record, queries=[document_id], found=1, records=[paper], errors=[],
                 sources=["project_documents"], by=by, trace={
                     "purpose": "selected_document",
@@ -1377,7 +1399,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                                    "report_id": paper.id, "type_reported": given.reported_type}],
                 },
             )  # fmt: skip
-            reading = review.fetched_texts(record).get(made.papers[0])
+            reading = studies.fetched_texts(record).get(made.papers[0])
             if content.strip() and (reading is None or reading.url != document_id):
                 record.append(FullText(paper=made.papers[0], url=document_id, by=by, ahead=True,
                                        text=content.strip(), based_on=[made.id]))  # fmt: skip
@@ -1389,7 +1411,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def fetched(papers: list[FoundPaper]) -> None:
         """Read the open copies of ``papers`` side by side, every address of each, and keep the
         text or why there is none."""
-        kept, scoped_run = await look(lambda r: (review.fetched_texts(r).keys(), r.run_id))
+        kept, scoped_run = await look(lambda r: (studies.fetched_texts(r).keys(), r.run_id))
         wanted = [p for p in papers if p.id not in kept]
         one = getattr(context.app_state, "question_fulltext", None) or _fetch_fulltext
         got = await asyncio.gather(
@@ -1406,7 +1428,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         def save(record, _data):
             if record.run_id == scoped_run:
                 have = {i.id for i in record.items(UnreadText)}
-                texts = review.fetched_texts(record)
+                texts = studies.fetched_texts(record)
                 for item in made:
                     if item.paper not in texts and item.id not in have:
                         record.append(item)
@@ -1440,9 +1462,9 @@ def question_toolkit(context) -> list[ToolSpec]:
             return await opened(ids, find, start, url)
 
         def work(record):
-            found = review.found(record)
+            found = studies.found(record)
             progress = review_work.progress(record, limit=len(found))
-            return found, review.statuses(record), progress, review.source_ranks(record)
+            return found, studies.statuses(record), progress, studies.source_ranks(record)
 
         found, status_of, progress, ranks = await look(work)
         rows = [r for r in progress["items"] if status in ("all", status_of[r["paper_id"]])]
@@ -1451,7 +1473,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                                  ranks[r["paper_id"]]))  # fmt: skip
         begin, size = max(0, offset), max(1, min(limit, 50))
         page = rows[begin : begin + size]
-        ready, unread = await look(lambda r: (review.fetched_texts(r), review.unread_texts(r)))
+        ready, unread = await look(lambda r: (studies.fetched_texts(r), studies.unread_texts(r)))
         papers = []
         for row in page:
             paper = found[row["paper_id"]]
@@ -1479,7 +1501,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         """Put the text at ``url``, an address of the paper, in the place of the one that stands."""
         held, now = await look(lambda r: (
             {t.url: t.text for t in r.items(FullText) if t.paper == paper.id},
-            review.full_texts(r).get(paper.id)))  # fmt: skip
+            studies.full_texts(r).get(paper.id)))  # fmt: skip
         if url not in held and url not in paper.open_at:
             raise Refused(f"url: one of {list(dict.fromkeys([*held, *paper.open_at]))}")
         if url not in held:
@@ -1496,14 +1518,14 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     async def opened(ids: list[str], find: str, start: int, url: str) -> Result:
         """The full text of each paper, or why there is none."""
-        found = await look(review.found)
+        found = await look(studies.found)
         if unknown := [i for i in ids if i not in found]:
             raise Refused(f"no search of this review found {unknown}: name papers by the ids "
                           "question_read_papers lists")  # fmt: skip
         for paper in (found[i] for i in ids):
             local = next((x["source_id"] for x in paper.source_records
                           if x.get("provider") == "project_documents"), None)  # fmt: skip
-            if local and paper.id not in await look(review.fetched_texts):
+            if local and paper.id not in await look(studies.fetched_texts):
                 text = await context_engine.document_text(
                     context.app_state, context.workspace_id, local
                 )
@@ -1515,7 +1537,7 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         def keep(record, _data):
             """A text fetched ahead counts as read once it is opened."""
-            texts, read = review.fetched_texts(record), review.full_texts(record)
+            texts, read = studies.fetched_texts(record), studies.full_texts(record)
             for i in ids:
                 if i in texts and (i not in read or texts[i].ahead):
                     held = texts[i]
@@ -1524,7 +1546,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             pages: dict[str, dict[str, FullText]] = {}
             for t in record.items(FullText):
                 pages.setdefault(t.paper, {})[t.url] = t
-            return review.full_texts(record), review.unread_texts(record), pages
+            return studies.full_texts(record), studies.unread_texts(record), pages
 
         (texts, unread, pages), _ = await run(keep)
         room = READ_CHARS // len(ids)
@@ -1576,6 +1598,9 @@ def question_toolkit(context) -> list[ToolSpec]:
             return note.paper_id, lambda r, _d: paper_note.note_paper(r, note, by=by)
 
         made, missed, refs = await each([one(n) for n in notes])
+        if stream is not None:
+            why = {n.paper_id: n.reason for n in notes}
+            stream.notes += [{**m, "reason": why[m["paper_id"]]} for m in made]
         return Result({"notes": made, **({"not_saved": missed} if missed else {})}, refs=refs)
 
     @tool(
@@ -1603,7 +1628,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             made = Gap(
                 kind=given.kind, text=given.text, scope=given.scope.strip(), proposed_by=by,
                 based_on=list(given.sources), justification=given.justification,
-                corpus=review.corpus_basis(record) if given.justification else [],
+                corpus=studies.corpus_basis(record) if given.justification else [],
                 replaces=given.replaces,
             )  # fmt: skip
             if problems := synthesis.gap_issues(record, made):
@@ -1620,8 +1645,8 @@ def question_toolkit(context) -> list[ToolSpec]:
             return {"study": made.id, "reports": made.reports}
 
         def written(record):
-            old = review.protocol(record)
-            made = review.write_protocol(
+            old = studies.protocol(record)
+            made = studies.write_protocol(
                 record, include=criteria.include, exclude=criteria.exclude, by=by,
                 queries=old.queries if old else [], reason=criteria.reason,
                 kind=criteria.review_kind, kind_why=criteria.reason,
@@ -1638,7 +1663,7 @@ def question_toolkit(context) -> list[ToolSpec]:
               for c in comparisons or []),
             *((f"gap {g.text!r}", lambda r, _d, g=g: gap(r, g)) for g in gaps or []),
             *([("no_gap_because", lambda r, _d: {
-                "scope": review.scope_note(r, reason=no_gap_because, by=by).id})]
+                "scope": studies.scope_note(r, reason=no_gap_because, by=by).id})]
               if no_gap_because.strip() else []),
         ]  # fmt: skip
         if not items:
@@ -1791,8 +1816,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         sides, "< size" and "> -size" short of it on one side ("it brings in less than it costs").
         ``refuted_if``: the result that would show it wrong, in your words. Left out with a
         prediction, code writes it for the plain association of the pair ("wrong if it is zero or
-        below"): say it yourself for any other claim (a gap that grows, a path through something),
-        and without a pair give ``test.direction`` too.
+        below"): say it yourself for any other claim (a gap that grows, a path through something).
         ``grounds``: kept cards, or items of the data handoff and your runs; a theory rests on
         kept cards. It says something the study could learn, not a number your analysis already
         gave: where the difference grows or goes, through what, or that it is too small to matter
@@ -1801,8 +1825,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         with the question is taken when you leave it out.
         ``rival``: another explanation, true or not beside the leading one, with
         ``rival_prediction``: what would come out differently if its mechanism is at work (only in
-        some periods or groups, gone once something is held, another quantity moves). The main
-        hypothesis with its sign flipped is the same test."""
+        some periods or groups, gone once something is held, another quantity moves).
+        ``secondary``: what else it predicts that nobody looked at. ``reasoning``: the steps from
+        the theory to the prediction."""
         optional = {
             k: v
             for k, v in (("prediction", prediction), ("refuted_if", refuted_if),
@@ -1867,26 +1892,27 @@ def question_toolkit(context) -> list[ToolSpec]:
         """Have a reviewer on another model challenge the open questions and what is drafted of
         their answers, while they are easy to change: a stronger lead nobody took up, a question
         these rows cannot answer, a direction or an explanation nobody opened. It
-        takes a few minutes and changes nothing. Revise or take back what a point shows wrong; the
-        points stand on the card where the researcher chooses, as the reviewer gave them, and no
-        answer is owed."""
+        takes a few minutes and changes nothing. Revise or take back what a point shows wrong, and
+        say so with answer_review; the points stand on the card where the researcher chooses, and
+        the review of the finished work goes on from them. Nothing waits for an answer now."""
         from management.core.errors import APIError
-        from management.workspace.question import challenge
+        from management.workspace import review as reviews
+        from management.workspace.question import critic
 
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
         try:
-            made = await challenge.challenge(context.app_state, workspace, context.user_id)
+            made = await critic.challenge(context.app_state, workspace, context.user_id)
         except APIError as error:
             raise Refused(str(error)) from error
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            report = await reviews.review_report(db, workspace)
         return Result(
             {
                 "challenge": made["id"],
-                "stage": made["stage"],
                 "state": made["state"],
                 "reason": made.get("reason", ""),
-                "points": [{"index": i, **p} for i, p in enumerate(made.get("points", []))],
-                "set_aside": made.get("set_aside", []),
+                "report": report,
             }
         )
 
@@ -1912,10 +1938,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     def _subject(stop: str, subject: str) -> str:
         """What a decision at ``stop`` is about: the subject named, or, for a stop on the study
         as a whole (goal, sensitive, domain), the stop itself."""
-        subject = subject.strip()
-        if not subject and stop in NAMED:
-            raise Refused(f"a question at {stop} names its subject (the item or the column)")
-        return subject or stop
+        return subject.strip() or stop
 
     async def _decided(asked: Asked, made: Answered) -> None:
         """An answer at a stop is a decision of the question core. The researcher's own words
@@ -1952,7 +1975,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             workspace = await db.get(Workspace, context.workspace_id)
             current = await runs.open_run(db, workspace.id)
             if current is None:
-                raise Refused("No Run is open.")
+                raise Refused("no Run is open: the researcher starts one to hand the study on")
             record = await store.load(db, workspace)
             if record.question_intake:
                 await intake.check_documents(db, workspace.project_id, record.question_intake)
@@ -1987,11 +2010,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def preview_handoff_card(summary: str) -> Result:
         proposed = await handoff_preview(summary)
         question = proposed.data["question"] or {}
-        async with study_reads(context.app_state, context.workspace_id) as db:
-            record = await store.load(db, await db.get(Workspace, context.workspace_id))
-        # the platform's own unmet checks stay in the package: they name nothing the person knows
-        checks = set(phases.PLAN.carried(record))
-        limits = [x for x in proposed.data["limitations"] if x not in checks]
+        limits = [x for x in proposed.data["limitations"] if not phases.PLAN.is_own(x)]
         # what the card shows beside the assistant's summary; the package is there to open
         brief = {
             "if_you_agree": "The package below goes to experiment design, with its limits.",
@@ -2027,8 +2046,6 @@ def question_toolkit(context) -> list[ToolSpec]:
         from management.core.errors import APIError
         from management.workspace.question.routes import publish_handoff
 
-        if not summary.strip():
-            raise Refused("say what is handed and the limits it carries")
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             data_ws = await store.draft_data_source(db, workspace)
@@ -2054,12 +2071,12 @@ def question_toolkit(context) -> list[ToolSpec]:
                 or current.id != run.id
                 or approved.get("basis") != store.handoff_basis(record, run.id)
             ):
-                raise Refused("the study changed after this card: ask again, on a new one")
+                raise Refused("the study changed: call question_request_handoff again")
             try:
                 made = publish_handoff(record, readiness, by=str(context.user_id),
                                        restatement=summary, run_id=str(run.id))  # fmt: skip
                 if made.document_sha256 != approved.get("document_sha256"):
-                    raise Refused("The document has changed since the researcher approved it.")
+                    raise Refused("the document changed: call question_request_handoff again")
                 refs = await store.flush(db, workspace, record, person)
             except APIError as error:
                 raise Refused(error.message) from error
@@ -2072,15 +2089,22 @@ def question_toolkit(context) -> list[ToolSpec]:
             refs=refs or [record.ref(made, workspace.id)], words=["published"],
         )  # fmt: skip
 
-    async def not_a_stop(arguments) -> str | None:
+    def not_a_stop(arguments) -> str | None:
+        """What the answer could not be kept with, said before the card is shown: a refusal after
+        the researcher answered would lose their answer and ask them again."""
         stop = str(arguments.get("stop"))
-        if stop in STOPS:
-            return None
-        return (
-            f"stop is one of {sorted(STOPS)}; the main question, a change of what was chosen and "
-            "the handoff have cards of their own (question_request_choose, "
-            "question_request_change, question_request_handoff)"
-        )
+        if stop not in STOPS:
+            return (
+                f"stop is one of {sorted(STOPS)}; the main question, a change of what was chosen "
+                "and the handoff have cards of their own (question_request_choose, "
+                "question_request_change, question_request_handoff)"
+            )
+        if stop in NAMED and not str(arguments.get("subject") or "").strip():
+            return f"a question at {stop} names its subject (the item or the column)"
+        given = arguments.get("options") or []
+        if stop in YES_NO and any(o.get("reads_as") is None for o in given):
+            return f"at {stop}, give each option its reads_as: yes, no or open"
+        return None
 
     @tool(
         reads_outcome=False,
@@ -2097,7 +2121,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question: str,
         kind: Literal["method", "fact", "value"],
         context: Context,
-        options: list[Reply],
+        options: list[Reply] | None = None,
         scope: list[str] | None = None,
         blocks: list[str] | None = None,
         detail: str | None = None,
@@ -2106,12 +2130,11 @@ def question_toolkit(context) -> list[ToolSpec]:
         pick: Pick = "one",
         settles: str | None = None,
     ) -> Result:
-        """Ask the researcher what only they can say and the answer turns on, with your own reading
-        first: what you found, what you would take it to be and why, what you are unsure of. Worth
-        asking: which decision the answer serves and the smallest difference that would change it,
-        how the groups came about, values that look wrong, and whether a column is known when the
-        prediction is made. What the brief, a document or the columns make plain is settled without
-        them (question_settle); what they leave open goes on as your reading.
+        """Ask the researcher what only they can say and the answer turns on. Worth asking: which
+        decision the answer serves and the smallest difference that would change it, how the groups
+        came about, values that look wrong, and whether a column is known when the prediction is
+        made. What the brief, a document or the columns make plain is settled without them
+        (question_settle); what they leave open goes on as your reading.
         ``stop``: goal, domain, sensitive (personal data or a vulnerable group), ethics (one
         checklist item as ``subject``), attribute (a column nobody can change), timing, values,
         row_order, or sesoi (once for the study, and before you show any estimate: what acting on
@@ -2119,17 +2142,12 @@ def question_toolkit(context) -> list[ToolSpec]:
         question or hypothesis it is about. At sensitive, attribute and row_order each option has
         its ``reads_as``; at sesoi its ``size``.
         ``kind``: fact or value waits for them; method is yours to choose, does not wait and they
-        may change it. ``blocks``: the tools that wait if it is put off. ``detail``: the question
-        explained, short. ``follows_check``: the check that found their earlier answer at odds with
-        the sources, when you ask again showing its evidence. ``settles``: the old words of a
-        question they put off."""
-        if refusal := await not_a_stop({"stop": stop}):
-            raise Refused(refusal)
-        if stop in YES_NO and any(o.reads_as is None for o in options):
-            raise Refused(f"at {stop}, give each option its reads_as: yes, no or open")
+        may change it. ``blocks``: the tools that wait if it is put off. ``follows_check``: the
+        check that found their earlier answer at odds with the sources, when you ask again showing
+        its evidence. ``settles``: the old words of a question they put off."""
         subject = _subject(stop, subject)
         asked = Asked(
-            question, kind, context, options, list(scope or []), list(blocks or []),
+            question, kind, context, options or [], list(scope or []), list(blocks or []),
             detail, follows_check, settles, picture, pick, extra={"stop": stop, "subject": subject},
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
@@ -2137,6 +2155,11 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     context_of_tool = context
     ask_researcher.fn.__doc__ = f"{cleandoc(ask_researcher.fn.__doc__ or '')}{EASY}"
+    apart: list[ToolSpec] = []
+    if context.reading == "each":
+        from management.workspace.question import readers  # it builds on this module
+
+        apart = readers.toolkit(context)
 
     return [
         ask_researcher,
@@ -2148,6 +2171,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_approve_sources,
         question_read_papers,
         question_note_papers,
+        *apart,
         question_synthesize,
         question_propose,
         question_propose_hypothesis_candidates,

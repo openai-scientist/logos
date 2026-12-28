@@ -155,13 +155,6 @@ PLAN = PhasePlan(
             "no_blocker locked",
         ),
     ),  # fmt: skip
-    open_with_reasons=True,
-    no_empty=True,
-    back_on=frozenset(
-        {"design.dry_run_failed", "design.critique", "design.researcher_answered",
-         "design.refreshed", "request.answered"}
-    ),
-    by_code=False,
 )
 
 
@@ -232,11 +225,10 @@ def _conditions(member: Member) -> dict[str, bool | None]:
                      for c in p.matrix),
         "critiqued": member.critiqued,
         "answered": None if critique is None else all(
-            x.rechecked or not x.weighty for x in points(critique)
+            not x.asks for x in points(critique)
         ),
-        # a fix the reviewer has not found so is in the problems below
         "no_blocker": None if critique is None else all(
-            x.rechecked for x in points(critique) if x.blocking
+            not x.stops for x in points(critique)
         ),
         "locked": member.locked,
     }  # fmt: skip

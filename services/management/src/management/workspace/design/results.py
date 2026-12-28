@@ -26,6 +26,9 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
+from logos_data.review import Point, counts
+from logos_design.critique import points
+from logos_design.model import Critique
 from logos_execution.words import exact
 
 from management.workspace import drawn, guard, report, requests, timeline
@@ -253,7 +256,14 @@ class One:
         self.critique: dict[str, Any] = _dict(self.p.get("critique"))
         self.est: dict[str, Any] = _dict(self.p.get("estimand"))
         self.decisions: dict[str, Any] = _dict(self.p.get("decisions") or view.get("decisions"))
-        self.items = _dicts(self.critique.get("items"))
+        self.points = (
+            {p.id: p for p in points(Critique.model_validate(self.critique))}
+            if self.critique else {}
+        )  # fmt: skip
+        self.items = [
+            i | ({"level": p.level, "stands": p.stands} if (p := self.points.get(i["id"])) else {})
+            for i in _dicts(self.critique.get("items"))
+        ]
         self.own = [r for r in rows if r.get("object_id") == self.id]
         self.measured = None if measured is None else sorted(
             [m for m in measured if m.get("design") == self.id
@@ -272,12 +282,13 @@ class One:
 
 def _target(p: dict[str, Any]) -> float:
     """The power the plan's standard asks for."""
-    try:
-        from logos_design.standard import load
+    from logos_design.standard import CURRENT, load
 
-        return float(load(p.get("standard") or "ed-1.2").data["diagnosis"]["power_target"])
-    except Exception:  # noqa: BLE001 - an unknown standard reads the usual 80%
-        return 0.8
+    try:
+        standard = load(p.get("standard") or CURRENT)
+    except Exception:  # noqa: BLE001 - an unknown standard is read as the current one
+        standard = load(CURRENT)
+    return float(standard.data["diagnosis"]["power_target"])
 
 
 class Tally:
@@ -690,16 +701,12 @@ def _missing(h: Held) -> dict[str, Any]:
 
 def _critique(h: Held) -> dict[str, Any]:
     def read(d: One) -> list[dict[str, Any]]:
-        drafts = _dict(d.view.get("drafts"))
-        return [{**i, "standard": str(i.get("ref") or "").split(" ")[0] or None,
-                 "draft_answer": _dict(drafts.get(i.get("id"))).get("text"),
-                 "fixed": i.get("verdict") == "fix" and i.get("resolution") == "fixed"}
-                for i in d.items]  # fmt: skip
+        return [{**i, "standard": str(i.get("ref") or "").split(" ")[0] or None} for i in d.items]
 
     return _analysis(
-        "critique", "What did the review raise, and how was each point answered?", h.each(read),
+        "critique", "What did the review raise, and how does each point stand?", h.each(read),
         {"kind": "table", "group": "verdict"}, "the plan was not reviewed",
-        basis=["protocol.critique.items", "the drafted answers"],
+        basis=["protocol.critique.items"],
         reviewer=h.per(lambda d: d.critique.get("model")),
         independent=h.per(lambda d: d.critique.get("independent")),
     )  # fmt: skip
@@ -718,25 +725,23 @@ def _planned_outputs(h: Held) -> dict[str, Any]:
     )  # fmt: skip
 
 
-def _state_of(item: dict[str, Any]) -> str:
-    verdict, resolution = item.get("verdict"), item.get("resolution")
-    if verdict == "pass":
-        return "met"
-    if resolution == "fixed":
-        return "met after a fix"
-    if resolution == "answered":
-        return "answered with evidence the reviewer accepted"
-    if resolution == "limit" or verdict == "limit":
+def _state_of(item: dict[str, Any], point: Point | None) -> str:
+    if point is None:
+        return "not applicable" if item.get("verdict") == "not_applicable" else "met"
+    if point.closed:
+        return "met: closed by the reviewer"
+    if point.answer == "fixed" and point.closed is None:
+        return "said to be fixed, not checked again"
+    if point.answer == "limit" or point.level == "minor":
         return "not met: kept as a limit"
-    if verdict == "not_applicable":
-        return "not applicable"
     return "not met"
 
 
 def _compliance(h: Held) -> dict[str, Any]:
     def read(d: One) -> list[dict[str, Any]]:
         return [{"standard": str(i.get("ref") or "other").split(" ")[0], "item": i.get("ref"),
-                 "text": i.get("text"), "verdict": i.get("verdict"), "state": _state_of(i)}
+                 "text": i.get("text"), "verdict": i.get("verdict"),
+                 "state": _state_of(i, d.points.get(i.get("id")))}
                 for i in d.items]  # fmt: skip
 
     rows = h.each(read)
@@ -921,19 +926,11 @@ def _plan_state(h: Held) -> dict[str, Any]:
         out += [{"kind": "suggestion", "code": s.get("by"), "text": s.get("why"),
                  "field": s.get("field"), "value": s.get("value")}
                 for s in _dicts(v.get("suggestions"))]  # fmt: skip
-        out += [
-            {
-                "kind": "fix checked",
-                "code": k,
-                "text": json.dumps(c, ensure_ascii=False) if not isinstance(c, str) else c,
-            }
-            for k, c in _dict(v.get("fix_checks")).items()
-        ]
         return out
 
     return _analysis(
-        "plan_state", "Where each design stands: its steps, what blocks it, what was suggested "
-        "and which fixes the reviewer checked.", h.each(read), {"kind": "table", "group": "kind"},
+        "plan_state", "Where each design stands: its steps, what blocks it and what was "
+        "suggested.", h.each(read), {"kind": "table", "group": "kind"},
         "no design has a state to show", table="design",
     )  # fmt: skip
 
@@ -1510,7 +1507,7 @@ def _t_dry(h: Held, d: One, say, n) -> None:
 
 def _t_critique(h: Held, d: One, say, n) -> None:
     items = d.items
-    blocking = [i for i in items if i.get("blocking") and not i.get("resolution")]
+    blocking = [i for i in items if (p := d.points.get(i.get("id"))) and p.stops]
     if blocking:
         texts = [str(i.get("text") or i.get("id")) for i in blocking]
         say(5, "warning", "review", "dry_run",
@@ -1519,28 +1516,15 @@ def _t_critique(h: Held, d: One, say, n) -> None:
             basis=[n(f"{d.id}:blocking", len(blocking), "blocking points open"),
                    *(n(f"{d.id}:blocking:{k}", t) for k, t in enumerate(texts))],
             figure=_shown("critique"))  # fmt: skip
-    asked_fix = [i for i in items if i.get("verdict") == "fix"]
-    if asked_fix:
-        fixed = [i for i in asked_fix if i.get("resolution") == "fixed"]
-        limited = [i for i in asked_fix if i.get("resolution") == "limit"]
-        answered = [i for i in asked_fix if i.get("resolution") == "answered"]
-        rest = len(asked_fix) - len(fixed) - len(limited) - len(answered)
-        quoted = [str(i.get("text") or i.get("id")) for i in limited or asked_fix]
-        say(4 if not fixed and limited else 3, "warning" if not fixed else "open", "review",
-            "dry_run",
-            f"The review asked for {_count(len(asked_fix), 'fix', 'fixes')}: "
-            + (f"{len(fixed)} fixed, " if fixed else "none was fixed, ")
-            + (f"{len(answered)} answered with evidence the reviewer accepted, "
-               if answered else "")
-            + f"{len(limited)} kept as limits instead"
-            + (f", {rest} not answered" if rest else "") + ": " + _list(quoted, 3),
-            challenge=quoted[0],
-            basis=[n(f"{d.id}:fixes asked", len(asked_fix), "fixes the review asked"),
-                   n(f"{d.id}:fixes made", len(fixed), "fixes made"),
-                   n(f"{d.id}:fixes answered", len(answered), "fixes answered with evidence"),
-                   n(f"{d.id}:fixes kept as limits", len(limited), "fixes kept as limits"),
-                   n(f"{d.id}:fixes not answered", rest, "fixes not answered"),
-                   *(n(f"{d.id}:fix:{k}", t) for k, t in enumerate(quoted))],
+    asked = [p for p in d.points.values() if p.level != "minor"]
+    if asked:
+        said = counts(asked)
+        quoted = [p.text for p in asked if not p.closed] or [p.text for p in asked]
+        say(3 if all(p.closed for p in asked) else 4, "open", "review", "dry_run",
+            f"The review made {said}: " + _list(quoted, 3), challenge=quoted[0],
+            basis=[*(n(f"{d.id}:review {k}", int(x), "points of the review")
+                     for k, x in enumerate(re.findall(r"\d+", said))),
+                   *(n(f"{d.id}:point:{k}", t) for k, t in enumerate(quoted))],
             figure=_shown("critique", verdict="fix"))  # fmt: skip
     if items:
         verdicts = Counter(str(i.get("verdict")) for i in items)
@@ -1977,7 +1961,6 @@ def _value(d: One, key: str) -> Any:
         "problems",
         "steps",
         "suggestions",
-        "fix_checks",
         "family",
     ):
         return d.view.get(key)
@@ -1994,7 +1977,7 @@ PARTS: dict[str, tuple[tuple[str, Any], ...]] = {
     "robustness": tuple((k, _each(k)) for k in ("forks", "if_then", "subgroups", "missing",
                                                 "figures", "tables")),
     "dry_run": tuple((k, _each(k)) for k in ("dry_run", "critique", "problems",
-                                             "steps", "suggestions", "fix_checks")),
+                                             "steps", "suggestions")),
     "lock": (
         *((k, _each(k)) for k in ("statement", "versions", "limits", "family", "execution")),
         ("handed", lambda h: h.handed),

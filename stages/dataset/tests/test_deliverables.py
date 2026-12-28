@@ -218,9 +218,10 @@ def test_an_intake_is_built_again_as_it_was_recorded(
     recorded before they were read in a column of whole numbers kept them as text there: the
     notebook and the replay build it again the same way, to the same hash."""
     built = build_intake(WINE, "wine.csv", header=True, decimal_comma=decimal_comma,
-                         int_decimal_comma=int_decimal_comma)  # fmt: skip
+                         int_decimal_comma=int_decimal_comma, every_cell=False)  # fmt: skip
     if decimal_comma:  # the two rules read "free sulfur" differently
-        other = build_intake(WINE, "wine.csv", header=True, int_decimal_comma=not int_decimal_comma)
+        other = build_intake(WINE, "wine.csv", header=True, int_decimal_comma=not int_decimal_comma,
+                             every_cell=False)  # fmt: skip
         assert other.output_sha256 != built.output_sha256
     table = built.table_bytes()
     _, made = build_from_table(table, [], None)

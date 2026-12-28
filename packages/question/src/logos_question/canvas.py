@@ -21,7 +21,7 @@ from logos_question import (
     hypothesis_candidates,
     phases,
     proposals,
-    review,
+    studies,
     synthesis,
 )
 from logos_question.data_view import DataView
@@ -185,5 +185,5 @@ def canvas(record: StudyRecord, data: DataView | None) -> dict[str, Any]:
         "pieces": pieces(record, data),
         "hypothesis_candidates": hypothesis_candidates.view(record),
         "evidence_matrix": synthesis.matrix(record),
-        "review_scope": (note.model_dump() if (note := review.scoped(record)) else None),
+        "review_scope": (note.model_dump() if (note := studies.scoped(record)) else None),
     }

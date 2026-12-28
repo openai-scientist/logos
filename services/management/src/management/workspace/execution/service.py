@@ -27,17 +27,22 @@ import base64
 import io
 import json
 import logging
+import tempfile
+import zipfile
 from collections import OrderedDict
 from collections.abc import Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import IO, Any
 from uuid import UUID, uuid4
 
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.cells import main_unit, unit_codes
+from logos_data.review import MENTIONED, Point, as_it_stands
+from logos_dataset.layers import frame_sha256
 from logos_design import check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
@@ -68,6 +73,7 @@ from management.access.service import lock_project_scope
 from management.core import ablation
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
+from management.infra.file_store import discard, iter_file
 from management.workspace import objects, plain, products, requests, runs, settled
 from management.workspace.configuration import in_use
 from management.workspace.design.facts import handoff_row
@@ -82,7 +88,7 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
-from management.workspace.show import numbers_not_given
+from management.workspace.show import numbers_not_given, persons_words
 
 logger = logging.getLogger("management.workspace.execution")
 
@@ -100,12 +106,12 @@ DRAFTED = "execution.conclusion_drafted"
 REQUEST = "execution.request"
 #: the researcher's approval of the draft of a second round for an open answer
 ROUND_TWO = "execution.round_two_approved"
-#: the independent reviewer's reading of the work, before the package (``critic``)
+#: the independent reviewer's reading of the work, before the package (``critic``); the assistant's
+#: answer to one of its points
 CRITIQUE = "execution.critique"
+ANSWERED = "execution.point_answered"
 #: a turn the platform asked of the assistant, with what for (``initiative``)
 TURN_ASKED = "execution.turn_asked"
-#: the package asked for the independent review: what the reviewer's turn names as its cause
-REVIEW_ASKED = "execution.review_asked"
 #: the assistant was shown a result of the runs before the family was read (a figure, a table, a
 #: frozen estimate): what it analyses afterwards has seen the results (no peeking)
 SEEN = "execution.results_seen"
@@ -273,30 +279,23 @@ class State:
     requests: list[dict[str, Any]] = field(default_factory=list)
     #: what became of each request, by its id
     asked_state: dict[str, str] = field(default_factory=dict)
-    #: every independent review, in order; each point has an ``id``
+    #: every independent review, in order, each with the ids of the points it made
     reviews: list[dict[str, Any]] = field(default_factory=list)
-    #: what took up a review's point: an analysis or a draft that named it
-    answers: list[dict[str, Any]] = field(default_factory=list)
+    #: every point of the reviews as it stands, by id
+    points: dict[str, Point] = field(default_factory=dict)
     #: the turns the platform asked of the assistant
     asked: list[dict[str, Any]] = field(default_factory=list)
     #: the first record after which the assistant had seen a result, before the reading
     seen: int | None = None
-    #: the last record that changed the main part of the work: a run, the seal, a deviation, the
-    #: reading, the first conclusion on a main hypothesis, an analysis found to have seen the
-    #: results. A review reads the work up to it.
-    main: int = 0
+    #: what changed the main part of the work, each with its record: a run, the seal, a deviation,
+    #: the reading, the first conclusion on a main hypothesis, an analysis found to have seen the
+    #: results
+    changes: list[tuple[int, str]] = field(default_factory=list)
 
-    def points(self) -> dict[str, dict[str, Any]]:
-        return {p["id"]: p for r in self.reviews for p in r.get("points") or []}
-
-    def open_points(self) -> list[dict[str, Any]]:
-        """The points that ask for a correction and got none yet."""
-        held = self.points()
-        return [
-            held[p.index]
-            for p in contents.review_points(self.reviews, self.answers)
-            if not p.resolved and held[p.index].get("asks", "correct") == "correct"
-        ]
+    @property
+    def main(self) -> int:
+        """The last record that changed the main part: a review reads the work up to it."""
+        return self.changes[-1][0] if self.changes else 0
 
     def reviewed(self) -> dict[str, Any] | None:
         """The last review that read the work as it is in its main part."""
@@ -368,12 +367,13 @@ class State:
         ]
 
 
-def unknown_points(state: State, named: list[str] | None) -> str:
-    """Why a point named as answered is none of the reviews', with those there are; else empty."""
-    held = state.points() if named else {}
-    wrong = ", ".join(p for p in named or [] if p not in held)
-    there = ", ".join(held) or "none"
-    return wrong and f"no point {wrong} in a review of this work: one of {there}"
+def _point(id: str, held: dict[str, Any]) -> Point:
+    """A point of the review as the record holds it. An older one says what it is ``on`` and
+    whether it asks for a correction (the oldest not even that), never what harm it does."""
+    if "on" in held:
+        held = {"where": held["on"], "text": held["text"], "evidence": held.get("evidence") or [],
+                "important": held.get("asks", "correct") == "correct"}  # fmt: skip
+    return Point(id=id, **held)
 
 
 def _mine(payload: dict[str, Any], family: Family) -> bool:
@@ -396,6 +396,16 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
     asked = await requests.sent_by(db, workspace.id)
     state.asked_state = {k: q.state for k, q in asked.items()}
     deviation_seqs: list[int] = []
+
+    said: list[Point] = []
+    #: each review's word on the points before it, and the answers given since
+    rounds: list[tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]] = [({}, [])]
+
+    def mentioned(named: list[str] | str | None) -> None:
+        """An older draft or analysis named the points it took up, and said no more."""
+        for i in [named] if isinstance(named, str) else named or []:
+            rounds[-1][1].append((i, {"answer": MENTIONED}))
+
     for row in rows:
         body = row.payload or {}
         if row.object_kind == PACKAGE:
@@ -406,11 +416,19 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
         if not _mine(body, family):
             continue
         if row.kind == CRITIQUE:
-            points = [
-                {**p, "id": f"{row.seq}.{i}"}
-                for i, p in enumerate(body.get("points") or [], start=1)
+            rounds.append((body.get("checks") or {}, []))
+            made = [
+                _point(f"{row.seq}.{i}", p) for i, p in enumerate(body.get("points") or [], start=1)
             ]
-            state.reviews.append({"read_to": row.seq, **body, "points": points, "seq": row.seq})
+            said += made
+            state.reviews.append(
+                {"read_to": row.seq, **body, "points": [p.id for p in made], "seq": row.seq}
+            )
+            continue
+        if row.kind == ANSWERED:
+            rounds[-1][1].append(
+                (body["point"], {"answer": body["answer"], "reason": body["reason"]})
+            )
             continue
         if row.kind == SEEN:
             state.seen = row.seq if state.seen is None else state.seen
@@ -420,10 +438,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             continue
         if row.kind == DRAFTED:
             state.drafts[body["member"]] = {**body, "seq": row.seq}
-            state.answers += [
-                {"point": p, "by": "draft", "ref": body["member"]}
-                for p in body.get("answers") or []
-            ]
+            mentioned(body.get("answers"))
             continue
         if row.kind == REQUEST:
             state.requests.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
@@ -431,11 +446,9 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
         if row.kind == ANALYSIS:
             state.analyses.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
             if (body.get("independent_check") or {}).get("unmarked"):
-                state.main = row.seq
+                state.changes.append((row.seq, body.get("summary") or row.kind))
             if body.get("result"):
-                named = body.get("answers") or []  # an older record names one point, as a text
-                named = [named] if isinstance(named, str) else named
-                state.answers += [{"point": p, "by": "analysis", "ref": row.seq} for p in named]
+                mentioned(body.get("answers"))
             continue
         if row.kind == CHECKED:
             for a in state.analyses:
@@ -444,7 +457,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
                     a["independent_check"] = body.get("independent_check")
                     a["findings"] = [*(a.get("findings") or []), *(body.get("findings") or [])]
                     if (a["independent_check"] or {}).get("unmarked"):
-                        state.main = row.seq
+                        state.changes.append((row.seq, body.get("summary") or row.kind))
             continue
         if body.get("fork"):
             fork_key = (body.get("design"), body.get("part"), body["fork"])
@@ -461,7 +474,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
         if row.kind in (DONE, SEAL, DEVIATION, READ) or (
             concluded is not None and body["member"] in set(family.main) - set(concluded)
         ):
-            state.main = row.seq
+            state.changes.append((row.seq, body.get("summary") or row.kind))
         if row.kind == STARTED:
             state.running[key] = {**body, "seq": row.seq, "since": row.created_at}
             state.done.pop(key, None)
@@ -487,6 +500,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             state.initial[body["member"]] = {**body, "seq": row.seq}
         elif row.kind == ROUND_TWO:
             state.rounds[body["member"]] = {**body, "seq": row.seq}
+    state.points = {str(p.id): p for p in as_it_stands(said, rounds)}
     # an analysis the platform found to report the runs' numbers unmarked had seen a result: a
     # deviation of its design after it was decided after results (no peeking)
     found = {}
@@ -569,14 +583,14 @@ def progress(state: State, *, data_readable: bool | None = None) -> Progress:
         "planned": {"records": [a["seq"] for a in state.analyses
                                 if a.get("fork") and a.get("result")]},
         "reviewed": {"records": [x["seq"] for x in state.reviews]},
-        "answered": {"points": [a["point"] for a in state.answers]},
+        "answered": {"points": [k for k, p in state.points.items() if p.answer]},
         "concluded": {"records": [x["seq"] for x in state.conclusions.values()]},
         "packaged": {"package": [f"{state.package['object_id']}:{state.package['version']}"]
                      if state.package else []},
     }  # fmt: skip
     return Progress(
         reviewed=state.reviews[-1]["state"] if state.reviews else None,
-        open_points=tuple(p["id"] for p in state.open_points()),
+        open_points=tuple(k for k, p in state.points.items() if p.asks),
         not_carried_out=tuple(left),
         evidence={k: {n: x for n, x in v.items() if x} for k, v in held.items()},
         received=True,
@@ -1355,19 +1369,22 @@ def _levels(reading: dict[str, Any]) -> list[str]:
     return [coverage(d["alpha"] / k) for d in read for k in (1, len(d["read_with"]) + 1)]
 
 
-def numbers_not_shown(state: State, text: str) -> list[str]:
-    """The numbers of a conclusion, or of a draft of one, that no result here gives."""
+def numbers_not_shown(state: State, text: str, said: list[str]) -> list[str]:
+    """The numbers of a conclusion, or of a draft of one, that no result here gives, nor the
+    locked plan or the researcher's own words (``said``)."""
     now = standing(state) or {"readings": []}
-    return numbers_not_given(text, [
+    plans = state.family.protocols.values()
+    return numbers_not_given(text, said, [
         _levels(now), now, *state.done.values(), *state.forks.values(),
         *({"items": (a.get("result") or {}).get("items")} for a in state.analyses),
-        *({"rule": p.analysis.rule.said()} for p in state.family.protocols.values()),
+        *(x for p in plans for x in (p.analysis.rule.said(), p.model_dump(mode="json"))),
     ])  # fmt: skip
 
 
 async def conclude(
     app_state, workspace: Workspace, member: str, text: str, *, user_id: UUID
 ) -> dict[str, Any]:
+    said = await persons_words(app_state, workspace.id)
     async with study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
@@ -1379,7 +1396,7 @@ async def conclude(
             raise APIError(
                 404, "NOT_FOUND", "This hypothesis is not among those handed to Execution"
             )
-        unmatched = numbers_not_shown(state, text)
+        unmatched = numbers_not_shown(state, text, said)
         body = {
             "family": state.family.ref, "member": member, "text": text.strip(), "by": str(user_id),
             # said beside their words, never a reason to refuse them
@@ -1570,8 +1587,92 @@ def _splits(state: State) -> dict[str, Any] | None:
     }
 
 
+async def _enclosed(app_state, workspace: Workspace, state: State, actor: Actor):
+    """The cleaned table the plan pins, for the package: what is said of it (``data.table`` of the
+    contents), where it is kept, and the type of each column left blank: those that say the outcome
+    are, in the rows kept aside, unless this very split was opened. The package is made without a
+    table that cannot be read, and says why."""
+    from management.workspace.data.lifecycle import core_items, outcomes
+    from management.workspace.design.service import tells_outcome
+    from management.workspace.exposure import personal_named, version_read
+
+    f = state.family
+    assert f is not None
+    protocol, source = f.protocols[f.members[0]["design_id"]], f.members[0]["data_workspace_id"]
+    data, source = protocol.data, UUID(source)
+    try:
+        whole, development = await _rows(app_state, protocol, source, actor)
+        async with study_reads(app_state, source) as db:
+            seen = await rows_opened(db, workspace.project_id, _seal_id(f))
+            version = (
+                await db.get(DatasetVersion, UUID(data.publication_id))
+                if data.publication_id
+                else await version_read(db, source)
+            )
+            columns = [str(c) for c in whole.columns]
+            personal, unread = await personal_named(db, version, columns)
+            recipe: list[dict[str, Any]] = []
+            line = version
+            while line:  # the steps of each version it comes from, the first first
+                recipe = [*((line.source_details or {}).get("recipe") or []), *recipe]
+                parent = line.parent_version_id
+                line = await db.get(DatasetVersion, parent) if parent else None
+            held = await core_items(db, source, ["cleanversion"])  # one never published
+            recipe += next((x.recipe for x in held if x.id == data.clean_version_id), [])
+            telling = await tells_outcome(
+                db, workspace.project_id, str(source), columns,
+                await outcomes(db, source, version.id, data.outcome), recipe,
+            )  # fmt: skip
+        # a published table was read against its hash just now; one never published is pinned by
+        # the hash of its cells
+        if not data.publication_id and (
+            await run_in_threadpool(frame_sha256, whole) != data.clean_sha256
+        ):
+            raise ValueError("the table is not the one the plan was locked on")
+        opened = state.seal is not None or (seen is not None and seen.same_split)
+        closed = ~whole.index.isin(development.index) & (not opened)
+        held_back = int(closed.sum())
+        types = {c: str(whole[c].dtype) for c in columns if held_back and c in telling}
+        if data.publication_id and not held_back:
+            kept = {"storage_key": version.storage_key, "sha256": version.sha256,
+                    "size_bytes": version.size_bytes}  # fmt: skip
+        else:
+            shown = whole.assign(**{c: whole[c].where(~closed) for c in types})
+            key = f"projects/{workspace.project_id}/packages/{uuid4()}.parquet"
+            with tempfile.TemporaryFile() as held:
+                await run_in_threadpool(shown.to_parquet, held, index=False)
+                held.seek(0)
+                stored = await app_state.file_store.put(key, iter_file(held))
+            kept = {"storage_key": key, "sha256": stored.sha256, "size_bytes": stored.size_bytes}
+    except Exception as error:  # noqa: BLE001 - the rest of the package is still made
+        logger.warning("the package is made without its table", exc_info=True)
+        why = f"it could not be read when the package was made ({type(error).__name__})"
+        return {"file": None, "why": why}, None, {}
+    said = {
+        "file": package.TABLE, "sha256": kept["sha256"], "rows": len(whole),
+        "columns": len(columns), "personal": personal, "unread": unread,
+        "blank": {
+            "columns": list(types), "rows": held_back,
+            "timing_open": [c.name for c in data.columns if c.timing_open and c.name not in types],
+        } if held_back else None,
+    }  # fmt: skip
+    return said, {"name": package.TABLE, **kept}, types
+
+
+@asynccontextmanager
+async def _recorded(store, table: dict[str, Any] | None):
+    """The file written for a package goes when no record of the package is kept."""
+    try:
+        yield
+    except BaseException:
+        if table and "/packages/" in table["storage_key"]:
+            await asyncio.shield(discard(store, table["storage_key"]))
+        raise
+
+
 async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID):
-    """The research package, as a committed object holding its files (text, no row of data).
+    """The research package, as a committed object holding its files as text, and where its table
+    is kept (``_enclosed``).
     The independent reviewer reads the work first, unless a review did since its main part last
     changed (``critic``)."""
     from management.workspace.execution import critic, initiative
@@ -1583,13 +1684,15 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         state = await state_of(db, workspace)
     last = state.reviewed()
     if standing(state) is not None and (last is None or last["state"] == "failed"):
-        async with study_writes(app_state, workspace.id) as db:
-            await append_record(
-                db, workspace.id, kind=REVIEW_ASKED, actor_kind="user", actor_user_id=user_id,
-                payload={"summary": "The package asked for an independent review of the work."},
-            )  # fmt: skip
         await critic.review(app_state, workspace, user_id=user_id)
-    async with study_writes(app_state, workspace.id) as db:
+        async with study_reads(app_state, workspace.id) as db:  # the seal may be open since
+            state = await state_of(db, workspace)
+    if standing(state) is None:
+        raise APIError(409, "NOT_READ", "Read the results before assembling the package")
+    said, table, blank = await _enclosed(
+        app_state, workspace, state, Actor("user", user_id, "execution")
+    )
+    async with _recorded(app_state.file_store, table), study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
         f = state.family
@@ -1598,6 +1701,10 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
             raise APIError(409, "NOT_READ", "Read the results before assembling the package")
         products = await _products(db, held, state)
         held_in = await contents_of(db, held, state, title)
+        held_in["data"]["table"] = said
+        for x in held_in["data"].get("findings") or []:
+            if x["part"] != "exploration" and set(blank) & set(x["columns"] or []):
+                x["statistics"] = None  # counted on the unopened rows too
         first, drawn = page.first_page(held_in)
         text = render(state, products, held_in, first)
         # a bench arm: its label heads the report, and the check it lacked is a limitation
@@ -1617,6 +1724,7 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
                 files[f"plans/{design}-{part}.json"] = json.dumps(done["plan"], indent=2).encode()
         splits = _splits(state)
         if splits is not None:
+            splits |= {"table": table["name"], "blank": blank} if table else {}
             files["splits.json"] = json.dumps(splits, indent=2).encode("utf-8")
         if state.analyses:  # the names every analysis starts with
             from management.workspace.execution.analyse import PRELUDE
@@ -1625,7 +1733,7 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         for a in state.analyses:
             files[f"analyses/{a['seq']}.json"] = json.dumps(
                 {k: a.get(k) for k in ("design", "member", "part", "fork", "purpose", "result",
-                 "failure", "reproduced", "level", "answers", "code_sha256", "table_sha256",
+                 "failure", "reproduced", "level", "code_sha256", "table_sha256",
                  "at")},
                 indent=2,
             ).encode("utf-8")  # fmt: skip
@@ -1676,6 +1784,7 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
             files=files,
             products=products,
             actions=actions,
+            apart={table["name"]: (table["sha256"], table["size_bytes"])} if table else None,
         )
         stale = [p.title for p in products if p.stale]
         row = await objects.create_object(
@@ -1691,11 +1800,12 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
                 "title": title,
                 "stale": stale,
                 "files": {k: v.decode("utf-8") for k, v in assembled.items()},
+                **({"table": table} if table else {}),
                 "sha256": package.sha256(assembled["SHA256SUMS"]),
                 **({"unopened": True} if state.reading is None else {}),
                 **({"ablation": arm} if arm else {}),
             },
-            summary=f"Research package: {len(assembled)} files"
+            summary=f"Research package: {len(assembled) + bool(table)} files"
             + (f", {len(stale)} stale product(s)" if stale else "")
             + (f" ({arm})" if arm else "")
             + ".",
@@ -1852,7 +1962,7 @@ def work(state: State, now_read: dict[str, Any] | None = None) -> contents.Work:
         reviews=state.reviews,
         main=state.main,
         rewritten=state.rewritten(said),
-        answers=state.answers,
+        points=state.points,
         rounds=state.rounds,
         literature=[
             {"member": member, **x}
@@ -1908,12 +2018,26 @@ async def contents_of(
     return await run_in_threadpool(contents.build, now, found, title=title, trace=trace)
 
 
-def zipped(files: dict[str, str]) -> bytes:
-    import zipfile
+def package_names(made: dict[str, Any]) -> list[str]:
+    """Every file of an assembled package; one made before the table was put in it has none."""
+    return sorted([*made["files"], *([made["table"]["name"]] if made.get("table") else [])])
 
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in sorted(files):
-            info = zipfile.ZipInfo(f"research-package/{name}", date_time=(2026, 1, 1, 0, 0, 0))
-            archive.writestr(info, files[name])
-    return buffer.getvalue()
+
+async def zipped(store, made: dict[str, Any]) -> IO[bytes]:
+    """The assembled package as a zip, on disk past a few megabytes; the caller closes it."""
+    spool = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)  # noqa: SIM115
+    try:
+        with zipfile.ZipFile(spool, "w") as archive:
+            for name in package_names(made):
+                info = zipfile.ZipInfo(f"research-package/{name}", date_time=(2026, 1, 1, 0, 0, 0))
+                if name in made["files"]:
+                    archive.writestr(info, made["files"][name])
+                else:
+                    with archive.open(info, "w", force_zip64=True) as entry:
+                        async for chunk in store.open(made["table"]["storage_key"]):
+                            await asyncio.to_thread(entry.write, chunk)
+        spool.seek(0)
+    except BaseException:
+        spool.close()
+        raise
+    return spool

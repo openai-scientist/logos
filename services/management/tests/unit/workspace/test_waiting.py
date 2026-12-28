@@ -40,6 +40,7 @@ def test_only_a_completed_run_is_called_done():
     for status in ("stopped", "failed", "abandoned"):
         said = waiting.on_ended({"status": status, "reason": "I have enough."}).what
         assert "is done" not in said and status in said and "(I have enough)" in said
+    assert "(no reason given)" in waiting.on_ended({"status": "stopped", "reason": None}).what
 
 
 SOON = "2026-12-24T15:00:00+00:00"

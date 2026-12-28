@@ -2,7 +2,7 @@
 agent's instructions name the current phase and change when it changes; ``propose_phase_change``
 moves forward at once when nothing is left open, and waits for the researcher, in auto mode too,
 when it goes back; a move writes ``phase.summary`` and ``phase.entered``; the phases go in order,
-so a move past the next phase is refused; going back needs a reason; a tool runs in any phase and
+so a move past the next phase is refused; a tool runs in any phase and
 records it;
 ``data_describe_columns`` takes several columns, each checked on its own."""
 
@@ -102,11 +102,6 @@ async def test_the_researcher_moves_in_order_and_goes_back_with_a_recorded_reaso
             phases_url(base), json={"to": "understand", "summary": "Read."}, headers=s.headers
         )
         assert forward.status_code == 201, forward.text
-        bare = await client.post(
-            phases_url(base), json={"to": "intake", "summary": "Back."}, headers=s.headers
-        )
-        assert bare.status_code in (409, 422) and "needs a reason" in bare.text
-        assert _current(await _progress(client, base))["key"] == "understand"
         back = await client.post(
             phases_url(base),
             json={"to": "intake", "summary": "Back.", "reason": "the seal must change"},

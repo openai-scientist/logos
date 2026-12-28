@@ -5,13 +5,15 @@ it; declaring it late turns the runs before into looks; the handoff forbids it a
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from logos_data.objects import CleanVersion, DatasetVersion, Limitation, Look
 from logos_data.record import MemoryRecord
-from logos_dataset import cards, notebook, suite
+from logos_dataset import cards, notebook
 from logos_dataset.cleaning import LATE_LOOK, LATE_OUTCOME, Cleaning
 from logos_dataset.explore import Exploration, ExploreRefused
 from logos_dataset.handoff import OTHER_OUTCOME, constraints
@@ -97,11 +99,7 @@ def _outputs(cleaning: Cleaning) -> dict:
     }
 
 
-def test_permuting_the_second_outcome_changes_no_output_that_does_not_pass_the_gate(
-    tmp_path, monkeypatch
-):
-    # the checks' seed comes from the file's hash, which a permutation changes: one seed for both
-    monkeypatch.setattr(suite, "seed_of", lambda _sha: 11)
+def test_permuting_the_second_outcome_changes_no_output_that_does_not_pass_the_gate(tmp_path):
     plain = _declared(tmp_path, _table(False), "a.csv")
     permuted = _declared(tmp_path, _table(True), "b.csv")
     assert plain.outcome == "heating" and plain.protected == ["heating", "cooling"]
@@ -168,6 +166,7 @@ def test_a_seal_that_keeps_no_share_of_a_class_of_the_second_outcome_is_a_limita
     check(path, record, outcome="heating", seal_text="tail_by_order:0.2")
     limits = [x for x in record.items(Limitation) if x.kind == NOT_STRATIFIED]
     assert [x.columns for x in limits] == [["grade"]]
+    assert not re.search(r"\d|\bz\b", limits[0].text)  # no class and no count of the sealed part
 
 
 # ---- every path that builds the table again hides every outcome --------------------------------

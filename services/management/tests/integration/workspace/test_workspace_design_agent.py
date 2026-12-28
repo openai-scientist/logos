@@ -303,7 +303,7 @@ async def _level_is_settled(harness, ws, design) -> bool:
     async with study_writes(harness.app.state, UUID(ws["id"])) as db:
         made = await service.design_of(db, UUID(ws["id"]), design)
     (item,) = [i for i in checklist(service.filled(made).protocol) if i.id == PROMISE]
-    (item,) = resolve([item], made.answers)
+    (item,) = resolve([item], service.reviewed_items(made)[1])
     return item.resolution == "limit"
 
 
@@ -871,8 +871,8 @@ async def test_a_change_of_the_question_is_put_to_the_person_once_on_a_card(harn
     tap 46 minutes later unlocked the study."""
 
     def answer(call_id):
-        return function_call("design_draft_answer", {"design_id": design, "answers": [
-            {"item_id": PROMISE, "resolution": "fixed", "answer_text": "The rows are too few."},
+        return function_call("answer_review", {"on": design, "answers": [
+            {"point": PROMISE, "answer": "disagree", "reason": "The rows are too few."},
         ]}, call_id=call_id)  # fmt: skip
 
     async with harness.client() as client:
@@ -1000,7 +1000,8 @@ async def test_an_accepted_change_of_a_locked_plan_opens_its_new_version_once(ha
     assert [(v["version"], v["status"]) for v in now.versions] == [
         (1, "draft"), (2, "committed"), (3, "draft"),
     ]  # fmt: skip
-    assert now.answers[PROMISE]["reason"] == "The researcher chose: Yes, once more."
+    _, answers = service.reviewed_items(now)
+    assert answers[PROMISE]["reason"] == "The researcher chose: Yes, once more."
 
 
 ESTIMATE = "def estimate(rows, y, group, adjust_for):\n    return 0.0, 1.0, None\n"

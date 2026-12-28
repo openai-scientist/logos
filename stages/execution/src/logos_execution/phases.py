@@ -62,8 +62,8 @@ class Progress:
     read: bool = False
     members: tuple[str, ...] = ()
     concluded: frozenset[str] = frozenset()
-    #: how the last independent review of this work ended (None: none ran), the corrections it
-    #: asks for that nobody took up, and the analyses left to the assistant that gave no result
+    #: how the last independent review of this work ended (None: none ran), its
+    #: points that wait for an answer, and the analyses left to the assistant that gave no result
     reviewed: str | None = None
     open_points: tuple[str, ...] = ()
     not_carried_out: tuple[str, ...] = ()
@@ -75,10 +75,8 @@ class Progress:
 
 
 GUIDANCE = (
-    "The platform does the procedure: it starts the runs, reads the family by its locked rules, "
-    "calls the independent review and moves from phase to phase. Spend your turns on the "
-    "research: look, compute, compare and explain. A condition above that is open is the "
-    "platform's or the researcher's step unless it names yours."
+    "A condition above that is open is the platform's or the researcher's step unless it names "
+    "yours."
 )
 
 PLAN = PhasePlan(
@@ -224,8 +222,8 @@ PLAN = PhasePlan(
                 Exit(
                     "answered",
                     "conclusions",
-                    "every correction the review asks for was taken up",
-                    "Answer it with an analysis or in a draft; an open one is a limitation.",
+                    "every point the review asks about was answered",
+                    "The assistant answers it with the reason; the package says how each stands.",
                 ),
                 Exit(
                     "concluded",
@@ -264,7 +262,6 @@ PLAN = PhasePlan(
             ),  # fmt: skip
         ),
     ),
-    open_with_reasons=True,
     by_code=True,
     guidance=GUIDANCE,
 )
@@ -355,8 +352,8 @@ def _rows(p: Progress) -> dict[str, Row]:
         ),
         "answered": (
             unknown("no review yet") if p.reviewed != "done"
-            else check(not p.open_points, "every correction the review asks for was taken up",
-                       f"{len(p.open_points)} point(s) open: {', '.join(p.open_points)}")
+            else check(not p.open_points, "every point the review asks about was answered",
+                       f"{len(p.open_points)} without an answer: {', '.join(p.open_points)}")
         ),
         "concluded": check(p.read and not missing_words, "every hypothesis has a conclusion",
                            f"no conclusion yet: {', '.join(missing_words) or 'not read'}"),

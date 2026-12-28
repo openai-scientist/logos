@@ -9,13 +9,11 @@ import pytest
 from logos_data.objects import CleanVersion
 from logos_data.scales import read_scale
 from logos_dataset.cleaning import Cleaning
-from logos_dataset.coverage import CATALOGUE
 from logos_dataset.layers import frame_sha256
 from logos_dataset.steps import StepRefused, apply_step, spec
 from logos_dataset.structured_text import (
     StructureRefused,
     check,
-    library_hint,
     propose,
 )
 from logos_dataset.verify import verify
@@ -73,18 +71,6 @@ def test_an_order_with_evidence_is_taken_and_one_left_out_is_refused(work):
     with pytest.raises(StructureRefused) as no_evidence:
         propose(work, "age_group", "ordinal", ORDER, evidence=" ", reason="age", by="agent")
     assert no_evidence.value.reason == "no_evidence"
-
-
-def test_the_library_hint_is_a_proposal_checked_like_the_agents():
-    labels = ["Disagree", "Agree", "Strongly agree", "Strongly disagree", "Prefer not to say"]
-    hint = library_hint(labels, 3)
-    assert hint["source"] == "library" and hint["kind"] == "ordinal"
-    cells = pd.Series(labels * 10)
-    assert check(cells, hint["kind"], hint["spec"], 5)["unreadable"] == 0
-    # the hint does not block the agent: another order of its own is checked the same way
-    mine = {"order": ["Strongly disagree", "Disagree", "Agree", "Strongly agree"],
-            "outside": ["Prefer not to say"]}  # fmt: skip
-    assert check(cells, "ordinal", mine, 5)["read"] == 50
 
 
 # ---- every kind read, nothing lost in silence ---------------------------------------------------
@@ -190,23 +176,6 @@ def test_the_conversion_waits_for_a_person_keeps_the_column_and_rebuilds_to_its_
     rebuild = next(c for c in verify(work, head).conditions if c["name"] == "rebuild")
     assert rebuild["holds"] and rebuild["rebuilt_sha256"] == head.tier2_sha256
     assert any(isinstance(v, CleanVersion) for v in work.record.items(CleanVersion))
-
-
-# ---- candidates and the coverage card -----------------------------------------------------------
-
-
-def test_candidates_are_found_and_the_card_lists_structured_text(work):
-    found = {f.columns[0]: f for f in work.findings() if f.kind == "structured_text_candidate"}
-    assert {"price", "share", "weight", "band", "tenure", "tags", "age_group"} <= set(found)
-    assert "x" not in found and "y" not in found
-    weight = found["weight"]
-    assert weight.status == "unknown" and weight.statistics.get("skill") == "structured-text"
-    # the publication rule: a level held by fewer than min_cell rows is a count, not a name
-    assert all(n >= work.p.min_cell for n in weight.counts["levels"].values())
-    assert "kind" not in weight.statistics  # no structure is concluded
-    assert "structured_text" in CATALOGUE
-    entry = next(e for e in work.coverage().entries if e["kind"] == "structured_text")
-    assert entry["state"] == "checked"
 
 
 def test_map_once_reads_each_value_as_series_map_does():

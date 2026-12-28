@@ -10,8 +10,14 @@ import io
 import json
 import zipfile
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import IO, Any
 
+from fastapi import Response
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+
+from management.audit.service import record_audit
+from management.infra.file_store import iter_file
 from management.workspace import guard
 
 
@@ -37,6 +43,21 @@ def package(
         for name, content in made.items():
             z.writestr(name, content)
     return buffer.getvalue()
+
+
+async def delivered(db, principal, project_id, kind: str, kept_id, name: str) -> None:
+    """The audit of a file that holds rows of the data."""
+    record_audit(db, actor_user_id=principal.user.id, action="data.delivered", resource_type=kind,
+                 resource_id=kept_id, project_id=project_id, details={"what": name})  # fmt: skip
+    await db.commit()
+
+
+def sent(content: bytes | IO[bytes], media_type: str, headers: Mapping[str, str]) -> Response:
+    """A file as the answer; one kept on disk is read in parts, then closed."""
+    if isinstance(content, bytes):
+        return Response(content, media_type=media_type, headers=dict(headers))
+    return StreamingResponse(iter_file(content), media_type=media_type, headers=dict(headers),
+                             background=BackgroundTask(content.close))  # fmt: skip
 
 
 #: the longest text a spreadsheet cell holds, and the mark left where one was cut

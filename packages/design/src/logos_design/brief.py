@@ -173,7 +173,7 @@ def _details(p: Protocol) -> list[tuple[str, str, str, list[str]]]:
     remarks = [
         i.text
         for i in items
-        if i.verdict != "pass" and i.resolution is None and not i.id.startswith("code:rival:")
+        if i.verdict == "fix" and i.resolution is None and not i.closed
     ]
     limits += [
         x

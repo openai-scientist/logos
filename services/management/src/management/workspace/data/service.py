@@ -15,6 +15,8 @@ from typing import Any
 from uuid import UUID
 
 from logos_data.facts import facts as data_facts
+from logos_data.harmonise import numbers_of
+from logos_data.masks import dates_of
 from logos_data.objects import (
     CleanVersion,
     Column,
@@ -73,6 +75,7 @@ from logos_dataset.profile import Profile, profile
 from logos_dataset.seal import SealGate, seed_of
 from logos_dataset.steps import StepRefused
 from logos_dataset.study import check, recheck
+from logos_dataset.suite import number_outcome
 from logos_dataset.verify import verify as verify_version
 from sqlalchemy import select
 
@@ -365,20 +368,27 @@ def dictionary(record: WorkspaceRecord) -> dict[str, Any]:
     }
 
 
-def columns_view(record: WorkspaceRecord, levels: int, rows: int) -> dict[str, Any]:
-    """Every column of the data version as the model may see it: its profile (storage type,
-    suggested and confirmed role, distinct, missing, value labels, declared missing), its meaning
-    if one is written, and from the table its ``levels`` most common values with their counts and,
-    for numbers, its quantiles with min and max; then ``rows`` rows of the table. A declared
-    outcome shows its name and meaning only: its values are read through the seal's gate."""
+def columns_view(
+    record: WorkspaceRecord, levels: int, rows: int, only: list[str] | None = None
+) -> dict[str, Any]:
+    """Every column of the data version, or those of ``only``, as the model may see it: its profile
+    (storage type, suggested and confirmed role, distinct, missing, value labels, declared
+    missing), its meaning if one is written, and from the table its ``levels`` most common values
+    with their counts and, for numbers, how they lie (``_numbers``); then ``rows`` rows of the
+    table. A declared outcome shows its name, its meaning and the words among its numbers
+    (``_words_among_numbers``), those of the development rows once some are sealed: its values are
+    read through the seal's gate."""
     work = cleaning(record)
     frame, hidden = work.frame, set(work.protected)
+    if unknown := [c for c in only or [] if c not in frame.columns]:
+        raise CleaningError(f"no column {', '.join(unknown)}: leave only out to list them all")
+    names = list(dict.fromkeys(str(c) for c in only or frame.columns))
     meant = {m.column: m for m in meanings(work)}
     stored: dict[str, Column] = {}
     for item in record.items(Column):  # the newest profile of each name
         stored[item.name] = item  # type: ignore[attr-defined]
     columns: list[dict[str, Any]] = []
-    for name in (str(c) for c in frame.columns):
+    for name in names:
         profile = stored.get(name)
         item: dict[str, Any] = {"name": name}
         if profile is not None:
@@ -398,10 +408,14 @@ def columns_view(record: WorkspaceRecord, levels: int, rows: int) -> dict[str, A
         }  # fmt: skip
         if name in hidden:
             item["outcome"] = True
+            item |= _words_among_numbers(work.exploration(frame)[name], levels)
         else:
             item.update(_values(frame[name], levels))
+            if profile is not None and profile.role_suggested == "datetime":
+                if (times := dates_of(frame[name]).dropna()).size:
+                    item |= {"earliest": str(times.min()), "latest": str(times.max())}
         columns.append(item)
-    shown = frame.drop(columns=list(hidden)).head(max(0, rows))
+    shown = frame[[c for c in names if c not in hidden]].head(max(0, rows))
     return {
         "n_rows": len(frame),
         "columns": columns,
@@ -410,7 +424,7 @@ def columns_view(record: WorkspaceRecord, levels: int, rows: int) -> dict[str, A
 
 
 def _values(series: Any, levels: int) -> dict[str, Any]:
-    """The most common values of a column with their counts, and its quantiles for numbers."""
+    """The most common values of a column with their counts, and how its numbers lie."""
     import pandas as pd
 
     counts = series.value_counts(dropna=True)
@@ -426,14 +440,52 @@ def _values(series: Any, levels: int) -> dict[str, Any]:
         ],  # fmt: skip
         "levels_total": int(counts.size),
     }
-    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
-        present = series.dropna().astype(float)
-        if len(present):
-            out["quantiles"] = {
-                q: float(present.quantile(v))
-                for q, v in (("min", 0), ("q1", 0.25), ("median", 0.5), ("q3", 0.75), ("max", 1))
-            }
+    if pd.api.types.is_bool_dtype(series) or pd.api.types.is_datetime64_any_dtype(series):
+        return out
+    if pd.api.types.is_numeric_dtype(series):
+        out |= _numbers(series.dropna().astype(float))
+    elif (numbers := numbers_of(series.dropna())).notna().any():
+        # text with some numbers in it: every cell is kept as written until someone decides
+        out["cells_that_are_numbers"] = {
+            "n": int(numbers.notna().sum()), "of": len(numbers), **_numbers(numbers.dropna())
+        }  # fmt: skip
     return out
+
+
+def _numbers(present: Any) -> dict[str, Any]:
+    """The quantiles of numbers, how many are 0, and how far the smallest and the largest lie from
+    the median, in widths of the middle half: another unit or a code shows there. No verdict."""
+    if not len(present):
+        return {}
+    named = (("min", 0), ("q1", 0.25), ("median", 0.5), ("q3", 0.75), ("max", 1))
+    q = {name: float(present.quantile(at)) for name, at in named}
+    out: dict[str, Any] = {"quantiles": q, "zeros": int((present == 0).sum())}
+    width = q["q3"] - q["q1"]
+    out["middle_halves_from_median"] = {
+        end: round((q[end] - q["median"]) / width, 1) for end in ("min", "max")
+    } if width else "the middle half has no width: q1 and q3 are the same number"  # fmt: skip
+    return out
+
+
+def _words_among_numbers(cells: Any, levels: int) -> dict[str, Any]:
+    """The words in an outcome of numbers, which made it text, with their counts: "?" or "n/a". No
+    number of it: a cell that holds a digit is only counted. Nothing for an outcome of classes,
+    whose words are its distribution."""
+    import pandas as pd
+
+    cells = cells.dropna().astype("string").str.strip()
+    numbers = pd.to_numeric(cells, errors="coerce")
+    words = cells[numbers.isna() & (cells != "")]
+    if words.empty or not number_outcome(cells):
+        return {}
+    digits = words.str.contains(r"\d", regex=True)
+    named = words[~digits].value_counts()
+    return {"words_among_its_numbers": {
+        "of_rows": len(cells),
+        "words": [{"value": str(v), "n": int(n)} for v, n in named.head(max(0, levels)).items()],
+        "other_words": max(0, len(named) - max(0, levels)),
+        "cells_with_a_digit_that_are_no_number": int(digits.sum()),
+    }}  # fmt: skip
 
 
 def _document(d: Document) -> dict[str, Any]:

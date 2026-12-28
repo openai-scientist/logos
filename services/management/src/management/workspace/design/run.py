@@ -142,10 +142,7 @@ async def _sandbox_once(
     run after them, by name, each mapped to the JSON file it writes; what each wrote replaces its
     entry, or why it did not (a text). A script of ``more`` that fails never fails the run.
     ``kept``: files of the sandbox to hand back as they are, by name, None when not written."""
-    from agents.sandbox import Manifest
-    from agents.sandbox.entries import File
-
-    from management.workspace.sandbox import client_and_options
+    from management.workspace.sandbox import client_and_options, opened
 
     found = client_and_options(app_state)
     if found is None:
@@ -162,49 +159,40 @@ async def _sandbox_once(
                 "files": sorted(files),
             },
         )
-    session = await client.create(
-        manifest=Manifest(entries={k: File(content=v) for k, v in files.items()}), options=options
-    )
-    try:
-        async with session:
-            for script in ("harness.py", "score.py"):
-                if step is not None:
-                    await step(
-                        "harness" if script == "harness.py" else "scorer",
-                        "The platform's harness builds each configuration with the run function "
-                        "and fits it on the training fold only."
-                        if script == "harness.py"
-                        else "The platform's scorer, in its own process, scores the predictions.",
-                        {"script": script, "sha256": check.sha256(files[script])},
-                    )
-                done = await session.exec(f"python3 {script}", timeout=timeout)
-                if done.exit_code != 0:
-                    lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
-                    name = (lines[-1] if lines else "").split(":", 1)[0].strip()
-                    name = name if name.isidentifier() else "error"
-                    return f"the platform's {script} stopped ({name}, exit code {done.exit_code})"
-            facts = json.loads((await session.read(Path("facts.json"))).read())
-            scores = json.loads((await session.read(Path("scores.json"))).read())
-            for name in list(kept or {}):
-                try:
-                    kept[name] = (await session.read(Path(name))).read()
-                except Exception:  # noqa: BLE001 - not written: the caller does without it
-                    kept[name] = None
-            for script, written in list((more or {}).items()):
-                done = await session.exec(f"python3 {script}", timeout=timeout)
-                if done.exit_code != 0:
-                    lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
-                    name = (lines[-1] if lines else "").split(":", 1)[0].strip()
-                    name = name if name.isidentifier() else "error"
-                    more[script] = f"{script} stopped ({name}, exit code {done.exit_code})"
-                    continue
-                more[script] = json.loads((await session.read(Path(written))).read())
-            return facts, scores
-    finally:
-        try:
-            await client.delete(session)
-        except Exception:  # noqa: BLE001 - a session left behind is the backend's to clean
-            pass
+    async with opened(found, files) as session:
+        for script in ("harness.py", "score.py"):
+            if step is not None:
+                await step(
+                    "harness" if script == "harness.py" else "scorer",
+                    "The platform's harness builds each configuration with the run function "
+                    "and fits it on the training fold only."
+                    if script == "harness.py"
+                    else "The platform's scorer, in its own process, scores the predictions.",
+                    {"script": script, "sha256": check.sha256(files[script])},
+                )
+            done = await session.exec(f"python3 {script}", timeout=timeout)
+            if done.exit_code != 0:
+                lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+                name = (lines[-1] if lines else "").split(":", 1)[0].strip()
+                name = name if name.isidentifier() else "error"
+                return f"the platform's {script} stopped ({name}, exit code {done.exit_code})"
+        facts = json.loads((await session.read(Path("facts.json"))).read())
+        scores = json.loads((await session.read(Path("scores.json"))).read())
+        for name in list(kept or {}):
+            try:
+                kept[name] = (await session.read(Path(name))).read()
+            except Exception:  # noqa: BLE001 - not written: the caller does without it
+                kept[name] = None
+        for script, written in list((more or {}).items()):
+            done = await session.exec(f"python3 {script}", timeout=timeout)
+            if done.exit_code != 0:
+                lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+                name = (lines[-1] if lines else "").split(":", 1)[0].strip()
+                name = name if name.isidentifier() else "error"
+                more[script] = f"{script} stopped ({name}, exit code {done.exit_code})"
+                continue
+            more[script] = json.loads((await session.read(Path(written))).read())
+        return facts, scores
 
 
 def _rehearsed(earlier: list[dict[str, Any]]) -> dict[str, Any]:

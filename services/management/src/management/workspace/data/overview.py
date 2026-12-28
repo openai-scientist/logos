@@ -319,8 +319,8 @@ def _first_steps(made: dict[str, Any], h: Any) -> list[str]:
                    f"{_count(waiting, 'column')} still {'waits' if waiting == 1 else 'wait'} "
                    "for an answer.")  # fmt: skip
     if h is not None and getattr(h, "gated", False):
-        out.append("Write down what you expect of the outcome, then open it: what you find is "
-                   "then a test of what you expected, not a story fitted afterwards.")  # fmt: skip
+        out.append("Ask the assistant to open the charts of the outcome. You may say first what "
+                   "you expect of it.")  # fmt: skip
     if not out and made["next"]["could_be_an_outcome"]:
         out.append(
             "Choose the column you want to explain or predict: "
@@ -819,21 +819,21 @@ def _model(found: dict, y: str, basis: list[str]) -> list[dict[str, Any]]:
 
 
 def _from_review(h: Any) -> list[dict[str, Any]]:
-    """The points of the independent review that could change the answer and nobody settled: they
-    stop nothing when they break no integrity rule, so a reader meets them first."""
+    """The points of the independent review that travel with the work: they stop nothing when they
+    break no integrity rule, so a reader meets them first."""
     from management.workspace.data.critic import points  # it imports this Workspace's tools
 
     review = h.critique or {}
-    left = [p for p in points(review.get("critique") or {}) if p.weighty
-            and p.outcome in (None, "confirmed")]  # fmt: skip
+    left = [p for p in points(review.get("critique") or {})
+            if p.travels and p.level != "minor"]  # fmt: skip
     if not left:
         return []
     return [
         _takeaway(
             5, "warning", "evidence", "verify",
-            "An independent review raised what could change the answer, and nobody settled it.",
+            "An independent review raised what could change the answer, and did not close it.",
             why=" ".join(p.text for p in left[:3]),
-            points=[{"point": p.index, "text": p.text} for p in left],
+            points=[{"point": p.id, "text": p.text} for p in left],
         )
     ]  # fmt: skip
 

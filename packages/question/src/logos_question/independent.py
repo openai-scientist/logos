@@ -26,7 +26,7 @@ import re
 from collections.abc import Iterable
 
 from logos_data.record import StudyRecord
-from logos_question import review, rules
+from logos_question import rules, studies
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView, evidence_ids, package_ids
 from logos_question.literature import screening
@@ -70,10 +70,10 @@ def sample(record: StudyRecord, seed: str) -> list[FoundPaper]:
     """The papers the reviewer screens again: up to ``SAMPLE_EACH`` the review kept and as many it
     set aside, picked and ordered by ``seed`` (the research basis), so the same record gives the
     same sample and the order says nothing of the decision."""
-    found = review.found(record)
-    status = review.statuses(record)
+    found = studies.found(record)
+    status = studies.statuses(record)
     picked: list[FoundPaper] = []
-    for decision in (review.INCLUDED, review.EXCLUDED):
+    for decision in (studies.INCLUDED, studies.EXCLUDED):
         ids = sorted((i for i, s in status.items() if s == decision), key=lambda i: _order(seed, i))
         picked += [found[i] for i in ids[:SAMPLE_EACH]]
     return sorted(picked, key=lambda p: _order(seed, f"shown:{p.id}"))
@@ -82,7 +82,7 @@ def sample(record: StudyRecord, seed: str) -> list[FoundPaper]:
 def _card_of(record: StudyRecord, paper: FoundPaper) -> SourceCard | None:
     cards = current_cards(record)
     made = next((c for c in cards if c.paper == paper.id), None)
-    return made or next((c for c in cards if review._same_study(c, paper)), None)
+    return made or next((c for c in cards if studies._same_study(c, paper)), None)
 
 
 def _decided(
@@ -90,7 +90,7 @@ def _decided(
 ) -> list[tuple[BlindScreen, SourceCard | ScreeningDecision, bool]]:
     """Each paper the reviewer screened that the review kept or set aside, with the record of that
     decision (a paper set aside at a screening round has no card) and whether it was kept."""
-    found, aside = review.found(record), review.screening_exclusions(record)
+    found, aside = studies.found(record), studies.screening_exclusions(record)
     return [
         (screen, made, isinstance(made, SourceCard) and made.included)
         for screen in blind.screened
@@ -113,7 +113,7 @@ def agreement(record: StudyRecord, blind: BlindReview) -> Agreement:
 
 def _subject(record: StudyRecord, on: list[str]) -> str:
     """What a finding on the review as a whole is about: its protocol, else the first subject."""
-    protocol = review.protocol(record)
+    protocol = studies.protocol(record)
     return protocol.id if protocol is not None else on[0]
 
 
@@ -121,19 +121,19 @@ def counted(record: StudyRecord, blind: BlindReview, on: list[str]) -> list[Obje
     """The findings code counts from the blind analysis: each expected study the review does not
     hold, and each sampled paper screened the other way."""
     out: list[Objection] = []
-    found = review.found(record)
-    status = review.statuses(record)
+    found = studies.found(record)
+    status = studies.statuses(record)
     for expected in blind.expected:
         paper = expected.paper
         if _card_of(record, paper) is not None:
             continue
         held = found.get(paper.id) or next(
-            (p for p in found.values() if review._same_study(p, paper)), None
+            (p for p in found.values() if studies._same_study(p, paper)), None
         )
-        rounds = [] if held is None else review.rounds_of(record, held.id)
+        rounds = [] if held is None else studies.rounds_of(record, held.id)
         if held is None:
             where = "no search of the review found it"
-        elif status.get(held.id) == review.EXCLUDED:
+        elif status.get(held.id) == studies.EXCLUDED:
             where = "the review found it and set it aside" + (
                 f" (screened at {', '.join(rounds)})" if rounds else ""
             )
@@ -174,7 +174,7 @@ def known_ids(record: StudyRecord, blind: BlindReview | None, data: DataView | N
     the found papers, the items and leads of the data handoff, and the data's columns as
     ``column:<name>``."""
     ids = {item.id for item in record.items()}  # type: ignore[attr-defined]
-    ids |= set(review.found(record))
+    ids |= set(studies.found(record))
     ids |= set(evidence_ids(record))
     if blind is not None:
         ids |= {blind.id, *(e.paper.id for e in blind.expected), *(s.paper for s in blind.screened)}

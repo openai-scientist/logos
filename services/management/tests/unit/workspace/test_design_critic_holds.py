@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace as N
 
-from management.workspace.design.critic import code_saw, fails
+from logos_design.critique import code_saw, fails
 
 
 def _protocol(

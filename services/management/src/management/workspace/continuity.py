@@ -21,8 +21,15 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from logos_agent import Refused, Result, Role, ToolSpec, tool
-from logos_agent.events import FINISHED, TURN_FINISHED, USER_MESSAGE_DELIVERED, VERSION
-from sqlalchemy import select
+from logos_agent.events import (
+    APPROVAL_DECIDED,
+    FINISHED,
+    TURN_FINISHED,
+    TURN_STARTED,
+    USER_MESSAGE_DELIVERED,
+    VERSION,
+)
+from sqlalchemy import or_, select
 
 from management.core.errors import APIError
 from management.workspace import kinds, objects, requests, runs
@@ -33,9 +40,10 @@ logger = logging.getLogger(__name__)
 
 #: The ends of a turn that did not come from the work or from a person.
 CUT = ("interrupted", "incomplete")
-#: How long each try waits, in seconds; after the last one the turn waits for the researcher.
+#: How long each try waits, in seconds; after the last one a turn the provider did not cut off
+#: waits for the researcher, one it did goes on every ``LIMIT_WAIT``.
 DELAYS = (15.0, 60.0, 180.0)
-#: How long a usage limit is waited for when the provider does not say, and how many times in a row.
+#: How long the provider is waited for when it does not say, and how many times in a row.
 LIMIT_WAIT, LIMIT_TRIES = 600.0, 12
 #: The longest limit waited for: past it the researcher says when to go on.
 LIMIT_LONGEST = 24 * 3600.0
@@ -116,7 +124,8 @@ def _spawn(work, what: str) -> None:
 
 
 async def _ends(db, workspace_id: UUID) -> list[StudyRecord]:
-    """The latest ends of the assistant's turns, the last first."""
+    """The latest ends of the assistant's turns, the last first: as many as may go on in a row,
+    of both kinds (``goes_on``), and one more."""
     return list(
         await db.scalars(
             select(StudyRecord)
@@ -131,23 +140,34 @@ async def _ends(db, workspace_id: UUID) -> list[StudyRecord]:
     )
 
 
-def _limited(provider: Mapping | None) -> bool:
-    """Whether a usage limit cut the turn: the provider's word then holds the wait it asks for."""
-    return "wait_s" in (provider or {})
+async def _waited_on(db, workspace_id: UUID, ends: list[StudyRecord]) -> bool:
+    """Whether the researcher wrote or decided something in the turns cut off in a row."""
+    cut = itertools.takewhile(lambda row: row.payload.get("status") in CUT, ends)
+    theirs = select(StudyRecord.id).where(
+        StudyRecord.workspace_id == workspace_id,
+        StudyRecord.payload["turn_id"].as_string().in_([r.payload.get("turn_id") for r in cut]),
+        or_(
+            StudyRecord.kind == APPROVAL_DECIDED,
+            (StudyRecord.kind == TURN_STARTED)
+            & StudyRecord.payload["said"].as_string().is_not(None),
+        ),
+    )
+    return await db.scalar(theirs.limit(1)) is not None
 
 
 async def goes_on(app_state, workspace_id: UUID, provider: Mapping | None) -> str | None:
     """When a turn cut off now goes on by itself (``resume_at`` on its end), None when it waits for
-    the researcher: past ``LIMIT_TRIES`` limits or as many other cuts as ``DELAYS`` in a row.
-    ``provider``: what the provider said when it was the one to stop."""
-    limited = _limited(provider)
+    the researcher: past ``LIMIT_TRIES`` cuts of the provider or as many others as ``DELAYS`` in a
+    row. ``provider``: what the provider said when it was the one to stop."""
     async with study_reads(app_state, workspace_id) as db:
         ends = await _ends(db, workspace_id)
     cut = itertools.takewhile(lambda row: row.payload.get("status") in CUT, ends)
-    tries = sum(_limited(row.payload.get("provider")) == limited for row in cut)
-    if tries >= (LIMIT_TRIES if limited else len(DELAYS)):
+    tries = sum(bool(row.payload.get("provider")) == bool(provider) for row in cut)
+    if tries >= (LIMIT_TRIES if provider else len(DELAYS)):
         return None
-    wait = provider["wait_s"] if limited else DELAYS[tries]
+    # a usage limit says how long to wait, or that it does not know
+    known = DELAYS[tries] if tries < len(DELAYS) else None
+    wait = (provider or {}).get("wait_s", known)
     wait = LIMIT_WAIT if wait is None else wait
     if wait > LIMIT_LONGEST:
         return None
@@ -170,6 +190,7 @@ async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID
         latest = await _ends(db, workspace_id)
         session = await db.get(AgentSession, session_id)
         workspace = await db.get(Workspace, workspace_id)
+        waited_on = await _waited_on(db, workspace_id, latest)
         # the researcher may have gone on, or closed the Run, meanwhile
         if (
             latest[0].id != ends[0].id
@@ -178,7 +199,7 @@ async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID
             or await runs.open_run(db, workspace_id) is None
         ):
             return
-    await start(app_state, workspace, session, user_id, RESUME)
+    await start(app_state, workspace, session, user_id, RESUME, waited_on=waited_on)
 
 
 def resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> None:
@@ -241,12 +262,14 @@ class Job:
     names: str = "job_id"
 
 
+#: the records of a review, under the name they were first given
+REVIEW_STARTED, REVIEW_ENDED = "final_review.started", "final_review.ended"
 #: every job a Workspace records the start of
 JOBS = (
     Job("a run of the locked plan", "execution.run_started",
         ("execution.run_done", "execution.run_lost"), "execution.run_lost"),
-    Job("the independent review", "final_review.started", ("final_review.ended",),
-        "final_review.ended", names="attempt_id"),
+    Job("the independent review", REVIEW_STARTED, (REVIEW_ENDED,), REVIEW_ENDED,
+        names="attempt_id"),
     Job("a job on the data", "job.queued", ("job.finished", "job.failed"), "job.failed"),
     Job("the rehearsal of the plan", "design.dry_run_started",
         ("design.dry_run", "design.dry_run_lost"), "design.dry_run_lost"),
@@ -263,9 +286,9 @@ async def end_lost_jobs(app_state) -> list[StudyRecord]:
     """End on the record every job that started, has no end and is not held by this process: the
     starts of those ended. One rule for every kind of job, so none is waited for that nobody
     does."""
-    from management.workspace.final_review import background_of
+    from management.workspace.review import reading
 
-    held, reviewed = held_jobs(app_state), background_of(app_state).tasks
+    held = held_jobs(app_state) | reading
     lost = []
     for job in JOBS:
         async with app_state.session_factory() as db:
@@ -285,9 +308,8 @@ async def end_lost_jobs(app_state) -> list[StudyRecord]:
                 )
             )
         for row in starts:
-            by_record = job.names not in row.payload
-            name = str(row.id) if by_record else row.payload[job.names]
-            if name in ended or name in held or (by_record and row.workspace_id in reviewed):
+            name = row.payload.get(job.names) or str(row.id)
+            if name in ended or name in held:
                 continue
             async with study_writes(app_state, row.workspace_id) as db:
                 await append_record(
@@ -344,9 +366,47 @@ async def recover(app_state) -> int:
     jobs = await end_lost_jobs(app_state)
     if jobs:
         logger.info("ended %s jobs an earlier start left running", len(jobs))
+    await _end_turns_under(app_state)
     turns = await _recover_turns(app_state)
     await _start_again(app_state, jobs)
     return turns
+
+
+async def _end_turns_under(app_state) -> None:
+    """End on the record the turns of a critic or a reader that the restart cut off: they have no
+    session of their own, so nothing goes on with them; who asked for them does."""
+    async with app_state.session_factory() as db:
+        starts = list(
+            await db.scalars(
+                select(StudyRecord)
+                .where(
+                    StudyRecord.kind == TURN_STARTED,
+                    StudyRecord.payload["role"].as_string().in_((Role.CRITIC, Role.READER)),
+                )
+                .order_by(StudyRecord.seq)
+            )
+        )
+        over = set(
+            await db.scalars(
+                select(StudyRecord.payload["turn_id"].as_string()).where(
+                    StudyRecord.kind == TURN_FINISHED,
+                    StudyRecord.workspace_id.in_({row.workspace_id for row in starts}),
+                )
+            )
+        )
+        over |= set(await db.scalars(select(AgentSession.turn_id)))  # ``_recover_turns`` has them
+    for row in starts:
+        turn = row.payload["turn_id"]
+        if turn in over:
+            continue
+        async with study_writes(app_state, row.workspace_id) as db:
+            await append_record(
+                db, row.workspace_id, kind=TURN_FINISHED, actor_kind="platform",
+                actor_user_id=row.actor_user_id,
+                payload={"v": VERSION, "type": TURN_FINISHED, "turn_id": turn,
+                         "role": row.payload["role"], "status": "interrupted",
+                         "reason": RESTARTED, "summary": FINISHED["interrupted"]},
+            )  # fmt: skip
 
 
 async def _recover_turns(app_state) -> int:
@@ -585,7 +645,8 @@ def toolkit(context) -> list[ToolSpec]:
                 or row.workspace_id != context.workspace_id
                 or row.object_kind not in objects.REQUEST_KINDS
             ):
-                raise Refused("no request with that id came to this Workspace")
+                raise Refused("no request with that id came to this Workspace: its id stands in "
+                              "the message that brought it")  # fmt: skip
             before = await objects.status_of(db, context.study_id, request_id, 1)
             try:
                 # decided before (by a person, or "not done" and done since): the asker still

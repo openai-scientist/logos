@@ -33,7 +33,7 @@ from management.projects.models import (
     SpendingAlert,
 )
 from management.research.release.models import ShareGrant
-from management.workspace.models import Workspace
+from management.workspace.models import StudyRecord, Workspace
 
 
 async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
@@ -49,7 +49,9 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
     for column, where in (
         (ProjectFile.storage_key, ProjectFile.project_id == project_id),
         (DatasetVersion.storage_key, DatasetVersion.dataset_id.in_(datasets)),
-    ):
+        (StudyRecord.payload[("data", "table", "storage_key")].as_string(),
+         (StudyRecord.study_id == project_id) & (StudyRecord.object_kind == "execution.package")),
+    ):  # fmt: skip
         keys.extend(key for key in await db.scalars(select(column).where(where)) if key)
 
     await db.execute(

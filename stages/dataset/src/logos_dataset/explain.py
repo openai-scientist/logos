@@ -12,6 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from logos_data.kinds import words
 from logos_data.objects import Finding
 
 _NAMED = 3  # the columns a sentence names; the others are counted
@@ -80,11 +81,11 @@ Sentence = Callable[[Finding], tuple[str, str]]
 
 def _missing_word(f: Finding) -> tuple[str, str]:
     levels = f.counts.get("levels", {})
-    words = ", ".join(f"“{w}” on {count(n)} rows" for w, n in levels.items())
+    held = ", ".join(f"“{w}” on {count(n)} rows" for w, n in levels.items())
     return (
-        f"{f.columns[0]} writes a word for a missing value: {words}.",
-        "A word for a missing value reads as a real answer unless someone says otherwise, so a "
-        "summary or a model counts it as one more level.",
+        f"{f.columns[0]} holds {held}.",
+        "Such a word is one more level of the column, or a missing value: what it stands for is "
+        "read from the column's meaning.",
     )
 
 
@@ -95,14 +96,6 @@ def _end_code(f: Finding) -> tuple[str, str]:
         "other values: it looks like a code, not a measure.",
         "A code read as a number pulls every mean and every fit towards it; what it stands for "
         "(not asked, not known, never contacted) is for the people who made the file to say.",
-    )
-
-
-def _zero_at_end(f: Finding) -> tuple[str, str]:
-    return (
-        f"{f.columns[0]} is 0 on {count(f.counts.get('n_rows'))} rows, below all its other values.",
-        "A rare 0 below the rest may be a real zero or a value that was not taken: someone has "
-        "to say which before it is analysed.",
     )
 
 
@@ -125,14 +118,6 @@ def _floor_ceiling(f: Finding) -> tuple[str, str]:
         f"its {end} value.",
         "The scale cannot show differences beyond that end, so a relation with it looks flatter "
         "than it is.",
-    )
-
-
-def _rounding(f: Finding) -> tuple[str, str]:
-    return (
-        f"{f.columns[0]} ends in 0 or 5 far more often than chance on {_of_rows(f, 'n_on_five')} "
-        f"(Whipple index {_value(f):.2f}).",
-        "People likely rounded it, so it is less exact than it looks.",
     )
 
 
@@ -206,15 +191,6 @@ def _mixed_types(f: Finding) -> tuple[str, str]:
     )
 
 
-def _drift(f: Finding) -> tuple[str, str]:
-    return (
-        f"{f.columns[0]} changes from the start to the end of the file (Kolmogorov-Smirnov "
-        f"distance {_value(f):.2f}).",
-        "What was measured or who answered may have changed while the data were collected, or "
-        "the file is sorted: a split by row order then puts unlike rows on each side.",
-    )
-
-
 def _linear_combination(f: Finding) -> tuple[str, str]:
     return (
         f"The other numeric columns almost reproduce {names(f.columns)} (variance inflation up "
@@ -225,11 +201,18 @@ def _linear_combination(f: Finding) -> tuple[str, str]:
 
 def _cluster_icc(f: Finding) -> tuple[str, str]:
     group, *columns = f.columns
+    effect = f.statistics.get("design_effect")
+    worth = (
+        f" The {count(f.counts.get('n_rows'))} rows then say about as much of a mean as "
+        f"{f.counts['n_rows'] / effect:,.0f} independent rows (design effect {effect:.1f})."
+        if effect
+        else ""
+    )
     return (
         f"Rows with the same value of {group} ({count(f.counts.get('n_units'))} values) are "
         f"alike on {names(columns)} (intraclass correlation up to {_value(f):.2f}).",
         "Such rows are not independent, so an analysis that treats them as independent is too "
-        "sure of itself.",
+        f"sure of itself.{worth}",
     )
 
 
@@ -248,61 +231,18 @@ def _little_mcar(f: Finding) -> tuple[str, str]:
     )
 
 
-def _change_point(f: Finding) -> tuple[str, str]:
-    shares = f.statistics.get("at_share_of_rows") or []
-    breaks = int(f.counts.get("n_breaks") or 0)
-    places = ", ".join(f"{s:.0%}" for s in shares)
-    return (
-        f"The level of {f.columns[0]} shifts at {count(breaks)} place{'' if breaks == 1 else 's'} "
-        f"along the file (after {places} of the rows).",
-        "Rows before and after a shift may come from different times, places or ways of recording; "
-        "one average over all of them mixes these.",
-    )
-
-
-def _multivariate_outlier(f: Finding) -> tuple[str, str]:
-    learnt = f.statistics.get("fit_rows")
-    how = f" What is usual was learnt from {count(learnt)} rows drawn at random." if learnt else ""
-    return (
-        f"{count(f.counts.get('n_flagged'))} of {count(f.counts.get('n_rows'))} rows are unusual "
-        f"when {names(f.columns)} are read together.{how}",
-        "Each value may be ordinary alone while their combination is rare; such rows can be "
-        "errors, or the most interesting cases.",
-    )
-
-
-def _structured_text(f: Finding) -> tuple[str, str]:
-    return (
-        f"The text of {f.columns[0]} ({count(f.counts.get('n_levels'))} different answers) may "
-        "hold a structure: an order, a range, or several values in one cell.",
-        "Read as plain names, an order or a number written in the text is lost.",
-    )
-
-
-def _extreme_values(f: Finding) -> tuple[str, str]:
-    apart, beyond = f.counts.get("n_apart"), f.counts.get("n_beyond")
-    if not apart and not beyond:
-        return (
-            f"The values of {f.columns[0]} are strongly lopsided, with none far from the rest.",
-            "The mean sits away from the typical value: the median says more.",
-        )
-    return (
-        f"{f.columns[0]} has {count(apart or beyond)} values "
-        + ("a gap parts from all the others." if apart else "far from the bulk of the column."),
-        "A few far values can move a mean or a fitted line on their own; whether they are errors "
-        "or real is for someone who knows the measure to say.",
-    )
-
-
 def _cross_rule(f: Finding) -> tuple[str, str]:
     family = f.statistics.get("family", "a rule")
     held = f"{names(f.columns)} follow {family} on most rows"
     if family in ("not_greater", "date_order") and len(f.columns) == 2:
         than = "later" if family == "date_order" else "larger"
         held = f"{f.columns[0]} is no {than} than {f.columns[1]} on almost every row"
+    of = f.statistics.get("of_family") or 0
+    rest = f" It is one of {of} such rules; the ones broken least are listed." if of > 1 else ""
     return (
         f"{held}, and "
-        f"{count(f.counts.get('n_violations'))} of {count(f.counts.get('n_rows'))} rows break it.",
+        f"{count(f.counts.get('n_violations'))} of {count(f.counts.get('n_rows'))} rows break it."
+        f"{rest}",
         "A rule that almost always holds and sometimes does not points to errors of entry or to "
         "rows of another kind.",
     )
@@ -395,16 +335,6 @@ def _unit_scale(f: Finding) -> tuple[str, str]:
     )
 
 
-def _scale_spread(f: Finding) -> tuple[str, str]:
-    s = f.statistics
-    return (
-        f"The range of {f.columns[0]} ({s.get('largest_range'):g}) is {s.get('ratio'):,.0f} times "
-        f"that of {f.columns[1]} ({s.get('smallest_range'):g}).",
-        "A method that measures distances or penalises sizes weighs the wide column far more "
-        "unless the columns are put on one scale.",
-    )
-
-
 def _sorted_by_outcome(f: Finding) -> tuple[str, str]:
     return (
         f"The row order follows {f.columns[0]} (strength {_value(f):.2f}, 1 for a file sorted by "
@@ -432,11 +362,9 @@ def _outcome_profile(f: Finding) -> tuple[str, str]:
             "class is already right that often.",
         )
     q = f.statistics.get("quantiles_0_25_50_75_100") or [None] * 5
-    n = f.counts.get("n_doubtful")
-    doubtful = f" {count(n)} values may be no real value of it: negative, or a code." if n else ""
     return (
         f"{f.columns[0]} runs from {q[0]} to {q[4]}, half of its rows between {q[1]} "
-        f"and {q[3]}.{doubtful}{copies}",
+        f"and {q[3]}.{copies}",
         "Its spread is the yardstick of any error a model makes on it.",
     )
 
@@ -543,30 +471,22 @@ def _skipped(f: Finding) -> tuple[str, str]:
 SENTENCES: dict[str, Sentence] = {
     "missing_word": _missing_word,
     "end_code": _end_code,
-    "zero_at_end": _zero_at_end,
     "zero_inflation": _zero_inflation,
     "floor_ceiling": _floor_ceiling,
-    "rounding": _rounding,
     "rare_event": _rare_event,
     "sparse_levels": _sparse_levels,
     "mixed_types": _mixed_types,
     "ambiguous_dates": _ambiguous_dates,
     "grouped_numbers": _grouped_numbers,
-    "drift": _drift,
     "linear_combination": _linear_combination,
     "cluster_icc": _cluster_icc,
     "co_missing": _co_missing,
     "little_mcar": _little_mcar,
-    "extreme_values": _extreme_values,
-    "change_point": _change_point,
-    "multivariate_outlier": _multivariate_outlier,
-    "structured_text_candidate": _structured_text,
     "cross_rule": _cross_rule,
     "key_candidate": _key_candidate,
     "unit_candidate": _unit_candidate,
     "repeated_configuration": _repeated_configuration,
     "exact_duplicates": _exact_duplicates,
-    "scale_spread": _scale_spread,
     "label_variant": _label_variant,
     "unit_scale": _unit_scale,
     "sorted_by_outcome": _sorted_by_outcome,
@@ -612,7 +532,7 @@ def finding(f: Finding) -> Explanation:
     its numbers are its own, not the ones the template reads."""
     make = None if f.source == "agent" else SENTENCES.get(f.kind)
     if make is None:
-        see = f"The check {f.check} found {f.kind.replace('_', ' ')} in {names(f.columns)}."
+        see = f"The check {f.check} found {words(f.kind)} in {names(f.columns)}."
         why = "What it means for the question is for someone to judge from the numbers below."
     else:
         see, why = make(f)
@@ -638,10 +558,8 @@ def levels(f: Finding, sources: Sequence[dict[str, Any]] = ()) -> dict[str, Any]
 READINGS: dict[str, tuple[str, ...]] = {
     "missing_word": ("The word means the value is missing.", "The word is a real answer."),
     "end_code": ("The value is a code (not asked, not known, never).", "It is a real measure."),
-    "zero_at_end": ("The 0 is a real zero.", "The 0 stands for a value not taken."),
     "zero_inflation": ("The zeros are a real group of rows.", "The zeros stand for no value."),
     "floor_ceiling": ("Many rows really sit at that end.", "The scale cuts off what lies beyond."),
-    "rounding": ("People rounded the value.", "The measure only comes in steps of five."),
     "rare_event": ("The event is rare in the population.", "The rows were selected that way."),
     "sparse_levels": ("The answers are rare but real.", "Some are other spellings of one answer."),
     "label_variant": ("The spellings are one answer.", "They are different answers."),
@@ -649,10 +567,6 @@ READINGS: dict[str, tuple[str, ...]] = {
     "ambiguous_dates": ("The day comes first.", "The month comes first."),
     "grouped_numbers": ("The cells are amounts.", "The cells are codes."),
     "mixed_types": ("The words are codes for a missing value.", "The column holds two measures."),
-    "drift": (
-        "What was measured or who answered changed over the collection.",
-        "The file is sorted by something.",
-    ),
     "linear_combination": ("One column is computed from the others.", "They measure one thing."),
     "cluster_icc": ("The rows of a group are not independent.", "The group stands for a measure."),
     "co_missing": ("One block of the form was skipped.", "One source did not supply these rows."),
@@ -660,7 +574,6 @@ READINGS: dict[str, tuple[str, ...]] = {
         "Which cells are empty depends on other columns.",
         "It depends on the missing value itself or on something not in the file.",
     ),
-    "extreme_values": ("The far values are errors of entry.", "They are real, rare cases."),
     "cross_rule": ("The rows that break the rule are errors.", "They are rows of another kind."),
     "key_candidate": ("The column identifies the row.", "It is a measure that never repeats."),
     "unit_candidate": ("The column names a unit measured again.", "It is a category."),

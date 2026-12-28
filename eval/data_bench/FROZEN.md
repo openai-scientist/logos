@@ -4,15 +4,15 @@ Written by `logos_eval.data_bench.run.freeze`; do not edit by hand. Each sha256 
 by code from the artifact. The bench stops when an artifact differs from its line. Changing an
 artifact after any system ran on it starts a new series and is recorded under "Changes".
 
-- answers.mvp.json: sha256 `d0b04614bd1ed1dc0cea88b9e18599114bdfd3785b2c50fc572111d0932960b9`
+- answers.mvp.json: sha256 `1a6b71b658713f4c3c1ba41d7cbd22b717a136fdeffb6be86e9f9127bda37147`
 - planted/answers.json: sha256 `66a3f2f952112989c05959935778d8b4641c9434386cfb03a4ef1c54f3934eb7`
 - clean twins: sha256 `0e0ba9105f59f3dcb3ba7ac43bcf383307d018a55058b132c31f8161fcfa1eae`
-- mapping: sha256 `86250a1ad6f777807162c182d7fb6d4b22210283261ed62dba92a2dd27047e12`
+- mapping: sha256 `fe661bdb8968ddb407a23032fbc1d2f83374ae1b748729f655b909ddc38bba7b`
 - ydata floor: sha256 `7869a3c9c5a76144c25c44fd3d05f3aa184c512ad689ea8159dc529c1d74c10b`
 
 ## What each artifact is
 
-- `answers.mvp.json`: 31 items on six real datasets (Breast Cancer Wisconsin, Wine, Bank
+- `answers.mvp.json`: 30 items on six real datasets (Breast Cancer Wisconsin, Wine, Bank
   Marketing, Concrete, California Housing, imbalanced-learn's Ecoli and Abalone), built by
   `data_bench/build_key.py` from the 13 raw files as their sources ship them. The sha256 of each
   raw file is inside the key. The files live under `.cache/bench/data_bench/raw`, copied from the
@@ -26,8 +26,8 @@ artifact after any system ran on it starts a new series and is recorded under "C
 
 ## Limitations
 
-- The person who chose the items of the 31-item key and their levels also designs the system.
-- About 22 of the 31 items repeat items of the topics in `eval/topics.json` on the same tables
+- The person who chose the items of the 30-item key and their levels also designs the system.
+- About 21 of the 30 items repeat items of the topics in `eval/topics.json` on the same tables
   (Wine, Bank Marketing, Concrete, California Housing, Ecoli, Abalone). They are not independent
   evidence. Only the items about versions of a dataset are new: Breast Cancer Wisconsin
   `version_ambiguous` and `orig_*`, Bank Marketing `versions`, `doc_contradiction` and the parts
@@ -64,3 +64,6 @@ artifact after any system ran on it starts a new series and is recorded under "C
   (`logos_eval.topics.RULE`) put every table of the 45 in `eval/topics.json`, so the planted key
   covers all 45; `mapping.py` takes the rules of their items from the topics. The document the
   bench hands on is the source's words only (`plant.as_sent`). The hashes above are the new ones.
+- 2026-12-26: `wine/scale_spread` left the key with its rule. The platform gives no verdict on
+  how far apart the ranges of columns lie since it shows them as numbers, and no stored result
+  names the item. 30 items remain.

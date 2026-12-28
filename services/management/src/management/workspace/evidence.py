@@ -165,17 +165,6 @@ async def inherited(db: AsyncSession, workspace_id: UUID) -> list[dict[str, Any]
     return out
 
 
-async def lowered(db: AsyncSession, workspace_id: UUID) -> bool:
-    """Whether a claim lowered on everything holds this Workspace back: its own (the researcher
-    left to the system something the whole Workspace rests on), or one of a Workspace it pins an
-    input of, as it stood at the pin. A lowering with a scope (some columns) lowers only what
-    rests on them."""
-    rows = await _limits_of(db, workspace_id, None)
-    for source, until in await pins(db, workspace_id):
-        rows += await _limits_of(db, source.id, until)
-    return any(r.kind == CLAIM_LOWERED and not (r.payload or {}).get("scope") for r in rows)
-
-
 def filtered(
     entries: list[Entry], *, type: str | None, verification: str | None, stale: bool | None
 ) -> list[Entry]:

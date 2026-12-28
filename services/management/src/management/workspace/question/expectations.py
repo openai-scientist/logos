@@ -4,7 +4,8 @@ agent's own word on why a Run ends with less."""
 from __future__ import annotations
 
 from logos_agent import Refused, Result, ToolSpec, tool
-from logos_question import review
+from logos_data.objects import NO_REASON
+from logos_question import studies
 from logos_question.objects import ProposedSources, Question, SearchRun
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,12 +30,12 @@ async def counted(db: AsyncSession, workspace: Workspace) -> dict[str, int]:
         *(s for s in record.items(SearchRun) if not proposed & set(s.based_on)),
     ]
     questions = {q.id: q for q in record.items(Question)}  # type: ignore[attr-defined]
-    kept = {i for i, status in review.statuses(record).items() if status == "included"}
+    kept = {i for i, status in studies.statuses(record).items() if status == "included"}
     return {
         "question.directions": sum(
             not questions.keys() & set(q.based_on) for q in questions.values()
         ),
-        "question.full_texts": len(kept & set(review.full_texts(record))),
+        "question.full_texts": len(kept & set(studies.full_texts(record))),
         "question.counterevidence": sum(
             s.trace.get("purpose") == "counterevidence"  # type: ignore[attr-defined]
             for s in searches
@@ -61,16 +62,15 @@ def toolkit(context) -> list[ToolSpec]:
             wanted = configuration.asked(values)
             if setting not in wanted:
                 raise Refused(f"the researcher named no such amount; they named {sorted(wanted)}")
-            if not reason.strip():
-                raise Refused("give the reason")
+            reason = reason.strip() or NO_REASON
             done = (await counted(db, workspace))[setting]
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=configuration.EXPLAINED,
                 payload={
                     "summary": f"{CATALOGUE[setting].title}: {done} of {wanted[setting]} "
-                    f"expected. {reason.strip()}",
-                    "setting": setting, "reason": reason.strip(),
+                    f"expected. {reason}",
+                    "setting": setting, "reason": reason,
                 },
                 actor_kind="agent", actor_user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",

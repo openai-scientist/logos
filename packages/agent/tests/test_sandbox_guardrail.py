@@ -181,7 +181,6 @@ async def test_every_command_gets_the_platforms_time_and_the_model_cannot_shorte
     made.configure_tools(toolset)
     tool = toolset.exec_command
     assert "yield_time_ms" not in tool.params_json_schema["properties"]
-    tool.guardrail.ran = set()
     original, ExecCommandTool._invoke = ExecCommandTool._invoke, ran
     try:
         await tool._invoke(None, json.dumps({"cmd": "python3 fit.py", "yield_time_ms": 1000}))

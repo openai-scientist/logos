@@ -19,7 +19,7 @@ from management.workspace.record import study_reads
 #: phase it was 2.4 million characters in 15 minutes of a live run
 APART = (
     "evidence.screening", "evidence.searches", "evidence.matrix", "evidence.prisma",
-    "evidence.protocol", "critique", "looks",
+    "evidence.protocol", "evidence.pilots", "critique", "looks",
 )  # fmt: skip
 
 
@@ -85,7 +85,11 @@ async def _the_target(
     listed = "; ".join(f"hypothesis_id {h}, sha256 {s}, link_id {link}" for link, s, h in there)
     raise Refused(
         ("Several hypotheses fit" if found else "No accepted hypothesis has these ids")
-        + (f": {listed}" if listed else ": the Question handed nothing on yet.")
+        + (
+            f": give the ids of one: {listed}"
+            if listed
+            else ": the Question handed nothing on yet. The researcher accepts its link first."
+        )
     )
 
 
@@ -96,10 +100,10 @@ def toolkit(context) -> list[ToolSpec]:
     async def design_inputs(part: str = "") -> Result:
         """Read the accepted Question snapshots and the data version each was built on: its version
         id, hash, rows, columns and status (a note says when that version was replaced). How the
-        literature was searched and screened, the critique's record and the looks are named in
-        ``apart`` with their length: ``part`` (such as ``evidence.screening``) gives one of them
-        whole. A draft in ``hypothesis_candidates`` is an idea nobody tested: a rival to tell apart
-        or an exploratory look, never a confirmed one."""
+        literature was searched and screened, the pilots, the critique's record and the looks are
+        named in ``apart`` with their length: ``part`` (such as ``evidence.screening``) gives one of
+        them whole. A draft in ``hypothesis_candidates`` is an idea nobody tested: a rival to tell
+        apart or an exploratory look, never a confirmed one."""
         found = []
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
@@ -129,10 +133,9 @@ def toolkit(context) -> list[ToolSpec]:
         return Result({"inputs": text}, words=["inputs", text])
 
     @tool(
-        reads_outcome=False, changes_data=False, decision=True,
-        title="Start the plan of a hypothesis",
         # a draft binds nothing: the researcher reads it whole and decides when the plan is fixed
-        waits=lambda _arguments: False,
+        reads_outcome=False, changes_data=False, decision=False,
+        title="Start the plan of a hypothesis",
     )  # fmt: skip
     async def design_create(
         title: str,
@@ -159,7 +162,7 @@ def toolkit(context) -> list[ToolSpec]:
         else of the plan, such as how a rival is told apart, is set with design_decide.
 
         Args:
-            title: The design title, at most 120 characters.
+            title: The design title, a short line; what passes 120 characters is cut.
             outcome: The outcome's column. A binary one names its ``positive_class`` unless Data
                 did; ``horizon`` says when it is read.
             contrast: What is compared. Two sides take kind groups; whether an amount goes with
@@ -171,8 +174,6 @@ def toolkit(context) -> list[ToolSpec]:
         """
         from management.workspace.design.routes import _create_from_input, _input_data
 
-        if not title.strip() or len(title) > 120:
-            raise Refused("Give the design a title of at most 120 characters.")
         read = {"column": outcome, "positive_class": positive_class, "horizon": horizon}
         spec = {
             "question_type": question_type, "claim": claim, "direction": direction,
@@ -195,14 +196,15 @@ def toolkit(context) -> list[ToolSpec]:
                 approved = await intake.build_input(db, workspace, link_id, sha256, fields)
                 doc = inputs.DesignInput.model_validate(approved.document)
                 if gaps := inputs.required_gaps(doc, hypothesis_id):
-                    raise Refused("Input still needed: " + "; ".join(g.message for g in gaps))
+                    raise Refused("Input still needed, to give in this call: "
+                                  + "; ".join(g.message for g in gaps))  # fmt: skip
                 data = await _input_data(
                     context.app_state, db, workspace.project_id, context.user_id, doc
                 )
             data = intake.with_conditions(data, approved)
             object_id = await _create_from_input(
                 context.app_state, workspace, context.user_id, doc, hypothesis_id,
-                title.strip(), data, approved=approved, agent=True,
+                title.strip()[:120] or "The plan", data, approved=approved, agent=True,
             )  # fmt: skip
         except (APIError, ValidationError) as error:
             raise Refused(error.message if isinstance(error, APIError) else str(error)) from error

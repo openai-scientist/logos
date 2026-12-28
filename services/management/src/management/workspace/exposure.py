@@ -54,19 +54,7 @@ async def scope_of(db: AsyncSession, workspace: Workspace) -> str:
     reads no dataset has no row to keep from the model."""
     if not kinds.kind_of(workspace.kind).reads_datasets:
         return OPEN
-    row = await db.scalar(
-        select(StudyRecord)
-        .where(StudyRecord.workspace_id == workspace.id, StudyRecord.object_kind == DATA_VERSION)
-        .order_by(StudyRecord.seq.desc())
-        .limit(1)
-    )
-    source = str(((row.payload or {}).get("data") or {}).get("source") or "") if row else ""
-    if not source.startswith(SOURCE_PREFIX):
-        return STRICT
-    try:
-        version = await db.get(DatasetVersion, UUID(source.removeprefix(SOURCE_PREFIX)))
-    except ValueError:
-        return STRICT
+    version = await version_read(db, workspace.id)
     if version is None:
         return STRICT
     level, _ = await classification(db, version.dataset_id)
@@ -75,14 +63,38 @@ async def scope_of(db: AsyncSession, workspace: Workspace) -> str:
     return STRICT if await holds_personal(db, workspace.project_id, version) else OPEN
 
 
+async def version_read(db: AsyncSession, workspace_id: UUID) -> DatasetVersion | None:
+    """The platform version the newest dataset version of the Workspace's record was read from."""
+    row = await db.scalar(
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == DATA_VERSION)
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+    source = str(((row.payload or {}).get("data") or {}).get("source") or "") if row else ""
+    if not source.startswith(SOURCE_PREFIX):
+        return None
+    try:
+        return await db.get(DatasetVersion, UUID(source.removeprefix(SOURCE_PREFIX)))
+    except ValueError:
+        return None
+
+
 async def holds_personal(db: AsyncSession, project_id: UUID, version: DatasetVersion) -> bool:
-    """Whether the version has a column of personal data the project keeps from view: decided
-    ``personal`` by a person, or not decided and named like one or holding values that read as
-    personal at upload (``personal_values``). Such a column keeps the
-    Workspace ``strict`` whatever the dataset's level, so its values never reach the model."""
+    """Whether the version has a column of personal data the project keeps from view
+    (``personal_named``): it keeps the Workspace ``strict`` whatever the dataset's level."""
     data = await effective_section(db, project_id, "data")
     if not (data.get("pii") and data.get("mask")):
         return False
+    return bool((await personal_named(db, version, version.column_names or []))[0])
+
+
+async def personal_named(
+    db: AsyncSession, version: DatasetVersion, columns: list[str]
+) -> tuple[list[str], list[str]]:
+    """Of ``columns``, those that hold personal data (decided so by a person, or not decided and
+    named like one or holding values that read as personal at upload: ``personal_values``), and
+    the others nobody has spoken of."""
     decided = await stored_overrides(db, version.dataset_id)
     # what was scanned on the version and on each it comes from, up to the original
     scanned: set[str] = set()
@@ -91,10 +103,12 @@ async def holds_personal(db: AsyncSession, project_id: UUID, version: DatasetVer
         scanned |= set(seen.personal_values or [])
         parent = seen.parent_version_id
         seen = await db.get(DatasetVersion, parent) if parent is not None else None
-    return any(
-        decided.get(name, guess_personal_column(name) or name in scanned)
-        for name in version.column_names or []
-    )
+    personal = [
+        name
+        for name in columns
+        if decided.get(name, guess_personal_column(name) or name in scanned)
+    ]
+    return personal, [name for name in columns if name not in decided and name not in personal]
 
 
 def part_of(reads_outcome: bool | None, sealed: bool) -> str | None:

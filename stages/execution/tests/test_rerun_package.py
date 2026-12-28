@@ -4,11 +4,17 @@ fourth decimal is a difference."""
 
 from __future__ import annotations
 
+import json
 import random
+import shutil
+import subprocess
+import sys
 
 import numpy as np
+import pandas as pd
+import pytest
 
-from logos_execution import rerun_package
+from logos_execution import page, recount, rerun_package
 
 
 def _run(scale: float = 1.0, moved: float = 0.0):
@@ -111,3 +117,38 @@ def test_a_difference_of_large_scores_moves_with_the_scores_it_subtracts():
     assert rerun_package.differences(*_rmse(scale=1 + 1e-6)) == []
     found = rerun_package.differences(*_rmse(moved=1.0))
     assert any(line.startswith("B - A (fold 1)") for line in found), found
+
+
+@pytest.mark.parametrize("script", [rerun_package, recount])
+def test_the_table_in_the_package_is_read_and_one_made_before_asks_for_it(tmp_path, script, capfd):
+    shutil.copy(script.__file__, tmp_path / "script.py")
+    pd.DataFrame({"y": [1, 0]}).to_parquet(tmp_path / "clean.parquet")
+
+    def run(splits, *args):
+        (tmp_path / "splits.json").write_text(json.dumps(splits), "utf-8")
+        return subprocess.run([sys.executable, "script.py", *args], cwd=tmp_path).returncode
+
+    before = {"rows": 2, "sealed": "AA==", "runs": {}}
+    assert run(before) == 2  # it says how to name the table
+    assert run(before, "clean.parquet") == 0
+    enclosed = {**before, "table": "clean.parquet", "blank": {"y": "int64"}}
+    assert run(enclosed) == 0
+    shutil.copy(tmp_path / "clean.parquet", tmp_path / "other.parquet")
+    capfd.readouterr()
+    told = [run(enclosed, x) == 0 and "not the table" in capfd.readouterr().out
+            for x in ("./clean.parquet", "other.parquet")]  # fmt: skip
+    assert told == [False, script is rerun_package]
+
+
+def test_the_first_page_says_whose_data_the_package_holds():
+    table = {"file": "data/clean.parquet", "rows": 2000, "columns": 3, "personal": ["email"],
+             "unread": ["age", "y"],
+             "blank": {"columns": ["y"], "rows": 400, "timing_open": ["age"]}}  # fmt: skip
+    said = " ".join(page._enclosed(table))
+    assert "every row" in said and "personal data: `email`" in said
+    assert "Nobody has said whether these hold personal data: `age`, `y`" in said
+    assert "400 rows" in said and "left blank: `y`." in said
+    assert "Columns whose timing is still open are not blanked: `age`." in said
+    nobody = page._enclosed({**table, "personal": [], "unread": ["email", "age", "y"]})
+    assert "Nobody has read the column names" in " ".join(nobody)
+    assert "not in this package: gone" in page._enclosed({"file": None, "why": "gone"})[0]

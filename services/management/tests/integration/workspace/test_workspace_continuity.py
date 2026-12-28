@@ -2,6 +2,8 @@
 between Workspaces, and a question chosen or handed on too early."""
 
 import asyncio
+import contextlib
+import random
 from types import SimpleNamespace as N
 from uuid import UUID
 
@@ -10,10 +12,11 @@ import openai
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Refused
-from logos_agent.runtime import SETTLE_NUDGES
+from logos_agent.runtime import SETTLE_NUDGES, UNSAID
 from logos_question.objects import Critique, Question, Resolution
 
-from management.workspace import continuity, final_review, objects, runs, settled
+from management.workspace import continuity, objects, runs, settled
+from management.workspace import review as reviews
 from management.workspace.data.jobs import jobs_of
 from management.workspace.design import initiative, researcher
 from management.workspace.design.researcher import pending_requests
@@ -33,6 +36,7 @@ from tests.integration.workspace.helpers import (
 @pytest.fixture(autouse=True)
 def _no_wait(monkeypatch):
     monkeypatch.setattr(continuity, "DELAYS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(continuity, "LIMIT_WAIT", 0.0)
 
 
 class DownFor(ScriptedModel):
@@ -72,7 +76,11 @@ async def _status(harness, session):
 
 @pytest.mark.parametrize(
     ("down", "statuses"),
-    [(2, ["interrupted"] * 2 + ["done"]), (9, ["interrupted"] * 4)],
+    [
+        (2, ["interrupted"] * 2 + ["done"]),
+        (5, ["interrupted"] * 5 + ["done"]),
+        (99, ["interrupted"] * 13),
+    ],
 )
 async def test_a_turn_the_provider_cut_off_goes_on_by_itself_a_few_times(harness, down, statuses):
     async with harness.client() as client:
@@ -84,6 +92,47 @@ async def test_a_turn_the_provider_cut_off_goes_on_by_itself_a_few_times(harness
         await turn(harness, client, s, ws["id"], session["id"])
         assert await _statuses(harness, ws) == statuses
         assert await _status(harness, session) == "idle"
+
+
+async def test_each_kind_of_cut_has_its_own_cap_and_any_mix_of_them_ends(monkeypatch):
+    """A limit and an outage in turn went on for ever; four outages, then one restart, stopped."""
+    ends: list[N] = []
+
+    async def latest(_db, _workspace):
+        return ends[: continuity.LIMIT_TRIES + len(continuity.DELAYS) + 1]
+
+    monkeypatch.setattr(continuity, "_ends", latest)
+    monkeypatch.setattr(continuity, "study_reads", lambda *_: contextlib.nullcontext())
+
+    async def until_it_stops(cuts) -> int:
+        ends.clear()
+        for n, provider in enumerate(cuts, start=1):
+            if await continuity.goes_on(None, None, provider) is None:
+                return n
+            ends.insert(0, N(payload={"status": "interrupted", "provider": provider}))
+        return 0  # it still goes on
+
+    limit, down, restart = {"status_code": 429, "wait_s": None}, {"status_code": 503}, None
+    assert await until_it_stops([limit, down] * 100) == 13
+    assert await until_it_stops([down] * 4 + [restart]) == 0
+    assert await until_it_stops([down] * 4 + [restart] * 4) == 8
+    draw = random.Random(3)
+    for _ in range(300):
+        cuts = [draw.choice([limit, down, restart]) for _ in range(40)]
+        assert 0 < await until_it_stops(cuts) <= 16
+
+
+async def test_a_question_taken_up_after_a_cut_is_not_left_with_an_empty_reply(harness):
+    """The turn the platform goes on with is still the researcher's: they wait for its answer."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        model = DownFor(1, [[assistant_message("")]] + [[assistant_message("back")]] * 9)
+        harness.app.state.workspace_models = lambda role: model
+        ws = await workspace(client, s)
+        session = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], session["id"], "What sells best?")
+        assert await _statuses(harness, ws) == ["interrupted", "done"]
+        assert UNSAID in str(model.last_call.input)
 
 
 async def test_a_usage_limit_is_waited_for_and_a_restart_does_not_lose_the_wait(
@@ -230,17 +279,17 @@ async def test_a_review_a_restart_cut_off_starts_again_and_spends_no_round(harne
         async with study_writes(harness.app.state, here) as db:
             run = await runs.open_run(db, here)
             await append_record(
-                db, here, kind=final_review.STARTED, actor_kind="user",
+                db, here, kind=reviews.STARTED, actor_kind="user",
                 actor_user_id=UUID(s.session["user"]["id"]), payload={"run_id": run.id},
             )  # fmt: skip
         async with study_reads(harness.app.state) as db:
-            assert final_review._active_attempt(await final_review._events(db, here, run))
+            assert reviews._active_attempt(await reviews._events(db, here, run))
         await continuity.recover(harness.app.state)
-        await final_review.background_of(harness.app.state).settle()
+        await reviews.background_of(harness.app.state).settle()
         async with study_reads(harness.app.state) as db:
-            events = await final_review._events(db, here, run)
-    assert began == [here] and not final_review._active_attempt(events)
-    assert final_review._rounds_used(events) == 0
+            events = await reviews._events(db, here, run)
+    assert began == [here] and not reviews._active_attempt(events)
+    assert reviews._rounds_used(events) == 0
 
 
 async def _asked(harness, s, source, target):

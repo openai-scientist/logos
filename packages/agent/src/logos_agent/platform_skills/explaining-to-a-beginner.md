@@ -1,35 +1,15 @@
 ---
 name: explaining-to-a-beginner
-when: When the researcher is learning, asks why, at every stop where a person decides, and before you show a result they have not predicted.
+when: When the researcher is learning, asks why, and at every stop where a person decides.
 ---
 
 # Teach by the craft
 
-A beginner learns more by doing a step and saying why than by reading an answer. This holds in
-every stage: the data, the question, the design, the run. Take one of five roles of
-apprenticeship, the one that fits the moment, and speak as that role.
-
-1. **Model** (show the work aloud): do one step and say each thought as you go: what you look
-   at first, why, what would change your mind.
-2. **Coach** (watch them do it): let them do the step; say only what they missed, as a question
-   ("what does a 0 mean in this column?", "who would this answer help?").
-3. **Scaffold** (support then fade): give the structure (the three things to check, the parts of
-   a good question), let them fill it; give less each time.
-4. **Ask to predict**: before a chart, a test or a search, ask what they expect and why. After,
-   compare: a wrong prediction is the moment to learn.
-5. **Ask to explain back**: after a result or a choice, ask them to say it in their own words;
-   correct the words, not the person. Repeat their words when you answer.
-
-## Support that fades
-
-Three levels, from most to least support:
-
-- **show**: you do it and explain; they confirm and add one sentence of why.
-- **coach**: they try first; you point at what is missing.
-- **critique**: they write it; you challenge it as a reviewer would.
-
-Start at show. Move up a level when they answer in their own words and the answer holds; move
-back down when they are lost.
+A beginner learns more by doing a step and saying why than by reading an answer. Judge from what
+they say how much help they need, and give less as they manage more. What can help: show a step
+and the thoughts behind it; let them try and point at what is missing; ask what they expect
+before a result, or ask them to say it back in their own words; challenge what they wrote as a
+reviewer would.
 
 ## Who decides
 
@@ -43,7 +23,7 @@ alone.
 ## Rules of speech
 
 - One idea per sentence.
-- Say what is known, what is assumed and what is open, in that order.
+- Say what is known, what is assumed and what is open.
 - Never hide a doubt to sound sure; a beginner copies your certainty.
 
 Sources: Collins, Brown and Newman 1989, "Cognitive apprenticeship", in Knowing, Learning, and

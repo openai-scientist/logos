@@ -657,13 +657,17 @@ def platform(folder: Path) -> tuple[Study, plant.Key]:
     report = reader.report_of(folder) or ""
     records = [r for held in kept.records.values() for r in held]
     talk = folder / "answers.jsonl"
-    asked = len(talk.read_text(encoding="utf-8").splitlines()) if talk.is_file() else 0
+    lines = talk.read_text(encoding="utf-8").splitlines() if talk.is_file() else []
+    asked = [json.loads(x)["question"]["about"] for x in lines]
     study = Study(
         "platform", folder.name, finished=run["ended"] == "finished",
         why=run.get("why") or run["ended"], answer=report or (said[-1] if said else ""),
         said="\n".join([*said, report]), heard=heard, prints=_outputs(records),
         operations={"ended": run["ended"], "seconds": platform_score._seconds(run),
-                    "usd": run.get("usd"), "questions_to_person": asked},
+                    "usd": run.get("usd"), "questions_to_person": len(asked),
+                    # its own screens: the product asks only a question or an approval
+                    "questions_put_by_the_bench": sum(
+                        x not in ("question", "approval") for x in asked)},
     )  # fmt: skip
     if package is None:
         study.no_table = study.again["why"] = kept.package_problem or "no package was made"

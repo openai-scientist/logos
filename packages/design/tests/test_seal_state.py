@@ -14,7 +14,7 @@ def test_the_ceiling_says_which_confirmation_conditions_the_data_did_not_meet():
     data = bank_data(readiness="analysis", unmet=[Unmet(name="units_kept_together", why=UNITS)])
     found = ceiling(bank_question(), data, ["y", "age"], outcome="y")
     assert found.level == "exploration"
-    assert f"Not met for a confirmation: units_kept_together: {UNITS}." in found.reasons
+    assert f"Not met for a confirmation: {UNITS}." in found.reasons
     # no condition handed on: the reason stays as it was
     bare = ceiling(bank_question(), bank_data(readiness="analysis"), ["y"], outcome="y")
     assert not any(r.startswith("Not met") for r in bare.reasons)

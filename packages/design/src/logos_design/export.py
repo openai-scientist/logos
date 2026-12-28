@@ -15,7 +15,7 @@ from typing import Any
 from logos_data.cells import is_class
 
 from logos_design.check import sandbox_files, splits_total
-from logos_design.critique import accepted_limits
+from logos_design.critique import points
 from logos_design.model import Protocol
 from logos_design.runfn import tuned
 from logos_design.standard import standard_of
@@ -750,6 +750,7 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
     critique = p.critique
     critique_blocks: list[Block] = []
     if critique:
+        found = {x.id: x for x in points(critique)}
         critique_blocks += [
             {
                 "type": "text",
@@ -762,23 +763,22 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
                 else "Not reviewed by an independent model.",
             },
             _grid(
-                ["Source", "Item", "Verdict", "Handled"],
+                ["Source", "Item", "Weight", "How it stands"],
                 [
                     [
                         i.ref,
-                        i.text,
-                        _plain(i.verdict),
-                        _plain(i.resolution or (_DASH if i.verdict == "pass" else "open")),
+                        f"{i.text} {i.harm}".rstrip(),
+                        found[i.id].level if i.id in found else "pass",
+                        found[i.id].stands if i.id in found else _DASH,
                     ]
                     for i in critique.items
                 ],
                 "p{3cm}Lll",
             ),
         ]
-    limits = list(dict.fromkeys(p.limits + accepted_limits(critique)))
     critique_blocks += [
         {"type": "subhead", "text": "Limitations"},
-        {"type": "list", "items": limits or ["none stated"]},
+        {"type": "list", "items": p.limits or ["none stated"]},
     ]
     sections.append(_section("critique", "Critique and limitations", *critique_blocks))
 

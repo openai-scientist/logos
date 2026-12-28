@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Iterable
-from itertools import combinations
 from typing import Any
 
 from logos_agent import Refused, Result, ToolSpec, tool
@@ -31,6 +30,8 @@ from management.workspace.record import (
 )
 
 SHOWN = "researcher.shown"
+#: beside a sentence, for the person who reads it
+NOT_FOUND = "Not found among this study's results: {}. If it is meant as a result, check it."
 
 
 def _written(value: float) -> str:
@@ -74,7 +75,13 @@ async def _given_by(app_state, workspace_id, source: str) -> list[Any]:
                 StudyRecord.workspace_id == workspace_id,
                 StudyRecord.kind.like("execution.%"),
                 # the assistant's own words
-                StudyRecord.kind.not_in(("execution.conclusion_drafted", "execution.request")),
+                StudyRecord.kind.not_in(
+                    (
+                        "execution.conclusion_drafted",
+                        "execution.request",
+                        "execution.point_answered",
+                    )
+                ),
             )
             .order_by(StudyRecord.seq.desc())
         )
@@ -157,7 +164,7 @@ async def _shown(app_state, workspace_id, ref: str) -> list[tuple[list[Any], Any
     ]  # fmt: skip
 
 
-async def _persons(app_state, workspace_id) -> list[str]:
+async def persons_words(app_state, workspace_id) -> list[str]:
     """The researcher's own words in the whole study: what they wrote, answered and refused."""
     async with study_reads(app_state, workspace_id) as db:
         study = select(Workspace.project_id).where(Workspace.id == workspace_id)
@@ -170,72 +177,39 @@ async def _persons(app_state, workspace_id) -> list[str]:
         return [str(p[k]) for p in rows for k in ("said", "answer", "reason") if p.get(k)]
 
 
-def _follows(number: str, values: list[float], behind: list[float]) -> bool:
-    """A number a sentence needs and no record holds: the level of an interval, a small count, a
-    power of ten ("100 times"), what is left of a recorded share, or one of ``behind``, the
-    recorded numbers the sentence writes another way: without the minus, in points, in thousands,
-    in millions. Which way that is, its writer says: code does not read it from the words."""
-    if number in ("90%", "95%", "99%"):
-        return True
-    if number.endswith("%"):  # "88% did not" is the recorded 12%
-        rest = round(100 - float(number[:-1].replace(",", "")), 6)
-        return 0 < rest < 100 and not unknown(f"{_written(rest)}%", values)
-    try:
-        value = float(number.replace(",", ""))
-    except ValueError:
-        return False
-    if value in (*range(10), 10, 100, 1000):
-        return True
-    ways = [_written(round(sign * v * 10**k, 6)) for v in behind if not unknown(_written(v), values)
-            for sign in (1, -1) for k in (0, 2, -3, -6)]  # fmt: skip
-    return bool(ways) and not unknown(number, known(" ".join(ways)))
+def numbers_not_given(says: str, *found: Any) -> list[str]:
+    """The numbers of ``says`` no number of ``found`` gives, each once: the one look-up of a
+    sentence, which marks and never refuses. "57.91 less" is the recorded -57.91 and "1.1 points"
+    the recorded share 0.011; a number written with its sign has that sign."""
+    values = known(*found)
+    values += [100 * v for v in values if abs(v) < 1]
+    # the dash of "10%-20%" is no sign
+    written = NUMBER.findall(re.sub("(?<=%)-", " ", says.replace("\u2212", "-")))
+    signed = " ".join(n for n in written if n[0] in "+-")
+    bare = " ".join(n for n in written if n[0] not in "+-")
+    wrong = {*unknown(signed, values), *unknown(bare, values, [-v for v in values])}
+    return [n for n in dict.fromkeys(written) if n in wrong]
 
 
-def _left(
-    says: str, wrong: list[str], found: Any, own: Any = None, behind: list[float] | None = None
-) -> list[str]:
-    """The numbers of ``wrong`` that ``found`` does not give, not counting one the assistant gave
-    itself (``own``). The sum or the difference of two numbers of the sentence it gives counts."""
-    values, own = known(found), known(own)
-    given = [n for n in NUMBER.findall(says) if not unknown(n, values) and unknown(n, own)]
-    pairs = [
-        v for a, b in combinations(given, 2) for x in known(a) for y in known(b)
-        for v in (x + y, abs(x - y))
-    ]  # fmt: skip
-    return [
-        n for n in wrong
-        if n not in given
-        and unknown(n, pairs)
-        and not (_follows(n, values, behind or []) and not (own and _follows(n, own, behind or [])))
-    ]  # fmt: skip
-
-
-def numbers_not_given(says: str, found: Any) -> list[str]:
-    """The numbers of ``says`` that ``found`` does not give, each once."""
-    wrong = _left(says, unknown(says, known(found)), found, behind=known(found))
-    return list(dict.fromkeys(wrong))
-
-
-async def _traced(
-    app_state, workspace_id, says: str, ref: str, behind: list[float]
-) -> tuple[list[str], str]:
+async def _traced(app_state, workspace_id, says: str, ref: str) -> tuple[list[str], str]:
     """The numbers of ``says`` nothing gives, and the record to name: ``ref``, or the one that
-    gives them when ``ref`` does not. Looked for in the record ``ref`` names, then in what the tools
-    showed of it, then in the researcher's own words: an agent cites by the id a tool showed it,
+    gives them when ``ref`` does not. Looked for in the researcher's own words, in the record
+    ``ref`` names, then in what the tools showed of it: an agent cites by the id a tool showed it,
     and nearly every number refused in live studies was a true one kept elsewhere."""
     ref = ref.strip()
-    wrong = NUMBER.findall(says)
-    if ref and wrong:
-        wrong = _left(says, wrong, await _given_by(app_state, workspace_id, ref), behind=behind)
-    if wrong and not ref:
-        wrong = _left(says, wrong, await _persons(app_state, workspace_id), behind=behind)
+    if not NUMBER.search(says):
+        return [], ref
+    named_ = await _given_by(app_state, workspace_id, ref) if ref else []
+    wrong = numbers_not_given(says, named_, await persons_words(app_state, workspace_id))
     if not wrong:
         return [], ref
 
     def back(shown: Iterable[tuple[Any, Any, list[str]]]) -> tuple[list[str], list[str]]:
         left = wrong
         for found, own, names in shown:
-            still = _left(says, left, found, own, behind)
+            missing, echoed = numbers_not_given(says, found), numbers_not_given(says, own)
+            # a number the assistant gave the tool itself proves nothing
+            still = [n for n in left if n in missing or (own and n not in echoed)]
             if not still:
                 return [], names
             if ref:  # with no record named, one result gives them all
@@ -244,58 +218,29 @@ async def _traced(
 
     # off the event loop: long results are read
     wrong, names = await asyncio.to_thread(back, await _shown(app_state, workspace_id, ref))
-    if wrong and ref:
-        wrong = _left(says, wrong, await _persons(app_state, workspace_id), behind=behind)
     for name in names[:-1]:  # the object that holds every number of the sentence
-        held = await _given_by(app_state, workspace_id, name)
-        if not _left(says, NUMBER.findall(says), held, behind=behind):
+        if not numbers_not_given(says, await _given_by(app_state, workspace_id, name)):
             return wrong, name
     return wrong, ref or (names[0] if names else "")
 
 
-async def evidence_problem(app_state, workspace_id, given: Any) -> str | None:
-    """Why a reason may not be shown: it says a number nothing recorded gives, neither a result
-    nor the researcher. A reason without a number needs no record."""
-    said = given if isinstance(given, Evidence) else Evidence.model_validate(given)
-    wrong, _ = await _traced(app_state, workspace_id, said.says, said.ref, said.numbers)
-    if wrong:
-        return (
-            f"the evidence says {', '.join(wrong)}, which "
-            f"{said.ref.strip() or 'no result here'} does not give: name in ref "
-            "the record that gives it, say what it gave, or, for one written another way (without "
-            "its minus, in millions), give the recorded number in numbers"
-        )
-    return None
+async def marked(app_state, workspace_id, evidence: list[Any]) -> list[Any]:
+    """The reasons of a card, each naming the record its numbers come from; those found nowhere
+    stand beside the sentence (``not_found``), said to the person (``why``)."""
+    out = []
+    for e in evidence:
+        if isinstance(e, dict) and isinstance(e.get("says"), str):
+            wrong, ref = await _traced(app_state, workspace_id, e["says"], e.get("ref") or "")
+            e = {**e, "ref": ref}
+            if wrong:
+                e |= {"not_found": wrong, "why": NOT_FOUND.format(", ".join(wrong))}
+        out.append(e)
+    return out
 
 
-async def named(app_state, workspace_id, evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The reasons of a card, each naming the record its numbers come from."""
-    return [
-        {**e, "ref": (await _traced(
-            app_state, workspace_id, e["says"], e.get("ref") or "", e.get("numbers") or []
-        ))[1]}
-        if isinstance(e, dict) and isinstance(e.get("says"), str) else e
-        for e in evidence
-    ]  # fmt: skip
-
-
-#: the files of a data run, by the version of the data they hold
-READ_FROM = {
-    "clean_exploration.csv": "your table after the approved changes",
-    "clean.parquet": "your table after the approved changes",
-    "exploration.csv": "your file as uploaded, before any change",
-    "features.parquet": "your file as uploaded, before any change",
-}
-
-
-def table_read(found: list[Any]) -> str:
-    """Which version of the data the run a picture draws read, from the files its code names;
-    empty when it does not say."""
-    code = str(found[0].get("command") or "") if found and isinstance(found[0], dict) else ""
-    read = {
-        said for name, said in READ_FROM.items() if re.search(rf"(?<!_){re.escape(name)}", code)
-    }
-    return " and ".join(sorted(read))
+def to_correct(evidence: Iterable[Any]) -> list[str]:
+    """What the assistant is told of the numbers marked on its card."""
+    return [f"{e['says']} ({e['why']})" for e in evidence if isinstance(e, dict) and "why" in e]
 
 
 def toolkit(context) -> list[ToolSpec]:
@@ -314,34 +259,27 @@ def toolkit(context) -> list[ToolSpec]:
         first ("No sign yet that video pays"). ``evidence``: one to three
         reasons, as on a question's card. ``picture``: the numbers behind it, when there are.
         ``unsure``: what could make it wrong. ``undo``: for a change you made, how they can
-        have it back. Say it here instead of a long message, then
+        have it back. A number of ``says`` its record does not give is marked so on the card and
+        told back to you. Say it here instead of a long message, then
         end your turn with one or two sentences of your own: the card is not your reply."""
         if not headline.strip():
             raise Refused("say the point in the headline")
         if problem := await picture_problem(context.app_state, context.workspace_id, picture):
             raise Refused(problem)
-        for one in evidence:
-            if problem := await evidence_problem(context.app_state, context.workspace_id, one):
-                raise Refused(problem)
-        reasons = await named(
+        reasons = await marked(
             context.app_state, context.workspace_id, [e.model_dump() for e in evidence]
         )
-        drawn = picture.model_dump() if picture else None
-        if drawn and (
-            reads := table_read(
-                await _given_by(context.app_state, context.workspace_id, drawn["source"])
-            )
-        ):
-            drawn["reads"] = reads
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=SHOWN, actor_kind="agent",
                 actor_user_id=context.user_id, actor_label=f"{context.role}:{context.model}",
                 payload={"summary": headline.strip()[:300], "headline": headline.strip(),
-                         "picture": drawn,
+                         "picture": picture.model_dump() if picture else None,
                          "evidence": reasons,
                          "unsure": unsure.strip(), "undo": undo.strip()},
             )  # fmt: skip
-        return Result({"shown": True}, words=["shown"])
+        wrong = to_correct(reasons)
+        return Result({"shown": True, **({"marked_on_the_card": wrong} if wrong else {})},
+                      words=["shown", *wrong])  # fmt: skip
 
     return [show_researcher]

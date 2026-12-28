@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
 
+from logos_data.review import PERSON, Point, as_it_stands
+from logos_dataset.steps import CODE
 from logos_design import Decisions, Deviation, fill, reviewed
 from logos_design import check as dry_check
 from logos_design import critique as review
@@ -51,12 +53,11 @@ DRY_RUN_STARTED = "design.dry_run_started"
 #: a rehearsal a restart of the server cut off: no try is spent (``continuity.JOBS``)
 DRY_RUN_LOST = "design.dry_run_lost"
 AGGREGATES = "design.aggregates"
-DRAFTED = "design.answer_drafted"
 ASSIGNED = "design.assigned"
 #: How the hypotheses of one input document are read together, as the researcher set it: an event
 #: of the family (``object_kind`` ``design.family``, ``object_id`` the family's key).
 FAMILY = "design.family"
-#: The critic's check of the points answered, and of what changed in the main part since the review.
+#: A reading of the plan after the first: what changed in the main part, and the points still open.
 VERIFIED = "design.critique_verified"
 FAMILY_KIND = "design.family"
 #: The statuses in which the draft can still be changed: a submitted version waits for the
@@ -102,9 +103,15 @@ class Design:
     dry_runs: list[dict[str, Any]] = field(default_factory=list)
     critic: dict[str, Any] | None = None
     critic_runs: int = 0
-    #: the last independent reading of the plan: the review, or its check of a later change
+    #: the last independent reading of the plan
     read: dict[str, Any] | None = None
-    answers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: for each reading of the plan, its word on the points before it and the answers given since
+    #: (``logos_data.review.as_it_stands``)
+    rounds: list[tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]] = field(
+        default_factory=lambda: [({}, [])]
+    )
+    #: the change of the question the researcher accepted, by the hash of its text
+    promised: str | None = None
     started: dict[str, Any] = field(default_factory=dict)
     #: the plan each rehearsal was started on, by job
     runs_plan: dict[str, str | None] = field(default_factory=dict)
@@ -123,13 +130,10 @@ class Design:
     size_left: bool = False
     #: The answers an older assistant drafted to the critique, by item id: kept to be read, and
     #: nothing is decided by them.
-    drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: How the hypotheses of the design's family are read together (``FAMILY``), when set.
     family_choice: dict[str, Any] | None = None
     #: What a change of the locked plan opened, for whoever made it (``change``).
     opened: str = ""
-    #: The critic's latest check (``VERIFIED``): what it read and a verdict by item.
-    verified: dict[str, Any] | None = None
 
     @property
     def size_given(self) -> bool:
@@ -294,11 +298,15 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
                 else:
                     design.run_sources.append(body["source"])
             elif row.kind == "design.critique_answered":
-                design.answers[body["item_id"]] = {
-                    "resolution": body["resolution"],
-                    "reason": body.get("reason"),
-                    "text_sha256": body.get("text_sha256"),
-                }
+                key, said, why = body["item_id"], body["resolution"], body.get("reason") or ""
+                if key == review.PROMISE:
+                    design.promised = body.get("text_sha256")
+                design.rounds[-1][1].append((key, {
+                    # an older record writes a disagreement as an answer
+                    "answer": "disagree" if said == "answered" else said,
+                    "reason": why if said != "limit" or why.strip() else review.NO_REASON,
+                    "by": PERSON if row.actor_kind == "user" else "the assistant",
+                }))  # fmt: skip
         elif row.kind == SIZE_ANSWERED and row.payload.get("stop") == "sesoi":
             design.size_left = row.payload.get("reads_as") in ("unknown", "delegated")
         elif row.kind == DRY_RUN_STARTED:
@@ -316,15 +324,8 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
                 design.read = design.critic
         elif row.kind == AGGREGATES:
             design.aggregates[row.payload["key"]] = row.payload["aggregates"]
-        elif row.kind == DRAFTED:
-            design.drafts[row.payload["item_id"]] = {
-                "resolution": row.payload["resolution"],
-                "text": row.payload["text"],
-                "seq": row.seq,
-                "at": row.created_at.isoformat(),
-            }
         elif row.kind == VERIFIED:
-            design.verified = {**row.payload, "seq": row.seq}
+            design.rounds.append((_checks(design, row.payload.get("checks", {})), []))
             if row.payload.get("main") and design.critic is not None:
                 # the reviewer read what changed: its new points join those of the review
                 design.critic = {
@@ -334,8 +335,49 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
                     "main_sha256": row.payload["main_sha256"],
                 }
                 if row.payload.get("independent"):
-                    design.read = design.verified
+                    design.read = {**row.payload, "seq": row.seq}
     return design
+
+
+def _checks(design: Design, checks: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The reviewer's word on each point it read again, as ``as_it_stands`` reads it. An older
+    record says ``resolved`` (None: nobody could read it) of the answer the point then had."""
+    given = {key: said for _, answers in design.rounds for key, said in answers}
+    none = {"answer": None, "reason": ""}
+    return {
+        key: {**c, "now": {**c["now"], "clear_when": review.CLEAR_WHEN}} if "now" in c
+        else c if "closed" in c
+        else {**given.get(key, none), "closed": c["resolved"], "why": c.get("why") or ""}
+        for key, c in checks.items()
+        if "closed" in c or c.get("resolved") is not None
+    }  # fmt: skip
+
+
+def reviewed_items(design: Design) -> tuple[list[CritiqueItem], dict[str, dict[str, Any]]]:
+    """The critic's items as they stand on the record, and the answer to each item by its id, with
+    the reviewer's word on it."""
+    raw = {i["id"]: i for i in (design.critic or {}).get("items", [])}
+    others = {key for _, answers in design.rounds for key, _ in answers} - set(raw)
+    first = [
+        Point(id=key, text=i["text"], where=i.get("where", ""), harm=i.get("harm", ""),
+              evidence=[i["ref"]], important=i["verdict"] == "fix", rule=i.get("rule") or None,
+              clear_when=review.CLEAR_WHEN)
+        for key, i in raw.items()
+    ] + [Point(id=key, text="") for key in others]  # fmt: skip
+    held = as_it_stands(first, design.rounds)
+    items = [
+        CritiqueItem.model_validate(raw[p.id] | {
+            "where": p.where, "text": p.text, "harm": p.harm, "rule": p.rule or "",
+            "ref": ", ".join(p.evidence)[:80],
+            "verdict": "fix" if p.important or p.rule else "limit",
+        })
+        for p in held if p.id in raw
+    ]  # fmt: skip
+    return items, {
+        p.id: {"resolution": p.answer, "reason": p.reason, "by": p.by, "closed": p.closed,
+               "why": p.why, "text_sha256": design.promised}
+        for p in held if p.answer or p.closed is not None
+    }  # fmt: skip
 
 
 async def design_of(
@@ -424,15 +466,6 @@ async def designs_of(db: AsyncSession, workspace_id: UUID) -> list[Design]:
     return designs
 
 
-async def method_titles(db, workspace_id: UUID) -> dict[str, str]:
-    """The methods the designs declared themselves, by id: each with its title."""
-    titles: dict[str, str] = {}
-    for design in await designs_of(db, workspace_id):
-        if design.decisions is not None:
-            titles |= {m.id: m.label for m in design.decisions.own_methods}
-    return titles
-
-
 def replaced(designs: list[Design]) -> dict[str, str]:
     """The open drafts a later package of the same question took the place of, each with the newer
     design. Two drafts of one package stay side by side: they may be meant as alternatives."""
@@ -514,6 +547,38 @@ async def _locked(db: AsyncSession, project_id: UUID) -> list[tuple[str, dict[st
         )
     )
     return [(r.object_id, (r.payload.get("data") or {}).get("protocol") or {}) for r in rows]
+
+
+async def tells_outcome(
+    db: AsyncSession,
+    project_id: UUID,
+    workspace_id: str,
+    names: list[str],
+    declared: list[str],
+    recipe: list[dict[str, Any]],
+) -> set[str]:
+    """Of the columns ``names`` of a data Workspace, those that say the outcome: the ``declared``
+    ones, each locked plan's own, the columns forbidden or measured after it, and those derived.
+    Code sees every column but the declared outcomes and does not say what it read: what it made
+    is one of them as soon as it could read one."""
+    from management.workspace.design.facts import _inherited
+
+    found: set[str] = set(declared)
+    for _, plan in await _locked(db, project_id):
+        data = plan.get("data") or {}
+        if data.get("workspace_id") == workspace_id:
+            found |= {data.get("outcome"), (plan.get("decisions") or {}).get("outcome")} | {
+                c["name"]
+                for c in data.get("columns") or []
+                if c.get("forbidden") or c.get("measured_after_outcome")
+            }
+    for step in recipe:
+        found = _inherited(names, found - {None})
+        if step["kind"] == "flag_value" and found & set(step["columns"]):
+            found.add(step["params"]["flag"])
+        elif step["kind"] == CODE and found - set(declared):
+            found |= set(step["columns"])
+    return _inherited(names, found - {None})
 
 
 def _sealed_holder(locked: list[tuple[str, dict[str, Any]]], design: Design) -> str | None:
@@ -697,17 +762,14 @@ def filled(design: Design) -> Filled | None:
                     )
                 )
     critic = design.critic
-    critic_items = (
-        [CritiqueItem.model_validate(i) for i in critic["items"]] if critic is not None else None
-    )
+    critic_items, answers = reviewed_items(design)
     now = reviewed.reading(protocol)
     stands = critic is not None and review_stands(design, protocol, now)
-    checks = checks_now(design, protocol, now)
     found = review.critique(
         protocol,
         plan_hash,
         critic_items=critic_items,
-        answers=standing_answers(design, checks),
+        answers=answers,
         independent=bool(critic and critic.get("independent"))
         or read_independently(design, protocol, now),
         model=None if critic is None else critic.get("model"),
@@ -729,14 +791,14 @@ def filled(design: Design) -> Filled | None:
                 "screen) before the lock.",
             )
         )
-    problems += review.critique_problems(found, required=critic is None, checks=checks)
+    problems += review.critique_problems(found, required=critic is None)
     if not (design.statement or "").strip():
         problems.append(Problem(
             code="SUBMISSION_NOT_READY", field="statement", blocking=False,
             message="The plan does not say in one plain statement what it will conclude, from "
             "which number.",
         ))  # fmt: skip
-    limits = protocol.limits + review.accepted_limits(found, checks)
+    limits = protocol.limits + review.accepted_limits(found)
     if stands and (later := changed_after(design, now)):
         limits.append(reviewed.told(later))
     if design.size_doubt and protocol.decisions.sesoi is not None:
@@ -783,17 +845,6 @@ def changed_after(design: Design, now: dict[str, Any]) -> list[str]:
     """The parts beside the main one that changed since the last independent reading."""
     before = (design.read or {}).get("beside")
     return reviewed.changed_after(before, now["beside"]) if before else []
-
-
-def checks_now(design: Design, protocol: Protocol, now: dict[str, Any]) -> dict[str, Any]:
-    """The reviewer's verdicts that still hold: those given on the main part as it is."""
-    checked = design.verified or {}
-    main = checked.get("main_sha256")
-    if main is None:
-        same = checked.get("plan_hash") == dry_check.content_hash(protocol)
-    else:
-        same = main == now["main_sha256"]
-    return dict(checked.get("checks", {})) if same else {}
 
 
 async def change(
@@ -846,39 +897,6 @@ async def refreshed(
         **({"outcome_change": changed} if changed else {}),
     }
     await change(writes, workspace, design, "design.refreshed", payload, actor)
-
-
-def answer_text(answer: dict[str, Any] | None) -> str:
-    """An answer as the reviewer reads it, to know one it read from another."""
-    given = answer or {}
-    return f"{given.get('resolution') or 'none given'}: {given.get('reason') or ''}"
-
-
-def standing_answers(design: Design, checks: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The answers as the plan carries them. A point the reviewer finds settled is settled. One
-    said to be fixed or answered that it did not find so goes with the plan as a limit, the answer
-    beside it; one that breaks a level 1 rule keeps its answer and holds the lock
-    (``critique.points``)."""
-    found = dict(design.answers)
-    read = (design.verified or {}).get("answers", {})
-    for item in (design.critic or {}).get("items", []):
-        key, answer = item["id"], design.answers.get(item["id"])
-        check = checks.get(key, {})
-        # kept as a limitation after the reviewer read it: the later word holds
-        later = answer and answer["resolution"] == "limit" and (
-            read.get(key) != review.text_hash(answer_text(answer))
-        )  # fmt: skip
-        if check.get("resolved") and not later:
-            settled = answer["resolution"] if answer else "fixed"
-            found[key] = {
-                "reason": check.get("why"),
-                **(answer or {}),
-                "resolution": "answered" if settled == "answered" and not item["blocking"]
-                else "fixed",
-            }  # fmt: skip
-        elif answer and answer["resolution"] != "limit" and not item["blocking"]:
-            found[key] = {**answer, "resolution": "limit"}
-    return found
 
 
 async def locked_protocol(db: AsyncSession, project_id: UUID, design: Design):

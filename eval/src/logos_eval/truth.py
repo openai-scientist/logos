@@ -340,8 +340,8 @@ def _run_step(table: pd.DataFrame, code: str, parts: list[list[int]]) -> list[pd
 def stand_in(
     package: Package, data: bytes, file: str, codes: Mapping[str, str] | None = None
 ) -> pd.DataFrame:
-    """The clean table, made again from the uploaded file: the platform gives no row of a
-    published version, so the steps the package lists are applied here, with the platform's own
+    """The clean table, made again from the uploaded file and not taken from the package, so that
+    the steps the package lists are rechecked too: they are applied here, with the platform's own
     steps. A step written as code runs in the sandbox (``code_sandbox``) from its text in the
     package, or else from ``codes`` (the run's records, by sha256): a text that does not have the
     step's hash never runs, and with no sandbox the step is not rechecked. Its index is

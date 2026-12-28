@@ -42,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from logos_data.kinds import NOT_PROBLEMS, words
 from logos_data.objects import (
+    NO_REASON,
     CleanVersion,
     Column,
     Constraint,
@@ -65,7 +66,7 @@ from logos_data.reads import current as newest
 from logos_data.reads import latest_meanings, lineage, sealing
 from logos_dataset.cleaning import LATE_OUTCOME, Cleaning, CleaningError
 from logos_dataset.coverage import touches
-from logos_dataset.decisions import decisions, same_code
+from logos_dataset.decisions import decisions, same_code, still_present
 from logos_dataset.dictionary import (
     confirmed_roles,
     one_row_per_case,
@@ -185,13 +186,13 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "diagnose": (("classified", "every problem finding is classified with its evidence"),),
     "treat": (
-        ("decided", "every error, every code among the values and repeated rows have a decision"),
+        ("decided", "every error has a decision"),
         ("none_pending", "no step waits for the researcher"),
         ("rebuilt", "the recipe rebuilds from the original file and its steps hold"),
     ),
     "explore": (
         ("explored", "the data was explored with methods checked against chance"),
-        ("outcome_looked", "the outcome was looked at after a prediction"),
+        ("outcome_looked", "the outcome was looked at"),
         ("patterns_checked", "every pattern rests on a run checked against chance or corrected"),
         (
             "patterns_challenged",
@@ -646,14 +647,12 @@ def answer_timing(
         raise HandoffError(cleaning.no_column(column))
     if column in cleaning.protected:
         raise HandoffError("the outcome is not asked about")
-    if not reason.strip():
-        raise HandoffError("an answer needs a reason")
     asked = [f.id for f in cleaning.findings() if f.kind in RELATED and f.columns[:1] == [column]]
     before = answers(cleaning).get(column)
     answer = TimingAnswer(
         column=column,
         known_before=known_before,
-        reason=reason.strip(),
+        reason=reason.strip() or NO_REASON,
         by=by,
         sure=sure,
         version=1 if before is None else before.version + 1,
@@ -728,13 +727,10 @@ def purpose_view(
     missing = [c for c in [*columns, *(f.get("column") for f in filters)] if c not in clean]
     if missing:
         raise HandoffError(f"no column {', '.join(str(c) for c in missing)}")
-    if not reason.strip():
-        raise HandoffError("a view needs a reason")
     for f in filters:
         if f.get("op") not in OPERATORS:
             raise HandoffError(f"filter operator one of {', '.join(OPERATORS)}")
-        if not str(f.get("reason") or "").strip():
-            raise HandoffError(f"the filter on {f['column']} needs a reason")
+        f["reason"] = str(f.get("reason") or "").strip() or NO_REASON
         if f["column"] in cleaning.protected:
             raise HandoffError("rows are not chosen by the outcome")
     if cleaning.outcome in columns:
@@ -750,7 +746,7 @@ def purpose_view(
         purpose=purpose,
         columns=list(columns),
         filters=filters,
-        reason=reason.strip(),
+        reason=reason.strip() or NO_REASON,
         by=by,
         rows=len(table),
         tier3_sha256=frame_sha256(table.reset_index(drop=True)),
@@ -1612,9 +1608,10 @@ def _rows(
     decided_steps = [s for s in steps if s.state in ("approved", "rejected")]
     approved_steps = [s for s in steps if s.state == "approved"]
     # a finding is decided by an approved step that names it or a decision to keep it as it is;
-    # a rejected step decides nothing, the finding still waits for one
+    # a rejected step decides nothing, nor does one that left on the clean table what it names:
+    # the finding still waits for one
     kept = cleaning.kept()
-    answered = {f for s in approved_steps for f in s.findings} | kept
+    stepped, present = {f for s in approved_steps for f in s.findings}, still_present(cleaning)
     every = list(record.items(Finding))
     owed = decisions(cleaning)
 
@@ -1626,21 +1623,17 @@ def _rows(
             return _criterion("na", none)
         if not left:
             return _criterion("pass", f"{done}: {called[-1]['how']}", decided=len(called))
-        columns = [c for d in left for c in d["columns"]][:20]
+        columns = [c for d in left for c in d["columns"]]
         return _criterion("unknown", f"not settled: {', '.join(columns)}", columns=columns)
 
     def decided(f: Finding) -> bool:  # a decision names one version of the finding
-        return bool(lineage(f, every) & answered)
+        ids = lineage(f, every)
+        return bool(ids & kept) or bool(ids & stepped and not ids & present)
 
-    # the codes among the values and the repeated rows wait for a decision whatever their class
-    waits = [d for d in owed if d["phase"] == "treat" and d["state"] == "open"]
-    codes = [d for d in waits if d["key"] == "code"]
-    repeats = [d for d in waits if d["key"] == "duplicates"]
-    asked = {i for d in owed if d["phase"] == "treat" for i in d["findings"]}
     # (a pile at an end that is a code's own rows waits with that code)
     errors = [
         f for f in problems
-        if f.status == "error" and f.id not in asked and not decided(f)
+        if f.status == "error" and not decided(f)
         and same_code(f, problems) is None
     ]  # fmt: skip
     unchecked_patterns = [
@@ -1700,7 +1693,7 @@ def _rows(
                     )
                     if columns and not blank
                     else _criterion(
-                        "unknown", f"{len(blank)} columns have no meaning yet", columns=blank[:20]
+                        "unknown", f"{len(blank)} columns have no meaning yet", columns=blank
                     )
                 ),  # fmt: skip
                 "unit_settled": (
@@ -1782,7 +1775,7 @@ def _rows(
                     else _criterion(
                         "unknown",
                         f"{len(unclassified)} problems not classified",
-                        findings=[f.id for f in unclassified[:20]],
+                        findings=[f.id for f in unclassified],
                     )
                     if ran
                     else _criterion("unknown", "the checks did not run")
@@ -1803,15 +1796,11 @@ def _rows(
                         f"{len(decided_steps)} steps decided; nothing else needs one",
                         steps=len(decided_steps),
                     )
-                    if ran and not errors and not waits
+                    if ran and not errors
                     else _criterion(
                         "unknown",
-                        f"{len(errors)} errors, {len(codes)} codes among the values and "
-                        f"{len(repeats)} findings of repeated rows have no decision",
-                        findings=[
-                            *(f.id for f in errors),
-                            *(i for d in waits for i in d["findings"]),
-                        ][:20],
+                        f"{len(errors)} errors have no decision",
+                        findings=[f.id for f in errors],
                     )
                 ),  # fmt: skip
                 "rebuilt": _rebuilt(cleaning, steps, verifications),
@@ -1845,7 +1834,7 @@ def _rows(
                     _criterion("na", "the data has no outcome")
                     if cleaning.outcome is None
                     else _criterion(
-                        "pass", "looked after a prediction", outcome_looks=len(outcome_looks)
+                        "pass", "the outcome was looked at", outcome_looks=len(outcome_looks)
                     )
                     if outcome_looks
                     else _criterion("unknown", "the outcome was not looked at")
@@ -1858,7 +1847,7 @@ def _rows(
                     else _criterion(
                         "unknown",
                         f"{len(unchecked_patterns)} patterns not checked against chance: "
-                        + ", ".join(p.id for p in unchecked_patterns[:12])
+                        + ", ".join(p.id for p in unchecked_patterns)
                         + " (data_pattern with a run that gives p values)",
                         patterns=[p.id for p in unchecked_patterns],
                     )
@@ -1889,7 +1878,7 @@ def _rows(
                     else _criterion(
                         "unknown",
                         f"{len(unassessed)} patterns still pending in the candidate registry: "
-                        + ", ".join(p.id for p in unassessed[:12]),
+                        + ", ".join(p.id for p in unassessed),
                         patterns=[p.id for p in unassessed],
                     )
                 ),  # fmt: skip

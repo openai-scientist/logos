@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+#: what a reader sees where a reason was asked for and none was written
+NO_REASON = "no reason given"
 Status = Literal["error", "signal", "unknown"]
 Part = Literal["all", "exploration"]
 Source = Literal["library", "agent", "rejected"]
@@ -423,11 +425,11 @@ class DataContext(Stored):
 
     ``domain_source``: ``documented`` when a document, the researcher's answer or their message
     is among the evidence, else ``inferred`` (the agent read it from the columns and findings).
-    ``unknowns``: what stays open after the search, each with what it implies; an ``uncertain``
-    context names at least one. ``history``: what was done to the data before it came, an axis
-    apart from its quality: ``raw`` only on evidence that says the file is the source as
-    collected, never from the absence of traces; ``cleaned`` when ``prior_processing`` names at
-    least one operation with its evidence; else ``unknown``."""
+    ``unknowns``: what stays open after the search, each with what it implies. ``history``: what
+    was done to the data before it came, an axis apart from its quality: ``raw`` only on evidence
+    that says the file is the source as collected, never from the absence of traces; ``cleaned``
+    when a source says so or ``prior_processing`` names an operation with its evidence; else
+    ``unknown``."""
 
     domain: str
     evidence: list[dict[str, Any]]

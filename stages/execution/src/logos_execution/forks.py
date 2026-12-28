@@ -29,7 +29,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from logos_design import own, survey
-from logos_design.model import Protocol
+from logos_design.model import Fork, Protocol
 from logos_design.parts import PLATFORM_METHOD, STRAIGHT, UNADJUSTED, WITH_OPEN
 from logos_design.reading import predicts
 from logos_design.rules import text_of
@@ -98,6 +98,11 @@ def _blanks_held(protocol: Protocol) -> bool:
     return m.primary == "fill_covariates" or any(r.use == "adjust" and r.share for r in m.rows)
 
 
+def name_of(fork: Fork) -> str:
+    """The name a reader knows a check by: a plan locked before named one by its limit's id."""
+    return fork.change.rstrip(".") if fork.id.startswith("limit:") else fork.name
+
+
 def variants(protocol: Protocol) -> list[Variant]:
     """Every fork the design kept, with how Execution carries it out."""
     out: list[Variant] = []
@@ -105,7 +110,7 @@ def variants(protocol: Protocol) -> list[Variant]:
     for f in protocol.forks:
         if not f.kept:
             continue
-        base = {"id": f.id, "name": f.name, "change": f.change}
+        base = {"id": f.id, "name": name_of(f), "change": f.change}
         limit = limits.get(f.id)
         # what the main analysis reads: its predictors, or in a comparison what it holds equal
         groups = protocol.question_type == "compare_groups"

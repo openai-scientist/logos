@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from functools import partial
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from logos_agent import Refused, Result, ToolSpec, tool
+from logos_data.objects import NO_REASON
+from logos_data.review import ASKED, answerable
 from logos_design import check as dry_check
 from logos_design import critique as review
 from logos_design import own
@@ -30,6 +33,7 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.projects.models import ProjectMembership
 from management.workspace import report
+from management.workspace import review as reviews
 from management.workspace.design import (
     aggregates,
     compute,
@@ -91,19 +95,9 @@ SETTABLE = (*SUGGESTIBLE, "sesoi", "statement")
 
 
 class FieldValue(BaseModel):
-    """One field of the plan, its value as JSON, and its own reason (else the call's)."""
-
     field: Annotated[str, Field(json_schema_extra={"enum": list(SETTABLE)})]
     value_json: str
     why_text: str = ""
-
-
-class AnswerItem(BaseModel):
-    """The draft of one critique item's answer."""
-
-    item_id: str
-    resolution: Literal["limit", "fixed", "answered"]
-    answer_text: str
 
 
 def _result(data: Any) -> Result:
@@ -139,6 +133,100 @@ CRUDE = (
 )
 
 
+async def load_design(context, db, design_id: str = "", *, for_update: bool = False):
+    """The design ``design_id`` names; with none given, the only one there is."""
+    workspace = await db.get(Workspace, context.workspace_id)
+    found = None
+    if design_id:
+        found = await service.design_of(db, context.workspace_id, design_id, for_update=for_update)
+    if found is None:
+        there = service.live(await service.designs_of(db, context.workspace_id))
+        if design_id or len(there) != 1:
+            named = "; ".join(f"{d.object_id} ({d.title}, {d.status})" for d in there)
+            raise Refused(
+                (f"No design {design_id} in this Workspace. " if design_id else "")
+                + (f"Name one as design_id: {named}" if there
+                   else "There is no draft yet: create one with design_create.")
+            )  # fmt: skip
+        found = await service.design_of(
+            db, context.workspace_id, there[0].object_id, for_update=for_update
+        )
+    return workspace, found
+
+
+def _filled(design):
+    try:
+        return service.filled(design)
+    except DesignError as error:
+        raise Refused(error.message) from error
+
+
+async def may_change(context, db, workspace, design) -> None:
+    if design.status not in service.EDITABLE:
+        raise Refused(f"the design is {design.status}: it waits for the Project Manager, and "
+                      "changes only once they return it. End the turn saying so")  # fmt: skip
+    role = await db.scalar(
+        select(ProjectMembership.role_code).where(
+            ProjectMembership.project_id == workspace.project_id,
+            ProjectMembership.user_id == context.user_id,
+            ProjectMembership.status == "active",
+        )
+    )
+    if not await service.may_edit(db, workspace, design, role, context.user_id):
+        raise Refused(
+            "only the designer, the assigned member or the Project Manager changes it: tell "
+            "the researcher to ask one of them"
+        )
+
+
+def _change(design, reason: str) -> tuple[Any, dict[str, Any]] | None:
+    """The open change of the question, with the card that asks for it."""
+    made = _filled(design)
+    items = made.protocol.critique.items if made is not None else []
+    item = next((i for i in items if i.id == review.PROMISE), None)
+    if item is None or item.resolution == "limit":
+        return None
+    return item, decision.card(design, design, reason)
+
+
+async def answer(context, actor: Actor, _workspace, given, on: str) -> dict[str, Any]:
+    """Record the assistant's answer to one point of the plan ``on`` (``kinds.ReviewOf``). A change
+    of the question is the researcher's: the call put it to them on a card."""
+    async with study_writes(context.app_state, context.workspace_id) as db:
+        workspace, design = await load_design(context, db, on, for_update=True)
+        await may_change(context, db, workspace, design)
+        made, text = _filled(design), given.reason.strip()
+        items = {i.id: i for i in made.protocol.critique.items} if made is not None else {}
+        item = items.get(given.point)
+        if item is None:
+            raise Refused(f"no such point: one of {', '.join(items) or 'none yet'}")
+        if item.id == review.PROMISE:
+            change, card = _change(design, text), await decision.approval(db, context)
+            shown = ((card or {}).get("preview") or {}).get("card") or {}
+            if change is None:
+                raise Refused("the researcher already accepted this change")
+            if shown.get("key") != change[1]["key"]:
+                raise Refused(
+                    decision.declined_text(change[1]) if card is None
+                    else "the plan changed since they were asked: ask again"
+                )  # fmt: skip
+            await researcher.settle_change(db, workspace, design, context.user_id, item, text)
+            return {"the_researcher_accepted": "the change of the question"}
+        # a rule code finds broken takes no word for a repair
+        said = "limit" if review.by_code(item) else given.answer
+        if found := review.answer_problems(item, said):
+            raise Refused(found[0].message)
+        answerable(review.points(made.protocol.critique), item.id, said, by_agent=True)
+        payload = {
+            "summary": "The assistant answered a point of the review.",
+            "item_id": item.id, "resolution": given.answer, "reason": text,
+            "evidence": given.evidence, "text_sha256": review.text_hash(item.text),
+            "set_by": "agent",
+        }  # fmt: skip
+        await service.change(db, workspace, design, "design.critique_answered", payload, actor)
+        return service.new_version(design)
+
+
 def design_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
 
@@ -151,48 +239,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         made = await gathered(context.app_state, workspace, actor, withheld=True)
         return made["overview"]
 
-    async def _load(db, design_id: str, *, for_update: bool = False):
-        """The design ``design_id`` names; with none given, the only one there is."""
-        workspace = await db.get(Workspace, context.workspace_id)
-        found = None
-        if design_id:
-            found = await service.design_of(
-                db, context.workspace_id, design_id, for_update=for_update
-            )
-        if found is None:
-            there = service.live(await service.designs_of(db, context.workspace_id))
-            if design_id or len(there) != 1:
-                named = "; ".join(f"{d.object_id} ({d.title}, {d.status})" for d in there)
-                raise Refused(
-                    (f"No design {design_id} in this Workspace. " if design_id else "")
-                    + (f"Name one as design_id: {named}" if there
-                       else "There is no draft yet: create one with design_create.")
-                )  # fmt: skip
-            found = await service.design_of(
-                db, context.workspace_id, there[0].object_id, for_update=for_update
-            )
-        return workspace, found
-
-    def _filled(design):
-        try:
-            return service.filled(design)
-        except DesignError as error:
-            raise Refused(error.message) from error
-
-    async def _may_change(db, workspace, design) -> None:
-        if design.status not in service.EDITABLE:
-            raise Refused(f"the design is {design.status}: it waits for the Project Manager")
-        role = await db.scalar(
-            select(ProjectMembership.role_code).where(
-                ProjectMembership.project_id == workspace.project_id,
-                ProjectMembership.user_id == context.user_id,
-                ProjectMembership.status == "active",
-            )
-        )
-        if not await service.may_edit(db, workspace, design, role, context.user_id):
-            raise Refused(
-                "only the designer, the assigned member or the Project Manager changes it"
-            )
+    _load, _may_change = partial(load_design, context), partial(may_change, context)
 
     @tool(
         reads_outcome=True,  # its overview may relate the columns to the outcome
@@ -221,7 +268,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         made = _filled(design)
         if part == "run_function":
             if made is None:
-                raise Refused("the design has no decisions yet")
+                raise Refused("the design has no decisions yet: make them with design_decide")
             code = {"source": service.run_source(design, made), "by": design.run_by}
             if design.run_source is not None:
                 code["platform_source"] = service.platform_run(made)
@@ -248,7 +295,6 @@ def design_toolkit(context) -> list[ToolSpec]:
         p = made.protocol
         dry_data = p.dry_run.provenance.get("data") if p.dry_run else None
         found = review.points(p.critique) if p.critique else []
-        asked = {x.index for x in found if x.weighty and not x.rechecked}
         blockers = [
             {"code": x.code, "field": x.field, "message": x.message}
             for x in made.problems
@@ -310,152 +356,46 @@ def design_toolkit(context) -> list[ToolSpec]:
                     for r in p.received
                     if r.state != "kept"
                 ],
-                "critique_open": [
-                    i.model_dump(mode="json")
-                    for i in (p.critique.items if p.critique else [])
-                    if i.id in asked
-                ],
+                "critique_open": [x.row() for x in found if x.asks],
             }
         )
 
-    def _change(design, answers) -> tuple[Any, dict[str, Any]] | None:
-        """The open change of the question among ``answers``, with the card that asks for it."""
-        given = [a if isinstance(a, AnswerItem) else AnswerItem.model_validate(a) for a in answers]
-        mine = next((a for a in given if a.item_id == review.PROMISE), None)
-        made = _filled(design) if mine is not None else None
-        critique = None if made is None else made.protocol.critique
-        items = critique.items if critique else []
-        item = next((i for i in items if i.id == review.PROMISE), None)
-        if item is None or item.resolution == "limit":
-            return None
-        return item, decision.card(design, design, mine.answer_text)
+    def _promised(answers) -> str | None:
+        """The reason given for the open change of the question, when it is answered."""
+        given = [a if isinstance(a, dict) else a.model_dump() for a in answers]
+        return next((a.get("reason", "") for a in given if a.get("point") == review.PROMISE), None)
 
     async def _change_waits(arguments) -> bool:
         """A change of the question is put to the researcher on one card, once."""
+        reason = _promised(arguments.get("answers") or [])
+        if reason is None:
+            return False
         try:
             async with study_reads(context.app_state, context.workspace_id) as db:
-                _, design = await _load(db, arguments.get("design_id") or "")
-                asked = _change(design, arguments.get("answers") or [])
+                _, design = await _load(db, arguments.get("on") or "")
+                asked = _change(design, reason)
                 return asked is not None and not await decision.declined(
                     db, context.workspace_id, asked[1]
                 )
-        except (Refused, ValidationError):
+        except Refused:
             return False
 
-    async def _change_preview(answers: list[AnswerItem], design_id: str = "") -> Result:
+    async def _change_preview(answers: list[reviews.PointAnswer], on: str = "") -> Result:
         async with study_reads(context.app_state, context.workspace_id) as db:
-            _, design = await _load(db, design_id)
-        asked = _change(design, answers)
+            _, design = await _load(db, on)
+        asked = _change(design, _promised(answers) or "")
         if asked is None:
-            raise Refused("The plan no longer changes the question: read the design again.")
+            raise Refused("The plan no longer changes the question: design_read says what is open.")
         return Result({"card": asked[1]}, words=["card", *decision.card_words(asked[1])])
-
-    @tool(
-        reads_outcome=False,
-        changes_data=False,
-        decision=True,
-        title="Answer the points of the review",
-        waits=_change_waits,
-        preview=_change_preview,
-    )
-    async def design_draft_answer(answers: list[AnswerItem], design_id: str = "") -> Result:
-        """Answer the review's points, every one in one call. Only a point whose verdict is 'fix'
-        and one that blocks ask for an answer; any other goes with the plan as a limitation.
-
-        resolution 'fixed': what changed, at which step (change the plan first); 'answered': the
-        evidence that the point does not hold here, or where the plan already covers it: the
-        reviewer may be wrong; 'limit': the reason, only when nothing in the data and no code you
-        could write settles it, with what you tried: it goes with the plan as the reviewer's
-        opinion. One that blocks breaks a level one rule: it is fixed, never accepted as a limit.
-        The reviewer reads the answers at the next design_critique, all at once. A change of the
-        question itself (code:promise) is the researcher's: the call puts it to them on one card,
-        with your answer as the reason."""
-        if not answers:
-            raise Refused("give at least one answer")
-        drafted: list[str] = []
-        refused: dict[str, str] = {}
-        repairs: list[str] = []
-        accepted = False
-        async with study_writes(context.app_state, context.workspace_id) as db:
-            workspace, design = await _load(db, design_id, for_update=True)
-            await _may_change(db, workspace, design)
-            change, card = _change(design, answers), await decision.approval(db, context)
-            made = _filled(design)
-            critique = None if made is None else made.protocol.critique
-            items = {i.id: i for i in (critique.items if critique else [])}
-            for answer in answers:
-                item, text = items.get(answer.item_id), answer.answer_text.strip()
-                limit, given = answer.resolution == "limit", answer.resolution
-                if given == "answered" and item is not None and item.blocking:
-                    given = "fixed"  # the reviewer reads where the plan does it
-                    repairs.append(answer.item_id)
-                if item is None:
-                    why_not = f"no such point: one of {', '.join(items) or 'none yet'}"
-                elif limit and item.blocking:
-                    why_not = "this item blocks: it is fixed at its step, never accepted as a limit"
-                else:
-                    why_not = None
-                if why_not is not None:
-                    refused[answer.item_id] = why_not
-                    continue
-                if item.id == review.PROMISE:
-                    shown = ((card or {}).get("preview") or {}).get("card") or {}
-                    if change is None:
-                        refused[item.id] = "the researcher already accepted this change"
-                    elif shown.get("key") == change[1]["key"]:
-                        await researcher.settle_change(
-                            db, workspace, design, context.user_id, item, text
-                        )
-                        accepted = True
-                    elif card is not None:
-                        refused[item.id] = "the plan changed since they were asked: ask again"
-                    else:
-                        refused[item.id] = decision.declined_text(change[1])
-                    continue
-                await service.change(
-                    db,
-                    workspace,
-                    design,
-                    "design.critique_answered",
-                    {
-                        "summary": "The assistant answered a point of the review.",
-                        "item_id": item.id,
-                        "resolution": given,
-                        "reason": text,
-                        "text_sha256": review.text_hash(item.text),
-                        "set_by": "agent",
-                    },
-                    actor,
-                )
-                drafted.append(item.id)
-        if not drafted and not accepted:
-            raise Refused("; ".join(f"{k}: {v}" for k, v in refused.items()))
-        said: dict[str, Any] = {"answered": drafted} | service.new_version(design)
-        if accepted:
-            said["the_researcher_accepted"] = "the change of the question"
-        if repairs:
-            said["read_as_fixed"] = f"{', '.join(repairs)}: a point that blocks is settled only by"
-            said["read_as_fixed"] += " the plan itself, so the reviewer reads where it does it"
-        fixed = {a.item_id for a in answers if a.resolution != "limit"}
-        unread = [items[i] for i in drafted if i in fixed and items[i].source == "critic"]
-        if unread:
-            said["next"] = (
-                "once your changes are made, one design_critique has the reviewer read these "
-                "answers; unread, a point that blocks holds the lock and any other goes with the "
-                "plan as a limitation"
-            )
-        if refused:
-            said["refused"] = refused
-        return _result(said)
 
     # code is no question for the researcher: it is checked and rehearsed, and they read what the
     # plan does before it is locked
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=True,
+        decision=False,
         title="Write the code of the run",
-        waits=lambda _arguments: False,
+        current=True,
     )
     async def design_write_run_function(source: str, why_text: str, design_id: str = "") -> Result:
         """Replace the run function of a draft. It defines build(config_id, seed) returning an
@@ -510,7 +450,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         design = await _rehearsed(design_id)
         made = _filled(design)
         if made is None:
-            raise Refused("the design has no decisions yet")
+            raise Refused("the design has no decisions yet: make them with design_decide")
         dry = made.protocol.dry_run
         if dry is None:
             if stops := run.impossible(made.problems):
@@ -579,8 +519,6 @@ def design_toolkit(context) -> list[ToolSpec]:
             try:
                 if x.field not in SETTABLE:
                     raise Refused("field is one of: " + ", ".join(SETTABLE))
-                if not why_one and x.field != "statement":
-                    raise Refused("give its reason (why_text)")
                 value = json.loads(x.value_json)
                 if x.field == "statement":
                     if not isinstance(value, str) or not value.strip():
@@ -589,6 +527,8 @@ def design_toolkit(context) -> list[ToolSpec]:
                     continue
                 values = {x.field: value}
                 if x.field == "sesoi":
+                    if value is not None and not why_one:
+                        raise Refused("say in why_text where the amount comes from")
                     size = researcher.size(value, why_one)
                     if size is None and value is not None:
                         raise Refused("it takes a number above 0, or null when none is justified")
@@ -623,7 +563,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         return decision.changed(design, values) if values else design
 
     def _reasons(choices) -> str:
-        return "; ".join(f"{field_label(f)}: {why}" for f, (_, why) in choices.items()
+        return "; ".join(f"{field_label(f)}: {why or NO_REASON}" for f, (_, why) in choices.items()
                          if f != "statement")  # fmt: skip
 
     async def _preview(fields, why_text="", refs=(), design_id="") -> Result:
@@ -681,10 +621,8 @@ def design_toolkit(context) -> list[ToolSpec]:
           step a person thinks in (10, "10 minutes of exercise") and the size that matters for
           that step; never cut an amount into two groups only to have a comparison
         - variables [{"column", "before": "yes"|"no"|"unknown", "changed_by_exposure":
-          "yes"|"no"|"maybe"|"unknown", "changed_by_outcome": "yes"|"no"|"unknown"}]: held equal
-          in the main number (``main_analysis`` of design_read says it back) unless the answers say
-          it came after the groups were set, or that the group or the outcome changes it; one whose
-          time you cannot tell is "unknown", not "no"
+          "yes"|"no"|"maybe"|"unknown", "changed_by_outcome": "yes"|"no"|"unknown"}];
+          ``main_analysis`` of design_read says back what the main number holds equal
         - sesoi: the smallest difference that matters, above 0, in the outcome's own unit, its
           reason saying where it comes from; null only when no amount can be justified
         - statement: the plan's one plain sentence, what will be concluded, from which number and
@@ -705,7 +643,7 @@ def design_toolkit(context) -> list[ToolSpec]:
             choices, wrong = _choices(design, {"why_text": why_text, "fields": fields})
             card = await decision.approval(db, context)
             if card is not None and (card.get("preview") or {}).get("base_seq") != design.revision:
-                raise Refused("The design changed since the impact preview. Propose it again.")
+                raise Refused("The design changed since the card: call design_decide again.")
             after = _set(design, choices)
             by = await decision.approver(db, context, design, after)  # refused when declined
             words = choices.pop("statement", None)
@@ -736,7 +674,7 @@ def design_toolkit(context) -> list[ToolSpec]:
                         "accepted": accepted_fields,
                         "summary": ("You approved: " if theirs else "The assistant decided: ")
                         + field_label(name),
-                        "field": name, "value": values[name], "why": why_one,
+                        "field": name, "value": values[name], "why": why_one or NO_REASON,
                         "refs": list(dict.fromkeys(refs)), "set_by": "agent",
                         "approved_by": theirs,
                     },
@@ -763,6 +701,8 @@ def design_toolkit(context) -> list[ToolSpec]:
         said = {"decided": ", ".join(decided)} | opened
         if wrong:
             said["not_set"] = wrong
+        if bare := [name for name, (_, why_one) in choices.items() if not why_one]:
+            said["the_plan_shows_no_reason_for"] = bare
         if "sesoi" in choices and "sesoi" not in shown:
             said |= researcher.other_size(design)
         if added := impact.data["impact_preview"]["blocking_added"]:
@@ -797,9 +737,9 @@ def design_toolkit(context) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Critique the protocol")
     async def design_critique(design_id: str = "") -> Result:
         """Ask the independent reviewer to read the plan: whole the first time; later only what
-        changed in what makes the main number, with the points still open and the answers it has
-        not read. The plan is rehearsed first when it was not: one whose rehearsal then fails comes
-        back to you unread, and is read as it is when you ask again."""
+        changed in what makes the main number, with the points still standing and your answers.
+        The plan is rehearsed first when it was not: one whose rehearsal then fails comes back to
+        you unread, and is read as it is when you ask again."""
         from management.workspace.design.routes import _filled_or_refused, critique_design
 
         async with study_reads(context.app_state, context.workspace_id) as db:
@@ -845,17 +785,16 @@ def design_toolkit(context) -> list[ToolSpec]:
             {
                 "critiqued": design.object_id,
                 "points": found["items"],
-                "checked": found.get("checks", {}),
-                "next": "Make the changes the points ask for, answer those that ask for a fix in "
-                "one call of design_draft_answer, then ask for this once more. A point left open "
-                "goes with the plan as a limitation; only one that breaks a level one rule "
-                "(`blocking`) holds the lock.",
+                "checked": found["checks"],
+                "next": f"Make the changes the points ask for. {ASKED} Then ask for this once "
+                "more. Only a rule code itself finds broken holds the lock, until the plan "
+                "changes; any other point not closed goes with the plan as a limitation.",
             }
         )
 
     @tool(
-        reads_outcome=False, changes_data=False, decision=True,
-        title="Declare a method written for this study", waits=lambda _arguments: False,
+        reads_outcome=False, changes_data=False, decision=False,
+        title="Declare a method written for this study", current=True,
     )  # fmt: skip
     async def design_own_method(
         kind: Literal["model", "step", "estimator"],
@@ -870,9 +809,8 @@ def design_toolkit(context) -> list[ToolSpec]:
         remove: bool = False,
         design_id: str = "",
     ) -> Result:
-        """Write a method of your own: the menu is a default, never the limit. ``label``: its title
-        for the researcher, in words, on every card and in the report ("Stones of the same size,
-        matched in pairs"); ``id`` is only yours.
+        """Write a method of your own. ``label``: its title for the researcher, in words, on every
+        card and in the report ("Stones of the same size, matched in pairs"); ``id`` is only yours.
 
         A ``model`` or ``step`` (prediction, comparison of methods) is implemented in the run
         function. An ``estimator`` (comparison of groups, description) is ``code`` here:
@@ -961,7 +899,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         *compute.toolkit(context),
         *prepare.toolkit(context),
         *researcher.toolkit(context, _load, _may_change),
-        design_draft_answer,
+        reviews.answer_tool(context, waits=_change_waits, preview=_change_preview),
         design_write_run_function,
         design_dry_run,
         report.writer("design", overview, context, design_results.SECTIONS),

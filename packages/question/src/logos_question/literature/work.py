@@ -4,7 +4,7 @@ from collections import Counter
 from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question import cards, review, synthesis
+from logos_question import cards, studies, synthesis
 from logos_question.literature import screening
 from logos_question.objects import EvidenceFinding, ExtractionLimit
 
@@ -13,8 +13,8 @@ def limit_extraction(
     record: StudyRecord, *, paper_id: str, reason: str, by: str
 ) -> ExtractionLimit:
     """Record why an eligible reading cannot yield a finding, tied to what was read."""
-    rules = review.protocol(record)
-    paper = review.found(record).get(paper_id)
+    rules = studies.protocol(record)
+    paper = studies.found(record).get(paper_id)
     current = screening.decisions(record)
     depth = screening.eligible_depth(rules, current, paper_id) if rules else None
     if not depth or not paper or paper.retracted or not reason.strip():
@@ -32,18 +32,18 @@ def limit_extraction(
 
 
 def progress(record: StudyRecord, *, limit: int = 20, offset: int = 0) -> dict[str, Any]:
-    corpus = review.found(record)
-    protocol = review.protocol(record)
+    corpus = studies.found(record)
+    protocol = studies.protocol(record)
     current, lines = screening.decisions(record), screening.lines(record)
     reworded = screening.reworded(record)
     relevance: Counter[str] = Counter()
     relevant_by_basis: Counter[str] = Counter()
     historical = {card.paper: card for card in cards.latest(record) if card.paper}
     citable = {card.paper: card for card in cards.citable(record) if card.paper}
-    full_text, fetched = review.full_texts(record), review.fetched_texts(record)
-    unread = review.unread_texts(record)
+    full_text, fetched = studies.full_texts(record), studies.fetched_texts(record)
+    unread = studies.unread_texts(record)
     limits = {item.paper: item for item in record.items(ExtractionLimit)}
-    scope = review.scoped(record)
+    scope = studies.scoped(record)
     by_card: dict[str, list[str]] = {}
     for finding in record.items(EvidenceFinding):
         by_card.setdefault(finding.card, []).append(finding.id)

@@ -2,24 +2,17 @@
 
 Each column gets an inferred type (``integer``, ``float``, ``datetime``, ``categorical``,
 ``text``, ``logical``) and a storage form (``int``, ``float``, ``float_plain`` or ``text``). A
-column of a text file is stored as numbers when most of its filled cells, written back the way
-the column writes its numbers, give their own text again. A cell that does not, or that is no
-number at all (``"1,5"``, ``"N/A"``), keeps its text in the exception ledger with its row,
-column and reason. A cell that is a number written another way (``"007"``, ``"0.30"`` in a
-column that writes ``0.3``) keeps its number in the typed table and its text in the ledger
-(``value_kept``), so checks and analyses read it and the raw file still comes back whole. A column
-that writes its decimals with a comma (``"12,5"``, as files separated by ``;`` do) is read the
-same way when it reads as numbers only so: each such cell keeps its number and its text goes to
-the ledger. A column whose commas all read as thousands (``"1,500"``), or that also has a decimal
-point, keeps them as text; so does a comma in a column of decimals written with a point. A
-column of whole numbers with some decimal commas (``"11"``, ``"48,5"``) in a file not separated
-by ``,`` is read as floats, unless a cell could be thousands (``"1,500"``) or a whole number is
-past what a float holds exactly (an Intake recorded before kept such a column's commas as text). A
-cell
-that is no number, or one the column's storage cannot hold (``"2.5"`` in a column of integers),
-is empty and marked unreadable, never counted as missing. A missing code the file itself
-declares (SPSS, Stata) keeps its value and is marked
-as coded missing.
+column of a text file is stored as numbers only when every filled cell but the missing words
+(``MISSING_TOKENS``) is one; a grade ``"A+"``, a bound ``"<5"`` or a slip keeps the whole column
+as text, for someone to decide. A cell that is a number written another way (``"007"``,
+``"0.30"`` in a column that writes ``0.3``) keeps its number in the typed table and its text in
+the exception ledger with its row, column and reason (``value_kept``), so checks and analyses read
+it and the raw file still comes back whole. A column that writes its decimals with a comma
+(``"12,5"``, as files separated by ``;`` do) is read the same way when it reads as numbers only so.
+A column whose commas all read as thousands (``"1,500"``), or that also has a decimal point, stays
+text. A missing code the file itself declares (SPSS, Stata) keeps its value and is marked as coded
+missing. An Intake recorded earlier is built again the way it was read then (``ReadAs``): some left
+empty the cells that were no number.
 
 An Intake exists only when the typed table and the ledger give back every cell of the raw file:
 ``mismatches`` counts the cells that do not. The inferred type is a proposal; changing it is a step
@@ -247,6 +240,17 @@ def _all_amounts(present: Collection[str]) -> bool:
     )
 
 
+def _holding(present: Collection[str], form: str) -> str:
+    """``form`` when it holds the number of every cell but the missing words, floats for whole
+    numbers with some decimals among them; else ``text``: no cell is emptied by the reading."""
+    cells = [c for c in present if c.strip() not in MISSING_TOKENS]
+    if not all(_parses(c) for c in cells):
+        return "text"
+    if form != "int" or all(_number(c, "int") is not None for c in cells):
+        return form
+    return "text" if any(abs(float(c)) > _FLOAT_EXACT for c in cells) else "float_plain"
+
+
 def _zero_padded(present: Collection[str]) -> bool:
     """Whether a column's whole numbers are codes of one width written with leading zeros
     ("00779", "20500")."""
@@ -361,6 +365,8 @@ def _typed_text(readable: Readable, p: Params, read_as: ReadAs) -> Intake:
             form = _form(pointed, read_as)
             if form == "int":
                 form = "float_plain"
+        if form != "text" and read_as.every_cell:
+            form = _holding(pointed if comma else present, form)
         forms[name] = form
         if form == "text":
             types[name] = _text_type(present, p)
@@ -441,6 +447,7 @@ class ReadAs:
     int_decimal_comma: bool = False  # in a column of whole numbers too
     #: missing words are no part of the count, and zero-padded codes stay text
     by_writing: bool = False
+    every_cell: bool = False  # a column with a cell that is no number is text, none is emptied
 
     @property
     def read_as(self) -> dict[str, bool]:
@@ -476,9 +483,3 @@ def build_intake(
     if bad:
         raise IntakeError(f"the Intake does not give back {bad} cells of the raw file")
     return intake
-
-
-def reconstructs(intake: Intake, data: bytes, file_name: str, header: bool | None = None) -> bool:
-    """Whether a stored Intake still gives back every cell of its raw file, read with the header
-    it was built with."""
-    return mismatches(intake, readable_from_bytes(data, file_name, header)) == 0

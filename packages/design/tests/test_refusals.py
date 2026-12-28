@@ -363,8 +363,11 @@ def test_a_note_of_the_reviewer_goes_with_the_plan_as_the_reviewers():
 
     items = [item("critic", "fix"), item("critic", "limit"), item("code", "limit")]
     found = Critique(plan_hash="x", items=items, independent=True, model="m")
-    said = "No threshold is given. (Left for later by the team.)"
-    assert accepted_limits(found) == [f"{REVIEWER} {said}"] * 2 + [said]
+    # a minor point of the reviewer is in the table of the review alone
+    assert accepted_limits(found) == [
+        f"{REVIEWER} No threshold is given. (kept as a limitation: Left for later by the team)",
+        "No threshold is given. (Left for later by the team.)",
+    ]  # fmt: skip
 
 
 def test_groups_cut_by_the_outcome_are_refused():

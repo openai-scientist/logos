@@ -113,16 +113,16 @@ def left_out(record: StudyRecord, data: DataView) -> dict[str, bool | None]:
     }
 
 
-#: The findings that say how the columns move with time or with each other, not with the outcome:
-#: they open questions of when, how stable and through what.
-_MOVES = ("drift", "change_point", "linear_combination", "co_missing")
+#: The findings that say how the columns move with each other, not with the outcome: they open
+#: questions of through what.
+_MOVES = ("linear_combination", "co_missing")
 
 
 def leads(record: StudyRecord) -> dict[str, str]:
     """What the data handoff found, each item a lead a question may rest on (id -> what it is):
     every pattern the data stage wrote, every finding whose test passed its own level (or that
     gives no level, in a package older than the level), every signal of how the columns move
-    with time or together, and every subgroup or rule its mining runs kept, a rule found in both
+    together, and every subgroup or rule its mining runs kept, a rule found in both
     directions once. The thresholds are the engines' own; none is set here."""
     found = _leads(record)
     pairs: set[frozenset[str]] = set()

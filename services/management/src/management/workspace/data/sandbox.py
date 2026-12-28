@@ -33,9 +33,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
-import json
 import logging
-import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,13 +49,12 @@ from logos_agent import (
     Sandbox,
     ShellRun,
     ToolSpec,
-    call_key,
     renew,
     shell_guardrail,
     tool,
 )
 from logos_agent import shell as shell_capability
-from logos_data.objects import DatasetVersion, Run
+from logos_data.objects import DatasetVersion
 from logos_data.params import params_of
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.facts import FACTS
@@ -78,8 +75,6 @@ logger = logging.getLogger(__name__)
 CRITIC = "critic"  # the role of the independent review (``logos_agent.Role.CRITIC``)
 FEATURES = "features.parquet"
 CLEAN = "clean.parquet"
-#: a command that holds its own code and needs no file an earlier command wrote
-SELF_CONTAINED = re.compile(r"\s*python3?\s+(-c\b|-\s*<<)")
 EXPLORATION = "exploration.csv"
 #: The same rows after the approved cleaning steps, loaded with it once there are any.
 CLEAN_EXPLORATION = "clean_exploration.csv"
@@ -224,18 +219,9 @@ def features(record: WorkspaceRecord, clean: bool = True) -> dict[str, Any]:
     if after is not None:
         files[CLEAN], more = after
         words = sorted({*words, *more})
-    tables = {name: _sha(data) for name, data in files.items()}
-    made = [
-        run
-        for run in record.items(Run)
-        if run.execution_status == "succeeded"
-        and run.tables == tables
-        and cleaning.version.id in run.based_on
-    ]
     return {
         "version": cleaning.version.id,
         "under": standing(record),
-        "runs": made,
         "files": files,
         "columns": [*(str(c) for c in cleaning.frame.columns), *words],
         "min_cell": cleaning.p.min_cell,
@@ -258,9 +244,6 @@ class DataSandbox:
     #: what the container was opened under (``standing``), and the containers before it
     opened: dict[str, Any] = field(default_factory=lambda: {"under": None, "containers": 0})
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    # runs already made on these tables, by the hash of their call: a call that comes again, in
-    # this turn or after an interrupted one, gets the run it made, and the sandbox does not run
-    known: dict[str, dict[str, Any]] = field(default_factory=dict)
     # the runtime's budget check, for the SDK's own tool (set where the runtime is built)
     budget: Any = False
 
@@ -270,10 +253,6 @@ class DataSandbox:
     @property
     def available(self) -> bool:
         return self.found is not None
-
-    @property
-    def state(self) -> list[Any]:
-        return [self.tables, self.opened["containers"]]
 
     def _actor(self) -> Actor:
         return Actor("agent", self.context.user_id, f"{self.context.role}:{self.context.model}")
@@ -359,9 +338,6 @@ class DataSandbox:
             policy,
             self.on_run,
             lambda: self.columns,
-            # the same call on other tables or in another container is another call
-            state=lambda: self.state,
-            known=self.known,
         )
         return Sandbox(
             run_config=SandboxRunConfig(client=client, options=options),
@@ -478,16 +454,4 @@ async def data_sandbox(context, clean: bool = True) -> DataSandbox:
         clean=clean,
         opened={"under": loaded["under"], "containers": 0},
     )
-    # a run of this call on these tables is not made twice, in this turn or after an interrupted
-    # one: the call hash finds it
-    for run in loaded.get("runs") or []:
-        if not SELF_CONTAINED.match(run.command):
-            continue  # the files of an earlier turn's container are gone: it runs again
-        key = call_key(json.dumps({"cmd": run.command}), sandbox.state)
-        sandbox.known[key] = {
-            "run_id": sandbox._object_id(run.id),
-            "execution_status": run.execution_status,
-            "output_status": run.output_status,
-            **({"output": run.output} if run.output is not None else {}),
-        }
     return sandbox

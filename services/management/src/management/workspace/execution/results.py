@@ -65,12 +65,13 @@ FILES: dict[str, tuple[str, str]] = {
     "results.csv": ("text/csv", "each result with its interval, rule, level and p-values" + CELLS),
     "folds.csv": ("text/csv", "the difference on each test fold, main analysis and forks" + CELLS),
     "scores_by_fold.csv": ("text/csv", "every metric of every model on every fold" + CELLS),
-    "reviews.csv": ("text/csv", "each point of the independent review and what took it up" + CELLS),
+    "reviews.csv": ("text/csv", "each point of the independent review and how it stands" + CELLS),
     "timeline.csv": ("text/csv", "what happened in each phase, and who did it" + CELLS),
     "results.json": ("application/json", "everything above, for a program to read"),
     "research-package.zip": (
         "application/zip",
-        "the assembled research package: code, plans, RO-Crate, verify.py, SHA256SUMS",
+        "the assembled research package: the cleaned table, code, plans, RO-Crate, verify.py, "
+        "SHA256SUMS",
     ),
     "package.zip": ("application/zip", "all the files above but the research package, hashed"),
 }
@@ -103,7 +104,11 @@ CURVES = {"pr_curve": "pr", "roc_curve": "roc", "calibration": "calibration",
           "clusters": "sizes"}  # fmt: skip
 
 
-listed = partial(drawn.files, FILES)
+def listed() -> list[dict[str, Any]]:
+    """The files; the research package holds the rows, and goes to every reader all the same."""
+    return [f | {"holds_rows": f["name"] == "research-package.zip"} for f in drawn.files(FILES)]
+
+
 _takeaway = partial(drawn.takeaway, IMPORTANCE)
 
 
@@ -745,7 +750,9 @@ def _forks(h: Held) -> dict[str, Any]:
                          "kind": "planned", "holds": None,
                          "status": "kept off" if not f.get("kept") else "not carried out",
                          "why": f.get("reason_off")})  # fmt: skip
-    rows = [{**r, "change": (by.get((r.get("design"), r.get("analysis"))) or {}).get("change"),
+    rows = [{**r, "name": r.get("name")
+             or (by.get((r.get("design"), r.get("analysis"))) or {}).get("name"),
+             "change": (by.get((r.get("design"), r.get("analysis"))) or {}).get("change"),
              "why_this_fork": (by.get((r.get("design"), r.get("analysis"))) or {}).get("why"),
              "changed_the_result": None if r.get("kind") != "run"
              else r["status"] != NO_DIFFERENCE}
@@ -924,19 +931,19 @@ def _review_rows(h: Held) -> list[dict[str, Any]]:
     rows = [{"round": i + 1, "seq": x.get("seq"), "state": x.get("state"),
              "model": x.get("model"),
              "covers_current_work": x.get("covers_current_work"),
-             "point": p.get("id"), "on": p.get("on"), "text": p.get("text") or "",
-             "evidence": p.get("evidence"), "asks": p.get("asks"),
-             "taken_up": bool(p.get("taken_up_by")), "taken_up_by": p.get("taken_up_by")}
+             "point": p["id"], "open": p["level"] != "minor" and not p["closed"]}
+            | {k: p[k] for k in ("where", "text", "harm", "evidence", "level", "answer", "reason",
+                                 "stands")}
             for i, x in enumerate(h.reviews) for p in x.get("points") or []]  # fmt: skip
     for r in rows:
-        r["open_now"] = sum(1 for x in rows if not x["taken_up"])
+        r["open_now"] = sum(x["open"] for x in rows)
     return rows
 
 
 def _reviews(h: Held) -> dict[str, Any]:
     return _analysis(
-        "reviews", "What did the independent reviewer find, and what took each point up?",
-        _review_rows(h), {"kind": "table", "color": "taken_up"},
+        "reviews", "What did the independent reviewer find, and how does each point stand?",
+        _review_rows(h), {"kind": "table", "color": "level"},
         "no independent review ran yet" if not h.reviews else "the review found nothing",
         rounds=[{k: x.get(k) for k in ("state", "model", "reason", "seq",
                                        "covers_current_work")} for x in h.reviews],
@@ -1190,13 +1197,13 @@ def _t_secondary(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any
 def _t_review(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     rows = made["reviews"]["rows"]
-    open_ = [r for r in rows if not r["taken_up"]]
+    open_ = [r for r in rows if r["open"]]
     if open_:
         out.append(_takeaway(
             5, "warning", "read", "review",
-            f"{_count(len(open_), 'point')} of the independent review not taken up; each "
-            "stands as a limit of the result until an analysis or a draft takes it up.",
-            points=[{"point": r["point"], "on": r["on"], "text": r["text"]} for r in open_],
+            f"{_count(len(open_), 'important point')} of the independent review that the reviewer "
+            "did not close; each stands as a limit of the result, with its answer.",
+            points=[{k: r[k] for k in ("point", "where", "text", "stands")} for r in open_],
             basis=[_basis("reviews", "open_now", round=open_[0]["round"],
                           point=open_[0]["point"])]
             + [_basis("reviews", "text", round=r["round"], point=r["point"]) for r in open_],
@@ -1483,7 +1490,7 @@ def overview(h: Held) -> dict[str, Any]:
                 for a in made["answers"]["rows"]
                 if a.get("round_two")
             ],
-            "open_points": [r for r in made["reviews"]["rows"] if not r["taken_up"]],
+            "open_points": [r for r in made["reviews"]["rows"] if r["open"]],
         },  # fmt: skip
         "failed": list(h.failed),
         "report": h.report,

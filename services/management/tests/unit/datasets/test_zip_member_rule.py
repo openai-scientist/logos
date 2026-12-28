@@ -31,3 +31,10 @@ def test_a_data_member_larger_than_the_engine_reads_is_refused(monkeypatch):
     monkeypatch.setattr(zipfile.ZipFile, "infolist", big)
     with pytest.raises(ZipMemberTooLarge, match="too large"):
         inspect_zip(handle, 10**12)
+
+
+def test_the_file_read_and_the_others_of_the_zip_are_told():
+    held = _zip({"a.csv": b"a\n1\n", "big.csv": b"a\n1\n2\n", "readme.txt": b"notes"})
+    _, extension, which = inspect_zip(held, 10**6)
+    assert extension == ".csv"
+    assert which == {"file_read": "big.csv", "files_not_read": ["a.csv", "readme.txt"]}

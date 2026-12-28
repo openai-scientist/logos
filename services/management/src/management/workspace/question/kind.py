@@ -3,7 +3,7 @@
 from logos_question.phases import PLAN as QUESTION_PLAN
 
 from management.workspace.kinds import ResultsOf, ReviewOf, WorkspaceKind
-from management.workspace.question import review
+from management.workspace.question import critic
 from management.workspace.question.agent import phase_access as question_phases
 from management.workspace.question.agent import question_toolkit
 from management.workspace.question.expectations import counted as question_counted
@@ -40,7 +40,7 @@ KIND = WorkspaceKind(
     prepare_completion=prepare_completion,
     review_gates_completion=True,
     handing_on=handing_on,
-    review=ReviewOf(review.report, review.perform, review.task, review.recheck, review.current),
+    review=ReviewOf(critic.report, critic.answer, critic.critique, critic.current),
     tutor_tools=frozenset(
         {
             "read_input",

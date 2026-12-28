@@ -125,8 +125,7 @@ def test_the_preview_counts_rows_cells_and_findings_on_the_exploration_rows(tmp_
     units = cleaning.propose("convert_units", ["a"], {"factor": 1000}, reason="r", by="ana")
     seen = cleaning.preview(units.id)
     assert (seen["rows_changed"], seen["cells_changed"]) == (explored, explored)
-    new = {(f["check"], f["kind"], tuple(f["columns"])) for f in seen["findings"]["new"]}
-    assert new == {("scale_spread", "scale_spread", ("a", "b"))}
+    assert seen["findings"]["new"] == []
     after = seen["distributions"]["a"]["after"]
     before = seen["distributions"]["a"]["before"]
     assert after["mean"] == pytest.approx(before["mean"] * 1000, rel=1e-6)
@@ -271,6 +270,8 @@ def test_verify_on_bank_gives_its_label_with_unknown_findings_and_unchecked_kind
         for f in cleaning.findings()
         if f.kind not in ("clear", "skipped", *INFORMATIONAL) and f.id not in fixed
     ]
+    # the step on "unknown" answers its finding in education too
+    open_findings = [f for f in open_findings if f.columns != ["education"]]
     kept, left = open_findings[:-2], open_findings[-2:]
     for f in kept:
         cleaning.classify(f.id, "signal", "kept and flagged", "ana")
@@ -343,22 +344,22 @@ def test_a_check_that_says_nothing_once_its_finding_is_answered_fixed_it(tmp_pat
     step changed for the finding is its answer."""
     rng = np.random.default_rng(4)
     frame = pd.DataFrame({"dose": rng.normal(50, 5, 400).round(2), "x": rng.normal(size=400)})
-    frame.loc[[3, 90, 200], "dose"] = -9999.0
+    frame.loc[::3, "dose"] = 0.0
     path = tmp_path / "doses.csv"
     frame.to_csv(path, index=False)
     record = MemoryRecord()
     check(path, record)
     (version,) = record.items(DatasetVersion)
     cleaning = Cleaning(record, version)
-    far = _finding(cleaning, "extreme_values", "dose")
+    piled = _finding(cleaning, "zero_inflation", "dose")
     step = cleaning.propose(
-        "to_missing", ["dose"], {"values": [-9999], "reason": "unknown"},
-        reason="the codebook says -9999 is not recorded", by="ana", findings=[far],
+        "to_missing", ["dose"], {"values": [0], "reason": "unknown"},
+        reason="the codebook says 0 is not recorded", by="ana", findings=[piled],
     )  # fmt: skip
     cleaning.approve(step.id, "binh")
     result = verify(cleaning, cleaning.head())
     (treated,) = [c for c in result.conditions if c["name"] == "findings"]
-    assert far in treated["fixed_ids"] and treated["not_rechecked"] == []
+    assert piled in treated["fixed_ids"] and treated["not_rechecked"] == []
 
 
 @pytest.mark.parametrize("kind", ["text_case", "label_variant"])
@@ -397,26 +398,3 @@ def test_a_finding_cited_as_evidence_stays_a_finding_of_its_own(tmp_path):
     assert classified.id in shown and added.id in shown and sentinel not in shown
     assert cleaning.finding(sentinel).id == classified.id
     assert cleaning.finding(added.id).id == added.id
-
-
-def test_a_step_on_a_text_column_does_not_fit_the_outlier_detectors_again(tmp_path):
-    """MCD and the isolation forest read the numeric columns only: a preview of a step on a text
-    column reads them for the table before and after from one fit."""
-    from logos_dataset.facts import FACTS
-
-    n = 400
-    rng = np.random.default_rng(3)
-    city = rng.choice(["hanoi", "hue", "unknown"], n).astype(object)
-    frame = pd.DataFrame({"city": city, "a": rng.normal(size=n), "b": rng.normal(size=n),
-                          "c": rng.normal(size=n), "y": rng.choice(["no", "yes"], n)})  # fmt: skip
-    path = tmp_path / "t.csv"
-    frame.to_csv(path, index=False)
-    record = MemoryRecord()
-    check(path, record, outcome="y", seal_text="tail_by_order:0.2")
-    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
-    step = cleaning.propose(
-        "to_missing", ["city"], {"values": ["unknown"], "reason": "unknown"}, reason="r", by="a"
-    )
-    FACTS.clear()
-    cleaning.preview(step.id)
-    assert FACTS.computed.get("mcd") == 1 and FACTS.computed.get("isolation_forest") == 1

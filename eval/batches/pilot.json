@@ -1392,7 +1392,20 @@
     "cap_usd": 26,
     "step": 7,
     "state": "planned",
-    "purpose": "repetition 14 again on the same image: it stopped in its first minute, before any model reply and at 0 USD, because the model gateway had reached its usage limit"
+    "purpose": "again, on the version without the rules that guess: repetition 14 stopped in its first minute, before any model reply and at 0 USD, because the model gateway had reached its usage limit"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 16,
+    "seed": 1,
+    "estimate_usd": 23,
+    "cap_usd": 26,
+    "step": 7,
+    "state": "planned",
+    "purpose": "again, after repetition 15 stopped in its sixth minute at 0.40 USD: the platform failed to open a design whose outcome is yes or no and whose rows carry an id"
    }
   ],
   "round_on_one_version": "repetition 3 of the seven LOGOS cases: registered on 2026-12-23 before any of them ran, all on one image, nothing mended between them; earlier repetitions were each on another version and are not pooled with it",
@@ -1402,6 +1415,8 @@
   "two_cases_after_the_review_of_the_tools": "repetition 12 of support2 and the newcomer only: registered on 2026-12-24 before either ran, on one image, after the review of the tools, fewer moves between phases and rehearsals side by side; the newcomer passed at repetition 10 and support2 failed at 11, both reported beside this one, not replaced",
   "two_open_cases_after_one_table": "repetition 10 of support2 and the newcomer only: registered on 2026-12-24 before either ran, on one image, after the data became one current table for every step; the researcher asked for it past the stop rule. The five cases that passed three times were not run again, so their evidence stands on earlier versions; repetition 9 is reported beside this one, not replaced",
   "one_case_on_the_merged_version": "repetition 13 of support2 only: registered on 2026-12-25 before it ran, on an image built from the merged dev; every earlier repetition is reported beside it, not replaced",
-  "one_case_after_the_repeated_columns": "repetition 14 of support2 only: registered on 2026-12-25 before it ran, after repetition 13 showed a fault of the platform's calculation (columns that repeat others left the logistic regression without an answer); repetition 13 stays a failure and is reported beside this one, not replaced"
+  "one_case_after_the_repeated_columns": "repetition 14 of support2 only: registered on 2026-12-25 before it ran, after repetition 13 showed a fault of the platform's calculation (columns that repeat others left the logistic regression without an answer); repetition 13 stays a failure and is reported beside this one, not replaced",
+  "one_case_without_the_rules_that_guess": "repetition 15 of support2 only: registered anew on 2026-12-26 before it ran, on an image of another version than repetition 14 was meant for (the rules by invented thresholds and word lists taken out of the four Workspaces); same case, same person; scored by the rule before and by the rule of 2026-12-26 in eval/metrics.md, which was written before it ran, and both are reported; repetitions 13 and 14 are reported beside it, not replaced",
+  "one_case_after_the_design_that_did_not_open": "repetition 16 of support2 only: registered on 2026-12-26 before it ran, on the version of repetition 15 with that one fault mended; same case, same person, both scoring rules as said for repetition 15, which stays a failure and is reported beside this one, not replaced"
  }
 }

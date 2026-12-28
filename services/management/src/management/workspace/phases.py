@@ -98,7 +98,6 @@ async def preview(
             _progress(plan, record, rows),
             to,
             reasons,
-            plan.added(record),
             plan.finished(record),
         ),
         write=False,
@@ -118,13 +117,12 @@ async def move(
 ) -> dict[str, Any]:
     """Move to ``to`` with a summary of the phase left (``PhasePlan.move``), written on the
     kind's record; a record that moved on since it was read refuses it (``RecordMoved``).
-    ``reasons``: why each minimum condition left open cannot be met, where the plan allows it."""
+    ``reasons``: why each minimum condition left open cannot be met."""
     plan, access = _declared(workspace)
     reached = access(app_state, workspace, actor)
 
     def work(record, rows):
         now = _progress(plan, record, rows)
-        note = plan.back_note(record, now, to) if by.startswith("agent") else ""
         done, entered = plan.move(
             record, now, to, by=by, summary=summary, reason=reason, reasons=reasons,
         )  # fmt: skip
@@ -136,7 +134,7 @@ async def move(
             text for s in plan.summaries(record) if s.number == done.number for text in s.carried
         ]
         return {"from": done.phase, "phase": entered.phase, "carried": carried,
-                "entered": entered.id, **({"note": note} if note else {})}  # fmt: skip
+                "entered": entered.id}  # fmt: skip
 
     moved = await reached.run(work, write=True)
     # what the kind starts once a phase is entered, after the move is written, whoever moved
@@ -252,8 +250,6 @@ def going_on(phase, last: str, at_last=None):
 
 
 class OpenReason(BaseModel):
-    """Why a minimum condition is left open on a move forward: its ``key`` and ``why``."""
-
     key: str
     why: str
 
@@ -282,17 +278,15 @@ def toolkit(context) -> list[ToolSpec]:
         to: str, summary: str, reason: str = "", open_reasons: list[OpenReason] | None = None
     ) -> Result:
         """Propose moving the Workspace to the next phase (``to``: a phase key from your phase
-        text) once the current phase's minimum holds, with a plain summary of what this phase
-        made and what stays open; or back to an earlier phase, with ``reason``. Move only when
-        the next work cannot be done where you are. Go back once for something new (a review, a
-        failed rehearsal, an answer), make every change it asks for, then go straight to the
-        phase that has to run again. The phases are best done in order; one passed over
-        leaves its open conditions as limitations. A move with an integrity condition open is
-        refused. Any other condition you cannot meet may be left open: say why in
-        ``open_reasons``, one per condition: its ``key`` and ``why`` (what was tried and what is
-        missing). The move is made at once and the researcher is told; each condition not met is
-        carried to the handoff as a limitation. The answer gives the work as it stands (``state``):
-        read again only what it leaves out."""
+        text), with a plain summary of what this phase made and what stays open; or back to an
+        earlier phase, with ``reason``. Move only when the next work cannot be done where you are.
+        Go back once for something new (a review, a failed rehearsal, an answer), make every
+        change it asks for, then go straight to the phase that has to run again. Only an integrity
+        condition holds a move; say why any other stays open in ``open_reasons``, one per
+        condition: its ``key`` and ``why`` (what was tried and what is missing). The move is made
+        at once and the researcher is told; each condition not met is carried to the handoff as a
+        limitation. The answer gives the work as it stands (``state``): read again only what it
+        leaves out."""
         try:
             moved = await move(
                 context.app_state, here := await workspace(), actor, to,
@@ -302,8 +296,6 @@ def toolkit(context) -> list[ToolSpec]:
         except (ValueError, RecordMoved) as error:
             raise Refused(str(error)) from error
         said = {"phase": moved["phase"], "carried": moved["carried"]}
-        if "note" in moved:
-            said["note"] = moved["note"]
         reached = _declared(here)[1](context.app_state, here, actor)
         if reached.state is not None:
             nonlocal last_state

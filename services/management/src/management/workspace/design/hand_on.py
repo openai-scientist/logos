@@ -45,7 +45,7 @@ async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) ->
     protocol = Protocol.model_validate(stored["protocol"])
     if lock_hash(protocol) != stored["lock_hash"]:
         raise APIError(
-            409, "LOCK_BROKEN", f"{design.title}: the locked Protocol no longer has its hash"
+            409, "LOCK_BROKEN", f"{design.title} differs from what was locked: lock it again"
         )
     code = service.locked_source(design, protocol)
     if code is None:
@@ -83,7 +83,7 @@ async def family_members(db: AsyncSession, workspace: Workspace, key: str) -> li
     if not members:
         members = [d for d in designs if d.object_id == key and d.family_key is None]
     if not members:
-        raise APIError(404, "NOT_FOUND", "No design of this family in the Workspace")
+        raise APIError(404, "NOT_FOUND", "No such family: the list of designs names each")
     return members
 
 

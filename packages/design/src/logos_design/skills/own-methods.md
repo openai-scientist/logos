@@ -45,18 +45,17 @@ then passes the same rehearsal, so no estimator is needed.
 
 ## Other ways beside the main one
 
-One method is one set of assumptions. With `beside=true` an estimator is run next to the main
-one, in the dry run and on the sealed rows, and read by the same rule: the report then says
-whether the conclusion rests on the choice. A useful one can disagree: it assumes something else
-about the shape of a covariate, the overlap of the groups, the tails of the outcome or how rows
-depend on each other. For an adjusted comparison, matching on the covariates, weighting by the
-chance of being in a group, a forest for the covariates with residuals compared, or a trimmed
-sample are other schools' answers. Say which assumption each one changes.
+One method is one set of assumptions. With `beside=true` an estimator is run next to the main one,
+in the dry run and on the sealed rows, and read by the same rule. A useful one can disagree: it
+assumes something else about the shape of a covariate, the overlap of the groups, the tails of the
+outcome or how rows depend on each other. For an adjusted comparison, matching on the covariates,
+weighting by the chance of being in a group, a forest for the covariates with residuals compared, or
+a trimmed sample are other schools' answers. Say which assumption each one changes.
 
 The rehearsal gives each `missed` and `half_width` with no difference in the rows; where columns are
 held equal, `groups_differ` says whether the way really holds them equal. `finer_pattern` appears
 when the groups go up and down with a held column more often than its curve can: compare rows alike
-on it in narrow steps. `own_spread` keeps the spread of these rows where it goes with an amount. Among the ways that miss
-about 5% in every case and recover a planted difference, the narrower one says more: let it lead,
-unless how the data came about speaks for another, and write why. This choice is made before any
-result, so it is no search for a favourable number.
+on it in narrow steps. `own_spread` keeps the spread of these rows where it goes with an amount.
+Among the ways that miss about 5% in every case and recover a planted difference, the narrower one
+says more: let it lead, unless how the data came about speaks for another, and write why. This
+choice is made before any result, so it is no search for a favourable number.

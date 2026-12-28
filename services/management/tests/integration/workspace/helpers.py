@@ -332,13 +332,13 @@ async def approve_step(harness, client, s, ws: dict, step_id: str, reason=None):
 async def verify(harness: Harness, client: AsyncClient, s, base: str) -> dict:
     """Verify the clean version of the data Workspace whose routes are at ``base`` and let the
     critique that follows it run: what a publication needs (the Verify phase). The result."""
-    from management.workspace.data import critic
     from management.workspace.data.jobs import jobs_of
+    from management.workspace.review import background_of
 
     answer = await client.post(f"{base}/verify", json={}, headers=s.headers)
     assert answer.status_code == 202, answer.text
     await jobs_of(harness.app.state).settle()
-    await critic.critics_of(harness.app.state).settle()
+    await background_of(harness.app.state).settle()
     job = (await client.get(f"{base}/jobs/{answer.json()['data']['id']}")).json()["data"]
     assert job["status"] == "finished", job
     return job["result"]

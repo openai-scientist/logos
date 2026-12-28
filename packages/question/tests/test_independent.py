@@ -2,7 +2,7 @@
 the studies the reviewer expected and the review lacks, and the adjudication of each finding."""
 
 from logos_data.record import MemoryRecord
-from logos_question import independent, phases, review
+from logos_question import independent, phases, studies
 from logos_question.data_view import DataView
 from logos_question.literature.note import PaperNote, note_paper
 from logos_question.objects import (
@@ -33,12 +33,12 @@ def _card(paper, included, criterion="students"):
 def _review():
     """A review that found six papers, kept two, set two aside and left two unscreened."""
     record = MemoryRecord()
-    review.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON)
+    studies.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON)
     papers = [_paper(f"p{n}", doi=f"10.1/{n}") for n in range(1, 7)]
-    review.log_search(record, queries=["work and grades"], found=6, records=papers, errors=[],
+    studies.log_search(record, queries=["work and grades"], found=6, records=papers, errors=[],
                       by=AGENT)  # fmt: skip
     for paper, kept in zip(papers[:4], (True, True, False, False), strict=True):
-        review.screen(record, _card(paper, kept, "students" if kept else "no grades"))
+        studies.screen(record, _card(paper, kept, "students" if kept else "no grades"))
     question = record.append(Question(
         text="Do working hours go with grades?", source="agent", kind="associate",
         family="associate", targets={"exposure": ["hours"], "outcome": ["gpa"]},
@@ -91,9 +91,9 @@ def test_the_screening_agreement_and_each_disagreement_are_counted_by_code():
 
 def test_the_reviewers_word_on_a_paper_set_aside_with_no_card_is_told():
     record = MemoryRecord()
-    review.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON,
+    studies.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON,
                           staged=True)  # fmt: skip
-    review.log_search(record, queries=["work"], found=2, records=[_paper("p1"), _paper("p2")],
+    studies.log_search(record, queries=["work"], found=2, records=[_paper("p1"), _paper("p2")],
                       errors=[], by=AGENT)  # fmt: skip
     for paper in ("p1", "p2"):
         note_paper(record, PaperNote(paper_id=paper, keep=False, reason="it reports no grade",
@@ -120,7 +120,7 @@ def test_a_study_the_reviewer_expected_and_the_review_lacks_is_a_finding_saying_
     found = independent.counted(record, blind, [question.id])
     assert [f.check for f in found] == ["missed_study", "missed_study"]
     assert "never screened" in found[0].text and "no search of the review" in found[1].text
-    assert found[1].subject == review.protocol(record).id
+    assert found[1].subject == studies.protocol(record).id
     assert not any(f.blocking for f in found)  # a fact: the reviewer says when it matters
 
 

@@ -37,6 +37,7 @@ from sklearn.preprocessing import TargetEncoder
 
 from logos_data.fdr import benjamini_hochberg
 from logos_data.objects import (
+    NO_REASON,
     Constraint,
     Feature,
     Learning,
@@ -441,12 +442,8 @@ class Exploration:
         return approved, constraint
 
     def reject_feature(self, feature_id: str, reviewer: str, reason: str) -> Feature:
-        if not reason.strip():
-            raise CleaningError("a rejection needs a reason")
-        feature = self._decide_feature(feature_id)
-        return self._append(
-            _next(feature, state="rejected", reviewer=reviewer, review_reason=reason)
-        )
+        feature, why = self._decide_feature(feature_id), reason.strip() or NO_REASON
+        return self._append(_next(feature, state="rejected", reviewer=reviewer, review_reason=why))
 
     # ---- patterns --------------------------------------------------------------------------
 
@@ -477,10 +474,6 @@ class Exploration:
         absent = self.cleaning.absent(columns)
         if absent:
             raise ExploreRefused("no_column", self.cleaning.no_column(absent[0]))
-        if question is not None and not question.strip().endswith("?"):
-            raise ExploreRefused(
-                "not_a_question", "a candidate question is an open question, ending with '?'"
-            )
         tried = self._challenged(computed.id, challenge, challenge_run, stands)
         strange = unknown(f"{description} {question or ''}", computed.output or {})
         looks = self.record.count(Look)
@@ -571,8 +564,8 @@ class Exploration:
     def _challenged(
         self, run: str, challenge: str | None, by_run: str | None, stands: str | None
     ) -> Run | None:
-        """The run that tried another explanation of a pattern: the agent's own code, another
-        run than the pattern's, and one that read the outcome when the pattern did."""
+        """The run that tried another explanation of a pattern: another run than the
+        pattern's, and one that read the outcome when the pattern did."""
         given = [(challenge or "").strip(), by_run, stands]
         if not any(given):
             return None
@@ -583,11 +576,10 @@ class Exploration:
                 f"is left of the pattern: one of {', '.join(STANDS)}",
             )
         tried = self.run(by_run)
-        if tried.id == run or tried.image in LIBRARY_IMAGES:
+        if tried.id == run:
             raise ExploreRefused(
                 "not_a_challenge",
-                "the challenge rests on a run of your own code, not on the run that found the "
-                "pattern nor on a ready-made method",
+                "the challenge rests on another run than the one that found the pattern",
             )
         if self.reads_outcome(run) and not self.reads_outcome(tried.id):
             raise ExploreRefused(

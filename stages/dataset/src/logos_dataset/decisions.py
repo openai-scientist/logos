@@ -5,16 +5,11 @@ the decision. ``decisions`` lists them, each raised by something measured or quo
 threshold of its own:
 
 - ``timing``: a document says when a column is written down. It is known before the outcome, or not.
-- ``code``: a code or a word for a missing value among a column's values. Approved steps take that
-  very value out, the value is kept with why, or what it is cannot be known, with why. A recoding
-  that names the finding and takes another value decides nothing.
-- ``duplicates``: rows repeat. An approved step drops them, or they are judged real, kept or
-  not to be known, with why.
 - ``class_metric``: the outcome is a class. How to score it, and against which baseline, is settled
   with the shares measured on the exploration rows.
 
-A verification of the recipe as it is now has the last word on a step: a finding it still counts on
-the clean table is not decided by the step that says it treats it.
+A code among the values or repeated rows are findings like the others: classified with them, and
+treated by the steps the researcher approves; what is left is a limitation of the version.
 
 Each is ``open`` or ``decided``. An open one is work for its phase and a limitation of a version
 published without it, never an error of integrity."""
@@ -31,8 +26,7 @@ from logos_data.objects import (
     Step,
     Verification,
 )
-from logos_data.reads import lineage
-from logos_dataset.cleaning import CLASS_METRIC, KEPT_AS_IS, Cleaning, CleaningError
+from logos_dataset.cleaning import CLASS_METRIC, Cleaning, CleaningError
 from logos_dataset.findings import CODE_KINDS
 from logos_dataset.rebuild import recipe_sha256
 from logos_dataset.steps import flag_columns
@@ -58,15 +52,6 @@ def _entry(
         "how": how or "",
         "reason": reason,
     }
-
-
-def drifting(cleaning: Cleaning) -> list[str]:
-    """The columns measured to change along the file, in the order of the findings."""
-    return [
-        f.columns[0]
-        for f in cleaning.findings()
-        if f.kind == "drift" and f.source != "rejected" and f.columns
-    ]
 
 
 def _timing(cleaning: Cleaning) -> list[dict[str, Any]]:
@@ -133,6 +118,16 @@ def treating(finding: Finding, ids: set[str], approved: Iterable[Step]) -> Step 
     return named[0] if named else None
 
 
+def still_present(cleaning: Cleaning) -> set[str]:
+    """The findings the latest verification of the recipe as it is now still counts on the clean
+    table, whatever step names them; empty before one ran on it."""
+    now = recipe_sha256(cleaning.recipe())
+    current = {v.id for v in cleaning.versions() if v.recipe_sha256 == now}
+    ran = [v for v in cleaning.record.items(Verification) if v.clean_version in current]  # type: ignore[attr-defined]
+    held = {c["name"]: c for c in ran[-1].conditions} if ran else {}  # type: ignore[attr-defined]
+    return {i for i, n in (held.get("findings", {}).get("rechecked") or {}).items() if n}
+
+
 def same_code(finding: Finding, findings: Iterable[Finding]) -> Finding | None:
     """The code whose rows are the pile ``finding`` (``floor_ceiling``) reports: a code on the same
     column, held by exactly as many rows. One fact told by two checks: what decides the code
@@ -142,7 +137,7 @@ def same_code(finding: Finding, findings: Iterable[Finding]) -> Finding | None:
     piled = finding.counts.get("n_at_end")
     for f in findings:
         if (
-            f.kind in ("end_code", "zero_at_end")
+            f.kind == "end_code"
             and f.columns[:1] == finding.columns[:1]
             and piled
             and f.counts.get("n_rows") == piled
@@ -158,61 +153,12 @@ def _own(columns: list[str]) -> list[str]:
     return [c for c in columns if c not in flags]
 
 
-def still_present(cleaning: Cleaning) -> set[str]:
-    """The findings the latest verification of the recipe as it is now still counts on the clean
-    table; empty before one ran on it."""
-    now = recipe_sha256(cleaning.recipe())
-    current = {v.id for v in cleaning.versions() if v.recipe_sha256 == now}
-    ran = [v for v in cleaning.record.items(Verification) if v.clean_version in current]  # type: ignore[attr-defined]
-    held = {c["name"]: c for c in ran[-1].conditions} if ran else {}  # type: ignore[attr-defined]
-    return {i for i, n in (held.get("findings", {}).get("rechecked") or {}).items() if n}
-
-
 def _plain(value: Any) -> str:
     """A value as the same text whether it was written 999, 999.0 or "999"."""
     try:
         return f"{float(value):g}"
     except (TypeError, ValueError):
         return str(value).strip().lower()
-
-
-def waiting(cleaning: Cleaning) -> list[dict[str, Any]]:
-    """The decisions on the codes among the values and on the repeated rows."""
-    every = list(cleaning.record.items(Finding))
-    approved = [s for s in cleaning.steps() if s.state == "approved"]
-    keeps = [x for x in cleaning.limitations() if x.kind == KEPT_AS_IS]
-    # a keep made before it named its finding holds for its column
-    unnamed = {c for x in keeps if len(x.based_on) == 1 for c in x.columns}
-    present = still_present(cleaning)
-    out = []
-    for f in cleaning.findings():
-        if f.kind not in (*CODE_KINDS, DUPLICATES) or f.source == "rejected" or not f.columns:
-            continue
-        ids = lineage(f, every)
-        code = f.kind in CODE_KINDS
-        how, reason = None, ""
-        kept = next((x for x in reversed(keeps) if ids & set(x.based_on)), None)
-        step = None if ids & present else treating(f, ids, approved)
-        if step is not None:
-            why = step.params.get("reason")
-            how = step.kind + (f" as {why}" if step.kind == "to_missing" and why else "")
-            reason = step.reason
-        elif kept is not None:
-            how, reason = "kept as it is", kept.text
-        elif code and f.columns[0] in unnamed:
-            how = "kept as it is"
-        elif f.reason and f.status == "unknown":
-            how, reason = "cannot be known", f.reason
-        elif not code and f.status == "signal" and f.reason:
-            # judged real, with why: the repeated rows are cases of their own
-            how, reason = "judged real", f.reason
-        out.append(
-            _entry(
-                "code" if code else "duplicates", "treat", how, reason=reason,
-                columns=f.columns[:1] if code else f.columns, findings=[f.id],
-            )
-        )  # fmt: skip
-    return out
 
 
 def class_profile(cleaning: Cleaning) -> Finding | None:
@@ -270,6 +216,5 @@ def decisions(cleaning: Cleaning) -> list[dict[str, Any]]:
     """Every decision the data calls for, with its state and why."""
     return [
         *_timing(cleaning),
-        *waiting(cleaning),
         *_class_metric(cleaning),
     ]

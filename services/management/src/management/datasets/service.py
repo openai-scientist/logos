@@ -318,9 +318,10 @@ async def _receive(
             version_id, key, filename, summary, stored, file_type="Excel", content_sha256=digest
         )
     key = storage_key(project_id, dataset_id, version_id, extension)
+    which = None
     try:
         if extension == ".zip":
-            summary, inner = await run_in_threadpool(inspect_zip, file, max_bytes)
+            summary, inner, which = await run_in_threadpool(inspect_zip, file, max_bytes)
             file_type = FILE_TYPES[inner]
         else:
             summary = await run_in_threadpool(inspect_by_extension, file, extension)
@@ -334,7 +335,14 @@ async def _receive(
     stored = await store_file(file, store, key)
     digest = await content_hash_of(file, filename)
     return StoredCsv(
-        version_id, key, filename, summary, stored, file_type=file_type, content_sha256=digest
+        version_id,
+        key,
+        filename,
+        summary,
+        stored,
+        file_type=file_type,
+        source_details=which,
+        content_sha256=digest,
     )
 
 

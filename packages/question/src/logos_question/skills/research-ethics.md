@@ -9,8 +9,7 @@ phases: [context, critique]
 
 Answer each from the documents, the columns and the question first, and settle it with what shows it
 (`question_settle`, stop `ethics`, the item's key as the subject). Put to the researcher only what
-the sources leave open and they can know, with your reading first. What nobody confirmed goes on as
-your reading, named as a limitation.
+the sources leave open and they can know.
 
 1. `purpose`: is the data allowed to be used for this purpose? Compare the question with why the
    data was collected and what people consented to. If new data will be collected from people, the

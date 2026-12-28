@@ -19,11 +19,10 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import plain
+from management.workspace import result_files
 from management.workspace.access import open_workspace
 from management.workspace.execution import initiative, service
 from management.workspace.execution.agent import data_readable
-from management.workspace.exposure import study_columns
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
@@ -161,7 +160,7 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
             for a in state.analyses
         ],  # fmt: skip
         "requests": state.requests,
-        # every independent review; a point's ``taken_up_by`` is empty while it is open
+        # every independent review, its points as they stand now
         "reviews": review_rounds(work),
         "asked": [{k: a.get(k) for k in ("moment", "turn_id", "session_id")} for a in state.asked],
         "package": None
@@ -174,14 +173,7 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
 async def _state(request: Request, workspace: Workspace) -> dict[str, Any]:
     async with study_reads(request.app.state, workspace.id) as db:
         state = await service.state_of(db, workspace)
-        view = _view(state, await data_readable(db, state))
-        columns = await study_columns(db, workspace.project_id)
-    # the sentences of the platform, the assistant and the reviewer; what the researcher wrote stays
-    return view | {
-        k: plain.say(view[k], columns=columns)
-        for k in ("reading", "answers", "drafts", "reviews")
-        if k in view
-    }
+        return _view(state, await data_readable(db, state))
 
 
 @router.get("", response_model=ApiResponse[dict[str, Any]])
@@ -313,15 +305,15 @@ async def assemble(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Assemble the research package: the four Workspaces' products by hash, the report, the
-    results, the Protocols, the run functions and the RO-Crate of the runs."""
+    """Assemble the research package: the four Workspaces' products by hash, the cleaned table,
+    the report, the results, the Protocols, the run functions and the RO-Crate of the runs."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
     row = await service.assemble(request.app.state, workspace, body.title,
                                  user_id=principal.user.id)  # fmt: skip
     initiative.go_on(request.app.state, workspace.id, principal.user.id)
     data = row.payload["data"]
     return ok({"object_id": row.object_id, "version": row.version, "stale": data["stale"],
-               "sha256": data["sha256"], "files": sorted(data["files"])})  # fmt: skip
+               "sha256": data["sha256"], "files": service.package_names(data)})  # fmt: skip
 
 
 @router.get("/package/contents", response_model=ApiResponse[dict[str, Any]])
@@ -354,13 +346,18 @@ async def download_package(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Response:
+    """The assembled package, its cleaned table with it, for whoever may read the project."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=False)
     async with study_reads(request.app.state, workspace.id) as reads:
         state = await service.state_of(reads, workspace)
     if state.package is None:
         raise APIError(404, "NOT_FOUND", "No package was assembled yet")
-    return Response(
-        service.zipped(state.package["files"]),
-        media_type="application/zip",
-        headers={"Content-Disposition": 'attachment; filename="research-package.zip"'},
+    if state.package.get("table"):
+        await result_files.delivered(
+            db, principal, project_id, "workspace", workspace.id, "research-package.zip"
+        )
+    return result_files.sent(
+        await service.zipped(request.app.state.file_store, state.package),
+        "application/zip",
+        {"Content-Disposition": 'attachment; filename="research-package.zip"'},
     )

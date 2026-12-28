@@ -35,6 +35,11 @@ class Reader:
         out = re.sub(r"\s+([,.;:)])", r"\1", re.sub(r"[ \t]{2,}", " ", out))
         return out.strip(" ,;")
 
+    def names(self, text: str) -> dict[str, str]:
+        """The names of the known ids that stand in ``text``."""
+        return {i: name for i, name in self.known.items()
+                if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", text)}  # fmt: skip
+
     def texts(self, values: Any) -> list[str]:
         """Each text once, the ones that held nothing but ids left out."""
         return [x for x in dict.fromkeys(self.text(v) for v in values or []) if x]

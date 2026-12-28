@@ -27,7 +27,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from logos_agent import Refused, Result, tool
-from logos_dataset.numbers import NUMBER, unknown
+from logos_dataset.numbers import NUMBER
+
+from management.workspace.show import numbers_not_given
 
 #: the sections of a data Workspace's report in reading order, and what each answers
 SECTIONS = {
@@ -172,9 +174,6 @@ def _cells(source: Mapping[str, Any], overview: Mapping[str, Any]) -> tuple[Any,
 #: comparisons a ``where`` may use beside equality: ``{"change": {">=": 0.3}}``
 _COMPARED = {">=": lambda a, b: a >= b, ">": lambda a, b: a > b, "<=": lambda a, b: a <= b,
              "<": lambda a, b: a < b}  # fmt: skip
-#: the level of an interval, written before it: ``(95%: 0.12 to 0.20)``. A choice of method, not a
-#: number of the data
-LEVEL = re.compile(r"\b95%(?=:)")
 
 
 def _in_row(wanted: Any, row: Mapping[str, Any]) -> Any:
@@ -212,14 +211,16 @@ def _looked_up(sentence: Mapping[str, Any], overview: Mapping[str, Any]) -> dict
             found.append(values)
         else:
             wrong.append(why)
-    read = LEVEL.sub("", text)
-    strange = unknown(read, *found) if found else list(NUMBER.findall(read))
+    rows = [r for a in overview.get("analyses") or [] for r in a.get("rows") or []]
+    # the level its ranges are printed at is said beside any of them
+    levels = {r.get("interval_level") for r in rows if isinstance(r, Mapping)}
+    strange = numbers_not_given(text, levels, *found)
     # a name may hold digits (euribor3m): a number written inside a column's whole name is no
     # number of the sentence; the same number standing alone still is
     names = {str(c["name"]) for c in overview.get("columns") or []}
     inside = [w.strip(".,;:()'\"`") for w in text.split()]
     inside = [w for w in inside if w in names]
-    alone = NUMBER.findall(_without(read, inside))
+    alone = NUMBER.findall(_without(text, inside))
     strange = [n for n in strange if n in alone or not any(n in w for w in inside)]
     made: dict[str, Any] = {"text": text, "from": sources}
     if strange:
@@ -280,7 +281,7 @@ def checked(
 def told(made: Mapping[str, Any] | None, analysis: str, sections: Mapping[str, str]) -> Result:
     """What the study adds up to, as its assistant reads it (``tools``)."""
     if not made:
-        raise Refused("there is nothing to report yet")
+        raise Refused("there is nothing to report yet: go on with the work of this phase")
     if analysis:
         rows = [r for a in made["analyses"] if a["key"] == analysis for r in a["rows"]]
         if not rows:
@@ -353,7 +354,7 @@ def writer(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> A
         if not all(isinstance(v, list) for v in given.values()):
             raise Refused("each section is a list of sentences")
         if not (overview := await read()):
-            raise Refused("there is nothing to report yet")
+            raise Refused("there is nothing to report yet: go on with the work of this phase")
         made = checked(given, notes, overview, sections)
         written = await context.create_object(object_kind=kind_of(kind), data=made)
         repair = json.dumps(made["problems"], ensure_ascii=False)

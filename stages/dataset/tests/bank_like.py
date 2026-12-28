@@ -11,6 +11,7 @@ import pandas as pd
 
 from logos_data.objects import DatasetVersion
 from logos_data.record import MemoryRecord
+from logos_dataset.intake import mismatches, readable_from_bytes
 from logos_dataset.study import check
 
 
@@ -72,3 +73,8 @@ def checked_bank(tmp_path: Path, frame: pd.DataFrame | None = None, name: str = 
     (bank_like() if frame is None else frame).to_csv(path, index=False)
     record = checked_once(path, outcome="y", positive="yes", seal_text="tail_by_order:0.2")
     return record, next(iter(record.items(DatasetVersion)))
+
+
+def reconstructs(intake, data: bytes, file_name: str, header: bool | None = None) -> bool:
+    """Whether a stored Intake gives back every cell of its raw file."""
+    return mismatches(intake, readable_from_bytes(data, file_name, header)) == 0

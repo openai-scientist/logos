@@ -244,16 +244,13 @@ async def test_the_nine_phases_reach_the_handoff(harness: Harness):
             )  # fmt: skip
             assert answer.status_code == 200, answer.text
         nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
-        # a code among the values needs a decision: pdays gets a step, any other is kept with why
         latest = (await client.get(f"{base}/findings")).json()["data"]
-        for f in latest:
-            codes = ("end_code", "missing_word", "zero_at_end")
-            if f["kind"] in codes and f["columns"] != ["pdays"] and f["status"] != "rejected":
-                kept = await client.post(
-                    f"{base}/findings/{f['id']}/keep",
-                    json={"reason": "read it as a code in the analysis"}, headers=s.headers,
-                )  # fmt: skip
-                assert kept.status_code == 200, kept.text
+        other = next(f for f in latest if f["status"] == "signal" and f["columns"] != ["pdays"])
+        kept = await client.post(
+            f"{base}/findings/{other['id']}/keep",
+            json={"reason": "read as it is in the analysis"}, headers=s.headers,
+        )  # fmt: skip
+        assert kept.status_code == 200, kept.text
         await at_phase(harness, ws["id"], "treat")
         await _say(harness, client, s, ws, sess, propose("p1", to_missing(
             "pdays", 999, "not_applicable", answers=[nines["id"]], evidence=[nines["id"]],

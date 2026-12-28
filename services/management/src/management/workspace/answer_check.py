@@ -350,9 +350,9 @@ async def open_text(app_state, workspace_id: UUID) -> str | None:
         lines.append(
             f'- contradiction on "{p.get("question")}" '
             f'(the researcher answered "{p.get("answer")}"): {p.get("text")}.'
-            f" Evidence: {evidence}. Ask the researcher again about the context, "
-            f'showing this evidence, with follows_check="{p.get("check_id")}"; never change '
-            "their answer yourself."
+            f" Evidence: {evidence}. You judge what it changes: a question that puts it "
+            f'to the researcher takes follows_check="{p.get("check_id")}"; what you leave '
+            "as it is, carry as a limitation. Never change their answer yourself."
         )
     for p in standing:
         lines.append(

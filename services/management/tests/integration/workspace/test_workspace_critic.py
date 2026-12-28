@@ -28,6 +28,7 @@ from management.workspace.data.jobs import jobs_of
 from management.workspace.exposure import OPEN
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, core_id, object_id, study_writes
+from management.workspace.review import background_of
 from management.workspace.sandbox import image
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
@@ -136,10 +137,17 @@ async def _assistant_work(harness, ws) -> dict:
     return {"run": run, "finding": finding, "step": step}
 
 
+def _point(call_id, text, evidence, level="minor", **more) -> list:
+    """The critic's call that records one point of the review."""
+    return [function_call("review_point", {
+        "where": "pdays", "text": text, "harm": "The number of calls would be read wrongly.",
+        "evidence": evidence, "level": level, **more}, call_id=call_id)]  # fmt: skip
+
+
 async def _critic_review(harness, client, s, base) -> dict:
     started = await client.post(f"{base}/critique", headers=s.headers)
     assert started.status_code == 202, started.text
-    await critic_module.critics_of(harness.app.state).settle()
+    await background_of(harness.app.state).settle()
     found = (await client.get(f"{base}/critique")).json()["data"]
     assert found is not None
     return found
@@ -181,10 +189,7 @@ async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_fi
             {"output": [assistant_message("Blind analysis done.")], "usage": usage(20, 5)},
         ]  # fmt: skip
         compare = [
-            [function_call("critic_disagree", {
-                "kind": "missed", "text": "The assistant missed the code 999 of pdays.",
-                "critic_evidence": [own], "assistant_evidence": [mine["run"]]},
-                call_id="c2")],
+            _point("c2", "The assistant missed the code 999 of pdays.", [own, mine["run"]]),
             [propose("c3", to_missing("pdays", 999, "not_applicable", answers=[end_code],
                                       reason="999 is a code, not a number of days"))],
             {"output": [assistant_message("Comparison done.")], "usage": usage(30, 4)},
@@ -218,7 +223,7 @@ async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_fi
     assert locked.payload["data"]["findings"][0]["name"] == "ma-dac-biet"
     assert locked.payload["data"]["findings"][0]["evidence"] == [end_code, own]
     first_read = next(
-        r for r in rows if r.kind == "tool.started" and r.payload["tool"] == "critic_disagree"
+        r for r in rows if r.kind == "tool.started" and r.payload["tool"] == "review_point"
     )
     assert locked.seq < first_read.seq
     # it rests on the data and the revision it read, never on the assistant's work
@@ -295,32 +300,23 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
             else run["output"]
         )  # fmt: skip
 
-        def disagree(call_id, text, critic, assistant, kind="step", **more):
-            return [function_call("critic_disagree", {
-                "kind": kind, "text": text, "critic_evidence": critic,
-                "assistant_evidence": assistant, **more}, call_id=call_id)]  # fmt: skip
-
-        stops = {"rule": "provenance", "blocking_purposes": ["predict_or_test"],
-                 "clear_when": "Undo the step."}  # fmt: skip
+        stops = {"rule": "provenance", "clear_when": "Undo the step."}
 
         _critic(
             harness,
             s,
             [
                 [assistant_message("Blind analysis done.")],
-                disagree("open", "The code 999 of pdays is handled wrongly.", [good], [theirs]),
-                disagree("unrep", "The mean income is 1.5.", [bad], [theirs]),
-                disagree("bare", "The assistant is wrong on pdays.", [good], []),
-                disagree("number", "There are 12345 rows off in pdays.", [good], [theirs]),
-                disagree("wrong_side", "The code 999 of pdays.", [theirs], [good]),
+                _point("open", "The code 999 of pdays is handled wrongly.", [good, theirs]),
+                _point("unrep", "The mean income is 1.5.", [bad, theirs]),
+                _point("bare", "The assistant is wrong on pdays.", [good]),
+                _point("number", "There are 12345 rows off in pdays.", [good, theirs]),
+                _point("wrong_side", "The code 999 of pdays.", [theirs]),
                 # the step disputed is the assistant's evidence; a missed problem needs none
-                disagree(
-                    "on_step", "The step on 999 of pdays loses it.", [good], [step["id"]], **stops
-                ),
-                disagree("missed", "The assistant missed 999 in pdays.", [good], [], kind="missed"),
-                disagree(
-                    "no_such", "Something is missed in pdays.", [good], ["nope"], kind="missed"
-                ),
+                _point("on_step", "The step on 999 of pdays loses it.",
+                       [good, step["id"]], **stops),
+                _point("missed", "The assistant missed 999 in pdays.", [good]),
+                _point("no_such", "Something is missed in pdays.", [good, "nope"]),
                 [assistant_message("Comparison done.")],
             ],
         )
@@ -341,11 +337,11 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         # a number no evidence gives is flagged, not a reason to reject
         flagged = judged["There are 12345 rows off in pdays."]
         assert flagged["status"] != "rejected" and flagged["unsourced_numbers"] == ["12345"]
-        assert judged["The code 999 of pdays."]["status"] == "rejected"  # each side cites its own
+        assert judged["The code 999 of pdays."]["status"] == "rejected"  # nothing of its own
         # a change that was measured and approved is traced: a doubt about it stops nothing. Twice
         # one undid the right repair of 840 prices the newcomer had approved
         on_step = judged["The step on 999 of pdays loses it."]
-        assert on_step["status"] == "open" and "rule" not in on_step
+        assert on_step["status"] == "open" and on_step["rule"] is None
         # and it is passed on to the person who approved the change, who decides
         (passed,) = [r.payload for r in await records(harness, ws["id"])
                      if r.payload.get("key", "").startswith("objection:")]  # fmt: skip
@@ -356,7 +352,7 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         told = [r.payload["refusal"] for r in await records(harness, ws["id"])
                 if r.kind == "tool.finished" and r.payload["call_id"] == "no_such"]  # fmt: skip
         assert "nope" in told[0] and step["id"] in told[0]
-        assert "assistant_evidence empty" in told[0]  # a live critic gave its point up here
+        assert "needs none of its ids" in told[0]  # a live critic gave its point up here
         # the critic is not right by default and nothing it said was applied
         assert len(progress["critique_limitations"]) == 6
         assert "The code 999 of pdays is handled wrongly." in progress["critique_limitations"][0]
@@ -365,19 +361,19 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         index = found["critique"]["disagreements"].index(opened)
         decided = await client.post(
             f"{base}/critique/disagreements/{index}/decision",
-            json={"choice": "assistant", "reason": "keep the assistant's way"},
+            json={"answer": "limit", "reason": "only the owner knows"},
             headers=s.headers,
         )
         assert decided.status_code == 200, decided.text
         again = await client.post(
             f"{base}/critique/disagreements/{index}/decision",
-            json={"choice": "critic", "reason": "changed my mind"},
+            json={"answer": "disagree", "reason": "keep the assistant's way"},
             headers=s.headers,
         )
-        assert again.status_code == 409
+        assert again.status_code == 200, again.text  # the latest answer counts
         left = (await _progress(client, base))["critique_limitations"]
-        # the decided difference is gone, the others still wait
-        assert len(left) == 5 and "12345" in left[2]
+        # the researcher's word goes with the point: only its reviewer closes one
+        assert len(left) == 6 and "the researcher disagrees: keep the assistant's way" in left[0]
 
 
 async def _open_lifecycle(harness, client, *, level=None):
@@ -435,7 +431,7 @@ async def test_the_verification_waits_for_the_critic_review_and_another_table_ma
         # not independent, a limitation, and the verification phase may end
         await _job(harness, client, base, await client.post(f"{base}/verify", json={},
                                                             headers=s.headers))  # fmt: skip
-        await critic_module.critics_of(harness.app.state).settle()
+        await background_of(harness.app.state).settle()
         progress = await _progress(client, base)
         assert progress["critique"] == "not_independent"
         assert _phase(progress)["decision"] == "complete"
@@ -482,7 +478,7 @@ async def test_a_verification_starts_the_critique_once_no_step_waits(harness: Ha
         assert await critic_module.begin(*who) == critic_module.UNDECIDED
         await _work(harness, ws, "user", lambda r: service.reject(r, step["id"], "ana", "no"))
         assert await critic_module.begin(*who) is None  # it runs
-        await critic_module.critics_of(harness.app.state).settle()
+        await background_of(harness.app.state).settle()
         assert (await _progress(client, base))["critique"] == "not_independent"  # no critic model
         assert await critic_module.begin(*who) == critic_module.CURRENT
 
@@ -501,7 +497,7 @@ async def test_a_critique_that_fails_again_holds_the_study_no_more(harness: Harn
         for _ in range(2):
             await _job(harness, client, base, await client.post(f"{base}/verify", json={},
                                                                 headers=s.headers))  # fmt: skip
-            await critic_module.critics_of(harness.app.state).settle()
+            await background_of(harness.app.state).settle()
             progress = await _progress(client, base)
             seen.append((progress["critique"], _phase(progress)["decision"]))
             if len(seen) == 1:
@@ -510,7 +506,7 @@ async def test_a_critique_that_fails_again_holds_the_study_no_more(harness: Harn
         # once: the verification is asked again; twice: it goes on, and the label says so
         assert seen == [("failed", "open"), ("unavailable", "complete")]
         assert "No independent review" in progress["critique_limitations"][0]
-        harness.app.state.workspace_critics = critic_module.Critics()  # the server started again
+        harness.app.state.workspace_reviews = None  # the server started again
         assert (await _progress(client, base))["critique"] == "unavailable"
         published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
         assert published.status_code == 201, published.text
@@ -538,11 +534,10 @@ async def test_a_failed_attempt_never_hides_the_review_before_it(harness: Harnes
             f.id for f in service.cleaning(r).findings() if f.source == "library"
             and f.kind not in ("clear", "skipped") and not f.reads_outcome
         ])  # fmt: skip
-        point = {"kind": "missed", "text": doubt, "assistant_evidence": [],
-                 "critic_evidence": [object_id(library[0], UUID(ws["id"]))]}  # fmt: skip
+        cited = [object_id(library[0], UUID(ws["id"]))]
         _critic(harness, s, [
             [assistant_message("Blind analysis done.")],
-            [function_call("critic_disagree", point, call_id="doubt")],
+            _point("doubt", doubt, cited),
             [assistant_message("Comparison done.")],
         ])  # fmt: skip
         await verify(harness, client, s, base)
@@ -558,7 +553,7 @@ async def test_a_failed_attempt_never_hides_the_review_before_it(harness: Harnes
         async def attempt():
             await _job(harness, client, base, await client.post(f"{base}/verify", json={},
                                                                 headers=s.headers))  # fmt: skip
-            await critic_module.critics_of(harness.app.state).settle()
+            await background_of(harness.app.state).settle()
             return (await client.get(f"{base}/critique")).json()["data"]
 
         once = await attempt()
@@ -567,7 +562,7 @@ async def test_a_failed_attempt_never_hides_the_review_before_it(harness: Harnes
         twice = await attempt()
         decided = await client.post(
             f"{base}/critique/disagreements/0/decision",
-            json={"choice": "assistant", "reason": "The codebook names it."}, headers=s.headers,
+            json={"answer": "disagree", "reason": "The codebook names it."}, headers=s.headers,
         )  # fmt: skip
         assert decided.status_code == 200, decided.text
         answered = (await client.get(f"{base}/critique")).json()["data"]
@@ -624,7 +619,7 @@ async def test_the_critique_starts_its_sandbox_again_once_when_docker_loses_a_re
         harness.app.state.workspace_sandbox = lambda: (box, object())
         found = await client.post(f"{base}/critique", headers=s.headers)
         assert found.status_code == 202, found.text
-        await critic_module.critics_of(harness.app.state).settle()
+        await background_of(harness.app.state).settle()
         review = (await client.get(f"{base}/critique")).json()["data"]
     assert review["state"] == state, review
     rows = [
@@ -830,7 +825,7 @@ async def test_the_data_agent_holds_the_tools_that_recheck_the_critique(harness:
         row = await db.get(AgentSession, UUID(sess["id"]))
         held = await db.get(Held, UUID(ws["id"]))
     runtime = await make_runtime(harness.app.state, held, row, row.created_by)
-    assert {"read_review_feedback", "record_finding_recheck"} <= set(runtime.specs)
+    assert {"read_review_feedback", "answer_review"} <= set(runtime.specs)
     # verification starts the data critique: the assistant starts no round of its own
     assert "again" not in inspect.signature(runtime.specs["read_review_feedback"].fn).parameters
 
@@ -856,18 +851,13 @@ async def test_a_critic_may_cite_a_library_finding_and_a_source_document(harness
             r, library[0], "signal", "looked again", by="agent:assistant"
         ))  # fmt: skip
 
-        def disagree(call_id, text, critic, assistant, kind="missed"):
-            return [function_call("critic_disagree", {
-                "kind": kind, "text": text, "critic_evidence": critic,
-                "assistant_evidence": assistant}, call_id=call_id)]  # fmt: skip
-
         _critic(
             harness,
             s,
             [
                 [assistant_message("Blind analysis done.")],
-                disagree("finding", "The assistant missed a problem.", [cited], [cited]),
-                disagree("document", "The codebook says otherwise.", [cited, digest(text)], []),
+                _point("finding", "The assistant missed a problem.", [cited]),
+                _point("document", "The codebook says otherwise.", [cited, digest(text)]),
                 [assistant_message("Comparison done.")],
             ],
         )
@@ -920,29 +910,24 @@ async def test_findings_only_the_seal_or_the_plan_can_close_travel_to_the_handof
         ])  # fmt: skip
         cited = object_id(library[0], UUID(ws["id"]))
 
-        def disagree(call_id, text, rule="provenance"):
-            return [function_call("critic_disagree", {
-                "kind": "missed", "text": text, "critic_evidence": [cited],
-                "assistant_evidence": [], "severity": "high",
-                "blocking_purposes": ["predict_or_test"], "rule": rule,
-                "clear_when": "Record it as a limitation of the handoff.",
-            }, call_id=call_id)]  # fmt: skip
+        def heavy(call_id, text, rule="provenance"):
+            return _point(call_id, text, [cited], "important", rule=rule,
+                          clear_when="Record it as a limitation of the handoff.")  # fmt: skip
 
         _critic(harness, s, [
             [assistant_message("Blind analysis done.")],
-            disagree("holdout", holdout), disagree("dependence", dependence),
-            disagree("doubt", doubt, rule=None),
+            heavy("holdout", holdout), heavy("dependence", dependence),
+            heavy("doubt", doubt, rule=None),
             [assistant_message("Comparison done.")],
         ])  # fmt: skip
         await verify(harness, client, s, base)
         review = (await client.get(f"{base}/critique")).json()["data"]
         assert [d["status"] for d in review["critique"]["disagreements"]] == ["open"] * 3
 
-        # before any recheck the handoff refuses, naming the review the recheck goes to
+        # before any recheck the handoff refuses, naming each point
         refused = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
         assert refused.status_code == 409, refused.text
         assert refused.json()["error"]["code"] == "REVIEW_RECHECK_REQUIRED"
-        assert f"review_id {review['object_id']}, version {review['version']}" in refused.text
         assert dependence in refused.text and doubt not in refused.text
 
         needs = {
@@ -952,14 +937,13 @@ async def test_findings_only_the_seal_or_the_plan_can_close_travel_to_the_handof
             "limitation",
         }
         recheck = {
-            "answers": [{"index": 0, "verdict": "confirmed", "evidence": [cited],
-                         "reason": "It holds.", "needs": needs[0]},
-                     {"index": 1, "verdict": "confirmed", "evidence": [cited],
-                      "reason": "It holds."}],
+            "answers": [{"point": "0", "answer": "limit", "evidence": [cited],
+                         "reason": needs[0]},
+                     {"point": "1", "answer": "limit", "evidence": [cited], "reason": " "}],
         }  # fmt: skip
         s.model = ScriptedModel([
             [function_call("read_review_feedback", {}, call_id="feedback")],
-            [function_call("record_finding_recheck", recheck, call_id="recheck")],
+            [function_call("answer_review", recheck, call_id="recheck")],
             [assistant_message("Both findings travel as limitations.")],
         ])  # fmt: skip
         session = await agent_session(client, s, ws["id"])
@@ -968,20 +952,19 @@ async def test_findings_only_the_seal_or_the_plan_can_close_travel_to_the_handof
         # the assistant read the review and the outcome of its recheck: no row is in either
         shown = json.loads(json.loads(sent(s.model, "feedback"))["review"])
         assert shown["review_id"] == review["object_id"]
-        assert [f["text"] for f in shown["findings"]] == [holdout, dependence, doubt]
-        rechecked = json.loads(json.loads(sent(s.model, "recheck"))["recheck"])
-        assert "refused" not in rechecked
-        first, second = rechecked["recorded"]
-        assert first["carried_as_limitation"] == needs[0] and "needs" in second["next"]
+        assert [f["text"] for f in shown["points"]] == [holdout, dependence, doubt]
+        answered = json.loads(json.loads(sent(s.model, "recheck"))["answered"])
+        assert [r["point"] for r in answered["recorded"]] == ["0"]
+        assert "say why" in answered["refused"]["1"]
 
-        # confirmed with nothing named: it still stops the handoff, saying how to clear it
+        # one with no answer still stops the handoff, saying how to clear it
         blocked = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
-        assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "REVIEW_BLOCKED"
-        assert dependence in blocked.text and holdout not in blocked.text
+        assert blocked.status_code == 409 and dependence in blocked.text
+        assert holdout not in blocked.text
         # the researcher accepts it as a limitation
         accepted = await client.post(
             f"{base}/critique/disagreements/1/decision",
-            json={"choice": "critic", "reason": "Time series data.", "needs": needs[1]},
+            json={"answer": "limit", "reason": needs[1]},
             headers=s.headers,
         )
         assert accepted.status_code == 200, accepted.text

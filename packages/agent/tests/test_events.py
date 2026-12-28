@@ -207,24 +207,6 @@ async def test_a_value_change_whose_evidence_does_not_hold_waits(case):
     assert "evidence" not in record.of_type("approval.requested")[0]
 
 
-@pytest.mark.parametrize(("seconds", "nudged"), [(1.0, True), (10.0, False)])
-async def test_a_fast_approval_is_nudged(seconds, nudged):
-    now = [100.0]
-    ran: list[str] = []
-    rt = make(call_change([]), [change_tool("rows", ran)], clock=lambda: now[0])
-    await collect(rt.stream("drop rows"))
-    now[0] += seconds
-
-    later = await collect(rt.resume_stream(rt.outcome.state, approve=["c1"]))
-
-    assert later[0]["elapsed_ms"] == round(seconds * 1000)
-    nudges = [e for e in later if e["type"] == "nudge.fast_approval"]
-    assert bool(nudges) == nudged
-    if nudged:
-        assert types(later)[:3] == ["approval.decided", "nudge.fast_approval", "tool.started"]
-        assert nudges[0]["role"] == "assistant" and nudges[0]["model"] == "ScriptedModel"
-
-
 async def test_raw_rows_are_withheld_from_events_record_and_log(caplog):
     @tool(reads_outcome=False, changes_data=False, decision=False, words={"rows", "name"})
     def peek(column: str) -> dict:

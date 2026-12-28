@@ -356,11 +356,18 @@ async def test_several_steps_wait_on_one_card_and_each_can_be_left_out(
 
 async def test_the_first_handoff_waits_on_a_card_that_says_what_agreeing_does(harness: Harness):
     async with harness.client() as client:
-        s, ws, _ = await _prepared(harness, client)
+        s, ws, base = await _prepared(harness, client)
         await at_phase(harness, ws["id"], "handoff")
         sess = await agent_session(client, s, ws["id"])
+        ask = {"summary": "Checked data."}
+        s.model.extend([[function_call("data_request_handoff", ask, call_id="early")],
+                        [assistant_message("done")]])  # fmt: skip
+        await turn(harness, client, s, ws["id"], sess["id"])
+        # it would be refused after their yes: told to the assistant, with no card
+        assert "not verified" in _received(s, "early")
+        await verify(harness, client, s, base)
         await _say(harness, client, s, ws, sess, function_call(
-            "data_request_handoff", {"summary": "Checked data."}, call_id="h"))  # fmt: skip
+            "data_request_handoff", ask, call_id="h"))  # fmt: skip
         rows = await records(harness, ws["id"])
     (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
     assert asked["tool"] == "data_request_handoff"
@@ -413,7 +420,7 @@ async def test_a_decision_after_the_verification_reaches_the_version_handed_on(h
     refused as already published."""
     rng = np.random.default_rng(5)
     income = rng.normal(2000, 300, 300).round(0)
-    income[[7, 50]] = [90000, 95000]
+    income[:6] = 9999
     content = pd.DataFrame(
         {"age": rng.integers(18, 80, 300) + 0.5, "income": income,
          "y": np.where(rng.random(300) < 0.3, "yes", "no")}
@@ -441,7 +448,7 @@ async def test_a_decision_after_the_verification_reaches_the_version_handed_on(h
                 if r.object_kind == "data.handoff" and r.kind == "object.committed"
             ]  # fmt: skip
 
-        keep, run, actor = await decide("extreme_values", "error")
+        keep, run, actor = await decide("end_code", "error")
         assert not (await verify(harness, client, s, base))["clean"]
         await run(harness.app.state, UUID(ws["id"]), keep, actor)
         number = await latest_revision(harness, ws)

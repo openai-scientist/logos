@@ -24,3 +24,18 @@ def test_ids_and_counts_pass_the_disclosure_as_one_text():
     made = open_result(SimpleNamespace(scope="strict"), {"steps": [{"id": "s1", "rows": 3}]})
     said = CellDisclosure().check(made.data, allowed=frozenset(made.words))
     assert "s1" in said["result"]
+
+
+def test_a_column_card_shows_how_far_its_numbers_lie_and_how_many_cells_are_numbers():
+    import pandas as pd
+
+    from management.workspace.data.service import _values
+
+    kilos = [float(x) for x in range(50, 71)]
+    card = _values(pd.Series([*kilos, 60_000.0]), 0)  # one weight in grams
+    assert card["quantiles"]["max"] == 60_000 and card["middle_halves_from_median"]["max"] > 1000
+    text = _values(pd.Series([*(str(x) for x in kilos), "about 60"]), 0)
+    assert (text["cells_that_are_numbers"]["n"], text["cells_that_are_numbers"]["of"]) == (21, 22)
+    # most cells the same number: the distance is said to have no measure, never left out
+    flat = _values(pd.Series([0.0] * 20 + [500.0]), 0)
+    assert "no width" in flat["middle_halves_from_median"]

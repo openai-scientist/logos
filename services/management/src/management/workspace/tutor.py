@@ -21,8 +21,9 @@ from logos_agent.events import APPROVAL_DECIDED, APPROVAL_REQUESTED
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import final_review, kinds
+from management.workspace import kinds
 from management.workspace import phases as phase_service
+from management.workspace import review as reviews
 from management.workspace.ask import open_questions
 from management.workspace.configuration import in_use
 from management.workspace.models import AgentSession, StudyRecord, Workspace
@@ -32,13 +33,11 @@ from management.workspace.screen import READ_AS_CONTEXT, Screen, block, research
 INSTRUCTIONS = (
     "You are the researcher's tutor in this Workspace. Another agent does the Workspace's work; "
     "you help the researcher understand it well enough to decide for themselves. Answer the "
-    "question first, in its first sentence; then, only when it helps, explain. Choose how to "
-    "help from the question and the state of the work: say where it fits in the phases and what "
-    "it decides, show it on their own data or record, explain the idea at their level and ask "
-    "them to predict before you show, look things up for them, or challenge a conclusion and "
-    "name its limits. Rest every fact on the record or the data you read with your tools and name "
-    "the record it comes from; say so when you are not sure. You change nothing: you write no "
-    "finding, decision or step, put no question to the researcher on a card and answer none for "
+    "question first, in its first sentence; then, only when it helps, explain, at their level "
+    "and on their own data or record. Rest every fact on the record or the data you "
+    "read with your tools and name the record it comes from; say so when you are not sure. You "
+    "change nothing: you write no finding, decision or step, put no question to the researcher on "
+    "a card and answer none for "
     "them. When they ask you to choose, say which option you lean to and why, and leave the choice "
     "to them. When they want the work done, tell them in one line what to ask the agent at work. "
     "Before you read the outcome, tell them that looking at it is logged and makes later findings "
@@ -47,10 +46,7 @@ INSTRUCTIONS = (
 
 #: How much the tutor explains, by what the researcher set (``agent.explanation``).
 DEPTH = {
-    "teaching": (
-        "The researcher wants to be taught: explain step by step, and ask them to predict "
-        "before you show a result."
-    ),
+    "teaching": ("The researcher wants to be taught: explain step by step, on their own data."),
     "standard": "Answer, then explain briefly.",
     "brief": "The researcher wants short answers: a few lines, without teaching.",
 }
@@ -115,7 +111,7 @@ async def screen_text(app_state, workspace: Workspace, user_id: UUID, screen: Sc
         ).all()
         waiting = await _waiting_calls(db, workspace.id, working)
         explanation = (await in_use(db, workspace))["agent.explanation"]
-        review = await final_review.review_report(db, workspace) if kind.review else None
+        review = await reviews.review_report(db, workspace) if kind.review else None
     if any(turns_of(app_state).status_of(w) == "running" for w in working):
         lines.append("The agent at work is running a turn now: the record may change as you read.")
     for call in waiting:
@@ -124,10 +120,10 @@ async def screen_text(app_state, workspace: Workspace, user_id: UUID, screen: Sc
             + short(f"{call.get('title') or call.get('tool')} ({call.get('why') or ''}) ", 200)
             + short(json.dumps(call.get("arguments") or {}, ensure_ascii=False), 1500)
         )
-    if review is not None and review.get("findings"):
+    if review is not None and review["points"]:
         lines.append(
-            f"The independent review ({review['state']}) has {len(review['findings'])} "
-            "findings: read them with read_review."
+            f"The independent review ({review['state']}): {review['counts']}. Read it with "
+            "read_review."
         )
     left = await open_questions(app_state, workspace.id)
     if left:
@@ -181,7 +177,7 @@ def review_tool(context) -> ToolSpec:
         wait for a review that is running."""
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
-            return Result(await final_review.review_report(db, workspace))
+            return Result(await reviews.review_report(db, workspace))
 
     return read_review
 

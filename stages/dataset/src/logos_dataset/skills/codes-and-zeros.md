@@ -1,6 +1,6 @@
 ---
 name: codes-and-zeros
-when: When a finding names a 0, a value such as 999, -1 or 98 at an end of a column, or a word such as "unknown".
+when: When a finding or the card of a column shows a 0, a value such as 999, -1 or 98 at an end of a column, or a word such as "unknown".
 stages: data
 phases: [survey, diagnose]
 ---
@@ -8,10 +8,10 @@ phases: [survey, diagnose]
 # A code or a value
 
 Code measures where a value stands (at an end of the column, far from the rest, a run of nines)
-and how many rows hold it. It never decides what the value means. Each such finding carries at
-least two readings, for you to weigh with your own run on the rows.
+and how many rows hold it. It never decides what the value means. A 0 is flagged by no check: the
+card of each column (`data_columns`) counts its zeros, and you say where a 0 cannot be an amount.
 
-## Always give both readings
+## What it can be
 
 - `999`, `-1`, `98`: a code for "not asked", "refused", "don't know" or "not applicable"; or a
   real value (999 visits is impossible, 999 grams is not).
@@ -25,8 +25,8 @@ least two readings, for you to weigh with your own run on the rows.
 1. Look for the codebook, the questionnaire or the catalogue page: a value label or a skip rule
    settles it. Quote it; the quote makes the finding sourced.
 2. Read what the column measures: can it be 0? Can it reach 999?
-3. If neither answers, tell the researcher which reading you take, why, and what the other would
-   change (a mean with 999 read as a number moves toward it), and ask if yours is right.
+3. If neither answers, say which reading you take, why, and what the other would change (a mean
+   with 999 read as a number moves toward it).
 4. Never choose by the share of rows: many zeros are often real zeros, a rare 999 is often a code,
    but "often" is no answer for this column.
 

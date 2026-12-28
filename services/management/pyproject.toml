@@ -172,7 +172,7 @@ source_modules = [
     "management.workspace.drawn",
     "management.workspace.evidence",
     "management.workspace.exposure",
-    "management.workspace.final_review",
+    "management.workspace.review",
     "management.workspace.guard",
     "management.workspace.intake",
     "management.workspace.kinds",

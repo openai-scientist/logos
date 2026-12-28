@@ -75,7 +75,7 @@ def _texts(items) -> str:
     return json.dumps(list(items), ensure_ascii=False, default=str)
 
 
-async def test_the_plan_is_shown_and_a_step_is_done_when_its_tool_runs():
+async def test_the_plan_is_shown_once_and_a_tool_that_ran_marks_no_step_done():
     steps = [
         {"task": "count group a", "why": "size it", "needs_decision": False, "tool": "count_rows"},
         {"task": "fix types", "why": "clean", "needs_decision": True, "tool": "retype"},
@@ -91,11 +91,9 @@ async def test_the_plan_is_shown_and_a_step_is_done_when_its_tool_runs():
     rt = make(model, record)
     assert PLAN in [t.name for t in rt.agent.tools]
     await rt.run("go")
-    shown, done = record.of_type("plan.updated")
-    assert [s["state"] for s in shown["steps"]] == ["pending", "pending"]
+    (shown,) = record.of_type("plan.updated")
     assert shown["steps"][1]["needs_decision"] is True
-    assert [s["state"] for s in done["steps"]] == ["done", "pending"]
-    assert rt.plan[0]["state"] == "done"
+    assert not any("state" in s for s in shown["steps"])
     # showing the plan is no run of code: it never shows as a (failed) sandbox command
     assert not [e for e in record.entries if e.get("tool") == PLAN]
 

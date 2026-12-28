@@ -212,10 +212,11 @@ def test_a_data_limit_on_predictors_is_run_by_code_without_them():
     data = p.data.model_copy(update={"limitations": [
         DataLimit(id="L1", kind="finding", text="codes unknown", columns=[dropped]),
     ]})  # fmt: skip
-    fork = Fork(id="limit:L1", name="Without the limit L1", change="x", why="x",
+    fork = Fork(id="limit:L1", name="Without the limit L1", change="Repeat it without a.", why="x",
                 source="limitation")  # fmt: skip
     (variant,) = variants(p.model_copy(update={"forks": [fork], "data": data}))
     assert variant.kind == "run" and variant.drop == (dropped,)
+    assert variant.name == "Repeat it without a"  # a plan locked before named it by the limit's id
     plan = {"features": list(p.features), "configs": [{"id": "C1", "columns": [kept, dropped]}]}
     ran = plan_of(p, variant, plan)
     assert dropped not in ran["features"] and kept in ran["features"]

@@ -14,7 +14,7 @@ from agents.testing import ScriptedModel, assistant_message
 from httpx import ASGITransport, AsyncClient
 from logos_agent import Role
 from logos_data.objects import Finding
-from logos_dataset.intake import build_intake, reconstructs
+from logos_dataset.intake import build_intake, mismatches, readable_from_bytes
 from logos_dataset.rebuild import rebuild_table_elsewhere
 from sqlalchemy import select
 
@@ -22,12 +22,13 @@ from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.main import create_app
 from management.workspace import objects, products, runs
-from management.workspace.data import critic, lifecycle
+from management.workspace.data import lifecycle
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.store import WorkspaceRecord, flush
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 from management.workspace.question import store as question_store
 from management.workspace.record import Actor, study_writes
+from management.workspace.review import background_of
 from tests.helpers.audit import audit_events
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import ORIGIN, Harness
@@ -131,7 +132,7 @@ async def _verified(harness, client, s, ws: dict) -> None:
     answer = await client.post(f"{base}/verify", json={}, headers=s.headers)
     if answer.status_code == 202:
         await jobs_of(harness.app.state).settle()
-        await critic.critics_of(harness.app.state).settle()
+        await background_of(harness.app.state).settle()
 
 
 async def _publish(harness, client, s, ws: dict, number: int):
@@ -237,16 +238,16 @@ async def test_an_upload_gets_an_intake_that_keeps_every_cell_and_gives_back_the
         assert intake["parent_version_id"] == raw["id"]
         assert intake["version_number"] == 1 and intake["status"] == "active"
         details = intake["source"]
-        assert details["types"]["score"] == "integer"
-        # "N/A" is a missing value as files write it; only "1,5" could not be read
-        assert details["unreadable_by_column"] == {"score": 1}
-        assert details["missing_word_cells"] == 1
+        # "N/A" and "1,5" are no numbers: the column stays as written, no cell is emptied
+        assert details["types"]["score"] in ("text", "categorical")
+        assert details["unreadable_by_column"] == {}
+        assert details["missing_word_cells"] == 0
         # the same typing again gives the recorded table: it gives back every cell of the file
         built = build_intake(SCORES, "scores.csv")
         assert built.output_sha256 == intake["output_sha256"]
-        assert reconstructs(built, SCORES, "scores.csv")
-        assert built.missing("score") == 1  # the one empty cell; the two unread texts are not
-        assert {e["text"] for e in built.exceptions} == {"007", "1,5", "N/A"}
+        assert mismatches(built, readable_from_bytes(SCORES, "scores.csv")) == 0
+        assert built.missing("score") == 1  # the one empty cell
+        assert built.exceptions == []
         # an intake is no file: it is neither downloaded nor previewed
         base = f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions/{intake['id']}"
         for path in ("download", "preview"):
@@ -280,7 +281,7 @@ async def test_a_published_version_downloads_as_its_clean_table_and_the_delivery
         assert answer.status_code == 200, answer.text
         assert hashlib.sha256(answer.content).hexdigest() == published["sha256"]
         table = pd.read_parquet(io.BytesIO(answer.content))
-        assert table["score"].tolist()[:3] == [10, 12, 7]
+        assert table["score"].tolist()[:3] == ["10", "12", "007"]
         (event,) = [
             e
             for e in await audit_events(harness, "data.delivered")
@@ -399,17 +400,8 @@ async def test_a_workspace_opens_from_an_intake_or_a_published_version_never_fro
         assert body["seal_suggestion"]["suggested"] is True and body["warnings"] == []
         again = await _open(client, s, ws, intake["id"])
         assert again.json()["error"]["code"] == "WORKSPACE_ALREADY_OPENED"
-        # the cell the Intake could not read is empty in its table ("007" is read as 7, "N/A" is a
-        # missing value)
         await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
-        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
-        lost = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
-        assert [(f["columns"], f["counts"]["n_minority"]) for f in lost] == [(["score"], 1)]
-        # the seal reads the table again: the same data version, so the finding stands
         await _job(harness, client, s, ws, "seal", {"method": "random", "fraction": 0.2})
-        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
-        still = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
-        assert [f["id"] for f in still] == [f["id"] for f in lost]
 
         explore = await _opened(client, s, intake["id"], name="Explore")
         published = await _published(harness, client, s, explore, 1)

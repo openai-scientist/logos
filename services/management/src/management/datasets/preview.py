@@ -25,8 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pyreadstat
-from logos_contract.delimited import delimiter_of
-from logos_dataset.layers import column_names, encoding_of
+from logos_dataset.layers import column_names, delimiter_of, encoding_of
 
 from management.core.errors import APIError
 from management.datasets.table_inspection import (
@@ -156,7 +155,7 @@ def _text_rows(
         # Cut at a line end so no character is split; the last row may still be partial.
         buffer = buffer[: buffer.rfind(b"\n") + 1]
     text = buffer.decode(encoding_of(buffer), errors="replace")
-    delimiter = delimiter_of(text.partition("\n")[0], f"data{extension}")
+    delimiter = delimiter_of(text, extension)
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     header = next(reader, [])
     rows = [row for row in reader if row]

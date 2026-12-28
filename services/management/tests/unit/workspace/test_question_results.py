@@ -4,7 +4,7 @@ highest importance reaches the first screen, and the numbers name their cells.""
 from __future__ import annotations
 
 from logos_question import phases as core_phases
-from logos_question import review
+from logos_question import studies
 
 from management.workspace import guard
 from management.workspace.question import results
@@ -48,7 +48,7 @@ def test_a_read_of_the_record_failing_leaves_the_rest(monkeypatch):
     def broken(record):
         raise ValueError("no such paper")
 
-    monkeypatch.setattr(review, "prisma", broken)
+    monkeypatch.setattr(studies, "prisma", broken)
     monkeypatch.setattr(core_phases, "critique_of", broken)
     made = _made()
     failed = [f["what"] for f in made["overview"]["failed"]]

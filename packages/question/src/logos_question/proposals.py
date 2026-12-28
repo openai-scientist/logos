@@ -6,14 +6,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_data.objects import NO_REASON
 from logos_data.record import StudyRecord
 from logos_question import (
     cards,
     framing,
     hypothesis_candidates,
     independent,
-    review,
     rules,
+    studies,
     synthesis,
 )
 from logos_question.data_view import DataView, evidence_ids
@@ -107,7 +108,7 @@ def choose(
             reason=reason,
             by=by,
             approval_key=approval_key,
-            based_on=(*review.corpus_basis(record), *(gap.id for gap in synthesis.gaps(record))),
+            based_on=(*studies.corpus_basis(record), *(gap.id for gap in synthesis.gaps(record))),
         )
     )
     for other, why in (why_not or {}).items():
@@ -215,14 +216,12 @@ def withdraw_question(record: StudyRecord, question_id: str, reason: str, by: st
         raise ValueError("the chosen main question is not taken back: choose another one first")
     if old.source != "agent":
         raise ValueError(f"{question_id} is the researcher's question: only they take it back")
-    if not reason.strip():
-        raise ValueError("say why the question is taken back (reason)")
     return record.append(  # type: ignore[return-value]
         Decision(
             stop=rules.QUESTION_WITHDRAWN,
             subject=question_id,
             choice="withdrawn",
-            reason=reason,
+            reason=reason.strip() or NO_REASON,
             by=by,
         )
     )
@@ -339,14 +338,12 @@ def withdraw_hypothesis(record: StudyRecord, hypothesis_id: str, reason: str, by
     held = {h.id for h in hypotheses(record)}
     if hypothesis_id not in held:
         raise ValueError(f"{hypothesis_id} is not a current hypothesis: one of {sorted(held)}")
-    if not reason.strip():
-        raise ValueError("say why the hypothesis is withdrawn (reason)")
     return record.append(  # type: ignore[return-value]
         Decision(
             stop=framing.HYPOTHESIS_WITHDRAWN,
             subject=hypothesis_id,
             choice="withdrawn",
-            reason=reason,
+            reason=reason.strip() or NO_REASON,
             by=by,
         )
     )

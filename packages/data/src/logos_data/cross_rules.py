@@ -356,7 +356,8 @@ def cross_rule_candidates(
     p: Params | None = None,
 ) -> list[dict[str, Any]]:
     """The candidate rules of the table, sorted by family and then by how rarely the rule breaks;
-    at most ``max_per_family`` of each family. The sizes of the search are those of ``p``."""
+    at most ``max_per_family`` of each family, each saying how many its family holds
+    (``of_family``). The sizes of the search are those of ``p``."""
     p = p or Params()
     if ordinal_max_levels is None:
         ordinal_max_levels = p.ordinal_max_levels
@@ -409,10 +410,11 @@ def cross_rule_candidates(
             str(r["params"]),
         )
     )
-    kept: list[dict[str, Any]] = []
-    per_family: dict[str, int] = {}
+    of: dict[str, list[dict[str, Any]]] = {}
     for rule in found:
-        if per_family.get(rule["family"], 0) < max_per_family:
-            per_family[rule["family"]] = per_family.get(rule["family"], 0) + 1
-            kept.append(rule)
-    return kept
+        of.setdefault(rule["family"], []).append(rule)
+    return [
+        {**rule, "of_family": len(rules)}
+        for rules in of.values()
+        for rule in rules[:max_per_family]
+    ]

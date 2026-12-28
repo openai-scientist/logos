@@ -93,7 +93,7 @@ class Study:
             return {"id": "j1", "status": "queued"}
         elif route == "/execution/package":  # the review works on after the connection dropped
             critic = {"turn_id": "c1", "role": "critic"}
-            self.write("execution.review_asked", {}, asked)
+            self.write("final_review.started", {}, asked)
             self.write("turn.started", critic, "c1")
             self.later = [("agent.reasoning", critic, "c1"), ("turn.finished", critic, "c1"),
                           ("object.committed", {}, asked)]  # fmt: skip

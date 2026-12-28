@@ -27,6 +27,7 @@ from logos_question.objects import (
     CausalSketch,
     Challenge,
     ChallengeCheck,
+    Critique,
     DataHandoffRef,
     Decision,
     EvidenceComparison,
@@ -40,6 +41,7 @@ from logos_question.objects import (
     Protocol,
     Purpose,
     Question,
+    Resolution,
     ScreeningDecision,
     SearchRun,
     SourceCard,
@@ -83,7 +85,7 @@ def object_kind(item: Stored) -> str:
 #: that data: this version gets its own.
 WORK = (
     CausalSketch, Challenge, ChallengeCheck, Decision, Hypothesis, HypothesisCandidate, Look,
-    Purpose, Question,
+    Purpose, Question, Resolution,
 )  # fmt: skip
 #: What goes on with it, unless the new Run chose its own sources.
 LITERATURE = (
@@ -96,10 +98,17 @@ def _carried(rows, selected_only: bool) -> list[StudyRecord]:
     """The rows of the work before a new Data link that go on in its Run. A request to the data
     stage, and the order of the rows a person verified, are of the version before."""
     kinds_ = WORK if selected_only else (*WORK, *LITERATURE)
-    held = ((r, parse(r.payload[CORE])) for r in rows if CORE in (r.payload or {}))
-    return [r for r, item in held
-            if isinstance(item, kinds_)
-            and getattr(item, "stop", "") not in (REQUEST_BACK, data_view.ROW_ORDER)]  # fmt: skip
+    out, on = [], set()
+    for r, item in ((r, parse(r.payload[CORE])) for r in rows if CORE in (r.payload or {})):
+        # the first reading of the review is of the questions, so it goes on with them; one that
+        # went on from a review left behind does not
+        if isinstance(item, kinds_) or (
+            isinstance(item, Critique) and item.early and item.goes_on in {None, *on}
+        ):
+            if getattr(item, "stop", "") not in (REQUEST_BACK, data_view.ROW_ORDER):
+                out.append(r)
+                on.add(item.id)
+    return out
 
 
 class QuestionRecord(MemoryRecord):
@@ -488,7 +497,7 @@ async def approved_card(
     cause = CAUSATION.get()
     started = await db.get(StudyRecord, cause) if cause else None
     if started is None or started.workspace_id != workspace.id:
-        raise Refused("This decision needs a researcher approval card.")
+        raise Refused(f"The researcher approves this on its card: call {tool_name} again.")
     call_id = started.payload.get("call_id")
     rows = list(
         await db.scalars(
@@ -509,7 +518,7 @@ async def approved_card(
     )
     latest = next((r for r in reversed(rows) if r.kind == "approval.decided"), None)
     if previewed is None or latest is None or latest.payload.get("decision") != "approved":
-        raise Refused("This decision needs a researcher approval of its preview.")
+        raise Refused(f"Its card was not approved with a preview: call {tool_name} again.")
     return str(previewed.id), previewed.payload["preview"]
 
 

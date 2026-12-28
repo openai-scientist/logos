@@ -77,8 +77,9 @@ The null must remove exactly what the claim says is there:
 ## Reading the result
 
 - `null_p` above about 0.05: no evidence of structure. Say so; no structure is a result.
-- Stability (share of resamples beyond the null bar, or a cluster's Jaccard) under about 0.6:
-  the pattern depends on which rows happened to be drawn. Do not record it as a group.
+- Stability (share of resamples beyond the null bar, or a cluster's Jaccard): how little the
+  pattern depends on which rows happened to be drawn. Record the pattern with its stability; a low
+  one is said beside it, and nothing rests on it alone.
 - A large lift or a strong subgroup on few rows is fragile; read its row count first.
 - Many methods tried on one table: later p values pay for all of them. The record counts the
   looks; say how many you tried.
@@ -114,8 +115,7 @@ give the same numbers, choose the explanation that fits this data best, and test
 - The cut made it: look at the shape over the whole range, not at one bin.
 - A few rows or one group carry it: leave them out and look again.
 
-Run it with your own code on `clean_exploration.csv`, the rows after your approved steps
-(`exploration.csv` holds them as uploaded). Report the size of the difference before and after
+Run it with your own code on `clean_exploration.csv`. Report the size of the difference before and after
 with its interval, not only a p value. Then write what came out in `challenge` and what is left
 of the pattern in `stands`. When the test opens a question (the gap differs between groups, the
 two explanations never overlap), run the test that question asks for. A pattern that fell is
@@ -123,9 +123,8 @@ worth as much to the next stage as one that held. Running the same computation a
 
 ## Recording
 
-`data_pattern` with the run, the columns, the rows, the question it raises and what it is worth
-(`assess`). It goes to the next stage as a candidate question, never as a finding of fact. A
-pattern left `pending` goes on as one no one judged.
+A pattern (`data_pattern`) goes to the next stage as a candidate question, never as a finding of
+fact; one left `pending` goes on as one no one judged.
 
 Sources: Hennig 2007, Computational Statistics and Data Analysis 52(1); Liu et al. 2008,
 "Statistical significance of clustering for high-dimension, low-sample size data", JASA

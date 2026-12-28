@@ -5,7 +5,7 @@ The layers, in order:
 
 - ``structure``: what the table holds (rows, columns, the kind of each column, the unit);
 - ``columns``: one column at a time, the chart its kind calls for;
-- ``quality``: empty cells, words and codes that stand for a missing value, far values;
+- ``quality``: empty cells, words and codes that stand for a missing value;
 - ``relations``: how the columns other than the outcome move together;
 - ``outcome``: how each column relates to the outcome, behind the gate;
 - ``multivariate``: the shape of all numeric columns together (principal components, clusters);
@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -240,16 +240,10 @@ def _hits_on(findings: list[Finding], column: str) -> list[Finding]:
     return [f for f in _hits(findings) if f.columns and f.columns[0] == column]
 
 
-def _far_count(f: Finding) -> int:
-    return int(f.counts.get("n_apart") or f.counts.get("n_beyond") or 0)
-
-
 def _score(findings: list[Finding], column: str, p: Params | None = None) -> int:
     p = p or Params()
     score = 0
     for f in _hits_on(findings, column):
-        if f.kind == "extreme_values" and not _far_count(f):
-            continue
         score += dict(p.chart_weights).get(f.kind, 0)
     return score
 
@@ -405,8 +399,8 @@ def _numeric_item(
     )
     see = (
         f"Half of the {len(x):,} values of {column} lie between {box['q1']:.4g} and "
-        f"{box['q3']:.4g}, around a median of {box['median']:.4g}; {beyond:,} lie beyond the "
-        "whiskers."
+        f"{box['q3']:.4g}, around a median of {box['median']:.4g}; the smallest is "
+        f"{x.min():.4g}, the largest {x.max():.4g}, and {beyond:,} lie beyond the whiskers."
     )
     if found:
         see += " " + _seen(found)
@@ -520,9 +514,8 @@ def _quality(view: View, findings: list[Finding]) -> Item:
     }
     codes: Counter[str] = Counter()
     for f in _hits(findings):
-        if f.kind in ("end_code", "zero_at_end"):
+        if f.kind == "end_code":
             codes[f.columns[0]] += int(f.counts.get("n_rows") or 0)
-    far = {f.columns[0]: _far_count(f) for f in _hits(findings) if f.kind == "extreme_values"}
     rows: list[tuple[str, str, int]] = []
     for column in view.features:
         empty = int(view.typed[column].isna().sum())
@@ -530,14 +523,13 @@ def _quality(view: View, findings: list[Finding]) -> Item:
             ("empty", empty),
             ("word for a missing value", words.get(column, 0)),
             ("code at an end", codes.get(column, 0)),
-            ("far value", far.get(column, 0)),
         ):
             if value:
                 rows.append((column, kind, value))
     totals = Counter()
     for column, _, value in rows:
         totals[column] += value
-    order = sorted(totals, key=lambda c: (-totals[c], view.features.index(c)))[:20]
+    order = sorted(totals, key=lambda c: (-totals[c], view.features.index(c)))
     records = [{"label": c, "kind": k, "count": v} for c in order for col, k, v in rows if col == c]
     duplicates = next((f for f in _hits(findings) if f.kind == "exact_duplicates"), None)
     notes = []
@@ -545,7 +537,7 @@ def _quality(view: View, findings: list[Finding]) -> Item:
         notes.append(f"{count(duplicates.counts.get('n_duplicates'))} rows repeat an earlier row")
     if not records:
         records = [{"label": c, "kind": "empty", "count": 0} for c in view.features]
-        notes.append("no empty cell, no word or code for a missing value, no far value")
+        notes.append("no empty cell, no word or code for a missing value")
     title = "Cells to look at before any analysis"
     spec = charts.bars(
         title,
@@ -557,7 +549,7 @@ def _quality(view: View, findings: list[Finding]) -> Item:
         color="kind",
         notes=notes,
     )
-    looked = ("missing_word", "end_code", "zero_at_end", "extreme_values", "exact_duplicates")
+    looked = ("missing_word", "end_code", "exact_duplicates")
     found = [f for f in _hits(findings) if f.kind in looked]
     if totals:
         worst = order[0]
@@ -567,7 +559,7 @@ def _quality(view: View, findings: list[Finding]) -> Item:
         )
     else:
         see = f"None of the {len(view.features)} columns holds an empty cell, a word or a code for"
-        see += " a missing value, or a far value."
+        see += " a missing value."
     if duplicates:
         see += " " + explain.finding(duplicates).see
     why = (
@@ -576,8 +568,8 @@ def _quality(view: View, findings: list[Finding]) -> Item:
         "each needs a decision from a document or a person first."
     )
     method = (
-        "Per column: empty cells (declared missing codes included), words for a missing value, "
-        "codes at an end of the range, and far values, from the check suite."
+        "Per column: empty cells (declared missing codes included), words for a missing value and "
+        "codes at an end of the range, from the check suite."
     )
     return _item("quality", "stacked_bars", title, list(order), spec, n, see, why, method, found)
 
@@ -628,8 +620,10 @@ def _relations(view: View, findings: list[Finding], p: Params | None = None) -> 
     p = p or Params()
     n = len(view.raw)
     numeric = [c for c in view.numeric if np.nanstd(view.typed[c].to_numpy(float)) > 0]
+    of = len(numeric)
     numeric = _ranked(view, findings, numeric, p)[: p.max_pairs_columns]
     categorical = [c for c in view.categorical if view.typed[c].nunique() <= p.max_levels]
+    levels_of = len(categorical)
     categorical = _ranked(view, findings, categorical, p)[: p.max_pairs_columns]
     items: list[Item] = []
     pairs: list[tuple[float, str, str, str]] = []
@@ -661,6 +655,7 @@ def _relations(view: View, findings: list[Finding], p: Params | None = None) -> 
             if strong
             else "No pair could be compared."
         )
+        see += _left_out(len(numeric), of, "numeric")
         found = [f for f in _hits(findings) if f.kind == "linear_combination"]
         if found:
             see += " " + _seen(found)
@@ -671,7 +666,7 @@ def _relations(view: View, findings: list[Finding], p: Params | None = None) -> 
         )
         method = (
             "Spearman rank correlation of each pair of numeric columns, on the rows where both are "
-            f"filled; at most {p.max_pairs_columns} columns, those with findings first."
+            "filled; the columns with findings first."
         )
         items.append(_item("relations", "matrix", title, numeric, spec, n, see, why, method, found))
     coded = {c: _codes(_labels(view, c)) for c in categorical}
@@ -684,8 +679,16 @@ def _relations(view: View, findings: list[Finding], p: Params | None = None) -> 
             )
     if pairs:
         strength, a, b, kind = max(pairs, key=lambda t: t[0])
-        items.append(_pair_item(view, a, b, kind, strength, p))
+        item = _pair_item(view, a, b, kind, strength, p)
+        see = item.explanation.see + _left_out(len(categorical), levels_of, "categorical")
+        item.explanation = replace(item.explanation, see=see)
+        items.append(item)
     return items
+
+
+def _left_out(read: int, of: int, kind: str) -> str:
+    """What a chart of the first ``read`` of ``of`` columns says of the others."""
+    return "" if read == of else f" Read on {read} of the {of} {kind} columns."
 
 
 def _pair_item(
@@ -845,6 +848,7 @@ def _hopkins(z: np.ndarray, rows: int, seed: int = 0) -> float:
 def _multivariate(view: View, findings: list[Finding], p: Params | None = None) -> list[Item]:
     p = p or Params()
     numeric = [c for c in view.numeric if np.nanstd(view.typed[c].to_numpy(float)) > 0]
+    of = len(numeric)
     numeric = _ranked(view, findings, numeric, p)[: p.max_pairs_columns]
     if len(numeric) < 3:
         return []
@@ -868,7 +872,7 @@ def _multivariate(view: View, findings: list[Finding], p: Params | None = None) 
     see = (
         f"{for_80} of {len(numeric)} directions hold 80% of the spread of the numeric columns; the "
         f"first holds {share(shares[0])}."
-    )
+    ) + _left_out(len(numeric), of, "numeric")
     why = (
         "Few directions mean the columns repeat each other: the table holds less independent "
         "information than its width suggests."
@@ -937,23 +941,24 @@ def _time_and_groups(
     p = p or Params()
     n = len(view.raw)
     items: list[Item] = []
-    drifting = sorted(
-        (f for f in _hits(findings) if f.kind == "drift" and f.columns[0] in view.numeric),
-        key=lambda f: -float(f.statistics.get("value") or 0),
-    )[: p.drawn_series]
-    if drifting:
-        order, how = _order(view)
-        blocks = np.array_split(order, p.order_blocks)
-        records = []
-        for f in drifting:
-            values = view.typed[f.columns[0]].to_numpy(float)
-            mean, sd = np.nanmean(values), np.nanstd(values)
-            for i, block in enumerate(blocks):
-                part = values[block]
-                if sd > 0 and np.isfinite(part).any():
-                    records.append(
-                        {"series": f.columns[0], "x": i + 1, "y": (np.nanmean(part) - mean) / sd}
-                    )
+    order, how = _order(view)
+    blocks = np.array_split(order, p.order_blocks)
+    along: dict[str, list[dict[str, Any]]] = {}
+    for column in view.numeric if n >= p.order_blocks * p.min_cell else []:
+        values = view.typed[column].to_numpy(float)
+        if not np.nanstd(values) > 0:
+            continue
+        mean, sd = np.nanmean(values), np.nanstd(values)
+        along[column] = [
+            {"series": column, "x": i + 1, "y": (np.nanmean(values[block]) - mean) / sd}
+            for i, block in enumerate(blocks)
+            if np.isfinite(values[block]).any()
+        ]
+    if along:
+        moves = {c: max(r["y"] for r in rows) - min(r["y"] for r in rows)
+                 for c, rows in along.items()}  # fmt: skip
+        drawn = sorted(moves, key=lambda c: -moves[c])[: p.drawn_series]
+        records = [r for c in drawn for r in along[c]]
         title = f"How the columns change along the rows ({how})"
         spec = charts.lines(
             title,
@@ -965,24 +970,25 @@ def _time_and_groups(
             layer="time_and_groups",
         )
         see = (
-            f"{len([f for f in _hits(findings) if f.kind == 'drift'])} columns change from the "
-            f"start to the end of the rows; the strongest is {drifting[0].columns[0]} "
-            f"(Kolmogorov-Smirnov distance {float(drifting[0].statistics['value']):.2f})."
+            f"The {len(drawn)} of {len(along)} numeric columns whose block means move most; "
+            f"{drawn[0]} moves most, by {moves[drawn[0]]:.2f} of its standard deviations."
         )
-        why = explain.finding(drifting[0]).why
+        why = (
+            "A change along the rows may be time, a sort of the file or chance: only the sources "
+            "say which, and a split by row order puts unlike rows on each side when it is large."
+        )
         method = f"Mean of each block of rows, {how}, minus the column mean, over its spread."
         items.append(
             _item(
                 "time_and_groups",
                 "lines",
                 title,
-                [f.columns[0] for f in drifting],
+                drawn,
                 spec,
                 n,
                 see,
                 why,
                 method,
-                drifting,
             )
         )
     repeated = next((f for f in _hits(findings) if f.kind == "repeated_configuration"), None)
@@ -1126,7 +1132,7 @@ def _not_applicable(layer: str) -> str:
     return {
         "relations": "fewer than two columns to compare",
         "multivariate": "fewer than three numeric columns",
-        "time_and_groups": "no change along the rows, no time column and no repeated unit",
+        "time_and_groups": "no numeric column and no repeated unit",
         "columns": "no column has a chart of its own",
     }.get(layer, "nothing to draw")
 
@@ -1145,7 +1151,7 @@ def outcome_columns(view: View, p: Params) -> list[str]:
 
 def _target(view: View, rows: pd.DataFrame, p: Params) -> tuple[pd.Series, bool]:
     """The outcome on ``rows`` as the check suite reads it: classes, or numbers."""
-    return _outcome_values(view, rows, p.ordinal_max_levels)
+    return _outcome_values(view, rows)
 
 
 @dataclass
@@ -1382,15 +1388,6 @@ def questions(
                 f"along {varies}?",
                 "compare",
                 [varies, outcome],
-                [f.id],
-            )
-            break
-    for f in hits:
-        if f.kind == "drift":
-            ask(
-                f"How did {f.columns[0]} change while the data were collected?",
-                "describe",
-                [f.columns[0]],
                 [f.id],
             )
             break

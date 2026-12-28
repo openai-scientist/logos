@@ -9,6 +9,7 @@ from uuid import UUID
 
 from logos_agent import Option, Refused, Result, ToolSpec, tool
 from logos_agent.questions import EASY, Context, Pick, Picture
+from logos_data.objects import NO_REASON
 from logos_design.brief import label as field_label
 from logos_design.critique import PROMISE, checklist, text_hash
 from logos_design.parts import received
@@ -104,10 +105,7 @@ READS = {
 
 
 class Choice(Option):
-    """An option of a stop, in the researcher's own language, with what choosing it means.
-    ``reads_as``: at level, exploration or confirmation; at sesoi, amount (with ``amount``, in the
-    outcome's own unit, a share as 0.05); at any other question, wait when choosing it leaves the
-    study where it is until the researcher comes back."""
+    """An option of a stop, in the researcher's own language."""
 
     reads_as: Reading | None = None
     amount: float | None = None
@@ -165,7 +163,7 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         question: str,
         kind: Annotated[str, Field(json_schema_extra={"enum": ["value", "fact"]})],
         context: Context,
-        options: list[Choice],
+        options: list[Choice] | None = None,
         stop: Annotated[
             str | None, Field(json_schema_extra={"enum": ["level", "sesoi", None]})
         ] = None,
@@ -176,25 +174,21 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         settles: str | None = None,
     ) -> Result:
         """Put to the researcher what only they can settle, at any time: kind=fact for what they
-        know of the data and its making (was this score taken before the ward decided?),
-        kind=value for a choice of theirs. Find out first what the record can tell. Their answer is
-        recorded; act on it: how the groups came about goes in ``assignment``, what is known of a
-        column's time in ``variables``.
+        know of the data and its making (was this score taken before the ward decided?), kind=value
+        for a choice of theirs. Their answer is recorded; act on it: how the groups came about goes
+        in ``assignment``, what is known of a column's time in ``variables``.
 
         Give ``stop`` with ``subject`` (a design ID) for the two answers the plan keeps by
         themselves, with kind=value: level (options read as exploration or confirmation) and sesoi
-        (options read as amount, with ``amount`` in the outcome's own unit). For sesoi recommend
-        the amount you would take and say what speaks for it: the decision it serves, what acting
-        on it costs them, the error of the measurement; never the effect the data show. Where they
-        settle none, yours stands as your choice (design_decide, field sesoi).
-        One thing in one question, and only what would change the plan; what the brief leaves
-        unsaid beside that (a unit, how a clock is read) is a limitation, written without asking.
-        An option that has you stop until they come back reads_as wait. When you ask again, in new
-        words, a question they put off, give its old words as ``settles``."""
-        # a stop not fit to ask was never put to the researcher: the agent reads why, not silence
-        asked_for = {"stop": stop, "subject": subject, "kind": kind, "options": options}
-        if reason := await _refusal(asked_for):
-            raise Refused(reason)
+        (options read as amount, with ``amount`` in the outcome's own unit, a share as 0.05). For
+        sesoi recommend the amount you would take and say what speaks for it: the decision it
+        serves, what acting on it costs them, the error of the measurement; never the effect the
+        data show. Where they settle none, yours stands as your choice (design_decide, field sesoi).
+        One thing in one question, and only what would change the plan; what the brief leaves unsaid
+        beside that (a unit, how a clock is read) is a limitation, written without asking. At any
+        question, an option that has you stop until they come back reads_as wait. When you ask
+        again, in new words, a question they put off, give its old words as ``settles``."""
+        options = options or []
         asked = ask.Asked(question, kind, context, options, detail=detail,
                           settles=settles, picture=picture, pick=pick)  # fmt: skip
         given = await ask.ask(workspace_context, hooks, asked)
@@ -274,7 +268,8 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         exact words are kept beside your reading."""
         given = await ask.own_words(context.app_state, context.workspace_id, question)
         if given is None:
-            raise Refused("The researcher has not answered this question in their own words.")
+            raise Refused("The researcher has not answered this question in their own words: give "
+                          "its text exactly as you asked it, or ask it.")  # fmt: skip
         words = given[0]
         if reads_as == "wait":
             await _wait(subject, words)
@@ -283,16 +278,8 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         told = {"recorded": reads_as, **kept}
         return Result(told, words=[*told.values()])
 
-    def _bad_request(arguments) -> str | None:
-        """A request that cannot be sent is refused before the researcher is asked about it."""
-        given = [str(arguments.get(k) or "").strip() for k in ("what", "why_text")]
-        if arguments.get("to") in ("question", "data") and all(given):
-            return None
-        return 'to is "question" or "data", with what is asked and why_text'
-
     @tool(
-        reads_outcome=False, changes_data=False, decision=True, title="Ask the {to} step for more",
-        refuses=_bad_request, waits=lambda _arguments: False,
+        reads_outcome=False, changes_data=False, decision=False, title="Ask the {to} step for more",
     )  # fmt: skip
     async def design_request(
         to: Annotated[str, Field(json_schema_extra={"enum": ["question", "data"]})],
@@ -308,8 +295,8 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         researcher told you, belongs in the plan and its limitations, not in a request.
         One still open when the plan is locked goes with it as a limitation: it holds nothing
         back."""
-        if to not in ("question", "data") or not (what.strip() and why_text.strip()):
-            raise Refused(_bad_request({"to": to, "what": what, "why_text": why_text}) or "")
+        if to not in ("question", "data") or not what.strip():
+            raise Refused('to is "question" or "data", with what is asked')
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             designs = await service.designs_of(db, workspace.id)
@@ -343,11 +330,12 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
                 )
             target = await db.get(Workspace, targets.pop())
             if target is None or target.project_id != workspace.project_id or target.kind != to:
-                raise Refused("The pinned source is unavailable.")
+                raise Refused(f"The {to} Workspace is unavailable: carry what is missing as a "
+                              "limitation.")  # fmt: skip
             made = await objects.create_request(
                 db, workspace, target, kind="data_request" if to == "data" else "scope_change",
                 message=what.strip(), based_on=[], actor_user_id=context.user_id,
-                extra={"why": why_text.strip(), "evidence": list(dict.fromkeys(refs))},
+                extra={"why": why_text.strip() or NO_REASON, "evidence": list(dict.fromkeys(refs))},
                 by_agent=label,
             )  # fmt: skip
             await append_record(

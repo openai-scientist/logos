@@ -14,7 +14,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_data.review import split_review_work
+from logos_data.review import Answer
 from logos_question import (
     canvas,
     cards,
@@ -25,7 +25,7 @@ from logos_question import (
     hypothesis_candidates,
     phases,
     proposals,
-    review,
+    studies,
 )
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
@@ -38,7 +38,6 @@ from logos_question.objects import (
     Handed,
     Intake,
     Meaning,
-    Outcome,
     Prediction,
     QuestionSource,
     RiskOfBias,
@@ -55,7 +54,8 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import evidence, final_review, intake, runs
+from management.workspace import evidence, intake, runs
+from management.workspace import review as reviews
 from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
 from management.workspace.question import critic, store
@@ -153,7 +153,7 @@ class IntakeGiven(BaseModel):
 class ObjectionAnswered(BaseModel):
     """The researcher's answer to one objection of the latest critique."""
 
-    outcome: Outcome
+    outcome: Answer
     why: str = Field(min_length=1, max_length=4000)
 
 
@@ -285,7 +285,7 @@ async def read_progress(
     def work(record, data):
         return {
             "questions": [_dump(x) for x in proposals.questions(record)],
-            **split_review_work(phases.open_blockers(record, include_stale=True)),
+            "open_blockers": phases.open_blockers(record),
             "hypotheses": [_dump(x) for x in proposals.hypotheses(record)],
             "hypothesis_candidates": hypothesis_candidates.view(record),
             "data": {
@@ -506,7 +506,8 @@ async def add_study_read(
     fields = body.model_dump()
 
     def work(record, _data):
-        return _dump(review.screen(record, cards.read_by_person(by=_actor_id(principal), **fields)))
+        card = cards.read_by_person(by=_actor_id(principal), **fields)
+        return _dump(studies.screen(record, card))
 
     return ok(await _run(request, workspace, principal, work))
 
@@ -579,7 +580,7 @@ async def write_protocol(
             workspace,
             principal,
             lambda r, _d: _dump(
-                review.write_protocol(
+                studies.write_protocol(
                     r,
                     by=_actor_id(principal),
                     staged=r.question_intake is not None or bool(body.stopping_rule),
@@ -602,21 +603,21 @@ async def read_literature(
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
 
     def work(record, _data):
-        protocol = review.protocol(record)
-        scope = review.scoped(record)
+        protocol = studies.protocol(record)
+        scope = studies.scoped(record)
         return {
             "protocol": _dump(protocol) if protocol else None,
             "searches": [
                 item.model_dump(mode="json", exclude={"records"})
                 for item in record.items(SearchRun)
             ],
-            "source_proposals": review.source_proposals(record),
+            "source_proposals": studies.source_proposals(record),
             "screening": screening.progress(record),
             "reports": [
                 paper.model_dump(mode="json", exclude={"abstract"})
-                for paper in review.found(record).values()
+                for paper in studies.found(record).values()
             ],
-            "flow": review.prisma(record),
+            "flow": studies.prisma(record),
             "scope": _dump(scope) if scope else None,
         }
 
@@ -681,7 +682,7 @@ async def appraise_study(
             request,
             workspace,
             principal,
-            lambda r, _d: _dump(review.appraise(r, by=_actor_id(principal), **fields)),
+            lambda r, _d: _dump(studies.appraise(r, by=_actor_id(principal), **fields)),
         )
     )
 
@@ -702,7 +703,7 @@ async def confirm_appraisal(
             request,
             workspace,
             principal,
-            lambda r, _d: _dump(review.confirm(r, card_id, _actor_id(principal))),
+            lambda r, _d: _dump(studies.confirm(r, card_id, _actor_id(principal))),
         )
     )
 
@@ -785,9 +786,8 @@ async def answer_objection(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
-    """The researcher's answer to objection ``number`` of the latest critique: fixed, carried as
-    a limitation, or disagreed with a reason. The critic changes nothing; this records that each
-    objection was answered."""
+    """The researcher's answer to objection ``number`` of the review: ``fixed``, ``limit`` (kept
+    as a limitation) or ``disagree``, with a reason. The critic changes nothing."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, _data):
@@ -826,7 +826,7 @@ async def prepare_completion(
         # on stands. A live one was told "not ready" 19 seconds after approving
         found = phases.handed_of(record)
         if found is None or found.run_id != run.id:
-            await final_review.require_ended(writes, held, run)
+            await reviews.require_ended(writes, held, run)
         if record.question_intake:
             await intake.check_documents(writes, held.project_id, record.question_intake)
         try:
@@ -889,12 +889,7 @@ def _handoff_terms(record: store.QuestionRecord, data, restatement: str | None) 
     verified (fixed, with evidence), and the limits. The note is the restatement, or what the
     record says of those repairs when nobody restated them. The limits name what the phases not
     walked leave open too (not the context phase: it is read from a map not at hand here)."""
-    found = phases.critique_of(record)
-    repairs = [] if found is None else [
-        f"#{index}: {item.why}"
-        for index, item in sorted(phases.resolutions(record, found).items())
-        if item.outcome == "fixed" and item.evidence
-    ]  # fmt: skip
+    repairs = [f"#{n}: {item.why}" for n, item in sorted(phases.repairs(record).items())]
     stale = phases.critique_state(record) in ("stale", "unavailable")
     note = ((restatement or "").strip() or "; ".join(repairs)) if stale and repairs else ""
     return {

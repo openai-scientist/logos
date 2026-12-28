@@ -88,9 +88,10 @@ tasks:
         vars: {P: '{{.P}}'}
 
   verify:contract:
-    desc: "After a contract change: import rules and the contract package"
+    desc: "After a contract change: import rules, the exported API and the contract package"
     cmds:
       - uv run lint-imports
+      - cd services/management && uv run python scripts/export_openapi.py --check
       - uv run --package logos-contract pytest -q -n {{.N}} -p no:cacheprovider packages/contract/tests
 
   test:concurrency:

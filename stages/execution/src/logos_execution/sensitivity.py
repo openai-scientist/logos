@@ -20,13 +20,14 @@ import math
 from functools import lru_cache
 
 import numpy as np
+from logos_design.standard import load
 from pydantic import BaseModel, ConfigDict, Field
 from scipy import optimize, stats
 
 from logos_execution.evidence import Evidence
 
 #: the chance of seeing the size that matters a study is asked to have
-POWER = 0.8
+POWER = float(load().data["diagnosis"]["power_target"])
 
 
 class Sensitivity(BaseModel):

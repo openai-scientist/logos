@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from logos_data.objects import Run
 from logos_data.record import StudyRecord
 from logos_data.review import COMPLETE
-from logos_question import challenge, ethics, framing, hypothesis_candidates, review, synthesis
+from logos_question import ethics, framing, hypothesis_candidates, studies, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import (
     TIMING,
@@ -69,8 +69,8 @@ from logos_question.phases import (
     intake_of,
     latest,
     publication_basis,
-    resolutions,
     review_points,
+    review_rows,
     stopped_of,
     unreviewed,
 )
@@ -362,7 +362,7 @@ def _standing(
             item = found[ref]
             if isinstance(item, str):
                 support.append({"id": ref, "from": "data", "role": "suggested_it", "what": item})
-                unknown.append(f"{ref}: {item}")
+                unknown.append(item)
                 continue
             shown = {k: item[k] for k in _SHOWN if k in item}
             # a result on the part the hypothesis was stated after is what it grew from, not a test
@@ -376,7 +376,10 @@ def _standing(
             if (p := stats.get("p_value")) is not None:
                 rows = (item.get("counts") or {}).get("n_rows")
                 label = f" ({stats['label']})" if stats.get("label") else ""
-                unknown.append(f"{ref}: p {p} on {rows} rows of the {item.get('part')} part{label}")
+                about = f"{', '.join(item['columns'])}: " if item.get("columns") else ""
+                unknown.append(
+                    f"{about}p {p} on {rows} rows of the {item.get('part')} part{label}"
+                )
         elif ref in cards:
             card = cards[ref]
             # a study cited for the mechanism says why, not whether, this table shows it
@@ -387,13 +390,12 @@ def _standing(
         unknown.append("it rests on no data item and no kept study yet")
     if h.look == "after":
         unknown.append(
-            f"stated after {', '.join(h.looked) or 'its columns'} were looked at: what it grew "
+            "stated after its columns were looked at: what it grew "
             f"from is not a test of it; it can be confirmed only on {where}"
         )
     elif h.looked:
         unknown.append(
-            "stated after looks at some of its columns, none at the relation it states: "
-            f"{', '.join(h.looked)}"
+            "stated after looks at some of its columns, none at the relation it states"
         )
     unknown += against_pilot(h)
     if direction_of(h) is not None and h.sesoi is None:
@@ -407,13 +409,13 @@ def _standing(
             for c in k.get("columns") or []
         }  # fmt: skip
         others = evidence_of(record, [k for k in leads(record) if k not in refs])
-        for ref, item in others.items():
+        for item in others.values():
             columns = set(item.get("columns") or []) if isinstance(item, dict) else set()
             if not outcome & columns or not columns - outcome or (columns - outcome) & barred:
                 continue
             p = (item.get("statistics") or {}).get("p_value")
             unknown.append(
-                f"{ref}: the data handoff also relates {', '.join(item.get('columns') or [])} "
+                f"the data handoff also relates {', '.join(item.get('columns') or [])} "
                 f"to the outcome{f' (p {p})' if p is not None else ''}; this hypothesis does not "
                 "rest on it"
             )
@@ -423,7 +425,7 @@ def _standing(
 def _evidence(record: StudyRecord) -> Evidence:
     cards = current_cards(record)
     ids = {c.id for c in cards}
-    found, rules = review.found(record), review.protocol(record)
+    found, rules = studies.found(record), studies.protocol(record)
     current = screening.decisions(record).items()
     at = {
         paper: name
@@ -447,14 +449,14 @@ def _evidence(record: StudyRecord) -> Evidence:
                 "staged",
             }
         ),
-        prisma=review.prisma(record),
+        prisma=studies.prisma(record),
         matrix=synthesis.matrix(record) if rules and rules.staged else {},
         searches=[
             s.model_dump(mode="json", exclude={"records"})
             for s in record.items(SearchRun)
             if s.trace
         ],
-        source_proposals=review.source_proposals(record),
+        source_proposals=studies.source_proposals(record),
         pilots=[
             {"id": r.id, "code": r.command, "output": r.output}  # type: ignore[attr-defined]
             for r in record.items(Run)
@@ -469,7 +471,7 @@ def _evidence(record: StudyRecord) -> Evidence:
         cards=[HandedCard(**_fields(HandedCard, c)) for c in cards],
         appraisals=[
             a.model_dump(exclude={"id", "based_on", "version"})
-            for a in review.appraisals(record).values()
+            for a in studies.appraisals(record).values()
         ],
         gaps=[
             HandedGap(
@@ -505,11 +507,11 @@ def _other_directions(record: StudyRecord, chosen: Question | None) -> list[str]
 
 def _literature_limits(record: StudyRecord) -> list[str]:
     """What of the literature was found and not read, and what was read only in part, with why."""
-    left = review.prisma(record)["not_screened"]
-    scoped = review.scoped(record)
+    left = studies.prisma(record)["not_screened"]
+    scoped = studies.scoped(record)
     # a card keeps the depth it was first written at; a later note may have read the full text
     read = {f.card for f in record.items(EvidenceFinding) if f.evidence_depth == "full_text"}  # type: ignore[attr-defined]
-    why = review.unread_texts(record)
+    why = studies.unread_texts(record)
     kept = [c for c in current_cards(record) if c.included]
     on_abstract = sorted(
         f"{c.title} ({why.get(c.paper, 'not opened')})"
@@ -535,21 +537,14 @@ def _critique(record: StudyRecord) -> dict[str, Any] | None:
     found = critique_of(record)
     if found is None:
         return None
-    answers = resolutions(record, found)
-    blocking = {p.index for p in review_points(record, found) if p.blocking}
     return {
         "state": critique_state(record),
         "model": found.model,
         **({"basis_sha256": found.basis_sha256} if found.basis_sha256 else {}),
         **({"blind": found.blind} if found.blind else {}),
         **({"agreement": found.agreement.model_dump(mode="json")} if found.agreement else {}),
-        "objections": [
-            {**o.model_dump(), "severity": o.severity, "blocking": n in blocking,
-             "answer": None if n not in answers
-             else answers[n].model_dump(include={"outcome", "why", "by", "evidence"})}
-            for n, o in enumerate(found.objections)
-        ],
-    }  # fmt: skip
+        "objections": review_rows(record),
+    }
 
 
 def _unsound(record: StudyRecord, mine: list[Any]) -> list[str]:
@@ -583,25 +578,22 @@ def _judged(record: StudyRecord) -> list[str]:
 def _left_open(record: StudyRecord) -> list[str]:
     """The objections of the review still open at the handoff, those that break an integrity rule
     first, each a limitation in the reviewer's words: the review finds limits, the researcher
-    decides to hand on with them. One confirmed, or never answered, is such a limit too (a missed
-    study, a screening the reviewer reads otherwise)."""
+    decides to hand on with them. One kept as a limit, or never answered, is such a limit too (a
+    missed study, a screening the reviewer reads otherwise)."""
     review_ = critique_of(record)
-    if review_ is None:
-        return []
     missing = []
-    if critique_state(record) == "unavailable":
-        why = list(record.items(Critique))[-1].reason  # type: ignore[attr-defined]
+    if review_ is not None and critique_state(record) == "unavailable":
+        why = [c for c in record.items(Critique) if not c.early][-1].reason  # type: ignore[attr-defined]
         new = ", ".join(unreviewed(record)) if review_.state == "done" else ""
         of = f" of what changed since the last one: {new}" if new else ""
         missing = [f"No independent review{of}. None could be had ({why})"]
-    points = review_points(record, review_)
+    points = review_points(record)
     return missing + [
-        f"Open after the independent review (#{p.index}): {p.text}" for p in points if p.stops
+        f"Open after the independent review (#{p.id}): {p.text}" for p in points if p.stops
     ] + [
-        f"Noted by the independent review (#{p.index}): {p.text}"
-        + (f" It waits for: {p.needs}" if p.needs else "")
+        f"Noted by the independent review (#{p.id}): {p.text} ({p.stands})"
         for p in points
-        if not p.stops and p.outcome in (None, "confirmed")
+        if p.travels and not p.stops
     ]
 
 
@@ -647,7 +639,7 @@ def readiness(
                    else "this version was reviewed",
                    "the independent review did not read what is handed: "
                    + (f"{', '.join(unread)}. When the change answers a point of the review, record "
-                      "it as fixed (record_finding_recheck); else ask for another review "
+                      "it as fixed (answer_review); else ask for another review "
                       "(read_review_feedback, again)" if unread else (
                        "the study changed after it and no repair is restated: record the finding "
                        "it answers as fixed, with what you made, then say what changed when you "
@@ -840,7 +832,6 @@ def handoff(
                 + ready["notes"]
                 + _left_open(record)
                 + _judged(record)
-                + challenge.left_open(record)
                 + (
                     [
                         "the study changed after the independent review: the changes were not "

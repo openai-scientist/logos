@@ -189,10 +189,6 @@ def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_
     (question,) = explore.questions()
     assert question["source"] == corrected.id and question["label"] == AFTER_LOOKING
     assert question["text"].endswith("?")
-    with pytest.raises(ExploreRefused):
-        explore.add_pattern(
-            run=plain.id, by="agent", question="Older clients answer more.", **asked
-        )
 
 
 def test_a_pattern_takes_its_place_in_the_registry_with_evidence_and_keeps_its_run(tmp_path):

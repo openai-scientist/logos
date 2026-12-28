@@ -121,7 +121,7 @@ def _ceiling(
             "a confirmation needs."
         )
         # what the data stage still needs, so the design neither waits blind nor asks again
-        reasons += [f"Not met for a confirmation: {c.name}: {c.why}." for c in data.unmet]
+        reasons += [f"Not met for a confirmation: {c.why}." for c in data.unmet]
         return Ceiling(level="exploration", basis=None, reasons=reasons)
     if data.rows < 1:
         reasons.append("The data has no rows.")

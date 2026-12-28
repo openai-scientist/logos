@@ -4,14 +4,15 @@ error or a signal is for someone to say.
 
 The checks moved from the tables package are run as they were, over the measured columns with no
 outcome among them; this module only turns what they return into findings. New checks: words that
-stand for a missing value, exact duplicate rows, ranges of very different size, and, through the
+stand for a missing value, exact duplicate rows, and, through the
 seal's gate, whether the file is sorted by the outcome. After the seal, with an outcome: its
 profile (the share of each class) and its relation with each other column against a noise bar
 from shuffles; and the leakage check (``_leakage``): for every other column, mostly missing ones
 too, whether holding a value at all goes with the outcome, and how well its values separate the
-outcome, each with an effect size beside its p value. Suite 1.1 adds detectors wrapped from
-libraries (``detectors``): rows far from the rest (MCD, isolation forest), change points along
-the row order (PELT) and careless answers to a block of questions (longstring, IRV, Mahalanobis).
+outcome, each with an effect size beside its p value; and careless answers to a block of
+questions (``detectors``: longstring, IRV, Mahalanobis). What needs a cut-off of our own to call it
+strange (the largest and smallest values and how far they lie, change along the file, heaped
+digits) is no finding: the cards of the columns and the analyses give the numbers.
 Every read of the outcome passes ``SealGate``, which refuses before a seal and otherwise gives the
 exploration rows only and records a ``Look``.
 
@@ -22,9 +23,7 @@ before the last time (``attrition``); a column constant within almost every unit
 few (``unit_attributes``); and the weights of a survey (``weights``): the cells that cannot weigh a
 row, the largest over the smallest weight and Kish's effective sample size. Without its roles a
 check is skipped as not applicable. The columns of the survey's design (weight, stratum, cluster)
-are no part of the checks of far values, a unit's codes and a time no part of the structured
-text, and with a unit declared no change point is looked for
-along the row order, where the rows of several units follow each other.
+are no part of the check of units, a unit's codes and a time no part of the text checks.
 
 A check that raises is recorded as skipped with the name of the error, never silently dropped."""
 
@@ -42,8 +41,9 @@ from logos_data import leads
 from logos_data.cells import is_class
 from logos_data.cross_rules import alike_pairs, cross_rule_candidates
 from logos_data.fdr import benjamini_hochberg
+from logos_data.harmonise import numbers_of
 from logos_data.masks import MISSING_WORDS, dates_of
-from logos_data.numeric_anomalies import NINES, extreme_values, scaled_rows, suspect_codes
+from logos_data.numeric_anomalies import NINES, scaled_rows, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import SUITE_VERSION, Params, screening_args, screening_table
 from logos_data.screening import cells, completeness, distribution, structure
@@ -52,21 +52,19 @@ from logos_dataset import detectors, recheck, structured_text
 from logos_dataset.facts import FACTS
 from logos_dataset.findings import CLEAR, NEEDS, from_found, make, no_role, skipped
 from logos_dataset.layers import code_text, frame_sha256
-from logos_dataset.profile import SEVERAL_UNITS, Profile, View, declared_mask
+from logos_dataset.profile import Profile, View, declared_mask
 from logos_dataset.seal import (
     NotSealed,
     SealGate,
     group_codes,
     orders,
     rows_digest,
-    seed_of,
     unsure_dates,
 )
 from logos_dataset.steps import cell_key
 from logos_dataset.structured_text import map_once
 
 _NEGATIVE_CODE = re.compile(r"^(1|9+)$")
-ZERO_AT_END = "zero_at_end"
 LEVELS = "levels"  # under ``counts``: the rows of each level
 SHARES = "shares"  # under ``statistics``: the share of each level
 #: Passed as ``min_cell`` to the moved functions that withhold small counts: none is withheld
@@ -98,22 +96,19 @@ def _moved(view: View, groupings: list[str], p: Params, based_on: list[str]) -> 
     if extra:
         table = replace(table, frame=pd.concat([table.frame, view.typed[extra]], axis=1))
     found: list[Finding] = []
-    try:
-        single = replace(table, shapes=distribution.shapes(table))
-    except Exception as error:
-        single = table
-        found.append(skipped("zero_inflation", [], f"{CHECK_FAILED}:{type(error).__name__}"))
+    # a number column holding a word is a text column: it is read as the file wrote it
+    written = view.of("binary", "categorical", "text", "identifier")
+    as_written = replace(table, raw=view.raw, categorical=written)
     runs: list[tuple[str, Callable, object, tuple[str, ...]]] = [
         ("co_missing", completeness.co_missing, table, ("co_missing_jaccard",)),
         ("little_mcar", completeness.little_mcar, table, ("mcar_alpha", "little_max_columns")),
-        ("floor_ceiling", distribution.floor_ceiling, single, ("floor_ceiling_share",)),
-        ("zero_inflation", distribution.zero_inflation, single, ("zero_share_min",)),
-        ("rounding", distribution.rounding, single, ("rounding_whipple",)),
-        ("rare_event", distribution.rare_event, single, ("rare_event_share",)),
-        ("sparse_levels", distribution.sparse_levels, single, ("sparse_level_rows",)),
-        ("mixed_types", cells.mixed_types, single, ("mixed_type_min_share",)),
+        ("floor_ceiling", distribution.floor_ceiling, table, ("floor_ceiling_share",)),
+        ("zero_inflation", distribution.zero_inflation, table, ("zero_share_min",)),
+        ("rare_event", distribution.rare_event, table, ("rare_event_share",)),
+        ("sparse_levels", distribution.sparse_levels, table, ("sparse_level_rows",)),
+        ("mixed_types", cells.mixed_types, as_written, ()),
         ("linear_combination", structure.linear_combination, table, ("linear_vif",)),
-        ("cluster_icc", structure.cluster_icc, table, ("cluster_icc_min", "cluster_min_units")),
+        ("cluster_icc", structure.cluster_icc, table, ("cluster_min_units",)),
     ]
     for check, run, view_table, names in runs:
         params = {n: getattr(p, n) for n in ("min_cell", *names)}
@@ -126,32 +121,24 @@ def _moved(view: View, groupings: list[str], p: Params, based_on: list[str]) -> 
     return found
 
 
-def _zero_heavy(numbers: pd.Series, p: Params) -> bool:
-    filled = numbers.dropna()
-    return len(filled) > 0 and float((filled == 0).mean()) >= p.zero_share_min
-
-
 def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     """Codes at an end of a numeric column: the moved ``suspect_codes``, and a run of nines above
     the rest at any share of the rows, at least ``end_code_gap_steps`` steps of the column's own
     grid from the next value, or a -1 or a negative run of nines below a column of no other
-    negative value: there the sign is the gap, a -1 beside 0 as much as a -99. A zero is left to
-    the zero checks when zeros are common: zeros that mean "none" are values, not missing. A rare
-    zero below the rest is ``zero_at_end``: a real zero or a value not taken, for someone to say."""
+    negative value: there the sign is the gap, a -1 beside 0 as much as a -99. A zero is no code:
+    the card of its column counts it."""
     numeric = view.numeric
     params = {"min_cell": p.min_cell, "end_code_gap_steps": p.end_code_gap_steps}
     seen: set[tuple[str, float]] = set()
     found: list[Finding] = []
     for item in suspect_codes(view.typed, numeric, view.declared, NO_SUPPRESSION, p=p):
         value = -item["value"] if item["negative"] else item["value"]
-        if value == 0 and _zero_heavy(view.typed[item["column"]], p):
-            continue
         seen.add((item["column"], float(value)))
         rows = int((view.typed[item["column"]] == value).sum())
         found.append(
             make(
                 "end_codes",
-                ZERO_AT_END if value == 0 else "end_code",
+                "end_code",
                 [item["column"]],
                 counts={"n_rows": rows},
                 statistics={"value": value, "source": "suspect_codes"},
@@ -192,8 +179,12 @@ def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     return found
 
 
-#: The roles of the survey's design: no part of the checks of far values.
+#: The roles of the survey's design: no part of the check of units.
 DESIGN = ("weight", "stratum", "cluster")
+
+
+def _written(cells: pd.Series) -> bool:
+    return pd.api.types.is_string_dtype(cells) or cells.dtype == object
 
 
 def _texts(view: View) -> list[str]:
@@ -207,64 +198,6 @@ def _measured_numbers(view: View) -> list[str]:
     """The numeric measured columns but those of the survey's design."""
     design = set(view.having(*DESIGN))
     return [c for c in view.numeric if c not in design]
-
-
-def _extremes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    params = {
-        "outlier_distance": p.outlier_distance,
-        "skew_max": p.skew_max,
-        "apart_fence": p.apart_fence,
-        "apart_stretch": p.apart_stretch,
-    }
-    found = extreme_values(
-        view.typed,
-        _measured_numbers(view),
-        view.declared,
-        p.outlier_distance,
-        p.skew_max,
-        NO_SUPPRESSION,
-        p.max_columns,
-        p.ordinal_max_levels,
-        p=p,
-    )
-    return [
-        make(
-            "extreme_values",
-            "extreme_values",
-            [item["column"]],
-            counts={"n_beyond": item["n_beyond"], "n_apart": item["n_apart"]},
-            statistics={k: item[k] for k in ("skew", "negative", "lopsided")},
-            params=params,
-            based_on=based_on,
-        )
-        for item in found
-    ] + _far_dates(view, p, based_on)
-
-
-def _far_dates(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    """Dates far before or after the others: past the quartiles by ``date_distance`` times
-    the time between them, as a year typed wrongly gives."""
-    found = []
-    for column in view.of("datetime"):
-        times = view.dates(column)
-        first, third = times.quantile(0.25), times.quantile(0.75)
-        reach = p.date_distance * (third - first)
-        if not reach > pd.Timedelta(0):
-            continue
-        beyond = int(((times < first - reach) | (times > third + reach)).sum())
-        if beyond:
-            found.append(
-                make(
-                    "extreme_values",
-                    "extreme_values",
-                    [column],
-                    counts={"n_beyond": beyond},
-                    statistics={"basis": "dates"},
-                    params={"date_distance": p.date_distance},
-                    based_on=based_on,
-                )
-            )
-    return found
 
 
 def _unit_scale(view: View, p: Params, based_on: list[str]) -> list[Finding]:
@@ -298,6 +231,7 @@ def _unit_scale(view: View, p: Params, based_on: list[str]) -> list[Finding]:
 
 def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     params = {"min_rows": p.cross_min_rows, "violation_max": p.cross_violation_max}
+    not_summed = sorted(view.numeric)[p.max_sum_columns :]
     found = cross_rule_candidates(
         view.timed,
         anchors=view.features,
@@ -326,12 +260,16 @@ def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
             "cross_rule",
             list(item["columns"]),
             counts={"n_rows": item["rows"], "n_violations": item["violations"]},
-            statistics={"family": item["family"], "params": item.get("params", {})},
+            statistics={
+                "family": item["family"],
+                "params": item.get("params", {}),
+                "of_family": item["of_family"],
+            },
             params=params,
             based_on=based_on,
         )
         for item in found
-    ]
+    ] + ([skipped("cross_rules", not_summed, "not_searched_for_sums")] if not_summed else [])
 
 
 def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
@@ -396,11 +334,13 @@ def _only_in_copies(rows: pd.DataFrame, repeated: pd.Series) -> int:
 def _label_variants(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     """Each text column of at most ``max_levels`` labels with a label written more than one way
     (" East", "EAST", "east."): its rows in a spelling other than the label's most frequent one.
-    The labels are not named: a rare spelling can single out a row."""
-    read = [c for c in _texts(view) if c not in view.numeric]
+    A column of numbers is read for the words among them ("?" and "? "). The labels are not
+    named: a rare spelling can single out a row."""
     found = []
-    for column in read:
+    for column in _texts(view):
         cells = view.raw[column]
+        if column in view.numeric:
+            cells = cells[numbers_of(cells).isna()]
         labels = map_once(cells.dropna().astype(str), recheck.spelled)
         if not 0 < labels.nunique() <= p.max_levels:
             continue
@@ -426,7 +366,7 @@ def _label_variants(view: View, p: Params, based_on: list[str]) -> list[Finding]
                     based_on=based_on,
                 )
             )
-    if not found and read:
+    if not found and (read := [c for c in _texts(view) if c not in view.numeric]):
         found.append(make("label_variants", CLEAR, read, based_on=based_on))
     return found
 
@@ -489,37 +429,6 @@ def _intake_cells(
     return found
 
 
-def _scale_spread(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    """The largest and the smallest range of the numeric measured columns; a finding when the
-    largest is at least ``scale_ratio_min`` times the smallest."""
-    ranges = {}
-    for column in view.numeric:
-        numbers = view.typed[column].dropna()
-        spread = float(numbers.max() - numbers.min()) if len(numbers) else 0.0
-        if spread > 0:
-            ranges[column] = spread
-    if len(ranges) < 2:
-        return []
-    widest = max(ranges, key=ranges.__getitem__)
-    narrowest = min(ranges, key=ranges.__getitem__)
-    ratio = ranges[widest] / ranges[narrowest]
-    kind = "scale_spread" if ratio >= p.scale_ratio_min else CLEAR
-    return [
-        make(
-            "scale_spread",
-            kind,
-            [widest, narrowest],
-            statistics={
-                "largest_range": round(ranges[widest], 6),
-                "smallest_range": round(ranges[narrowest], 6),
-                "ratio": round(ratio, 6),
-            },
-            params={"scale_ratio_min": p.scale_ratio_min},
-            based_on=based_on,
-        )
-    ]
-
-
 # ---- wrapped detectors (suite 1.1) --------------------------------------------------------------
 
 
@@ -537,78 +446,6 @@ def _flagged(
         seed=seed,
         based_on=based_on,
     )
-
-
-def _on_columns(kind: str, view: View, columns: list[str], seed: int, p: Params, compute):
-    """A detector's result, computed once for the same cells of the columns it reads (``FACTS``):
-    a change of other columns, a cleaning step on a text column say, leaves it as it was."""
-    key = (frame_sha256(view.typed[list(columns)]), tuple(columns), seed, SUITE_VERSION,
-           p.model_dump_json())  # fmt: skip
-    return FACTS.of(kind, key, compute)
-
-
-def _seed_of(view: View, columns: list[str]) -> int:
-    """The seed of a detector: of the cells it reads, not of the file. A column it does not read
-    (the outcome, a text column a step changed) moves no row it flags."""
-    return seed_of(frame_sha256(view.typed[list(columns)]))
-
-
-def _multivariate(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    columns = detectors.outlier_columns(view.typed, _measured_numbers(view), p.max_columns, p=p)
-    seed = _seed_of(view, columns)
-    mcd = _on_columns(
-        "mcd", view, columns, seed, p,
-        lambda: detectors.mcd_outliers(view.typed, columns, seed=seed, alpha=p.outlier_alpha, p=p),
-    )  # fmt: skip
-    return [
-        _flagged("mcd", "multivariate_outlier", mcd, {"alpha": p.outlier_alpha}, seed, based_on)
-    ]
-
-
-def _isolation(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    columns = detectors.outlier_columns(view.typed, _measured_numbers(view), p.max_columns, p=p)
-    seed = _seed_of(view, columns)
-    found = _on_columns(
-        "isolation_forest", view, columns, seed, p,
-        lambda: detectors.isolation_outliers(
-            view.typed, columns, seed=seed, score_max=p.isolation_score_max, p=p
-        ),
-    )  # fmt: skip
-    params = {"score_max": p.isolation_score_max}
-    return [_flagged("isolation_forest", "multivariate_outlier", found, params, seed, based_on)]
-
-
-def _change_points(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    if view.having("unit"):
-        raise detectors.NotApplicable(SEVERAL_UNITS)
-    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns, p=p)
-    if not columns:
-        raise detectors.NotApplicable("too_few_columns")
-    found: list[Finding] = []
-    params = {"penalty_per_log_n": p.change_penalty}
-    for column in columns:
-        try:
-            breaks = detectors.change_points(
-                view.typed[column], penalty_per_log_n=p.change_penalty, p=p
-            )
-        except detectors.NotApplicable as reason:
-            found.append(skipped("change_points", [column], str(reason), params=params))
-            continue
-        n = len(view.typed)
-        found.append(
-            make(
-                "change_points",
-                "change_point" if breaks else CLEAR,
-                [column],
-                counts={"n_rows": n, "n_breaks": len(breaks)},
-                statistics={
-                    "at_share_of_rows": [round(b / n, 4) for b in breaks[: p.max_change_breaks]]
-                },
-                params=params,
-                based_on=based_on,
-            )
-        )
-    return found
 
 
 def _careless(view: View, p: Params, based_on: list[str]) -> list[Finding]:
@@ -890,16 +727,20 @@ def _structure(view: View, p: Params, based_on: list[str]) -> list[Finding]:
 # ---- checks that read the outcome, through the gate ---------------------------------------------
 
 
-def _outcome_values(view: View, rows: pd.DataFrame, max_classes: int) -> tuple[pd.Series, bool]:
-    """The outcome's cells on ``rows`` and whether they are read as numbers: numbers with
-    decimals or with more than ``max_classes`` whole values. Fewer whole values are classes. The
-    cells are those of the typed view: a declared missing code is empty, never a class."""
+def number_outcome(cells: pd.Series) -> bool:
+    """Whether an outcome is read as numbers: its cells that are numbers hold more than two values
+    (classes written as numbers are read so until a step makes them text). A word beside them, such
+    as "?", makes no classes of it."""
+    return pd.to_numeric(cells, errors="coerce").nunique() > 2
+
+
+def _outcome_values(view: View, rows: pd.DataFrame) -> tuple[pd.Series, bool]:
+    """The outcome's cells on ``rows`` and whether they are read as numbers: every one is a number,
+    of an outcome of numbers (``number_outcome``). The cells are those of the typed view: a
+    declared missing code is empty, never a class."""
     cells = view.typed.loc[rows.index, view.outcome]
     numbers = pd.to_numeric(cells, errors="coerce")
-    filled = numbers.dropna()
-    whole = bool((filled == np.round(filled)).all())
-    many = filled.nunique() > (max_classes if whole else 2)
-    if numbers.notna().sum() == cells.notna().sum() and many:
+    if numbers.notna().sum() == cells.notna().sum() and number_outcome(cells):
         return numbers.astype(float), True
     if cells.dtype == object or pd.api.types.is_string_dtype(cells):
         text = cells.astype("string").str.strip()
@@ -933,7 +774,7 @@ def _sorted_by_outcome(
     rows (``scipy.stats.permutation_test``, ``p.permutations`` shuffles, seeded); it is a finding
     when the p-value is below ``p.order_alpha``."""
     rows = gate.exploration("sorted_by_outcome", [view.outcome])
-    values, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
+    values, numeric = _outcome_values(view, rows)
     held = values.notna().to_numpy()
     position = np.arange(len(rows), dtype=float)[held]
     kept = (
@@ -971,14 +812,12 @@ def _outcome_profile(
     view: View, gate: SealGate, positive: str | None, p: Params, based_on: list[str]
 ) -> list[Finding]:
     rows = gate.exploration("outcome_profile", [view.outcome])
-    values, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
+    values, numeric = _outcome_values(view, rows)
     filled = values.dropna()
     if numeric:
         q = filled.quantile([0.0, 0.25, 0.5, 0.75, 1.0]).round(6).tolist()
         statistics = {"quantiles_0_25_50_75_100": q, "mean": round(float(filled.mean()), 6)}
         counts = {"n_rows": len(rows), "n_filled": len(filled)}
-        if doubtful := _doubtful(filled, view, p):
-            counts["n_doubtful"] = doubtful
     else:
         tally = filled.map(cell_key).value_counts()
         levels = {str(k): int(v) for k, v in sorted(tally.items())}
@@ -1010,17 +849,6 @@ def _outcome_profile(
             based_on=based_on,
         ),
     ]
-
-
-def _doubtful(filled: pd.Series, view: View, p: Params) -> int:
-    """How many values of a numeric outcome may be no value of it, read from that column alone:
-    the few negative ones of a column otherwise never negative, and the codes at its ends."""
-    negative = filled < 0
-    doubtful = negative if negative.mean() <= p.max_negative_share else filled.isna()
-    alone = pd.DataFrame({view.outcome: filled})
-    for item in suspect_codes(alone, [view.outcome], view.declared, NO_SUPPRESSION, p=p):
-        doubtful |= filled == (-item["value"] if item["negative"] else item["value"])
-    return int(doubtful.sum())
 
 
 def _along_the_file(filled: pd.Series, numeric: bool, positive: str | None) -> dict | None:
@@ -1078,7 +906,7 @@ def _outcome_relation(
     # the columns past the cap are named, never dropped in silence (the coverage card lists them)
     capped = [{"column": c, "reason": "over_max_candidates"} for c in measured[p.max_candidates :]]
     rows = gate.exploration("outcome_relation", [view.outcome, *candidates], len(candidates))
-    target, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
+    target, numeric = _outcome_values(view, rows)
     cells = [(c, view.typed.loc[rows.index, c], c in view.numeric) for c in candidates]
     answer = leads.scan(
         view.outcome,
@@ -1307,7 +1135,7 @@ def _leakage(
     codes = codes or {}
     candidates = [str(c) for c in view.typed.columns if c != view.outcome]
     rows = gate.exploration("leakage", [view.outcome, *candidates], 2 * max(1, len(candidates)))
-    target, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
+    target, numeric = _outcome_values(view, rows)
     held = target.notna()
     y = target[held]
     keys = y.map(cell_key)  # as the positive class is written
@@ -1429,8 +1257,7 @@ def _table_key(profile: Profile, version: DatasetVersion, p: Params) -> tuple:
 
 def table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[Finding]:
     """The checks of the suite that read no outcome, computed once for the same table, checks'
-    version, ``Params`` and view (``FACTS``): MCD, isolation forest, change points and the rest
-    give the same findings each time."""
+    version, ``Params`` and view (``FACTS``)."""
     return list(FACTS.of("table_checks", _table_key(profile, version, p),
                          lambda: _table_checks(profile, version, p)))  # fmt: skip
 
@@ -1440,22 +1267,20 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
     based_on = [version.id]
     found: list[Finding] = _moved(view, list(profile.units), p, based_on)
     found += _guarded("end_codes", lambda: _end_codes(view, p, based_on))
-    found += _guarded("extreme_values", lambda: _extremes(view, p, based_on))
     found += _guarded("unit_scale", lambda: _unit_scale(view, p, based_on))
     found += _guarded("cross_rules", lambda: _cross_rules(view, p, based_on))
     found += _guarded("missing_words", lambda: _missing_words(view, based_on))
     found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))
-    found += _guarded("scale_spread", lambda: _scale_spread(view, p, based_on))
     found += _guarded("label_variants", lambda: _label_variants(view, p, based_on))
     found += _guarded("intake_cells", lambda: _intake_cells(view, version, p, based_on))
     found += _guarded(
         "structured_text",
-        lambda: structured_text.candidates(view.raw, _texts(view), p, based_on),
+        lambda: [
+            f for c in _texts(view) if _written(view.raw[c])
+            for f in structured_text.grouped(view.raw[c], c, based_on)
+        ],
     )
     found += _guarded("structured_text", lambda: _open_dates(view, based_on))
-    found += _guarded("mcd", lambda: _multivariate(view, p, based_on))
-    found += _guarded("isolation_forest", lambda: _isolation(view, p, based_on))
-    found += _guarded("change_points", lambda: _change_points(view, p, based_on))
     found += _guarded("careless", lambda: _careless(view, p, based_on))
     found += _structure(view, p, based_on)
     return found

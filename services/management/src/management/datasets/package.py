@@ -629,6 +629,8 @@ def _scan_csv_single_pass(
 
 
 def _workbook_summary(content: bytes) -> CsvSummary:
+    """The shape of a workbook's first sheet, with which sheet that is and every sheet it has: the
+    others are not read."""
     try:
         book = open_workbook(io.BytesIO(content), len(content))
         try:
@@ -638,7 +640,8 @@ def _workbook_summary(content: bytes) -> CsvSummary:
             count = sum(1 for row in rows if any(value is not None for value in row))
             if not count:
                 raise InvalidCsv("The first sheet has no data rows")
-            return CsvSummary(row_count=count, column_names=columns)
+            read = {"sheet": sheet.title, "sheets": [s.title for s in book.worksheets]}
+            return CsvSummary(row_count=count, column_names=columns, exceptions=read)
         finally:
             book.close()
     except (
@@ -650,6 +653,12 @@ def _workbook_summary(content: bytes) -> CsvSummary:
         KeyError,
     ) as exc:
         raise InvalidCsv("The file is not a readable workbook") from exc
+
+
+def _sheets_read(item: PackageFile) -> dict[str, Any]:
+    """The sheet read of a workbook and all of its sheets, as an Intake keeps them."""
+    held = item.summary.exceptions if item.summary else {}
+    return {k: held[k] for k in ("sheet", "sheets") if k in held}
 
 
 def workbook_rows(content: bytes, limit: int):
@@ -871,6 +880,7 @@ def inspect_collection(inputs: list[tuple[str, bytes]], limit: int) -> dict:
                     "row_count": resource.row_count,
                     "column_names": resource.column_names,
                     "sha256": hashlib.sha256(item.content).hexdigest(),
+                    **_sheets_read(item),
                 }
             )
             pairs.append((resource, path))
@@ -1002,6 +1012,7 @@ async def upload_package(
             schema=r.schema_,
             **{k: item.declaration[k] for k in ("title", "description") if k in item.declaration},
             **{"logos:role": r.role, "logos:key": r.key},
+            **{f"logos:{k}": v for k, v in _sheets_read(item).items()},
         )
         for item, r in zip(files, resources, strict=True)
     ]

@@ -109,8 +109,6 @@ def test_answers_and_views_are_refused_when_they_break_the_rules(tmp_path):
         handoff.answer_timing(cleaning, "y", False, "r", "ana")
     with pytest.raises(handoff.HandoffError):
         handoff.answer_timing(cleaning, "nope", False, "r", "ana")
-    with pytest.raises(handoff.HandoffError):
-        handoff.answer_timing(cleaning, "duration", False, "  ", "ana")
     handoff.answer_timing(cleaning, "duration", False, "after the call", "ana")
     common = {"name": "v", "purpose": "predict y", "reason": "the model", "by": "ana"}
     with pytest.raises(handoff.HandoffError, match="known only after the outcome"):
@@ -120,13 +118,6 @@ def test_answers_and_views_are_refused_when_they_break_the_rules(tmp_path):
             cleaning,
             columns=["age", "y"],
             filters=[{"column": "y", "op": "==", "value": "yes", "reason": "r"}],
-            **common,
-        )
-    with pytest.raises(handoff.HandoffError, match="needs a reason"):
-        handoff.purpose_view(
-            cleaning,
-            columns=["age", "y"],
-            filters=[{"column": "age", "op": ">=", "value": 18, "reason": ""}],
             **common,
         )
     # describing the calls may hold duration: there is no outcome in the view

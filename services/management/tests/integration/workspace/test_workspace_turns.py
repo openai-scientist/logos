@@ -4,9 +4,9 @@ modes, the raw-row barrier, cancelling, rebuilding, the audit chain, and the key
 import asyncio
 import json
 import logging
+from uuid import UUID
 
 import httpx
-import pytest
 from agents.testing import assistant_message, function_call
 from agents.usage import Usage
 from logos_agent import AgentConfig, build_model
@@ -15,7 +15,13 @@ from sqlalchemy import select
 
 from management.audit.chain import verify_chain
 from management.audit.models import AuditEvent
-from management.workspace.record import AUDIT_ACTION, _sha256, record_content
+from management.workspace.record import (
+    AUDIT_ACTION,
+    _sha256,
+    append_record,
+    record_content,
+    study_writes,
+)
 from management.workspace.turns import turns_of
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -105,6 +111,28 @@ async def test_a_turn_with_a_tool_fills_the_workspace_record_in_order(harness: H
     assert shown == [e for e in s.tee.sent if e["type"] != DELTA]
 
 
+async def test_an_id_the_record_knows_in_a_reply_is_named_among_its_refs(harness: Harness):
+    """The words stay as written; the screen shows the id as a source, by its name."""
+    async with harness.client() as client:
+        text = "Most rows are typed twice (run-00aa).\nfinding-3c~11112222 says why, run-99 not."
+        s = await study(harness, client, steps=[[assistant_message(text)]])
+        ws = await workspace(client, s)
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            for made in ("run-00aa~11112222", "run-00aa7~11112222", "finding-3c~11112222"):
+                await append_record(
+                    db, UUID(ws["id"]), kind="object.committed", actor_kind="agent",
+                    actor_user_id=None, object_id=made, object_kind="data.run", version=1,
+                    payload={"data": {}},
+                )  # fmt: skip
+        sess = await agent_session(client, s, ws["id"], role="critic")
+        await turn(harness, client, s, ws["id"], sess["id"])
+        (said,) = [r for r in await records(harness, ws["id"]) if r.kind == "message.done"]
+    assert said.payload["text"] == text
+    assert sorted((r["kind"], r["id"], r["version"]) for r in said.refs) == [
+        ("data.run", "finding-3c~11112222", 1), ("data.run", "run-00aa~11112222", 1),
+    ]  # fmt: skip
+
+
 async def test_the_agent_of_the_first_turn_works_in_the_run_that_turn_opens(
     harness: Harness,
 ):
@@ -114,7 +142,7 @@ async def test_the_agent_of_the_first_turn_works_in_the_run_that_turn_opens(
         sess = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], sess["id"])
     # a tool the agent holds only inside a Run
-    assert "record_finding_recheck" in {t.name for t in s.model.first_call.tools}
+    assert "answer_review" in {t.name for t in s.model.first_call.tools}
 
 
 async def test_a_data_change_waits_and_the_turn_goes_on_without_it_once_rejected(
@@ -350,59 +378,23 @@ async def seal(harness: Harness, workspace_id: str) -> None:
         )
 
 
-@pytest.mark.parametrize(
-    ("sealed", "external", "early", "claim"),
-    [
-        (False, False, False, "exploratory"),
-        (True, False, False, "confirmatory"),
-        (True, True, False, "exploratory"),
-        # the outcome read before the seal: its rows confirm nothing any more
-        (True, False, True, "exploratory"),
-    ],
-)
-async def test_the_claim_of_an_answer_is_read_from_the_graph(
-    harness: Harness, sealed, external, early, claim
-):
+async def test_a_look_before_the_seal_is_recorded_and_a_message_wears_no_level(harness: Harness):
     async with harness.client() as client:
         s = await study(
             harness,
             client,
             steps=[
                 [function_call("outcome_rate", {"group": "a"}, call_id="o1")],
-                [assistant_message("This is confirmed for certain.")],  # the agent cannot raise it
+                [assistant_message("The rate is 10%.")],
             ],
         )
         ws = await workspace(client, s)
-        if external:
-            await client.post(
-                f"{s.base}/{ws['id']}/inputs",
-                json={"external": {"source": "https://example.org/x.csv"}},
-                headers=s.headers,
-            )
-        if early:
-            from uuid import UUID
-
-            from management.workspace import objects
-            from management.workspace.models import Workspace
-            from management.workspace.record import study_writes
-
-            async with study_writes(harness.app.state) as db:
-                row = await db.get(Workspace, UUID(ws["id"]))
-                await objects.create_object(
-                    db, row, object_kind="data.look", data={"seal": "unsealed", "columns": ["y"]},
-                    status="committed", actor_kind="user", actor_user_id=None,
-                )  # fmt: skip
-        if sealed:
-            await seal(harness, ws["id"])
         sess = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], sess["id"])
-
     rows = await records(harness, ws["id"])
     kinds = [r.kind for r in rows]
-    # a look before the seal is not refused: it is recorded, and the claim stays exploratory
     assert kinds[kinds.index("tool.started") + 1] == "rule.look_recorded"
     (done,) = [r for r in rows if r.kind == "message.done"]
-    assert done.payload["claim"] == claim
-    if not sealed:
-        (seen,) = [r.payload for r in rows if r.kind == "exposure"]
-        assert seen["reads_outcome"] is True and seen["part"] == "unsealed"
+    assert "claim" not in done.payload and done.payload["summary"] == "The agent answered."
+    (seen,) = [r.payload for r in rows if r.kind == "exposure"]
+    assert seen["reads_outcome"] is True and seen["part"] == "unsealed"

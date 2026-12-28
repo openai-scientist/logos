@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from logos_data.record import StudyRecord
-from logos_question import review
+from logos_question import studies
 from logos_question.cards import RETRACTED
 from logos_question.objects import Protocol, ScreeningDecision, ScreeningOutcome, ScreeningRound
 
@@ -50,7 +50,7 @@ def lines(record: StudyRecord) -> dict[tuple[str, str], str]:
 def reworded(record: StudyRecord) -> dict[str, str]:
     """The papers decided on a line that no longer stands in those words on that side (what keeps
     a paper, what sets it aside), with the words."""
-    plan, said = review.protocol(record), lines(record)
+    plan, said = studies.protocol(record), lines(record)
     now = {(key.split("_")[0], text) for key, text in criteria(plan).items()} if plan else set()
     return {
         paper: words
@@ -105,10 +105,10 @@ def batch(
 ) -> dict[str, Any]:
     """Commit each valid decision in a batch and keep the failures next to them. A paper is decided
     at the round it was read to: code writes the rounds before it."""
-    protocol = review.protocol(record)
+    protocol = studies.protocol(record)
     if protocol is None:
         raise ValueError("No criteria are written yet.")
-    found, texts = review.found(record), review.full_texts(record)
+    found, texts = studies.found(record), studies.full_texts(record)
     current, said = decisions(record), lines(record)
     rule_ids = criteria(protocol)
     saved, refused = [], []
@@ -177,8 +177,8 @@ def batch(
 
 
 def progress(record: StudyRecord) -> dict[str, Any]:
-    protocol = review.protocol(record)
-    corpus = review.found(record)
+    protocol = studies.protocol(record)
+    corpus = studies.found(record)
     all_rows = list(record.items(ScreeningDecision))
     current = decisions(record)
     stages = {}

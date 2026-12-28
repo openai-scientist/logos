@@ -84,7 +84,6 @@ from pydantic import BaseModel
 from . import events as ev
 from .disclosure import is_cell
 from .events import AgentEvent, Change, Role
-from .glossary import terms_in
 from .ports import Disclosure, Record, Refused, Withheld
 from .sandbox import SUCCEEDED, Sandbox
 from .skills import PLATFORM, SkillSource, index_text, skill_tools
@@ -97,9 +96,8 @@ BUDGET_SPENT = "refused: the budget of this turn is spent; stop and report what 
 #: what follows a refusal the turn already had for the same call: a third try changes nothing
 REFUSED_AGAIN = (
     "\n\nThis is refusal {n} of {tool} for this same reason in this turn: calling it again "
-    "will not change it. Do what the refusal says, with the tools it names (move to the phase "
-    "that holds them when they belong to another), ask the researcher, or end the turn saying "
-    "what stands in the way."
+    "will not change it. Do what the refusal says, with the tools it names, ask the researcher, "
+    "or end the turn saying what stands in the way."
 )
 REJECTED = "rejected: the researcher declined this call; it did not run"
 #: the same with what they wrote: a live researcher asked to see the rows first and would then
@@ -161,10 +159,21 @@ def caller_of() -> str | None:
     return _CALLER.get()
 
 
-class Option(BaseModel):
-    """One option of a question: its label, what follows if it is taken, and whether the agent
-    recommends it."""
+_TURN: contextvars.ContextVar[_Turn | None] = contextvars.ContextVar("turn", default=None)
 
+
+def cancelled_with_turn(runtime: Runtime) -> None:
+    """Inside a tool: ``runtime``, which the call is about to run and wait for, is cancelled with
+    the turn that made the call; it is refused when that turn is cancelled already."""
+    if (turn := _TURN.get()) is not None:
+        if turn.cancelled:
+            raise Refused(CANCELLED)
+        turn.under.append(runtime)
+
+
+class Option(BaseModel):
+    # one option of a question: its label, what follows if it is taken (no docstring: every
+    # ``ask_researcher`` would send it to the model beside ``questions.EASY``, which says it)
     label: str
     consequence: str
     recommended: bool
@@ -246,8 +255,8 @@ class ToolSpec:
     # runs at once, and the record says the agent made it
     asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
     waits: Callable[[Mapping[str, Any]], Any] | None = None  # bool, or awaitable of one
-    # a reason the call would be refused (None when it would not): such a call changes nothing,
-    # so it runs at once and the tool refuses it, with no approval asked of the researcher
+    # a reason the call is refused (None when it is not): the runtime ends such a call with it, and
+    # neither asks the researcher nor runs the tool
     refuses: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
     # it shows the study as it stands at the call: the same call again runs again
     current: bool = False
@@ -311,9 +320,9 @@ def tool(
     call's ``evidence`` must be Findings based on that object's current version. ``preview``
     takes the call's arguments and returns the expected impact, shown with the approval.
     ``asks`` makes it a question to the researcher (see ``ToolSpec.asks``); the tool reads the
-    answer with ``answer_of``. ``refuses`` gives the reason a call would be refused: it then runs
-    at once, refused, without asking for approval (see ``ToolSpec.refuses``). ``current``: the
-    result follows the study, so the same call again runs again (see ``ToolSpec.current``).
+    answer with ``answer_of``. ``refuses`` gives the reason a call is refused: it then ends at
+    once, unasked and not run (see ``ToolSpec.refuses``). ``current``: the result
+    follows the study, so the same call again runs again (see ``ToolSpec.current``).
     ``ends_turn``: a call of it that runs ends the turn (see ``ToolSpec.ends_turn``)."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
@@ -450,6 +459,9 @@ def _model_name(model: Any) -> str:
 
 #: The roles whose work the blind analysis may not see: every agent role but the critic's own.
 WORKING_ROLES = frozenset(str(r) for r in Role if r != Role.CRITIC)
+#: The roles that work inside a call or in the background: nobody can answer a card of theirs, so
+#: a spent budget refuses their calls and never pauses them.
+UNATTENDED = (Role.CRITIC, Role.READER)
 
 
 def assistant_work(node: Any) -> bool:
@@ -889,9 +901,11 @@ class _Turn:
     calls: list[dict[str, Any]] = field(default_factory=list)
     started_calls: int = 0
     inflight: set[asyncio.Task[Any]] = field(default_factory=set)
+    under: list[Runtime] = field(default_factory=list)  # what its calls run (cancelled_with_turn)
     result: RunResultStreaming | None = None
     carried: Usage | None = None  # the usage of the run before the one that settled the turn
     nudged: int = 0  # the nudges of the turn, its resumed runs included
+    waited_on: bool = True  # the researcher wrote or decided something in it, not the platform
     cancelled: bool = False
     error: BaseException | None = None
     outcome: Outcome | None = None
@@ -1107,8 +1121,6 @@ class _Ledger(RunHooks[Any]):
                 "refs": [],
             }
         )
-        if status == "ran":
-            await self.runtime._progress(turn, name)
 
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:  # noqa: ANN001
         turn = self.runtime._turn
@@ -1155,6 +1167,14 @@ class _Ledger(RunHooks[Any]):
         await self.runtime._think(turn, turn.calls[-1]["reasoning_tokens"])
 
 
+def _logged(what: str, exc: Exception) -> str:
+    """The type of a failure. Its message may quote data: the model, the record and the log get the
+    type only, the log also where it was raised, so that it can be found."""
+    error, where = type(exc).__name__, traceback.extract_tb(exc.__traceback__)[-1]
+    logger.warning("%s: %s at %s:%s", what, error, where.filename, where.lineno)
+    return error
+
+
 class Runtime:
     def __init__(
         self,
@@ -1169,8 +1189,6 @@ class Runtime:
         skills: SkillSource | None = None,
         sandbox: Sandbox | None = None,
         name: str = "logos",
-        claim: Callable[[], Any] | None = None,
-        fast_approval_seconds: float = 3.0,
         delta_window: float = 0.05,
         clock: Callable[[], float] = time.time,
         price: Callable[[int, int], float | None] | None = None,
@@ -1182,22 +1200,20 @@ class Runtime:
         model_settings: ModelSettings | None = None,
         phase: Callable[[], Any] | None = None,
         sandboxes: LiveSandboxes | None = None,
-        plain: Callable[[Any], Any] | None = None,
+        reasons: Callable[[Any], Any] | None = None,
         goes_on: Callable[[Mapping[str, Any] | None], Any] | None = None,
     ) -> None:
         self.record = record
         # when a turn cut off goes on by itself, given what the provider said, if it cut it (an
         # ISO time, or awaitable of one, or None: it waits for the researcher)
         self.goes_on = goes_on
-        # what a person is about to read, with the codes left in its sentences said in words (a
-        # value, or awaitable of one): every card and message passes it
-        self.plain = plain or (lambda shown: shown)
+        # the ``context`` of a question as its card shows it: each reason with its record, and the
+        # numbers no record gives (a value, or awaitable of one)
+        self.reasons = reasons or (lambda context: context)
         self.disclosure = disclosure
         self.role = Role(role)
         self.model_name = _model_name(model)
         self.model = model
-        self.claim = claim or (lambda: "exploratory")
-        self.fast_approval_seconds = fast_approval_seconds
         self.delta_window = delta_window
         self.clock = clock
         self.price = price  # input and output tokens -> USD, for the cost of retries
@@ -1209,7 +1225,7 @@ class Runtime:
         # the SDK's Session of this conversation: the next turn gets what the model saw before
         # (every tool result in it passed ``Disclosure``)
         self.session = session
-        # the plan the agent showed (``set_plan``): each step with its state
+        # the plan the agent showed (``set_plan``): its steps
         self.plan: list[dict[str, Any]] = [dict(step) for step in plan or []]
         self._closed = False  # its turn is over: no message reaches a model call any more
         self._inbox: list[str] = []  # the researcher's messages sent while the turn runs
@@ -1223,7 +1239,7 @@ class Runtime:
         self._skills = list(skills.index()) if skills is not None else []
         self._source = skills
         self._phase_skills: dict[str, str] = {}  # a phase's key -> the whole text of its Skills
-        self._own = f"{instructions}\n\n{WRITING}"
+        self._own = f"{instructions}\n\n{ev.WHY_TEXT}\n\n{WRITING}"
         guidance = index_text(self._skills)
         self.instructions = "\n\n".join(p for p in (self._own, guidance) if p)
         # the phase the study is in (a ``PhaseNow``, or awaitable of one, or None): read before
@@ -1238,7 +1254,8 @@ class Runtime:
         self.blind = blind
         guarded = [self._guarded(spec) for spec in tools]
         if self.role not in (Role.CRITIC, Role.TUTOR):  # neither the critic nor a tutor plans
-            guarded += [self._plan_tool(), self._together_tool(guarded)]
+            plan = [] if self.role == Role.READER else [self._plan_tool()]
+            guarded += [*plan, self._together_tool(guarded)]
 
         async def instructions_now(_ctx: Any, _agent: Any) -> str:
             # read at each model call: a mode or a phase changed during the turn shows at the
@@ -1288,15 +1305,18 @@ class Runtime:
         max_turns: int | None = None,
         turn_id: str | None = None,
         said: str | None = None,
+        waited_on: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         """Run one turn on the researcher's ``text`` and yield its events as they happen.
         ``max_turns``: the SDK's safety net (``SAFETY_NET_TURNS`` when None). ``said``: the
         researcher's own words in ``text``, recorded apart (None: the turn holds none of them,
-        as when the platform writes ``text``).
+        as when the platform writes ``text``). ``waited_on``: the researcher waits for its reply
+        all the same: it goes on with a turn of theirs that was cut off.
         A turn does not carry the ones before it: ``incomplete`` or ``interrupted``, the next turn
         is told by a summary of the Study Record (the caller builds it)."""
         turn = self._begin(turn_id or str(uuid.uuid4()))
         turn.shown |= _numbers(text)
+        turn.waited_on = waited_on or said is not None
 
         async def opening() -> None:
             await turn.channel.emit(
@@ -1434,8 +1454,10 @@ class Runtime:
         if turn is None or turn.cancelled:
             return
         turn.cancelled = True
+        await asyncio.gather(*(runtime.cancel() for runtime in turn.under))
         while turn.inflight:
             await asyncio.gather(*list(turn.inflight), return_exceptions=True)
+            await asyncio.sleep(0)  # a gather of ended calls never yields: let them leave
         if turn.result is not None:
             turn.result.cancel(mode="immediate")
 
@@ -1641,19 +1663,10 @@ class Runtime:
         turn.carried.add(turn.result.context_wrapper.usage)
         turn.told = []
 
-    async def _progress(self, turn: _Turn, name: str) -> None:
-        """A tool ran: the first step of the plan still to do that names it is done."""
-        for step in self.plan:
-            if step.get("state") != "done" and step.get("tool") == name:
-                step["state"] = "done"
-                await turn.channel.emit(self._plan_event(turn))
-                return
-
     def _plan_event(self, turn: _Turn) -> AgentEvent:
-        done = sum(1 for s in self.plan if s.get("state") == "done")
         return {
             **self._base(turn, ev.PLAN_UPDATED),
-            "summary": ev.plan_text(done, len(self.plan)),
+            "summary": f"Plan: {len(self.plan)} steps.",
             "steps": [dict(s) for s in self.plan],
         }
 
@@ -1726,7 +1739,6 @@ class Runtime:
                     "why": str(s.get("why") or ""),
                     "needs_decision": bool(s.get("needs_decision")),
                     "tool": str(s.get("tool") or ""),
-                    "state": "pending",
                 }
                 for s in steps
             ]
@@ -1774,7 +1786,8 @@ class Runtime:
             given = _parsed(arguments)
             if isinstance(given, Mapping):
                 arguments = json.dumps({**given, ev.WHY: item.get("why")}, ensure_ascii=False)
-            if spec.ends_turn or spec.asks is not None or await self._over():
+            waits_over = self.role not in UNATTENDED and await self._over()
+            if spec.ends_turn or spec.asks is not None or waits_over:
                 return ALONE.format(tool=name)
             if isinstance(given, Mapping) and await waits[name](ctx, dict(given), call_id):
                 return ALONE.format(tool=name)
@@ -1822,14 +1835,11 @@ class Runtime:
             turn.thoughts.append(getattr(item.item, "raw_item", None))
         elif item.type == "run_item_stream_event" and item.name == "message_output_created":
             turn.saw()
-            claim = str(await _settled(self.claim()))
             await turn.channel.emit(
                 {
                     **self._base(turn, ev.MESSAGE_DONE),
-                    "summary": f"The agent answered (claim: {claim}).",
-                    "text": (text := await self._said(ItemHelpers.text_message_output(item.item))),
-                    "claim": claim,
-                    "terms": terms_in(text),
+                    "summary": "The agent answered.",
+                    "text": ItemHelpers.text_message_output(item.item),
                 }
             )
 
@@ -1967,9 +1977,9 @@ class Runtime:
         )
 
     def _unsaid(self, turn: _Turn) -> str | None:
-        """What to tell the assistant whose run ended with an empty reply."""
+        """What to tell the assistant whose run ended with an empty reply to the researcher."""
         said = str(turn.result.final_output or "").strip()
-        return UNSAID if self.role == Role.ASSISTANT and not said else None
+        return UNSAID if self.role == Role.ASSISTANT and turn.waited_on and not said else None
 
     @staticmethod
     def _answered(turn: _Turn) -> bool:
@@ -2020,7 +2030,7 @@ class Runtime:
             "call_id": pending.call_id,
             "tool": pending.tool,
             "title": title,
-            "why": await self._said(pending.why),
+            "why": pending.why,
             "reason": pending.reason,
             "arguments": pending.arguments,
             "labels": spec.labels.as_dict() if spec else None,
@@ -2028,45 +2038,41 @@ class Runtime:
         if spec is not None and spec.asks is not None:
             arguments = pending.arguments if isinstance(pending.arguments, dict) else {}
             options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
-            said = await self._said({
-                **{k: arguments.get(k) for k in ("question", "context")},
-                "consequences": [o.get("consequence") for o in options],
-            })  # fmt: skip
-            question = str(said["question"] or "")
+            if spec.preview is not None:  # what the arguments alone do not say to a person
+                event["preview"] = await self._preview(spec, pending.arguments)
+                title = ((event["preview"] or {}).get("card") or {}).get("title") or title
+            question = str(arguments.get("question") or title)
             event["summary"] = f"The agent asks you: {question}"
             event["question"] = question
             event["kind"] = arguments.get("kind")
-            event["context"] = said["context"]
-            # a label stays as it was written: the answer names it
-            event["options"] = [
-                {**o, "consequence": c}
-                for o, c in zip(options, said["consequences"], strict=True)
-            ]
+            event["context"] = await self._reasons(arguments.get("context"))
+            event["options"] = options
             event["responses"] = list(RESPONSES)
-            event["terms"] = terms_in(arguments)
             return event
         if pending.reason == "budget":
-            event["summary"] = f"Paused: the budget of this turn is spent; waiting to run {title}."
+            event["summary"] = (
+                f"The budget of this turn is spent. If you agree, more is spent, on: {title}. "
+                "If you do not, this step is left out and what was done is kept."
+            )
             event["done"] = self._done(turn)
             event["next"] = title
             return event
         if spec is not None and spec.preview is not None:
-            event["preview"] = await self._said(await self._preview(spec, pending.arguments))
+            event["preview"] = await self._preview(spec, pending.arguments)
             # a preview may say in its own words what this one call asks (``card.title``)
             card = event["preview"].get("card") if isinstance(event["preview"], dict) else None
             if isinstance(card, dict) and card.get("title"):
                 event["title"] = title = str(card["title"])
                 event["summary"] = f"Needs your approval: {title}."
-        event["terms"] = terms_in(title, pending.why, pending.arguments, event.get("preview"))
         return event
 
-    async def _said(self, shown: Any) -> Any:
-        """``shown`` through the door (``plain``). A door that fails never holds a card back."""
+    async def _reasons(self, context: Any) -> Any:
+        """``context`` through ``reasons``, which never holds a card back when it fails."""
         try:
-            return await _settled(self.plain(shown))
-        except Exception:
-            logger.exception("the words of a card could not be made plain")
-            return shown
+            return await _settled(self.reasons(context))
+        except Exception as exc:
+            _logged("the reasons of a card could not be read against the record", exc)
+            return context
 
     async def _preview(self, spec: ToolSpec, arguments: Any) -> Any:
         """The expected impact, through ``Disclosure`` like any result the researcher's agent
@@ -2081,7 +2087,8 @@ class Runtime:
                 allowed |= frozenset(raw.words)
                 raw = raw.data
             return self.disclosure.check(raw, allowed=allowed)
-        except Exception:
+        except Exception as exc:
+            _logged(f"the card of {spec.name} could not be shown", exc)
             return None
 
     async def _preview_refusal(self, spec: ToolSpec, arguments: Mapping[str, Any]) -> str | None:
@@ -2129,16 +2136,6 @@ class Runtime:
             event["answer"] = given.get("text")
             event["summary"] = ev.response_text(given["response"], given.get("text"))
         await turn.channel.emit(event)
-        if decision == "approved" and elapsed is not None and elapsed < self.fast_approval_seconds:
-            await turn.channel.emit(
-                {
-                    **self._base(turn, ev.FAST_APPROVAL),
-                    "summary": ev.fast_approval_text(elapsed),
-                    "call_id": item.call_id,
-                    "elapsed_ms": round(elapsed * 1000),
-                    "threshold_ms": round(self.fast_approval_seconds * 1000),
-                }
-            )
 
     # --- the tools ---------------------------------------------------------------------
 
@@ -2171,7 +2168,7 @@ class Runtime:
 
     async def _spent(self, call_id: str) -> bool:
         """Whether the turn's budget is spent: the call waits (``paused``, reason ``budget``)."""
-        if self.budget is None or self._turn is None:
+        if self.budget is None or self._turn is None or self.role in UNATTENDED:
             return False
         over = await _settled(self.budget())
         if over:
@@ -2189,8 +2186,11 @@ class Runtime:
         async def ask_researcher(
             _ctx: RunContextWrapper[Any], params: dict[str, Any], call_id: str
         ) -> bool:
-            if spec.refuses is not None and await _settled(spec.refuses(params or {})) is not None:
-                return False  # it would be refused: it runs at once and changes nothing
+            if spec.refuses is not None and self._turn is not None:
+                reason = await _settled(spec.refuses(params or {}))
+                if reason is not None:  # it ends here: run later, the reason may hold no more
+                    self._turn.unpreviewable[call_id] = reason
+                    return False
             if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
                 fit = await _settled(spec.asks(params or {})) is None
                 return fit and (
@@ -2198,8 +2198,6 @@ class Runtime:
                 )
             if spec.waits is not None and not await _settled(spec.waits(params or {})):
                 return False  # a decision this call does not need approved: made, and told
-            if await self._spent(call_id):
-                return True
             evidence = None
             if labels.changes_data == Change.VALUE:
                 evidence = await self._evidenced(spec, params or {})
@@ -2211,7 +2209,9 @@ class Runtime:
                 if reason is not None:  # a card with nothing to show is never put to anyone
                     self._turn.unpreviewable[call_id] = reason
                     return False
-            return asks
+            # a decision is asked with its own card, whatever is left to spend: a yes to go on
+            # spending is never a yes to a change nobody was shown
+            return asks or await self._spent(call_id)
 
         async def invoke(ctx: ToolContext[Any], arguments: str) -> str:
             turn = self._turn
@@ -2322,7 +2322,9 @@ class Runtime:
 
         if turn.cancelled:  # called after the cancel: it never runs, and the record counts it
             return await finish("refused", CANCELLED)
-        if who is not None and await self._over():  # the critic cannot wait on an approval
+        # the critic and a reader cannot wait on an approval
+        if (who is not None or self.role in UNATTENDED) and await self._over():
+            turn.incomplete |= who is None  # a review the budget cut short is not a whole one
             return await finish("refused", BUDGET_SPENT)
         waiting_on = None if self.blocked is None else await _settled(self.blocked(spec.name))
         if waiting_on:
@@ -2354,6 +2356,7 @@ class Runtime:
         this_call = self._calls
         token = _ANSWER.set(turn.answers.get(call_id))
         caller = _CALLER.set((who or (str(self.role), ""))[0])
+        above = _TURN.set(turn)
         try:
             if inspect.iscoroutinefunction(spec.fn):
                 raw = await spec.fn(*args, **kwargs)
@@ -2362,15 +2365,10 @@ class Runtime:
         except Refused as refused:
             return await finish("refused", f"refused: {refused.reason}")
         except Exception as exc:
-            # the message of an exception may quote data: the model, the record and the log get
-            # its type, the log also where it was raised, so a failing tool can be found
-            error = type(exc).__name__
-            where = traceback.extract_tb(exc.__traceback__)[-1]
-            logger.warning(
-                "tool %s failed: %s at %s:%s", spec.name, error, where.filename, where.lineno
-            )
+            error = _logged(f"tool {spec.name} failed", exc)
             return await finish("failed", f"the tool failed ({error})", extra={"error": error})
         finally:
+            _TURN.reset(above)
             _CALLER.reset(caller)
             _ANSWER.reset(token)
         refs: Sequence[Mapping[str, Any]] = ()
@@ -2408,7 +2406,6 @@ class Runtime:
         if again is not None and not labels.reads_outcome and self._calls == this_call:
             self._ran = {again: text}
         turn.titles.append(title)
-        await self._progress(turn, spec.name)
         return await finish(
             "ran",
             text,

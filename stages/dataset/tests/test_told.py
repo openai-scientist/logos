@@ -210,3 +210,10 @@ def test_a_guessed_meaning_is_no_evidence_for_a_step(tmp_path):
     assert basis() == "assumption"
     confirm_role(work, "kg", "measure", "ana")
     assert basis() == "evidence"
+
+
+def test_the_card_of_the_reading_counts_the_numbers_of_a_column_kept_as_words(tmp_path):
+    work = _table(tmp_path, "y", kg=[*["12"] * (N - 5), *["12 kg"] * 5],
+                  y=["yes", "no"] * (N // 2))  # fmt: skip
+    said = " ".join(e["says"] for e in told.how_read(work, "t.csv", {})["evidence"])
+    assert "kg (395 of its 400 filled cells)" in said and "Nothing in them was emptied" in said

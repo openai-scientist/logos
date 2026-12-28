@@ -2,7 +2,7 @@
 
 import json
 
-from logos_agent.questions import DETAIL_MAX, question_problem, waits
+from logos_agent.questions import question_problem, waits
 
 
 def _ask(**more):
@@ -32,21 +32,13 @@ def test_each_missing_part_of_the_contract_is_named():
     assert _code(question_problem(_ask(context={"seen": ""}))) == "missing_context"
 
 
-def test_the_researcher_chooses_from_specific_options_never_types():
-    one = _ask(options=[{"label": "after", "consequence": "x", "recommended": True}])
-    assert _code(question_problem(one)) == "needs_options"
-    assert _code(question_problem(_ask(options=[]))) == "needs_options"
-    both = [{"label": x, "consequence": "x", "recommended": True} for x in ("after", "before")]
-    assert _code(question_problem(_ask(options=both))) == "needs_options"
-    assert question_problem(_ask(options=both, pick="several")) is None
-    amounts = [{"label": x, "consequence": "", "recommended": False} for x in ("50", "100")]
-    assert question_problem(_ask(options=amounts, pick="amount")) is None
-
-
-def test_a_plain_explanation_may_come_with_the_question_and_is_kept_short():
-    assert question_problem(_ask(detail="Whether the call's length is known in time.")) is None
-    long = _ask(detail="x" * (DETAIL_MAX + 1))
-    assert _code(question_problem(long)) == "detail_too_long"
+def test_an_open_question_no_recommendation_and_one_option_to_confirm_may_all_be_asked():
+    after = {"label": "after the call", "consequence": "it is left out"}
+    assert question_problem(_ask(options=[])) is None
+    assert question_problem(_ask(options=[after, {"label": "before the call"}])) is None
+    assert question_problem(_ask(options=[{**after, "recommended": True}])) is None
+    # an answer is kept by the words of the option: one without any cannot be chosen
+    assert _code(question_problem(_ask(options=[{"label": " "}]))) == "option_without_label"
 
 
 def test_a_method_is_chosen_and_does_not_wait():

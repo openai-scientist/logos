@@ -32,10 +32,10 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
 
     rows = pd.DataFrame({"died": [1, 0, 0, 1, 0, 0, 0, 1, 0, 0]})
     for column in (rows.died, rows.died.astype(float), rows.died.astype("Int64")):
-        table = pd.DataFrame({"died": column})
+        table = pd.DataFrame({"died": column, "ward": np.repeat(range(5), 2)})
         protocol = N(
             strategy=None,
-            validation=N(group_by=[]),
+            validation=N(group_by=["ward"]),
             decisions=N(outcome="died", groups=None, exposure=None, exposed=[]),
             data=N(outcome="died", outcome_kind="binary", positive_class="1"),
             question_type="estimate",
@@ -44,6 +44,7 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
         )
         found = aggregates._compute(table, table, protocol)
         assert found["p_a"] == found["p_b"] == 0.3
+        assert found["icc"] == 0 and found["units"] == 5  # the rows of a ward are read too
 
 
 def test_groups_are_counted_where_the_column_that_names_them_has_a_blank_cell():

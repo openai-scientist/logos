@@ -397,8 +397,8 @@ def search_tool(context) -> ToolSpec:
         folded), each under its document and page; ``matches`` counts them all and ``offset``
         reads the next ones."""
         needle = _fold(query)
-        if len(needle) < 3:
-            raise Refused("search for three characters or more")
+        if not needle:
+            raise Refused("say what to search for")
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             files = [file async for _, file in intake.files_for_run(db, workspace)

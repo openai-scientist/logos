@@ -19,8 +19,9 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from logos_data.objects import KINDS, Stored
-from sqlalchemy import func, or_, select
+from sqlalchemy import event, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import with_loader_criteria
 
 from management.audit.service import record_audit
 from management.core.responses import request_id_context
@@ -49,6 +50,24 @@ INITIAL = "execution.initial_conclusion"
 MARK = "~"
 #: before the id of an object an earlier Workspace handed on
 INPUT = "input:"
+
+
+@contextmanager
+def as_of(db: AsyncSession, workspace_id: UUID, seq: int) -> Iterator[None]:
+    """Within it ``db`` reads the record of ``workspace_id`` as it was at ``seq``."""
+
+    def until(state) -> None:
+        if state.is_select:
+            state.statement = state.statement.options(with_loader_criteria(
+                StudyRecord,
+                or_(StudyRecord.workspace_id != workspace_id, StudyRecord.seq <= seq),
+            ))  # fmt: skip
+
+    event.listen(db.sync_session, "do_orm_execute", until)
+    try:
+        yield
+    finally:
+        event.remove(db.sync_session, "do_orm_execute", until)
 
 
 def object_id(core_id: str, workspace_id: UUID) -> str:

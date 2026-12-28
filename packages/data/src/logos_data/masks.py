@@ -6,16 +6,12 @@ from __future__ import annotations
 import re
 import warnings
 from collections import Counter
-from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
-from typing import Any
 
 import numpy as np
 import pandas as pd
 from pandas._libs.parsers import STR_NA_VALUES
 from pandas.tseries.api import guess_datetime_format
-
-from logos_data.harmonise import numbers_of
 
 #: Words a file writes for a missing value, compared without case and edge spaces: the one
 #: fallback list, read only for a column whose source declares no missing codes of its own.
@@ -37,17 +33,6 @@ MISSING_WORDS = (
 #: The spellings of those words that pandas itself reads as missing (``read_csv``'s default
 #: ``na_values``): only these are made missing without review; the others are reported.
 MISSING_TOKENS = tuple(sorted(t for t in STR_NA_VALUES if t.strip().lower() in MISSING_WORDS))
-#: ``DataFrame.attrs`` key of the tokens ``as_missing`` made missing, and the anomaly they raise.
-TOKEN_ATTR = "missing_tokens"
-#: ``DataFrame.attrs`` key of the tokens that may be answers in a column, not its empty cells.
-TOKEN_DOUBT_ATTR = "missing_token_doubts"
-#: A token that names an answer as easily as it names none: a sleep disorder called "None".
-_ANSWER_WORDS = frozenset({"None"})
-#: Share of a column's filled cells that parse as numbers for a number column; the profile reads
-#: the same share.
-NUMERIC_SHARE = 0.95
-
-
 def _is_text(cells: pd.Series) -> bool:
     return cells.dtype == object or pd.api.types.is_string_dtype(cells)
 
@@ -55,82 +40,6 @@ def _is_text(cells: pd.Series) -> bool:
 def _trimmed(cells: pd.Series) -> pd.Series:
     """The cells of a text column without their edge whitespace, as the profile reads them."""
     return cells.astype("string").str.strip()
-
-
-class _SharedCounts(dict[str, Any]):
-    """Counts nobody changes after they are made. pandas deep-copies the attributes of a frame at
-    every operation, so each frame made from the table shares this one instead."""
-
-    def __deepcopy__(self, memo: dict[int, Any]) -> _SharedCounts:
-        return self
-
-
-def _may_be_answer(word: str, cells: pd.Series, rest: pd.Series) -> bool:
-    """Whether a token may be an answer in this column: it names an answer as easily as none, or
-    the column also holds empty cells, so the token is not how this file writes an empty cell, or
-    ``NA`` stands among two-letter codes, where it reads as a code (North America)."""
-    if word in _ANSWER_WORDS or cells.isna().any() or cells.eq("").any():
-        return True
-    codes = rest.str.fullmatch("[A-Z]{2}").fillna(False).astype(bool)
-    return word == "NA" and bool(codes.mean() >= NUMERIC_SHARE)
-
-
-def _token_counts(
-    frame: pd.DataFrame, keep: Mapping[str, Collection[str]]
-) -> tuple[dict[str, Any], dict[str, list[str]]]:
-    """Per text column, the rows that hold each token of ``MISSING_TOKENS`` that is not kept, and
-    the tokens that may be answers there. A column is numeric, and left out, when
-    ``NUMERIC_SHARE`` of its other cells parse."""
-    found: dict[str, Any] = {}
-    doubts: dict[str, list[str]] = {}
-    for column in frame.columns:
-        if not _is_text(frame[column]):
-            continue
-        cells = _trimmed(frame[column])
-        counts = cells[cells.isin(MISSING_TOKENS)].value_counts()
-        counts = counts[[w for w in counts.index if w not in set(keep.get(column, ()))]]
-        if counts.empty:
-            continue
-        rest = cells[~cells.isin(["", *MISSING_TOKENS])].dropna()
-        if rest.empty or numbers_of(rest).notna().mean() >= NUMERIC_SHARE:
-            continue
-        found[str(column)] = {str(w): int(n) for w, n in counts.items()}
-        doubts[str(column)] = [str(w) for w in counts.index if _may_be_answer(str(w), cells, rest)]
-    return found, doubts
-
-
-def as_missing(
-    frame: pd.DataFrame, keep: Mapping[str, Collection[str]] | None = None
-) -> pd.DataFrame:
-    """``frame`` with every empty cell and every token of ``MISSING_TOKENS`` missing, read without
-    the edge whitespace as the profile reads them, except the words ``keep`` names per column:
-    they are answers (a student's ``keep_word_as_level``). The text-column tokens that went missing
-    are counted in ``out.attrs[TOKEN_ATTR]``, which the ``token_words`` operation reports. Compared
-    with ``pandas.read_csv``: its ``na_values`` and ``keep_default_na`` also name the words of one
-    column, but at read time, before any review."""
-    keep = keep or {}
-    empty = ["", *MISSING_TOKENS]
-    cells = frame.isin(empty)
-    for column in frame.columns:
-        if _is_text(frame[column]):
-            cells[column] = _trimmed(frame[column]).isin(empty).fillna(False).astype(bool)
-    for column, words in keep.items():
-        if column in frame.columns:
-            kept = _trimmed(frame[column]).isin(list(words)).fillna(False).astype(bool)
-            cells[column] &= ~kept
-    out = frame.mask(cells)
-    found, doubts = _token_counts(frame, keep)
-    out.attrs = {
-        **frame.attrs,
-        TOKEN_ATTR: _SharedCounts(found),
-        TOKEN_DOUBT_ATTR: _SharedCounts(doubts),
-    }
-    return out
-
-
-def number_text(value: float) -> str:
-    """A stored number as text: ``7.0`` is ``7``."""
-    return str(int(value)) if float(value).is_integer() else repr(float(value))
 
 
 @dataclass

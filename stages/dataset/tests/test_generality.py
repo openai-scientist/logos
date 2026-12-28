@@ -204,14 +204,10 @@ def test_the_attrition_says_when_the_units_left_and_how_many_stay_at_each_wave(t
     assert found.statistics["units_at"] == {"1": 120, "2": 120, "3": 120, "4": 96, "5": 96}
 
 
-def test_the_weights_report_their_spread_and_leave_the_checks_of_far_values(tmp_path):
+def test_the_weights_report_their_spread(tmp_path):
     frame = survey(np.random.default_rng(11), False)
-    bare = _check(tmp_path, frame, "bare")
-    far = ("extreme_values", "multivariate_outlier")
-    assert any("design_weight" in f.columns for f in bare.findings if f.kind in far)
     roles = FAMILIES["survey"][1]
     weighted = _check(tmp_path, frame, "weighted", roles)
-    assert not any("design_weight" in f.columns for f in weighted.findings if f.kind in far)
     (weights,) = [f for f in weighted.findings if f.check == "weights"]
     w = frame["design_weight"].to_numpy()
     assert weights.statistics["kish_effective_n"] == round(w.sum() ** 2 / (w**2).sum(), 3)

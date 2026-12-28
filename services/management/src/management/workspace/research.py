@@ -29,10 +29,12 @@ import hashlib
 import io
 import json
 import re
+import shutil
+import tempfile
 import time
 import zipfile
 from collections import Counter, defaultdict
-from typing import Any
+from typing import IO, Any
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -125,7 +127,7 @@ FILES = [
      "what": "each column from Dataset to the model"},
     {"name": "limitations.csv", "media_type": "text/csv", "holds_rows": False,
      "what": "every limitation, once, where it was born and where it went"},
-    {"name": "research.zip", "media_type": "application/zip", "holds_rows": False,
+    {"name": "research.zip", "media_type": "application/zip", "holds_rows": True,
      "what": "this page, each Workspace's results and the stages' rerunnable packages when "
              "made (Execution's research package with verify.py, the data notebook, the plan "
              "notebook), with SHA256SUMS"},
@@ -258,7 +260,8 @@ def _keep(project: str, key: tuple, out: tuple) -> None:
 
 
 async def stage_files(app_state, chosen: dict, made: dict, actor: Actor) -> dict[str, Any]:
-    """The stages' own rerunnable files: ``{path: bytes}`` for those made, ``{path: why}`` not."""
+    """The stages' own rerunnable files: ``{path: bytes}`` for those made (an open file for the
+    research package), ``{path: why}`` not."""
     out: dict[str, Any] = {}
     for kind, name in STAGE_FILES:
         path = f"workspaces/{kind}/{name}"
@@ -330,8 +333,8 @@ def build(chosen: dict[str, Any], joined: dict, made: dict[str, dict[str, Any]])
 
 
 def _offered(made: dict, kind: str, name: str) -> dict[str, Any]:
-    """Whether a stage's own file can go into research.zip, which never carries rows of the data:
-    a file the stage does not say is free of them stays out, named."""
+    """Whether a stage's own file can go into research.zip, which every member may take: one that
+    holds rows of the data, or does not say, stays out, named, but the research package."""
     if not _has(made, kind):
         return {"available": False, "why_not": f"no {NAMES[kind]} results yet"}
     f = next((f for f in _ov(made, kind).get("take_away") or [] if f.get("name") == name), None)
@@ -339,7 +342,7 @@ def _offered(made: dict, kind: str, name: str) -> dict[str, Any]:
         return {"available": False, "why_not": f"{NAMES[kind]} does not offer {name}"}
     if f.get("available") is False:
         return {"available": False, "why_not": f.get("why_not") or "not made"}
-    if f.get("holds_rows") is not False:
+    if f.get("holds_rows") is not False and name != "research-package.zip":
         why = (
             "it holds rows of the data"
             if f.get("holds_rows")
@@ -1565,7 +1568,7 @@ def _cell_md(x: Any) -> str:
 
 
 def file(page: dict[str, Any], made: dict[str, Any] | None, name: str,
-         extra: dict[str, Any] | None = None) -> bytes | None:  # fmt: skip
+         extra: dict[str, Any] | None = None) -> bytes | IO[bytes] | None:  # fmt: skip
     """One file of ``take_away``; ``extra``: the stages' own files for the zip (``stage_files``)."""
     if name == "research.json":
         return results_json(page)
@@ -1580,7 +1583,7 @@ def file(page: dict[str, Any], made: dict[str, Any] | None, name: str,
     if name == "limitations.csv":
         return result_files.table((page.get("limitations") or {}).get("rows") or [])
     if name == "research.zip":
-        files: dict[str, bytes] = {}
+        files: dict[str, bytes | IO[bytes]] = {}
         for n in sorted(FILE_NAMES - {"research.zip"}):
             got = file(page, None, n)
             if got is not None:
@@ -1589,19 +1592,24 @@ def file(page: dict[str, Any], made: dict[str, Any] | None, name: str,
             files[f"workspaces/{kind}/results.json"] = results_json(m)
         missing = [f"{x['name']}: {x['why']}" for x in page.get("stages_missing") or []]
         for path, got in (extra or {}).items():
-            if isinstance(got, bytes):
-                files[path] = got
-            else:
+            if isinstance(got, str):
                 missing.append(f"{path}: {got}")
+            else:
+                files[path] = got
         if missing:
             files["NOT_INCLUDED.txt"] = ("\n".join(missing) + "\n").encode()
-        sums = "".join(f"{hashlib.sha256(b).hexdigest()}  {n}\n" for n, b in sorted(files.items()))
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+        sums = ""
+        spool = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)  # noqa: SIM115
+        with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as z:
             for n, b in sorted(files.items()):
-                z.writestr(n, b)
+                with io.BytesIO(b) if isinstance(b, bytes) else b as held:
+                    sums += f"{hashlib.file_digest(held, 'sha256').hexdigest()}  {n}\n"
+                    held.seek(0)
+                    with z.open(n, "w", force_zip64=True) as entry:
+                        shutil.copyfileobj(held, entry)
             z.writestr("SHA256SUMS", sums)
-        return buffer.getvalue()
+        spool.seek(0)
+        return spool
     return None
 
 

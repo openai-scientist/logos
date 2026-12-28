@@ -140,8 +140,6 @@ def test_a_hypothesis_is_revised_in_place_or_withdrawn_never_left_as_a_duplicate
         proposals.new_hypothesis(
             record, data, question_id=effect.id, proposed_by=BY, replaces=first.id, **fields
         )
-    with pytest.raises(ValueError, match="reason"):
-        proposals.withdraw_hypothesis(record, twin.id, " ", BY)
     proposals.withdraw_hypothesis(record, twin.id, "A duplicate of the main one.", BY)
     assert [h.id for h in proposals.hypotheses(record)] == [sharper.id]
     proposals.new_hypothesis(
@@ -212,11 +210,10 @@ def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect(
         chain=chain, prediction="< 0", columns=pair, proposed_by=BY,
         sesoi={"value": 0.15, "metric": "GPA points", "source": "the fund acts below 0.15"},
     )  # fmt: skip
-    assert made.refuted_if.startswith("The claim is wrong if the association of work_hours")
+    assert made.refuted_if.startswith("Wrong if gpa is not lower where work_hours is higher.")
     # what refutes "it falls" and what is too small to act on are two results, never one
     assert made.zone == [0.0, None] and made.unit == "GPA points"
-    assert "is zero or above zero." in made.refuted_if
-    assert "not larger in size than 0.15 (GPA points), the claim holds but" in made.refuted_if
+    assert "up to 0.15 (GPA points) would not change the decision." in made.refuted_if
     # a new version that leaves the size out keeps it
     again = proposals.new_hypothesis(
         record, data, question_id=effect.id, form="effect", statement="More work, lower GPA.",
@@ -363,7 +360,7 @@ def test_an_outcome_finding_of_a_package_without_its_level_is_still_a_lead():
     assert data_view.leads(SimpleNamespace(facts={"findings": [weak]})) == {}
 
 
-def test_a_rule_found_both_ways_is_one_lead_and_a_drift_is_a_lead():
+def test_a_rule_found_both_ways_is_one_lead_and_a_pair_missing_together_is_a_lead():
     from types import SimpleNamespace
 
     both = [{"if": {"a": "1"}, "then": {"b": "1"}, "confidence": 0.9, "lift": 2.0},
@@ -371,18 +368,19 @@ def test_a_rule_found_both_ways_is_one_lead_and_a_drift_is_a_lead():
     facts = {
         "analyses": [{"id": "run-r", "command": "logos_dataset.mining.rules(columns=['a', 'b'])",
                       "output": {"rules": both}}],
-        "findings": [{"id": "finding-d", "kind": "drift", "columns": ["a"], "status": "signal",
+        "findings": [{"id": "finding-d", "kind": "co_missing", "columns": ["a"], "status": "signal",
                       "statistics": {"p_value": 0.001}},
-                     {"id": "finding-c", "kind": "drift", "columns": ["b"], "status": "clear"}],
+                     {"id": "finding-c", "kind": "co_missing", "columns": ["b"],
+                      "status": "clear"}],
     }  # fmt: skip
     held = SimpleNamespace(facts=facts)
     assert list(data_view.leads(held)) == ["finding-d", "run-r#a=1 -> b=1"]
     assert data_view._reversed("run-r#a=1 -> b=1") == "run-r#b=1 -> a=1"
     # the whole package at once, each part named, and what no question rests on is seen
     shown = data_view.package_map(held)
-    assert [f["id"] for f in shown["findings_by_kind"]["drift"]] == ["finding-d", "finding-c"]
+    assert [f["id"] for f in shown["findings_by_kind"]["co_missing"]] == ["finding-d", "finding-c"]
     assert list(shown["mined"]) == ["run-r#a=1 -> b=1"]
-    assert data_view.parts(held) == {"finding-d": "drift", "run-r#a=1 -> b=1": "rule"}
+    assert data_view.parts(held) == {"finding-d": "co_missing", "run-r#a=1 -> b=1": "rule"}
 
 
 def test_an_open_question_is_revised_with_its_refs_and_the_chosen_one_is_not():
@@ -529,9 +527,9 @@ def test_what_the_data_stage_computed_on_a_columns_is_named():
     facts = {
         "roles": {"y": "outcome"},
         "findings": [
-            {"id": "finding-a", "kind": "drift", "columns": ["a"], "status": "signal"},
-            {"id": "finding-b", "kind": "drift", "columns": ["b"], "status": "signal"},
-            {"id": "finding-c", "kind": "drift", "columns": ["a"], "status": "clear"},
+            {"id": "finding-a", "kind": "co_missing", "columns": ["a"], "status": "signal"},
+            {"id": "finding-b", "kind": "co_missing", "columns": ["b"], "status": "signal"},
+            {"id": "finding-c", "kind": "co_missing", "columns": ["a"], "status": "clear"},
             {"id": "finding-y", "kind": "imbalance", "columns": ["y"]},
         ],
         "patterns": [{"id": "pattern-a", "columns": ["a", "y"], "description": "a rises"}],
@@ -539,7 +537,7 @@ def test_what_the_data_stage_computed_on_a_columns_is_named():
     held = SimpleNamespace(facts=facts)
     # what the package kept on its columns, the outcome aside, and only what it does not cite
     near = data_view.on_columns(held, {"feature": ["a"], "target": ["y"]}, ["pattern-a"])
-    assert near == {"finding-a": "drift on a"}
+    assert near == {"finding-a": "co_missing on a"}
     assert data_view.on_columns(held, ["y"], []) == {}
 
 

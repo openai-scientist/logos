@@ -183,9 +183,8 @@ def index_text(skills: Sequence[Skill], phase: str | None = None) -> str:
     project = for_phase([s for s in ordered(skills) if s.scope != PLATFORM], phase)
     parts = [
         "## Skills\n\nGuides on method you can read with the tool "
-        f"`{READ_SKILL}(name, also=[...])` before you decide, or search with "
-        f"`{LIST_SKILLS}(query)`. Read the ones that fit in one call; they guide, the rules of "
-        "your tools still hold."
+        f"`{READ_SKILL}(name, also=[...])`, several in one call, when one fits the question at "
+        f"hand, or search with `{LIST_SKILLS}(query)`. They guide; the rules of your tools hold."
     ]
     if phase is not None and any(phase in s.phases for s in skills):
         parts.append(

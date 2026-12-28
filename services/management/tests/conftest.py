@@ -19,6 +19,8 @@ import pytest_asyncio
 # imports the numeric libraries, which read it once.
 for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_name, "1")
+# the list of the open sandboxes is this process's own: test processes run side by side
+os.environ.setdefault("STORAGE_LOCAL_ROOT", tempfile.mkdtemp(prefix="logos-test-storage-"))
 
 import management.workspace.every_kind  # noqa: E402, F401 - a test may read the kinds without the app
 from tests.helpers.harness import (  # noqa: E402

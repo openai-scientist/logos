@@ -89,20 +89,20 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
     binary = protocol.data.outcome_kind == "binary"
     if binary:
         known = values.dropna()
-        share = float(is_class(known, protocol.data.positive_class).mean()) if len(known) else None
-        if share is not None:
-            found["p_a"] = found["p_b"] = round(share, 6)
-            found["share_rows"] = int(len(known))
+        read = pd.Series(is_class(known, protocol.data.positive_class), known.index, dtype=float)
+        if len(read):
+            found["p_a"] = found["p_b"] = round(float(read.mean()), 6)
+            found["share_rows"] = int(len(read))
     else:
-        numbers = pd.to_numeric(values, errors="coerce").dropna()
-        if len(numbers) >= 2:
-            found["sd"] = round(float(numbers.std(ddof=1)), 6)
+        read = pd.to_numeric(values, errors="coerce").dropna()
+        if len(read) >= 2:
+            found["sd"] = round(float(read.std(ddof=1)), 6)
             # the shape of the outcome alone (pooled, no relation): the power of a comparison
             # of two means is simulated from it, so a skew is not hidden by its spread
-            k = min(len(numbers), 400)
+            k = min(len(read), 400)
             levels = (np.arange(k) + 0.5) / k
-            found["outcome_quantiles"] = _shaped(numbers.quantile(levels).to_numpy(), found["sd"])
-            found["share_rows"] = int(len(numbers))  # the rows the shape was read on
+            found["outcome_quantiles"] = _shaped(read.quantile(levels).to_numpy(), found["sd"])
+            found["share_rows"] = int(len(read))  # the rows the shape was read on
     amount = d.exposure.column if d.exposure is not None and d.groups is None else None
     if amount in explore.columns and amount != outcome:
         there = pd.to_numeric(explore[amount], errors="coerce").dropna()
@@ -125,14 +125,9 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
         found["n"] = int(there[amount].notna().sum() if amount in there.columns else len(there))
     by = [c for c in protocol.validation.group_by if c in whole.columns]
     if by and (found.get("n") or (found.get("n_a") and found.get("n_b"))):
-        # the outcome on the exploration rows, both groups together
-        read = numbers
-        if binary:
-            counted = is_class(known, protocol.data.positive_class)
-            read = pd.Series(counted.astype(float), index=known.index)
         codes = unit_codes(whole, by)
         units = pd.Series(codes[main_unit(codes)], index=whole.index)  # the one the plan splits by
-        icc = _alike(read, units.loc[read.index])
+        icc = _alike(read, units.loc[read.index])  # the exploration rows, both groups together
         if icc is not None:
             masks = [np.ones(len(answered), dtype=bool)]
             if d.groups is not None:

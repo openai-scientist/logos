@@ -60,6 +60,8 @@ STARTED, FINISHED = "run.started", "run.finished"
 #: How a Run ends: its work done; a failure it could not get past; the researcher stopped it on
 #: purpose; or left with nothing to keep.
 ENDS = ("completed", "failed", "stopped", "abandoned")
+#: what is said where a person gave none
+NO_REASON = "no reason given"
 #: Who opened a Run: the user, a turn of the agent, an accepted link, or a publication made with
 #: no Run open (that Run holds the publication alone and ends with it).
 TRIGGERS = ("user", "turn", "link", "publish")
@@ -390,6 +392,8 @@ async def start_run(
     number = len(runs) + 1
     settings = await configuration.opening(db, app_state, workspace)
     environment = environment_of(app_state, settings["values"])
+    if workspace.kind == "question":
+        environment["question_reading"] = app_state.settings.question_reading
     data = {
         "number": number,
         "title": title,
@@ -453,6 +457,18 @@ async def ensure_open(
     )
 
 
+def conditions_text(run: Run | None) -> str | None:
+    """The conditions a Run was approved with, for every agent that works in it."""
+    conditions = [] if run is None else run.data.get("conditions") or []
+    if not conditions:
+        return None
+    return (
+        "The Project Manager approved it with these conditions. Every step keeps them; one "
+        "you cannot keep you say to the researcher, never work around:\n"
+        + "\n".join(f"- {c}" for c in conditions)
+    )
+
+
 def instructions_for(run: Run | None) -> str | None:
     """What the agent of a Workspace is told of the Run it works in: its number and title and,
     for a Run an accepted link started, where its inputs came from and the conditions the
@@ -485,6 +501,13 @@ def instructions_for(run: Run | None) -> str | None:
         }
         if policy := public_sources.get(selection.get("public_sources")):
             lines.append(policy)
+    if apart := (run.data.get("environment") or {}).get("question_reading") == "each":
+        lines.append(
+            "In this Run each direction is read apart: once you know which directions you are "
+            "considering, give them all to question_read_directions in one call instead of "
+            "searching for each yourself. Your own search and reading tools are for what the "
+            "readers leave open."
+        )
     link = (run.data.get("lineage") or {}).get("link")
     if link:
         lines.append(
@@ -495,13 +518,8 @@ def instructions_for(run: Run | None) -> str | None:
     settings = run.data.get("configuration") or {}
     if expected := configuration.expectations_text(settings.get("values") or {}):
         lines.append(expected)
-    conditions = run.data.get("conditions") or []
-    if conditions:
-        lines.append(
-            "The Project Manager approved it with these conditions. Every step keeps them; one "
-            "you cannot keep you say to the researcher, never work around:\n"
-            + "\n".join(f"- {c}" for c in conditions)
-        )
+    if conditions := conditions_text(run):
+        lines.append(conditions)
     until = (run.data.get("plan") or {}).get("until")
     if until:
         lines.append(
@@ -510,7 +528,7 @@ def instructions_for(run: Run | None) -> str | None:
             f'theirs is asked on a card. Once the phase "{until}" is done, do not propose the '
             "next one: say what was done and what is left, and end the turn."
         )
-    return "\n\n".join(lines) if selection or link or conditions or until else None
+    return "\n\n".join(lines) if selection or apart or link or conditions or until else None
 
 
 # ---- what a Run made and cost ------------------------------------------------------------------
@@ -738,8 +756,6 @@ async def finish_run(
     (``ensure_finishable``), and for a Run already finished: history is not rewritten."""
     if status not in ENDS:
         raise APIError(422, "INVALID_STATUS", f"A Run ends as one of: {', '.join(ENDS)}")
-    if status != "completed" and not (reason or "").strip():
-        raise APIError(422, "REASON_REQUIRED", f"A Run that ends {status} needs its reason")
     run = await run_of(db, workspace.id, run_id)
     await ensure_finishable(app_state, db, workspace, run, status)
     if status != "completed":

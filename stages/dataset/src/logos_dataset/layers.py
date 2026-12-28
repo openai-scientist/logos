@@ -151,7 +151,10 @@ def encoding_of(data: bytes) -> str:
     return "latin-1"
 
 
-def _delimiter(text: str, suffix: str) -> str:
+def delimiter_of(text: str, suffix: str) -> str:
+    """The cell separator of a delimited text file from its first lines: the one that cuts the
+    most of them into the same number of cells. The one rule of the upload, the previews and the
+    Intake."""
     if suffix == ".tsv":
         return "\t"
     sample = text[:_SAMPLE_BYTES]
@@ -347,7 +350,7 @@ def read_text(data: bytes, suffix: str, header: bool | None = None) -> Readable:
     encoding = encoding_of(data)
     # a character takes at most four bytes: enough of the file for the sample, never all of it
     sample = codecs.getincrementaldecoder(encoding)().decode(data[: 4 * _SAMPLE_BYTES + 4])
-    delimiter = _delimiter(sample, suffix)
+    delimiter = delimiter_of(sample, suffix)
     lines = io.TextIOWrapper(io.BytesIO(data), encoding=encoding, newline="")
     grid = _Grid()
     for row in csv.reader(lines, delimiter=delimiter):
@@ -603,7 +606,6 @@ LIBRARIES = (
     "numpy",
     "scipy",
     "scikit-learn",
-    "ruptures",
     "cleanlab",
     "pyarrow",
     "pyreadstat",

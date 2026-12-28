@@ -148,16 +148,16 @@ def test_a_hypothesis_grown_after_a_look_is_handed_with_its_numbers_and_what_is_
     )
     standing = _standing(record, h, "unseen rows", view)
     # a column known only after the outcome, one barred, or the outcome alone is no rival
-    assert not any(u.startswith(("finding-l", "finding-b", "finding-y"))
+    assert not any(x in u for x in ("followup", "leak", "finding-")
                    for u in standing["uncertainty"])  # fmt: skip
     # what else the handoff relates to the same outcome is named, to be weighed against it
-    assert any(u.startswith("finding-s: the data handoff also relates spend, y") for u in
+    assert any(u.startswith("the data handoff also relates spend, y") for u in
                standing["uncertainty"])  # fmt: skip
     assert standing["support"][0]["statistics"]["p_value"] == 2e-16
     # a result it was stated after is what it grew from, never handed as a test of it
     assert standing["support"][0]["role"] == "suggested_it"
     unknown = " | ".join(standing["uncertainty"])
-    assert "p 2e-16 on 490 rows of the exploration part" in unknown
+    assert "visits, y: p 2e-16 on 490 rows of the exploration part" in unknown
     assert "confirmed only on unseen rows" in unknown and "only its sign" in unknown
     bare = SimpleNamespace(grounds=[], chain=None, look="before", looked=[], prediction=None,
                            test=None, sesoi=None, columns={})  # fmt: skip

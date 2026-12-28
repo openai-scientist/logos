@@ -114,7 +114,9 @@ async def test_a_declined_feature_is_closed_and_one_of_its_own_row_asks_nobody(h
             "p",
             change("feature", formula="frequency", name="city_share", columns=["city"]),
             change("feature", formula="ratio", name="income_per_age", columns=["income", "age"]),
+            change("cast", columns=["age"], to="int"),
         ))  # fmt: skip
+        assert "changes no cell" in json.loads(_received(s, "p"))["refused"]["2: cast"]
         made = (await client.get(f"{base}/features")).json()["data"]
         share = next(f for f in made if f["name"] == "city_share")
         await _say(harness, client, s, ws, sess, function_call(
@@ -472,7 +474,7 @@ async def test_a_decision_that_fails_in_part_says_what_was_applied(harness: Harn
     assert "cannot be rejected now" in done["refused"][second]
 
 
-async def test_a_context_with_one_refused_part_saves_none_of_it(harness: Harness):
+async def test_a_context_with_one_refused_part_keeps_the_others(harness: Harness):
     async with harness.client() as client:
         s, ws, _base, _context = await _unchecked_outcome(harness, client)
         harness.app.state.workspace_sandbox = lambda: None  # no code runs in this test
@@ -488,13 +490,35 @@ async def test_a_context_with_one_refused_part_saves_none_of_it(harness: Harness
         await _say(
             harness, client, s, ws, sess,
             function_call("data_settle_context", {**given, "rows": nowhere}, call_id="rows"),
-            function_call("data_settle_context", {**given, "score": score}, call_id="score"),
+            function_call("data_settle_context", {"score": score}, call_id="score"),
         )  # fmt: skip
-        refused = await records(harness, ws["id"])
-        await _say(harness, client, s, ws, sess,
-                   function_call("data_settle_context", given, call_id="whole"))  # fmt: skip
         rows = await records(harness, ws["id"])
-    assert "word for word" in _received(s, "rows")
+        # a new value whose quote is refused does not take the evidence of the old one
+        said, never = given["evidence"], nowhere["evidence"]
+        done = {"operation": "rows dropped", "evidence": said}
+        fallen = {"domain": "hospital stays", "evidence": never, "prior_processing": [done]}
+        await _say(
+            harness, client, s, ws, sess,
+            function_call("data_settle_context", fallen, call_id="fallen"),
+        )  # fmt: skip
+        await _say(
+            harness, client, s, ws, sess,
+            function_call("data_settle_context", {"prior_processing": []}, call_id="cleared"),
+            function_call("data_settle_context", {
+                "domain": "hospital stays", "history": "raw", "compares": "city",
+                "unknowns": [{"what": "who sampled", "implication": "whom it holds for"}],
+            }, call_id="bare"),
+        )  # fmt: skip
+        made = [r for r in await records(harness, ws["id"]) if r.kind == "object.committed"]
+        _first, second, third, last = objects_of(made, "data.datacontext")
+    bare = json.loads(_received(s, "bare"))["refused"]
+    assert set(bare) == {"evidence, domain, compares", "history_evidence, history"}
+    assert (last["domain"], last["history"]) == ("bank clients", third["history"])
+    assert last["unknowns"][0]["what"] == "who sampled" and last["evidence"] == second["evidence"]
+    assert second["domain"] == "bank clients" and "evidence" in _received(s, "fallen")
+    assert len(second["prior_processing"]) == 1 and third["prior_processing"] == []
+    kept = json.loads(_received(s, "rows"))
+    assert "word for word" in kept["refused"]["rows"]
+    assert kept["context"]
     assert "nothing to score" in _received(s, "score")
-    assert not objects_of(refused, "data.datacontext")
-    assert objects_of(rows, "data.datacontext"), _received(s, "whole")
+    assert len(objects_of(rows, "data.datacontext")) == 1

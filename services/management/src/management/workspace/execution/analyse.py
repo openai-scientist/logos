@@ -418,31 +418,18 @@ async def _run_once(
     """What the code wrote to result.json, or in words why there is none; what it printed; what
     of the runs' results it read (the prelude's marks, taken out of what it printed); and the
     code's exit code (None: it did not run)."""
-    from agents.sandbox import Manifest
-    from agents.sandbox.entries import File
-
-    from management.workspace.sandbox import client_and_options
+    from management.workspace.sandbox import client_and_options, opened
 
     found = client_and_options(app_state)
     if found is None:
         return NO_SANDBOX, None, [], None
-    client, options = found
-    session = await client.create(
-        manifest=Manifest(entries={k: File(content=v) for k, v in files.items()}), options=options
-    )
-    try:
-        async with session:
-            done = await session.exec("python3 prelude.py", timeout=TIMEOUT_SECONDS)
-            stderr, read = marks(done.stderr.decode("utf-8", "replace"))
-            printed = _printed(
-                done.stdout.decode("utf-8", "replace"), stderr, scope, columns or [], min_cell,
-            )  # fmt: skip
-            return (await _outcome(session, done, stderr)), printed, read, done.exit_code
-    finally:
-        try:
-            await client.delete(session)
-        except Exception:  # noqa: BLE001 - a session left behind is the backend's to clean
-            pass
+    async with opened(found, files) as session:
+        done = await session.exec("python3 prelude.py", timeout=TIMEOUT_SECONDS)
+        stderr, read = marks(done.stderr.decode("utf-8", "replace"))
+        printed = _printed(
+            done.stdout.decode("utf-8", "replace"), stderr, scope, columns or [], min_cell,
+        )  # fmt: skip
+        return (await _outcome(session, done, stderr)), printed, read, done.exit_code
 
 
 def _is_read(mark: Any) -> bool:
@@ -684,36 +671,33 @@ async def analyse(
     fork: str | None,
     user_id: UUID,
     actor_label: str,
-    answers: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run the assistant's code on the rows the family may read, twice, and record it."""
     async with study_reads(app_state, workspace.id) as db:
         state = await service.state_of(db, workspace)
     f = state.family
     if f is None:
-        raise APIError(409, "NO_FAMILY", "Accept a link from Experimental Design first")
+        raise APIError(409, "NO_FAMILY", "The researcher accepts a link from Design first")
     if design not in f.protocols:
-        raise APIError(404, "NOT_FOUND", f"No design {design} in the family")
-    if part not in ("development", "sealed"):
-        raise APIError(422, "BAD_PART", "part is development or sealed")
+        held = ", ".join(f.protocols)
+        raise APIError(404, "NOT_FOUND", f"No design {design} in the family: one of {held}")
     if part == "sealed" and (state.seal is None or design not in f.confirms):
         raise APIError(
             409, "SEAL_CLOSED",
             "The sealed rows are read only once the researcher opened them, and only for a "
-            "design that confirms there",
+            "design that confirms there: use part development",
         )  # fmt: skip
     if part == "sealed" and state.reading is None:
         raise APIError(
             409, "NOT_READ",
             "The sealed rows are analysed only after the family is read by its locked rules: a "
-            "look before that could steer how the result is told",
+            "look before that could steer how the result is told. Use part development until then",
         )  # fmt: skip
-    if unknown := service.unknown_points(state, answers):
-        raise APIError(404, "NOT_FOUND", unknown)
     protocol = f.protocols[design]
     member = f.member(design)
-    if fork and fork not in {x.id for x in protocol.forks if x.kept}:
-        raise APIError(404, "NOT_FOUND", f"{design} locked no fork {fork}")
+    if fork and fork not in (kept := [x.id for x in protocol.forks if x.kept]):
+        there = f"one of {', '.join(kept)}, or none" if kept else "leave it out"
+        raise APIError(404, "NOT_FOUND", f"{design} locked no fork {fork}: {there}")
     told = {}
     planned = next((v for v in variants(protocol) if v.id == fork), None)
     if planned is not None and planned.kind != "agent":
@@ -821,7 +805,6 @@ async def analyse(
         "member": member["member"],
         "part": part,
         "fork": fork,
-        "answers": answers or None,
         "purpose": purpose.strip(),
         "code": code,
         "code_sha256": check.sha256(code),

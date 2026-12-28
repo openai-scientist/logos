@@ -7,9 +7,6 @@ phases: estimand,analysis,decision,robustness,lock,variables,rows,rule,power,dec
 
 # Guiding a researcher through a design
 
-The researcher decides, once, at the lock; until then you fill the plan in and each value is
-recorded as yours.
-
 ## Explain from the design, then in plain words
 
 1. Read the field with `design_read` (`part`): it gives the choice, who set it, why, what was not
@@ -23,14 +20,14 @@ recorded as yours.
 
 ## Exploration or confirmation
 
-Ask when the hypothesis was formed. A relation already looked at on these rows cannot be
-confirmed on them: only sealed rows, or rows nobody has looked at, can. Code computes how far these
-data can go; doubt alone is no reason to go lower. An exploration's result is a lead for a next
-study, not a proof.
+What counts is when the hypothesis was formed. A relation already looked at on these rows cannot be confirmed
+on them: only sealed rows, or rows nobody has looked at, can. Code computes how far these data can
+go; doubt alone is no reason to go lower. An exploration's result is a lead for a next study, not a
+proof.
 
 ## The one metric that decides
 
-Ask who uses the result and what they decide with it. With a rare outcome, accuracy rewards
+It follows who uses the result and what they decide with it. With a rare outcome, accuracy rewards
 predicting the common class for everyone: offer a metric that reads every threshold (average
 precision, ROC AUC) or a probability score (Brier). Only one metric decides; the others are
 reported.
@@ -71,20 +68,18 @@ Does that fit?"):
 2. The measurement: a difference smaller than the measurement's own error means nothing.
 3. Published studies on the topic, for reference only: published effects tend to be inflated.
 
-What they settle is theirs. Where they settle nothing, your number stands as your choice: the plan
-shows it so, the conclusion that rests on it says so, and they may change it. Only when no number
+Only when no number
 can be justified is the size left out (`sesoi` null, with why): the result is then read as an
 interval (Lakens 2022, sample size justification).
 
 ## The role of a variable (comparison of groups)
 
-Ask the two plain questions the screen asks, never the term: "Was it there before the exposure
-began?" and "Can the exposure change it?". A variable that causes both sides is adjusted for; one
+Two plain questions settle it: "Was it there before the exposure began?" and "Can the exposure
+change it?". Answer them from the documents; ask the researcher, in these words, only where nothing
+says and the answer would change the plan. A variable that causes both sides is adjusted for; one
 on the path from the exposure to the outcome is not (adjusting for it removes what is measured);
 one changed by both the exposure and the outcome is not either, nor one that came after the groups
-were set. One whose time you cannot tell is "unknown", not "no". Leaving a column out can bend the
-answer, and so can holding it: one in doubt stays held, with the comparison without it beside and
-the doubt written as a limitation.
+were set.
 
 ## What the rows can show
 
@@ -98,8 +93,7 @@ a failure.
 When they ask you about a point of the review, say in plain words what it means for this design and
 what can be done: fix it at its step (an analysis the menu lacks is a method you write beside the
 main one), or keep it as a limit with a reason they could defend to their committee. A point that
-breaks a rule the field agrees on cannot be a limit. Answer the points that ask for a fix in one
-`design_draft_answer`; the others go with the plan as limits. The answers are recorded as yours and
+breaks a rule the field agrees on cannot be a limit. The answers are recorded as yours and
 they may change any. The statement (`design_decide`, field `statement`) reads "I will conclude ___
 if ___; I will say it is inconclusive if ___", naming the primary metric and the smallest
-difference; they rewrite or confirm it.
+difference. It is your draft: the researcher may rewrite it.

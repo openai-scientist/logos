@@ -9,44 +9,36 @@ from typing import Any
 from logos_data.objects import Finding, Part
 from logos_data.screening.model import Found, Hit, Skip
 
-#: The checks of suite 1.1 and their versions. A change to what a check computes raises its version.
+#: The checks of the suite and their versions. A change to what a check computes raises its version.
 CHECKS: dict[str, str] = {
     # pre-seal profile
     "key_candidates": "1",
     "unit_candidates": "1",
-    "drift": "1",
     "repeated_configuration": "1",
     # moved from the tables package, wrapped
     "co_missing": "1",
     "little_mcar": "1",
     "floor_ceiling": "2",  # 2: an end that is the column's one mode is reported
     "zero_inflation": "1",
-    "rounding": "1",
     "rare_event": "1",
     "sparse_levels": "1",
-    "mixed_types": "1",
+    "mixed_types": "2",  # 2: any mixture, text columns included
     "linear_combination": "1",
-    "cluster_icc": "1",
-    "end_codes": "1",
-    "extreme_values": "2",  # 2: dates far from the others; values a gap parts from the rest
+    "cluster_icc": "2",
+    "end_codes": "2",  # 2: a zero is no code
     "cross_rules": "2",  # 2: two numbers alike by name that are almost always in one order
     # new
     "missing_words": "1",
     "exact_duplicates": "1",
-    "scale_spread": "1",
     "label_variants": "3",  # 2: a stray mark at the ends of a label is a spelling; 3: a slip
     "unit_scale": "1",
     "intake_cells": "2",
     "sorted_by_outcome": "1",
-    "structured_text": "2",
+    "structured_text": "3",  # 3: grouped numbers and dates only
     # after the seal, reading the outcome
-    "outcome_profile": "2",
+    "outcome_profile": "3",  # 3: whole numbers of more than two values are numbers
     "outcome_relation": "1",
     "leakage": "1",
-    # suite 1.1: wrapped detectors
-    "mcd": "1",
-    "isolation_forest": "1",
-    "change_points": "1",
     "careless": "1",
     # the structure the roles of the columns name (``NEEDS``)
     "time_grid": "1",
@@ -59,16 +51,14 @@ CHECKS: dict[str, str] = {
 }
 #: the checks whose name is no kind of finding, by what they look for
 CHECK_WORDS = {
-    "change_points": "sudden changes along the rows",
     "cross_rules": "columns that contradict each other",
     "end_codes": "numbers that may be codes",
     "intake_cells": "the reading of the file",
-    "isolation_forest": "rows unlike the rest",
     "key_candidates": "columns that may name each row",
     "label_variants": "one answer written in several ways",
     "missing_words": "words that stand for a missing value",
     "outcome_relation": "which columns go together with the outcome",
-    "structured_text": "text that holds an order, a unit or a list",
+    "structured_text": "numbers and dates written so that they read two ways",
     "time_grid": "gaps between the recorded times",
     "unit_attributes": "fixed traits that change within one case",
     "unit_candidates": "columns that may name cases seen more than once",
@@ -94,7 +84,7 @@ ON_REQUEST = ("label_issues",)
 
 #: Kinds of finding that are a code among a column's values (a number or a word standing for
 #: "not asked", "not known"): real information, but not a value of the measure.
-CODE_KINDS = ("end_code", "missing_word", "zero_at_end")
+CODE_KINDS = ("end_code", "missing_word")
 
 #: The Skills of the data agents: Markdown files with a frontmatter of ``name`` and ``when``.
 SKILLS = Path(__file__).parent / "skills"
@@ -111,19 +101,8 @@ READINGS: dict[str, tuple[tuple[str, ...], str]] = {
         ("amounts to cast to numbers with their decimal mark", "codes to keep as text"),
         "cleaning-decisions",
     ),
-    "structured_text_candidate": (
-        (
-            "the text carries a structure (an order, a number with a unit, a band, a list)",
-            "the text is a plain category",
-        ),
-        "structured-text",
-    ),
     "end_code": (
         ("a code: not asked, refused, not known or not applicable", "a real value of the measure"),
-        "codes-and-zeros",
-    ),
-    "zero_at_end": (
-        ("a real zero", "a value that was not taken", "a code for missing"),
         "codes-and-zeros",
     ),
     "zero_inflation": (

@@ -215,22 +215,34 @@ def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_pr
         {"source": "plan", "text": "Not reviewed independently: no model was available."},
         *({"source": "data", "columns": ["age"], "text": f"Age limit {i}."} for i in range(4)),
         {"source": "data", "columns": ["row_number"], "text": "Row numbers."},
-        *({"source": "review", "model": "m", "on": "H1", "text": f"Doubt {i}."} for i in range(5)),
+        *({"source": "review", "model": "m", "where": "H1", "text": f"Doubt {i}.",
+           "harm": "Too sure.", "stands": "no answer"} for i in range(2)),
     ]
-    rounds = ([{"on": "H1", "text": f"Doubt {i}.", "taken_up_by": []} for i in at]
-              for at in ((0, 1), (2, 3, 4)))  # fmt: skip
-    found["reviews"] = [{"state": "done", "model": "m", "points": p} for p in rounds]
+    small = {"where": "H1", "text": "A word.", "harm": "", "level": "minor", "stands": "minor"}
+    found["reviews"] = [{"state": "done", "model": "m", "points": [small]}]
+    found["review_counts"] = "2 important points: 2 with no answer; 1 minor one in the appendix"
     said = first_page(found)[0].split("## What could change this answer")[1].split("##")[0]
-    limits, opinion = said.split("In the independent reviewer's opinion")
-    assert all(f"- H1: Doubt {i}." in opinion for i in (2, 3, 4)) and "Doubt 1" not in said
+    limits, opinion = said.split("What the independent reviewer noted and did not close")
+    assert "- H1: Doubt 1. Too sure. How it stands: no answer." in opinion
+    assert "A word" not in said
     assert all(f"- Rival {i}." in limits for i in range(4))
     assert all(f"- Age limit {i}." in limits for i in range(4))
     assert "- Not reviewed independently" in limits
-    # the plan's, the rows' and the two points of the earlier review: each is in the appendix
-    assert "- 4 more: see Limitations in the appendix" in limits
+    # the plan's and the rows'
+    assert "- 2 more: see Limitations in the appendix" in limits
     appendix = "\n".join(_limitations(found))
     assert "wards differ." in appendix and "Row numbers." in appendix
-    assert "From an earlier review. An independent reviewer (m) noted, on H1: Doubt 1." in appendix
+    assert "An independent reviewer (m) noted, on H1: Doubt 1." in appendix
+    assert "- On H1: A word." in appendix and "2 with no answer; 1 minor one" in appendix
+
+
+def test_each_look_is_said_at_the_rows_it_analysed():
+    first = {"part": "development", "estimate": 0.06, "low": 0.02, "high": 0.10}
+    found = _contents(first, SEALED)
+    for run, used in zip(found["coverage"]["runs"], (4_000, 1_690), strict=True):
+        run["flow"] = [{"step": "outcome_missing", "rows": used, "dropped": 131}]
+    text, _ = first_page(found)
+    assert "at 4,000 rows" in text and "at 1,690 rows" in text
 
 
 def test_a_number_computed_twice_one_way_is_not_said_to_be_checked_another_way():
@@ -361,12 +373,13 @@ def test_what_removes_the_difference_is_named_beside_the_number():
 def test_a_conclusion_stands_beside_what_the_results_say():
     text, _ = first_page(_contents(
         SEALED, answer={"member": "H1", "level": "exploration", "reasons": ["Few rows."]},
-        conclusions={"H1": "Confirmed: early visits raise deaths by 12.5 points."},
-        numbers_not_in_results={"H1": ["12.5"]},
+        conclusions={"H1": "Confirmed (gap-1f): early visits raise deaths by 12.5 points."},
+        numbers_not_in_results={"H1": ["12.5"]}, named_in_conclusions={"H1": {"gap-1f": "gap 1"}},
     ))  # fmt: skip
     theirs = text.split("## The researcher's own conclusion")[1]
     assert "what the results say: " in theirs and "It is a lead." in theirs
-    assert "No result here gives 12.5" in theirs
+    assert "Not found among this study's results: 12.5. If it is meant as a result" in theirs
+    assert "Confirmed (gap-1f): early" in theirs and "gap-1f is gap 1." in theirs
     text, _ = first_page(_contents(
         SEALED, answer={"member": "H1", "level": "not_usable", "answer": "not_answerable"},
         conclusions={"H1": "Early visits raise deaths."},

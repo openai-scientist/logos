@@ -2,6 +2,7 @@
 
 from logos_design.phases import PLAN as DESIGN_PLAN
 
+from management.workspace.design import critic
 from management.workspace.design.agent import DESIGN_AGENT_INSTRUCTIONS, on_screen
 from management.workspace.design.agent import phase_access as design_phases
 from management.workspace.design.follow import data_published as design_data_published
@@ -16,9 +17,8 @@ from management.workspace.design.reading import filed as design_filed
 from management.workspace.design.reading import gathered as design_gathered
 from management.workspace.design.results import listed as design_files
 from management.workspace.design.run import held
-from management.workspace.design.service import method_titles
-from management.workspace.design.toolkit import design_toolkit
-from management.workspace.kinds import ResultsOf, WorkspaceKind
+from management.workspace.design.toolkit import answer, design_toolkit
+from management.workspace.kinds import ResultsOf, ReviewOf, WorkspaceKind
 
 KIND = WorkspaceKind(
     "design",
@@ -26,6 +26,7 @@ KIND = WorkspaceKind(
     {"execution": "design.handed"},
     plan=DESIGN_PLAN,
     phases=design_phases,
+    review=ReviewOf(critic.report, answer),
     results=ResultsOf(design_gathered, design_analysed, design_files, design_filed),
     entered=design_entered,
     received=design_received,
@@ -34,7 +35,6 @@ KIND = WorkspaceKind(
     turn_ended=design_turn_ended,
     data_published=design_data_published,
     instructions=DESIGN_AGENT_INSTRUCTIONS,
-    titles=method_titles,
     jobs=held,
     preview=preview,
     tutor_tools=frozenset({"read_input", "design_inputs", "design_read"}),

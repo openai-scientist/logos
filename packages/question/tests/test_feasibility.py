@@ -149,7 +149,6 @@ def test_what_the_data_stage_found_reaches_the_question_and_its_handoff():
     from logos_question.objects import Decision
 
     record = _record()
-    record.append(_finding("drift", ["year"]))
     record.append(_finding("missing_word", ["work_hours"], check="missing_words"))
     record.append(_finding("missing_word", ["other"], check="missing_words"))
     wrong = record.append(_finding("exact_duplicates", ["gpa"]))
@@ -158,28 +157,26 @@ def test_what_the_data_stage_found_reaches_the_question_and_its_handoff():
     record.append(_finding("clear", ["gpa"], check="constant"))  # nothing was found: no limit
     record.append(_finding("unit_candidate", ["year"]))
     view = data_view.read(record)
-    assert {i.kind for i in view.issues} == {"drift", "missing_word"}  # rejected, suggestion out
+    assert {i.kind for i in view.issues} == {"missing_word"}  # rejected, suggestion out
     assert view.skipped == frozenset({"leakage"})
     question = _question()  # an effect question: work_hours -> gpa
     lines = issues_for(question, [], view)
-    assert "data stage found words that stand for a missing value on work_hours" in lines
+    assert "data stage found words often written for a missing value on work_hours" in lines
     # one line per kind, however many findings of it name the question's columns
     record.append(_finding("missing_word", ["gpa"], check="missing_words"))
     grouped = issues_for(question, [], data_view.read(record))
     assert [x for x in grouped if "missing value" in x] == [
-        "data stage found words that stand for a missing value on gpa, work_hours"
+        "data stage found words often written for a missing value on gpa, work_hours"
     ]
     assert not any("other" in line for line in lines)  # a column the question does not name
-    assert any("drift along the rows in the table" in line for line in lines)
     assert any("did not check whether a column gives the outcome away" in line for line in lines)
     data = _data(issues=view.issues, skipped=view.skipped)
     met = _met(feasibility(question, [], data))
-    assert met["order"] is None and met["outcome_checks"] is None
+    assert met["outcome_checks"] is None
     record.append(
         Decision(stop=ROW_ORDER, subject="study", choice="sorted by date", by="dat", reads_as="yes")
     )
-    verified = _data(issues=view.issues, order_verified=data_view.read(record).order_verified)
-    assert _met(feasibility(question, [], verified))["order"] is True
+    assert data_view.read(record).order_verified
     unsure = Decision(stop=ROW_ORDER, subject="study", choice="Not sure", by="dat", reads_as="open")
     record.append(unsure)
     view = data_view.read(record)  # settles nothing: neither a no nor a person's yes
@@ -189,9 +186,7 @@ def test_what_the_data_stage_found_reaches_the_question_and_its_handoff():
         Decision(stop=ROW_ORDER, subject="study", choice="No, shuffled", by="dat", reads_as="no")
     )
     view = data_view.read(record)
-    denied = _data(issues=view.issues, order_verified=view.order_verified,
-                   order_refused=view.order_refused)  # fmt: skip
-    assert _met(feasibility(question, [], denied))["order"] is False
+    assert view.order_refused and not view.order_verified
 
 
 def test_the_order_and_timing_settled_from_a_source_need_no_second_answer():
@@ -199,22 +194,21 @@ def test_the_order_and_timing_settled_from_a_source_need_no_second_answer():
     from logos_question.objects import Decision
 
     record = _record()
-    record.append(_finding("drift", ["year"]))
     question = _question()
     kept = {"kind": "keep_row_order", "columns": []}
     base = {"facts_version": 2, "version": "v", "columns": ["work_hours", "gpa", "year"],
-            "findings": [{"id": "f", "kind": "drift", "check": "drift", "columns": ["year"],
-                          "counts": {}}]}  # fmt: skip
+            "findings": []}  # fmt: skip
     # a seal by order keeps the order but says nothing of where it comes from
     sealed = data_view.read(record, facts={**base, "data_constraints": [{**kept, "value": None}]})
-    assert _met(feasibility(question, [], sealed))["order"] is None
+    assert not sealed.order_source
+    # a question that needs the order still hears that nothing gives it
+    assert "rows in time order: no source settles it" in data_view.settled(record, sealed)
     value = {"reason": "the codebook", "by": "agent:a",
              "evidence": [{"ref": "doc", "quote": "ordered by date"}]}  # fmt: skip
     facts = {**base, "data_constraints": [{**kept, "value": value}]}
     view = data_view.read(record, facts=facts)
-    items = {i["key"]: i for i in feasibility(question, [], view)}
-    assert items["order"]["met"] is True and "ordered by date" in items["order"]["text"]
-    assert items["time:work_hours"]["met"] is None
+    assert "ordered by date" in view.order_source
+    assert _met(feasibility(question, [], view))["time:work_hours"] is None
     record.append(Decision(stop=TIMING, subject="work_hours", choice="before", reason="asked at "
                            "enrolment", by="agent:q"))  # fmt: skip
     assert data_view.read(record, facts=facts).known_before == {"work_hours": True}

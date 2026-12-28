@@ -39,19 +39,18 @@ def _coded(tmp_path, n=400, seed=5):
     return check(path, MemoryRecord())
 
 
-def test_a_zero_and_an_end_code_keep_both_readings_and_stay_unknown(tmp_path):
+def test_an_end_code_keeps_both_readings_and_a_zero_is_no_finding(tmp_path):
     checked = _coded(tmp_path)
     code = next(f for f in checked.findings if f.kind == "end_code" and f.columns == ["visits"])
-    zero = next(f for f in checked.findings if f.kind == "zero_at_end")
-    for finding in (code, zero):
-        assert finding.status == "unknown"
-        readings = finding.statistics["readings"]
-        assert len(readings) >= 2
-        assert any("real" in r for r in readings)  # a real value is always one of them
-        assert any("code" in r or "not taken" in r for r in readings)
-        assert finding.statistics["skill"] == "codes-and-zeros"
+    assert code.status == "unknown"
+    readings = code.statistics["readings"]
+    assert len(readings) >= 2
+    assert any("real" in r for r in readings)  # a real value is always one of them
+    assert any("code" in r for r in readings)
+    assert code.statistics["skill"] == "codes-and-zeros"
     assert code.statistics["value"] == 999 and code.counts["n_rows"] == 20
-    assert zero.counts["n_rows"] == 8
+    codes = [f.columns for f in checked.findings if f.kind in ("end_code", "zero_inflation")]
+    assert codes == [["visits"]]  # the card of glucose counts its zeros
 
 
 def test_a_minus_one_beside_zero_below_a_column_of_no_other_negative_is_an_end_code(tmp_path):
@@ -87,7 +86,7 @@ def test_a_change_of_params_needs_a_reason_is_recorded_and_keeps_the_integrity_b
     with pytest.raises(ParamsRefused, match="integrity rule"):
         change_params(record, "min_cell", 4, "smaller cells", "user-1")
     with pytest.raises(ParamsRefused, match="integrity rule"):
-        change_params(record, "missing_model_alpha", 0.05, "looser", "user-1")
+        change_params(record, "document_row_share", 0.6, "looser", "user-1")
     with pytest.raises(ParamsRefused, match="no threshold"):
         change_params(record, "nothing", 1, "why", "user-1")
     assert INTEGRITY["min_cell"] == ("min", 5)
@@ -95,10 +94,13 @@ def test_a_change_of_params_needs_a_reason_is_recorded_and_keeps_the_integrity_b
     assert (made.field, made.old, made.new, made.by, made.number) == (
         "min_cell", 5, 10, "user-1", 1,
     )  # fmt: skip
-    stricter = change_params(record, "missing_model_alpha", 0.001, "many tests", "user-1")
+    stricter = change_params(record, "document_row_share", 0.4, "wide rows", "user-1")
     assert stricter.number == 2
-    assert params_of(record).min_cell == 10 and params_of(record).missing_model_alpha == 0.001
-    assert [c.field for c in record.items(ParamsChange)] == ["min_cell", "missing_model_alpha"]
+    assert params_of(record).min_cell == 10 and params_of(record).document_row_share == 0.4
+    # a threshold of a check that is gone, changed in an older record, is read and left
+    record.append(made.model_copy(update={"field": "missing_model_alpha", "new": 0.001}))
+    assert params_of(record).min_cell == 10
+    assert [c.field for c in record.items(ParamsChange)][:2] == ["min_cell", "document_row_share"]
 
 
 def _people(tmp_path, n_people=80, visits=4, seed=11):
@@ -132,8 +134,8 @@ def test_the_unit_of_observation_carries_its_intraclass_correlation_and_readings
     ids=["number", "text", "hex"],
 )
 def test_the_unit_is_the_same_whatever_the_code_of_its_rows_looks_like(tmp_path, code):
-    """A panel of 300 people seen up to 5 times: the person is the unit and the seal keeps a
-    person's rows together, whether the code is a number, a text such as P0001 or a hex string."""
+    """A panel of 300 people seen up to 5 times: the person is the unit the rows raise, whether the
+    code is a number, a text such as P0001 or a hex string."""
     rng = np.random.default_rng(3)
     rows = []
     for i in range(300):
@@ -146,8 +148,8 @@ def test_the_unit_is_the_same_whatever_the_code_of_its_rows_looks_like(tmp_path,
     checked = check(path, MemoryRecord())
     units = [f.columns for f in checked.profile.findings if f.kind == "unit_candidate"]
     assert units == [["pid"]]
-    assert checked.profile.recommendation.method == "by_group"
-    assert checked.profile.recommendation.columns == ["pid"]
+    rec = checked.profile.recommendation  # told; the role unit alone makes a seal by it
+    assert (rec.method, rec.columns) == ("random", []) and "values of pid" in rec.reason
 
 
 def test_a_measure_with_fractions_is_no_key_and_a_code_is(tmp_path):
@@ -306,14 +308,13 @@ def test_raw_rests_on_what_a_document_says_and_never_on_the_absence_of_traces(wo
         "domain": "clients of a bank called by phone", "certainty": "settled",
         "evidence": [{"ref": "column:age"}], "by": "agent:assistant",
     }  # fmt: skip
-    with pytest.raises(ContextRefused, match="uncertain context names"):
-        settle_context(record, **{**base, "certainty": "uncertain"})
+    assert settle_context(record, **{**base, "certainty": "uncertain"}).unknowns == []
     # no trace of processing in the columns says nothing of what was done before
     with pytest.raises(ContextRefused, match="not what was done to it"):
         settle_context(record, **base, history="raw", history_evidence=[{"ref": "column:age"}])
     with pytest.raises(ContextRefused, match="raw needs evidence"):
         settle_context(record, **base, history="raw")
-    with pytest.raises(ContextRefused, match="at least one operation"):
+    with pytest.raises(ContextRefused, match="cleaned needs what shows it"):
         settle_context(record, **base, history="cleaned")
     said = "The file is the export of the call centre as recorded, nothing removed."
     doc = add_document(record, "readme", said, "upload")
@@ -343,8 +344,6 @@ def test_the_context_is_settled_once_every_topic_is_understood_with_evidence(wor
                 "evidence": [{"ref": "column:age"}], "confidence": "high",
                 "implication": "the analysis reads it so", **over}  # fmt: skip
 
-    with pytest.raises(ContextRefused, match="names what is unknown"):
-        settle_context(record, **base, understanding=[item("entity", confidence="low")])
     with pytest.raises(ContextRefused, match="rests on evidence"):
         settle_context(record, **base, understanding=[item("entity", evidence=[])])
     partial = settle_context(record, **base, understanding=[item("entity")])

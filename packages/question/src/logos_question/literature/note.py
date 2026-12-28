@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.reads import quoted
 from logos_data.record import StudyRecord
-from logos_question import cards, review, synthesis
+from logos_question import cards, studies, synthesis
 from logos_question.literature import screening
 from logos_question.literature import work as review_work
 from logos_question.objects import Applies, Bearing, FoundPaper, RiskOfBias, Stance
@@ -23,7 +23,7 @@ Read = Literal["title", "abstract", "full_text"]
 
 
 class PaperFinding(BaseModel):
-    """One result the paper reports, with the passage that gives it word for word."""
+    """One result the paper reports."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -97,16 +97,16 @@ class PaperNote(BaseModel):
 
 def note_paper(record: StudyRecord, note: PaperNote, *, by: str) -> dict[str, Any]:
     """Write the records of one paper read, and of those decided with it (``also``)."""
-    papers = review.found(record)
+    papers = studies.found(record)
     if note.paper_id not in papers:
         raise ValueError(f"no search of this review found {note.paper_id}")
     paper = papers[note.paper_id]
     read = note.read or (
-        "full_text" if paper.id in review.full_texts(record)
+        "full_text" if paper.id in studies.full_texts(record)
         else "abstract" if paper.abstract else "title"
     )  # fmt: skip
-    line = review.line_of(record, note.criterion, keep=note.keep, by=by, staged=True)
-    protocol = review.protocol(record)
+    line = studies.line_of(record, note.criterion, keep=note.keep, by=by, staged=True)
+    protocol = studies.protocol(record)
     out: dict[str, Any] = {"paper_id": paper.id, "kept": note.keep, "read": read,
                            "criterion": line}  # fmt: skip
     if not protocol.staged:
@@ -124,7 +124,7 @@ def note_paper(record: StudyRecord, note: PaperNote, *, by: str) -> dict[str, An
     missed: list[dict[str, str]] = [
         {"what": r["paper_id"], "why": r["why"]} for r in done["refused"]
     ]
-    why = review.unread_texts(record).get(paper.id)
+    why = studies.unread_texts(record).get(paper.id)
     if note.keep and read != "full_text" and why:
         screening.batch(record, round_name="full_text", by=by, items=[
             {"paper_id": paper.id, "outcome": "unavailable", "criterion": line, "reason": why},
@@ -168,7 +168,7 @@ def note_paper(record: StudyRecord, note: PaperNote, *, by: str) -> dict[str, An
 
 
 def _appraised(record: StudyRecord, card: str, given: PaperAppraisal, by: str) -> str:
-    return review.appraise(
+    return studies.appraise(
         record, card=card, by=by, design=given.design, risk_of_bias=given.risk_of_bias,
         applies=given.applies, why=given.reason,
     ).id  # fmt: skip
@@ -180,9 +180,9 @@ def _carded(
     """A review without screening rounds keeps a card per paper: its passage is the first
     finding's, checked against the full text read, else the abstract."""
     quote = note.findings[0].quote if note.findings else ""
-    full = review.full_texts(record).get(paper.id)
+    full = studies.full_texts(record).get(paper.id)
     deep = full is not None and bool(quote) and quoted(quote, full.text)
-    made = review.screen(record, cards.card(
+    made = studies.screen(record, cards.card(
         paper, included=note.keep, reason=note.reason, by=by, quote=quote, criterion=criterion,
         stance=note.stance, evidence_depth="full_text" if deep else "abstract",
         text=f"{paper.abstract}\n\n{full.text}" if full is not None else None,

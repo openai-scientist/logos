@@ -1,5 +1,5 @@
 """The columns the Platform stores for a delimited text upload are the columns of its delimiter
-(``logos_contract.delimited``), which is what every engine reads the file with."""
+(``logos_dataset.layers.delimiter_of``), the one the Intake reads the file with."""
 
 import pytest
 
@@ -19,6 +19,11 @@ BOM = b"\xef\xbb\xbf"
         # Many repositories publish semicolon files under .csv (a decimal comma is a cell's text).
         ("scores.csv", b"Study_Hours;Sleep_Hours;Exam_Score\n3,5;7;70\n5;6;81\n", COLUMNS),
         ("scores.csv", BOM + b"Study_Hours;Sleep_Hours;Exam_Score\n3;7;70\n5;6;81\n", COLUMNS),
+        (
+            "scores.csv",
+            "Tên;Tuổi;Điểm\r\nAn;7,5;70,1\r\nBình;6,5;81,2\r\n".encode("utf-16"),
+            ["Tên", "Tuổi", "Điểm"],
+        ),
         ("scores.tsv", b"Study_Hours\tSleep_Hours\tExam_Score\n3\t7\t70\n5\t6\t81\n", COLUMNS),
         # A tie is a comma: one semicolon inside a name does not split it.
         ("scores.csv", b"hours;week,score\n3,70\n5,81\n", ["hours;week", "score"]),

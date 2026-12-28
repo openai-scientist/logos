@@ -9,7 +9,7 @@ from uuid import UUID
 from logos_data.review import COMPLETE
 from logos_question import phases
 
-from management.workspace import final_review
+from management.workspace import review as reviews
 from management.workspace.models import Workspace
 from management.workspace.question import store
 from management.workspace.record import study_reads, study_writes
@@ -36,9 +36,9 @@ NOT_READY = (
     "missing, then ask them again with question_request_handoff."
 )
 HAND_ON = (
-    "The study is at the handoff and nothing is published yet. Do not end the turn: "
-    "call question_request_handoff, which waits for the researcher; when it refuses the package, "
-    "repair what it names and ask again."
+    "The study is at the handoff and nothing is published yet: question_request_handoff puts it "
+    "to the researcher. When it refuses the package, repair what it names, or end the turn "
+    "saying what stands in the way."
 )
 
 _starting: set[asyncio.Task] = set()
@@ -125,7 +125,7 @@ def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
     if phase != REVIEW_FROM:
         return
 
-    final_review.background_of(app_state).start(
+    reviews.background_of(app_state).start(
         workspace_id, lambda: _review(app_state, workspace_id, user_id)
     )
 
@@ -139,12 +139,12 @@ async def _review(app_state, workspace_id: UUID, user_id: UUID) -> None:
     """The review, unless one stands; the agent's review tools wait for it."""
     # the critic imports the agent, which imports this module
     from management.workspace.question.critic import critique
-    from management.workspace.question.review import reviewed_once
 
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         record = await store.load(db, workspace)
     # one round by default: a completed review stands, the researcher asks for another
-    if phases.critique_state(record) in COMPLETE or reviewed_once(record):
+    found = phases.critique_of(record)
+    if phases.critique_state(record) in COMPLETE or (found and found.state == "done"):
         return
     await critique(app_state, workspace, user_id)

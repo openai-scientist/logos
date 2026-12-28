@@ -1,6 +1,6 @@
 """A question Workspace through the API: it reads the project's data Workspace, a person
-proposes and chooses a question, the handoff waits for that choice, going back needs a reason,
-and nothing is written to the data Workspace."""
+proposes and chooses a question, the handoff waits for that choice, and nothing is
+written to the data Workspace."""
 
 from management.workspace import report
 from tests.helpers.datasets import upload_dataset
@@ -83,7 +83,9 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         back = await client.post(
             phases_url, json={"to": "context", "summary": "back"}, headers=s.headers
         )
-        assert back.status_code == 422, back.text
+        assert back.status_code == 201, back.text  # it goes back all the same, and says so
+        moved = [r for r in await records(harness, ws["id"]) if r.kind == "phase.entered"][-1]
+        assert "no reason given" in str(moved.payload)
 
     kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]
     assert "question.question" in kinds and "question.decision" in kinds
@@ -228,7 +230,7 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert {e["key"]: e["met"] for e in (await phase("synthesis"))["exit"]}["appraised"]
         chain = {"theory": "Recency", "theory_grounds": [read["id"]], "mechanism": "memory"}
         hypothesis = await post("/hypotheses", {**body, "chain": chain})
-        assert hypothesis["refuted_if"].startswith("The claim is wrong if the association of pdays")
+        assert hypothesis["refuted_if"].startswith("Wrong if ")
         assert hypothesis["zone"] == [None, 0.0]  # under the size that matters is not refuted
         assert hypothesis["look"] in ("before", "after")
         registry = (await client.get(f"{base}/evidence")).json()["data"]

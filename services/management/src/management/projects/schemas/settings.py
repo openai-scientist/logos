@@ -50,7 +50,11 @@ class AccessSettings(_Section):
     domains: Annotated[
         list[Annotated[str, AfterValidator(_domain)]], Field(max_length=50), AfterValidator(_unique)
     ] = []
-    reviewers_see_data: bool = False
+    reviewers_see_data: bool = Field(
+        default=False,
+        description="Off: Reviewers cannot open datasets here. They can still download the results "
+        "package, which holds every row of the cleaned table, personal columns included.",
+    )
 
 
 class ReviewSettings(_Section):

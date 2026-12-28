@@ -23,6 +23,7 @@ from uuid import UUID
 
 import httpx
 import openai
+import pandas as pd
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
@@ -117,7 +118,7 @@ json.dump({"items": [{"label": "one", "estimate": 1.0, "n": 1}]}, open("result.j
 
 
 async def _unpacked(harness, exec_ws: dict, archive: zipfile.ZipFile, to: Path) -> Path:
-    """The package as a reader holds it, with the clean table the platform keeps beside it."""
+    """The package as a reader holds it, its table the very one the platform reads."""
     async with study_reads(harness.app.state, UUID(exec_ws["id"])) as db:
         family = await execution.family_of(db, await db.get(Workspace, UUID(exec_ws["id"])))
     member = family.members[0]
@@ -126,8 +127,20 @@ async def _unpacked(harness, exec_ws: dict, archive: zipfile.ZipFile, to: Path) 
         UUID(member["data_workspace_id"]), Actor("user", None, "execution"),
     )  # fmt: skip
     archive.extractall(to)
-    whole.to_parquet(to / "clean.parquet")
+    enclosed = pd.read_parquet(to / "research-package" / "data" / "clean.parquet")
+    pd.testing.assert_frame_equal(enclosed, whole.reset_index(drop=True))
     return to / "research-package"
+
+
+def _checked(archive: zipfile.ZipFile, to: Path):
+    """The package verified, then run again from itself alone."""
+    archive.extractall(to)
+    package = to / "research-package"
+    checked = python_here.run_script(["verify.py"], package)
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    with pytest.MonkeyPatch.context() as here:
+        here.setattr(subprocess, "run", python_here.run)
+        return python_here.run_script(["rerun.py"], package)
 
 
 async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, list[dict]]:
@@ -330,7 +343,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert {"what": "conclusion", "text": "Older clients seem to."} in page["person_says"]
         assert any("kept aside for a final check were not opened" in x for x in page["not_done"])
         # a result is kept by design, under no id of its own: the assistant can still show it, and
-        # a number no run gave is still sent back
+        # a number no run gave is marked beside it
         from management.workspace import show
 
         def reason(number):
@@ -339,10 +352,22 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
 
         space = UUID(base.rsplit("/", 2)[-2])
         true = reason(round(said["decision"]["estimate"], 4))
-        assert await show.evidence_problem(harness.app.state, space, true) is None
-        assert await show.evidence_problem(harness.app.state, space, reason(77.123)) is not None
+        card = await show.marked(harness.app.state, space, [true, reason(77.123)])
+        assert [e.get("not_found") for e in card] == [None, ["77.123"]]
         assert kept["reading"] is None and kept["seal"] is None and not kept["conclusions"]
         # live: a newcomer kept the rows closed, as advised, and was refused what they had
+        # another family's plan on the same data takes another outcome, and knows of a column
+        # measured after it
+        plan = json.loads(json.dumps(views[0]["protocol"]))
+        late, other = [c for c in plan["data"]["columns"] if c["name"] != "y"][:2]
+        late["forbidden"], plan["decisions"]["outcome"] = True, other["name"]
+        beside = UUID((await workspace(client, s, kind="design", name="Beside"))["id"])
+        async with study_writes(harness.app.state, beside) as db:
+            await objects.create_object(
+                db, await db.get(Workspace, beside), object_kind=KIND,
+                status="committed", actor_kind="user", actor_user_id=UUID(user),
+                data={"protocol": plan},
+            )  # fmt: skip
         early = await client.post(f"{base}/package", json={"title": "First answer"},
                                   headers=s.headers)  # fmt: skip
         assert early.status_code == 201, early.text
@@ -350,6 +375,25 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         told = held.read("research-package/report.md").decode()
         assert "Not independently reviewed" in told
         assert told.index("not confirmed") < 200 and "Older clients seem to." in told
+        # the rows still closed are there, their outcome blank, and the first page says so
+        table = pd.read_parquet(io.BytesIO(held.read("research-package/data/clean.parquet")))
+        about = json.loads(held.read("research-package/contents.json"))["data"]["table"]
+        hidden = about["blank"]["columns"]
+        assert set(hidden) == {"y", late["name"], other["name"]} < set(table.columns)
+        assert len(table) == about["rows"] and about["blank"]["rows"] > 0
+        assert set(table[hidden].isna().sum()) == {about["blank"]["rows"]}
+        assert table[table["y"].isna()].drop(columns=hidden).notna().any().all()
+        assert f"are left blank: {', '.join(f'`{c}`' for c in hidden)}." in told
+        # a package that is not recorded leaves no table behind
+        kept_files = set(Path(harness.settings.storage_local_root).rglob("packages/*"))
+        with monkeypatch.context() as broken:
+            broken.setattr(objects, "create_object", None)
+            lost = await client.post(f"{base}/package", json={"title": "x"}, headers=s.headers)
+        assert lost.status_code == 500 and kept_files
+        assert set(Path(harness.settings.storage_local_root).rglob("packages/*")) == kept_files
+        assert "This package holds every row of the cleaned table" in told
+        alone = _checked(held, tmp_path / "first")
+        assert alone.stdout.count("the same numbers") == 2, alone.stdout + alone.stderr
         after = (await client.get(base)).json()["data"]
         assert after["seal"] is None and after["reading"] is None and after["package"]["unopened"]
 
@@ -493,8 +537,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             r for r in rows if r.kind == "approval.requested" and r.payload["call_id"] == "dv"
         )
         # the researcher sees what the deviation touches before deciding
-        impact = json.loads(asked.payload["preview"]["execution"])
-        assert impact["after_results"] is True and impact["effect"].startswith("reported only")
+        brief = asked.payload["preview"]["brief"]
+        assert "No test changes" in brief["if_you_agree"]
+        assert brief["if_you_do_not"].startswith("The plan stays as it was locked")
         view = (await client.get(base)).json()["data"]
         assert view["drafts"]["H1"]["text"].startswith("The locked rule")
         assert view["requests"][0]["to"] == "data"
@@ -528,8 +573,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             # it answers without reading: not a review, so the next package asks again
             [assistant_message("All good.")],
             [function_call("review_read", {}, call_id="rv")],
-            [function_call("review_point", {"on": "H1", "text": "The answer leans on one fork.",
-                                            "asks": "limit", "evidence": ["forks"]},
+            [function_call("review_point", {"where": "H1", "text": "The answer leans on one fork.",
+                                            "harm": "It reads as surer than it is.",
+                                            "level": "minor", "evidence": ["forks"]},
                            call_id="pt")],
             [assistant_message("One point.")],
         ])  # fmt: skip
@@ -575,10 +621,10 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         # each review hangs on the reviewer's turn it ends
         assert all(rows[r.causation_id].kind == "turn.finished" for r in reviews)
         assert all(rows[r.causation_id].payload["role"] == "critic" for r in reviews)
-        # and each of those turns on the package that asked for it
+        # and each of those turns on the start of the review that asked for it
         asked = [rows[r.causation_id].kind for r in rows.values()
                  if r.kind == "turn.started" and r.payload["role"] == "critic"]  # fmt: skip
-        assert asked == ["execution.review_asked"] * 2
+        assert asked == ["final_review.started"] * 2
         files = set(packed.json()["data"]["files"])
         assert {"report.md", "ro-crate-metadata.json", "SHA256SUMS", "products.json"} <= files
         assert {f"protocols/{v['id']}.json" for v in views} <= files
@@ -605,12 +651,12 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "**Not carried out**" not in report
         # the rival's check moves a result close to its limit: the answer says so
         assert "fragile, as another locked analysis differs (Other explanation 1" in report
-        # a reader with the clean table runs the package again and gets the same numbers
-        assert "`python rerun.py <clean table>`" in report
+        # the reader runs the package again with nothing else and gets the same numbers
+        assert "`python rerun.py`" in report and "are left blank" not in report
         package = await _unpacked(harness, exec_ws, archive, tmp_path)
         with monkeypatch.context() as here:
             here.setattr(subprocess, "run", python_here.run)  # the scripts it starts, too
-            again = python_here.run_script(["rerun.py", str(tmp_path / "clean.parquet")], package)
+            again = python_here.run_script(["rerun.py"], package)
         assert again.returncode == 0, again.stdout + again.stderr
         assert again.stdout.count("the same numbers") == 4
         # untouched, it passes its own check, each plan and result held to its hash in the record
@@ -623,12 +669,12 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         wrong["items"][0]["evidence"]["estimate"] += 0.01
         one.write_text(json.dumps(wrong), "utf-8")
         again = subprocess.run(
-            [sys.executable, "rerun.py", str(tmp_path / "clean.parquet"), one.stem],
+            [sys.executable, "rerun.py", one.stem],
             cwd=package, capture_output=True, text=True,
         )  # fmt: skip
         assert again.returncode == 1 and "DIFFERENT" in again.stdout
         assert "Asked of the data Workspace and not part of this result" in report
-        assert "An independent reviewer (independent-execution-reviewer) noted, on H1" in report
+        assert "- On H1: The answer leans on one fork." in report
         assert "research-package/analyses/" in "".join(archive.namelist())
         assert "research-package/code/platform/analysis_prelude.py" in archive.namelist()
         products = json.loads(archive.read("research-package/products.json"))
@@ -636,9 +682,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         crate = json.loads(archive.read("research-package/ro-crate-metadata.json"))
         actions = [e for e in crate["@graph"] if e["@type"] == "CreateAction"]
         assert len(actions) == 4  # two designs, two parts each
-        # no row of data is in the package: the data are named by their hash; a CSV holds a
-        # figure's or a table's aggregates
-        assert all(not name.endswith(".parquet") for name in archive.namelist())
+        # the rows are in the one table; a CSV holds a figure's or a table's aggregates
+        assert [n for n in archive.namelist() if n.endswith(".parquet")] == [
+            "research-package/data/clean.parquet"]  # fmt: skip
         assert all(n.split("/")[1] in ("figures", "tables", "promises.csv", "reporting.csv")
                    for n in archive.namelist() if n.endswith(".csv"))  # fmt: skip
         stored = json.loads(archive.read("research-package/contents.json"))
@@ -652,7 +698,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         by_key = {p["key"]: p for p in phases["phases"]}
         assert by_key["run"]["decision"] == "complete", by_key["run"]
         assert by_key["confirm"]["decision"] == "complete", by_key["confirm"]
-        # the reviewer's point is a limit: it waits for nobody
+        # the reviewer's point is minor: it waits for nobody
         read = {e["key"]: e for e in by_key["read"]["exit"]}
         assert by_key["read"]["ready"] and by_key["read"]["decision"] == "complete"
         assert all(e["met"] for e in read.values()), read
@@ -687,6 +733,12 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         for f in o["take_away"]:
             got = await client.get(f"{url}/files/{f['name']}")
             assert got.status_code == 200 and got.content, (f["name"], got.text)
+        # the project's own zip carries the same package, its table with it
+        whole = await client.get(f"{projects}/research/files/research.zip")
+        assert whole.status_code == 200, whole.text
+        with zipfile.ZipFile(io.BytesIO(whole.content)) as z:
+            inner = zipfile.ZipFile(io.BytesIO(z.read("workspaces/execution/research-package.zip")))
+        assert "research-package/data/clean.parquet" in inner.namelist()
         await execution.settle()  # the step after the package ends in this test's loop
 
 
@@ -758,8 +810,9 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
         reviewer = ScriptedModel([
             [function_call("review_read", {}, call_id="r1")],
-            [function_call("review_point", {"on": "H1", "text": "It leaves out the time.",
-                                            "asks": "correct", "evidence": ["conclusions"]},
+            [function_call("review_point", {"where": "H1", "text": "It leaves out the time.",
+                                            "harm": "It reads as true at any time.",
+                                            "level": "important", "evidence": ["conclusions"]},
                            call_id="p1")],
             # the model provider goes away mid-review: the point stands and the review goes on
             _provider_down(),
@@ -802,8 +855,12 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
                 point = moment.text.rsplit("\n- ", 1)[1].split(",", 1)[0]
                 s.model.extend([
                     [function_call("execution_draft_conclusion",
-                                   {"member": "H1", "text": "In this period, older clients agree.",
-                                    "answers": [point]}, call_id="second")],
+                                   {"member": "H1", "text": "In this period, older clients agree."},
+                                   call_id="second")],
+                    [function_call("answer_review",
+                                   {"answers": [{"point": point, "answer": "fixed",
+                                                 "reason": "The draft now says the period."}]},
+                                   call_id="answered")],
                     [assistant_message("The draft now says the period.")],
                 ])  # fmt: skip
             await ask(app_state, workspace, user_id, moment, family)
@@ -860,7 +917,9 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         await _quiet(harness)
         state = (await client.get(base)).json()["data"]
         (review,) = state["reviews"]
-        assert review["points"][0]["taken_up_by"] == [{"kind": "draft", "ref": "H1"}]
+        (point,) = review["points"]
+        # its author's word: only the reviewer closes a point
+        assert point["answer"] == "fixed" and point["closed"] is None and not point["asks"]
         # the assistant corrects its draft; the conclusion stays the researcher's
         assert state["drafts"]["H1"]["text"].startswith("In this period")
         assert state["conclusions"]["H1"]["text"].startswith("My reading of H1")

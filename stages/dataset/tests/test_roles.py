@@ -18,10 +18,10 @@ from logos_dataset.dictionary import (
     propose_meaning,
     roles_of,
 )
-from logos_dataset.intake import build_intake, reconstructs
+from logos_dataset.intake import build_intake
 from logos_dataset.rebuild import tier1
 from logos_dataset.study import check, recheck
-from tests.bank_like import checked_once
+from tests.bank_like import checked_once, reconstructs
 
 
 def _survey(n=600, seed=4):
@@ -64,16 +64,12 @@ def test_a_role_outside_the_roles_is_refused_with_the_roles(tmp_path):
 
 def test_a_role_changed_runs_the_checks_again_and_the_old_findings_go_stale(tmp_path):
     cleaning = _checked(tmp_path, _survey())
-    far = [f for f in cleaning.findings() if "weight" in f.columns and "outlier" in f.kind]
-    far += [f for f in cleaning.findings() if f.kind == "extreme_values" and "weight" in f.columns]
-    assert far  # the weights read as a measure: their long tail is far values
+    before = {f.id for f in cleaning.findings()}
     _meant(cleaning, {"weight": "other"})
     confirm_role(cleaning, "weight", "weight", "ana")
     again = recheck(Cleaning(cleaning.record, cleaning.version))
-    assert {f.id for f in far} <= set(again.stale)
+    assert set(again.stale) & before
     assert any(f.check == "weights" and f.kind == "clear" for f in again.findings)
-    far_checks = ("extreme_values", "mcd", "isolation_forest")
-    assert not [f for f in again.findings if "weight" in f.columns and f.check in far_checks]
     # the same roles once more give the same findings
     once_more = recheck(Cleaning(cleaning.record, cleaning.version))
     assert {f.id for f in once_more.findings} == {f.id for f in again.findings}

@@ -14,13 +14,13 @@ from typing import Any, Literal
 from uuid import UUID
 
 from logos_agent import Role
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from management.workspace import continuity, kinds, requests, runs
 from management.workspace.ask import left_open
-from management.workspace.final_review import background_of
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import study_reads
+from management.workspace.review import background_of
 from management.workspace.turns import turns_of
 
 #: from here a wait says which work takes the time and why
@@ -188,7 +188,7 @@ def on_words(rows: Sequence[Any], sessions: Sequence[Any], then: str | None) -> 
     elif said is None:
         what = "say what you want to find out, and I start"
     else:
-        what = "answer my last message, or say “go on” or what to change"
+        what = "nothing runs and no question is open: read my last message and write what is next"
     since = _at(said) if said is not None else None
     return Stand("you", what, next=then, since=since, answer=_message(sessions))
 
@@ -247,10 +247,16 @@ class _Session:
 
 
 async def _rows(db, workspace_id: UUID) -> list[StudyRecord]:
-    """The latest events that say who is at work, in their order."""
+    """The latest events that say who is at work, in their order; not those of the readers under
+    the assistant's call, which would push the assistant's own out of the window."""
+    role = StudyRecord.payload["role"].as_string()
     found = await db.scalars(
         select(StudyRecord)
-        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind.in_(KINDS))
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.kind.in_(KINDS),
+            or_(role.is_(None), role != Role.READER.value),
+        )
         .order_by(StudyRecord.seq.desc())
         .limit(600)
     )
@@ -261,10 +267,10 @@ def on_ended(run: Mapping[str, Any]) -> Stand:
     """The last Run of the Workspace is over: only a completed one has done its work."""
     if run["status"] == "completed":
         return Stand("nobody", "Nothing is waited for: the work here is done")
-    why = str(run.get("reason") or "").rstrip(".")
+    why = str(run.get("reason") or runs.NO_REASON).rstrip(".")
     return Stand(
         "nobody", f"The work here {run['status']} before it was done"
-        + (f" ({why})" if why else ""), next="a message starts it again",
+        f" ({why})", next="a message starts it again",
     )  # fmt: skip
 
 

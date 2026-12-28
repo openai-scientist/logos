@@ -35,7 +35,7 @@ class LinkCreate(BaseModel):
     target_workspace_id: UUID
     run_id: str = Field(min_length=1, max_length=64)
     items: list[Item] = Field(default_factory=list, max_length=20)
-    message: str = Field(min_length=1, max_length=4000)
+    message: str = Field(default="", max_length=4000)
     question_intake: QuestionIntake | None = None
 
 
@@ -175,8 +175,7 @@ async def decide_link(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """409 ``STALE`` when the request moved on since ``version``; a reason is required to
-    request changes or reject."""
+    """409 ``STALE`` when the request moved on since ``version``."""
     await _member(db, principal, project_id, manage=True)
     source_id = await _source_id(request.app.state, project_id, link_id)
     async with study_writes(request.app.state, source_id) as writes:

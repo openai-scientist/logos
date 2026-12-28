@@ -10,6 +10,7 @@ from typing import Any
 
 import pandas as pd
 
+from logos_data.harmonise import numbers_of
 from logos_data.objects import Finding, Look
 from logos_data.reads import UNSEALED, date_orders_of
 from logos_dataset.cleaning import Cleaning
@@ -93,6 +94,7 @@ def how_read(cleaning: Cleaning, name: str, details: Mapping[str, Any]) -> dict[
     first: dict[str, list[str]] = {}
     unsure = []
     mixed: list[str] = []
+    partly: list[str] = []
     points = False
     for column in map(str, frame.columns):
         cells = frame[column].dropna()
@@ -118,8 +120,19 @@ def how_read(cleaning: Cleaning, name: str, details: Mapping[str, Any]) -> dict[
                 first.setdefault("day" if found[0][1] == "d" else "month", []).append(column)
         else:
             kind = "Words or codes, kept as written"
+            if 0 < (numbers := int(numbers_of(cells).notna().sum())) < len(cells):
+                partly.append(f"{column} ({numbers:,} of its {len(cells):,} filled cells)")
         kinds.setdefault(kind, []).append(column)
     lines = [f"{kind}: {_names(columns)}." for kind, columns in kinds.items()]
+    if others := [s for s in details.get("sheets") or [] if s != details["sheet"]]:
+        lines.insert(
+            0, f"This is the sheet {details['sheet']}. The file also holds: {', '.join(others)}."
+        )
+    if partly:
+        lines.append(
+            f"Kept as words, though some cells are numbers: {_names(partly)}. Nothing in them was "
+            "emptied: whether they become numbers, and what the words mean, is decided with you."
+        )
     if mixed:
         lines.append(
             f"Dates written in more than one way: {'; '.join(mixed)}. They need writing one way "

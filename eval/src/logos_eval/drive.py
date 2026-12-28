@@ -144,9 +144,9 @@ class Refused(Exception):  # noqa: N818 - an answer of the platform, not a fault
 
 
 #: what the platform answers when the critique's findings must be rechecked before publishing
-RECHECK = ("REVIEW_RECHECK_REQUIRED", "REVIEW_BLOCKED")
+RECHECK = ("REVIEW_RECHECK_REQUIRED",)
 #: what the person is shown of a finding of the critique
-FINDING = ("kind", "text", "rule", "severity", "clear_when", "blocking_purposes")
+FINDING = ("where", "text", "harm", "rule", "important", "clear_when")
 
 #: the ends of a run that measure it: it finished, its person stopped it with a reason, it handed
 #: nothing on, or it ran out of money. Any other end is a fault of the bench or the platform
@@ -670,7 +670,8 @@ class Run:
         turn the model's provider cut short goes on once it answers again; the events keep it."""
         for _ in range(OUTAGE_WAITS):
             await self._settled(space)
-            ends = [e for e in space.of("turn.finished") if e.get("role") != "critic"]
+            ends = [e for e in space.of("turn.finished")
+                    if e.get("role") not in ("critic", "reader")]  # fmt: skip
             if not ends or ends[-1].get("reason") != "provider_unavailable":
                 return
             if at := ends[-1].get("resume_at"):  # the platform goes on by itself then
@@ -934,8 +935,9 @@ class Run:
             if found is None:
                 return
             shown, options = found
-            # the reviewer's words are not the assistant's reply
-            told = [m for m in space.of("message.done") if m.get("role") != "critic"]
+            # the words of the reviewer and of a reader are not the assistant's reply
+            told = [m for m in space.of("message.done")
+                    if m.get("role") not in ("critic", "reader")]  # fmt: skip
             said = [m.get("text") or m.get("summary") for m in told]
             ends = space.of("turn.finished")
             shown = {
@@ -1168,9 +1170,8 @@ class Run:
         url = f"{space.path}/data/critique"
         for _ in range(2):
             found = (await self.platform.get(url)) or {}
-            items = (found.get("critique") or {}).get("disagreements") or []
-            for index, item in enumerate(items):
-                if item.get("status") != "open" or item.get("resolved"):
+            for item in found.get("points") or []:
+                if item["closed"] or item["answer"]:
                     continue
                 shown = {
                     "finding": {k: item[k] for k in FINDING if k in item},
@@ -1184,11 +1185,10 @@ class Run:
                 ])  # fmt: skip
                 if got["do"] == "stop":
                     raise Stopped("person_stopped", f"data: {got['why']}")
-                choice, why = ("critic", got["needs"]) if got["do"] == "accept" else (
-                    "assistant", got["why"])  # fmt: skip
+                answer, why = ("limit", got["needs"]) if got["do"] == "accept" else (
+                    "disagree", got["why"])  # fmt: skip
                 await self.platform.post(
-                    f"{url}/disagreements/{index}/decision", choice=choice,
-                    reason=got.get("reason") or why, needs=got.get("needs") or "",
+                    f"{url}/disagreements/{item['id']}/decision", answer=answer, reason=why,
                 )  # fmt: skip
             try:
                 await self.publish(space)
@@ -1474,7 +1474,7 @@ def _shown(design: Json) -> Json:
         "review": [
             {k: i.get(k) for k in ("id", "text", "verdict", "auto") if i.get(k)}
             for i in points
-            if i.get("verdict") != "pass" and not i.get("resolution")
+            if i.get("verdict") != "pass" and not (i.get("resolution") or i.get("closed"))
         ],
     }
 
@@ -1568,6 +1568,8 @@ async def platform_setup(platform: Platform, products: Json, base_url: str) -> J
     by_kind: Json = {}
     for kind, held in products.items():
         for run in (held.get("runs") or []) if isinstance(held, dict) else []:
+            if reading := (run.get("environment") or {}).get("question_reading"):
+                out["question_reading"] = reading
             values = (run.get("configuration") or {}).get("values") or {}
             if values.get("agent.effort") or values.get("critic.effort"):
                 by_kind[kind] = {"assistant": values.get("agent.effort"),

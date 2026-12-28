@@ -562,8 +562,9 @@
           "resolution": {
             "enum": [
               "fixed",
-              "answered",
-              "limit"
+              "disagree",
+              "limit",
+              "answered"
             ],
             "title": "Resolution",
             "type": "string"
@@ -8680,8 +8681,8 @@
             "type": "array"
           },
           "message": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "Message",
             "type": "string"
           },
@@ -8715,8 +8716,7 @@
         "required": [
           "source_workspace_id",
           "target_workspace_id",
-          "run_id",
-          "message"
+          "run_id"
         ],
         "title": "LinkCreate",
         "type": "object"
@@ -10537,9 +10537,8 @@
           "outcome": {
             "enum": [
               "fixed",
-              "limitation",
-              "disagree",
-              "confirmed"
+              "limit",
+              "disagree"
             ],
             "title": "Outcome",
             "type": "string"
@@ -13948,13 +13947,14 @@
         "type": "object"
       },
       "Role": {
-        "description": "Who the agent is in this session; the critic runs on another model.",
+        "description": "Who the agent is in this session; the critic runs on another model, a reader reads for the\nassistant inside one of its calls.",
         "enum": [
           "guide",
           "demo",
           "tutor",
           "assistant",
-          "critic"
+          "critic",
+          "reader"
         ],
         "title": "Role",
         "type": "string"
@@ -14508,6 +14508,7 @@
             "type": "array"
           },
           "criterion": {
+            "default": "",
             "title": "Criterion",
             "type": "string"
           },
@@ -14539,7 +14540,6 @@
         "required": [
           "paper_id",
           "outcome",
-          "criterion",
           "reason"
         ],
         "title": "ScreeningInput",
@@ -17725,21 +17725,14 @@
       },
       "management__workspace__data__routes__Decision": {
         "properties": {
-          "choice": {
+          "answer": {
+            "description": "`limit`: it stands and travels on the label",
             "enum": [
-              "assistant",
-              "critic",
-              "neither",
-              "fixed"
+              "fixed",
+              "limit",
+              "disagree"
             ],
-            "title": "Choice",
-            "type": "string"
-          },
-          "needs": {
-            "default": "",
-            "description": "With `critic`: what the repair takes beyond this stage (the sealed part, a later stage's plan, new rows), or that you accept the finding as a limitation. The finding then travels on the label as a limitation and no longer stops the handoff.",
-            "maxLength": 4000,
-            "title": "Needs",
+            "title": "Answer",
             "type": "string"
           },
           "reason": {
@@ -17750,7 +17743,7 @@
           }
         },
         "required": [
-          "choice",
+          "answer",
           "reason"
         ],
         "title": "Decision",
@@ -31033,7 +31026,7 @@
     },
     "/api/v1/projects/{project_id}/links/{link_id}/decision": {
       "post": {
-        "description": "409 ``STALE`` when the request moved on since ``version``; a reason is required to\nrequest changes or reject.",
+        "description": "409 ``STALE`` when the request moved on since ``version``.",
         "operationId": "decide_link_api_v1_projects__project_id__links__link_id__decision_post",
         "parameters": [
           {
@@ -32562,7 +32555,7 @@
     },
     "/api/v1/projects/{project_id}/research/files/{name}": {
       "get": {
-        "description": "One file of ``take_away``. None of them holds rows of the data. While a stage is still\nmaking its results the file is made from the others, and ``X-Stages-Working`` names the stages\nit lacks; only when no stage is made yet the answer is 202 with ``working`` true.",
+        "description": "One file of ``take_away``. Only the research package in ``research.zip`` holds rows of the\ndata, and its delivery is audited. While a stage is still\nmaking its results the file is made from the others, and ``X-Stages-Working`` names the stages\nit lacks; only when no stage is made yet the answer is 202 with ``working`` true.",
         "operationId": "read_research_file_api_v1_projects__project_id__research_files__name__get",
         "parameters": [
           {
@@ -34266,7 +34259,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/critique/disagreements/{index}/decision": {
       "post": {
-        "description": "The researcher decides an open difference (whose treatment to keep, and why); it leaves\nthe label. Nothing is applied by itself: a step goes through its own review.",
+        "description": "The researcher answers a point of the review, and why. Nothing is applied by itself: a step\ngoes through its own review.",
         "operationId": "decide_disagreement_api_v1_projects__project_id__workspaces__workspace_id__data_critique_disagreements__index__decision_post",
         "parameters": [
           {
@@ -38562,7 +38555,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/critique": {
       "post": {
-        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds, once. When what makes the main number changed\nsince, it reads that change and the points still open; when nothing there changed, the plan\ncomes back as it is. With no independent model it records \"not reviewed independently\".",
+        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds, once. When what makes the main number changed\nsince, or an answer waits for it, it reads that change and the points still open; else the plan\ncomes back as it is. With no independent model it records \"not reviewed independently\".",
         "operationId": "run_critique_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__critique_post",
         "parameters": [
           {
@@ -38618,70 +38611,6 @@
           }
         },
         "summary": "Run Critique",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/critique/verify": {
-      "post": {
-        "description": "The critic reads the plan as it is now and says, for each of its items the researcher\nmarked fixed, whether the plan addresses it; the answer holds until the main part changes.",
-        "operationId": "verify_critique_fixes_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__critique_verify_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "design_id",
-            "required": true,
-            "schema": {
-              "title": "Design Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Verify Critique Fixes",
         "tags": [
           "workspaces",
           "workspace design"
@@ -40503,7 +40432,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package": {
       "post": {
-        "description": "Assemble the research package: the four Workspaces' products by hash, the report, the\nresults, the Protocols, the run functions and the RO-Crate of the runs.",
+        "description": "Assemble the research package: the four Workspaces' products by hash, the cleaned table,\nthe report, the results, the Protocols, the run functions and the RO-Crate of the runs.",
         "operationId": "assemble_api_v1_projects__project_id__workspaces__workspace_id__execution_package_post",
         "parameters": [
           {
@@ -40568,6 +40497,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package.zip": {
       "get": {
+        "description": "The assembled package, its cleaned table with it, for whoever may read the project.",
         "operationId": "download_package_api_v1_projects__project_id__workspaces__workspace_id__execution_package_zip_get",
         "parameters": [
           {
@@ -42540,7 +42470,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/question/objections/{number}/answer": {
       "post": {
-        "description": "The researcher's answer to objection ``number`` of the latest critique: fixed, carried as\na limitation, or disagreed with a reason. The critic changes nothing; this records that each\nobjection was answered.",
+        "description": "The researcher's answer to objection ``number`` of the review: ``fixed``, ``limit`` (kept\nas a limitation) or ``disagree``, with a reason. The critic changes nothing.",
         "operationId": "answer_objection_api_v1_projects__project_id__workspaces__workspace_id__question_objections__number__answer_post",
         "parameters": [
           {
@@ -43662,7 +43592,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/results/files/{name}": {
       "get": {
-        "description": "One file of ``overview.take_away``, made from the results as they stand, or from the\nversion kept (``version``), checked against its hash. A file that holds rows of the data goes\nonly to someone who may read the project's raw data, and the delivery is audited.",
+        "description": "One file of ``overview.take_away``, made from the results as they stand, or from the\nversion kept (``version``), checked against its hash. A file that holds rows of the data goes\nonly to someone who may read the project's raw data, but the research package, which goes to\nwhoever may read the Workspace; the delivery is audited.",
         "operationId": "read_file_api_v1_projects__project_id__workspaces__workspace_id__results_files__name__get",
         "parameters": [
           {
@@ -44123,7 +44053,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/runs/{run_id}/finish": {
       "post": {
-        "description": "Its outputs and metrics are frozen with it. Refused for a finished Run (409\n``RUN_FINISHED``), while a turn runs, or waits and the Run is to end completed\n(409 ``RUN_BUSY``), and without a reason for a Run that does not end completed (422\n``REASON_REQUIRED``).",
+        "description": "Its outputs and metrics are frozen with it. Refused for a finished Run (409\n``RUN_FINISHED``), while a turn runs, or waits and the Run is to end completed\n(409 ``RUN_BUSY``); one that ends without its reason says so.",
         "operationId": "finish_run_api_v1_projects__project_id__workspaces__workspace_id__runs__run_id__finish_post",
         "parameters": [
           {
@@ -44513,7 +44443,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/messages": {
       "post": {
-        "description": "A message while the agent works: it waits and reaches the model right before its next\ncall (``user.message.delivered``). With no turn running, send a turn instead.",
+        "description": "A message while the agent works or waits for a decision: it reaches the model right before\nits next call (``user.message.delivered``). To an idle session, send a turn instead.",
         "operationId": "send_message_api_v1_projects__project_id__workspaces__workspace_id__sessions__session_id__messages_post",
         "parameters": [
           {

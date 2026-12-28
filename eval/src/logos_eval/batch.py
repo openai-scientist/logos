@@ -839,7 +839,8 @@ def end_to_end(run_id: str, run: Json, events: list[Json]) -> Json:
     ]  # fmt: skip
     model = [e for e in events if e["layer"] == "model"]
     tools = [e for e in events if e["layer"] == "tool"]
-    critic = [e for e in events if e["kind"] == "turn" and e["layer"] == "subagent"]
+    critic = [e for e in events if e["kind"] == "turn" and e["layer"] == "subagent"
+              and e.get("role") != "reader"]  # fmt: skip
     person = [e for e in events if e["source"] == "bench" and e["kind"] == "answer"]
     # a call is charged to the phase open when it started (runs kept before trace.py read it so
     # charged the phase open when the turn's usage was written)

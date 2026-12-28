@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
-#: kind → what was found, as it reads after "found"
+#: kind → what was found, as it reads after "found"; a kind no check gives any more keeps its words
+#: for the records that hold it
 WORDS: dict[str, str] = {
     "ambiguous_dates": "dates that can be read in more than one way",
     "attrition": "cases that stop being recorded before the end",
@@ -33,7 +34,7 @@ WORDS: dict[str, str] = {
     "leakage_signal": "a column that may give the outcome away",
     "linear_combination": "columns worked out from one another",
     "little_mcar": "missing cells that follow a pattern",
-    "missing_word": "words that stand for a missing value",
+    "missing_word": "words often written for a missing value",
     "mixed_types": "numbers and words mixed in one column",
     "multivariate_outlier": "rows with an unusual mix of values",
     "noise_reference": "how strong a link luck alone can make",
@@ -79,14 +80,12 @@ LOOK_FIRST = (
     "invalid_weights",
     "label_variant",
     "leakage_signal",
-    "missing_word",
     "mixed_types",
     "out_of_range",
     "sorted_by_outcome",
     "unit_attribute_varies",
     "unit_scale",
     "unit_time_duplicate",
-    "zero_at_end",
 )
 
 #: kinds that describe how a column is built or spread: true of sound data too

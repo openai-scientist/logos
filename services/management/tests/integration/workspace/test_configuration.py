@@ -241,13 +241,14 @@ async def test_the_agent_proposes_a_change_on_a_card_and_only_a_chosen_value_is_
         await _run(client, s, ws)
         own = f"{s.base}/{ws['id']}/configuration"
         options = [
-            {"label": "Keep 2", "value": None, "consequence": "as now", "recommended": False},
+            {"label": "Read 2", "value": None, "consequence": "the project's",
+             "recommended": False},
             {"label": "Read 6", "value": 6, "consequence": "more open copies are read",
              "recommended": True},
         ]  # fmt: skip
         proposal = {
             "setting": DEPTH, "reason": "the kept studies disagree on the effect",
-            "evidence": "2 of 9 kept studies were read in full", "applies": "next_run",
+            "evidence": "2 of 9 kept studies were read in full",
             "options": options,
         }  # fmt: skip
         elsewhere = {**proposal, "setting": "execution.run_minutes_limit"}
@@ -266,6 +267,10 @@ async def test_the_agent_proposes_a_change_on_a_card_and_only_a_chosen_value_is_
         # a setting no Workspace sets is refused at once; the proposal waits on its card
         assert "not a setting of this Workspace" in sent(s.model, "wrong")
         assert (await client.get(own)).json()["data"]["version"] == 0
+        (asked,) = [r.payload for r in await records(harness, ws["id"])
+                    if r.kind == "approval.requested"]  # fmt: skip
+        assert asked["question"].startswith("Which value for '") and "now." in asked["question"]
+        assert asked["preview"]["brief"]["now"] and proposal["reason"] in str(asked["preview"])
 
         choose = {"call_id": "p", "approve": True, "response": "choose", "answer": "Read 6"}
         decided = await client.post(approvals, headers=s.headers, json={"decisions": [choose]})

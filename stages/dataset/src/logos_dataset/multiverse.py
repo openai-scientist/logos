@@ -29,7 +29,7 @@ from logos_dataset.steps import CATALOGUE, apply_recipe
 #: The limitation of a run cut at its cap; the handoff states it (``handoff.cleaning_capped``).
 MULTIVERSE_CAPPED = "multiverse_capped"
 #: kinds of finding whose standard treatment code can write out from the finding alone
-PROBLEMS = ("end_code", "zero_at_end", "missing_word", "exact_duplicates")
+PROBLEMS = ("end_code", "missing_word", "exact_duplicates")
 
 
 def _entry(step: Any) -> dict[str, Any]:
@@ -46,7 +46,7 @@ def _treatment(finding: Any) -> dict[str, Any] | None:
     """The catalogue's step for a finding left unknown, written from the finding itself: a code
     or a missing word made missing (its flag kept), exact duplicates dropped. None for others."""
     stats, columns = finding.statistics or {}, list(finding.columns)
-    if finding.kind in ("end_code", "zero_at_end") and "value" in stats:
+    if finding.kind == "end_code" and "value" in stats:
         values = [stats["value"]]
     elif finding.kind == "missing_word" and stats.get("words"):
         values = list(stats["words"])

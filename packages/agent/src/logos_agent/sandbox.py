@@ -92,7 +92,7 @@ class ShellRun:
 OnRun = Callable[[ShellRun], Awaitable[str | None] | str | None]
 
 
-#: Where the run of the call being made keeps its streams (set by ``_Once`` for one call).
+#: Where the run of the call being made keeps its streams (set by ``_Exec`` for one call).
 _STREAMS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "streams", default=None
 )
@@ -246,16 +246,6 @@ def feedback(run: ShellRun, run_id: str | None, disclosure: ExecDisclosure) -> d
     return message
 
 
-def call_key(arguments: str | None, state: Any = None, before: str | None = None) -> str:
-    """The hash of a call: its command and the state the sandbox is in (``why`` is not part of
-    it: the same command asked for another reason is the same call). A command that holds its own
-    code is told by its text; one that runs a file, also by the command that ran ``before`` it:
-    the file may have changed since."""
-    command = _parsed_arguments(arguments).get("cmd")
-    own_code = any(mark in str(command) for mark in ("<<", " -c "))
-    return digest_of([command, state, *([] if own_code else [before])])
-
-
 def _parsed_arguments(arguments: str | None) -> dict[str, Any]:
     try:
         given = json.loads(arguments or "{}")
@@ -264,37 +254,17 @@ def _parsed_arguments(arguments: str | None) -> dict[str, Any]:
     return given if isinstance(given, dict) else {}
 
 
-def digest_of(value: Any) -> str:
-    text = json.dumps(value, sort_keys=True, default=str)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def shell_guardrail(
     disclosure: ExecDisclosure,
     on_run: OnRun,
     words: Callable[[], Iterable[str]] = frozenset,
-    state: Callable[[], Any] = lambda: None,
-    known: Mapping[str, dict[str, Any]] | None = None,
 ) -> ToolOutputGuardrail[Any]:
     """The guardrail on ``exec_command``: the model gets ``feedback`` (the run's id, its two
     statuses, the disclosed output and the rules a held field broke); never what the command
     printed."""
 
-    ran: dict[str, dict[str, Any]] = dict(known or {})  # call hash -> what the model was sent
-    asked: dict[str, str] = {}  # call id -> its hash
-
     async def disclose(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
         command = _command(data)
-        arguments = data.context.tool_arguments
-        call = getattr(data.context, "tool_call_id", None)
-        # the key the call had when it was made: another one may have ended since
-        key = asked.pop(str(call), None) or call_key(arguments, state(), guardrail.before)  # type: ignore[attr-defined]
-        if key in ran:  # the same call again: the first answer, the sandbox did not run it
-            note = {**ran[key], "note": "already ran: this is the result of the same call"}
-            return ToolGuardrailFunctionOutput.reject_content(
-                json.dumps(note, ensure_ascii=False),
-                output_info={"execution_status": "repeated", "output_status": "repeated"},
-            )
         try:
             run = judge(data.output, command, disclosure, frozenset(words()))
         except Exception as exc:  # a check that failed shows nothing
@@ -305,29 +275,19 @@ def shell_guardrail(
         recorded = on_run(run)
         run_id = await recorded if inspect.isawaitable(recorded) else recorded
         sent = feedback(run, run_id, disclosure)
-        guardrail.before = digest_of(command)  # type: ignore[attr-defined]
-        if run.execution_status == SUCCEEDED:
-            ran[key] = sent
-            ran[call_key(arguments, state(), guardrail.before)] = sent  # type: ignore[attr-defined]
         text = json.dumps(sent, ensure_ascii=False)
         info = {"execution_status": run.execution_status, "output_status": run.output_status}
         return ToolGuardrailFunctionOutput.reject_content(text, output_info=info)
 
-    guardrail = ToolOutputGuardrail(guardrail_function=disclose, name="cell_disclosure")
-    guardrail.ran = ran  # type: ignore[attr-defined]
-    guardrail.state = state  # type: ignore[attr-defined]
-    guardrail.asked = asked  # type: ignore[attr-defined]
-    guardrail.before = ""  # type: ignore[attr-defined]  # the last command that ran
-    return guardrail
+    return ToolOutputGuardrail(guardrail_function=disclose, name="cell_disclosure")
 
 
-class _Once(ExecCommandTool):
-    """``exec_command`` that does not run a call whose answer the guardrail already has. Every
-    command gets ``COMMAND_SECONDS``: the SDK's wait for output is the time limit of a one-shot
-    run, and the model does not choose it. ``streams``: each call that ran (by its call id), its
-    stdout and stderr apart and its exit code (``streams_of``), until the record takes it."""
+class _Exec(ExecCommandTool):
+    """``exec_command`` as a one-shot run. Every command gets ``COMMAND_SECONDS``: the SDK's wait
+    for output is its time limit, and the model does not choose it. ``streams``: each call that ran
+    (by its call id), its stdout and stderr apart and its exit code (``streams_of``), until the
+    record takes it."""
 
-    guardrail: Any = None
     around: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
     streams: dict[str, dict[str, Any]] | None = None
 
@@ -336,10 +296,6 @@ class _Once(ExecCommandTool):
             return await self._command(ctx, raw_input)
 
     async def _command(self, ctx: object, raw_input: str) -> str:
-        key = call_key(raw_input, self.guardrail.state(), self.guardrail.before)
-        self.guardrail.asked[str(getattr(ctx, "tool_call_id", None))] = key
-        if key in self.guardrail.ran:
-            return ""  # the guardrail answers with the first result
         try:
             asked = json.loads(raw_input)
         except ValueError:
@@ -406,13 +362,12 @@ def shell(
 
     def configure(toolset: ShellToolSet) -> None:
         old = toolset.exec_command
-        tool = _Once(
+        tool = _Exec(
             session=_OneShot(old.session),
             user=old.user,
             workspace_scope=toolset.workspace_scope,
             needs_approval=needs_approval,
         )
-        tool.guardrail = guardrail
         tool.around = around
         schema = dict(tool.params_json_schema)
         schema["properties"] = {

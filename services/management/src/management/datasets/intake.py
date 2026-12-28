@@ -177,6 +177,7 @@ def _build_all(data: bytes, file_name: str, raw_sha256: str) -> list[IntakeResul
             logger.info("a sheet with no intake: %s", type(error).__name__)
             continue
         if result.row_count:
+            result.details.update(sheet=sheet, sheets=sheets)
             built.append(result)
     return built
 

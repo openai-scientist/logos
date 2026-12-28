@@ -8,11 +8,12 @@ import pytest
 from logos_data.objects import ColumnMeaning, DatasetVersion, Seal
 from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
-from logos_dataset.intake import build_intake, reconstructs
+from logos_dataset.intake import build_intake
 from logos_dataset.layers import ingest
 from logos_dataset.seal import ORDER_UNSURE, seal_mask
 from logos_dataset.steps import StepRefused, apply_step
 from logos_dataset.study import check
+from tests.bank_like import reconstructs
 
 ROWS = 300
 
@@ -89,7 +90,7 @@ def test_dates_that_read_both_ways_are_a_question_until_their_meaning_says(tmp_p
 
 
 def test_dates_whose_meaning_says_day_first_are_read_so_by_every_check(tmp_path):
-    """Days up to 12 alone: the drift along the date and the rule between two dates were lost."""
+    """Days up to 12 alone: the rule between two dates was lost."""
     rng, n = np.random.default_rng(0), 400
     month = rng.integers(1, 12, n)
     seen, again = (pd.to_datetime({"year": 2024, "month": m, "day": rng.integers(1, 13, n)})
@@ -109,11 +110,8 @@ def test_dates_whose_meaning_says_day_first_are_read_so_by_every_check(tmp_path)
                                         proposed_by="a", based_on=[version.id]))  # fmt: skip
         found = check(path, record).findings
         told[form] = sorted((f.kind, f.columns, f.counts.get("n_violations"))
-                            for f in found if f.kind in ("drift", "cross_rule"))  # fmt: skip
-    assert told["%Y-%m-%d"] == [
-        ("cross_rule", ["seen", "again"], 5), ("drift", ["load", "again"], None),
-        ("drift", ["load", "seen"], None),
-    ]  # fmt: skip
+                            for f in found if f.kind == "cross_rule")  # fmt: skip
+    assert told["%Y-%m-%d"] == [("cross_rule", ["seen", "again"], 5)]
     assert told["%d/%m/%Y"] == told["%Y-%m-%d"]
 
 

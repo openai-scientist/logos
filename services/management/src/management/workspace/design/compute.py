@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+from typing import Annotated
 from uuid import UUID
 
 import pandas as pd
@@ -11,6 +12,7 @@ from logos_data.objects import Look
 from logos_data.record import MemoryRecord
 from logos_dataset.rebuild import table_bytes
 from logos_dataset.runs import add_run
+from pydantic import Field
 from sqlalchemy import select
 
 from management.datasets.models import DatasetVersion
@@ -54,14 +56,18 @@ def toolkit(context) -> list[ToolSpec]:
     async def design_compute(
         code: str,
         columns: list[str],
-        comparisons: int,
+        comparisons: Annotated[
+            int, Field(description="How many relations with the outcome the code looks at")
+        ],
         purpose: str,
-        continues: str = "",
+        continues: Annotated[
+            str, Field(description="The run id this code goes on from, its variables kept")
+        ] = "",
     ) -> Result:
         """Run Python on the exploration rows: ``df`` holds the columns asked for, ready to use.
         Print a JSON object of aggregate design evidence."""
-        if not (code.strip() and purpose.strip() and (columns or continues)):
-            raise Refused("Give the code, its purpose, and its columns or previous run ID.")
+        if not (code.strip() and (columns or continues)):
+            raise Refused("Give the code with the columns it reads, or the run id it goes on from.")
         backend = sandbox.client_and_options(context.app_state)
         if backend is None:
             raise Refused("No sandbox runs code now: go on with the numbers design_read gives, and "

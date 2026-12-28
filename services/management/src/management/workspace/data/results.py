@@ -228,13 +228,15 @@ def _critics(critique: dict[str, Any] | None, blind: dict[str, Any] | None) -> A
     the two differ, each with how it was settled."""
     if critique is None:
         return None
+    from management.workspace.data.critic import points  # it imports this Workspace's tools
+
     made = critique["critique"]
+    stands = {p.id: p.stands for p in points(made)}
     return {
         "state": critique["state"],
         "found_alone": (blind or {}).get("findings") or made.get("findings") or [],
         "differences": [
-            {**d, "settled": (d.get("resolved") or {}).get("choice")}
-            for d in made.get("disagreements") or []
+            {**d, "settled": stands.get(i)} for i, d in enumerate(made.get("disagreements") or [])
         ],
     }
 
@@ -568,7 +570,7 @@ def analyses_of(x: Tables) -> list[dict[str, Any]]:
                     "key": "outcome_relations", "outcome": c, "rows": [], "draw": {}, "n": 0,
                     "question": f"Which columns go with {c}?", "part": x.part, "table": "clean",
                     "hidden": None, "skipped": [], "notes": [],
-                    "empty": "the outcome is still closed: say what you expect of it, then look",
+                    "empty": "the outcome is still closed: ask the assistant to open it",
                 }
                 for c in x.closed
             ]  # fmt: skip

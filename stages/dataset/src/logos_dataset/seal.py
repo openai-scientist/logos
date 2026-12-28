@@ -17,8 +17,8 @@ within each class of the outcome (for ``by_group``, the class most of a group's 
 confirmation part keeps the class shares, within rounding. Only the class of each row is read to
 place it; no value leaves. A cut by order or by time is one cut for every row: within each class,
 the rarer one's tail would start earlier and the two parts would share periods. When a class has
-too few rows to put one on each side, the seal is not stratified and ``strata_limitation`` gives the
-rows of each class on each side.
+too few rows to put one on each side, the seal is not stratified and ``strata_limitation`` says so.
+No text about the seal names a class or its rows: a class may be held by the sealed part alone.
 
 A check that reads the outcome's values asks the gate for rows. With no seal the gate refuses,
 unless the Workspace chose to go without one (``allow_unsealed``): it then gives every row and still
@@ -366,7 +366,7 @@ def confirmation_mask(
         try:
             mask[rows] = _plain_mask(part, method, fraction, seed + i, columns, form)
         except SealError as error:
-            raise SealError(f"the class {level!r} cannot be split: {error}") from error
+            raise SealError(f"a class of {strata} cannot be split") from error
     return mask
 
 
@@ -377,32 +377,14 @@ def seal_mask(frame: pd.DataFrame, seal: Seal) -> np.ndarray:
     )
 
 
-def strata_limitation(
-    frame: pd.DataFrame, seal: Seal, outcome: str, version: DatasetVersion
-) -> Limitation:
-    """The limitation of a seal that could not keep the outcome's class shares: the rows of each
-    class on each side."""
-    shown = _shown(_sides(frame, seal, outcome))
+def strata_limitation(seal: Seal, outcome: str, version: DatasetVersion) -> Limitation:
+    """The limitation of a seal that could not keep the outcome's class shares."""
     return Limitation(
         kind=NOT_STRATIFIED,
-        text=f"a class of {outcome} has too few rows to keep its share on both sides ({shown})",
+        text=f"the class shares of {outcome} could not be kept on both sides of the seal",
         columns=[outcome],
         based_on=[version.id, seal.id],
     )
-
-
-def _sides(frame: pd.DataFrame, seal: Seal, column: str) -> dict[str, tuple[int, int]]:
-    """The rows of each class of ``column`` in the exploration and the confirmation part."""
-    confirm = seal_mask(frame, seal)
-    classes = pd.Series(_classes(frame[column]))
-    return {
-        str(level): (int((~confirm[rows]).sum()), int(confirm[rows].sum()))
-        for level, rows in classes.groupby(classes).indices.items()
-    }
-
-
-def _shown(counts: dict[str, tuple[int, int]]) -> str:
-    return "; ".join(f"{k}: {e} exploration, {c} confirmation" for k, (e, c) in counts.items())
 
 
 def aside_limitation(
@@ -413,12 +395,12 @@ def aside_limitation(
     side. None when every class is on both sides, or with no confirmation part."""
     if seal.method == "none":
         return None
-    counts = _sides(frame, seal, column)
-    if all(e and c for e, c in counts.values()):
+    confirm = seal_mask(frame, seal)
+    if pd.Series(confirm).groupby(_classes(frame[column])).nunique().eq(2).all():
         return None
     return Limitation(
         kind=NOT_STRATIFIED,
-        text=f"a class of {column} is not on both sides of the seal ({_shown(counts)})",
+        text=f"the class shares of {column} could not be kept on both sides of the seal",
         columns=[column],
         based_on=[version.id, seal.id],
     )
@@ -443,7 +425,8 @@ def _plain_mask(
     if k < 1 or k >= n:
         raise SealError(f"a fraction of {fraction} of {n} rows leaves an empty part")
     if method in ("by_time", "by_group") and not columns:
-        raise SealError(f"{method} needs a column")
+        which = "unit" if method == "by_group" else "time"
+        raise SealError(f"{method} needs a column: name the one that says the {which} of each row")
     if method in ("tail_by_order", "by_time") and len(columns) > 1:
         raise SealError(f"{method} orders the rows by one column")
     missing = [c for c in columns if c not in frame.columns]

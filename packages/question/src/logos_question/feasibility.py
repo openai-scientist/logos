@@ -9,18 +9,14 @@ recorded; nothing is asked again and nothing is guessed.
 - **Unseen rows**: a hypothesis stated after its relation was looked at, or on data with rows
   sealed for the confirmation, is confirmed only on rows nobody looked at, new data or a
   replication; the check says whether unseen rows remain.
-
-- **Row order**: when the data stage found drift or a change point along the rows, an effect or a
-  prediction waits until the order is known, from a passage of the data's source the data stage
-  quotes or from a person, before any split by time.
 - **Outcome checks**: when the data stage skipped its checks of the outcome (leakage, the outcome's
   profile...) because no outcome was named, a question with an outcome waits until they run.
 - **Data issues**: what the data stage found on the columns a question names, or on the whole
   table, is carried as a limitation of its handoff (``issues_for``).
 
 Each item is met (True), not met (False) or not known yet (None); only True lets the phase pass.
-Where nobody confirmed a predictor's timing or the row order, the assistant's reading,
-with its reason, counts here, and the handoff carries it as a judgement to test.
+Where nobody confirmed a predictor's timing, the assistant's reading, with its reason, counts
+here, and the handoff carries it as a judgement to test.
 """
 
 from __future__ import annotations
@@ -34,10 +30,8 @@ from logos_question.objects import Hypothesis, Question
 
 #: The roles on the predicting side whose time order matters, by family.
 TIME_ORDERED: dict[str, tuple[str, ...]] = {"effect": ("exposure",), "predict": ("predictors",)}
-#: Finding kinds that read the order of the rows.
-ORDER_KINDS = frozenset({"drift", "change_point"})
 #: Finding kinds about the whole table, carried whatever the columns.
-TABLE_KINDS = ORDER_KINDS | {"exact_duplicates"}
+TABLE_KINDS = frozenset({"exact_duplicates"})
 #: The data stage's checks that need the outcome named; skipped without one.
 OUTCOME_CHECKS = {
     "leakage": "whether a column gives the outcome away",
@@ -64,7 +58,7 @@ def issues_for(
     question: Question, hypotheses: list[Hypothesis], data: DataView | None
 ) -> list[str]:
     """What the data stage found that the question must carry, one line per kind: the columns
-    it names that the kind was found on, and findings about the whole table (order, duplicates)."""
+    it names that the kind was found on, and findings about the whole table (duplicates)."""
     if data is None:
         return []
     named, out, seen = _named(question, hypotheses), [], set()
@@ -127,18 +121,6 @@ def feasibility(
                 "the moment the prediction is made (question_settle, stop timing)",
             }[known]
             out.append(_item(f"time:{column}", known, text))
-    if question.family in TIME_ORDERED and any(i.kind in ORDER_KINDS for i in data.issues):
-        out.append(_item(
-            "order",
-            False if data.order_refused
-            else True if data.order_verified or data.order_source or data.order_judged else None,
-            f"the rows are not in time order: {data.order_refused}" if data.order_refused else
-            "a person verified the row order" if data.order_verified else
-            f"the data's source gives the row order: {data.order_source}" if data.order_source else
-            f"the assistant decided on the row order: {data.order_judged}" if data.order_judged else
-            "the data stage found drift or a change point along the rows: a person verifies the "
-            "row order (stop row_order) before any split by time",
-        ))  # fmt: skip
     answers = [c for r in OUTCOME_ROLES for c in question.targets.get(r, [])]
     if answers and (missing := _unchecked(data)):
         out.append(_item(

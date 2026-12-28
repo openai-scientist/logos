@@ -46,6 +46,7 @@ def test_an_intake_says_how_it_read_decimal_commas_and_one_recorded_before_did_n
     assert not any(read_as(SimpleNamespace(source_details={"types": {}})).values())
     assert read_as(SimpleNamespace(source_details={"decimal_comma": True})) == {
         "decimal_comma": True, "int_decimal_comma": False, "by_writing": False,
+        "every_cell": False,
     }  # fmt: skip
 
 
@@ -64,7 +65,9 @@ async def test_an_intake_recorded_before_whole_number_columns_read_decimal_comma
         yield SULFUR
 
     await store.put("raw/sulfur.csv", chunks())
-    earlier = build_intake(SULFUR, "sulfur.csv", header=HEADER, int_decimal_comma=False)
+    earlier = build_intake(
+        SULFUR, "sulfur.csv", header=HEADER, int_decimal_comma=False, every_cell=False
+    )
     now = _build(SULFUR, "sulfur.csv", "0" * 64)
     assert now.output_sha256 != earlier.output_sha256
     assert now.details["int_decimal_comma"] is True

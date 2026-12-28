@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_principal
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers
-from management.workspace import research
+from management.workspace import research, result_files
 from management.workspace.record import Actor
 
 router = APIRouter(prefix="/{project_id}/research", tags=["research package"])
@@ -47,7 +48,8 @@ async def read_research_file(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Response:
-    """One file of ``take_away``. None of them holds rows of the data. While a stage is still
+    """One file of ``take_away``. Only the research package in ``research.zip`` holds rows of the
+    data, and its delivery is audited. While a stage is still
     making its results the file is made from the others, and ``X-Stages-Working`` names the stages
     it lacks; only when no stage is made yet the answer is 202 with ``working`` true."""
     about = next((f for f in research.FILES if f["name"] == name), None)
@@ -71,10 +73,12 @@ async def read_research_file(
     extra = (
         await research.stage_files(state, chosen, made, actor) if name == "research.zip" else None
     )
-    content = research.file(page, made, name, extra)
+    if extra and not isinstance(extra["workspaces/execution/research-package.zip"], str):
+        await result_files.delivered(db, principal, project_id, "project", project_id, name)
+    content = await run_in_threadpool(research.file, page, made, name, extra)
     if content is None:
         raise APIError(404, "NOT_FOUND", "This file cannot be made yet")
     headers = {**attachment_headers(name), "Cache-Control": "private, no-store"}
     if working:
         headers["X-Stages-Working"] = ", ".join(working)
-    return Response(content, media_type=about["media_type"], headers=headers)
+    return result_files.sent(content, about["media_type"], headers)

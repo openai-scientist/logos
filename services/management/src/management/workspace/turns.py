@@ -15,6 +15,7 @@ in the cost ledger, in the transaction that writes the event, and sent to monito
 """
 
 import asyncio
+import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -35,7 +36,9 @@ from logos_agent import (
     tool,
 )
 from logos_agent.events import (
+    APPROVAL_REQUESTED,
     FINISHED,
+    MESSAGE_DONE,
     PLAN_UPDATED,
     TOOL_FINISHED,
     TOOL_STARTED,
@@ -45,7 +48,6 @@ from logos_agent.events import (
 )
 from logos_agent.events import VERSION as EVENTS_VERSION
 from logos_agent.framing import RULE as OUTSIDE_TEXT
-from logos_dataset.seal import UNSEALED
 from sqlalchemy import or_, select
 
 from management.core.errors import APIError
@@ -54,19 +56,17 @@ from management.core.telemetry import emit
 from management.workspace import (
     configuration_proposal,
     continuity,
-    evidence,
-    final_review,
     intake,
     kinds,
     objects,
-    plain,
     products,
     show,
     tutor,
 )
 from management.workspace import context as context_engine
 from management.workspace import phases as phase_service
-from management.workspace.ask import blocked_of, with_asked_back
+from management.workspace import review as reviews
+from management.workspace.ask import blocked_of
 from management.workspace.configuration import EXPLAIN, agent_model, in_use
 from management.workspace.exposure import (
     EXPOSURE,
@@ -108,19 +108,15 @@ INSTRUCTIONS = (
     " as found rests on the record: write it there with its evidence before you tell it. Each "
     "step of yours is slow: make the calls that do not depend on one another in one step, with "
     "run_together, and give a tool that takes a list every item you have ready. Every word you "
-    "write takes time: give `why` in one line, a reason in two sentences and one more where a "
-    "word needs its meaning, a plan step in one line; on the record and in a tool's arguments "
-    "cite evidence by its id or ref, and never quote again what the record already holds. When "
-    "the researcher must choose, say "
+    "write takes time: on the record and in a tool's arguments cite evidence by its id or ref, "
+    "and never quote again what the record already holds. When the researcher must choose, say "
     "what you recommend. Decide a matter of method yourself, say it in one line and let them "
     "object."
 )
 #: What an assistant is told of the points of the independent review it reads.
 RECHECK = (
-    "recheck each finding it marks ``asks`` against the source, the data or a fresh check, and "
-    "record what you found (record_finding_recheck): fixed, with the check that shows it; "
-    "confirmed, with what the repair needs; or dismissed, with the contrary evidence. The "
-    "reviewer may be wrong, and so may you."
+    "answer the points it asks (answer_review), each checked first against the source, the data or "
+    "a fresh check. The reviewer may be wrong, and so may you."
 )
 #: Where a turn's text goes on after the summary of an unfinished turn (``continuation``):
 #: the researcher's words follow it.
@@ -131,24 +127,16 @@ STUDY_RECORD = "study_record"
 END_WAITS = (1.0, 5.0, 15.0)
 
 
-def plain_of(context) -> Any:
-    """The door of a session: what its researcher reads, with the codes in words (``plain.say``).
-    The columns of the study keep their names; a method the design declared is read by its title."""
+def reasons_of(context) -> Any:
+    """What marks, on a card, the numbers of its reasons that no record gives (``show.marked``)."""
 
-    async def said(shown: Any) -> Any:
+    async def read(about: Any) -> Any:
+        if not isinstance(about, dict) or not about.get("evidence"):
+            return about
+        marked = await show.marked(context.app_state, context.workspace_id, about["evidence"])
+        return {**about, "evidence": marked}
 
-        about = shown.get("context") if isinstance(shown, dict) else None
-        if isinstance(about, dict) and about.get("evidence"):
-            reasons = await show.named(context.app_state, context.workspace_id, about["evidence"])
-            shown = {**shown, "context": {**about, "evidence": reasons}}
-        async with study_reads(context.app_state, context.workspace_id) as db:
-            workspace = await db.get(Workspace, context.workspace_id)
-            columns = await study_columns(db, context.study_id)
-            titles_of = kinds.kind_of(workspace.kind).titles
-            titles = {} if titles_of is None else await titles_of(db, context.workspace_id)
-        return plain.say(shown, columns=columns, more=titles)
-
-    return said
+    return read
 
 
 @dataclass(frozen=True)
@@ -209,7 +197,9 @@ def _session_records(query, own_session_id: UUID | None):
         role = StudyRecord.payload["role"].as_string()
         return query.where(
             StudyRecord.payload["design_id"].as_string().is_(None),
-            or_(role.is_(None), role != Role.TUTOR.value),
+            # a tutor's are its own; those of a reader under a call are no turn of the session, and
+            # would push the assistant's out of the window a caller reads
+            or_(role.is_(None), role.not_in((Role.TUTOR.value, Role.READER.value))),
         )
     return query.where(StudyRecord.payload["session_id"].as_string() == str(own_session_id))
 
@@ -241,8 +231,8 @@ async def continuation(
             for r in reversed(rows)
             if r.kind == "turn.started"
             and r.payload.get("turn_id") not in running
-            # the critic's checks run beside the assistant's turns: theirs are not the turn before
-            and r.payload.get("role") != "critic"
+            # a critic works beside the assistant: theirs are not the turn before
+            and r.payload.get("role") != Role.CRITIC
         ),
         None,
     )
@@ -329,6 +319,8 @@ class WorkspaceContext:
     model: str
     #: what the model may see (``exposure.scope_of``): ``open`` or ``strict``
     scope: str = STRICT
+    #: how its question Run reads the literature (``Settings.question_reading``)
+    reading: str | None = None
     #: the plan an independent critic reads: its records are kept apart by it
     design_id: str | None = None
     session_id: UUID | None = None
@@ -389,6 +381,11 @@ class StudyRecordPort:
                 # last record of this Workspace is what asked
                 if event.get("role") == str(Role.CRITIC):
                     CAUSATION.set(await _asked_by(db, self.context.workspace_id, asked_in))
+            refs = event.get("refs") or []
+            if event["type"] in (MESSAGE_DONE, APPROVAL_REQUESTED):
+                # what its words name, so the screen shows a source and not a code
+                said = json.dumps(event, ensure_ascii=False, default=str).replace("\\n", " ")
+                refs = await objects.named_in(db, self.context.study_id, said)
             row = await append_record(
                 db,
                 self.context.workspace_id,
@@ -397,7 +394,7 @@ class StudyRecordPort:
                 actor_kind="agent",
                 actor_user_id=self.context.user_id,
                 actor_label=f"{event.get('role')}:{event.get('model')}",
-                refs=event.get("refs") or [],
+                refs=refs,
             )
             if event["type"] == TOOL_STARTED:
                 # what the tool writes was caused by this call
@@ -456,44 +453,6 @@ async def study_sealed(db, study_id: UUID) -> bool:
         .limit(1)
     )
     return found is not None
-
-
-async def looked_before_seal(db, workspace_id: UUID) -> bool:
-    """Whether the outcome was read before the seal: those rows confirm nothing any more."""
-    payloads = await db.scalars(
-        select(StudyRecord.payload).where(
-            StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == "data.look"
-        )
-    )
-    return any(((p or {}).get("data") or {}).get("seal") == UNSEALED for p in payloads)
-
-
-def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
-    """The most a message may claim, read from the graph: confirmatory only after the seal, when
-    no look at the outcome came before it, when no claim lowered on everything holds it back (its
-    own or one of an input it pins) and when no object of the Workspace and no input it pins
-    carries the external label (an input unpinned leaves the objects built on it); the agent
-    never sets it."""
-
-    async def claim() -> str:
-        async with study_reads(context.app_state, context.workspace_id) as db:
-            if not await study_sealed(db, context.study_id):
-                return "exploratory"
-            if await looked_before_seal(db, context.workspace_id):
-                return "exploratory"
-            # the researcher left to the system something the whole Workspace rests on, here or
-            # in a Workspace it pins an input of (as it stood at the pin)
-            if await evidence.lowered(db, context.workspace_id):
-                return "exploratory"
-            if await objects.labelled(db, context.workspace_id, *objects.EXTERNAL_LABELS):
-                return "exploratory"
-            for item in await objects.active_inputs(db, context.workspace_id):
-                row = await objects.creation(db, context.study_id, item.object_id, item.version)
-                if row is not None and set(objects.EXTERNAL_LABELS) & set(row.labels):
-                    return "exploratory"
-        return "confirmatory"
-
-    return claim
 
 
 def _said_once(data: dict[str, Any]) -> dict[str, Any]:
@@ -610,7 +569,7 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
             )
         first = await objects.creation(db, context.study_id, object_id, 1)
         if first is None:
-            raise Refused("The input's identity could not be read.")
+            raise Refused(f"{object_id} has no first version on the record: read another id")
         if first.workspace_id != context.workspace_id or wanted is not None:
             workspace = await db.get(Workspace, context.workspace_id)
             pinned = [
@@ -628,7 +587,7 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
             version = pinned[-1].version
         row = await objects.creation(db, context.study_id, object_id, version)
         if row is None:
-            raise Refused("the selected input version is unavailable")
+            raise Refused(f"{object_id} has no version {version}: read it without a version")
         if row.object_kind == "question.proposedsources":
             raise Refused("Approve the proposed papers before citing them as evidence.")
         if context.kind == "question" and row.workspace_id == context.workspace_id:
@@ -637,7 +596,8 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
             since = run.carries_after if run is not None else None
             carried = since is not None and row.seq > since
             if run is not None and not run.holds(row.seq) and not carried:
-                raise Refused("This object was produced outside the current Research Run.")
+                raise Refused("This object was produced outside the current Research Run: read "
+                              "what this Run made or was given.")  # fmt: skip
         data = row.payload.get("data", {})
         try:
             manifest = products.verified(row)
@@ -804,6 +764,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         in_run = active_run is not None
         until = (active_run.data.get("plan") or {}).get("until") if in_run and not own else None
         scope = await scope_of(db, workspace)
+        environment = (active_run.data.get("environment") or {}) if in_run else {}
         used = await in_use(db, workspace)
         explanation = used["agent.explanation"]
     role = Role(session.role)
@@ -821,6 +782,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
             run_note=run_note, scope=scope, context_index=shown,
             in_run=in_run, model_settings=settings, explanation=explanation, until=until,
+            reading=environment.get("question_reading"),
         )  # fmt: skip
     sandbox = await kind.sandbox.make(context)
     return build_runtime(
@@ -848,6 +810,7 @@ def _context(
     user_id: UUID,
     model,
     scope=STRICT,
+    reading: str | None = None,
 ):
     return WorkspaceContext(
         app_state=app_state,
@@ -858,6 +821,7 @@ def _context(
         role=str(Role(session.role)),
         model=getattr(model, "model", None) or type(model).__name__,
         scope=scope,
+        reading=reading,
         session_id=session.id,
     )
 
@@ -886,13 +850,15 @@ def build_runtime(
     until: str | None = None,
     model_settings=None,
     explanation: str = "standard",
+    reading: str | None = None,
 ):
     """The agent of a session. ``skills``: the
     Workspace's Skills from the Registry (``make_runtime`` reads them; none when not given).
     ``run_note``: what it is told of the Run it works in (``runs.instructions_for``).
-    ``explanation``: how much it explains to the researcher (``configuration.EXPLAIN``)."""
+    ``explanation``: how much it explains to the researcher (``configuration.EXPLAIN``).
+    ``reading``: as ``WorkspaceContext`` holds it."""
     role = Role(session.role)
-    context = _context(app_state, workspace, session, user_id, model, scope)
+    context = _context(app_state, workspace, session, user_id, model, scope, reading)
     kit = _toolkit_of(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     if role == Role.TUTOR:
@@ -906,19 +872,17 @@ def build_runtime(
     if kind.instructions and kit is kind.toolkit:
         instructions = f"{instructions}\n\n{kind.instructions}"
     if in_run and role != Role.CRITIC and kind.review_gates_completion:
-        tools += final_review.toolkit(context)
+        tools += reviews.toolkit(context)
         instructions += (
             "\nThe Run ends with an independent review, on another model, that code starts by "
-            "itself in the background; read its feedback (read_review_feedback waits while it "
-            f"runs) before the handoff, and {RECHECK} The review is there to make the study "
-            "better, not longer: repair in it what a finding shows wrong, and carry as a "
-            "limitation what takes new rows or a decision of a person."
+            "itself in the background; read its feedback (read_review_feedback) before the "
+            f"handoff, and {RECHECK} The review is there to make the study better, not longer."
         )
     if workspace.kind == "data" and kit is kind.toolkit and role != Role.CRITIC:
         # the handoff refuses a blocker of the independent critique nobody rechecked: the agent
         # holds the tools that read and recheck them (its critique is started by verification)
 
-        tools += final_review.toolkit(context)
+        tools += reviews.toolkit(context)
         instructions += f"\nBefore the handoff, read the independent critique and {RECHECK}"
     if in_run and role != Role.CRITIC and workspace.kind != "explore":
         tools += configuration_proposal.toolkit(context)
@@ -955,9 +919,6 @@ def build_runtime(
 
     if workspace.kind in ("data", "question") and settle is not None:
         settle = continuity.once_answered(app_state, workspace.id, settle)
-    if kit is not None and role != Role.CRITIC:
-        # a question the researcher asked back about is asked again before the turn ends
-        settle = with_asked_back(app_state, workspace.id, settle)
     holder: list[Runtime] = []
     if sandbox is not None:
         # the SDK's own shell tool asks the runtime's budget before it runs
@@ -980,13 +941,10 @@ def build_runtime(
         sandbox=sandbox.sandbox() if sandbox is not None and sandbox.available else None,
         record=StudyRecordPort(context),
         disclosure=OpenDisclosure() if scope == OPEN else CellDisclosure(),
-        plain=plain_of(context),
+        reasons=reasons_of(context),
         role=role,
         skills=skills,
-        claim=claim_of(context),
         budget=budget_of(context),
-        # under this many seconds an approval gets a nudge; app.state may set it
-        fast_approval_seconds=getattr(app_state, "workspace_fast_approval_seconds", 3.0),
         session=memory_of(app_state, session.id),
         plan=plan,
         blocked=blocked,
@@ -1026,10 +984,9 @@ def _tutor_runtime(
         instructions=instructions,
         record=StudyRecordPort(context),
         disclosure=OpenDisclosure() if scope == OPEN else CellDisclosure(),
-        plain=plain_of(context),
+        reasons=reasons_of(context),
         role=Role.TUTOR,
         skills=skills,
-        claim=claim_of(context),
         # no budget pause: a paused call would leave a card and the tutor waiting on it; the
         # budget is checked before each question (``ensure_turn_allowed``)
         budget=None,
@@ -1082,10 +1039,11 @@ class Turns:
         turn_id: str | None = None,
         own: bool = False,
         said: str | None = None,
+        waited_on: bool = False,
     ) -> str:
         """Start a turn on ``text`` (or resume one from ``state``). ``said``: the researcher's own
         words in ``text``, the only words of the turn the agent may quote as theirs; None when
-        the platform wrote ``text``."""
+        the platform wrote ``text``. ``waited_on``: as ``Runtime.stream`` reads it."""
         if self.busy(session_id):
             raise APIError(409, "SESSION_BUSY", "A turn of this session is already running")
         turn_id = turn_id or str(uuid.uuid4())
@@ -1100,6 +1058,7 @@ class Turns:
                 live,
                 own_session_id=session_id if own else None,
                 said=said,
+                waited_on=waited_on,
             )
         else:
             events = runtime.resume_stream(state, **(decisions or {}))
@@ -1119,11 +1078,12 @@ class Turns:
         *,
         own_session_id: UUID | None = None,
         said: str | None = None,
+        waited_on: bool = False,
     ):
         brief = await continuation(
             app_state, workspace_id, text, live, own_session_id=own_session_id
         )
-        async for event in runtime.stream(brief, turn_id=turn_id, said=said):
+        async for event in runtime.stream(brief, turn_id=turn_id, said=said, waited_on=waited_on):
             yield event
 
     async def _run(self, app_state, session_id, runtime: Runtime, workspace_id, events) -> None:
@@ -1286,10 +1246,12 @@ async def start(
     *,
     title: str = "Design assistant",
     said: str | None = None,
+    waited_on: bool = False,
 ) -> str:
     """Start a turn of the session on ``text`` in the background, as the workspace's own route
     does: within the project's budget, inside a Run. ``said``: the
-    researcher's own words in ``text`` (None: the platform wrote it)."""
+    researcher's own words in ``text`` (None: the platform wrote it). ``waited_on``: it goes on
+    with a turn of theirs that was cut off."""
     async with study_reads(app_state, workspace.id) as db:
         await ensure_turn_allowed(app_state, db, workspace.project_id)
     session = await set_running(app_state, workspace.id, session.id, waiting=False)
@@ -1317,5 +1279,6 @@ async def start(
         text=text,
         turn_id=session.turn_id,
         said=said,
+        waited_on=waited_on,
     )
     return str(session.turn_id)

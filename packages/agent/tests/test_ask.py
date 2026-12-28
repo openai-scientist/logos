@@ -210,41 +210,38 @@ async def test_the_nudges_of_a_turn_are_counted_across_its_resumed_runs():
 async def test_a_turn_that_ends_with_no_reply_is_asked_for_one():
     """Bench run 1222-181941-93d6: three questions answered in the plan's notes, none in words."""
     model = ScriptedModel([[assistant_message("")], [assistant_message("The rule is saved.")]])
-    outcome = await runtime(model, [make_ask([])], MemoryRecord()).run("Which rule is saved?")
-    assert outcome.output == "The rule is saved." and len(model.calls) == 2
+    rt = runtime(model, [make_ask([])], MemoryRecord())
+    asked = "Which rule is saved?"
+    async for _ in rt.stream(asked, said=asked):
+        pass
+    assert rt.outcome.output == "The rule is saved." and len(model.calls) == 2
 
 
-def test_the_research_words_on_a_card_are_explained_beside_it():
-    from logos_agent.glossary import terms_in
-
-    card = {"why": "The adjusted gap has a 95% interval of -80 to -14.", "options": ["Lock it"]}
-    assert {"adjusted", "interval", "lock"} == set(terms_in(card))
-    # the person's own columns and everyday words are not taken for research words
-    assert terms_in("Clock time and block, page_media: 12 stones sold for more.") == {}
-    assert terms_in({"rivals": ["Does a larger family size go with fewer cars?"]}) == {}
+async def test_a_turn_the_platform_started_owes_nobody_a_reply():
+    model = ScriptedModel([[assistant_message("")], [assistant_message("again")]])
+    await runtime(model, [make_ask([])], MemoryRecord()).run("[platform] Go on.")
+    assert len(model.calls) == 1
 
 
-async def test_a_card_and_a_message_pass_one_door_and_the_answer_still_names_its_option():
-    got: list = []
-    ends = [assistant_message("Done: a_code")]
-    asked = {"question": "Is a_code right?", "kind": "value", "why": "to know", "options": [
+async def test_a_card_shows_its_reasons_marked_and_the_words_of_the_agent_as_written():
+    asked = {"question": "Is a_code right?", "kind": "value", "why": "to know",
+             "context": {"seen": "why"}, "options": [
         {"label": "Take a_code", "consequence": "Uses a_code", "recommended": True},
         {"label": "Leave it", "consequence": "Nothing", "recommended": False},
     ]}  # fmt: skip
+    ends = [assistant_message("Done: a_code")]
     model = ScriptedModel([[function_call("ask", asked, call_id="q")], ends])
-    record = MemoryRecord()
+    record, got = MemoryRecord(), []
 
     def make() -> Runtime:
         made = runtime(model, [make_ask(got)], record)
-        made.plain = lambda shown: json.loads(json.dumps(shown).replace("a_code", "the words"))
+        made.reasons = lambda context: {**context, "marked": True}
         return made
 
     outcome = await make().run("go")
     (card,) = record.of_type("approval.requested")
-    assert card["question"] == "Is the words right?"
-    assert card["options"][0]["label"] == "Take a_code"
-    assert card["options"][0]["consequence"] == "Uses the words"
+    assert card["question"] == "Is a_code right?" and card["context"]["marked"]
+    assert card["options"] == asked["options"]
     await make().resume(outcome.state, answers={"q": {"response": "choose", "text": "Take a_code"}})
-    assert got[-1]["text"] == "Take a_code"
-    assert [e["text"] for e in record.of_type("message.done")] == ["Done: the words"]
+    assert [e["text"] for e in record.of_type("message.done")] == ["Done: a_code"]
     assert "How you write for the researcher" in model.calls[0].system_instructions

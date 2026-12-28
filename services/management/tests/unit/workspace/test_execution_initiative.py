@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
 
+from logos_data.review import Point
 from logos_execution.contents import review_rounds
 
 from management.workspace.execution import initiative, service
@@ -20,6 +26,28 @@ def _state(**kw) -> State:
     state = State(family, **kw)
     state.forks_needed = lambda: []  # type: ignore[method-assign]
     return state
+
+
+def _row(seq: int, kind: str, **payload) -> SimpleNamespace:
+    return SimpleNamespace(
+        seq=seq, kind=kind, payload=payload | {"family": "f"}, object_kind=None,
+        created_at=datetime.now(UTC),
+    )  # fmt: skip
+
+
+def _folded(rows: list) -> State:
+    """The state the record gives, without a database."""
+
+    async def given(value):
+        return value
+
+    db = SimpleNamespace(scalars=lambda _query: given(rows))
+    family = SimpleNamespace(ref="f", main=("H1",))
+    with (
+        patch.object(service, "family_of", lambda *_: given(family)),
+        patch.object(service.requests, "sent_by", lambda *_: given({})),
+    ):
+        return asyncio.run(service.state_of(db, SimpleNamespace(id=uuid4())))
 
 
 FINISHED_RUN = {"result": {}, "job_id": "1"}
@@ -47,7 +75,8 @@ def test_a_conclusion_rewritten_while_the_review_ran_is_not_reviewed():
     """The review read record 12 and ended at 20; the conclusion was written again at 15."""
 
     def rewritten(seq, **review):
-        state = _state(main=11, reviews=[{"read_to": 11, "seq": 20, "state": "done", **review}])
+        last = {"read_to": 11, "seq": 20, "state": "done", **review}
+        state = _state(changes=[(11, "read")], reviews=[last])
         state.initial = {"H1": {"text": "It holds.", "seq": seq}}
         return service.work(state).rewritten
 
@@ -116,31 +145,53 @@ def test_a_run_looked_into_once_and_still_without_a_number_does_not_keep_the_stu
 
 
 def test_the_work_is_reviewed_once_after_the_conclusions_and_corrected():
-    read = _state(reading=READING, asked=_asked("read"), main=10)
+    read = _state(reading=READING, asked=_asked("read"), changes=[(10, "read")])
     assert not review_due(read)  # the researcher has not concluded yet
     read.conclusions = {"H1": {"text": "x"}}
     assert review_due(read)
-    fix = {"id": "12.1", "on": "H1", "text": "Too strong.", "asks": "correct"}
-    limit = {"id": "12.2", "on": "d", "text": "One site only.", "asks": "limit"}
-    read.reviews = [{"state": "done", "seq": 12, "read_to": 10, "points": [fix, limit]}]
+    fix = Point("12.1", "Too strong.", where="H1", important=True)
+    limit = Point("12.2", "One site only.", where="d")
+    read.reviews = [{"state": "done", "seq": 12, "read_to": 10, "points": ["12.1", "12.2"]}]
+    read.points = {"12.1": fix, "12.2": limit}
     assert not review_due(read)
     asked = due(read)
     assert asked.key == "reviewed" and "12.1, on H1: Too strong." in asked.text
-    assert "One site only." not in asked.text  # printed as a limit, nobody answers it
-    read.drafts = {"H1": {"text": "Weaker."}}
-    read.answers = [{"point": "12.1", "by": "draft", "ref": "H1"}]
+    assert "One site only." not in asked.text  # minor: nobody answers it
+    read.points["12.1"] = replace(fix, answer="fixed", reason="A weaker draft waits.")
     assert due(read) is None and not review_due(read)  # a correction is not read again
-    read.main = 20  # a deviation, say
+    read.changes.append((20, "a deviation"))
     assert review_due(read)
 
 
+def test_only_the_reviewer_closes_a_point_and_an_old_record_does_not_say_how_it_was_handled():
+    """A draft that named a point made it settled, whatever the draft said."""
+    old = {"on": "H1", "text": "Too strong.", "evidence": ["f1"], "asks": "correct"}
+    rows = [
+        _row(1, service.CRITIQUE, state="done", points=[old, old | {"asks": "limit"}]),
+        _row(2, service.DRAFTED, member="H1", text="Weaker.", answers=["1.1"]),
+    ]
+    held = _folded(rows).points
+    assert "how it was handled is not known" in held["1.1"].stands and not held["1.1"].closed
+    assert held["1.2"].level == "minor"
+    rows.append(_row(3, service.ANSWERED, point="1.1", answer="fixed", reason="It says may."))
+    held = _folded(rows).points
+    assert held["1.1"].stands.endswith("It says may; nobody checked it again")
+    read = {"answer": "fixed", "reason": "It says may.", "why": "It still says does."}
+    rows.append(_row(5, service.CRITIQUE, state="done", checks={"1.1": read | {"closed": False}}))
+    held = _folded(rows).points
+    assert held["1.1"].asks and "still says does" in held["1.1"].stands
+    # an answer given while the reviewer read is one it has not read
+    rows.insert(3, _row(4, service.ANSWERED, point="1.1", answer="limit", reason="One site."))
+    assert _folded(rows).points["1.1"].closed is None
+
+
 def test_a_review_covers_the_work_until_its_main_part_changes():
-    state = _state(drafts={"H1": {"text": "First draft."}}, main=5)
+    state = _state(drafts={"H1": {"text": "First draft."}}, changes=[(5, "read")])
     state.reviews = [{"state": "done", "read_to": 5}]
     assert review_rounds(service.work(state))[0]["covers_current_work"] is True
     state.drafts["H1"]["text"] = "Revised draft."
     assert review_rounds(service.work(state))[0]["covers_current_work"] is True
-    state.main = 9
+    state.changes.append((9, "a deviation"))
     assert review_rounds(service.work(state))[0]["covers_current_work"] is False
     state.reviews.append({"state": "failed", "read_to": 9})
     assert review_rounds(service.work(state))[1]["covers_current_work"] is False
@@ -256,7 +307,8 @@ def test_a_check_two_computations_disagree_on_counts_for_neither_side(monkeypatc
 def test_the_numbers_of_a_conclusion_are_held_against_the_results():
     from management.workspace.show import numbers_not_given
 
-    given = [{"estimate": 1573.2, "interval": [1419.5, 1725.7], "alpha": 0.05}]
+    alone = {"readings": [{"decision": {"alpha": 0.05, "read_with": []}}]}
+    given = [service._levels(alone), {"estimate": 1573.2, "interval": [1419.5, 1725.7]}]
     assert numbers_not_given("Video sells for 1,573 more (95% 1,420 to 1,726).", given) == []
     assert numbers_not_given("Video sells for 2,850 more.", given) == ["2,850"]
     # the range printed for two results read together
@@ -264,9 +316,28 @@ def test_the_numbers_of_a_conclusion_are_held_against_the_results():
     said = "The 97.5% range is above zero."
     assert numbers_not_given(said, given) == ["97.5%"]
     assert numbers_not_given(said, [service._levels(pair), *given]) == []
+    assert numbers_not_given("Read with a 95% range.", {"alpha": 0.05}) == []  # a plan's level
     share = [{"estimate": -0.0643}]
     assert numbers_not_given("The change is -6.4 points.", share) == []
     assert numbers_not_given("The change is -7.4 points.", share) == ["-7.4"]
+
+
+def test_the_persons_own_numbers_and_the_plans_are_not_marked_in_their_conclusion():
+    plan = SimpleNamespace(
+        analysis=SimpleNamespace(rule=SimpleNamespace(said=lambda: "at least 5")),
+        model_dump=lambda **_: {"question": {"text": "Do 360-degree videos of 2010 sell?"}},
+    )
+    state = SimpleNamespace(
+        reading={"readings": []},
+        done={},
+        forks={},
+        analyses=[],
+        working=None,
+        family=SimpleNamespace(protocols={"d": plan}, confirms=[]),
+    )
+    text = "The 360-degree videos of 2010 do not earn my $250 back, they lose 77."
+    said = ["A video costs me $250"]
+    assert service.numbers_not_shown(state, text, said) == ["77"]
 
 
 def test_a_study_less_sensitive_than_planned_is_told_with_its_numbers():

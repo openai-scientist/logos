@@ -509,7 +509,7 @@ def test_a_class_too_small_to_split_leaves_the_seal_unstratified_with_a_limitati
     _, cleaning = _checked(tmp_path, frame, seal="random:0.2")
     assert cleaning.seal.strata is None
     (limited,) = [x for x in cleaning.limitations() if x.kind == NOT_STRATIFIED]
-    assert limited.columns == ["y"] and "maybe:" in limited.text and "confirmation" in limited.text
+    assert limited.columns == ["y"] and "maybe" not in limited.text
 
 
 # ---- what a clean version changed ---------------------------------------------------------------

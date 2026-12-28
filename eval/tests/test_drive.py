@@ -7,9 +7,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,6 +19,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 import pytest
+from management.workspace.sandbox import REGISTRY, SandboxRegistry, reap_orphans
 
 from logos_eval import drive, plant, score, tables, trace, truth
 
@@ -78,9 +81,11 @@ def platform(mode: str):
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
     script = tables.ROOT / "eval" / "tests" / "platform_server.py"
+    storage = Path(tempfile.mkdtemp(prefix="logos-test-storage-"))
     server = subprocess.Popen(
         [sys.executable, str(script), mode, str(port)], cwd=tables.ROOT / "services/management",
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+        env={**os.environ, "STORAGE_LOCAL_ROOT": str(storage)},
     )  # fmt: skip
     try:
         line = _ready_line(server)
@@ -93,6 +98,9 @@ def platform(mode: str):
     finally:
         server.kill()
         server.wait(30)
+        # killed in the middle of a run, as a crash would: the next start removes its sandboxes
+        reap_orphans(held=SandboxRegistry(storage / REGISTRY))
+        shutil.rmtree(storage, ignore_errors=True)
 
 
 def _client(url, said):
@@ -198,7 +206,10 @@ def test_findings_that_block_the_data_step_are_decided_by_the_person_then_publis
     publishing: the person decides each through the platform's route, then it publishes. The
     step alone: the test database has one connection, which a later Workspace would share with
     the critique still writing."""
-    code = plant.write(plant.make("bank_signal", 1))  # its library finds what to cite
+    code = plant.write(plant.make("bank_signal", 1))
+    (table,) = (plant.DESK / code).glob("*.csv")
+    rows = table.read_text("utf-8").splitlines()
+    table.write_text("\n".join([*rows, *rows[1:20]]) + "\n", "utf-8")  # a finding to cite
 
     class Accepts(Scripted):
         def choose(self, about, shown, offered):
@@ -239,6 +250,7 @@ def test_a_locked_family_is_run_confirmed_concluded_and_packed(tmp_path):
                             poll_s=0.2)  # fmt: skip
             path = f"/projects/{said['project']}/workspaces/{said['workspace']}"
             source = drive.Space(said["workspace"], "design", path)
+            await run.settle(source)  # as ``until`` does before any handing on
             await run.execution(await run.hand_on(source, "execution", "Run the locked design"))
             lost = await run.leave()
             return run, lost

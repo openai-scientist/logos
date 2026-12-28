@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from agents.function_schema import function_schema
+from logos_agent.events import with_why
 
 import management.workspace.every_kind  # noqa: F401 - registers the kinds
 from management.core.config import get_settings
@@ -36,10 +37,9 @@ def measured(name: str) -> dict[str, int]:
     runtime = turns.build_runtime(
         state, workspace, session, uuid4(), model=None, in_run=True
     )  # fmt: skip
-    defined = [
-        (spec.name, spec.fn.__doc__ or "", function_schema(spec.fn).params_json_schema)
-        for spec in runtime.specs.values()
-    ]
+    schemas = [function_schema(spec.fn, name_override=n) for n, spec in runtime.specs.items()]
+    # as the model reads them: without pydantic's titles, with the ``why`` each call gives
+    defined = [(s.name, s.description or "", with_why(s.params_json_schema)) for s in schemas]
     return {
         "tools": len(defined),
         "tool_characters": sum(len(json.dumps(d, ensure_ascii=False)) for d in defined),

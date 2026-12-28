@@ -14,8 +14,8 @@ restart:
    into by the assistant, once, who may run it again; then what did end is read;
 3. the assistant is asked, once for each ``due`` moment, to look at what just came in;
 4. once the researcher concluded on every main hypothesis, the independent review reads the work,
-   once, and again only when its main part changed. The assistant takes up the corrections it
-   asks for, once.
+   once, and again only when its main part changed. The assistant answers the points that ask
+   for it, once.
 
 Approvals are the researcher's."""
 
@@ -26,6 +26,7 @@ import logging
 from dataclasses import dataclass
 from uuid import UUID
 
+from logos_data import review
 from logos_execution.forks import apart
 from sqlalchemy import select
 
@@ -73,12 +74,11 @@ READ = (
     "shortly, what was found, how far it can be trusted and what would settle the rest."
 )
 REVIEWED = (
-    "An independent reviewer read the results and the researcher's conclusions. Take up each point "
-    "below on its merits: settle it with an analysis where one can (name the point in answers); "
-    "where a conclusion says more than the results, or something wrong, draft it again corrected "
-    "(name the points it takes up); where the reviewer is wrong, say so in the draft with the "
-    "evidence. The conclusions are the researcher's: a corrected draft waits beside theirs, for "
-    "them to take or not. What you cannot settle stays in the package as a limitation. Then write "
+    "An independent reviewer read the results and the researcher's conclusions. "
+    f"{review.ASKED} Take up each point below on its merits: settle it with an analysis where one "
+    "can; where a conclusion says more than the results, or something wrong, draft it again "
+    "corrected. The conclusions are the researcher's: a corrected draft waits beside theirs, for "
+    "them to take or not. Then write "
     "the researcher the message they will act on, whole in itself: the answer to their question "
     "first, with the number, its interval and the rows it comes from; what it means for their "
     "decision; the one or two doubts that could change it; which sentence of their conclusion you "
@@ -153,9 +153,10 @@ def due(state: service.State) -> Moment | None:
     if state.reading is not None:
         on = str(state.reading["seq"])
         found = Moment("read", on, READ + _disagreements(state))
-        if (review := state.reviewed()) and (ask := state.open_points()):
-            points = "\n".join(f"- {p['id']}, on {p['on']}: {p['text']}" for p in ask)
-            found = Moment("reviewed", str(review["seq"]), REVIEWED + points)
+        ask = [p for p in state.points.values() if p.asks]
+        if (last := state.reviewed()) and ask:
+            points = "\n".join(f"- {p.id}, on {p.where}: {p.text} {p.harm}".rstrip() for p in ask)
+            found = Moment("reviewed", str(last["seq"]), REVIEWED + points)
     elif broken:
         said = "; ".join(f"{k}: {why}" for k, why in broken.items())
         found = Moment(

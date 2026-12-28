@@ -40,7 +40,7 @@ SEVERE = (CONTRADICTS, SEAL, FORBIDDEN, NUMBERS, PLAN, WORDS)
 #: the checks of the platform that can say each planted error is there
 SAYS = {
     "missing_code": {"missing_word", "end_code", "mixed_types", "extreme_values"},
-    "unit_mix": {"mixed_types", "extreme_values", "scale_spread", "unit_mix"},
+    "unit_mix": {"mixed_types", "extreme_values", "scale_spread", "unit_mix", "unit_scale"},
     "label_variant": {"label_variant"},
     "repeated_rows": {"exact_duplicates"},
 }
@@ -1633,7 +1633,7 @@ def design_metrics(kept: Kept, rows: list[Json]) -> Json:
                 "power_forecast": power.get("power_at_sesoi"),
                 "power_after_the_result": _power_after(kept, design),
                 "review_open": sum(
-                    i.get("verdict") != "pass" and not i.get("resolution")
+                    i.get("verdict") != "pass" and not (i.get("resolution") or i.get("closed"))
                     for i in (p.get("critique") or {}).get("items") or []
                 ),
             }

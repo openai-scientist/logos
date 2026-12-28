@@ -47,8 +47,7 @@ researcher. When neither says, decide: name the moment of prediction the questio
 best fit, judge each column against it, and say what would change if the moment is another. A
 column whose time is merely not stated is not a leak: forbid one only on a sign that it is
 written after that moment (its meaning, a document, a leakage signal). The assumption is a
-limitation when it changes the result. A feature learned from the outcome is built on the
-exploration rows only.
+limitation when it changes the result.
 
 Sources: Kaufman et al. 2012, "Leakage in data mining", ACM TKDD 6(4); Kapoor and Narayanan 2023,
 Patterns 4(9).

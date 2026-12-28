@@ -12,7 +12,7 @@ import pandas as pd
 import pyreadstat
 from fastapi.concurrency import run_in_threadpool
 from logos_dataset.combine import _keys
-from logos_dataset.layers import _column_format, _delimiter, _numeric_objects, _typed_column
+from logos_dataset.layers import _column_format, _numeric_objects, _typed_column, delimiter_of
 from logos_dataset.relations import detect_relations
 from openpyxl import load_workbook
 
@@ -288,7 +288,7 @@ def _column(path: Path, column: str, limit: int) -> pd.Series:
         with path.open("rb") as stream:
             sample = stream.read(65536)
         encoding = "utf-8-sig"
-        delimiter = _delimiter(sample.decode(encoding, errors="replace"), suffix)
+        delimiter = delimiter_of(sample.decode(encoding, errors="replace"), suffix)
         frame = pd.read_csv(
             path,
             encoding=encoding,
@@ -324,7 +324,7 @@ def _read_sample_frame(path: Path, resource, frequency: Counter, limit: int) -> 
         with path.open("rb") as stream:
             sample = stream.read(65536)
         encoding = "utf-8-sig"
-        delimiter = _delimiter(sample.decode(encoding, errors="replace"), suffix)
+        delimiter = delimiter_of(sample.decode(encoding, errors="replace"), suffix)
         raw_frame = pd.read_csv(
             path,
             encoding=encoding,
@@ -361,7 +361,7 @@ def _key_chunks(path: Path, column: str):
     if suffix in (".csv", ".tsv"):
         with path.open("rb") as stream:
             sample = stream.read(65536)
-        delimiter = _delimiter(sample.decode("utf-8-sig", errors="replace"), suffix)
+        delimiter = delimiter_of(sample.decode("utf-8-sig", errors="replace"), suffix)
         for chunk in pd.read_csv(
             path,
             encoding="utf-8-sig",

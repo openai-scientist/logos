@@ -109,13 +109,15 @@ async def test_a_call_the_researcher_approves_is_asked_a_reason_they_can_read():
         """Choose."""
         return name
 
+    rt = make(ScriptedModel([]), tools=[count_rows, choose])
     offered = {
-        t.name: t.params_json_schema["properties"]["why"]["description"]
-        for t in make(ScriptedModel([]), tools=[count_rows, choose]).agent.tools
+        t.name: t.params_json_schema["properties"]["why"].get("description")
+        for t in rt.agent.tools
         if t.name != TOGETHER
     }
     assert "what is lost if they say no" in offered["choose"]
-    assert "At most 12 words" in offered["count_rows"]
+    # what any other call says is told once, not in each tool
+    assert offered["count_rows"] is None and "at most 12 words" in rt.instructions
 
 
 async def test_a_thought_becomes_an_event_with_its_words_and_tokens():
@@ -247,6 +249,43 @@ async def test_a_spent_budget_pauses_the_turn_and_continue_runs_the_waiting_call
     assert "Count the rows of a" not in json.dumps(of(resumed, "tool.started"))
 
 
+async def test_a_decision_is_asked_with_its_card_even_when_the_budget_is_spent():
+    """A yes to go on spending was kept as a yes to a change the person was not shown."""
+
+    def shown(group: str) -> Result:
+        return Result({"dropped": group}, words=("dropped",))
+
+    @tool(reads_outcome=False, changes_data=False, decision=True, title="Drop", preview=shown)
+    def drop_rows(group: str) -> Result:
+        """Drop the rows of a group."""
+        return Result({"dropped": group})
+
+    model = ScriptedModel(
+        [{"output": [function_call("drop_rows", {"group": "a", "why": "w"}, call_id="c1")]}]
+    )
+    events = await collect(make(model, (drop_rows,), budget=lambda: True).stream("drop a"))
+    (asked,) = of(events, "approval.requested")
+    assert asked["reason"] == "approval" and asked["preview"] == {"dropped": "a"}
+
+
+async def test_a_refused_call_ends_there_though_the_reason_is_gone_a_moment_later():
+    """It once skipped the card and ran: what refused it had ended, and nobody had approved."""
+    reasons, ran = ["a review runs"], []
+
+    @tool(reads_outcome=False, changes_data=False, decision=True, title="Publish",
+          refuses=lambda _args: reasons.pop() if reasons else None)  # fmt: skip
+    def publish(group: str) -> Result:
+        """Publish a group."""
+        ran.append(group)
+        return Result({"published": group})
+
+    call = function_call("publish", {"group": "a", "why": "w"}, call_id="c1")
+    model = ScriptedModel([{"output": [call]}, {"output": [assistant_message("done")]}])
+    events = await collect(make(model, (publish,)).stream("publish a"))
+    assert not ran and not of(events, "approval.requested")
+    assert "a review runs" in json.dumps(of(events, "tool.finished"))
+
+
 async def test_the_same_call_twice_answers_with_the_first_result_and_runs_once():
     received.clear()
     model = ScriptedModel(
@@ -310,11 +349,11 @@ async def test_a_tool_that_shows_the_study_as_it_stands_runs_again_on_the_same_c
     assert "after" in json.dumps(model.calls[2].input, default=str)
 
 
-async def test_the_same_exec_call_twice_does_not_run_the_sandbox_again():
+async def test_the_same_exec_call_twice_runs_twice():
     policy = ExecDisclosure(min_cell=5)
     runs = []
     guard = shell_guardrail(policy, lambda r: runs.append(r) or f"run-{len(runs)}", lambda: {"age"})
-    session = scripted_sandbox_session([_exec('{"age": {"n": 300, "mean": 41.0}}')])
+    session = scripted_sandbox_session([_exec('{"age": {"n": 300, "mean": 41.0}}')] * 2)
     sandbox = Sandbox(
         run_config=SandboxRunConfig(session=session),
         capabilities=[shell(guard, description=policy.policy())],
@@ -329,8 +368,7 @@ async def test_the_same_exec_call_twice_does_not_run_the_sandbox_again():
         ]
     )  # fmt: skip
     await collect(make(model, sandbox=sandbox).stream("age?"))
-    assert len(runs) == 1  # one Run; the second call got the first answer
-    assert "already ran" in json.dumps(model.calls[2].input, default=str)
+    assert len(runs) == 2  # the files it reads may have changed since
 
 
 async def test_a_file_run_again_after_another_command_runs_on_what_it_holds_now():

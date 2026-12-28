@@ -683,22 +683,18 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
 async def test_a_framed_question_waits_and_not_knowing_writes_nothing_of_its_own(harness: Harness):
     question = ask("Is 0 in previous a code for never contacted?", ["yes", "no"],
                    scope=["previous"])  # fmt: skip
-    value = ask("Drop the copies?", ["yes", "no"], kind="value")
-    value["options"][0]["recommended"] = False
+    question["options"][0]["recommended"] = False  # nothing speaks for either: it is asked so
     steps = [
-        [function_call("ask_researcher", value, call_id="bad")],
         [function_call("ask_researcher", question, call_id="q1")],
         [assistant_message("noted")],
     ]
     async with harness.client() as client:
         w = await ready(harness, client, steps)
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        assert json.loads(sent(w.s.model, "bad").removeprefix("refused: "))["code"] == (
-            "needs_options"
-        )
         rows = await records(harness, w.ws["id"])
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
         assert [o["label"] for o in asked["options"]] == ["yes", "no"]
+        assert not any(o["recommended"] for o in asked["options"])
         assert asked["call_id"] == "q1" and asked["context"]["seen"]
         assert "delegate" not in asked["responses"]
 
@@ -719,36 +715,12 @@ async def test_a_framed_question_waits_and_not_knowing_writes_nothing_of_its_own
         rows = await records(harness, w.ws["id"])
         (decided,) = [r.payload for r in rows if r.kind == "approval.decided"]
         assert decided["response"] == "answer"
-        # the agent reads the words and applies its recommended option: code writes no default,
+        # the agent reads the words and judges what they change: code writes no default,
         # lowers no claim and asks no instructor
         assert OWN_WORDS_NEXT in sent(w.s.model, "q1")
         for kind in ("ask.safe_default", "claim.lowered", "ask.instructor", "ask.limitation"):
             assert kind not in kinds(rows), kind
         assert objects_of(rows, "data.limitation") == []
-
-
-async def test_a_question_asked_back_is_asked_again_before_the_turn_ends(harness: Harness):
-    question = ask("Is 0 in previous a code for never contacted?", ["yes", "no"])
-    again = {**question, "question": "Does 0 in previous mean the client was never called?"}
-    steps = [
-        [function_call("ask_researcher", question, call_id="q1")],
-        [assistant_message("0 there may mean nobody called the client before.")],
-        [function_call("ask_researcher", again, call_id="q2")],
-    ]
-    async with harness.client() as client:
-        w = await ready(harness, client, steps)
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
-        done = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True, "response": "clarify",
-                                      "answer": "What do you mean?"}]},
-            headers=w.s.headers,
-        )  # fmt: skip
-        assert done.status_code == 202, done.text
-        await settle(harness)
-        rows = await records(harness, w.ws["id"])
-    asked = [r.payload["call_id"] for r in rows if r.kind == "approval.requested"]
-    assert asked == ["q1", "q2"]  # told to ask again, it asked in new words in the same turn
 
 
 # ---- choosing and taking in a dataset ----------------------------------------------------------
@@ -841,7 +813,8 @@ async def test_a_public_dataset_is_taken_in_once_the_researcher_chose_it(
                     if r.kind == "approval.requested"]  # fmt: skip
         # the card names every candidate and what agreeing does; nothing is downloaded before it
         asks = " ".join(asked["preview"]["asks"])
-        assert "openml:61" in asks and "openml:62" in asks
+        assert asks.count("300 rows, ") == 2 and asks.count("The one proposed") == 1
+        assert "reason: 300 rows and an open licence" in asks and "openml:" not in asks
         assert "downloaded into the project" in asked["preview"]["agreeing"]
         assert await _datasets(harness, w.s.project["id"]) == []
         url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"

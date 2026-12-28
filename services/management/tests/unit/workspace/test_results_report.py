@@ -44,6 +44,15 @@ def test_a_number_from_elsewhere_or_from_nowhere_is_named_and_stops_nothing():
     assert "no_such" in wrong["why"]
 
 
+def test_the_level_of_an_interval_is_known_only_where_an_analysis_states_it():
+    given = [{"text": "0.41 (95% range).", "from": [{"takeaway": 0}]}]
+    level = {"key": "effect", "rows": [{"interval_level": 0.95}]}
+    held = OVERVIEW | {"analyses": [*OVERVIEW["analyses"], level]}
+    assert report.checked({"findings": given}, {}, held)["problems"] == []
+    [named] = report.checked({"findings": given}, {}, OVERVIEW)["problems"]
+    assert named["numbers"] == ["95%"]
+
+
 def test_nearly_every_invented_number_is_caught():
     draw = random.Random(7)
     texts = [(f"It is {draw.random():.2f}.", draw.randrange(130)) for _ in range(300)]

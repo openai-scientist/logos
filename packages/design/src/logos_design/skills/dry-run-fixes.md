@@ -32,8 +32,7 @@ splits for data in time order, group splits when units have several rows); and e
    from; the message is withheld (it may quote a cell).
 2. A failure in every configuration points to shared code (imports, the preprocessing); a
    failure in one points to that model or arm.
-3. Fix the cause, write the function again (`design_write_run_function`), and call
-   `design_dry_run` again.
+3. Mend the cause (`design_write_run_function`) and rehearse again.
 
 Where you find no cause for a part that fails, weigh what the plan loses without it against a plan
 that does not run, and say which part went and why. A change that hides the failure mends nothing.

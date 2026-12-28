@@ -132,7 +132,7 @@ async def test_clarify_brings_the_same_question_back_and_an_answered_one_is_not_
         await _decide(client, w, "q1", response="clarify", answer="What do you mean by a row?")
         await settle(harness)
         back = json.loads(sent(w.s.model, "q1"))
-        assert back["response"] == "clarify" and "ask your question again" in back["next"]
+        assert back["response"] == "clarify" and "ask your question again when" in back["next"]
         rows = await records(harness, w.ws["id"])
         asked = _payloads(rows, "approval.requested")
         assert [a["call_id"] for a in asked] == ["q1", "q2"]  # asked again, not refused
@@ -141,7 +141,7 @@ async def test_clarify_brings_the_same_question_back_and_an_answered_one_is_not_
         assert json.loads(sent(w.s.model, "q2"))["answer"] == "each row is one call"
 
         # the next turn: a method question is settled by its recommendation and waits for nobody;
-        # the same question is refused with the answer already given
+        # the same question is put again, and comes back with the answer given before
         method = ask("How to read 999 in pdays?", ["as missing", "as a number"], kind="method")
         script(harness, w, [
             [function_call("ask_researcher", method, call_id="method")],
@@ -149,18 +149,20 @@ async def test_clarify_brings_the_same_question_back_and_an_answered_one_is_not_
             [assistant_message("each row is one call, as you said")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        again = _refusal(sent(w.s.model, "q3"))
-        assert again["code"] == "already_answered" and again["answer"] == "each row is one call"
+        await _decide(client, w, "q3", response="answer", answer="each row is one client")
+        await settle(harness)
+        again = json.loads(sent(w.s.model, "q3"))
+        assert again["answer"] == "each row is one client"
+        assert again["answered_before"] == "each row is one call"
         rows = await records(harness, w.ws["id"])
-        assert len(_payloads(rows, "approval.requested")) == 2
         chose = json.loads(sent(w.s.model, "method"))
         assert chose["response"] == "method" and chose["chosen"] == "as missing"
         assert _payloads(rows, "ask.method_chosen")[0]["chosen"] == "as missing"
 
 
-async def test_a_card_shows_only_numbers_a_recorded_run_gave(harness: Harness):
+async def test_a_picture_is_drawn_from_a_run_and_a_number_no_run_gave_is_marked(harness: Harness):
     """The researcher decides on what they see: a bar nobody measured goes back to the agent
-    before the card, the true one stands beside the options; showing something stops nobody."""
+    before the card, a sentence with such a number carries a mark, and the agent is told."""
 
     def drawn(source, far):
         return {"form": "bars", "title": "Rows by price", "source": source, "items": [
@@ -187,10 +189,8 @@ async def test_a_card_shows_only_numbers_a_recorded_run_gave(harness: Harness):
                            call_id="made_up")],
             [function_call("ask_researcher", {**question, "context": {
                 **question["context"], "evidence": [{"reason": "none"}]}}, call_id="broken")],
-            [function_call("ask_researcher", {**question, "context": why("901 rows sit apart")},
-                           call_id="made_up_why")],
             [function_call("ask_researcher", {**question, "picture": drawn(run.id, 826),
-                                              "context": why("826, 0.826 thousand, 3 times fewer")},
+                                              "context": why("826 rows sit apart, not 901")},
                            call_id="true")],
             [function_call("show_researcher", {"headline": "The prices are settled",
                                                "evidence": [{"says": "You chose to divide",
@@ -200,12 +200,15 @@ async def test_a_card_shows_only_numbers_a_recorded_run_gave(harness: Harness):
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         assert "900" in _refusal(sent(w.s.model, "made_up"))["message"]
-        assert "901" in _refusal(sent(w.s.model, "made_up_why"))["message"]
         (card,) = _payloads(await records(harness, w.ws["id"]), "approval.requested")
         assert card["call_id"] == "true"
         assert card["arguments"]["picture"]["items"][1]["value"] == 826
+        assert card["context"]["evidence"][0]["not_found"] == ["901"]
+        (asked,) = [r for r in await records(harness, w.ws["id"]) if r.kind == "approval.requested"]
+        assert [r["id"].split("~")[0] for r in asked.refs] == [run.id]
         await _decide(client, w, "true", response="choose", answer="divide by 100")
         await settle(harness)
+        assert "901" in json.loads(sent(w.s.model, "true"))["marked_on_the_card"][0]
         (shown,) = [
             x
             for x in _payloads(await records(harness, w.ws["id"]), "researcher.shown")

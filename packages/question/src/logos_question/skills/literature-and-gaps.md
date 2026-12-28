@@ -9,8 +9,7 @@ phases: [question, literature, synthesis]
 
 ## Search
 
-Papers the researcher selected come first: put each in the corpus (`question_search_literature`,
-`documents`). Look for each direction on its own, or they all come back with the same papers: what
+The papers the researcher selected belong in the corpus (`question_search_literature`, `documents`). Look for each direction on its own, or they all come back with the same papers: what
 would explain it, what could overturn it (`against`), what another field says of the same mechanism,
 and what the closest studies cite and are cited by.
 When searches come back off target, use the missing measurement or population as the words. When the
@@ -29,9 +28,7 @@ could bring a mechanism or a method nobody here has thought of. When one changes
 revise or open the question.
 
 Tell the researcher in a sentence, as you go, what a paper changed. Note what you read
-(`question_note_papers`): the result with its passage, how it bears on the
-question, or what it lacks. Keep null findings and credible studies that disagree. A paper
-found and not read is counted so, and a paper read only as an abstract carries that limit.
+(`question_note_papers`); keep null findings and credible studies that disagree.
 
 ## Compare, and name the gap
 
@@ -39,17 +36,13 @@ Compare findings from independent studies of one measure, explain what in their 
 them differ, and say what check would resolve it. An observational estimate and one from assigned
 treatment can be compared while their claims stay distinct.
 
-A gap is what the papers leave unanswered, beside what the data showed; it is not your question said
-again. Its kind:
+The kinds of gap:
 
 - **context**: answered elsewhere, not for this population, place or time;
 - **conflict**: studies disagree; say on what;
 - **method**: answered only with a weak design;
 - **measurement**: the concept was measured badly or differently;
 - **new**: nobody asked; cite the papers you read and set aside, by id.
-
-Say what is known and who showed it, what stays open, and what this study could add, no wider than
-the sources searched. When the evidence supports no gap, record that with its reason.
 
 ## Studies from another context
 

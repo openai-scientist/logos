@@ -2,6 +2,7 @@
 
 from logos_execution.phases import PLAN as EXECUTION_PLAN
 
+from management.workspace.execution import critic
 from management.workspace.execution.agent import EXECUTION_INSTRUCTIONS
 from management.workspace.execution.agent import phase_access as execution_phases
 from management.workspace.execution.initiative import go_on as execution_goes_on
@@ -13,12 +14,13 @@ from management.workspace.execution.reading import gathered as execution_gathere
 from management.workspace.execution.results import listed as execution_files
 from management.workspace.execution.service import held, worked_out
 from management.workspace.execution.tools import execution_toolkit
-from management.workspace.kinds import ResultsOf, WorkspaceKind
+from management.workspace.kinds import ResultsOf, ReviewOf, WorkspaceKind
 
 KIND = WorkspaceKind(
     "execution",
     execution_toolkit,
     plan=EXECUTION_PLAN,
+    review=ReviewOf(critic.report, critic.answer),
     phases=execution_phases,
     results=ResultsOf(execution_gathered, execution_analysed, execution_files, execution_filed),
     received=execution_goes_on,

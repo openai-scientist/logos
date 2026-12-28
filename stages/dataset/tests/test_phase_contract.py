@@ -101,21 +101,20 @@ def handoff_reference() -> tuple[str, ...]:
     return ("clear", "skipped", "leakage_reference", "noise_reference", "outcome_profile")
 
 
-def test_a_dirty_table_with_an_outcome_asks_a_decision_for_each_error_and_code(tmp_path):
+def test_a_dirty_table_with_an_outcome_asks_a_decision_for_each_error(tmp_path):
     cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
     assert _states(cleaning, "understand")["outcome_decided"] == "pass"
     assert _states(cleaning, "intake")["seal_decided"] == "pass"
     assert _states(cleaning, "diagnose")["classified"] == "unknown"
     code = next(f for f in cleaning.findings() if f.kind == "end_code")
-    # documented as a code, it is real information; left among the numbers, it needs a decision
-    code = cleaning.classify(code.id, "signal", "999 means never contacted", "a")
+    code = cleaning.classify(code.id, "error", "999 is not a number of days", "a")
     assert _states(cleaning, "treat")["decided"] == "unknown"
     step = cleaning.propose("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
                             findings=[code.id], reason="never contacted", by="agent:a")  # fmt: skip
     assert _states(cleaning, "treat")["none_pending"] == "unknown"
     cleaning.approve(step.id, "ana", "the codebook")
     treat = _states(cleaning, "treat")
-    assert treat["none_pending"] == "pass"
+    assert treat["none_pending"] == "pass" and treat["decided"] == "pass"
     (row,) = [p for p in progress(cleaning) if p["key"] == "treat"]
     decided = next(c for c in row["exit"] if c["key"] == "decided")
     assert code.id not in decided["evidence"].get("findings", [])

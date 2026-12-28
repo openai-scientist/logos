@@ -7,8 +7,8 @@ phases: [treat]
 
 # Choosing a cleaning step
 
-A cleaning step answers a finding classified as an error. A signal or an unknown gets no step:
-it is kept, and the unknown goes into the multiverse (`data_multiverse`) and the limitations.
+A cleaning step answers what was found in the data. What stays unknown goes into the multiverse
+(`data_multiverse`) and the limitations.
 
 ## Sourced or measured: both are evidence
 
@@ -23,9 +23,7 @@ multiverse and the limitations.
   from the rest, which the factor brings back among them; dates written two ways in one column.
 - A source is needed for what the data cannot show: what a code means (999, 0, -1), whether two
   rows are one case when no column identifies a case, when a value was written down, why cells
-  are missing. There, ask when the answer could change the result; else say what you assume.
-- A question recommends the option the evidence supports, not the most cautious one. "Unclear,
-  keep it" is recommended only when the evidence is truly split.
+  are missing. With none, say what you assume.
 
 ## Prefer the step that keeps information
 
@@ -39,14 +37,14 @@ multiverse and the limitations.
   written out. `normalize_text` with `lower` when every level of the column is only case and
   spaces apart.
 - A number stored as text: `cast`, with `decimal` where thousands are grouped (1,879 is one
-  thousand with `.`, a little under two with `,`); cells that do not convert stay in the
-  exception log, they are not made empty silently.
+  thousand with `.`, a little under two with `,`). A cell that is no number refuses the step:
+  where a word ("?", "n/a") made the column text, `to_missing` with the words, then `cast`, both
+  in one call of `data_propose` for all such columns.
 - Dates written several ways: one `parse_date` step with every format the column uses; each cell
   becomes one day, `YYYY-MM-DD`. A cell two formats read as different days refuses the step:
-  declare only the order the document or the other cells settle. Never a code step for dates.
+  declare only the order the document or the other cells settle.
 - Mixed units in one column: `convert_units` with the factor and the evidence for which rows are
-  in which unit; `above` or `below` limits it to the numbers beyond a fixed bound, such as factor
-  0.001 above 1000 for grams among kilograms. Kilograms and pounds in one column overlap, so no
+  in which unit. Kilograms and pounds in one column overlap, so no
   bound parts them: look for the column that says which row is in which unit, or for two heaps a
   factor of 2.2 apart, and convert those rows with a code step. The outcome too, on it alone.
 - Exact duplicate rows: `drop_duplicates` when the documents or the unit say one row is one case,
@@ -54,10 +52,10 @@ multiverse and the limitations.
   (measured). A value held by the copies and by no other row (`n_only_in_copies`) is such a
   reference: two cases agree on it by chance only rarely. Repeated units (one patient, many
   visits) are structure, not duplicates.
-- A value outside what is possible (an age of 200, a negative count): an error; set it missing.
-  The outcome too: one `to_missing` step on it alone, with the codes or a bound from what it can
-  be, before any average. A value that is only rare is not an error: keep it, and say so.
-- `clip` at a fixed bound from the domain or the documents, never at a percentile of the data.
+- A value outside what is possible (an age of 200, a negative count): weigh its readings (an error
+  of entry, another unit, a code, a real value the range did not foresee) and take the step the
+  evidence supports. The outcome too, in a step on it alone, before any average. A value that is
+  only rare is not an error: keep it, and say so.
 
 ## Steps that learn from the data
 

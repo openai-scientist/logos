@@ -108,8 +108,6 @@ async def test_a_workspace_keeps_its_runs_one_after_another_and_never_rewrites_o
         await verify(harness, client, s, base)
         published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
         assert published.status_code == 201, published.text
-        bare = await _finish(client, s, ws, first["id"], status="stopped")
-        assert bare.status_code == 422 and "REASON_REQUIRED" in bare.text
         done = await _finish(client, s, ws, first["id"])
         assert done.status_code == 200, done.text
         ended = done.json()["data"]
@@ -428,9 +426,6 @@ async def test_a_link_is_asked_decided_by_the_manager_revised_approved_and_accep
             by_researcher = await _post(ana, decide, {"version": 1, "decision": "approve"},
                                         ana_headers)  # fmt: skip
             assert by_researcher.status_code == 403
-            no_reason = await _post(client, decide, {"version": 1, "decision": "reject"},
-                                    s.headers)  # fmt: skip
-            assert no_reason.status_code == 422 and "REASON_REQUIRED" in no_reason.text
             changes = await _post(
                 client, decide,
                 {"version": 1, "decision": "request_changes",
@@ -655,12 +650,11 @@ async def test_only_the_requester_answers_and_a_manager_closes_with_a_reason(har
             not_theirs = await _post(client, f"{projects}/links/{link['id']}/response",
                                      {"accept": True}, s.headers)  # fmt: skip
             assert not_theirs.status_code == 403 and "NOT_REQUESTER" in not_theirs.text
-            silent = await _post(client, f"{projects}/links/{link['id']}/withdraw", {},
+            closed = await _post(client, f"{projects}/links/{link['id']}/withdraw", {},
                                  s.headers)  # fmt: skip
-            assert silent.status_code == 422 and "REASON_REQUIRED" in silent.text
-            closed = await _post(client, f"{projects}/links/{link['id']}/withdraw",
-                                 {"reason": "the sender left the project"}, s.headers)  # fmt: skip
             assert closed.json()["data"]["status"] == "withdrawn"
+            row = (await records(harness, ws["id"]))[-1]
+            assert row.payload["summary"].endswith("withdrawn: no reason given")
             late = await _post(ana, f"{projects}/links/{link['id']}/response", {"accept": True},
                                ana_headers)  # fmt: skip
             assert late.status_code == 409
@@ -670,10 +664,11 @@ async def test_a_direct_publication_is_refused_over_an_open_blocker(harness: Har
     async with harness.client() as client:
         s, _ws, base, _ = await _two_outcome_workspace(harness, client, "explore")
         await verify(harness, client, s, base)
-        blocker = {"index": 0, "text": "the unit is wrong", "rechecked": True}
+        blocker = {"id": 0, "text": "the unit is wrong", "clear_when": "it is right"}
         monkeypatch.setattr(data_critic, "open_blockers", lambda *a, **k: [blocker])
         refused = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
-        assert refused.status_code == 409 and "REVIEW_BLOCKED" in refused.text, refused.text
+        assert refused.status_code == 409, refused.text
+        assert "REVIEW_RECHECK_REQUIRED" in refused.text
 
 
 async def test_a_publication_with_no_run_open_has_its_own_run_and_can_be_linked_at_once(
@@ -765,7 +760,7 @@ def _critic(*, objection=None, reviews=1):
     """The independent reviewer, another model: it reads and records ``objection`` if given,
     for ``reviews`` reviews."""
     finding = (
-        [[function_call("question_critic_object", objection, call_id="finding")]]
+        [[function_call("review_point", objection, call_id="finding")]]
         if objection
         else []
     )
@@ -784,7 +779,8 @@ def _critic(*, objection=None, reviews=1):
 
 
 def _objection(subject: str, text: str, clear_when: str) -> dict:
-    return {"subject": subject, "text": text, "evidence": [subject], "severity": "high",
+    return {"where": subject, "text": text, "evidence": [subject], "level": "important",
+            "harm": "The answer would be read as more than it is.",
             "rule": "claim_above_evidence", "clear_when": clear_when}  # fmt: skip
 
 
@@ -818,11 +814,10 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
         repeated = await _post(client, critique_url, {}, s.headers)
         assert repeated.status_code == 409, repeated.text
         assert repeated.json()["error"]["code"] == "REVIEW_UNCHANGED"
-        assert "record_finding_recheck" in repeated.json()["message"]  # the way on, not a dead end
+        assert "answer_review" in repeated.json()["message"]  # the way on, not a dead end
         draft = await client.get(f"{s.base}/{ws['id']}/question/handoff")
         assert draft.is_success, draft.text
         assert any(objection["text"] in line for line in draft.json()["data"]["limitations"])
-        review_id = reviews[-1].payload["data"]["id"]
         # a decision of the manifest is evidence the agent read, like an item of the record
         async with harness.factory() as db:
             decided = await append_record(
@@ -832,21 +827,21 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
             )  # fmt: skip
             await db.commit()
         decision = f"record:{decided.seq}"
-        recheck = {"index": 0, "verdict": "dismissed",
+        recheck = {"point": "0", "answer": "disagree",
                    "reason": "The question compares every city the data holds."}  # fmt: skip
         assistant = ScriptedModel(
             [
                 [function_call("read_review_feedback", {}, call_id="feedback")],
                 [
                     function_call(
-                        "record_finding_recheck",
+                        "answer_review",
                         {"answers": [{**recheck, "evidence": ["nowhere"]}]},
                         call_id="unread",
                     )
                 ],  # fmt: skip
                 [
                     function_call(
-                        "record_finding_recheck",
+                        "answer_review",
                         {"answers": [{**recheck, "evidence": [subject, decision]}]},
                         call_id="recheck",
                     )
@@ -877,14 +872,14 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
         report = json.loads(json.loads(sent(assistant, "feedback"))["review"])
         assert report["new_since_review"] == []
         # nothing changed since the review: the agent's ask for another round reads nothing again
-        from management.workspace import final_review
+        from management.workspace import review as reviews
 
         context = WorkspaceContext(
             app_state=harness.app.state, workspace_id=UUID(ws["id"]),
             study_id=UUID(s.project["id"]), kind="question",
             user_id=UUID(s.session["user"]["id"]), role="tutor", model="m",
         )  # fmt: skip
-        (review,) = [t for t in final_review.toolkit(context) if t.name == "read_review_feedback"]
+        (review,) = [t for t in reviews.toolkit(context) if t.name == "read_review_feedback"]
 
         async def ask_again():
             return json.loads((await review.fn(again=True)).data["review"])["round"]
@@ -892,15 +887,15 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
         assert (await ask_again())["state"] == "current"
         # several findings in one call: each checked as alone, one that does not hold is refused
         (rechecks,) = [
-            t for t in final_review.toolkit(context) if t.name == "record_finding_recheck"
+            t for t in reviews.toolkit(context) if t.name == "answer_review"
         ]
         both = await rechecks.fn(
-            [final_review.FindingRecheck(evidence=evidence, **recheck)
-             for evidence in ([subject, decision], [])], review_id,
+            [reviews.PointAnswer(evidence=evidence, **recheck)
+             for evidence in ([subject, decision], [])]
         )  # fmt: skip
-        both = json.loads(both.data["recheck"])
-        assert [r["index"] for r in both["recorded"]] == [0]
-        assert "Cite evidence" in both["refused"]["0"]
+        both = json.loads(both.data["answered"])
+        assert [r["point"] for r in both["recorded"]] == ["0"]
+        assert "Cite what you read" in both["refused"]["0"]
 
 
 async def test_a_run_stopped_with_no_number_ends_with_a_page_that_says_so(harness: Harness):
@@ -997,16 +992,28 @@ async def test_a_new_data_link_keeps_the_whole_work_and_names_what_rests_on_the_
 
 
 async def test_a_review_that_fails_twice_holds_no_question_and_is_its_limitation(harness: Harness):
+    """Asked for once more, it is not started a third time, until the person writes again: that no
+    review was had is said."""
     async with harness.client() as client:
         s, _, ws, _, run_id, _ = await _ready_question(harness, client)
         critique, finish = f"{s.base}/{ws['id']}/question/critique", {}
-        for state in ("failed", "failed"):
+        for n, state in enumerate(("failed", "failed", "unavailable") * 2):
+            if n == 3:  # the person asks again
+                async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+                    await append_record(
+                        db, UUID(ws["id"]), kind="turn.started", actor_kind="user",
+                        actor_user_id=UUID(s.session["user"]["id"]),
+                        payload={"said": "Try the review again.", "role": "assistant"},
+                    )  # fmt: skip
             model = ScriptedModel([[assistant_message("Looks fine.")]])  # it read nothing
             model.model = "critic-without-evidence"
             harness.app.state.workspace_models = lambda role, model=model: (
                 model if role == Role.CRITIC else s.model
             )
             assert (await _post(client, critique, {}, s.headers)).json()["data"]["state"] == state
+            assert (model.last_call is None) == (state == "unavailable")
+            if n not in (0, 5):
+                continue
             finish = await _post(
                 client, f"{_runs_base(s, ws)}/{run_id}/finish",
                 {"status": "completed", "handoff": True}, s.headers,
@@ -1158,7 +1165,7 @@ async def test_the_agent_has_a_stale_review_read_again_and_the_handoff_becomes_r
     from logos_data.objects import PhaseEntered
     from logos_question.phases import PLAN
 
-    from management.workspace import final_review
+    from management.workspace import review as reviews
     from management.workspace.record import Actor
 
     async with harness.client() as client:
@@ -1207,15 +1214,15 @@ async def test_the_agent_has_a_stale_review_read_again_and_the_handoff_becomes_r
             study_id=UUID(s.project["id"]), kind="question",
             user_id=UUID(s.session["user"]["id"]), role="tutor", model="m",
         )  # fmt: skip
-        (review,) = [t for t in final_review.toolkit(context) if t.name == "read_review_feedback"]
+        (review,) = [t for t in reviews.toolkit(context) if t.name == "read_review_feedback"]
 
         async def ask_again():
             return json.loads((await review.fn(again=True)).data["review"])["round"]
 
-        rounds = [r for r in await records(harness, ws["id"]) if r.kind == final_review.STARTED]
+        rounds = [r for r in await records(harness, ws["id"]) if r.kind == reviews.STARTED]
         early = await ask_again()  # asked before its phase: what is open, and no round spent
         assert early["state"] == "not_yet" and early["still_open"]
-        after = [r for r in await records(harness, ws["id"]) if r.kind == final_review.STARTED]
+        after = [r for r in await records(harness, ws["id"]) if r.kind == reviews.STARTED]
         assert len(after) == len(rounds)
         async with study_writes(harness.app.state, UUID(ws["id"])) as db:
             held = await db.get(Workspace, UUID(ws["id"]))

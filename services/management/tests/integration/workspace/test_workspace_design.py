@@ -152,6 +152,16 @@ async def _dry_run(harness, client, s, url: str) -> dict:
     return view
 
 
+def _point(text: str, **more) -> dict:
+    """What a reviewer writes of one point."""
+    return {"where": "the plan", "text": text, "harm": "A reader would trust it too much.",
+            "evidence": ["REFORMS 6a"], "level": "important", **more}  # fmt: skip
+
+
+def _critic_items(view: dict) -> list[dict]:
+    return [i for i in view["protocol"]["critique"]["items"] if i["source"] == "critic"]
+
+
 async def _critic(harness, s, steps) -> ScriptedModel:
     critic = ScriptedModel(steps)
     critic.model = "critic-model"
@@ -358,12 +368,11 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
             [
                 [
                     function_call(
-                        "design_critique_note",
-                        {
-                            "ref": "SAP 27f",
-                            "text": "Without tuning, the models may be compared at poor settings.",
-                            "verdict": "limit",
-                        },
+                        "review_point",
+                        _point(
+                            "Without tuning, the models may be compared at poor settings.",
+                            evidence=["SAP 27f", "validation.tuning"],
+                        ),
                         call_id="n1",
                     )
                 ],
@@ -376,14 +385,15 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         critique = view["protocol"]["critique"]
         assert critique["independent"] is True and critique["model"] == "critic-model"
         items = {i["id"]: i for i in critique["items"]}
-        assert items["critic:1"]["resolution"] is None
+        (noted,) = [i for i in critique["items"] if i["source"] == "critic"]
+        assert noted["resolution"] is None and noted["harm"]
         dev_item = items["code:deviation:validation.tuning"]
         assert dev_item["resolution"] == "limit"  # its reason was given with the deviation
         twice = await client.post(f"{url}/critique", headers=s.headers)
         assert twice.status_code == 200 and twice.json()["data"]["critique"]["runs"] == 1
 
         answered = await client.put(
-            f"{url}/critique/critic:1",
+            f"{url}/critique/{noted['id']}",
             json={
                 "resolution": "limit",
                 "reason": "Defaults are a fair floor; tuned results are a sensitivity analysis.",
@@ -1103,157 +1113,63 @@ async def test_a_review_that_fails_twice_is_a_stated_limit_and_a_later_one_count
         assert not any("Not reviewed independently" in x for x in view["limits"])
 
 
-async def test_a_blocking_critique_item_is_fixed_never_accepted(harness: Harness, monkeypatch):
-    monkeypatch.setattr("management.workspace.design.critic.fails", lambda *_: True)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        _, design_ws, url, view = await _decided(harness, client, s)
-        note = {
-            "ref": "REFORMS 6a",
-            "text": "The income column may be filled in after the call.",
-            "verdict": "fix",
-            "level_one": "no_leaking_columns",
-        }
-        await _critic(
-            harness,
-            s,
-            [
-                [function_call("design_critique_note", note, call_id="n1")],
-                [assistant_message("Noted.")],
-            ],
-        )
-        done = await client.post(f"{url}/critique", headers=s.headers)
-        view = done.json()["data"]
-        item = next(i for i in view["protocol"]["critique"]["items"] if i["id"] == "critic:1")
-        assert item["blocking"] is True
-        assert any(p["code"] == "CRITIQUE_BLOCKING" for p in view["submit_blockers"])
-        limit = await client.put(
-            f"{url}/critique/critic:1",
-            json={"resolution": "limit", "reason": "x" * 30, "base_seq": view["base_seq"]},
-            headers=s.headers,
-        )
-        assert limit.status_code == 422 and limit.json()["error"]["reason"] == "CRITIQUE_BLOCKING"
-        reason = "The plan now reads income only as recorded before the call."
-        changed = await client.put(
-            f"{url}/decisions",
-            json={"decisions": {**DECISIONS, "forecast": 0.6}, "base_seq": view["base_seq"]},
-            headers=s.headers,
-        )
-        view = changed.json()["data"]
-        fixed = await client.put(
-            f"{url}/critique/critic:1",
-            json={"resolution": "fixed", "reason": reason, "base_seq": view["base_seq"]},
-            headers=s.headers,
-        )
-        assert fixed.status_code == 200, fixed.text
-        view = fixed.json()["data"]
-        assert not any(p["code"] == "CRITIQUE_BLOCKING" for p in view["submit_blockers"])
-        # the fix counts once the critic, reading the plan as it is now, says it holds
-        assert any(
-            p["field"] == "critic:1" and "check your fix" in p["message"]
-            for p in view["submit_blockers"]
-        )
-        harness.app.state.workspace_models(Role.CRITIC).extend(
-            [
-                [
-                    function_call(
-                        "design_fix_check",
-                        {
-                            "item_id": "critic:1",
-                            "resolved": False,
-                            "because": "Income is still read.",
-                        },
-                        call_id="v1",
-                    )
-                ],
-                [assistant_message("Checked.")],
-                [
-                    function_call(
-                        "design_fix_check",
-                        {"item_id": "critic:1", "resolved": True, "because": "Income is out."},
-                        call_id="v2",
-                    )
-                ],
-                [assistant_message("Checked.")],
-            ]
-        )
-        no = await client.post(f"{url}/critique/verify", headers=s.headers)
-        assert no.status_code == 200, no.text
-        assert any(
-            p["field"] == "critic:1" and "does not yet fix" in p["message"]
-            for p in no.json()["data"]["submit_blockers"]
-        )
-        yes = await client.post(f"{url}/critique/verify", headers=s.headers)
-        assert not any(p["field"] == "critic:1" for p in yes.json()["data"]["submit_blockers"])
-        # settled on this plan with this answer: the critic, with no reply left, is not asked again
-        again = await client.post(f"{url}/critique/verify", headers=s.headers)
-        assert again.status_code == 200, again.text
-        assert not any(p["field"] == "critic:1" for p in again.json()["data"]["submit_blockers"])
-
-
-async def test_a_repair_no_reviewer_could_read_is_a_named_limit(harness: Harness, monkeypatch):
-    """The reviewer confirmed or never read a repair, then its model did not answer: nobody could
-    settle the point, and the plan could not be locked."""
-    unread = "Nobody independent checked this repair"
-    monkeypatch.setattr("management.workspace.design.critic.fails", lambda *_: True)
+async def test_a_rule_code_finds_broken_holds_the_plan_until_the_plan_changes(
+    harness: Harness, monkeypatch
+):
+    broken = [True]
+    monkeypatch.setattr("logos_design.critique.fails", lambda *_: broken[0])
     async with harness.client() as client:
         s = await study(harness, client)
         _, _, url, _ = await _decided(harness, client, s)
-        note = {"ref": "REFORMS 6a", "text": "Income leaks.", "verdict": "fix",
-                "level_one": "no_leaking_columns"}  # fmt: skip
+        note = _point("The income column may be filled in after the call.",
+                      rule="no_leaking_columns")  # fmt: skip
         critic = await _critic(harness, s, [
-            [function_call("design_critique_note", note, call_id="n1")],
+            [function_call("review_point", note, call_id="n1")],
             [assistant_message("Noted.")],
         ])  # fmt: skip
+        done = await client.post(f"{url}/critique", headers=s.headers)
+        view = done.json()["data"]
+        (item,) = _critic_items(view)
+        answer_url = f"{url}/critique/{item['id']}"
 
         def stops(view):
-            return [p for p in view["submit_blockers"] if p["field"] == "critic:1"]
+            return [p for p in view["submit_blockers"] if p["field"] == item["id"]]
 
-        async def checked(*codes):
-            for code in codes:
-                done = await client.post(f"{url}/critique/verify", headers=s.headers)
-                assert done.status_code == code, done.text
-            return done.json()["data"]
-
-        async def decided(view, **changes):
-            made = await client.put(
-                f"{url}/decisions", headers=s.headers,
-                json={"decisions": {**DECISIONS, **changes}, "base_seq": view["base_seq"]},
+        async def answered(resolution, view):
+            return await client.put(
+                answer_url, headers=s.headers,
+                json={"resolution": resolution, "reason": "It is out.",
+                      "base_seq": view["base_seq"]},
             )  # fmt: skip
-            assert made.status_code == 200, made.text
-            return made.json()["data"]
 
-        view = (await client.post(f"{url}/critique", headers=s.headers)).json()["data"]
-        fixed = await client.put(
-            f"{url}/critique/critic:1", headers=s.headers,
-            json={"resolution": "fixed", "reason": "It is out.", "base_seq": view["base_seq"]},
-        )  # fmt: skip
-        assert stops(fixed.json()["data"])
-        view = await checked(503, 200)
-        assert not stops(view) and any(x.startswith(f"{unread}: Income") for x in view["limits"])
-        # one the reviewer read in this very plan and found not repaired still stops it
+        assert item["blocking"] is True and stops(view)[0]["code"] == "CRITIQUE_BLOCKING"
+        limit = await answered("limit", view)
+        assert limit.status_code == 422 and limit.json()["error"]["reason"] == "CRITIQUE_BLOCKING"
+        # a word for a repair lifts nothing; the plan does, as code reads it
+        said = await answered("fixed", view)
+        assert said.status_code == 200 and stops(said.json()["data"])
+        broken[0] = False
+        view = (await client.get(url)).json()["data"]
+        assert not stops(view)
+        assert any("nobody checked it again" in x for x in view["limits"])
+        # the reviewer reads the answer once; settled, it is not asked again
         critic.extend([
-            [function_call("design_fix_check", {"item_id": "critic:1", "resolved": False,
-                                                "because": "Still read."}, call_id="v1")],
+            [function_call("review_close", {"point": item["id"], "because": "Income is out."},
+                           call_id="v1")],
             [assistant_message("Checked.")],
         ])  # fmt: skip
-        view = await checked(200)
-        assert "does not yet fix" in stops(view)[0]["message"]
-        view = await checked(503, 200)
-        assert "does not yet fix" in stops(view)[0]["message"]
-        # the main number changes while the reviewer is away: its repair was not read either
-        features = [f for f in view["protocol"]["features"] if f != "income"]
-        await decided(view, features=features)
-        view = await checked(503, 200)
-        assert not any(p["code"] == "REVIEW_STALE" for p in view["submit_blockers"])
-        assert not stops(view)
-        assert any(x.startswith(f"{unread}, and the reviewer had found") for x in view["limits"])
+        for _ in range(2):
+            read = await client.post(f"{url}/critique", headers=s.headers)
+            assert read.status_code == 200, read.text
+        view = read.json()["data"]
+        assert _critic_items(view)[0]["closed"] is True and len(critic.calls) == 4
+        assert not any("income column" in x for x in view["limits"])
 
 
 async def test_a_change_of_the_main_number_is_read_again_and_no_other(
     harness: Harness, monkeypatch
 ):
-    monkeypatch.setattr("management.workspace.design.critic.fails", lambda *_: True)
+    monkeypatch.setattr("logos_design.critique.fails", lambda *_: True)
     async with harness.client() as client:
         s = await study(harness, client)
         _, design_ws, url, _ = await _decided(harness, client, s)
@@ -1261,35 +1177,21 @@ async def test_a_change_of_the_main_number_is_read_again_and_no_other(
         s.model.extend([[assistant_message("Recorded in conversation.")]])
         sess = await agent_session(client, s, design_ws["id"])
         await turn(harness, client, s, design_ws["id"], sess["id"], marker)
-        note = {"ref": "SAP", "text": "Check calibration.", "verdict": "limit"}
-        blocker = {
-            **note,
-            "text": "Keep each unit in one fold.",
-            "verdict": "fix",
-            "level_one": "units_whole",
-        }
+        note = _point("Check calibration.", evidence=["SAP"], level="minor")
+        blocker = _point("Keep each unit in one fold.", evidence=["SAP"], rule="units_whole")
         critic = await _critic(harness, s, [
             [
-                function_call("design_critique_note", note, call_id="first"),
-                function_call("design_critique_note", blocker, call_id="blocker"),
+                function_call("review_point", note, call_id="first"),
+                function_call("review_point", blocker, call_id="blocker"),
             ],
             [assistant_message("One limitation.")],
-            [
-                function_call("design_fix_check", {"item_id": "critic:1", "resolved": True,
-                                                   "because": "It is calibrated."}, call_id="c1"),
-                function_call("design_critique_note", {
-                    **blocker, "text": "City is filled in after the call.",
-                    "level_one": "no_leaking_columns",
-                }, call_id="leak"),
-            ],
-            [assistant_message("The change lets a column leak.")],
         ])  # fmt: skip
         first = await client.post(f"{url}/critique", headers=s.headers)
         assert first.status_code == 200, first.text
         view = first.json()["data"]
         (skill,) = view["critique"]["skills"]["critic"]
         assert skill["name"] == "design-review"
-        assert [c.name for c in critic.calls[0].tools] == ["design_critique_note"]
+        assert [c.name for c in critic.calls[0].tools] == ["review_point"]
         assert marker not in str(critic.calls[0].input)
         assert "Platform design review guidance" in critic.calls[0].system_instructions
         rows = await records(harness, design_ws["id"])
@@ -1362,10 +1264,20 @@ async def test_a_change_of_the_main_number_is_read_again_and_no_other(
         submit = await client.post(f"{url}/submit", headers=s.headers)
         assert submit.status_code == 409
         assert any(x["field"] == "REVIEW_STALE" for x in submit.json()["error"]["details"])
+        critic.extend([
+            [
+                function_call("review_close", {"point": first_item["id"],
+                                               "because": "It is calibrated."}, call_id="c1"),
+                function_call("review_point", _point(
+                    "City is filled in after the call.", rule="no_leaking_columns",
+                ), call_id="leak"),
+            ],
+            [assistant_message("The change lets a column leak.")],
+        ])  # fmt: skip
         latest = await client.post(f"{url}/critique", headers=s.headers)
         assert latest.status_code == 200, latest.text
         told = str(critic.calls[2].input)
-        assert "The difference in the main part" in told and "columns read" in told
+        assert "changed" in told and "columns read" in told
         view = latest.json()["data"]
         # each note says beside it what code's own check found
         items = {i["text"].split(" (Code's")[0]: i for i in view["protocol"]["critique"]["items"]}
@@ -1504,9 +1416,9 @@ async def test_the_assistant_answers_a_note_of_the_critique_in_its_own_name(
             s,
             design_ws,
             sess,
-            function_call("design_draft_answer", {"design_id": design_id, "answers": [
-                {"item_id": item, "resolution": "limit", "answer_text": reason},
-                {"item_id": "none", "resolution": "fixed", "answer_text": "at step 2"},
+            function_call("answer_review", {"on": design_id, "answers": [
+                {"point": item, "answer": "limit", "reason": reason},
+                {"point": "none", "answer": "fixed", "reason": "at step 2"},
             ]}, call_id="d1"),
         )  # fmt: skip
         done = _finished(await records(harness, design_ws["id"]))
@@ -1522,49 +1434,6 @@ async def test_the_assistant_answers_a_note_of_the_critique_in_its_own_name(
         assert answered.payload["set_by"] == "agent" and answered.actor_kind == "agent"
 
 
-async def test_the_reviewer_reads_the_assistants_fix_of_a_note_that_blocks(
-    harness: Harness, monkeypatch
-):
-    """The assistant says where the plan settles a blocking note; only the reviewer lifts it. No
-    route of the researcher's stands between the two."""
-    from management.workspace.design.toolkit import design_toolkit
-
-    monkeypatch.setattr("management.workspace.design.critic.fails", lambda *_: True)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        _, design_ws, url, _ = await _decided(harness, client, s)
-        design_id = url.rsplit("/", 1)[1]
-        note = {"ref": "REFORMS 6a", "text": "Income may be filled in after the call.",
-                "verdict": "fix", "level_one": "no_leaking_columns"}  # fmt: skip
-        await _critic(harness, s, [
-            [function_call("design_critique_note", note, call_id="n1")],
-            [assistant_message("Noted.")],
-        ])  # fmt: skip
-        await client.post(f"{url}/critique", headers=s.headers)
-        harness.app.state.workspace_toolkits = {"design": design_toolkit}
-        sess = await agent_session(client, s, design_ws["id"])
-
-        async def blocked() -> bool:
-            view = (await client.get(url)).json()["data"]
-            return any(p["field"] == "critic:1" or p["code"] == "CRITIQUE_BLOCKING"
-                       for p in view["submit_blockers"])  # fmt: skip
-
-        for at, resolved in enumerate((False, True)):
-            harness.app.state.workspace_models(Role.CRITIC).extend([
-                [function_call("design_fix_check", {
-                    "item_id": "critic:1", "resolved": resolved, "because": "Read in the plan.",
-                }, call_id=f"v{at}")],
-                [assistant_message("Checked.")],
-            ])  # fmt: skip
-            await _say(harness, client, s, design_ws, sess, function_call(
-                "design_draft_answer", {"design_id": design_id, "answers": [
-                    {"item_id": "critic:1", "resolution": "fixed",
-                     "answer_text": "The plan reads income as recorded before the call."},
-                ]}, call_id=f"d{at}"),
-                function_call("design_critique", {}, call_id=f"c{at}"))  # fmt: skip
-            assert await blocked() is not resolved
-
-
 async def test_an_answer_to_a_point_that_blocks_nothing_opens_no_reading(harness: Harness):
     """Each answer sent the reviewer over the whole plan again. The next review reads them all."""
     from management.workspace.design.toolkit import design_toolkit
@@ -1573,35 +1442,35 @@ async def test_an_answer_to_a_point_that_blocks_nothing_opens_no_reading(harness
         s = await study(harness, client)
         _, design_ws, url, _ = await _decided(harness, client, s)
         design_id = url.rsplit("/", 1)[1]
-        notes = [{"ref": "SAP 12", "text": f"Point {i}.", "verdict": "fix"} for i in (1, 2)]
+        notes = [_point(f"Problem {i}.", evidence=["SAP 12"]) for i in "ab"]
         await _critic(harness, s, [
-            [function_call("design_critique_note", n, call_id=f"n{i}") for i, n in
+            [function_call("review_point", n, call_id=f"n{i}") for i, n in
              enumerate(notes)],
             [assistant_message("Noted.")],
         ])  # fmt: skip
-        await client.post(f"{url}/critique", headers=s.headers)
+        view = (await client.post(f"{url}/critique", headers=s.headers)).json()["data"]
+        ids = [i["id"] for i in _critic_items(view)]
         critic = harness.app.state.workspace_models(Role.CRITIC)
         read = len(critic.calls)
         harness.app.state.workspace_toolkits = {"design": design_toolkit}
         sess = await agent_session(client, s, design_ws["id"])
-        for i in (1, 2):
+        for i, point in enumerate(ids):
             await _say(harness, client, s, design_ws, sess, function_call(
-                "design_draft_answer", {"design_id": design_id, "answers": [
-                    {"item_id": f"critic:{i}", "resolution": "fixed", "answer_text": "Added."},
+                "answer_review", {"on": design_id, "answers": [
+                    {"point": point, "answer": "fixed", "reason": "Added."},
                 ]}, call_id=f"d{i}"))  # fmt: skip
         assert len(critic.calls) == read
         critic.extend([
-            [function_call("design_fix_check", {
-                "item_id": f"critic:{i}", "resolved": True, "because": "Read in the plan.",
-            }, call_id=f"v{i}") for i in (1, 2)],
+            [function_call("review_close", {"point": point, "because": "Read in the plan."},
+                           call_id=f"v{i}") for i, point in enumerate(ids)],
             [assistant_message("Checked.")],
         ])  # fmt: skip
         for i in (1, 2):  # the second time nothing is left to read
             await _say(harness, client, s, design_ws, sess, function_call(
                 "design_critique", {"design_id": design_id}, call_id=f"r{i}"))  # fmt: skip
         assert len(critic.calls) == read + 2
-        items = (await client.get(url)).json()["data"]["protocol"]["critique"]["items"]
-        assert {i["resolution"] for i in items if i["source"] == "critic"} == {"fixed"}
+        found = _critic_items((await client.get(url)).json()["data"])
+        assert {(i["resolution"], i["closed"]) for i in found} == {("fixed", True)}
 
 
 SCREEN = {
