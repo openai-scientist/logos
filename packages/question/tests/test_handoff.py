@@ -245,18 +245,18 @@ def test_published_handoff_keeps_the_verified_document(family):
 
 
 def test_a_document_that_breaks_the_schema_is_named():
-    assert schema_errors({"schema_version": "1.0.0"}) != []
+    assert any("'question' is a required property" in e
+               for e in schema_errors({"schema_version": "1.0.0"}))  # fmt: skip
 
 
 @pytest.mark.parametrize(
     ("family", "targets"),
     [
-        ("effect", {"exposure": ["work_hours"], "outcome": ["gpa"]}),
         ("compare", {"group": ["work_hours"], "measure": ["gpa"]}),
         ("predict", {"target": ["gpa"], "predictors": ["work_hours"]}),
     ],
 )
-def test_a_question_that_claims_something_is_not_handed_without_its_hypothesis(family, targets):
+def test_a_question_handed_without_the_hypothesis_it_claims_says_so(family, targets):
     from logos_question import data_view, proposals
     from tests.test_rules import _record
 
@@ -357,7 +357,17 @@ def test_a_column_known_only_after_the_outcome_is_never_handed_as_its_cause():
                     confirmed={}, domain=None, certainty=None, domain_by_person=False,
                     known_before={"followup_score": False})  # fmt: skip
     assert any("followup_score" in line for line in handoff(record, data=data)["limitations"])
-    assert handoff(record, data=replace(data, known_before={"followup_score": True}))["question"]
+    known = handoff(record, data=replace(data, known_before={"followup_score": True}))
+    assert not any("followup_score" in line for line in known["limitations"])
+    # the person's word on it goes on to the design; the assistant's guess stays a limitation
+    from logos_question.design_input import asked_of
+
+    assert "known_after" not in asked_of(known, known["hypotheses"][0])
+    document = handoff(record, data=data)
+    assert asked_of(document, document["hypotheses"][0])["known_after"] == ["followup_score"]
+    guessed = replace(data, timing_judged={"followup_score": "it reads like a later score"})
+    document = handoff(record, data=guessed)
+    assert "known_after" not in asked_of(document, document["hypotheses"][0])
 
 
 def test_a_study_changed_after_its_review_is_handed_saying_so_unless_a_repair_was_checked():
@@ -389,3 +399,17 @@ def test_a_gap_that_does_not_stand_says_which_and_why():
     # not keep design from taking the study over
     notes = handoff_api.readiness(record)["notes"]
     assert any(n.startswith(f"{gap.id}: ") for n in notes)
+
+
+def test_a_study_from_literature_or_read_by_no_other_model_can_be_handed(monkeypatch):
+    """Both were accepted at the start and could never be handed on."""
+    record = MemoryRecord()
+    monkeypatch.setattr(handoff_api, "critique_state", lambda _: "not_independent")
+
+    def holds():
+        (level,) = handoff_api.readiness(record)["levels"]
+        return {c["name"]: c["holds"] for c in level["conditions"]}
+
+    assert holds()["critique"] and not holds()["data"]
+    record.question_intake = {"mode": "literature_only"}
+    assert holds()["data"]

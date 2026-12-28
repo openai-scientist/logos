@@ -17,7 +17,7 @@ from uuid import UUID
 from logos_agent import Role
 from sqlalchemy import select
 
-from management.workspace import kinds, runs
+from management.workspace import kinds, requests, runs
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import study_reads
 
@@ -26,7 +26,7 @@ LONG = timedelta(minutes=3)
 KINDS = (
     "turn.started", "turn.finished", "tool.started", "tool.finished", "message.done",
     "approval.requested", "approval.decided", "job.queued", "job.finished", "job.failed",
-    "request.sent", "request.answered", "ask.deferred", "ask.resolved",
+    "ask.deferred", "ask.resolved",
 )  # fmt: skip
 QUESTION_MARKS = ("?", "？", "؟")
 
@@ -223,20 +223,12 @@ def after(phases: Sequence[Mapping[str, Any]]) -> str | None:
     return None  # the name of a phase says nothing to the person
 
 
-async def _elsewhere(app_state, db, rows: Sequence[Any], then: str | None) -> Stand | None:
+async def _elsewhere(app_state, db, workspace_id: UUID, then: str | None) -> Stand | None:
     """A request another Workspace has not answered: it works on it, or holds a card of its own."""
-    sent: dict[str, tuple[Any, str]] = {}
-    for r in rows:
-        if r.kind == "request.sent":
-            refs = r.refs or []
-            made = next((x["id"] for x in refs if x["kind"] != "workspace"), None)
-            to = next((x["id"] for x in refs if x["kind"] == "workspace"), None)
-            if made and to:
-                sent[made] = (r, to)
-        elif r.kind == "request.answered":
-            sent.pop(str(r.payload.get("request_id")), None)
-    for row, to in sent.values():
-        target = await db.get(Workspace, UUID(to))
+    for asked in (await requests.sent_by(db, workspace_id)).values():
+        if asked.state != "waiting" or asked.workspace_id is None:
+            continue
+        target = await db.get(Workspace, UUID(asked.workspace_id))
         if target is None or await runs.open_run(db, target.id) is None:
             continue
         theirs = await _sessions(app_state, db, target.id)
@@ -245,8 +237,10 @@ async def _elsewhere(app_state, db, rows: Sequence[Any], then: str | None) -> St
             held.what = f"in the {name} step, {held.what}"
             return held
         if any(s.status == "running" for s in theirs):
-            return Stand("me", f"The {name} step is answering what I asked it", since=_at(row),
-                         next=then, why="this step cannot go on without it")  # fmt: skip
+            return Stand(
+                "me", f"The {name} step is answering what I asked it", since=_at(asked.first),
+                next=then, why="this step cannot go on without it",
+            )  # fmt: skip
     return None
 
 
@@ -284,6 +278,17 @@ async def _rows(db, workspace_id: UUID) -> list[StudyRecord]:
     return list(found)[::-1]
 
 
+def on_ended(run: Mapping[str, Any]) -> Stand:
+    """The last Run of the Workspace is over: only a completed one has done its work."""
+    if run["status"] == "completed":
+        return Stand("nobody", "Nothing is waited for: the work here is done")
+    why = str(run.get("reason") or "").rstrip(".")
+    return Stand(
+        "nobody", f"The work here {runs.ENDED_TEXT[run['status']]} before it was done"
+        + (f" ({why})" if why else ""), next="a message starts it again",
+    )  # fmt: skip
+
+
 async def stands(
     app_state, workspace: Workspace, phases: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
@@ -315,7 +320,7 @@ async def stands(
         if found is None:
             of_it = await runs.runs_of(db, workspace.id)
             if of_it and of_it[-1].finished is not None:
-                found = Stand("nobody", "Nothing is waited for: the work here is done")
+                found = on_ended(of_it[-1].finished.payload["data"])
         if found is None:
             found = (
                 on_cut(
@@ -325,7 +330,7 @@ async def stands(
                     goes_on=workspace.id in continuity.going_on,
                     why=continuity.stopped_by.get(workspace.id),
                 )  # fmt: skip
-                or await _elsewhere(app_state, db, rows, then)
+                or await _elsewhere(app_state, db, workspace.id, then)
                 or on_words(rows, sessions, then)
             )
     return found.item(now)

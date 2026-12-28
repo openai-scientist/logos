@@ -31,6 +31,10 @@ TEXTS: dict[str, str] = {
         "flagged small."
     ),
     "flag.small": "Groups with fewer rows than the disclosure minimum: {groups}.",
+    "flag.small_left_out": (
+        "Groups with fewer rows than the disclosure minimum, left out of the table and the "
+        "chart: {groups}."
+    ),
     "flag.n_disagrees": (
         "The n the code wrote is not the number of rows counted again behind each group."
     ),
@@ -124,7 +128,7 @@ def _effect_text(effect: Mapping[str, Any]) -> str:
 
 
 def _flag_params(flag: str, reading: Mapping[str, Any]) -> dict[str, Any]:
-    if flag == "small":
+    if flag in ("small", "small_left_out"):
         return {"groups": list(reading.get("small") or [])}
     return {}
 

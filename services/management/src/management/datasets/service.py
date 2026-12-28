@@ -47,7 +47,7 @@ from management.datasets.dataset_ingest import (
     store_csv,
     store_file,
 )
-from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.models import SEALED_POSITIONS, Dataset, DatasetVersion
 from management.datasets.preview import PERSONAL_SCAN_ROWS, personal_values, read_rows
 from management.datasets.schemas import (
     ApprovalPerson,
@@ -89,6 +89,15 @@ async def require_dataset_reader(
     return rights
 
 
+def _source_shown(details: dict[str, Any]) -> dict[str, Any]:
+    """Without the texts an Intake names for the checks, which are cells of the data, and without
+    which rows are kept aside, which only code reads."""
+    shown = {k: v for k, v in details.items() if k != "unreadable_texts"}
+    if part := shown.get("seal_part"):
+        shown["seal_part"] = {k: v for k, v in part.items() if k != SEALED_POSITIONS}
+    return shown
+
+
 def _version_item(version: DatasetVersion) -> DatasetVersionItem:
     return DatasetVersionItem(
         id=str(version.id),
@@ -104,9 +113,7 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         row_count=version.row_count,
         column_names=version.column_names,
         source_type=version.source_type,
-        # the texts an Intake names for the checks are cells of the data
-        source=version.source_details
-        and {k: v for k, v in version.source_details.items() if k != "unreadable_texts"},
+        source=version.source_details and _source_shown(version.source_details),
         sheet=version.sheet or "",
         exceptions=version.exceptions or {},
         created_by_user_id=str(version.created_by_user_id),

@@ -95,6 +95,18 @@ def test_a_code_kept_as_a_signal_still_asks_how_it_is_represented(tmp_path):
             cleaning.reject(step.id, "ana", "the wrong value")
 
 
+def test_a_code_nobody_weighed_is_still_work_at_the_handoff_until_a_reason_keeps_it(tmp_path):
+    cleaning = _fresh(tmp_path)
+    (code,) = [f for f in cleaning.findings() if f.kind == "end_code"]
+
+    def asked(phase: str) -> bool:
+        return any(i.get("finding") == code.id for i in worklist.worklist(cleaning, phase, []))
+
+    assert asked("treat") and asked("handoff")
+    cleaning.keep_as_is(code.id, "999 is a real count here", "agent:a")
+    assert not asked("handoff")
+
+
 def test_a_first_look_at_the_raw_rows_does_not_stand_for_the_wide_look_at_the_cleaned(tmp_path):
     """A live run wrote the raw gap of its groups down before any cleaning; exploration then no
     longer asked for the other directions, and handed one pattern on."""

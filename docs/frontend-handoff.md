@@ -189,20 +189,6 @@ decision for `one client` produced `approval.decided` with `decision: "approved"
 Data-change previews, independent critic results and phase changes above are source-derived,
 not observed in this particular run; actual local-stack model execution was not performed.
 
-## Handoff defects fixed at the source
-
-| Where | Field | Meaning |
-|---|---|---|
-| Dataset split | `n_reserve` | Rows held in reserve. Absent when 0. Exploration, confirmation and reserve add up to the rows. |
-| Research ledger and decisions | kind `relative_time`, subject `<column>@<reference>` | The order the researcher typed: `before`, `concurrent`, `after` or `unknown`. |
-| Experiment result, protocol specification | `document_artifact_id` | The locked plan document `exp_plan.md`, listed in `artifacts` with kind `protocol`. |
-| Plan document | "(computed after the lock)" | Stands where a number is not computed yet. No raw `{{ref:...}}` mark. |
-| Design diagnosis, `power` | `label`, `label_rule` | `adequate`, `marginal` or `low`, with the rule. |
-| Design diagnosis, `null` | `label`, `label_rule` | `calibrated`, `above_level` or `below_level`, with the rule. |
-| Evidence bundle | `claim_rejections` | Claims the researcher rejected, with their words; `accepted` is false. Not counted in `claim_acceptances`. |
-| Experiment result, verdict | `claim_acceptance` | A rejection shows `accepted: false`, `by: "user"` and the researcher's words. |
-| Stated limits | `item: "unseal"` | The researcher did not open the results and typed why. |
-
 ## Ask Data Formulator (data Workspace)
 
 `POST /projects/{project_id}/workspaces/{workspace_id}/data/ask`, body `{"question": "..."}`
@@ -356,24 +342,6 @@ Errors: 404 `NOT_FOUND` (session, step or version not in this project), 403, 409
 (more than five or repeated versions; a version not stored on the platform: 422
 `PLATFORM_STORAGE_REQUIRED`), 503 `FORMULATOR_OFF`.
 
-## Explore model (admin, Models & Providers)
-
-Data Formulator (project Explore and the workspace ask) has its own model connection, the role
-`explore`, shown next to "Stage model" and "Review model". Its usage and rate limits are apart from
-the research stages. Same routes and shapes as `stage` / `review` (platform admin; PUT and POST need
-the CSRF header and a recent sign-in):
-
-| Route | Notes |
-| --- | --- |
-| `GET /api/v1/admin/models` | `{stage, review, explore}`, each a profile or `null` (`explore: null` = not configured; the other two are unchanged). |
-| `PUT /api/v1/admin/models/explore` | Body `{provider: "openai_compatible", base_url, model, api_key?, extra?}`; answers the profile (`provider, base_url, model, extra, has_api_key, credential_version, credential_state, updated_at`). A new `api_key` is a new key version. `explore` may use the same model as stage or review (no "must differ" rule). |
-| `POST /api/v1/admin/models/explore/test` | Body `{base_url?, model?, api_key?}`; answers `{ok, latency_ms, message}`. |
-| `GET /api/v1/admin/models/explore/credentials`, `POST .../explore/credentials/revoke` | Key history (no values) and revoke. |
-
-Project Explore and the Workspace ask (its model gateway calls too) use this model when it is saved
-(with a key in force); otherwise they fall back to the server's data-agent model, then the stage
-model.
-
 ## Workspaces, Runs and links (new routes)
 
 All under `/api/v1/projects/{project_id}`. Reading needs the project; writing needs a member who
@@ -401,9 +369,25 @@ contributes. Every answer has the usual `{success, data}` envelope.
 | Start a Run (preview) | `POST /workspaces/{w}/runs/preview`, same body as starting; writes nothing |
 | Start a Run | `POST /workspaces/{w}/runs` |
 | Finish a Run | `POST /workspaces/{w}/runs/{run_id}/finish` `{status, reason}`; `reason` is required unless `completed` |
+| The page a study ends with | `GET /workspaces/{w}/runs/{run_id}/closing` (see below) |
 | PM inbox | `GET /links?for_me=decide` (submitted requests, managers only) |
 | My answers to give | `GET /links?for_me=answer` (my approved requests) |
 | One link | `GET /links/{id}`: every version of it, each item's `current_status` |
+
+### Stop here: the page a study ends with
+
+A person may finish a Run as `stopped` in any phase of any Workspace; an open card does not hold it,
+only a turn that is running does (409 `RUN_BUSY`, whose message says how to clear it). A turn that
+died no longer counts as running. Offer "stop here" at every phase, and show the page before
+(`kept: false`, as it stands now) and after (`kept: true`, frozen when the Run ended).
+
+`{question, answered, answer, why_not_answered, level, numbers[], person_says[], other_looks[],
+not_done[], could_change_it[], run, kept}`. Show `answer` first and whole, with `level` beside it:
+it already says when it is a first look or "Not answered yet". `numbers[]` hold `estimate`, `low`,
+`high`, `unit`, `size_that_matters` and `source` (`stage`, `analysis`, `where`, `run`).
+`person_says[]` (`what`: `conclusion` or `reason to stop`) are the person's own words: quote them,
+apart from what the record shows. `other_looks[]` are runs that may say otherwise. Only the person
+ends a Run: the assistant offers, and has no tool for it.
 
 ### Starting a Run
 
@@ -490,7 +474,10 @@ REVIEW_UNCHANGED`; a spent budget answers `409 REVIEW_LIMIT`. Both say what to d
 is published one way only: `POST /workspaces/{w}/runs/{run_id}/finish` with
 `status: "completed"`. `POST /question/handoff` is gone; `GET /question/handoff` still previews the
 document. A review that is `not_independent` (no critic model, or the assistant's own) lets the
-Run complete, carried as a limitation.
+Run complete, carried as a limitation. A review that fails twice in a row, in Data or in Question,
+reads `state: "unavailable"`: it holds nothing more, the version or the package goes out, and it
+carries "no independent review" among its limitations. A first failure (`failed`) can be started
+again. Both come from the record, so a restart changes neither.
 
 The review is blind first: the critic reads the brief, the documents and its own literature
 searches, and its analysis is committed as a `question.blindreview` object before it reads the
@@ -517,6 +504,12 @@ complete with `handoff: true` and `revision`; the publication route still works 
 - Use `outputs.products[]` for the versioned handoff reference and hash in both workspaces. Data Workspace additionally returns `outputs.published_datasets`. Retry the same completion request to read the saved result. Use the existing Link action to send the finished product for approval.
 
 ### Question Workspace literature
+
+When a new Data link is accepted, the Run it starts goes on with the papers, the protocol, the
+screening and the purpose of the work before. `/question/progress` `data.look_again` (optional)
+lists the questions and hypotheses made on the data before, each `{id, kind, text}`: show them as
+"to be looked at again on the new data", never as the current question. With `public_sources`
+`selected_only` no earlier paper goes on.
 
 Every paper a search finds is kept on the record (`question.searchrun` `records`) and has a
 status: `included`, `excluded` or `not_screened`. The Literature phase's `prisma` adds
@@ -553,6 +546,8 @@ A cell holds:
   code wrote matches the rows counted again) and `limits`.
 - `reading`: `summary` `{key, params, text}`, `flags` and `flag_notes[]` `{key, params, text}`,
   `small` (small groups), `x`, `y`, `n_column`.
+  The flag `small_left_out`: groups below the data record's smallest count are named in `small`, and
+  their rows are in neither `rows` nor `chart`.
 - `chart` (Vega-Lite) and `chart_problems` (empty when the chart keeps the honesty rules).
 - `model_saw`, `usage` (model calls and tokens of this question). The dialog with the model
   stays on the record for follow-ups and is not sent.
@@ -717,7 +712,9 @@ answer it as a limit with the reason (`why_not` given at input answers it alread
 
 `GET /workspaces/{w}/phases` adds `waiting`, for every kind: `{on, line, what, why, next, since,
 long, answer[]}`. `on` is `you`, `me` (the assistant or the platform) or `nobody`. Show `line` as it
-is, above the conversation; code writes it from the record. `long` is true once the work took three
+is, above the conversation; code writes it from the record. With a plan submitted, it is the project manager who
+approves it or returns it (`on: you`, part `lock`); "read the plan, then lock it" is said only when
+the lock would be accepted. `long` is true once the work took three
 minutes: `line` then says which work, why and what comes next. With `on: you`, each item of
 `answer` is something to act on, by its `by`:
 
@@ -734,6 +731,12 @@ A change of what the plan answers (its outcome, groups, population, level, size,
 declined one is not asked again until the researcher writes. `GET .../designs` adds `replaced_by`:
 an open draft a later package of its question took the place of; show it apart from the plan.
 
+### Newer data under a question
+
+When Data publishes a version after the one a Question reads, the Question gets one `data.newer`
+record: `summary` says what changed and that a new link takes it. Its assistant tells the
+researcher. The Question keeps the version it has until a person makes that link.
+
 ### One review of a plan, then only what changed
 
 `POST .../designs/{id}/critique` reads the whole plan the first time. After that it answers 200:
@@ -746,7 +749,28 @@ review; the plan's `limits` say the same ("Changed after the review: ..."). A po
 nothing and is not settled goes with the plan as a limit. Gone: 409 `CRITIQUE_BUDGET`,
 `NOTHING_CHANGED`, `NOTHING_TO_CHECK` and `DRY_RUN_BUDGET`: past the tries, `POST .../dry-run`
 starts and adds `note`. `ask_researcher` cards of Design may come with no `stop`, and with kind
-`fact`; `design_decide` may carry several `fields`.
+`fact`; `design_decide` may carry several `fields`. A review of a plan that fails answers 503 `CRITIC_UNAVAILABLE` and
+is kept (`design.critique_failed`); the second in a row answers 200 with `critique.independent:
+false`, and the plan can be locked with that limit. A later review takes its place. A question read
+by no other model, or from literature alone, can be handed on: its state says so.
+
+### What a plan says about its data, its size and its lock
+
+- A change of a locked plan, by the assistant or by the person, opens a new version: `status`
+  becomes `draft`, `versions[]` gains it (label `design_deviation`), and an `object.draft` record says
+  so in `summary`. The locked version stays the one Execution runs, and may still be handed on, until
+  the new one is approved. While nothing changed after the lock, the plan shown everywhere (the
+  design, the list, the comparison, the family and "why") is word for word the locked one.
+- `problems[]` with `blocking: false`, to show as notes: `SIZE_BEFORE_CORRECTION` (the size that
+  matters was set before the data were corrected and may be in another unit),
+  `POPULATION_NOT_APPLIED` (a condition on the rows the plan does not apply) and
+  `NO_STANDARD_ERROR` (rehearsal draws that gave no standard error; they are not misses).
+- Reading corrected data (`refresh`) answers 409 `INPUT_INCOMPLETE` when the values of the outcome
+  changed and nothing says which one is the event now.
+- `estimand.claim` may be `causal`: an effect question compares a column whose data source is
+  quoted as assigned at random. Such a plan has no `e_value`.
+- `forks[]` of a prediction may hold `with_open_timing` or `without_open_timing`: the models with, or
+  without, the columns nobody confirmed are known in time.
 
 ### What a newcomer reads on a repair, a size, a level and a final check
 
@@ -769,7 +793,9 @@ starts and adds `note`. `ask_researcher` cards of Design may come with no `stop`
 
 The stops `gap`, `theory` and `rivals` make no card: the assistant takes
 the option it recommends, the decision has `known: false` and `by` the assistant, and the handoff
-lists it among its `limitations`. A phase move waits only when it leaves a minimum condition open.
+lists it among its `limitations`. A phase move does not wait for an approval, and it may pass over
+phases: `over` maps each phase passed over to why, and `carried_over` lists their open conditions,
+carried as limitations. Only an open condition of integrity holds a move.
 The preview of `question_request_choose` may hold `size` `{value, metric, source,
 stated_by_researcher}`, the smallest difference that matters, or null: show it on the same card as
 the question. When `stated_by_researcher` is false, label it the assistant's suggestion and say
@@ -862,6 +888,8 @@ outcome is recorded as `configuration.proposed`.
   `leak`; `problems[]`), `environment`, `seconds`, `at`.
 - A reading: `{design, member, part, key, item, level, reasons[], decision, why_no_conclusion}`.
   `level` is `confirmation`, `exploration` (a lead: say so) or `not_usable`; `reasons` say why.
+  A final check is an `exploration` when a second computation of it gave another answer, or when
+  half or more of the planned checks beside it contradict it; its numbers and conclusion stay.
   `decision`: `conclusion` (`better_meaningful`, `better_size_unclear`, `equivalent`, `worse`,
   `inconclusive`), `text`, `interval`, `estimate`, `p`, `p_adjusted`, `alpha`, `adjusted_by`,
   `read_with`. Show the interval beside the conclusion; the conclusion follows the adjusted tests.
@@ -890,6 +918,7 @@ outcome is recorded as `configuration.proposed`.
     `sample_size`, `leakage`, `plan_review`, `guidelines`.
   - `results[]`: each tested result with `estimate`, `low`, `high`, `conclusion`, `plan_says`
     (the plan's prepared sentence for it), `level` and `level_reasons`, `p`, `p_adjusted`,
+    `alpha` (only when the plan's level is not 0.05: `low` to `high` is the 1 - `alpha` interval),
     `units`, `fragile`, `sensitivity`. `loss_only` of a reading (`reading.readings[]`): no gain of
     the margin could exist on these rows, so show no power for a gain.
   - `coverage.runs[]` lists each locked run slot with `member`, `part`, `status` (`not_run`,
@@ -1078,7 +1107,8 @@ The first screen also has, by kind:
   `what_stops_the_next_level`, `failed`.
 - **Design**: `what_stops_the_next_level`, `designs`.
 - **Execution**: `answer` (one item per hypothesis: `answer`, `in_words`, `level`), `level`,
-  `beside_the_answer`. Show `in_words` next to `level`, always together.
+  `beside_the_answer`. Show `in_words` next to `level`, always together. The Workspace's `level` is
+  the weakest among the answers, not among every result behind them.
 - **Dataset**: `outcome` (the outcome in words, or what is held until it is opened),
   `usable_for_means` (the level in words), `limits_to_state` (what to say beside any use),
   `repairs` (what was repaired), `how_sound` (one line per side of quality: filled, valid,
@@ -1305,7 +1335,12 @@ Every field is additive and left out when it has nothing to say.
 | Where | Field | What it holds |
 | --- | --- | --- |
 | a result item, and `contents.results[]` | `counted` | sentences on how the rows were counted: units that cross, blank unit ids, rows with no weight, rows both groups name. Show them beside the count of rows. |
-| `bend` of a result on an amount | `curve_p` | the p-value of "this is no straight line", of any shape; null when it was not tested. Below 0.05 with `clear` false, the relation is curved and two straight parts do not describe it: do not say "no relation". |
+| `bend` of a result on an amount | `curve_p` | the p-value of "this is no straight line", of any shape; null when it was not tested. Below the plan's level (`alpha`, 0.05 when left out) with `clear` false, the relation is curved and two straight parts do not describe it: do not say "no relation". |
+| `contents.results[]`, `contents.answers[].results[]` | `together` | `{low, high, alpha}`: the range widened for every result read with this one, which the answer is read on; print it beside `low` and `high`. |
+| `contents.designs[].rehearsed` | `meant` | how often the range may miss, when the plan set another level than 0.05. |
+| `contents.question.purpose`, `POST .../question/purpose` | `a_when`, `b_when` | the answers (`yes`, `more_unclear_size`, `no`, `inconclusive`, `not_answerable`) the person tied to action A and to action B. Left out while nobody tied them: show both actions and choose neither. |
+| a plan's `readings[].hypothesis` | `fits_side` | on the predicted side, while whether it reaches the size that matters stays open. Plans made before keep `fits`. |
+| the Execution analysis `effect` | `in_words` | the estimate, its range and the size that matters, in the unit of the report. |
 | `contents.designs[]` | `drawing` | one sentence: the data name weights, strata or clusters and this method does not follow them. Show it above the number. |
 | `decision.p`, `decision.p_adjusted` | `beyond_margin_worse` | the test that the difference lies beyond the size that matters on the worse side. Older readings lack it. |
 | a run's `flow[]` | step `weight_missing` | rows left out because they have no weight above zero |
@@ -1318,25 +1353,6 @@ Every field is additive and left out when it has nothing to say.
 - The leakage item `L3.2` can be `warn`: units that cross cannot all be kept whole by one split.
 - `verify.py` prints one sha256 as its last line. It is the package's own `sha256`: show that value
   near the download, so a reader can compare the two.
-
-## Frontend defects, not fixed here
-
-- It never calls the research package, report or export routes.
-- It renders the experiment result only in Writing.
-- It replaces images in markdown artifacts with their alternative text.
-- It derives power labels itself; read `power.label` and `power.label_rule`.
-- It counts claim acceptances instead of showing the sentence and any rejection.
-- It shows demo copy on any run and shows raw ids.
-
-## Status
-
-| Phase | Handoff | Adopted | Verified live in the frontend |
-|---|---|---|---|
-| 1. Handoff defects | written | no | no |
-| 2. Stage reports | written | no | no |
-| 3. Workspaces, Runs and links | written | no | no |
-| 4. Explore Workspace | written | no | no |
-| 5. Workspace results and Research Package | written | no | no |
 
 ### Project Explore: timing, cancellation and data preview
 

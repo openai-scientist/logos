@@ -62,6 +62,7 @@ from logos_question.objects import (
     SearchRun,
     Sesoi,
     Stance,
+    StudyAnswer,
 )
 from pydantic import BaseModel
 
@@ -224,7 +225,7 @@ async def _answer_holds(context, actor: Actor, items: list[Any]) -> None:
             result = await read(
                 ref, topic=item.get("topic"), query=item.get("query"), cursor=item.get("cursor", 0)
             )
-            if not result.refs or result.refs[0].get("kind") != "data.handoff":
+            if not result.refs or result.refs[0].get("kind") != objects.DATA_HANDOFF:
                 raise Refused("cite a project document or the pinned data publication")
             # what the critic was shown, and the publication itself (``topic="publication"``)
             pages = [result.data, (await read(ref, topic="publication", query=None, cursor=0)).data]
@@ -300,8 +301,15 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
             if record.facts is not None
             else ""
         )
+        again = (
+            "## Made on the data before this Run's\nThe literature read before goes on in this "
+            "Run. These do not: check each against the data now, and write it again, changed "
+            "where the data say so.\n" + "\n".join(f"- {x['kind']}: {x['text']}" for x in left)
+            if (left := record.look_again) and not any(record.items(Question))
+            else ""
+        )
         checks = await answer_check.open_text(app_state, workspace.id)
-        return "\n\n".join(p for p in (held, checks) if p) or None
+        return "\n\n".join(p for p in (held, again, checks) if p) or None
 
     return PhaseAccess(run, note=note)
 
@@ -1124,14 +1132,19 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record the purpose")
-    async def question_write_purpose(use: str, if_a: str, if_b: str, users: str = "") -> Result:
+    async def question_write_purpose(
+        use: str, if_a: str, if_b: str, users: str = "",
+        a_when: list[StudyAnswer] | None = None, b_when: list[StudyAnswer] | None = None,
+    ) -> Result:  # fmt: skip
         """Record, in the researcher's own words, what the answer is for (``use``, for ``users``)
         and what answer A and answer B each lead to. Their brief, what they told the data stage
         and their answer at the goal stop all count as said: write it as soon as one of them says
         it, without asking again; never invent it. When a tie or an undecided result is
         a likely answer, ask what they would do then and keep it in ``use``. Leave ``if_a`` or
         ``if_b`` blank while they have not said it, and fill it when they do. Same action
-        for A and B is kept and shown as a warning."""
+        for A and B is kept and shown as a warning. ``a_when`` and ``b_when``: the answers of
+        the study the researcher said lead to A and to B; the report then prints the action that
+        applies. Leave them out unless they said so: the report prints both actions then."""
 
         def write(r, _d):
             old = framing.purpose(r)
@@ -1139,14 +1152,21 @@ def question_toolkit(context) -> list[ToolSpec]:
                 not was or was == now
                 for was, now in ((old.use, use), (old.if_a, if_a), (old.if_b, if_b))
             )
-            if old is not None and not filled and any(
-                q.main and q.chosen_by for q in r.items(Question)
+            if (
+                old is not None
+                and not filled
+                and any(q.main and q.chosen_by for q in r.items(Question))
             ):
                 raise ValueError(
                     "the main question was chosen for the purpose on record: propose the change "
                     "with question_request_refocus"
                 )
-            return framing.write_purpose(r, use=use, if_a=if_a, if_b=if_b, users=users, by=by)
+            same = old is not None and (old.if_a, old.if_b) == (if_a, if_b)
+            return framing.write_purpose(
+                r, use=use, if_a=if_a, if_b=if_b, users=users, by=by,
+                a_when=a_when or (old.a_when if same else []),
+                b_when=b_when or (old.b_when if same else []),
+            )  # fmt: skip
 
         made, refs = await run(write)
         return Result(
@@ -2177,10 +2197,11 @@ def question_toolkit(context) -> list[ToolSpec]:
         question is chosen and its hypotheses drafted, it is on the candidates and hypotheses
         before they are fixed: a stronger lead, a missing rival, a test that cannot run as
         specified, evidence used beyond what it shows; a question challenged before the choice
-        is not reopened. Recheck each of these points on the data and answer it
-        (question_answer_challenge), and show the researcher the score table as the reviewer
-        gave it, with why, when you offer the hypotheses to choose from. Ask again after the
-        candidates or hypotheses changed, so the new versions are scored."""
+        is not reopened. Recheck its points of high severity on the data and answer each
+        (question_answer_challenge); the others travel as limitations. Show the researcher the
+        score table as the reviewer gave it, with why, when you offer the hypotheses to choose
+        from. Ask again after the candidates or hypotheses changed, so the new versions are
+        scored."""
         from management.core.errors import APIError
         from management.workspace.question import challenge
 
@@ -2204,16 +2225,17 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Answer a challenge")
     async def question_answer_challenge(answers: list[ChallengeAnswer]) -> Result:
-        """Answer the points of the latest challenge after rechecking them on the data, as many at
-        once as you have: each ``accepted`` once the work is changed for it (a new question
-        version, a hypothesis revised, a rival added), or ``rejected`` when the recheck shows it
-        does not hold; ``reason``: what the recheck found; ``evidence``: the ids read, among them
-        what the point rests on and, for an acceptance, the id of the work changed for it. A batch
-        that does not hold is refused whole. Once every point is answered, the reviewer rereads
-        each answer against the work as it now stands, at once, and the result says which points
-        it found resolved: change the work for one that is not and answer it again. One the work
-        cannot resolve with the data and tools at hand is left open with why; the researcher
-        decides, and it is carried as a limitation of the handoff."""
+        """Answer the points of the latest challenge that could change the answer (severity high;
+        any other is a limitation of the handoff unless you answer it) after rechecking them on
+        the data, as many at once as you have: each ``accepted`` once the work is changed for it
+        (a new question version, a hypothesis revised, a rival added), or ``rejected`` when the
+        recheck shows it does not hold; ``reason``: what the recheck found; ``evidence``: the ids
+        read, among them what the point rests on and, for an acceptance, the id of the work
+        changed for it. A batch that does not hold is refused whole. Once those are answered, the
+        reviewer rereads each answer against the work as it now stands, at once, and the result
+        says which points it found resolved: change the work for one that is not and answer it
+        again. One the work cannot resolve with the data and tools at hand is left open with why;
+        the researcher decides, and it is carried as a limitation of the handoff."""
         from logos_question import challenge as core
 
         from management.core.errors import APIError

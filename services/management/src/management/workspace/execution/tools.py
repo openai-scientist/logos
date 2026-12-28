@@ -277,7 +277,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
     )  # fmt: skip
     async def execution_reading(key: str = "") -> Result:
         """The family's reading once it is read: for each result (or the one ``key`` names), its
-        level and why, the rule it was read by, the estimate and its 95% interval, each test's
+        level and why, the rule it was read by, the estimate and its interval, each test's
         p-value before and after the family's adjustment, the conclusion, and the sensitivity at
         the margin. ``answers`` says, for each hypothesis, which of five answers the study
         gives (yes, more_unclear_size, no, inconclusive, not_answerable), why an open one is
@@ -328,8 +328,15 @@ def execution_toolkit(context) -> list[ToolSpec]:
     async def execution_run() -> Result:
         """Run again the designs whose run failed or was cut short (the platform started every
         one by itself): on the development rows and, once the researcher opened them, on the
-        sealed rows. A result already frozen is never run again."""
+        sealed rows. A result already frozen is never run again, and none is added once the family
+        was read: the reading is corrected for the results it had."""
         workspace, state = await _state()
+        if state.reading is not None:
+            raise Refused(
+                "the family was read, corrected for the results it had: a result added now would "
+                "not be part of it. Carry the missing one as a limitation, or have the plan "
+                "locked again as a new family"
+            )
         opened = state.seal is not None and state.family is not None and state.family.confirms
         started = []
         try:

@@ -8,16 +8,19 @@ recorded product, a computed result, or the researcher's own words, marked as su
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from logos_design.model import Protocol
+from logos_design.standard import coverage
 
+from logos_execution.answer import widened
+from logos_execution.decide import Decision
 from logos_execution.family import Reading
 from logos_execution.forks import ForkReading
 from logos_execution.label import Deviation
 from logos_execution.package import Product
-from logos_execution.page import STRENGTH, verdict
 from logos_execution.results import Arm
+from logos_execution.words import STRENGTH, Scale, verdict
 
 #: The reporting guideline a reader checks the report against, by kind of question.
 GUIDELINES: dict[str, list[str]] = {
@@ -33,6 +36,9 @@ GUIDELINES: dict[str, list[str]] = {
     "describe": ["STROBE (von Elm et al. 2007): an observational study"],
     "explore": ["STROBE (von Elm et al. 2007): an observational study, its analyses exploratory"],
 }
+
+#: a design whose unit is not known
+PLAIN = Scale({}, {})
 
 LEVEL_TEXT = {
     "confirmation": "confirmation",
@@ -99,7 +105,18 @@ TESTS = {
 }
 
 
-def _against(key: str, estimate: float, forks: list[ForkReading]) -> str | None:
+def _ran_with(d: Decision) -> dict:
+    """A decision as the words of a result read it."""
+    low, high = d.interval
+    return {"estimate": d.estimate, "low": low, "high": high, "alpha": d.alpha}
+
+
+def _scale(p: Protocol) -> Scale:
+    """The unit a locked plan alone gives its numbers: percentage points for a share."""
+    return PLAIN if p.estimand is None else Scale({"estimand": {"measure": p.estimand.measure}}, {})
+
+
+def _against(key: str, estimate: float, forks: list[ForkReading], s: Scale) -> str | None:
     """The locked analyses beside a result that conclude otherwise, with the furthest number: a
     reader who stops at the first number must meet it there."""
     beside = [f for f in forks if f"{f.design}/{f.part}/{f.key}" == key and f.holds is not None]
@@ -107,41 +124,38 @@ def _against(key: str, estimate: float, forks: list[ForkReading]) -> str | None:
     if not other:
         return None
     furthest = max(other, key=lambda f: abs(f.decision.estimate - estimate))
-    low, high = furthest.decision.interval
     return (
         f"**Do not read this number alone.** {len(other)} of the {len(beside)} analyses planned "
         f"beside it conclude otherwise; the furthest ({furthest.name}) gives "
-        f"{_number(furthest.decision.estimate)}, 95% interval {_number(low)} to {_number(high)}."
+        f"{s.result(_ran_with(furthest.decision))}."
     )
 
 
-def _answer(a: dict, p: Protocol, forks: list[ForkReading]) -> list[str]:
+def _answer(a: dict, p: Protocol, forks: list[ForkReading], s: Scale = PLAIN) -> list[str]:
     """What a reader came for, first: the claim, its answer in the words of the first page, the
     numbers it rests on and how far to trust it."""
     claim = (p.question.hypothesis or {}).get("statement") or p.question.text
     rows = {"sealed": "rows nobody had looked at", "development": "the development rows"}
     size = a["size_that_matters"]
-    bends = [r["bend"] for r in a["results"] if (r.get("bend") or {}).get("clear")]
     strength = f" ({STRENGTH[a['level']]})" if a["level"] in STRENGTH else ""
     out = [
         f"**{claim}**",
         "",
-        f"**{verdict(a, size, bends)}** Level: {a['level'] or 'none'}{strength}.",
+        f"**{verdict(a)}** Level: {a['level'] or 'none'}{strength}.",
     ]
     for r in a["results"]:
         if "estimate" not in r:
             continue
-        line = (
-            f"Evidence ({r['key']}): {_number(r['estimate'])}, 95% interval {_number(r['low'])} "
-            f"to {_number(r['high'])}, on {rows.get(a['part'], a['part'])}"
-        )
+        line = f"Evidence ({r['key']}): {s.result(r)}, on {rows.get(a['part'], a['part'])}"
+        if wide := r.get("together"):
+            line += f"; read together with other results, {s.range(wide)}"
         if size:
-            line += f"; the size that matters is {_number(size)}"
+            line += f"; the size that matters is {s.exact(size)}"
         out += ["", line + "."]
         if r.get("leans"):
             leans = "no" if r["leans"] == "no" else "yes"
             out[-1] += f" The estimate alone leans to {leans}: a lead to go by, not a conclusion."
-        if against := _against(r["key"], r["estimate"], forks):
+        if against := _against(r["key"], r["estimate"], forks, s):
             out += ["", against]
     if a["causes"]:
         out += ["", "Open because: "
@@ -159,6 +173,12 @@ def _tests(r: Reading) -> str:
         + (f" ({d.p_adjusted[k]:.2g})" if k in d.p_adjusted else "")
         for k, p in d.p.items()
     )
+
+
+def _ranges(d: Decision, s: Scale) -> str:
+    """The range of a result, and the wider one its answer is read on beside others."""
+    out = s.range(_ran_with(d))
+    return out + (f"; with the others, {s.range(wide)}" if (wide := widened(d)) else "")
 
 
 def _concluded(r: Reading) -> str:
@@ -202,7 +222,7 @@ def _by_fold(arms: list) -> list[str]:
     return out
 
 
-def _fork_row(f: ForkReading) -> list[str]:
+def _fork_row(f: ForkReading, s: Scale) -> list[str]:
     if f.posterior is not None:
         p = f.posterior
         said = (
@@ -212,8 +232,7 @@ def _fork_row(f: ForkReading) -> list[str]:
         return [f.member, f.name, f.part, f.item or "", said, f.main_text or f.main or "—", "—"]
     if f.decision is not None:
         d = f.decision
-        low, high = d.interval
-        result = f"{f.item}: {_number(d.estimate)} [{_number(low)}, {_number(high)}]"
+        result = f"{f.item}: {s.result(_ran_with(d))}"
         holds = "—" if f.holds is None else ("yes" if f.holds else "**no**")
         if f.why:
             holds = f.why
@@ -238,10 +257,13 @@ def render(
     run_coverage: list[dict] | None = None,
     answers: Iterable[dict] = (),
     first_page: str = "",
+    scales: Mapping[str, Scale] | None = None,
 ) -> str:
     """The report as Markdown: ``first_page`` (``page.first_page``), then the whole record as an
     appendix. ``protocols``: each design's locked Protocol by design id;
-    ``conclusions``: the researcher's own conclusion by hypothesis id."""
+    ``conclusions``: the researcher's own conclusion by hypothesis id; ``scales``: the unit the
+    numbers of each design are said in."""
+    said = {d: _scale(p) for d, p in protocols.items()} | dict(scales or {})
     out = [f"# {title}", ""]
     member_of = {r.design: r.member for r in readings}
     stale = [p for p in products if p.stale]
@@ -256,7 +278,7 @@ def render(
         out += [first_page, "# Appendix: the full record", ""]
     forks = list(forks)
     for a in answers:
-        out += _answer(a, protocols[a["design"]], forks)
+        out += _answer(a, protocols[a["design"]], forks, said[a["design"]])
     out += ["## 1. What each stage handed on", ""]
     out.append(
         _table(
@@ -357,11 +379,8 @@ def render(
                     r.part,
                     "—" if r.units is None else str(r.units),
                     LEVEL_TEXT.get(r.level, r.level),
-                    _number(r.decision.estimate) if r.decision else "—",
-                    f"[{_number(r.decision.interval[0])}, {_number(r.decision.interval[1])}]"
-                    + " 95%"
-                    if r.decision
-                    else "—",
+                    said.get(r.design, PLAIN).exact(r.decision.estimate) if r.decision else "—",
+                    _ranges(r.decision, said.get(r.design, PLAIN)) if r.decision else "—",
                     _concluded(r),
                     _tests(r),
                     (
@@ -402,10 +421,12 @@ def render(
         )
         if asked
     )
+    level = coverage(next((r.decision.alpha for r in readings if r.decision), 0.05))
     out += [
         "",
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
-        "study. The interval is the 95% interval before the family's adjustment"
+        f"study. The interval is the {level} interval before the family's adjustment, and where "
+        "results were read together, the wider one that holds for all of them at once"
         + (f" ({intervals}). " if intervals else ". ")
         + "The conclusion is read from the tests after the adjustment, not from the interval: in "
         "the rule's order, the first whose adjusted p-value is under the level (beyond the "
@@ -441,7 +462,7 @@ def render(
                         r.member,
                         r.item,
                         r.part,
-                        _number(r.sensitivity.true_difference)
+                        said.get(r.design, PLAIN).exact(r.sensitivity.true_difference)
                         + (" (a loss only)" if r.loss_only else ""),
                         f"{r.sensitivity.power:.0%}",
                         f"{r.sensitivity.type_s:.1%}",
@@ -490,7 +511,7 @@ def render(
                     "Main conclusion",
                     "Holds",
                 ],
-                (_fork_row(f) for f in forks),
+                (_fork_row(f, said.get(f.design, PLAIN)) for f in forks),
             ),  # fmt: skip
             "",
         ]

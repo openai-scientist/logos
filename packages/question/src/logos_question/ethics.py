@@ -66,7 +66,7 @@ def answers(record: StudyRecord) -> dict[str, Decision]:
     return out
 
 
-def warnings(record: StudyRecord, questions: list[Question], data: DataView | None) -> list[str]:
+def warnings(questions: list[Question], data: DataView | None) -> list[str]:
     """What code sees that the researcher should weigh: small groups, and causal claims on an
     attribute."""
     out = []
@@ -122,7 +122,7 @@ def checklist(
         # the researcher's look at the whole list before the handoff: it stands for a study that
         # touches no sensitive data, whose items are not asked one by one
         "review": reviews[-1] if reviews else None,
-        "warnings": [*warnings(record, questions, data), *unknown],
+        "warnings": [*warnings(questions, data), *unknown],
     }
 
 

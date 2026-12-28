@@ -1094,7 +1094,32 @@ def as_many_as_answer(keep, units):
     return np.isin(names, drawn)
 
 
-def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None):
+def in_steps(table, side, cells=20):
+    """What the side follows of a held column beyond its curve, standardized; None where it follows
+    nothing more. The curve bends three times at most, so a side that goes up and down with a
+    column more often is not held equal by it. Each half of the rows is told by the averages of the
+    other half, cell by cell, so that chance shows no pattern. No outcome is read."""
+    curve = np.column_stack([np.ones(len(side)), held_equal(table)])
+    left = side - curve @ np.linalg.lstsq(curve, side, rcond=None)[0]
+    half = np.random.default_rng(20260101).permutation(len(side)) % 2
+    best, found = 4.0, None  # so far out by chance once in some 30,000 columns
+    for name in table.select_dtypes("number").columns:
+        cell = pd.qcut(table[name], cells, labels=False, duplicates="drop").to_numpy()
+        told = np.zeros(len(side))
+        for one in (0, 1):
+            other = pd.Series(left[half != one]).groupby(cell[half != one]).mean()
+            told[half == one] = pd.Series(cell[half == one]).map(other).fillna(0.0)
+        if not told.std() > 0:
+            continue
+        told = (told - told.mean()) / told.std()
+        clear = float(told @ left / np.sqrt((told**2) @ (left**2)))
+        if clear > best:
+            best, found = clear, told
+    return found
+
+
+def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None, steps=None,
+             amount=False):  # fmt: skip
     """How often the interval of a method leaves out the truth where the truth is known. The
     labels are drawn again (whole units together when a unit is on one side only), so there is no
     difference; where the rows have an order, an outcome with the same values whose neighbours are
@@ -1107,11 +1132,15 @@ def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None):
     are as alike as the plan says (``icc``): shuffled rows are not. A description has no
     difference: its outcome is drawn again from its own values, and an interval misses when it
     leaves out the middle of all its estimates. ``held`` is one table, or many where blank cells
-    are drawn, one taken each time. None of it reads a result of the study."""
+    are drawn, one taken each time. ``steps``: what the side follows of a held column beyond its
+    curve (``in_steps``); an outcome made of it shows what the curve leaves in. For an amount, an
+    outcome whose rows keep how far each lies from the line, on a side drawn by a coin, shows a
+    spread that goes with the amount. None of it gives a result of the study."""
     from scipy import signal, stats
 
     rng = np.random.default_rng(20260101)
-    level = 1 - float(PLAN.get("alpha") or 0.05) / 2
+    meant = float(PLAN.get("alpha") or 0.05)
+    level = 1 - meant / 2
     whole, icc = None, 0.0
     if units is not None:
         _, codes = np.unique(units, return_inverse=True)
@@ -1154,6 +1183,12 @@ def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None):
         chance = dealt((np.arange(len(values)) + 0.5) / len(values))
         return (chance < 1 / (1 + np.exp(-odds))).astype(float), side
 
+    def own_spread():
+        return far * rng.choice((-1.0, 1.0), len(far)), side
+
+    def pattern():
+        return dealt(values) + float(values.std()) * steps, side
+
     found = {}
     cases = {"no_difference": redrawn, **({"rows_alike": alike}
                                         if PLAN.get("ordered") or PLAN.get("neighbours") else {})}
@@ -1168,15 +1203,28 @@ def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None):
             leaning.append((apart - apart.mean()) / apart.std())
     if leaning:
         cases["groups_differ"] = differ
+    if amount and units is None and PLAN["kind"] != "binary":
+        line = np.column_stack([np.ones(len(side)), side, *(held or ())[:1]])
+        q = np.linalg.qr(line[:, independent(line)])[0]
+        # a row far out pulls the line to itself: its distance is read too short by that much
+        far = (values - q @ (q.T @ values)) / np.sqrt(np.clip(1 - (q**2).sum(axis=1), 1e-3, 1))
+        cases["own_spread"] = own_spread
+    if steps is not None and PLAN["kind"] != "binary":
+        cases["finer_pattern"] = pattern
     for name, make in cases.items():
         start, unsettled, halves, estimates = time.perf_counter(), 0, [], []
-        while len(halves) + unsettled < draws and time.perf_counter() - start < seconds:
+        no_error = 0  # it gave no standard error: that says nothing of what its interval misses
+        while len(halves) + unsettled + no_error < draws and time.perf_counter() - start < seconds:
             try:
                 estimate, se, df = ask(*make())
             except NoAnswer:
                 unsettled += 1
                 continue
-            halves.append(stats.t.ppf(level, df) * se)
+            half = stats.t.ppf(level, df) * se
+            if not np.isfinite(half):
+                no_error += 1
+                continue
+            halves.append(half)
             estimates.append(estimate)
         done, truth = len(halves), np.mean(estimates) if described and estimates else 0.0
         missed = int((~(np.abs(np.array(estimates) - truth) <= np.array(halves))).sum())
@@ -1184,7 +1232,9 @@ def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None):
         # ``half_width``: of two methods that miss as they should, the narrower says more
         found[name] = {"draws": done, "missed": round(missed / done, 3) if done >= 40 else None,
                        "half_width": float(f"{np.median(halves):.3g}") if done else None,
-                       **({"unsettled": unsettled} if unsettled else {})}
+                       **({"unsettled": unsettled} if unsettled else {}),
+                       **({"no_error": no_error} if no_error else {}),
+                       **({"meant": meant} if meant != 0.05 else {})}
     spread = float(values.std())
     if side is not None and PLAN["kind"] != "binary" and spread > 0:
         moved = ask(values + spread * side, side)[0] - ask(values, side)[0]
@@ -1572,7 +1622,8 @@ def platform_method(y, out):
                 )))  # fmt: skip
         return rehearse(
             ask, values[few], None if by is None else by[few], main_of(among), seconds=seconds,
-            held=None if by is None else tables,
+            held=None if by is None else tables, amount=bool(exposure) and by is not None,
+            steps=in_steps(covariates[few], by[few]) if held and by is not None else None,
         ) | {"rows": int(few.sum())}  # fmt: skip
 
     counted = min(facts[k] for k in ("n", "n_a", "n_b") if k in facts)

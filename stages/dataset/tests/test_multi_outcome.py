@@ -20,7 +20,8 @@ from logos_dataset.runs import add_run
 from logos_dataset.seal import NOT_STRATIFIED, NotSealed, SealGate
 from logos_dataset.steps import OutcomeUsed, code_runner, fresh
 from logos_dataset.study import check, recheck
-from logos_dataset.verify import verify
+from logos_dataset.verify import READ_LIMITATION_TEXT, verify
+from tests.bank_like import checked_once
 
 N = 400
 
@@ -47,8 +48,7 @@ def _table(permuted: bool) -> pd.DataFrame:
 def _declared(tmp_path, frame: pd.DataFrame, name: str, seal: str | None = None) -> Cleaning:
     path = tmp_path / name
     frame.to_csv(path, index=False)
-    record = MemoryRecord()
-    check(path, record, outcome="heating")
+    record = checked_once(path, outcome="heating")
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
     cleaning.declare_outcome("cooling")
     if seal is not None:
@@ -225,6 +225,16 @@ def test_a_step_on_the_second_outcome_is_rebuilt_elsewhere_to_the_same_hash(tmp_
     rebuild = _condition(verify(cleaning, head), "rebuild")
     assert rebuild["holds"] and rebuild["tier1_matches"]
     assert rebuild["rebuilt_sha256"] == head.tier2_sha256
+
+
+def test_a_file_that_reads_differently_now_is_a_stated_limit(tmp_path):
+    cleaning = _declared(tmp_path, _table(False), "r.csv")
+    same = verify(cleaning, cleaning.head())
+    assert READ_LIMITATION_TEXT not in [x.get("text") for x in same.limitations]
+    other = cleaning.head().model_copy(update={"tier1_sha256": "0" * 64})
+    result = verify(cleaning, other)
+    assert _condition(result, "rebuild")["holds"]
+    assert READ_LIMITATION_TEXT in [x.get("text") for x in result.limitations]
 
 
 def test_a_clean_version_recorded_before_outcomes_hides_its_one_outcome(tmp_path):

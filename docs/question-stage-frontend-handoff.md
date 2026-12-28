@@ -182,7 +182,6 @@ means time, when the data stage found drift or change points.
 | Move to a phase | `GET .../workspaces/{w}/phases/preview?to=`, then `POST .../workspaces/{w}/phases` (platform routes; `409 RECORD_MOVED` when the record changed since it was read: read again; `422 PHASE_REFUSED` with what is missing when the minimum is open or the move skips a phase) | `to` (the next phase, or an earlier one), `summary`, `reason` (needed to go back) |
 | Give the Research Intake | `POST /intake` | `problem`, `documents[]` (sha256), `papers[]` (DOI or title), `scope` |
 | Answer an objection of the critique | `POST /objections/{number}/answer` | `outcome` (`fixed`, `limitation`, `disagree`), `why` |
-| Stop the study with a reason | `POST /stop` | `why`, `needs[]` |
 | Hand over | `POST /handoff`; read with `GET /handoff` | none |
 
 There is no cap on the questions the agent opens. It can revise or take back its own, never one

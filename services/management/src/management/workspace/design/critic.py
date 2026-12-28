@@ -25,20 +25,27 @@ from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from logos_agent import CellDisclosure, Refused, Result, Role, Runtime, tool
+from logos_data import review as shared
 from logos_design import own
 from logos_design.model import Protocol
 from pydantic import Field
+from sqlalchemy import select
 
 from management.core.errors import APIError
+from management.workspace import final_review
 from management.workspace.configuration import Critic, critic_of
 from management.workspace.design import guidance
 from management.workspace.design.review import numbers
-from management.workspace.models import Workspace
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import append_record, study_writes
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
     budget_of,
 )
+
+#: a review of the plan that ended in an error
+FAILED = "design.critique_failed"
 
 #: The level 1 rules a note may name to block a submission.
 LEVEL_ONE = {
@@ -145,13 +152,45 @@ async def _critic(app_state, workspace_id: UUID) -> Critic:
 
 def _finished(outcome) -> None:
     """A critic's turn cut short (the model provider did not answer) is not a review that found
-    nothing: it is refused, and nothing is recorded or counted against the budget."""
+    nothing: it is refused, and ``gave_up`` keeps that it failed."""
     if outcome is None or outcome.status != "done":
+        why = getattr(outcome, "reason", None) or getattr(outcome, "status", None)
         raise APIError(
             503,
             "CRITIC_UNAVAILABLE",
-            "The critic's model did not answer to the end: run it again.",
+            f"The critic's model did not answer to the end ({why}): run it again.",
         )
+
+
+async def gave_up(
+    app_state, workspace_id: UUID, design_id: str, user_id: UUID, error: Exception,
+    whole: bool = True,
+) -> str:  # fmt: skip
+    """Keep that a review of the plan failed, and refuse it: it can be asked for again. From the
+    second in a row that was to read the plan (``whole``; else only answers), why the plan goes on
+    without one: a limitation it carries, never a plan that cannot be locked. A later review still
+    takes its place."""
+    if isinstance(error, APIError) and error.code not in ("CRITIC_UNAVAILABLE", "REVIEW_TIMED_OUT"):
+        raise error
+    why = error.message if isinstance(error, APIError) else type(error).__name__
+    async with study_writes(app_state, workspace_id) as db:
+        rows = await db.scalars(
+            select(StudyRecord.kind)
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_id == design_id,
+                   StudyRecord.kind.in_((FAILED, "design.critique", "design.critique_verified")))
+            .order_by(StudyRecord.seq)
+        )  # fmt: skip
+        failures = shared.failures(
+            [*("failed" if kind == FAILED else "done" for kind in rows), "failed"]
+        )
+        await append_record(
+            db, workspace_id, kind=FAILED, actor_kind="platform", actor_user_id=user_id,
+            object_id=design_id, object_kind="design.protocol",
+            payload={"summary": "The independent review did not finish.", "reason": why},
+        )  # fmt: skip
+    if not (whole and shared.gave_up(failures)):
+        raise APIError(503, "CRITIC_UNAVAILABLE", f"The review did not finish: {why}") from error
+    return f"it was started {failures} times and failed each time: {why}"
 
 
 def _note_tool(protocol: Protocol, known: set[str], notes: list[dict[str, Any]], prefix: str):
@@ -239,7 +278,9 @@ async def run_critic(
         model_settings=reviewer.settings,
     )
     # the design's id opens the text, so the screen finds this design's critic among the turns
-    out = await runtime.run(f"[design {design_id}]\n" + text, turn_id=reviewed.turn_id)
+    out = await final_review.limited(
+        lambda: runtime.run(f"[design {design_id}]\n" + text, turn_id=reviewed.turn_id)
+    )
     _finished(out)
     return {
         "items": notes,
@@ -370,9 +411,11 @@ async def verify_fixes(
         indent=1,
     )
     _finished(
-        await runtime.run(
-            f"[design {design_id}]\nPoints to check:\n{listed}\n\n{body}",
-            turn_id=reviewed.turn_id,
+        await final_review.limited(
+            lambda: runtime.run(
+                f"[design {design_id}]\nPoints to check:\n{listed}\n\n{body}",
+                turn_id=reviewed.turn_id,
+            )
         )
     )
     return {

@@ -293,22 +293,6 @@ async def test_cancelling_lets_the_running_tool_finish_drops_its_result_and_leav
     assert others == []
 
 
-async def test_a_refusal_is_on_the_record_in_the_words_the_model_read():
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read a paper")
-    def read_paper(paper: str) -> str:
-        """Read one paper of the searches."""
-        raise Refused(f"no paper {paper} in the searches")
-
-    model = ScriptedModel(
-        [[function_call("read_paper", {"paper": "p9"}, call_id="r")], [assistant_message("ok")]]
-    )
-    record = MemoryRecord()
-    await make(model, [read_paper], record=record).run("read it")
-    (finished,) = record.of_type("tool.finished")
-    assert finished["status"] == "refused"
-    assert finished["refusal"] == "refused: no paper p9 in the searches"
-
-
 async def test_the_same_refusal_again_says_another_try_changes_nothing():
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Review")
     def run_review(scope: str) -> str:
@@ -319,7 +303,9 @@ async def test_the_same_refusal_again_says_another_try_changes_nothing():
     model = ScriptedModel([*calls, [assistant_message("ok")]])
     record = MemoryRecord()
     await make(model, [run_review], record=record).run("review it")
-    first, second, third = (f["refusal"] for f in record.of_type("tool.finished"))
+    finished = record.of_type("tool.finished")
+    assert {f["status"] for f in finished} == {"refused"}
+    first, second, third = (f["refusal"] for f in finished)
     assert first == "refused: the review of this question ran"
     assert "refusal 2 of run_review" in second and "will not change it" in second
     assert "refusal 3 of run_review" in third

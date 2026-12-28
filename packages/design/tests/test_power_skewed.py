@@ -15,14 +15,14 @@ np = pytest.importorskip("numpy")
 stats = pytest.importorskip("scipy.stats")
 
 
-def _found(n_a: int, n_b: int, shift: float, studies: int = 4000) -> float:
+def _found(n_a: int, n_b: int, shift: float, studies: int = 4000, sigma: float = 1.5) -> float:
     """How often the harness's interval (the wider of Welch's and Student's) leaves out 0, on
     fresh rows of the true outcome."""
     rng = np.random.default_rng(1)
     hits = 0
     for _ in range(studies):
-        a = np.exp(rng.normal(0, 1.5, n_a)) + shift
-        b = np.exp(rng.normal(0, 1.5, n_b))
+        a = np.exp(rng.normal(0, sigma, n_a)) + shift
+        b = np.exp(rng.normal(0, sigma, n_b))
         va, vb = a.var(ddof=1) / n_a, b.var(ddof=1) / n_b
         df = (va + vb) ** 2 / (va**2 / (n_a - 1) + vb**2 / (n_b - 1))
         pooled = ((n_a - 1) * a.var(ddof=1) + (n_b - 1) * b.var(ddof=1)) / (n_a + n_b - 2)
@@ -120,7 +120,7 @@ def test_the_spread_of_a_skewed_outcome_read_on_few_rows_does_not_promise_too_mu
     values are missed) and the promise was 0.803 where the test found 0.751 (the bench's
     calibration). Planned at its 80% upper limit (Browne 1995), the promise is not above what the
     test finds in most exploration samples: 70% of 30 here, where read as it is 43% were."""
-    found = _found_sigma(60, 60, 1.0, 1.0)
+    found = _found(60, 60, 1.0, sigma=1.0)
     promised = []
     for seed in range(30):
         explored = np.exp(np.random.default_rng(100 + seed).normal(0, 1.0, 480))
@@ -133,18 +133,3 @@ def test_the_spread_of_a_skewed_outcome_read_on_few_rows_does_not_promise_too_mu
         assert d.inputs["planned_sd"] > d.inputs["read_sd"]
         promised.append(d.power_at_sesoi)
     assert np.mean(np.array(promised) <= found + 0.005) >= 0.65
-
-
-def _found_sigma(n_a: int, n_b: int, shift: float, sigma: float, studies: int = 4000) -> float:
-    rng = np.random.default_rng(1)
-    hits = 0
-    for _ in range(studies):
-        a = np.exp(rng.normal(0, sigma, n_a)) + shift
-        b = np.exp(rng.normal(0, sigma, n_b))
-        va, vb = a.var(ddof=1) / n_a, b.var(ddof=1) / n_b
-        df = (va + vb) ** 2 / (va**2 / (n_a - 1) + vb**2 / (n_b - 1))
-        pooled = ((n_a - 1) * a.var(ddof=1) + (n_b - 1) * b.var(ddof=1)) / (n_a + n_b - 2)
-        welch = stats.t.ppf(0.975, df) * np.sqrt(va + vb)
-        student = stats.t.ppf(0.975, n_a + n_b - 2) * np.sqrt(pooled * (1 / n_a + 1 / n_b))
-        hits += abs(a.mean() - b.mean()) > max(welch, student)
-    return hits / studies

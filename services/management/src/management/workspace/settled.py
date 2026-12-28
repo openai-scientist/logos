@@ -17,7 +17,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.workspace import intake, objects
+from management.workspace import intake, kinds, objects
 from management.workspace.evidence import (
     ANSWER_CHECKED,
     ANSWER_CONTRADICTION,
@@ -39,7 +39,7 @@ CHECKED = {
     ANSWER_UNSETTLED: "The critic could not settle it: not verified",
 }
 KINDS = (TURN, DECIDED, RESOLVED, METHOD, PINNED, UNPINNED, ANSWERED, RUN, *CHECKED)
-ORDER = ("explore", "data", "question", "design", "execution")
+ORDER = ("explore", *kinds.MAKING)
 #: the steps of a published table with why, by whom and on what ground (``facts`` of the handoff)
 STEPS = "settled_steps"
 #: how much is shown of a person's own words and of any other text, and how many messages,
@@ -130,6 +130,27 @@ def lines(rows: Iterable[Any], steps: Iterable[Mapping[str, Any]] = ()) -> list[
     ]
 
 
+def said(rows: Iterable[Any]) -> list[dict[str, Any]]:
+    """What the person said in one Workspace, word for word, each with the record that holds it:
+    the message that opened the study, then their own answers, the latest to each question. An
+    option they chose is in the assistant's words, and says so (``chosen``)."""
+    first: dict[str, Any] | None = None
+    answers: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        p = row.payload or {}
+        if row.kind == TURN and p.get("role") == "assistant" and p.get("said") and not first:
+            first = {"what": "problem", "text": p["said"], "record": row.seq}
+        elif row.kind == RESOLVED and p.get("answer"):
+            asked = str(p.get("question") or "")
+            key = _short(asked).lower()
+            answers.pop(key, None)
+            answers[key] = {
+                "what": "answer", "question": asked, "text": p["answer"],
+                "chosen": p.get("response") == "choose", "record": row.seq,
+            }  # fmt: skip
+    return [*([first] if first else []), *answers.values()]
+
+
 async def _rows(db: AsyncSession, workspace_id: UUID, upto: int | None = None) -> list[StudyRecord]:
     query = select(StudyRecord).where(
         StudyRecord.workspace_id == workspace_id, StudyRecord.kind.in_(KINDS)
@@ -165,12 +186,13 @@ def of_its_run(rows: list[Any]) -> list[Any]:
     return [r for r in rows[: fresh[-1]] if r.kind in (PINNED, UNPINNED)] + rows[fresh[-1] :]
 
 
-async def _sections(
+async def _upstream(
     db: AsyncSession, study_id: UUID, pins: list[tuple[str, str, int]]
-) -> list[tuple[Workspace, list[str]]]:
-    """The lines of every Workspace upstream of ``pins``, the first of the chain first. Of two
-    versions handed on by one Workspace the later counts: accepting it leaves the older pinned."""
-    found: dict[str, tuple[Workspace, list[str]]] = {}
+) -> list[tuple[Workspace, list[Any], Iterable[Mapping[str, Any]]]]:
+    """The records that count, and the steps of the table, of every Workspace upstream of
+    ``pins``, the first of the chain first. Of two versions handed on by one
+    Workspace the later counts: accepting it leaves the older pinned."""
+    found: dict[str, tuple[Workspace, list[Any], Iterable[Mapping[str, Any]]]] = {}
     while pins:
         latest: dict[str, StudyRecord] = {}
         for source, object_id, version in pins:
@@ -187,11 +209,31 @@ async def _sections(
             rows = of_its_run(await _rows(db, workspace.id, handed.seq))
             facts = ((handed.payload or {}).get("data") or {}).get("facts") or {}
             steps = facts.get(STEPS) or facts.get("transformations") or ()
-            found[source] = workspace, lines(rows, steps)
+            found[source] = workspace, rows, steps
             pins += pins_of(rows)
     return sorted(
         found.values(), key=lambda f: ORDER.index(f[0].kind) if f[0].kind in ORDER else len(ORDER)
     )
+
+
+async def _sections(
+    db: AsyncSession, study_id: UUID, pins: list[tuple[str, str, int]]
+) -> list[tuple[Workspace, list[str]]]:
+    return [(w, lines(rows, steps)) for w, rows, steps in await _upstream(db, study_id, pins)]
+
+
+async def _pins(db: AsyncSession, workspace: Workspace) -> list[tuple[str, str, int]]:
+    return [
+        (str(p.source_workspace_id), str(p.object_id), int(p.version))
+        for p in await intake.inputs(db, workspace)
+        if p.source_workspace_id is not None and p.object_id and p.version
+    ]
+
+
+async def person_said(db: AsyncSession, workspace: Workspace) -> list[dict[str, Any]]:
+    """The person's own words (``said``) in the Workspaces before ``workspace``."""
+    found = await _upstream(db, workspace.project_id, await _pins(db, workspace))
+    return [{"workspace": w.kind, **x} for w, rows, _ in found for x in said(rows)]
 
 
 async def _requests(db: AsyncSession, workspace: Workspace) -> list[str]:
@@ -216,11 +258,7 @@ def _written(sections: Iterable[tuple[str, list[str]]]) -> str:
 
 async def note(db: AsyncSession, workspace: Workspace) -> str:
     """What the assistant of ``workspace`` reads before each call; empty when nothing is pinned."""
-    pins = [
-        (str(p.source_workspace_id), str(p.object_id), int(p.version))
-        for p in await intake.inputs(db, workspace)
-        if p.source_workspace_id is not None and p.object_id and p.version
-    ]
+    pins = await _pins(db, workspace)
     sections = [
         (f"In {w.name} ({w.kind}), before the handoff that now stands was approved", held)
         for w, held in await _sections(db, workspace.project_id, pins)

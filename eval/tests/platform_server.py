@@ -76,17 +76,15 @@ async def rechecked(harness, client) -> dict:
 
     def critic_step(call):
         """The critic decides from what it was sent, so a critique started again goes the same
-        way: the blind analysis, then the library's findings read, then one difference for each
-        text it has not raised yet, citing a finding it was shown."""
+        way: the blind analysis, then one difference for each text it has not raised yet, citing a
+        library finding it was given."""
         sent = str(call.input)
         if "critic_disagree" not in {t.name for t in call.tools}:
             return [assistant_message("Blind analysis done.")]
-        # the first id the library's findings were read with (keys of "findings")
+        # the first id of the library's findings (keys of "findings")
         found = re.findall(r'findings\\*": \{\\*"([^"\\]+)', sent)
         if not found:
-            if "critic_library_findings" in sent:
-                return [assistant_message("No finding to cite.")]
-            return [function_call("critic_library_findings", {}, call_id=_new("library"))]
+            return [assistant_message("No finding to cite.")]
         for text in (holdout, dependence):
             if text not in sent:
                 return [function_call("critic_disagree", {

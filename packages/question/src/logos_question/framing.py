@@ -11,11 +11,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from logos_data.record import StudyRecord
 from logos_question import cards
-from logos_question.objects import CausalSketch, Edge, Purpose, Question
+from logos_question.objects import CausalSketch, Edge, Purpose, Question, StudyAnswer
 
 SAME_ACTION = "answer A and answer B lead to the same action: the question carries no information"
 #: The stop where the assistant withdraws one of its hypotheses (a duplicate, a draft it no
@@ -41,11 +42,14 @@ def write_purpose(
     by: str,
     users: str = "",
     same_action: bool = False,
+    a_when: Sequence[StudyAnswer] = (),
+    b_when: Sequence[StudyAnswer] = (),
 ) -> Purpose:
     """The purpose a person states; the same words for A and B count as the same action, and
     words nobody said yet (blank) as nothing."""
     same = same_action or bool(_norm(if_a)) and _norm(if_a) == _norm(if_b)
-    item = Purpose(use=use, users=users, if_a=if_a, if_b=if_b, same_action=same, by=by)
+    item = Purpose(use=use, users=users, if_a=if_a, if_b=if_b, same_action=same,
+                   a_when=list(a_when), b_when=list(b_when), by=by)  # fmt: skip
     return record.append(item)  # type: ignore[return-value]
 
 

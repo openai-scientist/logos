@@ -300,8 +300,13 @@ def brief(
     does.append(("Kind of result", _LEVEL[p.level]))
 
     reads = [f"**{r.conclusion}**: {r.say}" for r in p.readings if r.hypothesis != "qualifies"]
-    if p.question_type == "compare_groups" and p.estimand and p.estimand.claim != "causal":
-        reads.append("Whatever the result, it shows a difference, not what caused it.")
+    if p.question_type == "compare_groups" and p.estimand:
+        reads.append(
+            "What is compared was assigned at random, so a clear result may be read as its "
+            "effect, as far as the assignment was kept and few outcomes are missing."
+            if p.estimand.claim == "causal"
+            else "Whatever the result, it shows a difference, not what caused it."
+        )
     chosen, unsure = _chosen(p, alone, accepted, whys or {}), _unsure(p)
     unasked = sum(row[2] == "no" for row in chosen)
     told = (

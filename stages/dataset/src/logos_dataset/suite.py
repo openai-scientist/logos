@@ -47,11 +47,11 @@ from logos_data.numeric_anomalies import NINES, extreme_values, scaled_rows, sus
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import SUITE_VERSION, Params, screening_args, screening_table
 from logos_data.screening import cells, completeness, distribution, structure
-from logos_data.screening.model import shown_share
+from logos_data.screening.model import CHECK_FAILED, shown_share
 from logos_dataset import detectors, recheck, structured_text
 from logos_dataset.facts import FACTS
 from logos_dataset.findings import CLEAR, NEEDS, from_found, make, no_role, skipped
-from logos_dataset.layers import frame_sha256
+from logos_dataset.layers import code_text, frame_sha256
 from logos_dataset.profile import SEVERAL_UNITS, Profile, View, declared_mask
 from logos_dataset.seal import (
     NotSealed,
@@ -73,7 +73,6 @@ SHARES = "shares"  # under ``statistics``: the share of each level
 NO_SUPPRESSION = 1
 NOT_SEALED = "not_sealed"
 NO_OUTCOME = "no_outcome"
-CHECK_FAILED = "check_failed"
 #: The skip of a check of time on a column whose times keep no grid (a log of events).
 NO_GRID = "no_regular_step"
 
@@ -905,13 +904,7 @@ def _outcome_values(view: View, rows: pd.DataFrame, max_classes: int) -> tuple[p
     if cells.dtype == object or pd.api.types.is_string_dtype(cells):
         text = cells.astype("string").str.strip()
         return text.where(text != ""), False
-    return cells.map(lambda v: v if pd.isna(v) else _level(v)), False
-
-
-def _level(value: object) -> str:
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return str(value)
+    return cells.map(lambda v: v if pd.isna(v) else code_text(v)), False
 
 
 def _part(gate: SealGate) -> str:

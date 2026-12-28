@@ -48,6 +48,7 @@ async def test_design_reads_what_data_settled_up_to_the_handoff_and_nothing_late
 
         async with study_reads(harness.app.state) as db:
             note = await settled.note(db, await db.get(Workspace, UUID(design["id"])))
+            words = await settled.person_said(db, await db.get(Workspace, UUID(design["id"])))
             alone = await settled.note(db, await db.get(Workspace, UUID(data["id"])))
             source = await db.get(Workspace, UUID(question["id"]))
             shown = await settled.handed_on(db, source, [{"object_id": handed["id"], "version": 1}])
@@ -56,6 +57,11 @@ async def test_design_reads_what_data_settled_up_to_the_handoff_and_nothing_late
         assert note.index("two shops") < note.index("250 dollars")  # the first of the chain first
         assert "300 dollars" in note
         assert "said after the handoff" not in note and alone == ""
+        # the package gets their words themselves, each with the record that holds it
+        assert [(x["workspace"], x["text"]) for x in words] == [
+            ("data", "two shops"), ("question", "250 dollars"), ("question", "300 dollars"),
+        ]  # fmt: skip
+        assert all(x["record"] and x["question"].startswith("About") for x in words)
 
         # and the assistant has it before each call
         read = phases.reader(harness.app.state, UUID(design["id"]), Actor("agent", user, "a:m"))

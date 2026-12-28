@@ -49,22 +49,6 @@ def current_groups(record: StudyRecord) -> list[StudyGroup]:
     return [g for g in groups if g.id not in replaced]
 
 
-def add_finding(record: StudyRecord, **fields: Any) -> EvidenceFinding:
-    card = next((c for c in cards.citable(record) if c.id == fields["card"]), None)
-    if card is None:
-        raise ValueError("A matrix row needs a kept citation with a checked passage.")
-    basis = [card.id]
-    paper = review.found(record).get(card.paper)
-    if paper is not None and card.evidence_depth in {"abstract", "full_text"}:
-        text, version = source_text_and_version(record, paper, card.evidence_depth)
-        if version and quoted(card.quote, text):
-            fields.update(
-                passage=card.quote, evidence_depth=card.evidence_depth, source_version=version
-            )
-            basis.append(version)
-    return _save_finding(record, EvidenceFinding(**fields, based_on=basis))
-
-
 def _save_finding(record: StudyRecord, finding: EvidenceFinding) -> EvidenceFinding:
     for item in record.items(EvidenceFinding):
         if item.id == finding.id:

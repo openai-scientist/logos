@@ -22,7 +22,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
-from management.workspace import final_review, kinds, results, runs
+from management.workspace import closing, final_review, kinds, results, runs
 from management.workspace import intake as question_intake
 from management.workspace.access import workspace_in
 from management.workspace.data import lifecycle
@@ -379,7 +379,7 @@ async def _fail(app_state, workspace_id: UUID, run_id: str, session, principal, 
     async with study_writes(app_state, workspace_id) as writes:
         held = await writes.get(Workspace, workspace_id)
         await runs.finish_run(
-            writes, held, run_id, status="failed",
+            app_state, writes, held, run_id, status="failed",
             reason=f"{code}: {message}".strip(": ")[:2000], actor_user_id=principal.user.id,
         )  # fmt: skip
     await results.keep_later(app_state, held, run_id, principal.user.id, "failed")
@@ -400,8 +400,9 @@ async def finish_run(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Its outputs and metrics are frozen with it. Refused for a finished Run (409
-    ``RUN_FINISHED``), while a turn runs or waits (409 ``RUN_BUSY``), and without a reason for a
-    Run that does not end completed (422 ``REASON_REQUIRED``)."""
+    ``RUN_FINISHED``), while a turn runs, or waits and the Run is to end completed
+    (409 ``RUN_BUSY``), and without a reason for a Run that does not end completed (422
+    ``REASON_REQUIRED``)."""
     await _contributes(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     # a kind whose review gates its completion hands on once, through the review and handoff
@@ -418,8 +419,8 @@ async def finish_run(
     async with study_writes(request.app.state, workspace_id) as writes:
         workspace = await workspace_in(writes, project_id, workspace_id)
         done = await runs.finish_run(
-            writes, workspace, run_id, status=body.status, reason=body.reason,
-            actor_user_id=principal.user.id,
+            request.app.state, writes, workspace, run_id, status=body.status,
+            reason=body.reason, actor_user_id=principal.user.id,
         )  # fmt: skip
         item = done.item()
     await results.keep_later(request.app.state, workspace, run_id, principal.user.id, body.status)
@@ -441,7 +442,7 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
     run = await runs.run_of(db, workspace.id, run_id)
     if replay(run):
         return run.item()
-    await runs.ensure_finishable(db, workspace, run)
+    await runs.ensure_finishable(app_state, db, workspace, run)
     prepared = await prepare(
         app_state,
         db,
@@ -460,7 +461,7 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
             run = await runs.run_of(writes, held.id, run_id)
             if replay(run):
                 return run.item()
-            await runs.ensure_finishable(writes, held, run)
+            await runs.ensure_finishable(app_state, writes, held, run)
             handed = prepared.handed is not None and await prepared.handed(writes, held, run)
             if kinds.kind_of(held.kind).review_gates_completion and not handed:
                 await final_review.require_review(
@@ -468,6 +469,7 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
                 )
             await prepared.publish(writes, held, run, cleanup)
             done = await runs.finish_run(
+                app_state,
                 writes,
                 held,
                 run_id,
@@ -506,6 +508,34 @@ async def read_run(
     await require_project_access(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     return ok(await runs.detail(db, workspace, run_id, after=after, limit=limit))
+
+
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/runs/{run_id}/closing",
+    response_model=ApiResponse[dict[str, Any]],
+    summary="The page the study ends with at this Run",
+)
+async def read_closing(
+    project_id: UUID,
+    workspace_id: UUID,
+    run_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The best answer the record holds to the question, with its level, its numbers and their
+    source, the person's own words, what was not done and what could change it. With no number it
+    says ``not answered yet`` and why. ``kept``: frozen when the Run ended (stopped, failed or
+    abandoned); otherwise it is read live, for an open Run too, before the person decides."""
+    await require_project_access(db, principal, project_id)
+    workspace = await workspace_in(db, project_id, workspace_id)
+    run = await runs.run_of(db, workspace_id, run_id)
+    state = request.app.state
+    found = await results.closing_of(state, db, workspace_id, run_id)
+    if found is not None:
+        return ok({**found, "kept": True})
+    actor = Actor("user", principal.user.id)
+    return ok({**await closing.page(state, db, workspace, run, actor, 45), "kept": False})
 
 
 @router.get(

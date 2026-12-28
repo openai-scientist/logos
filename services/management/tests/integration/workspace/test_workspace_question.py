@@ -62,11 +62,6 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         draft = await client.get(f"{base}/handoff")
         assert draft.status_code == 200 and "holds no hypothesis" not in draft.text, draft.text
 
-        # the phases go in order, each once its minimum holds
-        skip = await client.post(
-            phases_url, json={"to": "literature", "summary": "framed"}, headers=s.headers
-        )
-        assert skip.status_code == 422 and "goes on to" in skip.text, skip.text
         for stop, choice in (("goal", "decide where to call"), ("sensitive", "no")):
             said = await client.post(
                 f"{base}/decisions", json={"stop": stop, "subject": "study", "choice": choice},
@@ -282,10 +277,10 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             "unseen rows",
             "new data or a replication",
         )
-        # design takes it only after a review by another model, with the data's handoff pinned
+        # design takes it only with the data's handoff pinned; the review by the same model is said
         missing = {c["name"] for level in handed["readiness"]["levels"]
                    for c in level["conditions"] if not c["holds"]}  # fmt: skip
-        assert handed["readiness"]["level"] is None and missing == {"critique", "data"}
+        assert handed["readiness"]["level"] is None and missing == {"data"}
         runs_url = f"{s.base}/{ws['id']}/runs"
         run = await client.post(runs_url, json={"title": "Hand on"}, headers=s.headers)
         finish = f"{runs_url}/{run.json()['data']['id']}/finish"

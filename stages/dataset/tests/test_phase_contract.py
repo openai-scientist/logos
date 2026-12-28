@@ -7,23 +7,20 @@ import numpy as np
 import pandas as pd
 
 from logos_data.objects import DatasetVersion, Verification
-from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.context import UNDERSTANDING, settle_context
 from logos_dataset.dictionary import declare_one_row_per_case, propose_meaning
-from logos_dataset.study import check
-from tests.bank_like import bank_like
+from tests.bank_like import bank_like, checked_once
 from tests.phasing import progress
 
 
 def _study(tmp_path, frame, outcome=None, seal="random:0.2") -> Cleaning:
     path = tmp_path / "t.csv"
     frame.to_csv(path, index=False)
-    record = MemoryRecord()
     if outcome is None:
-        check(path, record, allow_unsealed=True)
+        record = checked_once(path, allow_unsealed=True)
     else:
-        check(path, record, outcome=outcome, positive="yes", seal_text=seal)
+        record = checked_once(path, outcome=outcome, positive="yes", seal_text=seal)
     return Cleaning(record, next(iter(record.items(DatasetVersion))))
 
 

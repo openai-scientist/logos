@@ -18,7 +18,7 @@ from logos_design.steps import steps
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
 
-from management.workspace.design import facts, service
+from management.workspace.design import service
 from management.workspace.models import StudyRecord
 from management.workspace.record import CAUSATION
 
@@ -29,8 +29,8 @@ MEANING = {
     "outcome": "outcome",
     "population": "population",
     "sesoi": "size",
-    "groups": None,
-    "exposure": None,
+    "exposure": "contrast",
+    "groups": "contrast",
     "intercurrent": None,
 }
 
@@ -107,7 +107,10 @@ def asks_another(before, after) -> bool:
     changed = {(r.kind, r.asked, r.plan) for r in now if r.state == "changed"}
     if changed - {(r.kind, r.asked, r.plan) for r in read(before) if r.state == "changed"}:
         return True
-    as_asked = {r.kind for r in now if r.state in ("kept", "stated")}
+    # a comparison only stated was not compared: moving it still counts
+    as_asked = {
+        r.kind for r in now if r.state == "kept" or (r.state == "stated" and r.kind != "contrast")
+    }
     compared = bool((question.hypothesis or {}).get("asked"))
     for field, kind in MEANING.items():
         was = _meant(before.decisions, field)
@@ -251,14 +254,12 @@ async def approver(db, context, before, after, why: str = "") -> str | None:
     return None
 
 
-async def compare(db, workspace, before, after):
+def compare(before, after):
     """Read the proposed impact through the same fill and blockers as the design screen."""
-    live = await facts.with_current_exposure(db, workspace.project_id, before.data)
-    held = await service.sealed_held_by_other(db, workspace.project_id, before)
 
     def state(design):
         try:
-            made = service.filled(replace(design, data=live), held_by=held)
+            made = service.filled(design)
         except DesignError as error:
             raise Refused(error.message) from error
         protocol = made.protocol if made else None

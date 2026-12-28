@@ -19,6 +19,7 @@ from typing import Any
 
 from logos_design import own, survey
 from logos_design.model import ConfigRun, DryRun, Finding, LeakItem, Protocol
+from logos_design.parts import PREDICTIVE
 from logos_design.problems import Problem
 from logos_design.runfn import NO_PREPROCESSING, configs, returns, tuned
 from logos_design.standard import Standard, standard_of
@@ -134,13 +135,12 @@ def splits_total(protocol: Protocol) -> int:
 
 #: The question types whose dry run reads one whole repeat of the folds: the diagnosis of the power
 #: step reads the noise of the comparison from it.
-DIAGNOSED = ("predict", "compare_methods", "ablation", "forecast")
 
 
 def twin_splits(protocol: Protocol) -> int:
     """How many splits the dry run runs: one repeat of the folds (or every origin) for a
     comparison of models, else one."""
-    if protocol.question_type not in DIAGNOSED or protocol.diagnosis is None:
+    if protocol.question_type not in PREDICTIVE or protocol.diagnosis is None:
         return 1
     v = protocol.validation
     return max(1, int(v.folds or v.origins or 1))
@@ -538,6 +538,17 @@ def leakage(
             "fail",
             f"Variables that may hold the answer: {', '.join(bad or [outcome or ''])}.",
         )
+    elif open_ := [
+        c.name
+        for c in protocol.data.columns
+        if c.timing_open and c.name in protocol.features
+    ]:
+        add(
+            "L2",
+            "warn",
+            "No forbidden column and no column measured after the outcome among the variables. "
+            f"The data handoff does not say for sure when these are known: {', '.join(open_)}.",
+        )
     else:
         add(
             "L2",
@@ -792,7 +803,7 @@ def report(
     )
 
 
-#: how often an interval may miss
+#: how often an interval may miss, where the study set no other level (``meant`` in a rehearsal)
 MEANT = 0.05
 _OF = {"own": "the estimator written for this study", "platform": "the platform's own method"}
 
@@ -806,15 +817,15 @@ NO_CURE = (
 def too_sure(seen: dict[str, Any] | None) -> bool:
     """Whether one rehearsal shows an interval that misses more often than it may: the share it
     missed, read with the uncertainty of its own draws (Wilson's interval, 99% for a method is
-    rehearsed several ways), lies above one in twenty. At 200 draws that is 9% or more; an exact
-    10% was let through by a fixed mark."""
+    rehearsed several ways), lies above what its level means. At 5% and 200 draws that is
+    9% or more; an exact 10% was let through by a fixed mark."""
     share, n = (seen or {}).get("missed"), (seen or {}).get("draws")
     if share is None or not n:
         return False
     z2 = 2.5758293035489004**2
     middle = share + z2 / (2 * n)
     half = math.sqrt(z2 * (share * (1 - share) / n + z2 / (4 * n * n)))
-    return (middle - half) / (1 + z2 / n) > MEANT
+    return (middle - half) / (1 + z2 / n) > (seen or {}).get("meant", MEANT)
 
 
 def worst(found: dict[str, Any]) -> dict[str, Any] | None:
@@ -873,8 +884,18 @@ def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
             ("drawn_again", "the outcome drawn again from its own values"),
             ("rows_alike", "no difference and neighbouring rows made alike"),
             ("groups_differ", "no difference, and groups unlike on the columns held equal"),
+            ("own_spread", "no relation, and a spread that goes with the amount as in these rows"),
+            ("finer_pattern", "no difference, and an outcome that goes up and down with a column "
+             "held equal as the groups do"),
         ):
             share = (found.get(key) or {}).get("missed")
+            if lacking := (found.get(key) or {}).get("no_error"):
+                notes.append((
+                    "NO_STANDARD_ERROR",
+                    f"With {case}{size}, {name} gave no standard error in {lacking} rehearsals: "
+                    "they do not say how often its interval misses. Return one wherever the rows "
+                    "allow an estimate.",
+                ))  # fmt: skip
             if key == "groups_differ" and sure and (alone or 0) > (share or 0):
                 continue  # too sure already where the groups are alike: the same cause, said once
             if too_sure(found.get(key)):
@@ -883,8 +904,12 @@ def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
                     f"With {case}{size}, {name} "
                     f"{'left out the answer' if key == 'drawn_again' else 'still found one'} in "
                     f"{share:.0%} of the rehearsals "
-                    "(5% is meant). "
-                    + ("It does not hold those columns equal as the plan says: use them in it."
+                    f"({100 * found[key].get('meant', MEANT):g}% is meant). "
+                    + ("The groups follow that column more finely than a curve can hold equal: "
+                       "compare rows alike on it in narrow steps (design_own_method), or say that "
+                       "the number may still carry what the column does."
+                       if key == "finer_pattern" else
+                       "It does not hold those columns equal as the plan says: use them in it."
                        if key == "groups_differ" and who != "platform" else
                        f"{labels[good[0]].capitalize()} misses as it should here: read the "
                        f"answer there.{cure}" if good and good[0] != who else

@@ -5,6 +5,7 @@ import pytest
 
 from logos_data.record import MemoryRecord
 from logos_question import framing, phases, proposals
+from logos_question.handoff import PURPOSE
 from logos_question.objects import Question, SourceCard
 
 AGENT, PERSON = "agent:question", "person:dat"
@@ -65,3 +66,13 @@ def test_a_goal_said_in_part_is_kept_and_is_no_empty_question():
     record = MemoryRecord()
     said = framing.write_purpose(record, use="Decide on filming", if_a="", if_b="", by="person:d")
     assert said.same_action is False and framing.warnings(record) == []
+
+
+def test_the_answers_tied_to_an_action_are_kept_and_an_untied_purpose_reads_as_before():
+    record = MemoryRecord()
+    said = framing.write_purpose(record, use="fund", if_a="open it", if_b="wait", by=PERSON)
+    assert not {"a_when", "b_when"} & set(said.model_dump())
+    tied = framing.write_purpose(
+        record, use="fund", if_a="open it", if_b="wait", a_when=["yes"], b_when=["no"], by=PERSON
+    )
+    assert tied.model_dump(include=PURPOSE)["a_when"] == ["yes"]

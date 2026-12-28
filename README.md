@@ -10,7 +10,7 @@ pack them). An agent works in each; the person makes the decisions that change t
 | `services/management` | The Platform API: identity, projects, datasets, the Workspaces (`src/management/workspace`) and Explore |
 | `services/explorer`, `services/papers` | Standalone services: data questions, and paper parsing and retrieval |
 | `stages/dataset`, `packages/question`, `packages/design`, `stages/execution` | The core of each Workspace |
-| `packages/agent`, `packages/data`, `packages/analysis`, `packages/contract` | Shared: agent turns, the data core, the analysis families, the contract |
+| `packages/agent`, `packages/data`, `packages/contract` | Shared: agent turns, the data core, the contract |
 | `eval` | The benchmarks |
 | `deploy` | Compose stacks, backup and restore |
 

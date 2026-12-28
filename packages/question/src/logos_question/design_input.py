@@ -9,7 +9,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from logos_question.handoff import read_snapshot
+from logos_question.handoff import KNOWN_AFTER, read_snapshot
 from logos_question.objects import Handed
 
 SCHEMA = json.loads(files("logos_question").joinpath("design-input.schema.json").read_text("utf-8"))
@@ -21,6 +21,8 @@ DIRECTIONS = {"> 0": "increase", "< 0": "decrease", "!= 0": "differ", "≈ 0": "
               "< size": "below_size", "> -size": "above_minus_size"}  # fmt: skip
 #: the roles that name the outcome of a hypothesis
 OUTCOME_ROLES = ("outcome", "target", "y", "measure")
+#: the roles whose groups or amount a question compares
+COMPARED_ROLES = ("exposure", "x", "group")
 EXPOSURE_ROLES = ("exposure", "x", "predictors", "group", "features")
 _VALIDATOR = Draft202012Validator(SCHEMA)
 #: how to clear a schema error: the shapes the design fields most often get wrong
@@ -128,7 +130,9 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
         model["asked"] = asked_of(document, original)
         _amount(model, document.get("question") or {}, original, fields)
         if model.get("question_type") == "compare_groups":
-            _adjust(model, _adjusted(original, document.get("question") or {}), fields)
+            late = model["asked"].get("known_after") or []
+            wanted = _adjusted(original, document.get("question") or {})
+            _adjust(model, [c for c in wanted if c not in late], fields)
         _defaults(model, model["asked"])
         hypotheses.append(model)
     return _validated(fields, snapshot, at, hypotheses)
@@ -189,6 +193,10 @@ def _adjust(model: dict[str, Any], columns: list[str], fields: dict[str, Any]) -
         ]
 
 
+def _compared(columns: dict[str, list[str]]) -> list[str]:
+    return sorted({c for role in COMPARED_ROLES for c in columns.get(role) or []})
+
+
 def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
     """What the question stage handed on for hypothesis ``h``, in its own values, for the design
     to be read against before it is locked: the same fields the question stage shows as chosen
@@ -221,10 +229,27 @@ def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
             {c for c in into(set(outcome)) & into(exposures) if c} | {*_adjusted(h, q)}
         ),
         "direction": h.get("prediction") or test.get("direction") or None,
-        # the size that matters as the question set it, whatever the input suggests
+        # the size that matters as the question set it, whatever the input suggests, with its
+        # unit and where it comes from
         "sesoi": (h.get("sesoi") or {}).get("value"),
+        "sesoi_unit": (h.get("sesoi") or {}).get("metric"),
+        "sesoi_source": (h.get("sesoi") or {}).get("source"),
+        # a hypothesis that names its own comparison is not held to its question's
+        "compared": _compared(h.get("columns") or {}) or _compared(q.get("targets") or {}),
+        "known_after": sorted(
+            {
+                c
+                for rule in document.get("data_constraints") or []
+                if rule.get("kind") == KNOWN_AFTER
+                for c in rule["columns"]
+            }
+        ),
+        # the source's own words, checked by the question stage before it lets a question be causal
+        "assigned": dict.fromkeys(sorted(exposures), q["assigned"])
+        if q.get("ceiling") == "causal" and q.get("assigned")
+        else {},
     }
-    return {k: v for k, v in asked.items() if v not in (None, [])}
+    return {k: v for k, v in asked.items() if v not in (None, [], {})}
 
 
 def _defaults(model: dict[str, Any], asked: dict[str, Any]) -> None:

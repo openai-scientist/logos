@@ -5,14 +5,16 @@ The checklist reads the Protocol against REFORMS modules 5 to 7, the items of a 
 plan (Gamble et al. 2017) a tabular design needs, the leakage checklist read on the fitted pipeline
 in the dry run, and each deviation from the standard. Each item passes, needs a fix, or is a limit
 to accept with a reason. An item that breaks a level 1 rule blocks the submission and can only be
-fixed. The independent critic (another model) adds its own items;
-with no independent model the design carries the limit "not reviewed independently" and may still be
-submitted."""
+fixed. The independent critic (another model) adds its own items; ``points`` reads every item in the
+shape all reviews share (``logos_data.review``). With no independent model the design carries the
+limit "not reviewed independently" and may still be submitted."""
 
 from __future__ import annotations
 
 import hashlib
 from typing import Any
+
+from logos_data.review import ReviewFinding
 
 from logos_design.model import Critique, CritiqueItem, Protocol
 from logos_design.parts import SENSITIVITY, received
@@ -57,6 +59,7 @@ SEALED_ONCE = (
 
 _LOST = {
     "outcome": "the question is about {asked}, the plan measures {plan}",
+    "contrast": "the question compares {asked}, the plan compares {plan}",
     "comparison": "the comparison with {asked} is not in the plan",
     "baseline": "the full model is not compared with the constant baseline",
     "size": "the size that matters was {asked}, the plan uses {plan}",
@@ -346,7 +349,37 @@ def critique(
     )
 
 
-def critique_problems(critique: Critique | None, *, required: bool) -> list[Problem]:
+def points(critique: Critique, checks: dict[str, Any] | None = None) -> list[ReviewFinding]:
+    """The items that did not pass. An item that breaks a level 1 rule is settled by a fix; one of
+    the reviewer's only once the reviewer, reading the plan as it is now, finds it settled
+    (``checks``): a reason alone is not a fix. A change of the question is settled by the
+    researcher, who accepts it."""
+    out = []
+    for item in critique.items:
+        if item.verdict == "pass":
+            continue
+        rule = "meaning" if item.id == PROMISE else "level_one" if item.blocking else None
+        outcome, check = item.resolution, (checks or {}).get(item.id, {})
+        if item.id == PROMISE:
+            outcome = outcome if outcome == "limit" else None
+        elif item.blocking:
+            unread = item.source == "critic" and not check.get("resolved")
+            outcome = None if outcome != "fixed" else "confirmed" if unread else outcome
+        out.append(ReviewFinding(
+            index=item.id,
+            text=item.text,
+            severity="high" if item.verdict == "fix" else "low",
+            evidence=[item.ref],
+            clear_when="Fix it at its step." if rule else "",
+            rule=rule,
+            outcome=outcome,
+        ))  # fmt: skip
+    return out
+
+
+def critique_problems(
+    critique: Critique | None, *, required: bool, checks: dict[str, Any] | None = None
+) -> list[Problem]:
     """What the critique still stops."""
     if critique is None or (required and critique.note):
         return [
@@ -357,34 +390,36 @@ def critique_problems(critique: Critique | None, *, required: bool) -> list[Prob
             )
         ]
     problems = []
-    for item in critique.items:
-        if item.verdict == "pass":
+    for point in points(critique, checks):
+        if not point.stops:
             continue
-        # a change of meaning is the researcher's to decide, so it waits for their answer
-        if item.id == PROMISE and item.resolution != "limit":
-            problems.append(
-                Problem(
-                    code="QUESTION_CHANGED",
-                    field=item.id,
-                    message=f"{item.text} Restore it in the plan, or the researcher accepts the "
-                    "change with a reason.",
-                )
+        ref, check = point.evidence[0], (checks or {}).get(point.index)
+        if point.rule == "meaning":
+            code = "QUESTION_CHANGED"
+            message = (
+                f"{point.text} Restore it in the plan, or the researcher accepts the change with "
+                "a reason."
             )
-        if item.blocking and item.resolution != "fixed":
-            problems.append(
-                Problem(
-                    code="CRITIQUE_BLOCKING",
-                    field=item.id,
-                    message=f"Blocking ({item.ref}): {item.text} Fix it at its step.",
-                )
+        elif not point.rechecked:
+            code = "CRITIQUE_BLOCKING"
+            message = f"Blocking ({ref}): {point.text} {point.clear_when}"
+        else:
+            code = "SUBMISSION_NOT_READY"
+            message = (
+                f"Ask the reviewer to check your fix ({ref}) on the plan as it is."
+                if check is None
+                else f"The reviewer finds the plan does not yet fix it ({ref}): "
+                f"{check.get('why', '')}"
             )
+        problems.append(Problem(code=code, field=str(point.index), message=message))
     return problems
 
 
 def accepted_limits(critique: Critique | None) -> list[str]:
     """What the plan carries as a limit. A note the reviewer asked to fix and nobody fixed says
-    so: a reader must not take a known flaw for a limit of the data. A note of the reviewer nobody
-    answered goes with the plan too: it holds nothing back and is not lost."""
+    so: a reader must not take a known flaw for a limit of the data. A note of the reviewer, or a
+    limit code found, that nobody answered goes with the plan too: it holds nothing back and is not
+    lost."""
     if critique is None:
         return []
     return [
@@ -392,5 +427,10 @@ def accepted_limits(critique: Critique | None) -> list[str]:
         + (f"{item.text} ({item.reason})" if item.reason else item.text)
         for item in critique.items
         if (item.resolution == "limit" and item.id != "code:independent")
-        or (item.source == "critic" and item.resolution is None and not item.blocking)
+        or (
+            item.resolution is None
+            and not item.blocking
+            and item.id != PROMISE
+            and (item.source == "critic" or item.verdict == "limit")
+        )
     ] + ([NOT_INDEPENDENT] if any(i.id == "code:independent" for i in critique.items) else [])

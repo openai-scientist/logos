@@ -28,6 +28,7 @@ from uuid import UUID, uuid4
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
+from logos_dataset.steps import UNAVAILABLE
 from logos_design import check
 from logos_design.model import DryRun, Protocol
 from logos_design.standard import load, standard_of
@@ -43,7 +44,6 @@ from management.workspace.record import Actor, append_record, study_reads, study
 
 logger = logging.getLogger("management.workspace.design")
 
-UNAVAILABLE = "sandbox_unavailable"
 #: A dry run cut at the sandbox's time limit ran the plan: it counts against the budget of fixes,
 #: and the same plan would time out again.
 TIMED_OUT_MARK = "past the sandbox's time limit"
@@ -251,7 +251,6 @@ async def dry_run(
     attempt: int,
     actor: Actor,
     step=None,
-    design_id: str | None = None,
 ) -> DryRun:
     s = standard_of(protocol)
     sent = check.sandbox_files()
@@ -487,7 +486,6 @@ class DesignJobs:
                     attempt,
                     actor,
                     step,
-                    design_id,
                 )
             except Exception as error:  # noqa: BLE001 - recorded as a failed dry run
                 logger.warning("design dry run failed: %s", type(error).__name__)

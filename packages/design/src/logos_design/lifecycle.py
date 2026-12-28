@@ -35,21 +35,9 @@ def statement_problems(protocol: Protocol) -> list[Problem]:
     ]
 
 
-def submit_problems(
-    protocol: Protocol, problems: list[Problem], critique: list[dict[str, Any]] | None = None
-) -> list[Problem]:
+def submit_problems(protocol: Protocol, problems: list[Problem]) -> list[Problem]:
     """Everything that stops this design from being submitted."""
-    stops = blocking(problems) + statement_problems(protocol)
-    for item in critique or []:
-        if item.get("blocking") and item.get("resolution") is None:
-            stops.append(
-                Problem(
-                    code="CRITIQUE_BLOCKING",
-                    field="critique",
-                    message=f"The critique found a blocking problem: {item.get('text', '')}",
-                )
-            )
-    return stops
+    return blocking(problems) + statement_problems(protocol)
 
 
 def holds_sealed(protocol: Protocol) -> bool:

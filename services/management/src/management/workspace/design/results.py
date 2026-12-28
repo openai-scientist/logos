@@ -22,9 +22,10 @@ import re
 from collections import Counter
 from collections.abc import Callable
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any
 
-from management.workspace import guard, report, timeline
+from management.workspace import guard, report, requests, timeline
 
 IMPORTANCE = {
     5: "would break a conclusion if missed",
@@ -805,22 +806,28 @@ def _looks(h: Held) -> dict[str, Any]:
 
 
 def _requests(h: Held) -> dict[str, Any]:
-    by: dict[str, dict[str, Any]] = {}
-    for r in h.rows:
-        p = _dict(r.get("payload"))
-        key = p.get("request_id")
-        if r["kind"] == "design.request" and key:
-            by[key] = {"design": p.get("design_id") or h.only(), "id": key, "to": p.get("to"),
-                       "what": p.get("what"), "asked_at": r.get("created_at"), "state": "open",
-                       "answer": None}  # fmt: skip
-        elif r["kind"] == "design.request_limited" and key:
-            row = by.setdefault(key, {"design": h.only(), "id": key})
-            row.update(
-                state="kept as a limit", answer=p.get("summary"), answered_at=r.get("created_at")
-            )
+    named = {"waiting": "open", "limited": "kept as a limit", "not_done": "could not be done"}
+    asked = requests.sent(
+        SimpleNamespace(**{"payload": None, "refs": None, "created_at": None, **r}) for r in h.rows
+    )
+    notes = {
+        p["request_id"]: p
+        for r in h.rows
+        if r["kind"] == "design.request" and (p := _dict(r.get("payload"))).get("request_id")
+    }
+    rows = []
+    for q in asked.values():
+        p, last = notes.get(q.id, {}), _dict(q.last.payload)
+        row = {"design": p.get("design_id") or h.only(), "id": q.id, "to": p.get("to"),
+               "what": q.what, "asked_at": q.first.created_at,
+               "state": named.get(q.state, q.state), "answer": None}  # fmt: skip
+        if q.state != "waiting":
+            row |= {"answer": last.get("text") or last.get("summary"),
+                    "answered_at": q.last.created_at}  # fmt: skip
+        rows.append(row)
     return _analysis(
         "requests", "What did the design ask of the data or question stages, and what came of "
-        "it?", list(by.values()), {"kind": "table", "group": "state"},
+        "it?", rows, {"kind": "table", "group": "state"},
         "the design asked nothing upstream", table="study record",
     )  # fmt: skip
 

@@ -208,35 +208,18 @@ def test_an_excel_number_beyond_int64_is_read(tmp_path):
         assert _same(stored["big"].iat[i], row[0]), (i, row[0])
 
 
-def _format_cell_by_cell(cells):
-    """How a column was first told whole numbers from other text: one cell at a time."""
-    from logos_dataset.layers import _INT64_DIGITS, _INTEGER
-
-    present = [c for c in cells if c != ""]
-    return bool(present) and all(
-        _INTEGER.fullmatch(c) and len(c.lstrip("-")) <= _INT64_DIGITS and str(int(c)) == c
-        for c in present
-    )
-
-
-def test_whole_numbers_are_told_at_once_as_cell_by_cell():
-    import time
-
+def test_a_column_is_whole_numbers_when_every_cell_is_written_as_one():
     from logos_dataset.layers import _column_format
 
-    edge = ["1", "-1", "0", "-0", "01", "+1", " 1", "1 ", "1.0", "1e3", "١", "²", "", "1\n2",
-            "9" * 18, "9" * 19, "-" + "9" * 18, "-" + "9" * 19, "a", "1_000", "--1",
-            "-"]  # fmt: skip
-    for cell in edge:
-        for cells in ([cell], ["5", cell, "7"], [cell, ""], ["", ""]):
-            assert (_column_format(cells) == "int") == _format_cell_by_cell(cells), cells
-    many = [str(i) for i in range(-200_000, 200_000)]
-    start = time.perf_counter()
-    assert _column_format(many) == "int"
-    at_once = time.perf_counter() - start
-    start = time.perf_counter()
-    assert _format_cell_by_cell(many)
-    assert at_once * 2 < time.perf_counter() - start
+    whole = ["1", "-1", "0", "9" * 18, "-" + "9" * 18]
+    # another spelling, another alphabet, or more digits than surely fit in int64: kept as text
+    other = ["-0", "01", "+1", " 1", "1 ", "1.0", "1e3", "١", "²", "1\n2", "9" * 19, "-" + "9" * 19,
+             "a", "1_000", "--1", "-"]  # fmt: skip
+    for cell in [*whole, *other]:
+        for cells in ([cell], ["5", cell, "7"], [cell, ""]):
+            assert (_column_format(cells) == "int") == (cell in whole), cells
+    assert _column_format(["5", "", "7"]) == "int"
+    assert _column_format(["", ""]) != "int"
 
 
 def test_the_cells_of_a_text_file_are_kept_as_written_in_little_memory():

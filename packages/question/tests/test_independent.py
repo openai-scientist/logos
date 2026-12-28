@@ -55,6 +55,11 @@ def test_the_blind_sample_holds_both_decisions_in_an_order_that_says_neither():
     picked = independent.sample(record, "seed")
     assert {p.id for p in picked} == {"p1", "p2", "p3", "p4"}  # never an unscreened paper
     assert independent.sample(record, "seed") == picked  # the same record, the same sample
+    kept_first = 0
+    for seed in range(20):
+        order = [p.id in {"p1", "p2"} for p in independent.sample(record, str(seed))]
+        kept_first += order == [True, True, False, False]
+    assert kept_first < 10  # by chance one order in six
 
 
 def test_kappa_is_agreement_beyond_chance_and_undefined_when_chance_is_complete():
@@ -109,9 +114,9 @@ def test_code_rejects_a_finding_that_cites_nothing_on_the_record_and_reads_the_c
         Objection(subject=question.id, check="measure", text="?", evidence=["column:nope"]),
         Objection(subject=question.id, check="support", text="the quote", evidence=[question.id]),
         Objection(subject=question.id, check="claim", text="causal words", evidence=[question.id],
-                  blocking=True, clear_when="reword as an association"),
+                  rule="claim_above_evidence", clear_when="reword as an association"),
         Objection(subject=question.id, check="confounder", text="the landmark finds a rival",
-                  evidence=["p-x", "column:hours"], blocking=True),
+                  evidence=["p-x", "column:hours"], rule="provenance"),
         Objection(subject=question.id, check="support", text="does not say", evidence=[kept]),
     ], blind=blind, data=data)  # fmt: skip
     assert [j.status for j in judged] == ["rejected", "rejected", "rejected", "open", "open",
@@ -132,7 +137,10 @@ def test_only_open_findings_block_the_handoff():
         basis_sha256=phases.review_basis(record), objections=[
             Objection(subject=question.id, text="rejected", status="rejected",
                       rejected_why="cites nothing", clear_when="x"),
-            Objection(subject=question.id, text="open", clear_when="reword it"),
+            Objection(subject=question.id, text="open", clear_when="reword it",
+                      rule="claim_above_evidence"),
+            # one of before the rule was named: a limitation of the handoff
+            Objection(subject=question.id, text="no rule", clear_when="reword it"),
         ],
     ))  # fmt: skip
     assert [b["text"] for b in phases.open_blockers(record)] == ["open"]

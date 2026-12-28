@@ -17,18 +17,10 @@ from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.base import ContractModel
 
-DATASET_DATA_CARD = "dataset.data_card/v1"
-
 __all__ = [
-    "DATASET_DATA_CARD",
     "NUMERIC_MEASURES",
     "AttributeSource",
-    "Chosen",
-    "DataSource",
-    "Decision",
     "Measure",
-    "Question",
-    "Split",
     "Summary",
     "ValueLabel",
     "Variable",
@@ -117,74 +109,3 @@ class Variable(_Open):
             if "numeric_with_text_codes" not in self.flags:
                 raise ValueError(f"{self.name}: a scale variable stored as text needs a flag")
         return self
-
-
-class DataSource(ContractModel):
-    filename: str = Field(min_length=1)  # the file the researcher uploaded
-    format: Literal["csv", "tsv", "xlsx", "sav", "zsav", "dta", "parquet"]
-    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")  # of the uploaded file
-    size_bytes: int | None = Field(default=None, ge=0)
-    dataset_version_id: str | None = None  # the Platform dataset version
-    member: str | None = None  # the data file inside an uploaded .zip
-    sheet: str | None = None  # the sheet of a workbook
-    encoding: str | None = None
-    delimiter: str | None = None
-    codebook: str | None = None  # file name of the codebook that labelled variables
-    license: str | None = None
-    citation: str | None = None
-    # A dataset read through a connection: its kind, when it was read (UTC, ISO 8601) and what
-    # was read. The text of a query is never here.
-    connection_kind: str | None = None
-    fetched_at: str | None = None
-    selection: Literal["table", "query", "timeseries"] | None = None
-
-
-class Split(ContractModel):
-    """Rows split once, before anyone looks at relations between variables. A split by unit draws
-    once per unit of ``unit_column``, so no unit has rows in two parts."""
-
-    method: Literal["random_rows", "by_unit"] = "random_rows"
-    unit_column: str | None = None  # the column of the units; set when the method is by_unit
-    # the rule that drew rows of a copy together: "identity" (exact duplicates only); a split that
-    # names none was drawn with "pattern" (a shared pattern of covariates) and is rebuilt that way
-    copy_rule: Literal["identity", "pattern"] | None = None
-    seed: int
-    exploration_fraction: float = Field(ge=0, lt=1)  # 0 when the run keeps no exploration rows
-    n_exploration: int = Field(ge=0)
-    n_confirmation: int = Field(ge=0)
-    # the rows kept back from the search and from the confirmation; left out when none is
-    n_reserve: int = Field(0, ge=0, exclude_if=lambda value: not value)
-    # sha256 of the labels of the split the run uses; before the run decides one, of
-    # numpy.packbits(exploration_mask).tobytes()
-    mask_sha256: str | None = None
-
-
-class Decision(ContractModel):
-    """A question about the data that a researcher (or, in auto mode, the agent) settled."""
-
-    question: str = Field(min_length=1)
-    variables: list[str] = Field(default_factory=list)
-    option: str  # id of the chosen option; "other" when the researcher typed the answer
-    label: str
-    note: str = ""  # what the researcher typed
-    by: Literal["researcher", "agent"]
-
-
-class Question(_Open):
-    """A research question the dataset can answer, in variables of the data card."""
-
-    id: str = Field(min_length=1)  # "Q1", "Q2", ...
-    text: str = Field(min_length=1)
-    variables: list[str] = Field(min_length=1)  # names in the data card
-    rationale: str | None = None
-    n_complete: int | None = Field(default=None, ge=0)  # code: rows valid on every variable
-    source: Literal["llm", "researcher"] = "llm"
-
-
-class Chosen(ContractModel):
-    """The question the researcher settled on."""
-
-    question_id: str = Field(min_length=1)
-    text: str = Field(min_length=12)
-    # proposed: a question the engine proposed; researcher_refined: the researcher's wording of one.
-    source: Literal["proposed", "researcher_refined"]

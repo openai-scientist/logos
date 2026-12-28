@@ -11,6 +11,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from logos_execution.contents import answers_section, review_rounds
+from logos_execution.words import verdict
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,7 +23,6 @@ from management.workspace import plain
 from management.workspace.access import open_workspace
 from management.workspace.execution import initiative, service
 from management.workspace.execution.agent import data_readable
-from management.workspace.execution.results import ANSWERS
 from management.workspace.exposure import study_columns
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
@@ -134,10 +134,7 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
         "deviations": [d.model_dump(mode="json") for d in state.deviations],
         "reading": state.reading,
         # one answer per hypothesis, by code from the reading; empty before it
-        "answers": [
-            {**a, "answer_text": ANSWERS.get(a["answer"], a["answer"])}
-            for a in answers_section(work)
-        ],
+        "answers": [{**a, "answer_text": verdict(a)} for a in answers_section(work)],
         "rounds": state.rounds,
         "conclusions": state.conclusions,
         # concluded with the sealed rows closed: exploration, and a package says so first

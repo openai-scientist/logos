@@ -23,7 +23,7 @@ from logos_design.model import Protocol
 from logos_design.rules import apply
 from scipy import stats
 
-from logos_execution.decide import COMPARISON, Kind, answer_of
+from logos_execution.decide import COMPARISON, Decision, Kind, answer_of
 from logos_execution.family import Reading
 
 #: the share of all the differences the folds on the other side hold to count as a change of side,
@@ -36,6 +36,15 @@ def kind_of(reading: Reading, p: Protocol) -> Kind:
     return answer_of(reading.decision, p)
 
 
+def widened(d: Decision) -> dict[str, float] | None:
+    """The interval widened for every result read with this one, and its level; None when the
+    result was read alone."""
+    if d.interval_together is None:
+        return None
+    low, high = d.interval_together
+    return {"low": low, "high": high, "alpha": d.alpha / (len(d.read_with) + 1)}
+
+
 def _numbers(reading: Reading, p: Protocol) -> dict[str, Any]:
     """The numbers a result answers with, and for one that settles nothing the answer its estimate
     leans to: what to go by until more is known, never a conclusion."""
@@ -43,6 +52,10 @@ def _numbers(reading: Reading, p: Protocol) -> dict[str, Any]:
     if d is None:
         return {}
     out = {"estimate": d.estimate, "low": d.interval[0], "high": d.interval[1]}
+    if d.alpha != 0.05:
+        out["alpha"] = d.alpha
+    if wide := widened(d):
+        out["together"] = wide
     if kind_of(reading, p) != "inconclusive" or p.analysis.rule.template not in COMPARISON:
         return out
     at = d.estimate
@@ -110,7 +123,7 @@ def causes(reading: Reading, p: Protocol, values: list[float]) -> list[dict[str,
         # time under the same t; rows scale the variance, so the ratio squared is how many times
         # more are needed (the degrees of freedom held, which makes it a little generous)
         df = len(values) - 1 if len(values) > 1 else None
-        crit = stats.t.ppf(0.975, df) if df else 1.96
+        crit = stats.t.ppf(1 - d.alpha / 2, df) if df else stats.norm.ppf(1 - d.alpha / 2)
         se = half / crit
         needed = sesoi / (crit + (stats.t.ppf(0.8, df) if df else 0.84))
         if se > needed:

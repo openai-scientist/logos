@@ -186,9 +186,14 @@ async def _pin(client, s, ws: dict, object_id: str) -> dict:
 
 async def _explore(harness: Harness, client, agent_env=None):
     s = await study(harness, client)
-    handoff = await _published_handoff(harness, client, s)
-    ws = await workspace(client, s, kind="explore", name="Explore")
-    await _pin(client, s, ws, handoff)
+
+    async def build():
+        handoff = await _published_handoff(harness, client, s)
+        ws = await workspace(client, s, kind="explore", name="Explore")
+        await _pin(client, s, ws, handoff)
+        return ws
+
+    ws = await harness.remembered(client, ("explored_clinic",), build)
     sandbox = LocalSandbox()
     harness.app.state.workspace_sandbox = lambda: (sandbox, None)
     harness.app.state.settings.explorer_url = EXPLORER
@@ -303,6 +308,32 @@ async def test_a_question_gives_a_cell_with_the_numbers_of_the_rerun_and_what_th
     (made,) = [r for r in rows if r.object_kind == "explore.cell"]
     assert made.status == "committed" and made.based_on[0]["kind"] == "data.handoff"
     assert request["lease"] not in json.dumps(made.payload)
+
+
+async def test_a_group_smaller_than_the_rule_of_the_data_record_is_named_and_not_shown(
+    harness: Harness, agent_env
+):
+    truth = expected()
+    rule = int(truth["n"].max())
+    few = sorted(truth.index[truth["n"] < rule])
+    assert few  # the clinics are not equally large
+    async with harness.client() as client:
+        s, ws, _ = await _explore(harness, client)
+        _explorer(harness, [])
+        spaces = (await client.get(s.base)).json()["data"]
+        (data,) = [w for w in spaces if w["kind"] == "data"]
+        raised = await client.post(
+            f"{s.base}/{data['id']}/data/params",
+            json={"field": "min_cell", "value": rule, "reason": "few people: wider cells"},
+            headers=s.headers,
+        )
+        assert raised.status_code < 300, raised.text
+        cell = (await _ask(client, s, ws)).json()["data"]
+    assert sorted(cell["reading"]["small"]) == few
+    assert {r["clinic"] for r in cell["result"]["rows"]} == set(truth.index) - set(few)
+    assert not any(f'"{c}"' in json.dumps(cell["chart"]) for c in few)
+    (note,) = [n for n in cell["reading"]["flag_notes"] if n["key"] == "flag.small_left_out"]
+    assert all(c in note["text"] for c in few)
 
 
 async def test_a_failed_cell_can_be_followed_and_the_explorer_hears_what_failed(

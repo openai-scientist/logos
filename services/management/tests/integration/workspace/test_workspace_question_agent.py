@@ -556,7 +556,7 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
                       evidence=[])],
                 [call("question_critic_object", "k3", subject=question["id"], check="feasible",
                       text="No population is named: clients of which campaign?",
-                      evidence=[question["id"]], blocking=True,
+                      evidence=[question["id"]], rule="claim_above_evidence",
                       clear_when="the question names the campaign")],
                 [call("question_critic_object", "k4", subject=question["id"], check="chain",
                       text="It feels thin.", evidence=[])],
@@ -581,7 +581,7 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
             ("feasible", "open", "critic"),
             ("chain", "rejected", "critic"),  # cites nothing: shown, never in the way
         ]
-        assert critique["objections"][1].get("blocking", True) is True  # True is the default
+        assert critique["objections"][1]["rule"] == "claim_above_evidence"
         progress = (await client.get(phases_url)).json()["data"]["phases"]
         check = next(p for p in progress if p["key"] == "critique")
         assert check["critique"] == "done" and len(check["objections"]) == 3

@@ -37,9 +37,8 @@ from logos_design.model import (
     SubgroupPlan,
     TablePlan,
 )
+from logos_design.parts import PREDICTIVE
 from logos_design.standard import Standard
-
-PREDICTIVE = ("predict", "compare_methods", "ablation", "forecast")
 
 
 def _table(s: Standard, name: str) -> dict[str, Any]:
@@ -51,7 +50,6 @@ def _table(s: Standard, name: str) -> dict[str, Any]:
 
 def missing_plan(
     question: QuestionFacts,
-    data: DataFacts,
     d: Decisions,
     uses: dict[str, str],
     shares: dict[str, float] | None,
@@ -405,6 +403,7 @@ def tables(
                 )
             )
 
+    interval = f"{s.interval} interval"
     if qtype == "compare_groups" and d.groups is not None:
         # with nothing adjusted for, a reader still sees whether the groups were alike before
         groups = {f.column for f in [*d.groups.a, *d.groups.b]}
@@ -419,20 +418,20 @@ def tables(
             (list(adjust_for) or alike)[:40],
             [d.groups.a_label, d.groups.b_label, "SMD"],
         )
-        add("main_groups", ["Main analysis"], ["Estimate", "95% interval", "Conclusion"])
+        add("main_groups", ["Main analysis"], ["Estimate", interval, "Conclusion"])
     elif qtype in PREDICTIVE:
         add("characteristics_all", list(features)[:40], ["All rows", "Missing"])
-        add("main_models", ["Each configuration"], ["Primary metric", "95% interval", "Difference"])
+        add("main_models", ["Each configuration"], ["Primary metric", interval, "Difference"])
     else:
         rows = list(features or [*d.exposed, *adjust_for])
         add("characteristics_all", rows[:40], ["All rows", "Missing"])
         if d.exposure is not None:
-            add("main_groups", ["Main analysis"], ["Estimate", "95% interval", "Conclusion"])
+            add("main_groups", ["Main analysis"], ["Estimate", interval, "Conclusion"])
     if checks := [f.name for f in forks if f.kept]:
         add(
             "robustness",
             ["Main analysis", *checks],
-            ["Estimate", "95% interval", "Conclusion"],
+            ["Estimate", interval, "Conclusion"],
         )
     if subgroups.subgroups:
         add(
@@ -505,8 +504,9 @@ def estimator(
         if drawn["weight"]:
             model += f". Each row counts by its weight ({drawn['weight']}), in the estimate too"
         interval = (
-            f"95% interval that follows how the rows were drawn ({survey.said(data)}): the spread "
-            "over the clusters, or the rows, inside each stratum, leaving one out at a time"
+            f"{s.interval} interval that follows how the rows were drawn "
+            f"({survey.said(data)}): the spread over the clusters, or the rows, "
+            "inside each stratum, leaving one out at a time"
         )
     return Estimator(
         name=t["name"],

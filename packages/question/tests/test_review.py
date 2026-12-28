@@ -4,11 +4,12 @@ appraisal of every kept study a person confirms."""
 import pytest
 
 from logos_data.record import MemoryRecord
-from logos_question import cards, phases, review, synthesis
+from logos_question import cards, review, synthesis
 from logos_question.handoff import handoff
 from logos_question.literature import screening
 from logos_question.objects import (
     Chain,
+    EvidenceFinding,
     FoundPaper,
     Hypothesis,
     ProposedSources,
@@ -26,7 +27,7 @@ def _card(included=True, criterion="students in higher education", **extra):
     )  # fmt: skip
 
 
-def test_no_study_is_screened_before_the_criteria_and_each_names_its_line():
+def test_no_study_is_screened_before_the_criteria_and_new_criteria_are_a_new_version():
     record = MemoryRecord()
     with pytest.raises(ValueError, match="before screening"):
         review.screen(record, _card())
@@ -79,11 +80,12 @@ def test_query_edit_keeps_screening_and_citations_but_criteria_changes_reopen_th
     review.log_search(record, queries=["hours"], found=1, records=_found("p1"), errors=[], by=AGENT)
     _eligible(record)
     source = review.screen(record, _card(criterion="students", paper="p1"))
-    finding = synthesis.add_finding(
-        record, claim="Work and grades are related", card=source.id, population="Students",
-        study_design="observational", measure="Grades", direction="supports", locator="Abstract",
-        by=AGENT,
+    finding = synthesis.extract(
+        record, paper_id="p1", depth="abstract", quote="Working students",
+        claim="Work and grades are related", population="Students", study_design="observational",
+        measure="Grades", direction="supports", locator="Abstract", by=AGENT,
     )  # fmt: skip
+    assert finding.card == source.id
 
     extended = review.write_protocol(
         record, include=["students"], queries=["hours", "work"], by=AGENT, staged=True,
@@ -152,6 +154,7 @@ def test_extracts_checked_passages_in_one_step_and_keeps_more_than_one_for_the_r
     )
     assert first.card == second.card
     assert first.source_version == search.id
+    assert first.based_on == [first.card, search.id]
     claims = synthesis.matrix(record)["claims"]
     rows = [claim["studies"][0]["findings"][0] for claim in claims]
     assert [row["citation"]["quote"] for row in rows] == [
@@ -220,6 +223,8 @@ def test_an_eligible_abstract_can_be_marked_insufficient_with_a_versioned_reason
 
 
 def test_scope_note_cannot_bypass_a_readable_report_at_handoff():
+    from logos_question.literature import work
+
     record = MemoryRecord()
     review.write_protocol(record, include=["students"], by=PERSON, staged=True, kind="scoping")
     asked = record.append(Question(text="What is known about working students?",
@@ -235,8 +240,8 @@ def test_scope_note_cannot_bypass_a_readable_report_at_handoff():
     )  # fmt: skip
     note = "The review covers a single selected abstract. It does not establish a gap."
     review.scope_note(record, reason=note, by=AGENT)
-    check = next(p for p in phases.progress(record, None) if p["key"] == "synthesis")
-    assert not check["ready"]
+    coverage = work.progress(record)["coverage"]
+    assert coverage["state"] == "pending" and coverage["ready_for_extraction"] == 1
     synthesis.extract(
         record, paper_id="p1", depth="abstract", quote="Working students",
         claim="The students' work was examined", population="Students", study_design="Unclear",
@@ -302,17 +307,11 @@ def test_matrix_counts_linked_reports_once_and_gap_names_its_corpus():
     evidence = []
     for paper, direction in (("p1", "supports"), ("p2", "supports"), ("p3", "against")):
         source = review.screen(record, _card(criterion="students", paper=paper))
-        finding = synthesis.add_finding(
-            record,
-            claim="Work is related to grades",
-            card=source.id,
-            population="Students",
-            study_design="cohort",
-            measure="Term grades",
-            direction=direction,
-            locator="Results",
-            by=AGENT,
-        )
+        finding = record.append(EvidenceFinding(
+            claim="Work is related to grades", card=source.id, based_on=[source.id],
+            population="Students", study_design="cohort", measure="Term grades",
+            direction=direction, locator="Results", by=AGENT,
+        ))  # fmt: skip
         evidence.append((source, finding))
     (claim,) = synthesis.matrix(record)["claims"]
     assert claim["study_count"] == 2
@@ -542,39 +541,6 @@ def test_public_source_proposals_are_visible_without_counting_as_approved_eviden
     )
     assert review.source_proposals(record)[0]["admitted_searches"] == [search.id]
     assert review.prisma(record)["identified"] == 1
-
-
-def test_findings_added_to_a_checked_card_retain_the_exact_source_version():
-    record = MemoryRecord()
-    review.write_protocol(record, include=["students"], by=PERSON, staged=True)
-    source = review.log_search(
-        record, queries=["work"], found=1, records=_found("p1"), errors=[], by=AGENT
-    )
-    _eligible(record)
-    card = review.screen(
-        record,
-        cards.card(
-            _found("p1")[0],
-            included=True,
-            reason="Studies work",
-            by=AGENT,
-            quote="Working students",
-            criterion="students",
-        ),
-    )
-    made = synthesis.add_finding(
-        record,
-        claim="The study investigates work",
-        card=card.id,
-        population="Students",
-        study_design="Survey",
-        measure="Work",
-        direction="supports",
-        locator="Abstract",
-        by=AGENT,
-    )
-    assert made.source_version == source.id and made.passage == "Working students"
-    assert made.based_on == [card.id, source.id]
 
 
 def test_a_paper_says_what_it_shows_for_the_candidates_it_speaks_to():

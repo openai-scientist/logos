@@ -15,6 +15,7 @@ import os
 import platform
 import sys
 from importlib import metadata
+from statistics import NormalDist
 
 import numpy as np
 import pandas as pd
@@ -212,11 +213,12 @@ def paired(pair, truth):
         "seed": int(spec["seed"]),
     }
     if name == "average_precision" and len(draws) and y.sum() > 0:
-        found.update(guess_floor(estimate, draws, y, rng, ranks=len(np.unique(pb)) > 1))
+        found.update(guess_floor(estimate, draws, y, rng, ranks=len(np.unique(pb)) > 1,
+                                 alpha=float(PLAN.get("alpha") or 0.05)))  # fmt: skip
     return found
 
 
-def guess_floor(estimate, draws, y, rng, ranks=False, guesses=200, z=1.959963984540054):
+def guess_floor(estimate, draws, y, rng, ranks=False, guesses=200, alpha=0.05):
     """Average precision on few positives: a draw of the rows never puts a positive at the top
     when none was there, so the bootstrap is narrow exactly when a model was unlucky, and the
     interval missed 0 in 36 of 400 studies of two models that know nothing (the bench's
@@ -231,12 +233,12 @@ def guess_floor(estimate, draws, y, rng, ranks=False, guesses=200, z=1.959963984
         return average_precision(y, rng.random(len(y)))
 
     spread = float(np.std([guess() - (guess() if ranks else 0.0) for _ in range(guesses)]))
-    floor = z * spread
+    floor = NormalDist().inv_cdf(1 - alpha / 2) * spread
     out = np.asarray(draws, dtype=float)
     ordered = np.sort(out)
     # the ends of the percentile interval, as Execution reads them
-    low = ordered[int(np.floor(0.025 * len(ordered)))]
-    high = ordered[min(len(ordered) - 1, int(np.ceil(0.975 * len(ordered))) - 1)]
+    low = ordered[int(np.floor(alpha / 2 * len(ordered)))]
+    high = ordered[min(len(ordered) - 1, int(np.ceil((1 - alpha / 2) * len(ordered))) - 1)]
     below, above = out <= low, out >= high
     if all_equal := low == high:  # no spread at all: each half goes to its side
         below, above = np.arange(len(out)) < len(out) / 2, np.arange(len(out)) >= len(out) / 2

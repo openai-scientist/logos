@@ -24,7 +24,7 @@ from logos_agent.events import FINISHED, TURN_FINISHED, USER_MESSAGE_DELIVERED, 
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import objects, runs
+from management.workspace import objects, requests, runs
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -43,7 +43,9 @@ RESUME = "[platform] The turn before was cut off, not finished. Go on from where
 RESTARTED = "server_restarted"
 
 #: An answer to a request, in the records of the Workspace that asked.
-ANSWERED = "request.answered"
+ANSWERED = requests.ANSWERED
+#: The Data step published a version after the one this Workspace pinned (``question.follow``).
+NEWER_DATA = "data.newer"
 #: A request, or its answer, that an assistant was given.
 TOLD = "request.told"
 
@@ -424,6 +426,12 @@ async def _recover_turns(app_state) -> int:
 # ---- a request between Workspaces --------------------------------------------------------------
 
 
+async def _waiting(db, data: dict, request_id: str) -> bool:
+    """Whether the Workspace that sent the request (its ``data``) still waits for its answer."""
+    asked = await requests.sent_by(db, UUID(data["from_workspace_id"]))
+    return request_id in asked and asked[request_id].state == "waiting"
+
+
 async def _untold(db, workspace: Workspace) -> list[tuple[str, str, UUID | None]]:
     """What the assistant was not told yet, oldest first: (the record, its text, who acts)."""
     rows = list(
@@ -431,7 +439,16 @@ async def _untold(db, workspace: Workspace) -> list[tuple[str, str, UUID | None]
             select(StudyRecord)
             .where(
                 StudyRecord.workspace_id == workspace.id,
-                StudyRecord.kind.in_(("object.proposed", ANSWERED, TOLD, "ask.resolved")),
+                StudyRecord.kind.in_(
+                    (
+                        "object.proposed",
+                        ANSWERED,
+                        requests.DECIDED,
+                        TOLD,
+                        NEWER_DATA,
+                        "ask.resolved",
+                    )
+                ),
                 (StudyRecord.kind != "object.proposed")
                 | StudyRecord.object_kind.in_(objects.REQUEST_KINDS),
             )
@@ -455,11 +472,18 @@ async def _untold(db, workspace: Workspace) -> list[tuple[str, str, UUID | None]
                 else NOT_DONE_TEXT
             )  # fmt: skip
             text = shape.format(id=row.payload["request_id"], text=row.payload["text"])
+        elif row.kind == requests.DECIDED:
+            if row.payload.get("status") != "rejected":
+                continue  # an approved one still waits for its answer
+            shape = NOT_DONE_LOCKED_TEXT if workspace.kind == "execution" else NOT_DONE_TEXT
+            asked = next(r["id"] for r in row.refs if r["kind"] != "workspace")
+            text = shape.format(id=asked, text="a person of that Workspace said no to it.")
+        elif row.kind == NEWER_DATA:
+            text = row.payload["text"]
         else:
-            status = await objects.status_of(db, row.study_id, row.object_id, row.version)
-            if status != "proposed":
-                continue
             data = row.payload["data"]
+            if not await _waiting(db, data, row.object_id):
+                continue
             source = await db.get(Workspace, UUID(data["from_workspace_id"]))
             text = ASKED_TEXT.format(
                 name=source.name if source else "(removed)", id=row.object_id,
@@ -552,9 +576,10 @@ def once_answered(app_state, workspace_id: UUID, settle):
             )  # fmt: skip
             text = str((turn.payload if turn else {}).get("text") or "")
             asked = REQUEST_ID.findall(text) if text.startswith("[platform]") else []
+            made = [await objects.creation(db, turn.study_id, i, 1) for i in asked]
             left = [
-                i for i in asked
-                if await objects.status_of(db, turn.study_id, i, 1) == "proposed"
+                r for r in made
+                if r is not None and await _waiting(db, r.payload["data"], r.object_id)
             ]  # fmt: skip
         if asked and not left:
             return None

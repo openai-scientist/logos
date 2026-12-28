@@ -251,6 +251,16 @@ class QuestionAsked(_Doc):
     direction: str | None = None
     #: the size that matters the question stage set, in its own metric
     sesoi: float | None = None
+    #: its unit, and who or what gave it, in the question stage's words
+    sesoi_unit: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    sesoi_source: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: the columns whose groups or amount the question compares
+    compared: list[str] = Field(default=[], exclude_if=lambda value: not value)
+    #: the columns a person said are known only after the outcome
+    known_after: list[str] = Field(default=[], exclude_if=lambda value: not value)
+    #: for an effect question whose data source says the exposure was assigned at random: each
+    #: exposure column with the source's own words (``parts.claim_of``)
+    assigned: dict[str, str] = Field(default={}, exclude_if=lambda value: not value)
 
 
 class HypothesisSpec(_Doc):
@@ -443,7 +453,8 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
         gap(
             "data.dictionary.measured", "recommended", "variables",
             "Kapoor & Narayanan 2023 (leakage)",
-            f"When these columns are known is not stated; they are left out until it is: "
+            f"When these columns are known is not stated. Until it is, a prediction leaves them "
+            f"out of its main models, and a comparison may still hold them equal: "
             f"{', '.join(unknown[:12])}{'…' if len(unknown) > 12 else ''}.",
         )  # fmt: skip
     if d.time_zero is None:
@@ -453,7 +464,7 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
             "Say when a unit enters the study, or when the prediction is made: columns are placed "
             "before or after it.",
         )  # fmt: skip
-    if h.claim == "associational":
+    if h.claim == "associational" and not (h.asked and h.asked.assigned):
         if not h.confounders:
             gap(
                 "hypotheses.confounders", "recommended", "variables", "Tennant et al. 2021 (DAGs)",
@@ -586,11 +597,15 @@ def question_of(doc: DesignInput, hid: str, object_id: str | None = None, versio
 def tightened(data: Any, doc: DesignInput) -> Any:
     """The data facts with what the input's dictionary adds: a column known after time zero is
     measured after the outcome, a column with a reason not to use it is forbidden, a column whose
-    time is unknown has an open timing question. The input only tightens: it never frees a column
-    the data stage held back."""
+    time is unknown has an open timing question. A column a person told the question stage is known
+    only after the outcome is measured after it, whatever the dictionary says. The input only
+    tightens: it never frees a column the data stage held back."""
     columns = []
     outcome = data.outcome
+    late = {c for h in doc.hypotheses if h.asked for c in h.asked.known_after}
     for c in data.columns:
+        if c.name in late and c.name != outcome:
+            c = c.model_copy(update={"measured_after_outcome": True})
         spec = doc.data.column(c.name)
         if spec is None or c.name == outcome:
             columns.append(c)

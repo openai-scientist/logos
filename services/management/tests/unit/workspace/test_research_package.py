@@ -5,10 +5,8 @@ does not carry, and one broken stage leaves the rest."""
 from __future__ import annotations
 
 import io
-import json
 import zipfile
 from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -354,28 +352,95 @@ def test_the_zip_holds_each_stage_and_the_rerunnable_packages_or_why_not():
     assert b"notebook.ipynb" in z.read("NOT_INCLUDED.txt")
 
 
-# ---- the real Bank study (real-12), when its trial outputs are on this machine -------------------
-
-_CACHE_DIR = Path(__file__).resolve().parents[5] / ".cache"
-_REAL = {"data": "tmp-fork-ds/full.json", "question": "tmp-qfix/q.json",
-         "design": "tmp-design/dpkg.json", "execution": "tmp-exec/epkg.json"}  # fmt: skip
+# ---- one study through the four stages: every cell and every number -----------------------------
 
 
-_needs_bank = pytest.mark.skipif(
-    not all((_CACHE_DIR / f).exists() for f in _REAL.values()),
-    reason="the real-12 trial outputs are not on this machine",
-)
+def _study():
+    """A study whose stages compare every kind of thing one hands the next: rules, limits,
+    suggestions, checks, columns, fields, rivals, promises, runs, the seal, forks, readings."""
 
+    def table(key, *rows):
+        return {"key": key, "rows": list(rows)}
 
-def _bank():
-    made, chosen = {}, {}
-    for day, (kind, f) in enumerate(_REAL.items(), 1):
-        d = json.loads((_CACHE_DIR / f).read_text(encoding="utf-8"))
-        ov = dict(d["overview"])
-        fs = d.get("first_screen") or ov.pop("first_screen", None)
-        made[kind] = {"first_screen": fs, "overview": ov, "phases": []}
-        chosen[kind] = _ws(kind, day)
-    return made, chosen
+    data = _made(
+        use={"rules": [{"kind": "forbidden_column", "columns": ["duration"], "rule": "leaks"},
+                       {"kind": "sealed_part", "columns": [], "rule": "read once"},
+                       {"kind": "keep_row_order", "columns": [], "rule": "in time"},
+                       {"kind": "outcome", "columns": ["y"], "rule": "the outcome"}],
+             "limits": [{"kind": "unit", "text": "one row may repeat a client"}, "one country"]},
+        headline={"rows": 100, "rows_kept_aside": 20, "source": "bank.csv"},
+        comparisons={"clean_versions": [{"id": "clean-1"}],
+                     "cleaning": {"what": {"added": [{"step": "s1", "kind": "map"}]}}},
+    )  # fmt: skip
+    data["overview"] |= {
+        "columns": [{"name": "duration", "known_before_outcome": False},
+                    {"name": "age", "known_before_outcome": True}, {"name": "y"}],
+        "next": {"questions": [{"text": "Does age go with y?", "label": "a lead"},
+                               {"text": "Is there a season?", "label": "a lead"}]},
+    }  # fmt: skip
+    question = _made(
+        use={"limits": ["one row may repeat a client"]},
+        headline={"decides": {}, "question": "Does age go with y?"},
+        analyses=[
+            table("hypotheses", {"id": "H1", "main": True, "statement": "Older say yes.",
+                                 "question": "Does age go with y?", "confirm_on": "sealed rows",
+                                 "rival_prediction": ["season"]}),
+            table("looks", {"id": "look-1", "columns": "y, age"}),
+            table("considered", {"id": "c1", "text": "Does age go with y?"}),
+            table("feasibility",
+                  {"key": "columns", "met": True, "text": "every column is there"},
+                  {"key": "unseen", "met": True, "text": "rows are kept aside"},
+                  {"key": "order", "met": True, "text": "the order is kept"},
+                  {"key": "time:age", "met": True, "text": "age is known before"},
+                  {"key": "time:gone", "met": False, "text": "gone is known before"}),
+        ],
+    )  # fmt: skip
+    design = _made(
+        headline={"design_id": "d", "lock_hash": "h", "question": "Older say yes.",
+                  "level": "exploration"},
+        comparisons={"question_and_design": [
+            {"design": "d", "hypothesis": "H1", "field": "outcome", "question": "y",
+             "design_holds": "y", "state": "kept"}]},
+        analyses=[
+            table("rivals", {"design": "d", "rival": "season", "named_in": "hypothesis",
+                             "tested": False}),
+            table("question_and_design", {"design": "d", "hypothesis": "H1", "field": "outcome",
+                                          "design_holds": "y"}),
+            table("forks", {"id": "seeds", "name": "other seeds", "change": "seeds"},
+                  {"id": "never", "name": "no run", "change": "a cut"}),
+            table("planned_outputs", {"id": "fig1", "title": "the effect"}),
+            table("plan_facts", {"part": "metrics", "field": "primary_metric", "value": "auc"}),
+            table("split_map", {"part": "development", "rows": 80}, {"part": "sealed", "rows": 20}),
+            table("readings", {"id": "above"}, {"id": "below"}),
+            table("variables", {"column": "age", "use": "feature"},
+                  {"column": "y", "use": "outcome"}),
+        ],
+    )  # fmt: skip
+    promises = [{"kind": k, "id": i, "name": i, "state": "done"}
+                for k, i in (("fork", "seeds"), ("figure", "fig1"), ("metric", "auc"))]  # fmt: skip
+    effect = [{"design": "d", "member": "H1", "part": part, "result": f"d/{part}",
+               "conclusion": said, "estimate": n}
+              for part, said, n in (("development", "above", 0.4),
+                                    ("sealed", "odd", 0.2))]  # fmt: skip
+    run = _made(
+        [{"importance": 4, "text": f"It is {r['estimate']}", "basis": [
+            {"analysis": "effect", "where": {"result": r["result"]}, "field": "estimate"}]}
+         for r in effect],
+        use={"level": "exploration"}, headline={"data_version": "clean-1"},
+        comparisons={"plan_and_done": promises,
+                     "main_and_forks": [{"analysis": "seeds", "status": "ran"}]},
+        analyses=[
+            table("promises", *promises), table("effect", *effect),
+            table("coverage", *({"design": "d", "member": "H1", "part": part, "status": "done",
+                                 "record_seq": n, "version_rows": 100}
+                                for n, part in enumerate(("development", "sealed")))),
+            table("sealed", {"design": "d", "opened": True, "development_rows": 80}),
+            table("forks", {"analysis": "seeds", "status": "ran"}),
+            table("deviations", {"design": "d", "what": "another seed", "why": "a restart"}),
+        ],
+    )  # fmt: skip
+    made = {"data": data, "question": question, "design": design, "execution": run}
+    return made, {kind: _ws(kind, day) for day, kind in enumerate(made, 1)}
 
 
 def _holds(made, cell) -> bool:
@@ -396,49 +461,30 @@ def _holds(made, cell) -> bool:
     return True
 
 
-@_needs_bank
-def test_every_handover_cell_of_the_bank_study_resolves_or_says_it_is_not_recorded():
-    made, chosen = _bank()
-    cells = [(h["name"], r["what"], r[side]) for h in research.build(chosen, {}, made)["handovers"]
-             for r in h["rows"] for side in ("given_by", "received_by")]  # fmt: skip
-    assert len(cells) > 150
+def test_every_handover_cell_resolves_or_says_it_is_not_recorded():
+    made, chosen = _study()
+    handovers = research.build(chosen, {}, made)["handovers"]
+    kinds = {r["kind"] for h in handovers for r in h["rows"]}
+    assert kinds == {"rule", "sample", "limitation", "suggestion", "check", "column_time", "field",
+                     "item", "rival", "promise", "plan"}  # fmt: skip
+    cells = [(h["name"], r["what"], r[side]) for h in handovers for r in h["rows"]
+             for side in ("given_by", "received_by")]  # fmt: skip
     assert [c for c in cells if not c[2]] == []
     assert [c for c in cells if not c[2].get("not_recorded") and not _holds(made, c[2])] == []
 
 
-@_needs_bank
-def test_each_number_of_the_bank_study_is_the_value_of_its_exact_row():
-    made, chosen = _bank()
+def test_each_number_is_the_value_of_its_exact_row_and_reaches_the_data():
+    made, chosen = _study()
     numbers = research.build(chosen, {}, made)["lineage"]["numbers"]
+    assert [n["chain"][0]["value"] for n in numbers] == [0.4, 0.2]
     for n in numbers:
         got = n["chain"][0]
         rows = [r for r in research._rows(made, "execution", got["analysis"])
                 if all(r[k] == v for k, v in got["where"].items())]  # fmt: skip
         assert len(rows) == 1 and rows[0][got["field"]] == got["value"], got
-        steps = [s["step"] for s in n["chain"]]
-        assert ("the run" in steps) is (n["made_by"] == "run")
-        assert n["made_by"] in ("review", "plan") or "the data version" in steps + n["missing"]
-        assert "the columns" in steps or n["made_by"] in ("review", "plan", "seal")
-
-
-@_needs_bank
-def test_the_bank_study_shows_its_breaks():
-    made, chosen = _bank()
-    page = research.build(chosen, {}, made)
-    assert page["failed"] == []
-    d_to_e = next(h for h in page["handovers"] if h["to"] == "execution")
-    sealed = [r for r in d_to_e["rows"] if r["kind"] == "sample"]
-    assert sealed and sealed[0]["state"] == "dropped"
-    assert page["limitations"]["count"] == page["limitations"]["reached_the_end"] == 61
-    q_to_d = next(h for h in page["handovers"] if h["to"] == "design")
-    assert all(any(r["kind"] == "rival" and r["state"] == "dropped" for r in h["rows"])
-               for h in (q_to_d, d_to_e))  # fmt: skip
-    assert "sealed" in page["first_screen"]["most_important"][0]["about"]
-    duration = next(c for c in page["columns"]["rows"] if c["column"] == "duration")
-    assert duration["forbidden"] and not duration["entered_the_model"]
-    texts = [t["text"] for t in page["first_screen"]["most_important"]]
-    assert len(texts) == len(set(texts))
-    assert set(page["lineage"]["missing_links"]) <= {"the data version"}
+        assert n["missing"] == [], n["why_missing"]
+        assert [s["step"] for s in n["chain"]][1:6] == [
+            "the run", "the plan", "the question", "the columns", "the data version"]  # fmt: skip
 
 
 # ---- question to design, hypothesis by hypothesis ------------------------------------------------

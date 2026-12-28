@@ -40,7 +40,7 @@ async def test_per_paper_coverage_and_targeted_retry():
 
 
 @pytest.mark.asyncio
-async def test_vietnamese_followup_and_profile_are_search_hints():
+async def test_a_followup_and_its_profile_are_search_hints():
     import json
 
     calls = []
@@ -129,9 +129,8 @@ def test_reference_and_duplicate_chunks_are_deprioritized():
     method = chunk("a", "method", "The method uses a transformer.", "3 Methods")
     extra = chunk("a", "extra", "Different method with self attention.", "3 Methods")
     ranked = retrieval._ranked([refs, method, extra], ["method"], 3, False, "method")
-    assert ranked[0]["chunk_id"] != "ref"
-    # Identical reference text must not hide a non-reference excerpt.
-    assert any(c["chunk_id"] == "method" for c in ranked)
+    # The same text is given once, and a reference never hides the excerpt it repeats.
+    assert [c["chunk_id"] for c in ranked] == ["method", "extra"]
 
 
 @pytest.mark.asyncio

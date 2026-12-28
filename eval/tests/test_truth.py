@@ -284,3 +284,15 @@ def test_a_code_step_with_no_sandbox_is_not_rechecked_never_run_here(invented, m
     package, _, _ = _code_package(key, STEP_CODE)
     with pytest.raises(truth.Unsupported, match=r"step 1 \(code\): not rechecked: no sandbox"):
         truth.stand_in(package, key.data, key.body["file"], truth.codes_in([{"code": STEP_CODE}]))
+
+
+@pytest.mark.parametrize(
+    ("direction", "higher", "side"),
+    [("decrease", True, "worse"), ("decrease", False, "better"), ("increase", True, "better"),
+     ("differ", True, "either")],
+)  # fmt: skip
+def test_a_model_predicted_to_score_lower_is_read_on_that_side(direction, higher, side):
+    protocol = {"question_type": "compare_methods",
+                "question": {"hypothesis": {"direction": direction}},
+                "analysis": {"rule": {"higher_is_better": higher}}}  # fmt: skip
+    assert truth.side_of(protocol) == side

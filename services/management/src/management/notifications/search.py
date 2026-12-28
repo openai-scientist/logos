@@ -20,7 +20,7 @@ from management.core.responses import ApiResponse, paginated
 from management.core.roles import ProjectRole
 from management.core.search import matches
 from management.core.sessions import Principal, require_active_principal
-from management.datasets.models import Dataset, DatasetClassification
+from management.datasets.models import NEEDS_GRANT, Dataset, DatasetClassification
 from management.db.session import get_db
 from management.identity.models import Tenant
 from management.projects.models import Project, ProjectMembership
@@ -28,7 +28,6 @@ from management.projects.models import Project, ProjectMembership
 router = APIRouter(prefix="/search", tags=["search"])
 
 Kind = Literal["project", "dataset"]
-NARROW_LEVELS = ("confidential", "restricted")
 
 
 class SearchHit(BaseModel):
@@ -59,7 +58,7 @@ def _queries(principal: Principal, q: str) -> list[tuple[Kind, Select]]:
     members = _member_projects(user_id, tenant_id)
     readers = _member_projects(user_id, tenant_id, {ProjectRole.MANAGER, ProjectRole.RESEARCHER})
     narrow = select(DatasetClassification.dataset_id).where(
-        DatasetClassification.level.in_(NARROW_LEVELS)
+        DatasetClassification.level.in_(NEEDS_GRANT)
     )
     return [
         (

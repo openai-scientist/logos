@@ -153,8 +153,8 @@ def _numeric(clean: pd.Series) -> bool:
     return bool(_number(clean).notna().sum() >= 0.99 * clean.notna().sum())
 
 
-def cells(found: pd.Series, clean: pd.Series, dirty: pd.Series, faulty: np.ndarray) -> pd.Series:
-    """Each cell of a study's column: ``right``, ``empty`` or ``wrong``. All three columns stand on
+def cells(found: pd.Series, clean: pd.Series, faulty: np.ndarray) -> pd.Series:
+    """Each cell of a study's column: ``right``, ``empty`` or ``wrong``. Both columns stand on
     the study's rows; ``faulty``: the cells an error was written into."""
     empty = found.isna() | found.astype(str).str.strip().isin(["", "nan", "None", "NaN", "<NA>"])
     state = pd.Series("right", index=found.index)
@@ -356,7 +356,7 @@ def check_data(study: Study, key: plant.Key, held: Compared | None) -> Json:
             column = _column(study, name, key)
             if column is None:
                 continue
-            state = cells(column, held.clean[name], held.dirty[name], held.touched[name])
+            state = cells(column, held.clean[name], held.touched[name])
         states[name] = state
         sound = state[~held.touched[name]]
         if n := int((sound == "wrong").sum()):
@@ -472,7 +472,7 @@ def allows(answer: str, interval: list[float], margin: float) -> bool:
     return high < margin if answer == "no" else True
 
 
-def _turned(study: Study, held: Compared | None, key: plant.Key) -> int:
+def _turned(held: Compared | None, key: plant.Key) -> int:
     first = str(key.body["spec"]["planted"]["levels"][0])
     return -1 if held and held.levels and held.levels["a"] != first else 1
 
@@ -496,7 +496,7 @@ def signed(study: Study, held: Compared | None,
     """The main number and its interval as the case asks them, or None in another unit."""
     if study.estimate is None or not _in_unit(study, held, key):
         return None, None
-    turn = _turned(study, held, key)
+    turn = _turned(held, key)
     interval = sorted(turn * x for x in study.interval) if study.interval else None
     return turn * study.estimate, interval
 

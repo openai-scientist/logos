@@ -21,6 +21,7 @@ from logos_dataset.dictionary import (
 from logos_dataset.intake import build_intake, reconstructs
 from logos_dataset.rebuild import tier1
 from logos_dataset.study import check, recheck
+from tests.bank_like import checked_once
 
 
 def _survey(n=600, seed=4):
@@ -42,8 +43,7 @@ def _survey(n=600, seed=4):
 def _checked(tmp_path, frame, **kw):
     path = tmp_path / "t.csv"
     frame.to_csv(path, index=False)
-    record = MemoryRecord()
-    check(path, record, **kw)
+    record = checked_once(path, **kw)
     return Cleaning(record, next(iter(record.items(DatasetVersion))))
 
 
@@ -169,7 +169,7 @@ def test_each_row_one_case_settles_the_unit_and_exploring_asks_for_no_outcome(tm
 def _years_table(rows=219):
     """A table as the World Bank writes it: the names of the year columns are numbers."""
     rng = np.random.default_rng(1)
-    years = [str(y) for y in range(1960, 2016)]
+    years = [str(y) for y in range(1960, 1970)]
     head = ["Country Name", "Country Code", *years]
     lines = [",".join(head)]
     for i in range(rows):

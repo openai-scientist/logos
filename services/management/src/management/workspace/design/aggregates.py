@@ -30,7 +30,6 @@ from management.workspace.data import service as data_service
 from management.workspace.data.tables import ParentUnreadable
 from management.workspace.design import facts
 
-KIND = "design.aggregates"
 NEEDS = (
     "compare_groups",
     "describe",
@@ -113,7 +112,7 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
     outcome = d.outcome or protocol.data.outcome
     found: dict[str, Any] = {"rows_answered": int(len(answered))}
     if outcome is None or outcome not in explore.columns:
-        found.update(_plan_facts(protocol, answered, explore, outcome, part))
+        found.update(_plan_facts(protocol, answered, explore, outcome))
         return found
     values = explore[outcome]
     binary = protocol.data.outcome_kind == "binary"
@@ -170,7 +169,7 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
                 masks = [a, b & ~a]
             found.update(_repeats(icc, units.loc[answered.index], masks))
     found["outcome_read_on"] = "exploration rows, pooled"
-    found.update(_plan_facts(protocol, answered, explore, outcome, part))
+    found.update(_plan_facts(protocol, answered, explore, outcome))
     return found
 
 
@@ -271,7 +270,7 @@ def _standardized_mean_difference(a: pd.Series, b: pd.Series) -> tuple[float | N
     )
 
 
-def _plan_facts(protocol: Protocol, answered, explore, outcome, part: str) -> dict[str, Any]:
+def _plan_facts(protocol: Protocol, answered, explore, outcome) -> dict[str, Any]:
     """What the analysis plan reports before any result, never with the outcome beside another
     column: the share missing of each column read (the outcome's on the exploration rows only),
     the balance of the two groups on the adjusted columns, the levels of each categorical
@@ -356,7 +355,7 @@ async def ensure(app_state, writes, workspace, design, actor) -> None:
     await append_record(
         writes,
         workspace.id,
-        kind=KIND,
+        kind=service.AGGREGATES,
         object_id=design.object_id,
         object_kind="design.protocol",
         payload={

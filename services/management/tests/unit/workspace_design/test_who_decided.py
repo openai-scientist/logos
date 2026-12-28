@@ -115,3 +115,17 @@ def test_the_questions_size_taken_after_a_dont_know_is_the_assistants():
     assert design.keeps_size and "sesoi" not in design.unasked
     design.size_left = True
     assert not design.keeps_size and "sesoi" in design.unasked
+
+
+def test_a_size_the_assistant_wrote_into_the_input_is_not_the_questions():
+    """The question handed on no size; the assistant filled one in when it made the plan."""
+    size = {"sesoi": 0.02, "sesoi_basis": "practical", "sesoi_source": "The question"}
+    design = _replayed(LOWERED, ("agent", size, {"field": "sesoi", "accepted": [],
+                                                 "approved_by": None}))  # fmt: skip
+    for size, kept in ((None, False), (0.02, True), (0.03, False)):
+        design.question = SimpleNamespace(
+            hypothesis={"sesoi_suggestion": {"value": 0.02}, "asked": {"sesoi": size}}
+        )
+        assert design.keeps_size is kept and ("sesoi" in design.unasked) is not kept
+    design.size_said = 0.02  # they answered it there, though no hypothesis carried it
+    assert design.keeps_size and design.size_given

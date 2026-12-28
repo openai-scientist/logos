@@ -19,9 +19,9 @@ LOWER = rules.comparison(sesoi=0.5, higher_is_better=False, compared="B", refere
 
 
 @pytest.mark.parametrize("rule", [MARGIN, SIGN, LOWER])
-@pytest.mark.parametrize("estimate", [-0.08, -0.01, 0.0, 0.015, 0.05])
-def test_with_no_adjustment_the_tests_give_the_conclusion_of_the_interval(rule, estimate):
-    se = 0.006
+@pytest.mark.parametrize("estimate", [-0.08, -0.03, -0.01, 0.0, 0.004, 0.015, 0.03, 0.05, 0.9])
+@pytest.mark.parametrize("se", [0.001, 0.006, 0.02, 0.3])
+def test_with_no_adjustment_the_tests_give_the_conclusion_of_the_interval(rule, estimate, se):
     evidence = registered(estimate, estimate - 1.959963984540054 * se,
                           estimate + 1.959963984540054 * se, n=100)  # fmt: skip
     low, high = evidence.interval()
@@ -154,3 +154,79 @@ def test_a_claim_beyond_the_size_on_the_worse_side_is_adjusted_like_one_on_the_b
     assert answer_of(together[0], plan) != beyond
     sure = decide(_family(-0.05, *[-0.02] * 5), within={}, family="holm", level="confirmation")
     assert answer_of(sure[0], plan) == beyond
+
+
+def _confirmed(*estimates):
+    """One reading per hypothesis, each on its sealed rows with a standard error of 1."""
+    from logos_execution.family import Reading
+
+    claimed = [Claimed(key=f"{k}/sealed/E1", design=k, member=k,
+                       rule=LOWER.model_copy(update={"higher_is_better": True}),
+                       evidence=registered(x, x - 1.959963984540054, x + 1.959963984540054, n=1000))
+               for k, x in estimates]  # fmt: skip
+    return [
+        Reading(design=d.key[0], member=d.key[0], part="sealed", key=d.key, item="E1",
+                level="confirmation", reasons=["sealed"], decision=d)
+        for d in decide(claimed, within={}, family="holm", level="confirmation")
+    ]  # fmt: skip
+
+
+def _beside(design, estimate, main="better_size_unclear", half=1.0):
+    from logos_execution.forks import ForkReading
+
+    rule = LOWER.model_copy(update={"higher_is_better": True})
+    [d] = decide([Claimed(key="E1", design=design, member=design, rule=rule,
+                          evidence=registered(estimate, estimate - half, estimate + half, n=1000))],
+                 within={}, family=None, level="exploration")  # fmt: skip
+    return ForkReading(design=design, member=design, part="sealed", fork=f"f{estimate}", kind="run",
+                       name=f"check {estimate}", key="E1", decision=d, main=main,
+                       holds=d.conclusion == main)  # fmt: skip
+
+
+def test_bringing_one_claim_down_leaves_the_conclusion_of_the_others():
+    """z = 2.17 and 2.10, by Holm both 0.06: neither is settled. Taken out of the family first, B
+    would leave A alone at 0.03, a difference nobody found."""
+    from logos_execution.family import with_forks
+
+    a, b = with_forks(_confirmed(("A", 2.17), ("B", 2.10)), [_beside("B", -3.0, "inconclusive")])
+    assert (a.level, b.level) == ("confirmation", "exploration")
+    assert a.decision.conclusion == "inconclusive"
+    assert a.decision.p_adjusted["better"] == pytest.approx(0.06, abs=0.001)
+
+
+@pytest.mark.parametrize(
+    ("checks", "level"),
+    [
+        ([0.0], "exploration"),  # the one check there is finds nothing where 4 was found
+        ([0.0, 4.1], "exploration"),
+        ([0.0, 4.1, 3.9], "confirmation"),  # one of three: said on the page, the level stays
+        ([4.1], "confirmation"),
+    ],
+)
+def test_a_claim_half_of_its_planned_checks_contradict_is_a_lead(checks, level):
+    from logos_execution.family import with_forks
+
+    [r] = with_forks(_confirmed(("A", 4.0)), [_beside("A", x, "better_meaningful") for x in checks])
+    assert r.level == level and bool(r.fragile) == (0.0 in checks)
+
+
+def test_a_check_that_only_settles_less_does_not_contradict():
+    from logos_execution.family import with_forks
+
+    # too wide to settle anything, with the main estimate well inside; and the same side, size open
+    wide = _beside("A", 3.0, "better_meaningful", 4.0)
+    unsized = _beside("A", 1.2, "better_meaningful")
+    assert wide.decision.conclusion == "inconclusive"
+    assert unsized.decision.conclusion == "better_size_unclear"
+    [r] = with_forks(_confirmed(("A", 4.0)), [wide, unsized])
+    assert r.level == "confirmation" and len(r.fragile) == 2
+
+
+def test_the_comparison_before_adjustment_speaks_neither_for_nor_against():
+    """It differed from the adjusted number in 12 of 14 stored studies: that is why columns are
+    held equal."""
+    from logos_execution.family import with_forks
+
+    crude = _beside("A", -3.0, "better_meaningful").model_copy(update={"fork": "unadjusted"})
+    [r] = with_forks(_confirmed(("A", 4.0)), [crude])
+    assert r.level == "confirmation" and r.fragile == []

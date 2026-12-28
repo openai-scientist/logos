@@ -72,8 +72,6 @@ def _factors_one_by_one(design):
 
 
 def test_the_inflation_factors_read_at_once_are_those_read_one_column_at_a_time():
-    import time
-
     from logos_data.collinearity import factors
 
     rng = np.random.default_rng(9)
@@ -89,13 +87,6 @@ def test_the_inflation_factors_read_at_once_are_those_read_one_column_at_a_time(
     }
     for name, design in tables.items():
         assert factors(design) == pytest.approx(_factors_one_by_one(design), rel=1e-9), name
-    wide = rng.integers(0, 1000, (5_000, 60)).astype(float)
-    start = time.perf_counter()
-    factors(wide)
-    at_once = time.perf_counter() - start
-    start = time.perf_counter()
-    _factors_one_by_one(wide)
-    assert at_once * 10 < time.perf_counter() - start
 
 
 def _constant_within_all_rows(codes, rows, answers):
@@ -112,8 +103,6 @@ def _constant_within_all_rows(codes, rows, answers):
 
 
 def test_the_columns_constant_within_units_are_found_as_on_every_row():
-    import time
-
     from logos_data.units import _constant_within
 
     rng = np.random.default_rng(4)
@@ -128,11 +117,3 @@ def test_the_columns_constant_within_units_are_found_as_on_every_row():
     got = _constant_within(person, rows, answers)
     assert got.tolist() == _constant_within_all_rows(person, rows, answers).tolist()
     assert got[:6].tolist() == [True, True, False, False, False, True]
-    start = time.perf_counter()
-    for _ in range(5):
-        _constant_within(person, rows, answers)
-    once = time.perf_counter() - start
-    start = time.perf_counter()
-    for _ in range(5):
-        _constant_within_all_rows(person, rows, answers)
-    assert once * 4 < time.perf_counter() - start

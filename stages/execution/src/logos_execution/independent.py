@@ -47,7 +47,7 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
-from logos_execution.rerun_package import TOLERANCE, Z95
+from logos_execution.rerun_package import TOLERANCE
 
 #: how far around a number of the runs the reported numbers are counted, as a share of its size
 #: (at least 50 windows): what chance gives there
@@ -87,7 +87,8 @@ def _decimals(value: float, text: str | None = None) -> int:
 
 
 def platform_numbers(
-    result: dict[str, Any], folds: dict[str, Any], skip: frozenset[str] | set[str] = frozenset()
+    result: dict[str, Any], folds: dict[str, Any], skip: frozenset[str] | set[str] = frozenset(),
+    alpha: float = 0.05,
 ) -> list[dict[str, Any]]:
     """Every number a frozen run scored that an analysis of its own would not say as often,
     with where it is: each configuration's score by fold and on average, each arm, each item's
@@ -132,7 +133,8 @@ def platform_numbers(
             continue  # a difference of two that learn nothing
         add(ev.get("estimate"), label, True, totals.get(item.get("compared"), []))
         if ev.get("method") == "registered_interval" and ev.get("se") and ev.get("estimate"):
-            q = Z95 if ev.get("df") is None else float(stats.t.ppf(0.975, ev["df"]))
+            tail = 1 - alpha / 2
+            q = float(stats.norm.ppf(tail) if ev.get("df") is None else stats.t.ppf(tail, ev["df"]))
             middle = ev["estimate"] if ev.get("centre") is None else ev["centre"]
             add(middle - q * ev["se"], f"{label}, low end", True, [])
             add(middle + q * ev["se"], f"{label}, high end", True, [])

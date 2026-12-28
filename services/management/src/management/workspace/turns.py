@@ -37,6 +37,7 @@ from logos_agent import (
 from logos_agent.events import (
     FINISHED,
     PLAN_UPDATED,
+    TOOL_FINISHED,
     TOOL_STARTED,
     TURN_FINISHED,
     TURN_STARTED,
@@ -72,7 +73,6 @@ from management.workspace.exposure import (
     EXPOSURE,
     OPEN,
     STRICT,
-    TOOL_FINISHED,
     columns_read,
     exposure,
     scope_of,
@@ -82,6 +82,7 @@ from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import (
     CAUSATION,
     CORRELATION,
+    SEAL_DECIDED,
     Actor,
     append_record,
     core_id,
@@ -92,7 +93,7 @@ from management.workspace.record import (
 from management.workspace.record import (
     object_id as record_object_id,
 )
-from management.workspace.runs import instructions_for, open_run, turn_key
+from management.workspace.runs import instructions_for, open_run, runs_of, turn_key
 from management.workspace.settled import for_a_critic
 from management.workspace.skill_context import skill_source
 
@@ -109,13 +110,13 @@ INSTRUCTIONS = (
     " as found rests on the record: write it there with its evidence before you tell it. Each "
     "step of yours is slow: make the calls that do not depend on one another in one step, with "
     "run_together, and give a tool that takes a list every item you have ready. Every word you "
-    "write takes time: give `why` in one short line, a reason in at most two sentences, a plan "
-    "step in one line; on the record and in a tool's arguments cite evidence by its id or ref, "
-    "and never quote again what the record already holds. When the researcher must choose, say "
+    "write takes time: give `why` in one line, a reason in two sentences and one more where a "
+    "word needs its meaning, a plan step in one line; on the record and in a tool's arguments "
+    "cite evidence by its id or ref, and never quote again what the record already holds. When "
+    "the researcher must choose, say "
     "what you recommend. Decide a matter of method yourself, say it in one line and let them "
     "object. " + OUTSIDE_TEXT
 )
-SEAL = "seal.decided"
 #: how long the end of a turn waits, in seconds, between tries to write it
 END_WAITS = (1.0, 5.0, 15.0)
 
@@ -451,7 +452,7 @@ async def _asked_by(db, workspace_id: UUID, correlation: str) -> UUID | None:
 async def study_sealed(db, study_id: UUID) -> bool:
     found = await db.scalar(
         select(StudyRecord.id)
-        .where(StudyRecord.study_id == study_id, StudyRecord.kind == SEAL)
+        .where(StudyRecord.study_id == study_id, StudyRecord.kind == SEAL_DECIDED)
         .limit(1)
     )
     return found is not None
@@ -547,7 +548,12 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
             workspace = await db.get(Workspace, context.workspace_id)
             run = await intake.current(db, workspace)
             if run is not None and core_id(object_id) == object_id:
-                for scope in (UUID(run.id), workspace.id):
+                since = run.carries_after
+                own = [
+                    UUID(r.id) for r in reversed(await runs_of(db, workspace.id))
+                    if r.id == run.id or (since is not None and r.start_seq >= since)
+                ]  # fmt: skip
+                for scope in (*own, workspace.id):
                     candidate = record_object_id(object_id, scope)
                     if version := await objects.latest_version(db, context.study_id, candidate):
                         object_id = candidate
@@ -566,7 +572,7 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
                 workspace = await db.get(Workspace, context.workspace_id)
                 for i in await intake.inputs(db, workspace):
                     made = await objects.creation(db, context.study_id, i.object_id, i.version)
-                    if made is not None and made.object_kind == "data.handoff":
+                    if made is not None and made.object_kind == objects.DATA_HANDOFF:
                         handed = i.object_id
             if handed:
                 raise Refused(
@@ -615,13 +621,15 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
         if context.kind == "question" and row.workspace_id == context.workspace_id:
             workspace = await db.get(Workspace, context.workspace_id)
             run = await intake.current(db, workspace)
-            if run is not None and not run.holds(row.seq):
+            since = run.carries_after if run is not None else None
+            carried = since is not None and row.seq > since
+            if run is not None and not run.holds(row.seq) and not carried:
                 raise Refused("This object was produced outside the current Research Run.")
         data = row.payload.get("data", {})
         try:
             manifest = products.verified(row)
             read_pinned = kinds.kind_of(context.kind).read_pinned
-            if read_pinned is not None and row.object_kind == "data.handoff":
+            if read_pinned is not None and row.object_kind == objects.DATA_HANDOFF:
                 workspace = await db.get(Workspace, context.workspace_id)
                 facts = await read_pinned(db, workspace, object_id, version, topic, query, cursor)
                 if facts is not None:
@@ -629,14 +637,14 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
                 topic = None
         except APIError as error:
             raise Refused(str(error)) from error
-        if topic is not None and row.object_kind == "data.handoff":
+        if topic is not None and row.object_kind == objects.DATA_HANDOFF:
             raise Refused(
                 "topics are read in the Question Workspace: read the whole object without topic, "
                 "or use this Workspace's own tools for its columns and limits"
             )
         if manifest is not None:
             data = {**data, "product": manifest}
-        if row.object_kind == "data.handoff":
+        if row.object_kind == objects.DATA_HANDOFF:
             data = _said_once(data)
         if context.role == Role.CRITIC:
             data = for_a_critic(data)
@@ -905,10 +913,10 @@ def build_runtime(
         instructions += (
             "\nThe Run ends with an independent review, on another model, that code starts by "
             "itself in the background; read its feedback (read_review_feedback waits while it "
-            "runs) before the handoff. Recheck each finding against the source, the data or a "
-            "fresh check, and record what you found (record_finding_recheck): fixed, with the "
-            "check that shows it; confirmed; or dismissed, with the contrary evidence. The "
-            "reviewer may be wrong, and so may you. "
+            "runs) before the handoff. Recheck each finding it marks ``asks`` against the source, "
+            "the data or a fresh check, and record what you found (record_finding_recheck): "
+            "fixed, with the check that shows it; confirmed; or dismissed, with the contrary "
+            "evidence. The reviewer may be wrong, and so may you. "
             + (
                 "The review is there to make the study better, not longer: repair in the study "
                 "what a finding shows wrong and the study can repair, the chosen question's own "
@@ -930,10 +938,11 @@ def build_runtime(
             if t.name in ("read_review_feedback", "record_finding_recheck")
         ]
         instructions += (
-            "\nBefore the handoff, recheck each finding of the independent critique against the "
-            "data or a fresh check and record what you found (record_finding_recheck): fixed, "
-            "with the check that shows it; confirmed, with what the repair needs; or dismissed, "
-            "with the contrary evidence. The critique may be wrong, and so may you."
+            "\nBefore the handoff, recheck each finding the independent critique marks ``asks`` "
+            "against the data or a fresh check and record what you found "
+            "(record_finding_recheck): fixed, with the check that shows it; confirmed, with what "
+            "the repair needs; or dismissed, with the contrary evidence. The critique may be "
+            "wrong, and so may you."
         )
     if in_run and role != Role.CRITIC and workspace.kind != "explore":
         from management.workspace import configuration_proposal

@@ -45,7 +45,7 @@ def test_each_result_of_the_rule_has_its_reading_and_the_predicted_side_fits():
     p = _filled(gpa_input()).protocol
     by = {r.id: r for r in p.readings}
     # "decrease": the working group is predicted lower on a measure where higher reads better
-    assert by["worse"].hypothesis == "fits"
+    assert by["worse"].hypothesis == "fits_side"
     assert by["better_meaningful"].hypothesis == "against"
     assert by["equivalent"].hypothesis == "against"
     assert by["inconclusive"].hypothesis == "not_settled"
@@ -70,7 +70,7 @@ def test_a_model_predicted_to_score_lower_is_not_read_as_predicted_better():
                 .protocol.readings}  # fmt: skip
 
     lower, higher = fits("decrease"), fits("increase")
-    assert (lower["worse"], lower["better_meaningful"]) == ("fits", "against")
+    assert (lower["worse"], lower["better_meaningful"]) == ("fits_side", "against")
     assert (higher["worse"], higher["better_meaningful"]) == ("against", "fits")
     # where less is better, a lower score is the better side
     assert fits("decrease", "brier")["better_meaningful"] == "fits"

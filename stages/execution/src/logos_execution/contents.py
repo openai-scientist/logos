@@ -27,6 +27,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from logos_data.review import ReviewFinding
 from logos_design import survey
 from logos_design.check import worst
 from logos_design.model import FigurePlan, Protocol, TablePlan
@@ -34,7 +35,7 @@ from logos_design.own import estimator as own_estimator
 from logos_design.reading import predicts
 from logos_design.standard import standard_of
 
-from logos_execution.answer import answers, kind_of
+from logos_execution.answer import answers, kind_of, widened
 from logos_execution.family import Reading
 from logos_execution.forks import ForkReading, variants
 from logos_execution.ids import Reader
@@ -78,6 +79,9 @@ class Sources:
     data_why: str | None = None
     #: the approved cleaning steps of the published version, with their reasons
     recipe: list[dict[str, Any]] = field(default_factory=list)
+    #: what the person said before this Workspace, word for word (``workspace``, ``what``,
+    #: ``question``, ``text``, ``record``: where it is kept)
+    person: list[dict[str, Any]] = field(default_factory=list)
     #: what each step of it did to the whole table (``cells_changed``, ``rows_dropped``), by id
     changes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -94,6 +98,8 @@ class Work:
     deviations: list[Deviation] = field(default_factory=list)
     analyses: list[dict[str, Any]] = field(default_factory=list)
     conclusions: dict[str, str] = field(default_factory=dict)
+    #: the numbers of a conclusion that no result gives, by hypothesis
+    unmatched: dict[str, list[str]] = field(default_factory=dict)
     drafts: dict[str, str] = field(default_factory=dict)
     #: every independent review, in order; a point has an ``id`` (``review_rounds``)
     reviews: list[dict[str, Any]] = field(default_factory=list)
@@ -183,6 +189,8 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
                 "statement": r.text(h.get("statement")),
                 "form": h.get("form"),
                 "refuted_if": r.text(h.get("refuted_if")),
+                # the size that matters, with its unit and where it comes from
+                "smallest_difference": h.get("sesoi"),
                 "reasoning": r.texts(h.get("reasoning")),
                 "mechanism": r.text((h.get("chain") or {}).get("mechanism")),
                 "theory": r.text((h.get("chain") or {}).get("theory")),
@@ -531,7 +539,8 @@ def rehearsed(p: Protocol) -> dict[str, Any] | None:
     held = {} if p.dry_run is None else p.dry_run.calibration
     main = held.get("own" if own_estimator(p.decisions) else "platform") or {}
     seen = worst(main)
-    return None if seen is None else {k: seen[k] for k in ("case", "missed", "draws")}
+    said = ("case", "missed", "draws", "meant")
+    return None if seen is None else {k: seen[k] for k in said if k in seen}
 
 
 # ---- the results --------------------------------------------------------------------------------
@@ -571,6 +580,8 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "estimate": _num(d.estimate) if d else None,
                 "low": _num(d.interval[0]) if d else None,
                 "high": _num(d.interval[1]) if d else None,
+                **({"alpha": d.alpha} if d and d.alpha != 0.05 else {}),
+                **({"together": wide} if d and (wide := widened(d)) else {}),
                 "conclusion": d.conclusion if d else None,
                 "rule_says": d.text if d else None,
                 "plan_says": said.say if said else None,
@@ -1181,6 +1192,24 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
 # ---- beside the plan ----------------------------------------------------------------------------
 
 
+def review_points(
+    reviews: list[dict[str, Any]], answers: list[dict[str, Any]]
+) -> list[ReviewFinding]:
+    """The points of every review, each settled once an analysis or a draft named it. None names
+    an integrity rule: an open one is a limitation of the package, never a stop."""
+    taken = {a["point"] for a in answers}
+    return [
+        ReviewFinding(
+            index=pt["id"],
+            text=pt["text"],
+            evidence=pt.get("evidence") or [],
+            outcome="fixed" if pt["id"] in taken else None,
+        )
+        for x in reviews
+        for pt in x.get("points") or []
+    ]
+
+
 def review_rounds(work: Work) -> list[dict[str, Any]]:
     """Each review with its points, and what took each one up since; none: the point is open."""
     return [
@@ -1332,13 +1361,13 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
         for q in work.requests
     ]
     rounds = review_rounds(work)
-    for i, x in enumerate(rounds):
-        # the last review's points all stand; an earlier one's only while nothing took it up
-        out += [
-            {"source": "review", "on": pt["on"], "text": pt["text"]}
-            for pt in x["points"]
-            if i == len(rounds) - 1 or not pt["taken_up_by"]
-        ]
+    standing = {p.index for p in review_points(work.reviews, work.answers) if not p.resolved}
+    out += [
+        {"source": "review", "on": pt["on"], "text": pt["text"]}
+        for x in rounds
+        for pt in x["points"]
+        if pt["id"] in standing
+    ]
     if rounds and rounds[-1]["state"] != "done":
         last = rounds[-1]
         out.append({"source": "review", "kind": last["state"], "text": last["reason"]})
@@ -1366,6 +1395,7 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
     made = {
         "schema": SCHEMA,
         "title": title,
+        "person": list(sources.person),
         "question": question_section(sources, r),
         "data": data_section(first, sources, r),
         "designs": [design_section(d, work.members[d], p, r) for d, p in work.protocols.items()],
@@ -1386,6 +1416,7 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         "literature": literature(work, papers_of(sources)),
         "drafts": work.drafts,
         "conclusions": work.conclusions,
+        **({"numbers_not_in_results": work.unmatched} if work.unmatched else {}),
         "limitations": limitations(work, sources, r),
         "guidelines": sorted(
             {g for p in work.protocols.values() for g in GUIDELINES.get(p.question_type, [])}

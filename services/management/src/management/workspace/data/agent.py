@@ -111,11 +111,9 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.phases import PhaseAccess, once_a_phase
 from management.workspace.record import (
     Actor,
-    append_record,
     core_id,
     object_id,
     study_reads,
-    study_writes,
 )
 
 #: The kind of a finding of the agent: the library's word for it when there is one, so one thing
@@ -368,17 +366,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
     def ref(kind: str, core: str) -> dict[str, Any]:
         return objects.ref(f"data.{kind}", object_id(core, context.workspace_id), 1)
 
-    async def note(kind: str, summary: str, **payload: Any) -> None:
-        async with study_writes(context.app_state, context.workspace_id) as db:
-            await append_record(
-                db,
-                context.workspace_id,
-                kind=kind,
-                payload={"summary": summary, **payload},
-                actor_kind="agent",
-                actor_user_id=context.user_id,
-                actor_label=f"{context.role}:{context.model}",
-            )
+    note = ask_flow.noter(context)
 
     # ---- findings ---------------------------------------------------------------------------
 
@@ -1517,7 +1505,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         """Download a dataset (key openml:<id> or uci:<id>) through the Platform's intake, then
         run the checks. When the search found several datasets of that name, or the package holds
         several tables, ask the researcher first with ask_researcher (options: the keys, or the
-        table names); it is refused until they answered."""
+        table names); it is refused until they answered. A Workspace already open reads this table
+        from then on, from no step: the steps made before stay with the table before."""
         found, description = await candidate(key)
         others = await search(found.name)
         if fetch.ambiguous(others, found) and not await answered(
@@ -2152,6 +2141,13 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, phase=None, until: s
 
 
 def _checked(record, data, filename, version_id, found, description, page) -> dict[str, Any]:
+    if record.steps is not None:
+        if filename != TABLE_NAME:
+            raise CleaningError(
+                "the file is kept in the project, but no table could be read in it: this Workspace "
+                "still reads the data it was opened on"
+            )
+        service.read_from(record, version_id, found.target, found.name)
     checked = service.run_checks(
         record, data, filename, version_id, outcome=found.target, positive=None
     )

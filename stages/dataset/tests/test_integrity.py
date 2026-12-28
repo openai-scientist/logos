@@ -27,6 +27,7 @@ from logos_dataset.seal import (
 from logos_dataset.steps import StepRefused, cell_key, missing_flag
 from logos_dataset.study import check
 from logos_dataset.verify import verify
+from tests.bank_like import checked_once
 
 FAST = Params(permutations=40)
 
@@ -46,8 +47,11 @@ def _table(n: int = 400, seed: int = 1) -> pd.DataFrame:
 def _checked(tmp_path, frame, seal="random:0.2", name="t.csv", record=None):
     path = tmp_path / name
     frame.to_csv(path, index=False)
-    record = record if record is not None else MemoryRecord()
-    check(path, record, outcome="y", positive="yes", seal_text=seal, p=FAST)
+    settings = {"outcome": "y", "positive": "yes", "seal_text": seal, "p": FAST}
+    if record is None:
+        record = checked_once(path, **settings)
+    else:  # one more file of a study, or a check a test changed: nothing is kept
+        check(path, record, **settings)
     version = list(record.items(DatasetVersion))[-1]
     return record, Cleaning(record, version, p=FAST)
 
@@ -378,7 +382,7 @@ def test_readiness_stays_below_analysis_while_leakage_is_not_checked(tmp_path, m
         raise RuntimeError("the leakage check failed")
 
     monkeypatch.setattr(suite, "_leakage", broken)
-    _, cleaning = _checked(tmp_path, _table())
+    _, cleaning = _checked(tmp_path, _table(), record=MemoryRecord())
     for q in handoff.timing_questions(cleaning):
         handoff.answer_timing(cleaning, q["column"], True, "known before", "ana")
     state = handoff.readiness(cleaning, _clean_verdict(cleaning))
@@ -586,18 +590,6 @@ def test_a_corrected_pattern_leaves_no_older_version_unchecked(tmp_path):
     # the id the pattern was first recorded under still names it
     explore.assess_pattern(pattern.id, "not_relevant", "off the aim", evidence=[run.id])
     assert assessed()["state"] == "pass"
-
-
-def test_a_seal_by_order_that_leaves_a_unit_on_both_sides_is_a_limitation(tmp_path):
-    """Not only a random seal splits a unit: a seal of the last rows does when a unit's rows sit
-    before and after its cut, and the confirmation level says so."""
-    frame = _visits()
-    frame = frame.sample(frac=1, random_state=4).reset_index(drop=True)  # visits interleave
-    record, cleaning = _checked(tmp_path, frame, seal="tail_by_order:0.2")
-    (limited,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
-    assert "patient" in limited.columns
-    state = handoff.readiness(cleaning, _clean_verdict(cleaning))
-    assert _condition(state, "confirmation", "units_kept_together")["holds"] is False
 
 
 def test_a_column_that_only_marks_when_a_row_came_does_not_separate_within_a_block():

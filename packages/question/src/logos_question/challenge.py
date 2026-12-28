@@ -6,11 +6,10 @@ no answer is owed. Once the question is chosen (``hypotheses``), it reads the ca
 hypotheses, and points out a stronger lead, a missing rival, a test that cannot run as specified,
 or evidence used beyond what it shows; a question challenged before it was chosen is not reopened
 here. Code keeps what it can check (each point rests on ids of
-the record; one that cites none is set aside with why), and the assistant answers every point: it
-accepts it and changes the work, or rejects it with the evidence. Code checks that an answer is on
-its point: it cites what the point rests on, and an acceptance cites the work changed since the
-challenge. Once every point is answered, the reviewer rereads each answer against the work as it
-now stands (``ChallengeCheck``); a point it does not find resolved is a limit of the handoff."""
+the record; one that cites none is set aside with why), and the assistant answers every point of
+high severity: it accepts it and changes the work, or rejects it with the evidence. Once those are
+answered, the reviewer rereads each answer against the work as it now stands (``ChallengeCheck``);
+a point it does not find resolved, and one nobody answered, is a limit of the handoff."""
 
 from __future__ import annotations
 
@@ -19,6 +18,7 @@ from typing import Any
 
 from logos_data.objects import Run
 from logos_data.record import StudyRecord
+from logos_data.review import ReviewFinding
 from logos_question import cards, data_view, hypothesis_candidates, independent, proposals
 from logos_question.data_view import DataView
 from logos_question.objects import (
@@ -75,9 +75,25 @@ def answers(record: StudyRecord, challenge: Challenge) -> dict[int, Decision]:
     return out
 
 
+def points(record: StudyRecord, challenge: Challenge) -> list[ReviewFinding]:
+    """The points of ``challenge`` with the answer each got; one whose answer the reviewer's
+    recheck did not find to resolve it still stands (``confirmed``)."""
+    done, still = answers(record, challenge), unresolved(record, challenge)
+    return [
+        ReviewFinding(
+            index=i,
+            text=p.text,
+            severity=p.severity,
+            purpose="research",
+            evidence=p.evidence,
+            outcome=None if i not in done else "confirmed" if i in still else done[i].choice,
+        )
+        for i, p in enumerate(challenge.points)
+    ]
+
+
 def unanswered(record: StudyRecord, challenge: Challenge) -> list[int]:
-    done = answers(record, challenge)
-    return [i for i in range(len(challenge.points)) if i not in done]
+    return [p.index for p in points(record, challenge) if p.asks and not p.rechecked]
 
 
 def kept(
@@ -239,10 +255,8 @@ def answered_now(record: StudyRecord, challenge: Challenge) -> dict[str, str]:
 def recheck_due(record: StudyRecord, challenge: Challenge) -> bool:
     """Whether the answers wait for the reviewer's recheck: none ran, or an answer changed
     since; a recheck that failed is asked again."""
-    found = check_of(record, challenge)
-    return (
-        found is None or found.state == "failed" or found.answers != answered_now(record, challenge)
-    )
+    found, now = check_of(record, challenge), answered_now(record, challenge)
+    return bool(now) and (found is None or found.state == "failed" or found.answers != now)
 
 
 def unresolved(record: StudyRecord, challenge: Challenge) -> dict[int, str]:
@@ -255,35 +269,42 @@ def unresolved(record: StudyRecord, challenge: Challenge) -> dict[int, str]:
     verdicts = {v.index: v for v in found.verdicts}
     return {
         i: verdicts[i].reason if i in verdicts else "the recheck gave no verdict on it"
-        for i in range(len(challenge.points))
+        for i in sorted(map(int, found.answers))
         if i not in verdicts or not verdicts[i].resolved
     }
 
 
 def left_open(record: StudyRecord) -> list[str]:
-    """The points of the latest challenge the recheck did not find resolved, each a limitation in
-    the reviewer's words; with no independent recheck, every point accepted or rejected stands
-    on the assistant's word alone."""
+    """The points of the latest challenge nobody answered or the recheck did not find resolved,
+    each a limitation in the reviewer's words; with no independent recheck, every point accepted
+    or rejected stands on the assistant's word alone."""
     found = latest(record)
     if found is None or found.state != "done" or not found.points:
         return []
+    stands = points(record, found)
+    silent = [
+        f"Challenge point {p.index} on {found.points[p.index].on}, not answered: {p.text}"
+        for p in stands
+        if not p.rechecked
+    ]
+    answered = len(stands) - len(silent)
     check = check_of(record, found)
-    if check is None or check.state != "done":
+    if answered and (check is None or check.state != "done"):
         why = "no independent recheck" if check is None else check.state.replace("_", " ")
         if check is not None and check.reason:
             why += f": {check.reason}"
-        return [f"The challenge's {len(found.points)} answered points were not rechecked ({why})"]
+        return [f"The challenge's {answered} answered points were not rechecked ({why})", *silent]
     return [
         f"Challenge point {i} on {found.points[i].on}, not resolved: {found.points[i].text} "
         f"(the recheck: {why})"
         for i, why in unresolved(record, found).items()
-    ]
+    ] + silent
 
 
 def recheck_brief(
     record: StudyRecord, challenge: Challenge, data: DataView | None
 ) -> dict[str, Any]:
-    """What the reviewer rereads: each point with the answer it got, and the work as it now
+    """What the reviewer rereads: each answered point with its answer, and the work as it now
     stands."""
     done = answers(record, challenge)
     return {
@@ -291,11 +312,14 @@ def recheck_brief(
             {
                 "index": i,
                 **p.model_dump(mode="json"),
-                "answer": None
-                if (d := done.get(i)) is None
-                else {"verdict": d.choice, "reason": d.reason, "cites": d.based_on[1:]},  # type: ignore[attr-defined]
+                "answer": {
+                    "verdict": done[i].choice,
+                    "reason": done[i].reason,
+                    "cites": done[i].based_on[1:],
+                },
             }
             for i, p in enumerate(challenge.points)
+            if i in done
         ],
         "work_now": snapshot(record, data),
     }

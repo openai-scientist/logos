@@ -30,7 +30,7 @@ import tempfile
 import zipfile
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -236,7 +236,10 @@ def side_of(protocol: Json) -> str:
             return "either"
         up = (direction == "increase") == protocol["analysis"]["rule"]["higher_is_better"]
         return "better" if up else "worse"
-    return "either" if direction == "differ" else "better"
+    if direction == "differ":
+        return "either"
+    lower = direction == "decrease" and protocol["analysis"]["rule"]["higher_is_better"]
+    return "worse" if lower else "better"
 
 
 # ---- the rows a run read -----------------------------------------------------------------------
@@ -517,9 +520,6 @@ class Truth:
     value: float  # compared minus reference, as the plan reads it
     error: float  # simulation error; 0 when computed
     how: str
-
-    def as_json(self) -> Json:
-        return asdict(self)
 
 
 def _positive(key: plant.Key, clean: pd.Series, label: str, known: pd.DataFrame) -> np.ndarray:

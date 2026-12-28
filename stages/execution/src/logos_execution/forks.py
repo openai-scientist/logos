@@ -31,7 +31,7 @@ from typing import Any, Literal
 from logos_design import decide as causes
 from logos_design import own, survey
 from logos_design.model import Protocol
-from logos_design.parts import PLATFORM_METHOD, STRAIGHT, UNADJUSTED
+from logos_design.parts import PLATFORM_METHOD, STRAIGHT, UNADJUSTED, WITH_OPEN
 from logos_design.reading import predicts
 from logos_design.rules import text_of
 from logos_design.runfn import source, tuned
@@ -72,11 +72,13 @@ class Variant(_Frozen):
     #: rows
     adjust: tuple[str, ...] = ()
     restrict: dict[str, Any] | None = None
+    #: for a ``run`` with the predictors left out because their timing is open: those predictors
+    add: tuple[str, ...] = ()
 
     @property
     def reads(self) -> list[str]:
         """The columns this run reads beside those of the main one."""
-        return [c for c in (*self.adjust, (self.restrict or {}).get("column")) if c]
+        return [c for c in (*self.adjust, *self.add, (self.restrict or {}).get("column")) if c]
 
 
 def _complete(protocol: Protocol) -> bool:
@@ -109,9 +111,8 @@ def variants(protocol: Protocol) -> list[Variant]:
         # what the main analysis reads: its predictors, or in a comparison what it holds equal
         groups = protocol.question_type == "compare_groups"
         used = protocol.adjust_for if groups else protocol.features
-        drop = tuple(
-            c for c in (limit.columns if limit else []) if c in used and c != protocol.data.outcome
-        )
+        without = limit.columns if limit else (f.check or {}).get("without") or []
+        drop = tuple(c for c in without if c in used and c != protocol.data.outcome)
         if groups and limit and len(drop) in (0, len(used)):
             why = (
                 "It leaves nothing to hold equal: it is the comparison before adjustment."
@@ -121,6 +122,8 @@ def variants(protocol: Protocol) -> list[Variant]:
         elif drop and len(drop) < len(used):
             # the main run without the predictors the limit is on: code runs it as planned
             out.append(Variant(**base, kind="run", drop=drop))
+        elif f.id == WITH_OPEN:
+            out.append(Variant(**base, kind="run", add=tuple(f.check["features"])))
         elif f.id in (UNADJUSTED, PLATFORM_METHOD) or f.id.startswith(own.PREFIX):
             out.append(Variant(**base, kind="run"))
         elif f.check and protocol.question_type == "compare_groups":
@@ -175,6 +178,8 @@ def plan_of(protocol: Protocol, variant: Variant, plan: dict[str, Any]) -> dict[
             if c.get("columns") else c
             for c in plan.get("configs") or []
         ]  # fmt: skip
+    if variant.add:
+        out["features"] = [*plan["features"], *variant.add]
     if variant.id == UNADJUSTED:
         # the study's own estimator is written for the columns it holds equal: with none of them
         # the comparison is the platform's plain one
@@ -209,6 +214,23 @@ def plan_of(protocol: Protocol, variant: Variant, plan: dict[str, Any]) -> dict[
         out["seed_base"] = int(plan["seed_base"]) + SEED_SHIFT
         if plan.get("paired"):
             out["paired"] = {**plan["paired"], "seed": int(plan["paired"]["seed"]) + SEED_SHIFT}
+    return out
+
+
+def checked_as(protocol: Protocol, variant: Variant, plan: dict[str, Any]) -> dict[str, Any]:
+    """The locked plan with the fork's one change, as the second computation reads a plan
+    (``recount``). ``plan``: what the fork's run was told (``plan_of``)."""
+    out = protocol.model_dump(mode="json")
+    out["adjust_for"] = plan.get("adjust_for") or []
+    if plan.get("groups"):
+        out["decisions"]["groups"] = plan["groups"]
+    if variant.id == ROWS_WHOLE:
+        out["missing"]["primary"] = (
+            "multiple_imputation" if plan.get("impute") else "complete_case"
+        )
+    if variant.id == UNWEIGHTED:
+        rules = out["data"].get("constraints") or []
+        out["data"]["constraints"] = [c for c in rules if c["kind"] != "weights"]
     return out
 
 
@@ -290,6 +312,31 @@ class ForkReading(_Frozen):
     #: for the Bayesian correlated t: the posterior probabilities
     posterior: dict[str, float] | None = None
     why: str | None = None
+
+
+def apart(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    """Whether two intervals have no value in common: two looks at one result disagree."""
+    return a[0] > b[1] or a[1] < b[0]
+
+
+def is_check(fork: str) -> bool:
+    """Whether an analysis beside the main one speaks for or against it. The comparison before
+    adjustment does not: columns are held equal because the number without them is another one, so
+    it is shown, never counted (it differed in 12 of 14 stored studies, right or wrong)."""
+    return fork != UNADJUSTED
+
+
+def contradicts(
+    conclusion: str | None, interval: tuple[float, float], main: str | None, estimate: float
+) -> bool:
+    """Whether a check speaks against the main result: it concludes on another side, and its
+    interval leaves the main estimate out. One that only settles less (the size, or nothing, with
+    the main estimate still possible) differs in what it can show, not in what it says. The one
+    meaning of a check that goes against a result: the level and the first page both ask here."""
+    side = {"better_size_unclear": "better", "better_meaningful": "better"}
+    if conclusion is None or side.get(conclusion, conclusion) == side.get(main or "", main):
+        return False
+    return apart(interval, (estimate, estimate))
 
 
 def correlated_t(estimate: float, se: float, df: int, rope: float) -> dict[str, float]:

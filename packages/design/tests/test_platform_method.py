@@ -23,7 +23,9 @@ GROUPS = {
 }
 
 
-def _run(tmp, table, *, kind="continuous", question="compare_groups", units=(), adjust=(), **more):
+def _harness(
+    tmp, table, *, kind="continuous", question="compare_groups", units=(), adjust=(), **more
+):
     plan = {
         "mode": "full", "question_type": question, "returns": "platform_method", "kind": kind,
         "outcome": "y", "positive_class": "yes", "features": [], "time_by": [],
@@ -33,10 +35,28 @@ def _run(tmp, table, *, kind="continuous", question="compare_groups", units=(), 
     (tmp / "plan.json").write_text(json.dumps(plan))
     (tmp / "harness.py").write_bytes(sandbox_files()["harness.py"])
     table.to_parquet(tmp / "table.parquet")
+    space = {"__name__": "__main__"}
     with contextlib.chdir(tmp):
-        runpy.run_path("harness.py", run_name="__main__")
+        exec(compile((tmp / "harness.py").read_text("utf-8"), "harness.py", "exec"), space)
+    return space
+
+
+def _read(tmp):
     facts = json.loads((tmp / "facts.json").read_text())["estimate"]
     return facts, np.load(tmp / "estimate.npy")
+
+
+def _run(tmp, table, **plan):
+    _harness(tmp, table, **plan)
+    return _read(tmp)
+
+
+def _again(space, tmp, table):
+    """The harness already loaded for a plan, on another table of the same columns."""
+    space["TABLE"] = table
+    with contextlib.chdir(tmp), contextlib.redirect_stdout(None):
+        space["main"]()
+    return _read(tmp)
 
 
 def _nested(seed=3, per=10):
@@ -148,11 +168,12 @@ def test_a_skewed_outcome_in_a_small_group_keeps_the_interval_s_coverage(tmp_pat
     2000), as the small group's spread is read too low with its mean. The wider of Welch's and
     Student's intervals holds the 95% it promises, decided by the plan before any row is read."""
     rng = np.random.default_rng(11)
-    studies, held, worse = 200, 0, 0
-    for i in range(studies):
+    studies, held, worse, harness = 200, 0, 0, None
+    for _ in range(studies):
         side = np.r_[np.ones(20, bool), np.zeros(180, bool)]
         t = pd.DataFrame({"g": np.where(side, "a", "b"), "y": np.exp(rng.normal(0, 1.5, 200))})
-        facts, (_, low, high) = _run(_made(tmp_path, str(i)), t)
+        harness = harness or _harness(tmp_path, t)
+        facts, (_, low, high) = _again(harness, tmp_path, t)
         held += low <= 0 <= high
         worse += high < 0
     assert held / studies >= 0.93 and worse / studies <= 0.025
@@ -287,6 +308,33 @@ def test_the_rehearsal_tells_a_method_that_forgets_what_is_to_be_held_equal(tmp_
     )  # fmt: skip
     (note,) = calibration_notes(held)
     assert "crude" in note.message and "held equal" in note.message
+
+
+def test_the_rehearsal_meets_a_column_that_goes_up_and_down(tmp_path):
+    """The groups and the outcome both follow a wave of x: the answer was wrong in 300 of 300
+    studies, and the rehearsal read 5%."""
+    from logos_design.check import calibration_notes, worst
+
+    rng = np.random.default_rng(1)
+    x = rng.uniform(0, 10, 600)
+    wave = np.sin(6 * x)
+    g = np.where(rng.random(600) < 1 / (1 + np.exp(-2 * wave)), "a", "b")
+    t = pd.DataFrame({"g": g, "x": x, "y": 2 * wave + rng.normal(size=600)})
+    facts, _ = _run(_made(tmp_path, "wave"), t, mode="dry", adjust=["x"])
+    assert worst(facts["calibration"]["platform"])["case"] == "finer_pattern"
+    assert "more finely than a curve" in calibration_notes(facts["calibration"])[-1].message
+    t["g"] = np.where(rng.random(600) < 1 / (1 + np.exp(5 - x)), "a", "b")  # a curve holds this
+    facts, _ = _run(_made(tmp_path, "slope"), t, mode="dry", adjust=["x"])
+    assert "finer_pattern" not in facts["calibration"]["platform"]
+
+
+def test_the_rehearsal_meets_a_spread_that_grows_with_the_amount(tmp_path):
+    rng = np.random.default_rng([0, 0])
+    hours = rng.lognormal(0, 1, 100)
+    t = pd.DataFrame({"hours": hours, "y": hours * rng.normal(size=100)})
+    facts, _ = _run(tmp_path, t, mode="dry", **HOUR)
+    found = facts["calibration"]["platform"]
+    assert found["own_spread"]["missed"] > found["no_difference"]["missed"]
 
 
 BY_CELL = """

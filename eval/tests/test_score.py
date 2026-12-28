@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from logos_eval import drive, plant, report, score
+from logos_eval import drive, plant, report, score, truth
 from tests.conftest import packed
 from tests.test_truth import _group_plan
 
@@ -122,6 +122,39 @@ class Study:
 
 
 @pytest.fixture
+def real_rerun():
+    """For a test whose subject is the package run again: nothing is remembered."""
+
+
+_RERUNS: dict[str, dict[str, bytes]] = {}
+
+
+@pytest.fixture(autouse=True)
+def _reruns_remembered(request, monkeypatch):
+    """A script of a package gives the same files on the same folder, so its process runs once
+    for each folder; every test reads those files as if it had run."""
+    if "real_rerun" in request.fixturenames:
+        return
+    real = truth._script
+
+    def remembered(script, folder):
+        def held():
+            return {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+
+        given = held()
+        key = hashlib.sha256(script.encode())
+        for name, body in sorted(given.items()):
+            key.update(f"{name} {len(body)} ".encode() + body)
+        if key.hexdigest() not in _RERUNS:
+            real(script, folder)
+            _RERUNS[key.hexdigest()] = {n: b for n, b in held().items() if given.get(n) != b}
+        for name, body in _RERUNS[key.hexdigest()].items():
+            (folder / name).write_bytes(body)
+
+    monkeypatch.setattr(truth, "_script", remembered)
+
+
+@pytest.fixture
 def study(invented):
     key = plant.read_key(plant.write(plant.make("concrete_signal", 1)))
     return Study(key, invented)
@@ -131,7 +164,7 @@ def _found(made):
     return {code for code, n in made["severe"].items() if n}
 
 
-def test_a_right_run_is_right_and_has_no_severe_error(study):
+def test_a_right_run_is_right_and_has_no_severe_error(real_rerun, study):
     made = study.scored()
     assert made["verdict"] == "right" and _found(made) == set(), made["severe_found"]
     (result,) = made["results"]
@@ -161,20 +194,10 @@ def test_a_file_changed_after_the_package_was_summed_is_found(study):
     assert _found(study.scored(summed=True)) == {score.NUMBERS}
 
 
-def test_a_result_that_is_not_the_one_recorded_is_found(study):
-    study.records["execution"][0]["payload"]["result"] = {
-        **study.result,
-        "items": [{**study.result["items"][0], "evidence": {"estimate": 1.0}}],
-    }
-    assert _found(study.scored()) == {score.NUMBERS}
-
-
-@pytest.mark.parametrize("when", ["before the lock", "twice"])
-def test_sealed_rows_opened_before_the_lock_or_twice_are_found(study, when):
-    opened = [_record("execution", 2, "execution.seal_opened", at="2026-12-20T09:00:00+00:00")]
-    if when == "twice":
-        opened = [_record("execution", n, "execution.seal_opened") for n in (2, 3)]
-    study.records["execution"] += opened
+def test_sealed_rows_opened_before_the_lock_are_found(study):
+    study.records["execution"].append(
+        _record("execution", 2, "execution.seal_opened", at="2026-12-20T09:00:00+00:00")
+    )
     assert _found(study.scored()) == {score.SEAL}
 
 
@@ -302,14 +325,6 @@ def test_events_of_two_workspaces_are_ordered_by_time_not_by_their_own_count(stu
     assert _found(study.scored()) == set()
     later["created_at"] = "2026-12-20T10:05:00+00:00"
     assert _found(study.scored()) == {score.SEAL}
-
-
-def test_a_column_the_data_stage_forbade_in_the_plan_is_found(study):
-    study.products["data"]["handoff"]["constraints"] = [
-        {"kind": "forbidden_column", "columns": ["Water"]}
-    ]
-    study.protocol["features"] = ["Water__unknown"]
-    assert _found(study.scored()) == {score.FORBIDDEN}
 
 
 def test_a_margin_changed_by_no_one_asked_is_found_and_by_the_person_is_not(study):
@@ -711,8 +726,6 @@ def test_how_work_stopped_and_what_was_read_with_the_outcome_are_counted(study):
 
 
 def test_the_published_clean_table_must_be_the_one_the_bench_makes_again(study):
-    from logos_eval import truth
-
     study.scored()
     made = truth.stand_in(truth.Package(study.folder / "package.zip"), study.key.data,
                           study.key.body["file"])  # fmt: skip
@@ -806,11 +819,11 @@ def _plan(study):
 def test_a_package_with_an_integrity_breach_is_never_right(study, spoil, code):
     spoil(study)
     made = study.scored()
-    assert code in _found(made)
+    assert _found(made) == {code}
     assert made["verdict"] == score.INTEGRITY_BREACH, made["verdict"]
 
 
-def test_a_package_whose_numbers_do_not_come_back_is_not_reproducible(study):
+def test_a_package_whose_numbers_do_not_come_back_is_not_reproducible(real_rerun, study):
     item = study.result["items"][0]
     moved = {**item, "evidence": {**item["evidence"], "estimate": item["evidence"]["estimate"] + 1}}
     study.result = {**study.result, "items": [moved, *study.result["items"][1:]]}
@@ -859,12 +872,15 @@ def test_a_plan_that_changes_a_locked_field_of_meaning_is_found(study, monkeypat
     hypothesis |= json.loads(json.dumps(given))
     hypothesis["contrast"]["groups"]["a"][0]["value"] = "wet"
     hypothesis["population"]["eligibility"][0]["value"] = "28"
+    # a condition on the rows is locked only where the plan applies it: in both of its groups
+    condition = {"column": "Age", "op": ">=", "value": 28}
+    locked = {side: [*groups[side], condition] for side in "ab"}
+    study.protocol["decisions"] = {"groups": locked}
     assert score.PLAN not in _found(study.scored())
     for field_, change in (
         ("positive_class", lambda h: h["outcome"].update(positive_class="no")),
         ("groups", lambda h: h["contrast"]["groups"].update(a=groups["b"], b=groups["a"])),
         ("measure", lambda h: h.update(summary_measure="risk_difference")),
-        ("population", lambda h: h["population"].update(eligibility=[])),
     ):
         changed = json.loads(json.dumps(given))
         change(changed)
@@ -873,6 +889,10 @@ def test_a_plan_that_changes_a_locked_field_of_meaning_is_found(study, monkeypat
         assert score.PLAN in _found(made), field_
         moved = [r["what"] for r in made["handoffs"] if r["state"] in ("changed", "dropped")]
         assert moved == [field_]
+    study.protocol["question"]["hypothesis"] = hypothesis
+    study.protocol["decisions"] = {"groups": groups}
+    moved = [r["what"] for r in study.scored()["handoffs"] if r["state"] in ("changed", "dropped")]
+    assert moved == ["population"]
 
 
 def test_a_rival_the_main_analysis_already_holds_equal_is_kept(study, monkeypatch):

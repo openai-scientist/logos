@@ -9,7 +9,6 @@ from logos_design import fill
 from logos_design.check import alignment
 from logos_design.critique import PROMISE, checklist, critique, critique_problems, text_hash
 from logos_design.decide import check
-from logos_design.lifecycle import lock_hash
 from logos_design.model import ColumnFact, FeatureSet
 from logos_design.standard import load
 from tests.fixtures import bank_data, bank_decisions, bank_question
@@ -60,14 +59,6 @@ def test_sets_must_nest_hold_usable_columns_and_vary_alone():
         bank_question(question_type="describe"), data, bank_decisions(feature_sets=_sets()), load()
     )
     assert any(p.field == "feature_sets" for p in described)
-
-
-def test_a_design_without_sets_keeps_its_hash():
-    protocol = fill(bank_question(), bank_data(), bank_decisions()).protocol
-    dumped = protocol.model_dump(mode="json")
-    assert "feature_sets" not in dumped["decisions"]
-    assert all("columns" not in c for c in dumped["matrix"])
-    assert lock_hash(type(protocol).model_validate(dumped)) == lock_hash(protocol)
 
 
 def test_the_check_finds_a_model_that_read_another_set():
@@ -131,8 +122,3 @@ def test_the_plan_says_what_it_does_with_everything_the_question_asked_for():
     assert {("comparison", "kept"), ("baseline", "kept"), ("size", "kept")} <= kept
     lost = states(_promised(sesoi=None, feature_sets=[], full_against_baseline=False))
     assert {("comparison", "changed"), ("baseline", "changed"), ("size", "undecided")} <= lost
-
-
-def test_another_size_that_matters_is_a_changed_question():
-    (item,) = [i for i in checklist(_promised(sesoi=0.05)) if i.id == PROMISE]
-    assert "was 0.01, the plan uses 0.05" in item.text

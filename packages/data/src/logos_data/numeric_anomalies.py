@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data.masks import number_of
 from logos_data.params import Params
 from logos_data.quality import suppress_counts
 
@@ -32,13 +33,6 @@ def _numbers(series: pd.Series) -> pd.Series:
     """The finite numbers of a column; a cell that is not a number is missing."""
     numbers = pd.to_numeric(series, errors="coerce")
     return numbers[np.isfinite(numbers)].astype(float)
-
-
-def _code_of(text: str) -> float | None:
-    try:
-        return float(text)
-    except ValueError:
-        return None
 
 
 def _spread(values: pd.Series) -> float:
@@ -149,7 +143,7 @@ def suspect_codes(
         if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
             continue
         numbers = _numbers(frame[column])
-        codes = [c for c in (_code_of(str(t)) for t in declared.get(column, [])) if c is not None]
+        codes = [c for c in (number_of(str(t)) for t in declared.get(column, [])) if c is not None]
         numbers = numbers[~numbers.isin(codes)]
         floor = max(p.min_code_rows, math.ceil(p.min_code_share * len(numbers)))
         for side in (1, -1):
@@ -204,7 +198,7 @@ def _apart(numbers: pd.Series, p: Params) -> int:
 
 def _declared_numbers(declared: Sequence[str]) -> list[float]:
     """The declared missing codes of a column that are numbers."""
-    return [c for c in (_code_of(str(t)) for t in declared) if c is not None]
+    return [c for c in (number_of(str(t)) for t in declared) if c is not None]
 
 
 def extreme_values(

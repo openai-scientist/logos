@@ -43,30 +43,35 @@ async def _bodies(client, base: str) -> dict[str, str]:
 
 async def _checked_and_sealed(harness, client):
     s = await study(harness, client)
-    ws = await workspace(client, s)
-    base = f"{s.base}/{ws['id']}/data"
-    uploaded = await upload_dataset(
-        client, s.session, s.project["id"], content=table(), filename="bank.csv"
-    )
-    version_id = uploaded.json()["data"]["latest_version"]["id"]
-    await _job(
-        harness,
-        client,
-        base,
-        await client.post(
-            f"{base}/checks",
-            json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
-            headers=s.headers,
-        ),
-    )
-    await _job(
-        harness,
-        client,
-        base,
-        await client.post(
-            f"{base}/seal", json={"method": "tail_by_order", "fraction": 0.2}, headers=s.headers
-        ),
-    )
+
+    async def build():
+        ws = await workspace(client, s)
+        base = f"{s.base}/{ws['id']}/data"
+        uploaded = await upload_dataset(
+            client, s.session, s.project["id"], content=table(), filename="bank.csv"
+        )
+        version_id = uploaded.json()["data"]["latest_version"]["id"]
+        await _job(
+            harness,
+            client,
+            base,
+            await client.post(
+                f"{base}/checks",
+                json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
+                headers=s.headers,
+            ),
+        )
+        await _job(
+            harness,
+            client,
+            base,
+            await client.post(
+                f"{base}/seal", json={"method": "tail_by_order", "fraction": 0.2}, headers=s.headers
+            ),
+        )
+        return ws, base
+
+    ws, base = await harness.remembered(client, ("checked_and_sealed",), build)
     return s, ws, base
 
 

@@ -204,7 +204,7 @@ async def nominate(
         summary=f"Nomination: {data['statement'][:200]}",
     )
     await runs.finish_run(
-        db, workspace, run.id, status="completed", reason=None, actor_user_id=user_id
+        app_state, db, workspace, run.id, status="completed", reason=None, actor_user_id=user_id
     )
     link = await links.request_link(
         db, workspace, target, run_id=run.id, items=None, message=message, actor_user_id=user_id

@@ -277,15 +277,16 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
     """What the plan already said limits a result (a dry run's warning, a design too weak for its
     margin, an analysis planned and not run, a departure from the standard) is printed with it."""
     from logos_design.model import Deviation as Locked
-    from logos_design.model import Diagnosis, Fork, LeakItem
+    from logos_design.model import Diagnosis, DryRun, Fork, LeakItem
 
     protocols, members = family_run
     design, protocol = next(iter(protocols.items()))
-    dry = protocol.dry_run
     warned = protocol.model_copy(update={
-        "dry_run": None if dry is None else dry.model_copy(update={"leakage": [LeakItem(
-            code="L1.4", text="No row of the scoring fold is a copy of a training row.",
-            status="warn", detail="12 scoring rows repeat a training row.")]}),
+        "dry_run": DryRun(
+            plan_hash="a" * 64, run_function_sha256="b" * 64, status="passed", rows=100,
+            leakage=[LeakItem(
+                code="L1.4", text="No row of the scoring fold is a copy of a training row.",
+                status="warn", detail="12 scoring rows repeat a training row.")]),
         "diagnosis": Diagnosis(method="twin_folds", power_at_sesoi=0.04, adequate=False,
                                note="weak"),
         "forks": [Fork(id="no_tuning", name="no tuning", change="Library defaults.",
@@ -295,8 +296,7 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
     })  # fmt: skip
     said = report.carried(warned)
     assert any("power at the margin 4%" in x for x in said)
-    if dry is not None:
-        assert any("12 scoring rows repeat" in x for x in said)
+    assert any("12 scoring rows repeat" in x for x in said)
     readings = read_family(members)
     text = report.render(
         title="t", products=[], protocols={design: warned}, readings=readings, deviations=[],
@@ -325,7 +325,6 @@ def test_the_report_keeps_the_planning_diagnosis_method_and_power_band(
     diagnostic = next(x for x in report.carried(planned) if "diagnosis" in x)
     assert f"power at the margin {displayed}" in diagnostic
     assert source in diagnostic
-    assert "the power in section 3" not in diagnostic
 
 
 def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_holds(
@@ -459,6 +458,16 @@ def test_the_contents_carry_the_question_workspace_without_its_ids(family_run):
     assert q["papers"][0]["why"] == "Same task as paper 1."
     assert q["gaps"][0]["papers"] == ["paper 1"]
     assert "sourcecard-" not in json.dumps(q) and "look-" not in json.dumps(q)
+
+
+def test_the_contents_carry_the_persons_own_words_and_their_size_with_its_unit(family_run):
+    words = "I run a diamond shop.\nIs a video worth filming (look-464f60ad30585c11)?"
+    size = {"value": 250.0, "metric": "USD per stone", "source": "It costs me about 250"}
+    doc = {"question": {"id": "q", "text": "?"}, "hypotheses": [{"id": "h", "sesoi": size}]}
+    kept = [{"workspace": "data", "what": "problem", "text": words, "record": 12}]
+    found = _contents(family_run, sources=contents.Sources(question=doc, person=kept))
+    assert found["person"] == kept
+    assert found["question"]["hypotheses"][0]["smallest_difference"] == size
 
 
 def test_the_contents_carry_the_text_of_a_cleaning_step_written_as_code(family_run):

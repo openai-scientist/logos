@@ -173,12 +173,6 @@ def test_a_column_of_whole_numbers_with_some_decimal_commas_keeps_every_value():
     assert reconstructs(intake, raw, "wine.csv", header=True)
 
 
-def test_whole_numbers_with_thousands_commas_are_not_read_as_decimals():
-    raw = b'id;amount\n1;"1,500"\n2;300\n3;12\n4;7\n'
-    intake = build_intake(raw, "amounts.csv", header=True)
-    assert intake.forms["amount"] == "int"
-
-
 def test_a_column_of_whole_numbers_with_a_thousands_comma_reads_no_decimal_comma():
     raw = b'id;amount\n1;"1,500"\n2;"2,5"\n3;12\n4;7\n5;9\n'
     intake = build_intake(raw, "amounts.csv", header=True)

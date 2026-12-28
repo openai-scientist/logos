@@ -237,7 +237,7 @@ def _is_date(valid: pd.Series, share: float) -> bool:
 def _coded(column: pd.Series, text: pd.Series, codes: list[str]) -> pd.Series:
     """True where the cell holds one of the codes: as a number in a numeric column (SPSS and Stata
     give float columns: the code "99" is the cell 99.0), as text otherwise."""
-    numbers = [n for n in (_number(c) for c in codes) if n is not None]
+    numbers = [n for n in (number_of(c) for c in codes) if n is not None]
     if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
         return column.isin(numbers)
     coded = text.isin(codes).fillna(False)
@@ -248,7 +248,7 @@ def _coded(column: pd.Series, text: pd.Series, codes: list[str]) -> pd.Series:
     return coded
 
 
-def _number(code: str) -> float | None:
+def number_of(code: str) -> float | None:
     try:
         return float(code)
     except ValueError:

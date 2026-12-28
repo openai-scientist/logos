@@ -14,6 +14,7 @@ from logos_dataset.findings import CHECK_WORDS
 from logos_dataset.steps import STEP_WORDS
 from logos_design.parts import PLATFORM_METHOD, SENSITIVITY
 from logos_design.rules import TEXTS
+from logos_execution.words import SIDE_ONLY
 from logos_question.feasibility import OUTCOME_CHECKS
 
 #: the parts of the data a plan reads
@@ -110,7 +111,7 @@ _STATES = {
     "in_fold": "learned later, only from the rows each model learns from",
     "keep_row_order": "keep the order of the rows",
     "learn_in_fold": "learn only from the rows each model learns from",
-    "more_unclear_size": "on the predicted side, but whether the size matters is not shown",
+    "more_unclear_size": SIDE_ONLY,
     "no_difference": "no difference",
     "not_answerable": "not answerable",
     "not_applicable": "does not apply",

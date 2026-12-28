@@ -6,6 +6,8 @@ import asyncio
 import logging
 from uuid import UUID
 
+from logos_data.review import COMPLETE
+
 logger = logging.getLogger(__name__)
 
 GREET = (
@@ -168,6 +170,6 @@ async def _review(app_state, workspace_id: UUID, user_id: UUID) -> None:
         ):
             return
     # one round by default: a completed review stands, the researcher asks for another
-    if phases.critique_state(record) in phases.CRITIQUE_DONE or final_review._reviewed_once(record):
+    if phases.critique_state(record) in COMPLETE or final_review._reviewed_once(record):
         return
     await critique(app_state, workspace, user_id)

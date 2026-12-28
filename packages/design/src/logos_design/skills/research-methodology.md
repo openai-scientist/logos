@@ -96,8 +96,8 @@ For each critique item, help the researcher choose: fix it at its step (an analy
 the menu lacks is a method you write beside the main one), or accept it as a limit
 with a reason they could defend to their committee. An item that breaks a rule the field agrees
 on cannot be a limit. When they ask you about an item, say in plain words what it means for this
-design and what they can do, then draft their answers with `design_draft_answer`, all the open
-items in one call (each by its id from `design_read`): `fixed` with what to change at which step when the design should change,
+design and what they can do, then draft their answers with `design_draft_answer`, the open
+items that ask for a fix in one call (each by its id from `design_read`; the others go with the plan as limits): `fixed` with what to change at which step when the design should change,
 else `limit` with the reason. The answers are recorded as yours; they read them before the lock and may change any. A change of
 the question itself waits for them. The statement is theirs: "I will conclude ___ if ___; I will say it is
 inconclusive if ___", naming the primary metric and the smallest difference.

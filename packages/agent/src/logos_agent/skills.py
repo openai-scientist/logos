@@ -78,9 +78,9 @@ def _stages(value: str) -> tuple[str, ...]:
     return tuple(sorted({s.strip().strip("'\"") for s in items if s.strip().strip("'\"")}))
 
 
-def parse_skill(raw: str, *, strict: bool = True) -> Skill:
-    """A ``SKILL.md`` text as a Skill. ``strict``: a frontmatter with ``name`` and
-    ``description`` (or ``when``) is required."""
+def parse_skill(raw: str) -> Skill:
+    """A ``SKILL.md`` text as a Skill; its frontmatter gives ``name`` and ``description``
+    (or ``when``)."""
     lines = raw.splitlines()
     fields: dict[str, str] = {}
     body = raw.strip()
@@ -96,7 +96,7 @@ def parse_skill(raw: str, *, strict: bool = True) -> Skill:
         body = "\n".join(lines[end + 1 :]).strip()
     name = fields.get("name", "")
     description = fields.get("description") or fields.get("when", "")
-    if strict and not (name and description):
+    if not (name and description):
         raise SkillError("a Skill needs a frontmatter with name and description")
     stages = _stages(fields.get("stages", ""))
     phases = _stages(fields.get("phases", ""))

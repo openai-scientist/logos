@@ -10,25 +10,15 @@ cell; a measured numeric column has no levels to count.
 
 A finding names where the value was found (path and column) and never the count or the level: a
 level with few rows is itself the small cell, so a level is not named outside the data
-environment. Every caller uses this module; none keeps a copy.
+environment."""
 
-A table rendered as CSV or a markdown table is read back into rows and checked by the same rule,
-so a small cell cannot leave in a render that the data it came from would not have passed."""
 
 from __future__ import annotations
 
-import csv
-import io
-import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-#: The one default of ``min_cell``; every request, setting and check takes its value from it.
-DEFAULT_MIN_CELL = 5
-#: A numeric column with more distinct values than this is a measurement, and has no levels.
-MAX_LEVELS = 20
 #: Keys whose integer value is a number of table rows.
 COUNT_KEYS = frozenset(
     {"count", "n", "n_used", "n_rows", "n_valid", "n_missing", "n_zero", "n_zero_of", "support"}
@@ -139,111 +129,3 @@ def small_cells(obj: Any, min_cell: int) -> list[Finding]:
     return _walk(obj, min_cell)[1]
 
 
-def _number(text: str) -> Any:
-    stripped = text.strip().replace(",", "")
-    return int(stripped) if re.fullmatch(r"\d{1,15}", stripped) else text
-
-
-def _csv_table(data: bytes) -> list[list[str]]:
-    """The non-empty rows of a CSV, header first."""
-    reader = csv.reader(io.StringIO(data.decode("utf-8", errors="replace")))
-    return [row for row in reader if row]
-
-
-def _csv_rows(table: list[list[str]]) -> list[dict[str, Any]]:
-    header = [h.strip().lower() for h in table[0]] if table else []
-    return [{h: _number(v) for h, v in zip(header, row, strict=False) if v} for row in table[1:]]
-
-
-def _markdown_table(data: bytes) -> list[tuple[int, dict[str, Any]]]:
-    """Each data row of each markdown table as (its line number, its cells by header)."""
-    rows: list[tuple[int, dict[str, Any]]] = []
-    header: list[str] | None = None
-    for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines()):
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if not line.strip().startswith("|"):
-            header = None
-        elif header is None:
-            header = [c.strip("*` ").lower() for c in cells]
-        elif not all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
-            row = {h: _number(c.strip("*` ")) for h, c in zip(header, cells, strict=False)}
-            rows.append((number, row))
-    return rows
-
-
-_ROW = re.compile(r"^\[(\d+)\]")
-
-
-def _bins(found: list[Finding]) -> set[int]:
-    """The rows of a table render that hold a small cell (a row is the bin)."""
-    return {int(m.group(1)) for f in found if (m := _ROW.match(f.path))}
-
-
-@dataclass(frozen=True)
-class Disclosed:
-    """An artifact as it may be published. ``data`` is the bytes with every small cell blanked (a
-    value of JSON) or dropped (a row of a CSV or markdown table); ``withheld`` says where, so the
-    rest is handed over and the part is marked. ``unchecked`` is the reason the bytes could not be
-    read against the rule: they are handed over marked, not held back."""
-
-    data: bytes
-    withheld: tuple[Finding, ...] = ()
-    unchecked: str | None = None
-
-    def notes(self, min_cell: int) -> dict[str, Any]:
-        """What the published artifact's metadata says of it: nothing when it passed whole."""
-        if not self.withheld and self.unchecked is None:
-            return {}
-        return {
-            "disclosure": {
-                "min_cell": min_cell,
-                "withheld": [
-                    {
-                        "path": f.path,
-                        "rule": f.rule,
-                        "column": f.column,
-                        "reason": f.describe(min_cell),
-                    }
-                    for f in self.withheld[:_MAX_NAMED_NOTES]
-                ],
-                "n_withheld": len(self.withheld),
-                "unchecked": self.unchecked,
-            }
-        }
-
-
-_MAX_NAMED_NOTES = 200
-
-
-def disclose(data: bytes, media_type: str, min_cell: int) -> Disclosed:
-    """``data`` as it may be published: only the cells and bins the rule refuses are taken out.
-    JSON is read as data; a CSV or markdown table is read back into rows and held to the same
-    rule. A type this cannot read (or bytes that do not parse) is marked unchecked."""
-    try:
-        if media_type == "application/json":
-            clean, found = _walk(json.loads(data), min_cell)
-            if not found:
-                return Disclosed(data)
-            return Disclosed(json.dumps(clean, ensure_ascii=False).encode(), tuple(found))
-        if media_type == "text/csv":
-            table = _csv_table(data)
-            found = small_cells(_csv_rows(table), min_cell)
-            if not found:
-                return Disclosed(data)
-            drop = _bins(found)
-            kept = [row for i, row in enumerate(table) if i == 0 or i - 1 not in drop]
-            out = io.StringIO()
-            csv.writer(out, lineterminator="\n").writerows(kept)
-            return Disclosed(out.getvalue().encode(), tuple(found))
-        if media_type == "text/markdown":
-            parsed = _markdown_table(data)
-            found = small_cells([row for _, row in parsed], min_cell)
-            if not found:
-                return Disclosed(data)
-            drop_lines = {parsed[i][0] for i in _bins(found)}
-            lines = data.decode("utf-8", errors="replace").splitlines()
-            kept_lines = [line for n, line in enumerate(lines) if n not in drop_lines]
-            return Disclosed("\n".join(kept_lines).encode(), tuple(found))
-    except ValueError:
-        return Disclosed(data, unchecked=f"the {media_type} bytes could not be read")
-    return Disclosed(data, unchecked=f"{media_type} is not read against the rule")

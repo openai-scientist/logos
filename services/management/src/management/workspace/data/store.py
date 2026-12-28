@@ -52,6 +52,9 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import OFFICIAL
 from management.workspace.record import (
     CORE,
+    PHASE_ENTERED,
+    PHASE_SUMMARY,
+    SEAL_DECIDED,
     Actor,
     append_record,
     core_events,
@@ -61,10 +64,6 @@ from management.workspace.record import (
 )
 
 KIND_PREFIX = "data."
-SEAL_DECIDED = "seal.decided"
-#: The Study Record's own records of a change of phase, beside the core objects that hold it.
-PHASE_ENTERED = "phase.entered"
-PHASE_SUMMARY = "phase.summary"
 Computed = TypeVar("T")
 
 

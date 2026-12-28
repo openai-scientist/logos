@@ -485,6 +485,15 @@ CriticCheck = Literal[
 ]
 
 
+#: The integrity rules a finding about a study's framing may name: ``provenance`` (a quote or a
+#: number nobody can trace), ``no_peeking`` (the sealed rows or the outcome chose the question or
+#: its test), ``full_denominator`` (what was left out is not said), ``claim_above_evidence``,
+#: ``meaning`` (what the researcher asked was changed without them).
+IntegrityRule = Literal[
+    "provenance", "no_peeking", "full_denominator", "claim_above_evidence", "meaning"
+]
+
+
 class Objection(BaseModel):
     """One finding of the review: what it is about (an id of the record: a question, a
     hypothesis, a card, the protocol), which point of the checklist it fails, why, and the ids it
@@ -499,6 +508,8 @@ class Objection(BaseModel):
     text: str = Field(min_length=1)
     severity: Severity = Field(default="high", exclude_if=lambda value: value == "high")
     blocking: bool = Field(default=True, exclude_if=lambda value: value is True)
+    #: the integrity rule it breaks: only a finding that names one stops a handoff
+    rule: IntegrityRule | None = Field(default=None, exclude_if=lambda value: value is None)
     clear_when: str = Field(default="", exclude_if=lambda value: not value)
     evidence: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     status: Literal["open", "rejected"] = Field(
@@ -568,7 +579,8 @@ class Agreement(BaseModel):
 
 class ChallengePoint(BaseModel):
     """One point of a challenge: the id it is on (a question, a hypothesis, a candidate), what is
-    wrong or missing, the ids of the record it rests on, and what the work should change."""
+    wrong or missing, the ids of the record it rests on, and what the work should change. Only
+    one of high ``severity`` waits for an answer; any other is a limitation."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -576,6 +588,7 @@ class ChallengePoint(BaseModel):
     text: str = Field(min_length=1)
     evidence: list[str] = Field(min_length=1)
     change: str = ""
+    severity: Severity = Field(default="high", exclude_if=lambda value: value == "high")
 
 
 #: What the independent reviewer scores a candidate or a hypothesis on, each 1 to 10.
@@ -605,8 +618,9 @@ class Challenge(Stored):
     ``not_independent`` with its ``reason``. ``stage``: ``questions``, of the open questions
     before the researcher chooses the main one, its points and scores shown on the choice; or
     ``hypotheses``, of the chosen question's candidates, rivals and hypotheses before they are
-    fixed, each point answered by a decision of the stop ``challenge`` (a change made for it does
-    not undo it). ``set_aside``: points code did not keep, each with why."""
+    fixed, each point that could change the answer answered by a decision of the stop
+    ``challenge`` (a change made for it does not undo it). ``set_aside``: points code did not
+    keep, each with why."""
 
     stage: Literal["questions", "hypotheses"] = "hypotheses"
     state: Literal["done", "not_independent", "failed"]
@@ -634,7 +648,8 @@ class CheckVerdict(BaseModel):
 
 class ChallengeCheck(Stored):
     """The reviewer of a ``challenge`` rereads each answer against the work as it now stands:
-    ``done`` with a verdict per point, or ``not_independent``/``failed`` with its ``reason``.
+    ``done`` with a verdict per answered point, or ``not_independent``/``failed`` with its
+    ``reason``.
     ``answers``: the decision answering each point when it ran (by index), so an answer given
     after it needs another recheck. A point it does not find resolved is carried as a limitation
     of the handoff; it does not hold the study back."""
@@ -653,9 +668,10 @@ class Critique(Stored):
     ``done`` by a model other than the assistant's, or ``not_independent`` (no critic model, or
     the assistant's own) with its ``reason``. ``blind``: the reviewer's blind analysis, committed
     first; ``agreement``: its screening against the review's. It changes nothing: each finding is
-    rechecked and answered. Once the research basis changes, it is stale."""
+    rechecked and answered. Once the research basis changes, it is stale. ``unavailable``: it was
+    started again and failed again, so the study goes on without one, a limitation."""
 
-    state: Literal["done", "not_independent", "failed"]
+    state: Literal["done", "not_independent", "failed", "unavailable"]
     model: str | None = None
     reason: str = ""
     on: list[str]
@@ -666,16 +682,23 @@ class Critique(Stored):
     agreement: Agreement | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+#: what a study may answer of a hypothesis (``logos_execution.decide.Kind``)
+StudyAnswer = Literal["yes", "more_unclear_size", "no", "inconclusive", "not_answerable"]
+
+
 class Purpose(Stored):
     """What the answer is for: what it serves (``use``), who uses it, and what answer A and
     answer B would each lead to, blank while nobody said. Two answers leading to the same action
     make the question carry no information; ``same_action`` says so, and the stage tells the
-    researcher."""
+    researcher. ``a_when`` and ``b_when``: the answers of the study the person tied each action to,
+    so the report can print the one that applies; left out while nobody tied them."""
 
     use: str = Field(min_length=1)
     users: str = ""
     if_a: str = ""
     if_b: str = ""
+    a_when: list[StudyAnswer] = Field(default=[], exclude_if=lambda value: not value)
+    b_when: list[StudyAnswer] = Field(default=[], exclude_if=lambda value: not value)
     same_action: bool = False
     by: str = Field(min_length=1)
 

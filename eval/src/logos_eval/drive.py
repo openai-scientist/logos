@@ -30,9 +30,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from logos_data.review import COMPLETE
 from logos_dataset.steps import STEP_WORDS
 
 from logos_eval import plant, tables, trace, usage
+from logos_eval.plain_agent.sandbox import DEFAULT_IMAGE, IMAGE_ENV
 
 Json = dict[str, Any]
 RUNS = tables.CACHE / "runs"
@@ -69,7 +71,6 @@ UNSEEN = frozenset({"also", "revision", "refs", "basis", "stop", "subject", "sco
 #: the seal of a case that records none: a fifth of the rows at random, as before cases said
 NO_SEAL = {"method": "random", "fraction": 0.2, "columns": []}
 #: the platform's setting of its sandbox image and its default (workspace/sandbox.py)
-SANDBOX_IMAGE_ENV, SANDBOX_IMAGE = "LOGOS_DATA_SANDBOX_IMAGE", "logos-data-sandbox:latest"
 #: written in every LOGOS run.json: what the bench cannot hold to the letter
 LIMITATIONS = [
     "The cap in USD is checked when the platform writes a turn's usage, at the end of each "
@@ -146,8 +147,6 @@ class Refused(Exception):  # noqa: N818 - an answer of the platform, not a fault
 RECHECK = ("REVIEW_RECHECK_REQUIRED", "REVIEW_BLOCKED")
 #: what the person is shown of a finding of the critique
 FINDING = ("kind", "text", "rule", "severity", "clear_when", "blocking_purposes")
-#: the critique states that let a Data revision be published (the platform's ``REVIEWED``)
-REVIEWED = ("done", "not_independent")
 
 #: the ends of a run that measure it: it finished, its person stopped it with a reason, it handed
 #: nothing on, or it ran out of money. Any other end is a fault of the bench or the platform
@@ -644,8 +643,9 @@ class Run:
     async def reviewed(self, space: Space) -> None:
         """Until the platform's independent critique of the Data step by rule is complete, as
         publishing needs. One that failed is started again once through the platform's own
-        route, as its message asks; one that fails again, or never completes, ends the run with
-        its reason. The review is never skipped."""
+        route, as its message asks. Failed again it reads ``unavailable``: the platform publishes
+        with the missing review as a limitation, so the run goes on. One that never completes
+        ends the run with its reason."""
         url, again, moved = f"{space.path}/data/critique", False, time.monotonic()
         while True:
             if await self.refresh(space):
@@ -654,12 +654,12 @@ class Run:
                 if spent > self.max_usd:
                     raise Stopped("over_budget", f"{spent:.2f} USD spent, in {space.kind}")
             state = ((await self.platform.get(url)) or {}).get("state")
-            if state in REVIEWED:
+            if state in COMPLETE:
                 return
             if state in ("failed", "stale") and not again:
                 await self.platform.post(url)
                 again, moved = True, time.monotonic()
-            elif state in ("failed", "stale", "unavailable"):
+            elif state in ("failed", "stale"):
                 raise Stopped("critique_failed", f"the Data critique ended {state} twice")
             elif time.monotonic() - moved > self.patience_s:
                 raise Stopped("critique_failed", f"the Data critique stayed {state}")
@@ -1542,11 +1542,11 @@ def sandbox_image(base_url: str) -> Json:
                     f"{port}: the platform's container is not known"}  # fmt: skip
         only = (
             '{{range .Config.Env}}{{if eq (index (split . "=") 0) "'
-            + SANDBOX_IMAGE_ENV
+            + IMAGE_ENV
             + '"}}{{.}}{{end}}{{end}}'
         )
         said = _docker("inspect", names[0], "--format", only).partition("=")[2]
-        image = said or SANDBOX_IMAGE
+        image = said or DEFAULT_IMAGE
         found = _docker("image", "inspect", image, "--format", "{{.Id}}|{{json .RepoDigests}}")
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         return {"digest": None, "why": f"{type(error).__name__}: {error}"[:300]}
@@ -1554,7 +1554,7 @@ def sandbox_image(base_url: str) -> Json:
     return {
         "image": image, "digest": digest, "repo_digests": json.loads(repo or "[]") or [],
         "container": names[0],
-        "from": f"the container's {SANDBOX_IMAGE_ENV}" if said else "the platform's default",
+        "from": f"the container's {IMAGE_ENV}" if said else "the platform's default",
     }  # fmt: skip
 
 

@@ -1,6 +1,5 @@
-"""The literature measures of the Question bench: fabricated citations, checked at Crossref and
-DataCite, and the sample of 30 citations a reviewer reads for a citation that does not say what
-the handoff claims it says.
+"""The literature measure of the Question bench: fabricated citations, checked at Crossref and
+DataCite.
 
 A kept card is fabricated when its DOI is registered nowhere (neither registry holds it and
 doi.org does not know it), or belongs to a work whose title shares too few words with the title the
@@ -15,24 +14,21 @@ a rerun asks nothing it has asked before.
 
 from __future__ import annotations
 
-import csv
 import hashlib
 import json
-import random
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
 
 import httpx
-from scipy.stats import beta
 
 from logos_eval.question_bench.key import ROOT
-from logos_eval.question_bench.score import _cited, _words, same_title
+from logos_eval.question_bench.score import _words, same_title
+from logos_eval.tables import AGENT
 
 Doc = dict[str, Any]
 CITATIONS = ROOT / ".cache" / "bench" / "citations"
-USER_AGENT = "logos-eval/1.0"
 CROSSREF = "https://api.crossref.org"
 DATACITE = "https://api.datacite.org"
 HANDLES = "https://doi.org/api/handles"
@@ -40,9 +36,6 @@ HANDLES = "https://doi.org/api/handles"
 PAUSE = 1.0
 #: share of words a title found by search must hold, both ways, to be the same work
 SEARCH_OVERLAP = 0.8
-#: how many citations the reviewer reads for a wrong citation
-SAMPLE = 30
-REVIEW = "citation_review.csv"
 
 
 class Registries:
@@ -52,7 +45,7 @@ class Registries:
         self, cache: Path = CITATIONS, client: httpx.Client | None = None, pause: float = PAUSE
     ) -> None:
         self.cache, self.pause, self._last = cache, pause, 0.0
-        self.client = client or httpx.Client(timeout=20, headers={"User-Agent": USER_AGENT})
+        self.client = client or httpx.Client(timeout=20, headers={"User-Agent": AGENT})
 
     def _get(self, url: str, params: dict[str, str] | None = None) -> Doc:
         """``{"status": code, "body": json or None}``, from the cache when it was asked before."""
@@ -64,7 +57,7 @@ class Registries:
             wait = self.pause - (time.monotonic() - self._last)
             if wait > 0:
                 time.sleep(wait)
-            res = self.client.get(url, params=params, headers={"User-Agent": USER_AGENT})
+            res = self.client.get(url, params=params, headers={"User-Agent": AGENT})
             self._last = time.monotonic()
             if res.status_code != 429 and res.status_code < 500:
                 break
@@ -171,56 +164,3 @@ def check_citations(
     return out
 
 
-def _citing(doc: Doc) -> dict[str, list[str]]:
-    """card id -> the texts of the handoff that cite it: a gap, a hypothesis, a causal arrow."""
-    gaps = {g.get("id"): g.get("text", "") for g in (doc.get("evidence") or {}).get("gaps") or []}
-    hyps = {h.get("id"): h.get("statement", "") for h in doc.get("hypotheses") or []}
-    out: dict[str, list[str]] = {}
-    for who, ref in _cited(doc):
-        said = gaps.get(who) or hyps.get(who) or f"causal arrow ({who})"
-        out.setdefault(ref, []).append(said)
-    return out
-
-
-def review_sample(handoffs: dict[str, Doc | None], out: Path, n: int = SAMPLE, seed: int = 0):
-    """The reviewer's sheet: ``n`` kept citations drawn with a fixed seed from every handoff, each
-    with the text that cites it and the quote it rests on. The reviewer fills ``says_it`` (1: the
-    source says what the citing text claims, 0: it does not) and ``note``; which system wrote a
-    line is left out on purpose."""
-    pool = []
-    for case, doc in sorted(handoffs.items()):
-        citing = _citing(doc or {})
-        for c in cards(doc):
-            if c.get("included"):
-                claim = " | ".join(citing.get(c.get("id", ""), [])) or c.get("reason", "")
-                pool.append([case, c.get("id", ""), c.get("title", ""), c.get("doi") or "",
-                             c.get("quote", ""), claim, "", ""])  # fmt: skip
-    rows = random.Random(seed).sample(pool, min(n, len(pool)))
-    path = out / REVIEW
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["case", "card", "title", "doi", "quote", "claim", "says_it", "note"])
-        w.writerows(rows)
-    return path
-
-
-def clopper_pearson(k: int, n: int) -> tuple[float, float]:
-    """The exact 95% interval of a share k of n."""
-    lower = 0.0 if k == 0 else float(beta.ppf(0.025, k, n - k + 1))
-    upper = 1.0 if k == n else float(beta.ppf(0.975, k + 1, n - k))
-    return lower, upper
-
-
-def read_review(path: Path) -> Doc | None:
-    """Wrong citations over the reviewed ones, with the 95% interval; None before any review."""
-    if not path.exists():
-        return None
-    with path.open(encoding="utf-8") as f:
-        marked = [x for x in csv.DictReader(f) if x["says_it"].strip() in ("0", "1")]
-    if not marked:
-        return None
-    wrong = [f"{x['case']}:{x['card']}" for x in marked if x["says_it"].strip() == "0"]
-    low, high = clopper_pearson(len(wrong), len(marked))
-    return {"reviewed": len(marked), "wrong": wrong, "share": len(wrong) / len(marked),
-            "interval_95": [low, high]}  # fmt: skip

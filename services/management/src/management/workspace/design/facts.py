@@ -19,16 +19,18 @@ from __future__ import annotations
 
 import hashlib
 import io
+from collections import Counter
 from types import SimpleNamespace
 from typing import Any, Literal
 from uuid import UUID
 
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
+from logos_data.cells import is_class
 from logos_data.objects import Look
 from logos_dataset.dictionary import confirmed_roles
 from logos_dataset.seal import NotSealed, PartGate, SealBroken
-from logos_design import inputs
+from logos_design import ceiling, inputs
 from logos_design.model import (
     ColumnFact,
     DataFacts,
@@ -51,7 +53,10 @@ from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.lifecycle import published_from_recipe, recipe_id, replacement
 from management.workspace.data.tables import ParentUnreadable, parent_table
+from management.workspace.data_use import require_usable, use_of
+from management.workspace.design.service import UNIT_DOUBT
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.opened import rows_opened
 from management.workspace.record import Actor
 
 COMPUTE_LOOK = "design.look"
@@ -119,7 +124,7 @@ async def data_stale(db: AsyncSession, design) -> bool:
     """Whether the data Workspace published a newer revision than the one the design pinned."""
     if design.data.publication_id is not None:
         version = await db.get(PlatformVersion, UUID(design.data.publication_id))
-        return version is None or version.status != "active"
+        return use_of(version) != "in_use"
     pinned = design.data.published_revision
     if pinned is None:
         return False
@@ -260,10 +265,10 @@ def data_state(data: DataFacts) -> dict[str, Any]:
         "readiness": data.readiness,
         "unmet_for_confirmation": [u.model_dump(mode="json") for u in data.unmet],
     }
-    if seen := data.sealed_seen():
+    if seen := ceiling.seen(data):
         out["next"] = (
             f"{seen} The study can go on as an exploration that says so; a confirmation needs new "
-            "rows. Seen rows are never called unseen."
+            "rows, or a split over rows nobody opened. Seen rows are never called unseen."
         )
     elif sealed is not None and data.readiness != "confirmation":
         out["next"] = (
@@ -443,12 +448,10 @@ async def published_input(
         version_id = UUID(spec.clean_version_id)
     except ValueError as error:
         raise _input_mismatch("Use the id of the published dataset version") from error
-    version = await db.get(PlatformVersion, version_id)
-    details = version.source_details or {} if version is not None else {}
+    version = require_usable(await db.get(PlatformVersion, version_id), "design")
+    details = version.source_details or {}
     if (
-        version is None
-        or version.kind != "published"
-        or version.status == "withdrawn"
+        version.kind != "published"
         or details.get("workspace_id") != str(workspace_id)
         or version.sha256 != spec.sha256
         or version.row_count != spec.rows
@@ -526,7 +529,8 @@ async def published_input(
             ColumnFact(
                 name=name,
                 # a yes or no written 1 and 0 is no amount
-                kind="categorical" if name == outcome and positive is not None
+                kind="categorical"
+                if name == outcome and positive is not None
                 else _column_kind(exploration[name]),
                 role=frozen.get("confirmed", {}).get(name),
                 forbidden=name in forbidden,
@@ -579,7 +583,7 @@ async def publication_rows(app_state, db, data: DataFacts):
     if (
         version is None
         or version.kind != "published"
-        or version.status == "withdrawn"
+        or use_of(version) == "withdrawn"
         or version.sha256 != data.clean_sha256
         or details.get("workspace_id") != data.workspace_id
     ):
@@ -616,24 +620,19 @@ async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFa
             looks.append(look)
     if looks != data.looks:
         data = data.model_copy(update={"looks": looks})
-    opened = await db.scalar(
-        select(StudyRecord.id)
-        .where(
-            StudyRecord.study_id == project_id,
-            # opened by an Explore confirmation or by an Execution family's confirmation
-            StudyRecord.kind.in_(("explore.confirmation_opened", "execution.seal_opened")),
-            StudyRecord.payload["seal_id"].as_string() == data.sealed.id,
-        )
-        .limit(1)
-    )
-    if opened is None or (
-        data.sealed.spent and any(x.part == "sealed" and not x.columns for x in data.looks)
-    ):
+    if data.sealed.spent and any(x.part == "sealed" and not x.columns for x in data.looks):
+        return data
+    # by an Explore confirmation or an Execution family, under this split or another one
+    opened = await rows_opened(db, project_id, data.sealed.id)
+    if opened is None:
         return data
     return data.model_copy(
         update={
             "sealed": data.sealed.model_copy(update={"spent": True}),
-            "looks": [*data.looks, LookFact(columns=[], part="sealed")],
+            "looks": [
+                *data.looks,
+                LookFact(columns=[], part="sealed", check=opened.text or None),
+            ],
         }
     )
 
@@ -645,12 +644,10 @@ async def lock_publication(db: AsyncSession, project_id: UUID, data: DataFacts) 
     version = await db.get(
         PlatformVersion, UUID(data.publication_id), with_for_update=True, populate_existing=True
     )
-    # a version Data replaced is still the one the plan names, whole and unchanged: only one that
-    # was withdrawn stops the plan, as it stops Execution
-    if version is None or version.status == "withdrawn" or version.sha256 != data.clean_sha256:
+    if require_usable(version, "design").sha256 != data.clean_sha256:
         raise APIError(
-            409, "HANDOFF_STALE",
-            "The published data this plan reads was withdrawn: move the plan to the current one.",
+            409, "PRODUCT_INTEGRITY",
+            "The data this plan reads no longer matches its hash: use the newest data for the plan",
         )  # fmt: skip
     await ensure_publication_use(db, project_id, version)
 
@@ -664,25 +661,87 @@ def _same_split(before: PlatformVersion, after: PlatformVersion) -> bool:
     return [old.get(k) for k in keys] == [new.get(k) for k in keys]
 
 
-async def outcome_change(app_state, db, before: DataFacts, after: DataFacts) -> str:
-    """What the correction did to the outcome of a plan, in one sentence, counted on the rows
-    kept for exploration; "" when none changed or the rows are not the same ones."""
-    name = after.outcome
-    if name is None or before.publication_id is None or before.rows != after.rows:
-        return ""
-    old, new = [
-        (await publication_rows(app_state, db, d))[1][name].reset_index(drop=True)
-        for d in (before, after)
+def _moved(old: pd.Series, new: pd.Series) -> pd.Series:
+    """The rows of ``new`` whose value the version before does not hold: row by row when both have
+    the same number of rows, else the values left once each old one is counted off."""
+    if len(old) == len(new):
+        return ~((old == new) | (old.isna() & new.isna()))
+    held = Counter(old.dropna().tolist())
+    seen = new.groupby(new).cumcount()
+    return new.notna() & (seen >= new.map(lambda value: held[value]))
+
+
+async def _outcomes(app_state, db, column: str, *versions: DataFacts) -> list[pd.Series]:
+    """``column`` in each version, on the rows open for exploration."""
+    found = [(await publication_rows(app_state, db, d))[1][column] for d in versions]
+    return [
+        (s.astype(object) if isinstance(s.dtype, pd.CategoricalDtype) else s).reset_index(drop=True)
+        for s in found
     ]
-    if len(old) != len(new):
+
+
+async def outcome_change(app_state, db, before: DataFacts, after: DataFacts) -> str:
+    """What the correction did to the outcome of a plan, in a few sentences, counted on the rows
+    kept for exploration; "" when it changed nothing there."""
+    name = after.outcome
+    if name is None or before.publication_id is None:
         return ""
-    moved = int((~((old == new) | (old.isna() & new.isna()))).sum())
-    if not moved:
-        return ""
-    told = f"{moved} of {len(new)} values of {name} changed among the rows open for exploration."
-    if moved == int((old.notna() | new.notna()).sum()):
-        told += " All of them did: check that the smallest size that matters is in the same unit."
-    return told
+    told = []
+    if before.positive_class != after.positive_class:
+        told.append(f"The value of {name} counted as the event is {after.positive_class} now; it "
+                    f"was {before.positive_class}.")  # fmt: skip
+    try:
+        old, new = await _outcomes(app_state, db, name, before, after)
+    except ParentUnreadable:
+        told.append(f"The version before cannot be read any more, so what changed in {name} is not "
+                    f"known: {UNIT_DOUBT}")  # fmt: skip
+        return " ".join(told)
+    moved = _moved(old, new)
+    if moved.any() and len(old) == len(new):
+        told.append(f"{int(moved.sum())} of {len(new)} values of {name} changed among the rows "
+                    "open for exploration.")  # fmt: skip
+    elif moved.any():
+        told.append(f"The rows open for exploration are {len(new)} now, {len(old)} before, and "
+                    f"{int(moved.sum())} of their values of {name} are not among the values "
+                    "before.")  # fmt: skip
+    if not moved.any():
+        return " ".join(told)
+    numbers = pd.api.types.is_numeric_dtype(old) and pd.api.types.is_numeric_dtype(new)
+    if after.positive_class is not None or not numbers:
+        if moved.sum() * 2 > new.notna().sum():
+            told.append("Most of them did: its codes were written another way.")
+    elif moved.sum() * 2 > (new.notna() & (new != 0)).sum():  # a new unit leaves a zero as it is
+        told.append(f"Most of them did (the middle value was {old.median():g} and is "
+                    f"{new.median():g}): {UNIT_DOUBT}")  # fmt: skip
+    return " ".join(told)
+
+
+async def _event(app_state, db, old: DataFacts, new: DataFacts) -> tuple[Any, Any]:
+    """The kind of the plan's outcome and the class counted as its event, on the newer version:
+    the class Data declares there. For one Data does not declare, the plan keeps its own while the
+    new values bear it out; else the person says which value it is."""
+    if old.outcome == new.outcome and new.positive_class is not None:
+        return new.outcome_kind, new.positive_class
+    if old.positive_class is not None:
+        try:
+            before, after = await _outcomes(app_state, db, old.outcome, old, new)
+            moved = _moved(before, after)
+            if len(before) == len(after):  # a few corrected values leave the event what it was
+                moved = moved[is_class(before, old.positive_class)]
+                held = moved.sum() * 2 <= len(moved)
+            else:
+                held = not moved.any()
+            held = held and is_class(after, old.positive_class).any()
+        except ParentUnreadable:
+            held = False
+        if not held:
+            raise APIError(
+                409, "INPUT_INCOMPLETE",
+                f"The values of {old.outcome} changed and nothing says which one is the event now "
+                f"(it was {old.positive_class}). Ask the researcher, then have Data declare it, or "
+                "name it in a new input. Until then the plan reads the version it has.",
+            )  # fmt: skip
+    return old.outcome_kind, old.positive_class
 
 
 async def newer_publication(
@@ -716,6 +775,7 @@ async def newer_publication(
     made = await objects.creation(db, project_id, design.object_id, 1)
     if made is not None and (doc := made.payload["data"].get("input")):
         data = inputs.tightened(data, inputs.DesignInput.model_validate(doc))
+    kind, event = await _event(app_state, db, old, data)
     looks = [*data.looks, *(look for look in old.looks if look not in data.looks)]
     # the outcome Data declared stays out of a plan that is on another one (``with_outcome``)
     columns = [
@@ -728,8 +788,8 @@ async def newer_publication(
         update={
             "columns": columns,
             "outcome": old.outcome,
-            "outcome_kind": old.outcome_kind,
-            "positive_class": old.positive_class,
+            "outcome_kind": kind,
+            "positive_class": event,
             "looks": looks,
             **({"sealed": data.sealed.model_copy(update={"spent": True})}
                if data.sealed and old.sealed.spent else {}),

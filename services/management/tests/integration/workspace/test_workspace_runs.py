@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -24,12 +24,14 @@ from sqlalchemy import select, update
 
 from management.datasets.models import DatasetVersion
 from management.workspace import context as source_context
-from management.workspace import objects
+from management.workspace import kinds as workspace_kinds
+from management.workspace import objects, results
 from management.workspace.data import critic as data_critic
 from management.workspace.data import lifecycle
 from management.workspace.models import AgentSession, StudyRecord, Workspace
-from management.workspace.record import append_record, study_writes
-from management.workspace.turns import WorkspaceContext, read_input_tool
+from management.workspace.question import store as question_store
+from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.turns import WorkspaceContext, read_input_tool, turns_of
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.notifications import kinds
@@ -145,8 +147,15 @@ async def test_a_turn_opens_a_run_and_a_run_cannot_end_under_a_turn(harness: Har
                 .values(status="running")
             )  # fmt: skip
             await db.commit()
-        busy = await _finish(client, s, ws, opened["id"])
+        alive = asyncio.create_task(asyncio.sleep(3600))
+        turns_of(harness.app.state).starting[UUID(sess["id"])] = alive
+        busy = await _finish(client, s, ws, opened["id"], "stopped", "enough")
         assert busy.status_code == 409 and "RUN_BUSY" in busy.text
+        alive.cancel()
+        await asyncio.gather(alive, return_exceptions=True)
+        # its process is gone, so the row alone holds nothing
+        ended = await _finish(client, s, ws, opened["id"], "stopped", "enough")
+        assert ended.status_code == 200, ended.text
 
 
 async def _published_run(harness, client, *, sealed=False):
@@ -737,7 +746,7 @@ def _critic(*, objection=None, reviews=1):
 
 def _objection(subject: str, text: str, clear_when: str) -> dict:
     return {"subject": subject, "text": text, "evidence": [subject], "severity": "high",
-            "blocking": True, "clear_when": clear_when}  # fmt: skip
+            "rule": "claim_above_evidence", "clear_when": clear_when}  # fmt: skip
 
 
 async def test_complete_question_run_hands_on_once_the_review_is_answered(
@@ -849,6 +858,109 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
         both = json.loads(both.data["recheck"])
         assert [r["index"] for r in both["recorded"]] == [0]
         assert "Cite evidence" in both["refused"]["0"]
+
+
+async def test_a_run_stopped_with_no_number_ends_with_a_page_that_says_so(harness: Harness):
+    async with harness.client() as client:
+        s, _, ws, _, run_id, chosen = await _ready_question(harness, client)
+        why = "I have to go on without it."
+        assert (await _finish(client, s, ws, run_id, "stopped", why)).status_code == 200
+        await results.drain()
+        page = (await client.get(f"{_runs_base(s, ws)}/{run_id}/closing")).json()["data"]
+    assert page["kept"] and page["question"] == chosen["text"]
+    assert not page["answered"] and page["numbers"] == [] and page["level"] is None
+    assert page["answer"].startswith("Not answered yet: no test was planned")
+    assert page["person_says"] == [{"what": "reason to stop", "text": why}]
+    assert "Design: no test was planned" in page["not_done"]
+
+
+async def test_question_hears_of_newer_data_once_and_keeps_its_pin(harness: Harness):
+    async with harness.client() as client:
+        s, data_ws, ws, _, _, _ = await _ready_question(harness, client)
+        async with study_reads(harness.app.state) as db:
+            held = await db.get(Workspace, UUID(ws["id"]))
+            before = (await question_store.load(db, held)).data_handoff
+        await _publish_new_revision(harness, client, s, data_ws)
+        await settle(harness)
+        async with study_reads(harness.app.state) as db:
+            after = (await question_store.load(db, held)).data_handoff
+        await workspace_kinds.data_published(
+            harness.app.state, UUID(s.project["id"]), UUID(s.session["user"]["id"])
+        )
+        await settle(harness)
+        rows = await records(harness, ws["id"])
+    assert before == after
+    (told,) = [r.payload for r in rows if r.kind == "data.newer"]
+    assert "cast (age)" in told["summary"] and "A new link takes it" in told["summary"]
+    heard = [r for r in rows if r.kind == "turn.started" and told["text"] in str(r.payload)]
+    assert len(heard) == 1
+
+
+async def test_a_new_data_link_keeps_the_literature_and_names_what_to_look_at_again(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, data_ws, ws, _, run_id, chosen = await _ready_question(harness, client, SCREEN_INTAKE)
+
+        async def held():
+            async with study_reads(harness.app.state) as db:
+                return await question_store.load(db, await db.get(Workspace, UUID(ws["id"])))
+
+        def ids(record, *kinds):
+            return [x.id for x in record.items() if type(x).__name__ in kinds]
+
+        before = await held()
+        assert (await _finish(client, s, ws, run_id, "stopped", "newer data")).is_success
+        later = await _start(client, s, data_ws, title="Correct the data")
+        await _publish_new_revision(harness, client, s, data_ws)
+        await settle(harness)
+        ended = await _finish(client, s, data_ws, later["id"], "completed", None)
+        assert ended.is_success, ended.text
+        await _transfer(client, s, data_ws, ws, later, intake=SCREEN_INTAKE)
+        await settle(harness)
+        after = await held()
+        progress = (await client.get(f"{s.base}/{ws['id']}/question/progress")).json()["data"]
+        (card,) = ids(after, "SourceCard")
+        read = read_input_tool(WorkspaceContext(
+            app_state=harness.app.state, workspace_id=UUID(ws["id"]),
+            study_id=UUID(s.project["id"]), kind="question", user_id=UUID(s.session["user"]["id"]),
+            role="assistant", model="test",
+        )).fn  # fmt: skip
+        assert (await read(card)).data["title"] == "Regional work"
+    # what the literature says and what the answer is for do not hang on the data
+    kept = ("Purpose", "Protocol", "SourceCard", "Look")
+    assert ids(after, *kept) == ids(before, *kept) and ids(before, "Purpose")
+    # what was asked of the data before is named, and is not taken as asked of the data now
+    assert not ids(after, "Question", "Hypothesis", "Decision", "PhaseEntered")
+    assert after.data_handoff.version != before.data_handoff.version
+    again = progress["data"]["look_again"]
+    assert [x["kind"] for x in again] == ["question", "hypothesis", "hypothesis"] or [
+        x["kind"] for x in again
+    ] == ["hypothesis", "hypothesis", "question"]
+    assert chosen["text"] in [x["text"] for x in again]
+
+
+async def test_a_review_that_fails_twice_holds_no_question_and_is_its_limitation(harness: Harness):
+    async with harness.client() as client:
+        s, _, ws, _, run_id, _ = await _ready_question(harness, client)
+        critique, finish = f"{s.base}/{ws['id']}/question/critique", {}
+        for state in ("failed", "failed"):
+            model = ScriptedModel([[assistant_message("Looks fine.")]])  # it read nothing
+            model.model = "critic-without-evidence"
+            harness.app.state.workspace_models = lambda role, model=model: (
+                model if role == Role.CRITIC else s.model
+            )
+            assert (await _post(client, critique, {}, s.headers)).json()["data"]["state"] == state
+            finish = await _post(
+                client, f"{_runs_base(s, ws)}/{run_id}/finish",
+                {"status": "completed", "handoff": True}, s.headers,
+            )  # fmt: skip
+            if finish.status_code == 409:
+                await settle(harness)
+        assert finish.status_code == 200, finish.text
+        handed = (await client.get(f"{s.base}/{ws['id']}/question/handoff")).json()["data"]
+    assert handed["critique"]["state"] == "unavailable"
+    assert any("No independent review" in line for line in handed["limitations"])
 
 
 async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitation(
@@ -1140,7 +1252,7 @@ async def test_a_question_changed_or_handed_on_again_after_the_approval_is_not_a
         assert (await client.get(receipt_url)).status_code == 409
 
 
-async def _transfer(client, s, source, target, run, conditions=()):
+async def _transfer(client, s, source, target, run, conditions=(), intake=None):
     """Link ``run`` of ``source`` to ``target`` the way every link goes: asked, approved by the
     manager, accepted. The accepted link."""
     project = s.base.removesuffix("/workspaces")
@@ -1157,15 +1269,20 @@ async def _transfer(client, s, source, target, run, conditions=()):
             "target_workspace_id": target["id"],
             "run_id": run["id"],
             "message": "Use the verified snapshot",
+            **({"question_intake": intake} if intake else {}),
         },
-    )
+    )  # fmt: skip
     base = f"{project}/links/{link['id']}"
     decision = {"version": 1, "decision": "approve", "conditions": list(conditions)}
     await send(f"{base}/decision", decision, 200)
     return await send(f"{base}/response", {"accept": True}, 200)
 
 
-async def _ready_question(harness, client):
+#: what the screen sends with a link from Data to Question
+SCREEN_INTAKE = {"mode": "dsw", "public_sources": "search_allowed"}
+
+
+async def _ready_question(harness, client, intake=None):
     """A question Workspace that reads a sealed data handoff and holds what design takes: a
     chosen question with two hypotheses design can test, and the context decided. The
     independent review is left to the test. Returns the study, the data Workspace, the question
@@ -1181,7 +1298,7 @@ async def _ready_question(harness, client):
             return response.json()["data"]
 
         inherited = await _transfer(client, s, data_ws, question_ws, dataset_run,
-                                    ("Exploratory use only",))  # fmt: skip
+                                    ("Exploratory use only",), intake)  # fmt: skip
         run_id = inherited["response"]["target_run_id"]
         for stop, choice in (("domain", "Bank clients"), ("sensitive", "no")):
             await send(
@@ -1256,7 +1373,7 @@ async def _ready_question(harness, client):
         await settle(harness)  # the choice sends the assistant on
         return run_id, chosen
 
-    run_id, chosen = await harness.remembered(client, ("ready_question",), build)
+    run_id, chosen = await harness.remembered(client, ("ready_question", bool(intake)), build)
     return s, data_ws, question_ws, dataset_run, run_id, chosen
 
 
@@ -1323,147 +1440,163 @@ async def test_a_question_of_how_much_goes_from_question_to_a_plan_without_a_hyp
         assert plan["data"]["outcome"] == "income"
 
 
+async def _designed_from_handoff(harness: Harness, client) -> SimpleNamespace:
+    """A reviewed question published, accepted by a design Workspace, and planned there from its
+    handoff: what the tests below read of it."""
+    harness.app.state.design_auto_review = False
+    s, data_ws, question_ws, _, run_id, _ = await _ready_question(harness, client)
+    question_url = f"{s.base}/{question_ws['id']}/question"
+
+    async def send(path, body, status=201):
+        response = await _post(client, path, body, s.headers)
+        assert response.status_code == status, response.text
+        return response.json()["data"]
+
+    critic = ScriptedModel(
+        [
+            [function_call("critic_read_brief", {}, call_id="b1")],
+            [assistant_message("Locked.")],
+            [function_call("question_critic_read", {}, call_id="r1")],
+            [assistant_message("No unresolved objections.")],
+        ]
+    )
+    critic.model = "independent-review"
+    harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
+    assert (await send(f"{question_url}/critique", {}))["state"] == "done"
+    snapshot = {"document": (await client.get(f"{question_url}/handoff")).json()["data"]}
+    readiness = snapshot["document"]["readiness"]
+    main, _rival = snapshot["document"]["hypotheses"]
+    hypothesis = main
+    assert readiness["level"] == "handoff", (
+        [c for level in readiness["levels"] for c in level["conditions"] if not c["holds"]],
+        [item for item in snapshot["document"]["question"]["feasibility"] if not item["met"]],
+        hypothesis["look"],
+    )
+    # the phase the agent works in reads the same gate, the pinned data included
+    phases = (await client.get(f"{s.base}/{question_ws['id']}/phases")).json()["data"]
+    critique_phase = next(p for p in phases["phases"] if p["key"] == "critique")
+    assert {e["key"]: e["met"] for e in critique_phase["exit"]}["ready"] is True
+    assert (await _finish(client, s, question_ws, run_id)).status_code == 200
+    (published,) = [r.payload["data"] for r in await records(harness, question_ws["id"])
+                    if r.object_kind == "question.handed"]  # fmt: skip
+    assert published["run_id"] == run_id and published["document"] == snapshot["document"]
+    snapshot["sha256"] = published["document_sha256"]
+
+    design = await workspace(client, s, kind="design", name="Design")
+    accepted = await _transfer(client, s, question_ws, design, {"id": run_id})
+    # the design Workspace received the published document; no Run of its own has to open
+    assert "target_run_id" not in accepted["response"]
+    assert (await client.get(_runs_base(s, design))).json()["data"] == []
+    receipt_url = f"{s.base}/{design['id']}/design/handoff/{accepted['id']}"
+    (received,) = (await client.get(receipt_url)).json()["data"]
+    assert received["sha256"] == snapshot["sha256"]
+    assert received["document"]["outcome"] == "handed"
+    assert len(received["document"]["hypotheses"]) == 2
+    endpoint = f"{receipt_url}/input"
+    incomplete = await _post(
+        client, endpoint, {"sha256": snapshot["sha256"], "fields": {}}, s.headers
+    )
+    assert incomplete.status_code == 409, incomplete.text
+    assert incomplete.json()["error"]["code"] == "INPUT_INCOMPLETE"
+    version_id = (await client.get(_runs_base(s, data_ws))).json()["data"][0]["outputs"][
+        "published_versions"
+    ][0]
+    async with harness.factory() as db:
+        version = await db.get(DatasetVersion, UUID(version_id))
+    data = {
+        "workspace_id": data_ws["id"],
+        "clean_version_id": version_id,
+        "sha256": version.sha256,
+        "rows": version.row_count,
+        "source": "Synthetic bank clients",
+        "unit": "one client",
+        "dictionary": [
+            {
+                "name": "city",
+                "meaning": "Client city",
+                "kind": "categorical",
+                "role": "exposure",
+                "measured": "before_time_zero",
+            },
+            {
+                "name": "income",
+                "meaning": "Annual income",
+                "kind": "numeric",
+                "role": "outcome",
+                "measured": "at_outcome",
+            },
+        ],
+    }
+    fields = {
+        "data": data,
+        "researcher": {"prior_knowledge": "Only the published sample description"},
+        "hypotheses": [
+            {
+                "id": hypothesis["id"],
+                "question_type": "compare_groups",
+                "claim": "exploratory",
+                "population": {"text": "Bank clients"},
+                "outcome": {"column": "income"},
+                "direction": "differ",
+                "prediction": "Income differs",
+                "origin": {"kind": "exploration" if hypothesis["look"] == "after" else "theory"},
+                "contrast": {
+                    "kind": "groups",
+                    "text": "Hanoi versus Hue",
+                    "groups": {
+                        "a": [{"column": "city", "op": "==", "value": "hanoi"}],
+                        "b": [{"column": "city", "op": "==", "value": "hue"}],
+                        "a_label": "Hanoi",
+                        "b_label": "Hue",
+                    },
+                },
+            }
+        ],
+    }
+
+    exported = await send(endpoint, {"sha256": snapshot["sha256"], "fields": fields}, 200)
+    assert exported["schema"] == "logos.design-input/1.0"
+    assert exported["hypotheses"][0]["statement"] == hypothesis["statement"]
+    create = f"{s.base}/{design['id']}/design/designs/from-input"
+    plan = await send(
+        create,
+        {
+            "title": "Regional income study",
+            "hypothesis_id": hypothesis["id"],
+            "input": exported,
+        },
+    )
+    assert plan["data"]["clean_version_id"] == version_id
+    assert plan["data"]["sealed_rows"] > 0
+    assert plan["question"]["text"] == hypothesis["statement"]
+    linked_plan = await send(
+        f"{endpoint.removesuffix('/input')}/designs",
+        {
+            "title": "Regional income from approved handoff",
+            "hypothesis_id": hypothesis["id"],
+            "sha256": snapshot["sha256"],
+            "fields": fields,
+        },
+    )
+    return SimpleNamespace(
+        s=s, data_ws=data_ws, design=design, question_url=question_url, snapshot=snapshot,
+        hypothesis=hypothesis, published=published, accepted=accepted, endpoint=endpoint,
+        version=version, data=data, fields=fields, exported=exported, create=create,
+        linked_plan=linked_plan, send=send,
+    )  # fmt: skip
+
+
 async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publication(
     harness: Harness,
 ):
-    harness.app.state.design_auto_review = False
     async with harness.client() as client:
-        s, data_ws, question_ws, _, run_id, _ = await _ready_question(harness, client)
-        question_url = f"{s.base}/{question_ws['id']}/question"
-
-        async def send(path, body, status=201):
-            response = await _post(client, path, body, s.headers)
-            assert response.status_code == status, response.text
-            return response.json()["data"]
-
-        critic = ScriptedModel(
-            [
-                [function_call("critic_read_brief", {}, call_id="b1")],
-                [assistant_message("Locked.")],
-                [function_call("question_critic_read", {}, call_id="r1")],
-                [assistant_message("No unresolved objections.")],
-            ]
-        )
-        critic.model = "independent-review"
-        harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
-        assert (await send(f"{question_url}/critique", {}))["state"] == "done"
-        snapshot = {"document": (await client.get(f"{question_url}/handoff")).json()["data"]}
-        readiness = snapshot["document"]["readiness"]
-        main, _rival = snapshot["document"]["hypotheses"]
-        hypothesis = main
-        assert readiness["level"] == "handoff", (
-            [c for level in readiness["levels"] for c in level["conditions"] if not c["holds"]],
-            [item for item in snapshot["document"]["question"]["feasibility"] if not item["met"]],
-            hypothesis["look"],
-        )
-        # the phase the agent works in reads the same gate, the pinned data included
-        phases = (await client.get(f"{s.base}/{question_ws['id']}/phases")).json()["data"]
-        critique_phase = next(p for p in phases["phases"] if p["key"] == "critique")
-        assert {e["key"]: e["met"] for e in critique_phase["exit"]}["ready"] is True
-        assert (await _finish(client, s, question_ws, run_id)).status_code == 200
-        (published,) = [r.payload["data"] for r in await records(harness, question_ws["id"])
-                        if r.object_kind == "question.handed"]  # fmt: skip
-        assert published["run_id"] == run_id and published["document"] == snapshot["document"]
-        snapshot["sha256"] = published["document_sha256"]
-
-        design = await workspace(client, s, kind="design", name="Design")
-        accepted = await _transfer(client, s, question_ws, design, {"id": run_id})
-        # the design Workspace received the published document; no Run of its own has to open
-        assert "target_run_id" not in accepted["response"]
-        assert (await client.get(_runs_base(s, design))).json()["data"] == []
-        receipt_url = f"{s.base}/{design['id']}/design/handoff/{accepted['id']}"
-        (received,) = (await client.get(receipt_url)).json()["data"]
-        assert received["sha256"] == snapshot["sha256"]
-        assert received["document"]["outcome"] == "handed"
-        assert len(received["document"]["hypotheses"]) == 2
-        endpoint = f"{receipt_url}/input"
-        incomplete = await _post(
-            client, endpoint, {"sha256": snapshot["sha256"], "fields": {}}, s.headers
-        )
-        assert incomplete.status_code == 409, incomplete.text
-        assert incomplete.json()["error"]["code"] == "INPUT_INCOMPLETE"
-        version_id = (await client.get(_runs_base(s, data_ws))).json()["data"][0]["outputs"][
-            "published_versions"
-        ][0]
-        async with harness.factory() as db:
-            version = await db.get(DatasetVersion, UUID(version_id))
-        data = {
-            "workspace_id": data_ws["id"],
-            "clean_version_id": version_id,
-            "sha256": version.sha256,
-            "rows": version.row_count,
-            "source": "Synthetic bank clients",
-            "unit": "one client",
-            "dictionary": [
-                {
-                    "name": "city",
-                    "meaning": "Client city",
-                    "kind": "categorical",
-                    "role": "exposure",
-                    "measured": "before_time_zero",
-                },
-                {
-                    "name": "income",
-                    "meaning": "Annual income",
-                    "kind": "numeric",
-                    "role": "outcome",
-                    "measured": "at_outcome",
-                },
-            ],
-        }
-        fields = {
-            "data": data,
-            "researcher": {"prior_knowledge": "Only the published sample description"},
-            "hypotheses": [
-                {
-                    "id": hypothesis["id"],
-                    "question_type": "compare_groups",
-                    "claim": "exploratory",
-                    "population": {"text": "Bank clients"},
-                    "outcome": {"column": "income"},
-                    "direction": "differ",
-                    "prediction": "Income differs",
-                    "origin": {
-                        "kind": "exploration" if hypothesis["look"] == "after" else "theory"
-                    },
-                    "contrast": {
-                        "kind": "groups",
-                        "text": "Hanoi versus Hue",
-                        "groups": {
-                            "a": [{"column": "city", "op": "==", "value": "hanoi"}],
-                            "b": [{"column": "city", "op": "==", "value": "hue"}],
-                            "a_label": "Hanoi",
-                            "b_label": "Hue",
-                        },
-                    },
-                }
-            ],
-        }
-
-        exported = await send(endpoint, {"sha256": snapshot["sha256"], "fields": fields}, 200)
-        assert exported["schema"] == "logos.design-input/1.0"
-        assert exported["hypotheses"][0]["statement"] == hypothesis["statement"]
-        create = f"{s.base}/{design['id']}/design/designs/from-input"
-        plan = await send(
-            create,
-            {
-                "title": "Regional income study",
-                "hypothesis_id": hypothesis["id"],
-                "input": exported,
-            },
-        )
-        assert plan["data"]["clean_version_id"] == version_id
-        assert plan["data"]["sealed_rows"] > 0
-        assert plan["question"]["text"] == hypothesis["statement"]
-        linked_plan = await send(
-            f"{endpoint.removesuffix('/input')}/designs",
-            {
-                "title": "Regional income from approved handoff",
-                "hypothesis_id": hypothesis["id"],
-                "sha256": snapshot["sha256"],
-                "fields": fields,
-            },
-        )
+        made = await _designed_from_handoff(harness, client)
+        s, design, published, send = made.s, made.design, made.published, made.send
+        question_url, snapshot, hypothesis = made.question_url, made.snapshot, made.hypothesis
+        accepted, endpoint, create = made.accepted, made.endpoint, made.create
+        data, fields, exported = made.data, made.fields, made.exported
+        linked_plan, version = made.linked_plan, made.version
+        version_id = str(version.id)
         assert linked_plan["question"]["external"] is False
         assert linked_plan["question"]["text"] == hypothesis["statement"]
         assert linked_plan["handoff"]["document_sha256"] == snapshot["sha256"]
@@ -1519,25 +1652,6 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
         assert "positive class" in refused_event.json()["message"]
 
         design_url = f"{s.base}/{design['id']}/design/designs/{linked_plan['id']}"
-        if sys.platform != "win32":
-            decided = await client.put(
-                f"{design_url}/decisions",
-                json={
-                    "decisions": {**linked_plan["decisions"], "primary_metric": "mean_difference",
-                                  "sesoi": 100, "level": "exploration"},
-                    "base_seq": linked_plan["base_seq"],
-                },
-                headers=s.headers,
-            )  # fmt: skip
-            assert decided.status_code == 200, decided.text
-            _local_sandbox(harness)
-            checked = await _dry_run(harness, client, s, design_url)
-            dry = checked["protocol"]["dry_run"]
-            assert dry["status"] == "passed", dry["problems"]
-            exposure = dry["provenance"]["data"]
-            assert exposure["clean_version_id"] == version_id
-            assert exposure["sealed_rows_untouched"] == linked_plan["data"]["sealed_rows"]
-            assert exposure["outcome"] == "income"
         # An existing lock can name the same data with the historical clean-frame hash.
         design_id = UUID(design["id"])
         async with study_writes(harness.app.state, design_id) as db:
@@ -1620,6 +1734,33 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
         assert blocked_submit.json()["error"]["code"] == "HANDOFF_STALE"
 
 
+async def test_a_plan_made_from_a_handoff_runs_dry_and_leaves_the_sealed_rows_alone(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        made = await _designed_from_handoff(harness, client)
+        s, linked_plan = made.s, made.linked_plan
+        design_url = f"{s.base}/{made.design['id']}/design/designs/{linked_plan['id']}"
+        decided = await client.put(
+            f"{design_url}/decisions",
+            json={
+                "decisions": {**linked_plan["decisions"], "primary_metric": "mean_difference",
+                              "sesoi": 100, "level": "exploration"},
+                "base_seq": linked_plan["base_seq"],
+            },
+            headers=s.headers,
+        )  # fmt: skip
+        assert decided.status_code == 200, decided.text
+        _local_sandbox(harness)
+        checked = await _dry_run(harness, client, s, design_url)
+        dry = checked["protocol"]["dry_run"]
+        assert dry["status"] == "passed", dry["problems"]
+        exposure = dry["provenance"]["data"]
+        assert exposure["clean_version_id"] == str(made.version.id)
+        assert exposure["sealed_rows_untouched"] == linked_plan["data"]["sealed_rows"]
+        assert exposure["outcome"] == "income"
+
+
 async def test_the_design_agent_drafts_on_the_data_the_question_was_built_on_without_ids(
     harness: Harness,
 ):
@@ -1629,7 +1770,9 @@ async def test_the_design_agent_drafts_on_the_data_the_question_was_built_on_wit
     refused, as for every object of another Workspace that is not pinned."""
     harness.app.state.design_auto_review = False
     async with harness.client() as client:
-        s, data_ws, question_ws, _, run_id, _ = await _ready_question(harness, client)
+        s, data_ws, question_ws, _, run_id, _ = await _ready_question(
+            harness, client, SCREEN_INTAKE
+        )
         question_url = f"{s.base}/{question_ws['id']}/question"
         critic = ScriptedModel(
             [
@@ -1779,16 +1922,23 @@ async def test_the_design_agent_drafts_on_the_data_the_question_was_built_on_wit
         assert second["data"]["clean_version_id"] == after["data"]["clean_version_id"]
         plan_url = plan_url.replace(made.object_id, again)
 
-        # a withdrawn version is not to be used by anyone
-        async with harness.factory() as db:
-            await db.execute(
-                update(DatasetVersion)
-                .where(DatasetVersion.id == UUID(after["data"]["clean_version_id"]))
-                .values(status="withdrawn")
-            )
-            await db.commit()
-        withdrawn = await _post(client, f"{plan_url}/submit", {}, s.headers)
-        assert withdrawn.json()["error"]["code"] == "HANDOFF_STALE"
+        async def withdrawn(version: str) -> dict:
+            async with harness.factory() as db:
+                await db.execute(
+                    update(DatasetVersion).where(DatasetVersion.id == UUID(version))
+                    .values(status="withdrawn", status_reason="wrong unit")
+                )  # fmt: skip
+                await db.commit()
+            answer = (await _post(client, f"{plan_url}/submit", {}, s.headers)).json()
+            return {"message": answer["message"], **answer["error"]}
+
+        # the version Question still pins holds nothing: the plan reads the one after it
+        first = await withdrawn(version_id)
+        assert first["code"] != "HANDOFF_STALE", first
+        # the one the plan reads, withdrawn, is not to be used by anyone: how to move is said
+        refused = await withdrawn(after["data"]["clean_version_id"])
+        assert refused["code"] == "HANDOFF_STALE", refused
+        assert "wrong unit" in refused["message"] and "newest data" in refused["message"]
 
 
 async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to_the_data(

@@ -160,7 +160,7 @@ GOALS: dict[str, str] = {
     "handoff": "Hand the clean version, its constraints and its limits to the next stage.",
 }
 #: What each phase must show before it is done: (key, criterion). Code reads each from the record
-#: as a state (``CRITERION_STATES``) with its reason and evidence; a criterion is met when it
+#: as a state (``phase_plan.STATES``) with its reason and evidence; a criterion is met when it
 #: passes or does not apply. No criterion counts actions: no finding after the checks, no step
 #: when nothing needs one, no pattern when none holds, no outcome when the study has none are
 #: each a result, not a gap.
@@ -211,7 +211,6 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
 }
 #: A criterion's state: met, checked and not met, not enough evidence to say, or not for this
 #: study. ``unknown`` never becomes ``pass``; ``na`` always says why.
-CRITERION_STATES = ("pass", "fail", "unknown", "na")
 #: The criteria whose failure is an error of integrity: the phase cannot be done with it.
 INTEGRITY = ("layer_read", "verified", "critique")
 #: The criteria that say whether what the data called for was decided (``decisions``): one still
@@ -786,7 +785,7 @@ CODE_MEANING_UNKNOWN = "code_meaning_unknown"
 #: columns, however it was approved.
 TREATED_ON_ASSUMPTION = "treated_on_assumption"
 #: The limit a version published with timing questions still open carries: the stages after
-#: this one leave those columns out of every model until they are answered.
+#: this one leave those columns out of the main models of a prediction until they are answered.
 TIMING_OPEN = "timing_open"
 
 
@@ -812,8 +811,8 @@ def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[s
 
 def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, Any]]:
     """The limitation the timing questions carry that are open, or that the agent filled in as
-    known before without being sure: a version can be published with them, and the design uses
-    each such column on the assumption that it is known before the outcome."""
+    known before without being sure: a version can be published with them, and the design says
+    what it does with each such column."""
     columns = [
         q["column"]
         for q in timing_questions(cleaning, gated=gated)
@@ -827,8 +826,7 @@ def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, An
         {
             "id": f"{TIMING_OPEN}-{cleaning.head().id}",
             "kind": TIMING_OPEN,
-            "text": "Nobody said for sure when this was measured; it is taken as known before "
-            f"the outcome: {', '.join(columns)}",
+            "text": f"Nobody said for sure when this was measured: {', '.join(columns)}",
             "columns": columns,
         }
     ]
@@ -1510,14 +1508,6 @@ def understanding(cleaning: Cleaning) -> dict[str, Any] | None:
 # ---- progress -----------------------------------------------------------------------------------
 
 
-#: The states of the independent critique a verification needs (the platform keeps it): run on
-#: this data version and revision, or not run because no independent model is set
-#: ("not independently critiqued", a limitation), or it failed, was started again and failed again
-#: (``unavailable``, a limitation too: an outage of its model holds no study). Missing, stale or
-#: failed once, the verification is not done.
-CRITIQUE_DONE = ("done", "not_independent", "unavailable")
-
-
 def _criterion(state: str, why: str, **evidence: Any) -> dict[str, Any]:
     return {"state": state, "why": why, "evidence": {k: v for k, v in evidence.items() if v}}
 
@@ -1960,7 +1950,8 @@ def readings(
     state of the independent critique of the current data version and revision (``done``,
     ``not_independent``, ``running``, ``stale``, ``failed``, ``unavailable``, None when there is
     none); the verification is
-    done only with a clean verification and a critique in ``CRITIQUE_DONE``."""
+    done only with a clean verification and a critique that ended
+    (``logos_data.review.COMPLETE``)."""
     if cleaning is not None:
         return _rows(cleaning, published, critique)
     waiting = _criterion("unknown", "no data version is read yet")

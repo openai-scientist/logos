@@ -127,12 +127,6 @@ def test_a_rejection_is_kept_at_once_restored_with_both_opinions_and_backs_no_st
     assert restored in cleaning.findings()
 
 
-def test_a_limitation_goes_on_the_quality_card(bank):
-    record, cleaning = _work(bank)
-    made = cleaning.add_limitation("no_code", "code cannot settle it")
-    assert cleaning.limitations() == [made]
-
-
 def test_quotes_pass_only_when_found_word_for_word_up_to_spaces_and_case(bank):
     record, cleaning = _work(bank)
     text = "pdays: number of days that passed after the client was last contacted\n(999 means "

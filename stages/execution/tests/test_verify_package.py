@@ -3,6 +3,7 @@ tests behind a rule, the same adjustments and the same conclusions."""
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import random
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 from logos_design import rules
 
-from logos_execution import verify_package
+from logos_execution import recount, rerun_package, verify_package
 from logos_execution.decide import Claimed, adjust, behind, conclude, decide
 from logos_execution.evidence import bootstrap, corrected_t, registered
 
@@ -49,11 +50,17 @@ def test_the_adjustments_are_the_platforms(method):
         assert verify_package.adjusted(p, method) == pytest.approx(adjust(p, method))
 
 
-def test_the_check_imports_nothing_of_logos():
-    text = Path(verify_package.__file__).read_text("utf-8")
-    assert "logos" not in "".join(
-        line for line in text.splitlines() if line.startswith(("import ", "from "))
-    )
+@pytest.mark.parametrize("script", [verify_package, rerun_package, recount])
+def test_a_script_of_the_package_imports_nothing_of_logos(script):
+    """At the top or inside a function: the reader of a package has no logos to import."""
+    found = set()
+    for node in ast.walk(ast.parse(Path(script.__file__).read_text("utf-8"))):
+        if isinstance(node, ast.Import):
+            found |= {name.name for name in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, "a relative import needs the package around it"
+            found.add(node.module)
+    assert found and not [name for name in found if name.startswith("logos")]
 
 
 def _code_step(code: str | None, digest: str) -> dict:

@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -121,6 +121,12 @@ class DataJobs:
         run_code = code.runner(app_state, asyncio.get_running_loop())
         result = await run_heavy(size, _within, run_code, work, record)
         output = None
+        if latest is not None and record.opened_from != str(latest.opened_from_version_id):
+            # other data was taken in: from this revision on, the line reads that
+            latest = replace(
+                latest, opened_from_version_id=UUID(record.opened_from), outcome=record.outcome,
+                steps=[], inputs=[],
+            )  # fmt: skip
         hidden = self._outcomes(record, latest)
         changed = latest is not None and (record.change is not None or hidden != before)
         if not changed and not record.new_lines():

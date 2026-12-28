@@ -16,10 +16,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.configuration.resolve import effective
 from management.core.errors import APIError
 from management.workspace import objects
-from management.workspace.data.lifecycle import HANDOFF
 from management.workspace.explore import rules, service
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import study_writes
@@ -81,13 +79,14 @@ async def advance(
     if newest is None or newest <= item.version:
         raise APIError(409, "EXPLORE_INPUT_CURRENT", "The input is the newest version handed on")
     handoff = await objects.creation(db, workspace.project_id, item.object_id, newest)
-    if handoff is None or handoff.object_kind != HANDOFF:
+    if handoff is None or handoff.object_kind != objects.DATA_HANDOFF:
         raise APIError(409, "EXPLORE_INPUT_CURRENT", "The newer version is not a handoff")
     handed = (handoff.payload or {}).get("data") or {}
     contract = handed.get("research_contract") or {}
     version, table = await service.version_table(db, app_state, workspace, handed)
     table, frame, part = await service.readable(db, app_state, workspace, version, contract, table)
     units = rules.units(contract)
+    min_cell = await service.min_cell_of(db, app_state, workspace, item.object_id, newest)
 
     old = [
         row
@@ -119,7 +118,7 @@ async def advance(
         if before.get("code") and str(before.get("output_variable") or "").isidentifier():
             failed = await service.rerun_into(
                 cell, sandbox, table, str(before.get("question") or ""), len(frame), units,
-                (await effective(db, workspace.project_id, workspace.id)).values["data.min_cell"],
+                min_cell,
             )  # fmt: skip
         else:
             failed = ("error.no_code", {})
@@ -149,7 +148,7 @@ async def advance(
                     status="committed",
                     actor_kind="user",
                     actor_user_id=user_id,
-                    based_on=[objects.ref(HANDOFF, item.object_id, newest)],
+                    based_on=[objects.ref(objects.DATA_HANDOFF, item.object_id, newest)],
                     refs=[objects.ref(service.CELL, row.object_id, row.version)],
                 )
             )

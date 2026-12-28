@@ -175,10 +175,24 @@ async def _persons(app_state, workspace_id) -> list[str]:
         return [str(p[k]) for p in rows for k in ("said", "answer", "reason") if p.get(k)]
 
 
-def _follows(number: str, values: list[float]) -> bool:
-    """A number a sentence needs and no record holds: the level of an interval, a small count, a
-    power of ten ("100 times"), what is left of a recorded share, or a recorded one in another
-    unit (34200 divided by 100)."""
+#: the words by which a sentence says a number is below another, and those that name the unit a
+#: recorded number is written in. Only English is read: in a sentence of another language (one with
+#: letters English lacks) nobody can tell, so any of them may be there
+BELOW = re.compile(
+    r"\b(?:less|lower|fewer|smaller|shorter|cheaper|worse|below|under|minus|negative|down|loss|"
+    r"f[ae]ll\w*|drop\w*|decreas\w*|declin\w*|reduc\w*|los[et]\w*)\b", re.IGNORECASE,
+)  # fmt: skip
+PERCENT = re.compile(r"%|\bper ?cent", re.IGNORECASE)
+SCALES = (
+    (3, re.compile(r"\bthousands?\b|\d ?k\b", re.IGNORECASE)),
+    (6, re.compile(r"\bmillions?\b|\d ?M\b")),
+)
+
+
+def _follows(number: str, values: list[float], says: str) -> bool:
+    """A number the sentence ``says`` needs and no record holds: the level of an interval, a small
+    count, a power of ten ("100 times"), what is left of a recorded share, a recorded fall without
+    its minus, or a recorded one in a unit the sentence names."""
     if number in ("90%", "95%", "99%"):
         return True
     if number.endswith("%"):  # "88% did not" is the recorded 12%
@@ -190,10 +204,17 @@ def _follows(number: str, values: list[float]) -> bool:
         return False
     if value in (*range(10), 10, 100, 1000):
         return True
+    unread = any(c.isalpha() and not c.isascii() for c in says)
     # "57.91 less" is the recorded -57.91, and "1.1 percentage points" the recorded 0.011
-    if value > 0 and (not unknown(f"-{number}", values) or not unknown(f"{number}%", values)):
-        return True
-    return any(not unknown(_written(round(value * 10**k, 6)), values) for k in (1, 2, 3, 6))
+    ways = [number, *([f"-{number}"] if value > 0 and (unread or BELOW.search(says)) else [])]
+    if unread or PERCENT.search(says):
+        ways += [f"{way}%" for way in ways]
+    ways += [
+        _written(round(float(way.replace(",", "")) * 10**k, 6))
+        for way in ways if not way.endswith("%")
+        for k, unit in SCALES if unread or unit.search(says)
+    ]  # fmt: skip
+    return any(not unknown(way, values) for way in ways)
 
 
 def _left(says: str, wrong: list[str], found: Any, own: Any = None) -> list[str]:
@@ -209,8 +230,14 @@ def _left(says: str, wrong: list[str], found: Any, own: Any = None) -> list[str]
         n for n in wrong
         if n not in given
         and unknown(n, pairs)
-        and not (_follows(n, values) and not (own and _follows(n, own)))
+        and not (_follows(n, values, says) and not (own and _follows(n, own, says)))
     ]  # fmt: skip
+
+
+def numbers_not_given(says: str, found: Any) -> list[str]:
+    """The numbers of ``says`` that ``found`` does not give, each once."""
+    wrong = _left(says, unknown(says, known(found)), found)
+    return list(dict.fromkeys(wrong))
 
 
 async def _traced(app_state, workspace_id, says: str, ref: str) -> tuple[list[str], str]:

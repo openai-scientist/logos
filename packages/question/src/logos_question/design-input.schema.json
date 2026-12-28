@@ -1230,6 +1230,54 @@
           ],
           "default": null,
           "title": "Sesoi"
+        },
+        "sesoi_unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi Unit"
+        },
+        "sesoi_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi Source"
+        },
+        "compared": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Compared",
+          "type": "array"
+        },
+        "known_after": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Known After",
+          "type": "array"
+        },
+        "assigned": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Assigned",
+          "type": "object"
         }
       },
       "title": "QuestionAsked",

@@ -345,6 +345,14 @@ def test_a_hypothesis_without_a_prediction_and_a_question_with_one_are_refused()
         DesignInput.model_validate(predicting)
 
 
+def test_a_column_the_question_learned_is_known_too_late_stays_out_of_the_plan():
+    doc = gpa_input()
+    doc["hypotheses"][0]["asked"] = {"known_after": ["nganh"]}
+    data = tightened(gpa_data(), DesignInput.model_validate(doc))
+    assert data.column("nganh").measured_after_outcome
+    assert not data.column("nam_hoc").measured_after_outcome
+
+
 def test_the_question_stage_validates_against_this_schema():
     """The question stage checks its output against a copy of this schema: the copy is this one."""
     import json

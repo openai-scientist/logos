@@ -233,7 +233,7 @@ async def _send_account_invite(settings: Settings, sender: EmailSender, user: Us
     return await sender.send(to=user.email, subject=subject, text=text, html=html)
 
 
-def _created_item(item: UserAdminItem, user: User, *, invite_email_sent: bool) -> UserCreated:
+def _created_item(item: UserAdminItem, *, invite_email_sent: bool) -> UserCreated:
     return UserCreated(
         **item.model_dump(),
         invite_email_sent=invite_email_sent,

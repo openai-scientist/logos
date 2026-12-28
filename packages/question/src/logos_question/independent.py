@@ -11,7 +11,8 @@ assistant's work. Code then decides what can be decided without a model:
   rejected with why (kept, never in the way);
 - a ``support`` finding cites the kept card or the data item whose support it disputes;
 - a ``claim`` finding reads what the ceiling rules say of its question (``code``);
-- a blocking finding says what clears it (``clear_when``), or it does not block;
+- a blocking finding names the integrity rule it breaks and says what clears it (``clear_when``),
+  or it does not block;
 - each study the reviewer expected and the review does not hold is a ``missed_study`` finding
   (found by a search but not screened, or never found), and each paper of the sample screened the
   other way a ``screening`` finding: facts code counted (``by="code"``), never blocking by
@@ -216,7 +217,7 @@ def adjudicate(
             )
         if unknown and evidence:
             code = "; ".join(filter(None, [code, f"set aside as not on the record: {unknown}"]))
-        blocking = finding.blocking and bool(finding.clear_when.strip()) and not why
+        blocking = bool(finding.rule and finding.clear_when.strip()) and not why
         out.append(finding.model_copy(update={
             "status": "rejected" if why else "open", "rejected_why": why, "code": code,
             "blocking": blocking, "evidence": evidence or list(finding.evidence),

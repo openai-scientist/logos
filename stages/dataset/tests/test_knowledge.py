@@ -24,6 +24,7 @@ from logos_dataset.context import (
 from logos_dataset.dictionary import add_document
 from logos_dataset.runs import add_run
 from logos_dataset.study import check
+from tests.bank_like import checked_once
 
 
 def _coded(tmp_path, n=400, seed=5):
@@ -177,8 +178,7 @@ def worked(tmp_path):
     frame.loc[:2, "age"] = 140
     path = tmp_path / "clients.csv"
     frame.to_csv(path, index=False)
-    record = MemoryRecord()
-    check(path, record)
+    record = checked_once(path)
     return record, Cleaning(record, _version(record))
 
 

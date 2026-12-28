@@ -26,7 +26,7 @@ process by ``tracing.local_tracing``: both go into the turn's ``usage`` event, w
 reasoning effort the model settings sent.
 
 The phase of the method the study is in (``phase``, read before each model call) heads the
-instructions and the Skills of that phase head the index. The phases are done in order: a tool
+instructions and the Skills of that phase head the index. The phases are steps: a tool
 that does the work of another phase (``PhaseNow.refused``) is refused while the study is not in
 it, and every call records the phase it was made in.
 
@@ -379,6 +379,8 @@ class Outcome:
     pending: list[Pending] = field(default_factory=list)
     state: str | None = None  # the turn to resume, when calls wait for the researcher
     status: str = "done"
+    #: why the turn did not end: the kind of error, or what the model provider answered
+    reason: str | None = None
 
 
 def digest(obj: Any) -> str:
@@ -1865,11 +1867,10 @@ class Runtime:
         elif item.type == "run_item_stream_event" and item.name == "message_output_created":
             turn.saw()
             claim = str(await _settled(self.claim()))
-            level = ev.CLAIM_NAMES.get(claim, claim)
             await turn.channel.emit(
                 {
                     **self._base(turn, ev.MESSAGE_DONE),
-                    "summary": f"The agent answered (claim: {level}).",
+                    "summary": f"The agent answered (claim: {claim}).",
                     "text": (text := await self._said(ItemHelpers.text_message_output(item.item))),
                     "claim": claim,
                     "terms": terms_in(text),
@@ -2002,6 +2003,10 @@ class Runtime:
             pending=pending,
             state=state,
             status=status,
+            reason=finished.get("error") or (
+                f"model provider: {(turn.provider or {}).get('status_code') or 'no connection'}"
+                if status == "interrupted" else None
+            ),
         )
 
     def _unsaid(self, turn: _Turn) -> str | None:

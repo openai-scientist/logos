@@ -36,7 +36,7 @@ OutcomeKind = Literal["binary", "continuous", "count", "categorical", "none"]
 SetBy = Literal["researcher", "standard", "agent", "agent_accepted", "deviation", "platform"]
 Role = Literal["confounder", "mediator", "collider", "unclear"]
 #: What a result may be read as (ICH E9 Revision 1 estimand; Hernán 2019 on the three tasks).
-ClaimKind = Literal["descriptive", "associational", "predictive", "exploratory"]
+ClaimKind = Literal["descriptive", "associational", "causal", "predictive", "exploratory"]
 #: How an event after the start that changes what the outcome means is handled (ICH E9 Revision 1).
 IntercurrentStrategy = Literal[
     "excluded", "treatment_policy", "composite", "while_observed", "hypothetical"
@@ -952,7 +952,8 @@ class Reading(_Strict):
     id: str
     when: str
     conclusion: str
-    hypothesis: Literal["fits", "against", "not_settled", "no_test", "qualifies"]
+    #: ``fits_side``: on the predicted side, whether by the size that matters is left open
+    hypothesis: Literal["fits", "fits_side", "against", "not_settled", "no_test", "qualifies"]
     say: str
 
 

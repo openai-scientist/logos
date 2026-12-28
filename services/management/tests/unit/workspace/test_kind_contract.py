@@ -68,7 +68,7 @@ def _tool_names(name: str) -> set[str]:
 
 @pytest.mark.parametrize("name", COVERED)
 def test_the_phases_are_steps_with_their_minimum_and_the_tools_of_its_work(name):
-    """The phases are done in order: each says what it cannot be left without (exploring the data
+    """The phases are steps: each says what it cannot be left without (exploring the data
     is left with its open patterns as limitations), and the tools it owns are tools of the kind
     (a misspelt name would leave a tool free in every phase)."""
     plan = _plan(name)

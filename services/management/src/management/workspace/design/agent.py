@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 
 from logos_data.objects import Limitation
 from logos_data.record import MemoryRecord
+from logos_design.critique import points
 from logos_design.lifecycle import lock_hash
 from logos_design.own import rehearsed
 from logos_design.phases import Member, Progress, rows
@@ -81,8 +81,9 @@ DESIGN_AGENT_INSTRUCTIONS = (
     "says, ask Question to correct that direction (design_request) and move to what it hands on; "
     "when both readings give the researcher the same decision, say so and go on. Never send them "
     "to someone outside this study. Make all the fixes together, in whatever phase you are, "
-    "rehearse the plan again, then answer all the notes in one design_draft_answer: the reviewer "
-    "then checks the answers and what changed in the main number, and no other review is needed. "
+    "rehearse the plan again, then answer the notes that ask for a fix in one "
+    "design_draft_answer, and ask design_critique once: the reviewer then checks the answers and "
+    "what changed in the main number, and no other review is needed. "
     "Then write with design_draft_statement what the study will conclude and when, and end the "
     "turn saying the plan is ready to read and lock on the Design screen, naming the notes you "
     "kept as limitations. Do not ask first whether they want to read it or to lock it: the screen "
@@ -106,19 +107,17 @@ WORK = (
 
 
 async def _member(db, workspace: Workspace, design, events) -> Member:
-    live = await facts.with_current_exposure(db, workspace.project_id, design.data)
-    held = await service.sealed_held_by_other(db, workspace.project_id, design)
     own = [event for event in events if event.object_id == design.object_id]
     evidence = {event.kind: str(event.id) for event in own}
     look_ids = [
         str(event.id) for event in events if event.kind == facts.COMPUTE_LOOK
-        and event.payload.get("pin") == live.clean_version_id
-        and event.payload.get("data_sha256") == live.clean_sha256
+        and event.payload.get("pin") == design.data.clean_version_id
+        and event.payload.get("data_sha256") == design.data.clean_sha256
     ]  # fmt: skip
     if look_ids:
         evidence[facts.COMPUTE_LOOK] = look_ids[-1]
     try:
-        made = service.filled(replace(design, data=live), held_by=held)
+        made = service.filled(design)
     except DesignError as error:
         return Member(
             design.object_id, problems=(Problem(code=error.code, field="input",
@@ -152,8 +151,8 @@ async def _member(db, workspace: Workspace, design, events) -> Member:
         status=design.status,
         problems=tuple(made.problems) if made is not None and locked is None else (),
         running=run.running(design),
-        sealed=not bool(live.sealed and live.sealed.spent),
-        sealed_seen=live.sealed_seen(),
+        sealed=not bool(design.data.sealed and design.data.sealed.spent),
+        sealed_seen=design.data.sealed_seen(),
         reasons=(
             all(c.why.strip() for c in protocol.choices)
             and all(e.payload.get("why") and computes.intersection(e.payload.get("refs", []))
@@ -184,7 +183,8 @@ def drafted(designs) -> str:
         if p is not None:
             said.append(f"rehearsal {p.dry_run.status if p.dry_run else 'not run on this version'}")
             items = p.critique.items if p.critique and design.critic else []
-            left = [i.id for i in items if i.verdict != "pass" and i.resolution is None]
+            left = [x.index for x in points(p.critique) if x.weighty and not x.rechecked] if (
+                items) else []  # fmt: skip
             said.append(
                 "not reviewed yet" if not design.critic
                 else f"review points without an answer: {', '.join(left) or 'none'}"

@@ -72,7 +72,10 @@ def test_a_note_that_does_not_hold_writes_nothing_and_says_why():
     with pytest.raises(ValueError, match="word for word"):
         note_paper(record, paper_id="p3", read="abstract", keep=True, criterion="include_1",
                    reason="r", by=BY, findings=[wrong])  # fmt: skip
-    # a paper with nothing usable for the question says why, tied to what was read
+
+
+def test_a_paper_with_nothing_usable_for_the_question_says_why():
+    record = _record()
     note_paper(record, paper_id="p3", read="abstract", keep=True, criterion="include_1",
                reason="r", by=BY, no_finding="it reports no grade")  # fmt: skip
     (limit,) = record.items(ExtractionLimit)

@@ -137,6 +137,19 @@ def test_the_challenge_is_open_until_asked_and_then_until_every_point_is_answere
     assert _state(record, "challenged") == "pass" and challenge.left_open(record) == []
 
 
+def test_a_point_that_could_not_change_the_answer_asks_nothing_and_travels_as_a_limitation():
+    record, main, hypothesis, _ = _study()
+    record.append(
+        Challenge(state="done", model="critic", on=challenge.subjects(record),
+                  scores=_scores(record, main),
+                  points=[ChallengePoint(on=hypothesis.id, text="A plainer name exists.",
+                                         evidence=[main.id], severity="low")])
+    )  # fmt: skip
+    assert _state(record, "challenged") == "pass"
+    (left,) = challenge.left_open(record)
+    assert "not answered: A plainer name exists." in left
+
+
 def test_no_independent_reviewer_is_not_applicable_and_no_main_question_is_unknown():
     record, *_ = _study(chosen=False)
     assert _state(record, "challenged") == "unknown"

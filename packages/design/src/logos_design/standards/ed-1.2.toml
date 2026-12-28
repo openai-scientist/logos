@@ -420,6 +420,7 @@ margins = [0.5, 0.75, 1.0, 1.5, 2.0]   # the margins of the curve, as multiples 
 [claims]
 descriptive = "How common or how large something is in this population, nothing about why."
 associational = "Whether two groups differ, adjusted for the confounders named; not that one causes the other."
+causal = "The effect of what was assigned at random, as far as the assignment was kept and few outcomes are missing."
 predictive = "How well a model ranks or predicts this outcome on rows it did not learn from; nothing about causes."
 exploratory = "A pattern worth testing later on other rows; no conclusion."
 

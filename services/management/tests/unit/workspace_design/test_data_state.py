@@ -223,9 +223,9 @@ async def test_a_corrected_outcome_is_told_and_a_changed_unit_is_doubted(monkeyp
         return frame, frame.iloc[:8]
 
     monkeypatch.setattr(facts, "publication_rows", rows)
-    old = _data(publication_id="old")
+    old = _amount(publication_id="old")
     told = {
-        n: await facts.outcome_change(None, None, old, _data(publication_id=n)) for n in versions
+        n: await facts.outcome_change(None, None, old, _amount(publication_id=n)) for n in versions
     }
     assert told["none"] == ""
     assert told["some"].startswith("1 of 8 values of y changed") and "unit" not in told["some"]
@@ -265,3 +265,74 @@ async def test_a_locked_plan_and_one_being_worked_on_stay_on_their_data(monkeypa
     monkeypatch.setattr(follow.facts, "data_stale", stale)
     behind = await follow._behind(None, SimpleNamespace(id=uuid4()))
     assert [d.object_id for d in behind] == ["open"]
+
+
+def _versions(monkeypatch, **tables):
+    """The exploration rows of each version, by its publication id."""
+
+    async def rows(_app, _db, data):
+        return None, pd.DataFrame({"y": tables[data.publication_id]})
+
+    monkeypatch.setattr(facts, "publication_rows", rows)
+
+
+def _amount(**changes) -> DataFacts:
+    return _data(outcome_kind="continuous", positive_class=None, **changes)
+
+
+async def test_a_new_unit_is_doubted_when_rows_left_the_table_or_some_are_zero(monkeypatch):
+    prices = [0, 12000, 15000, 9000, 20000, 18000]
+    _versions(monkeypatch, old=prices, fewer=[0, 12, 15, 9, 20], zero=[p / 1000 for p in prices],
+              dropped=prices[:4], one=[0, 12000, 15000, 9001])  # fmt: skip
+    old = _amount(publication_id="old", rows=8)
+    told = {
+        n: await facts.outcome_change(None, None, old, _amount(publication_id=n, rows=r))
+        for n, r in (("fewer", 7), ("zero", 8), ("dropped", 6), ("one", 6))
+    }
+    # by hand: 12, 15, 9 and 20 are new, 0 is not; the middle of six values is (12000+15000)/2
+    assert "are 5 now, 6 before, and 4 of their values of y are not" in told["fewer"]
+    assert "was 13500 and is 12" in told["fewer"] and facts.UNIT_DOUBT in told["fewer"]
+    assert told["zero"].startswith("5 of 6 values") and facts.UNIT_DOUBT in told["zero"]
+    assert told["dropped"] == ""
+    assert "1 of their values" in told["one"] and facts.UNIT_DOUBT not in told["one"]
+
+
+async def test_swapped_codes_are_told_as_codes_and_never_as_a_unit(monkeypatch):
+    _versions(monkeypatch, old=[1, 1, 1, 0], new=[0, 0, 0, 1])
+    told = await facts.outcome_change(
+        None, None, _data(publication_id="old", positive_class=1),
+        _data(publication_id="new", positive_class=0),
+    )  # fmt: skip
+    assert told.startswith("The value of y counted as the event is 0 now; it was 1.")
+    assert "4 of 4 values" in told and "codes" in told and "unit" not in told
+
+
+async def test_a_version_that_cannot_be_read_any_more_leaves_the_unit_in_doubt(monkeypatch):
+    async def gone(*_):
+        raise facts.ParentUnreadable("publication_unavailable", "gone")
+
+    monkeypatch.setattr(facts, "publication_rows", gone)
+    old, new = _amount(publication_id="old"), _amount(publication_id="new")
+    assert facts.UNIT_DOUBT in await facts.outcome_change(None, None, old, new)
+
+
+async def test_the_event_is_the_one_the_newer_version_declares(monkeypatch):
+    """Data swapped 1 and 0 and declared 0: a plan that kept 1 counted the cases that did not."""
+    _versions(monkeypatch, old=[1, 1, 1, 0], swapped=[0, 0, 0, 1], fixed=[1, 1, 0, 0],
+              fewer=[1, 1, 0], recoded=["yes", "yes", "no"])  # fmt: skip
+    old = _data(publication_id="old", positive_class=1)
+
+    async def event(n, declared=None, rows=41188):
+        new = _data(publication_id=n, positive_class=declared, rows=rows,
+                    outcome_kind="binary" if declared is not None else "continuous")  # fmt: skip
+        return await facts._event(None, None, old, new)
+
+    assert await event("swapped", declared=0) == ("binary", 0)
+    # Data declares none: the plan's own stays while the new values bear it out
+    assert await event("fixed") == ("binary", 1) and await event("fewer") == ("binary", 1)
+    for contradicted in ("swapped", "recoded"):
+        with pytest.raises(facts.APIError) as asked:
+            await event(contradicted)
+        assert asked.value.code == "INPUT_INCOMPLETE" and "which one is the event" in str(
+            asked.value.message
+        )

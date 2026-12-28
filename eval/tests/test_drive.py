@@ -84,7 +84,11 @@ def platform(mode: str):
     )  # fmt: skip
     try:
         line = _ready_line(server)
-        assert line, f"the platform did not start within {START} s (a Docker that hangs?)"
+        assert line, (
+            f"the platform stopped while starting, exit code {server.poll()}"
+            if server.poll() is not None
+            else f"the platform did not start within {START} s (a Docker that hangs?)"
+        )
         yield f"http://127.0.0.1:{port}", json.loads(line)
     finally:
         server.kill()
@@ -625,11 +629,9 @@ def test_a_failed_data_critique_is_started_again_once_and_then_read():
     assert run.platform.posts == [f"{space.path}/data/critique"]
 
 
-def test_a_data_critique_that_fails_twice_ends_the_run_named_never_published():
-    run, space = _critique_run(["failed", "failed"])
-    with pytest.raises(drive.Stopped) as stop:
-        asyncio.run(run.reviewed(space))
-    assert stop.value.how == "critique_failed"
+def test_a_data_critique_that_fails_twice_lets_the_run_go_on():
+    run, space = _critique_run(["failed", "running", "unavailable"])
+    asyncio.run(run.reviewed(space))
     assert run.platform.posts == [f"{space.path}/data/critique"]
 
 

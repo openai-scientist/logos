@@ -26,6 +26,7 @@ import logging
 from dataclasses import dataclass
 from uuid import UUID
 
+from logos_execution.forks import apart
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -92,12 +93,8 @@ def _results(state: service.State, part: str) -> bool:
     return all("result" in state.done.get((d, part), {}) for d in f.protocols if part in f.parts(d))
 
 
-def _forks_in(state: service.State, part: str | None = None) -> bool:
-    return all(
-        (state.forks.get(key) or {}).get("status") == "done"
-        for key in state.forks_needed()
-        if part is None or key[1] == part
-    )
+def _forks_in(state: service.State) -> bool:
+    return all((state.forks.get(key) or {}).get("status") == "done" for key in state.forks_needed())
 
 
 def _broken(state: service.State) -> dict[str, str]:
@@ -122,6 +119,30 @@ def readable(state: service.State) -> bool:
     )
 
 
+def _disagreements(state: service.State) -> str:
+    """What the numbers just read contradict, for the assistant to look into first."""
+    rows = [r for r in state.reading.get("readings", []) if r.get("decision")]
+    first = {(r["design"], r["item"]): r["decision"]["interval"] for r in rows
+             if r["part"] == "development"}  # fmt: skip
+    found = [f"{r['key']}: another locked analysis gives {x}" for r in rows
+             for x in r.get("fragile") or []]  # fmt: skip
+    for r in rows:
+        was = first.get((r["design"], r["item"]))
+        if r["part"] == "sealed" and was and apart(r["decision"]["interval"], was):
+            found.append(f"{r['key']}: its interval does not meet that of the first look")
+    for (d, part), body in sorted(state.done.items()):
+        if (second := body.get("recount") or {}).get("state") == "mismatch":
+            found.append(f"{d} on the {part} rows: a second computation found {second.get('why')}")
+    if not found:
+        return ""
+    return (
+        "\n\nThese do not agree. Look for the reason first, in any way you see fit, and tell the "
+        "researcher what it is, or that you did not find it. A reason explains the result; the "
+        "level stays as read, since only a corrected and repeated run could raise it:\n"
+        + "\n".join(f"- {x}" for x in found)
+    )
+
+
 def due(state: service.State) -> Moment | None:
     """What the assistant has not looked at yet, or None."""
     f = state.family
@@ -132,7 +153,7 @@ def due(state: service.State) -> Moment | None:
     first = next((r for r in state.reviews if r["stage"] == "drafts" and r.get("points")), None)
     if state.reading is not None:
         on = str(state.reading["seq"])
-        found = Moment("read", on, READ)
+        found = Moment("read", on, READ + _disagreements(state))
         if first is not None and not state.conclusions:
             points = "\n".join(f"- {p['id']}, on {p['on']}: {p['text']}" for p in first["points"])
             found = Moment("reviewed", on, REVIEWED + points)

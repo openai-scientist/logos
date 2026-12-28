@@ -24,6 +24,10 @@ def test_the_read_phase_says_what_was_left_undone_and_never_stops_on_it():
     assert minimum == {"read", "concluded"}
 
 
+def test_a_failed_run_can_be_run_again_in_every_phase():
+    assert not any(PLAN.tools_refused(p.key) for p in PLAN.phases)
+
+
 def test_a_condition_carries_where_the_record_holds_it():
     found = rows(
         Progress(**READ, evidence={"read": {"records": [41]}, "reviewed": {"records": []}})

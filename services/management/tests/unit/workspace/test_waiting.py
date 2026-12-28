@@ -35,6 +35,13 @@ def test_a_step_that_takes_long_says_which_why_and_what_comes_next():
     assert "5 minutes so far: It shows the errors. Next:" in late["line"] and late["long"]
 
 
+def test_only_a_completed_run_is_called_done():
+    assert "is done" in waiting.on_ended({"status": "completed", "reason": None}).what
+    for status in ("stopped", "failed", "abandoned"):
+        said = waiting.on_ended({"status": status, "reason": "I have enough."}).what
+        assert "is done" not in said and status in said and "(I have enough)" in said
+
+
 @pytest.mark.parametrize(("end", "goes_on", "on", "said"), [
     ({}, True, "me", "The AI service stopped answering"),
     ({"provider": {"resume_at": "2026-12-24T15:00:00+00:00"}}, True, "me", "asked me to pause"),
@@ -52,16 +59,45 @@ def test_a_turn_that_ended_early_says_whether_it_goes_on_by_itself(end, goes_on,
     assert bool(found.answer) == (on == "you")  # whoever is waited for has something to answer
 
 
-def test_the_size_is_the_persons_only_when_they_answered_that_number():
-    def rows(answer, stop="sesoi"):
-        return [
-            _row("approval.requested", call_id="1", arguments={"stop": stop}),
-            _row("approval.decided", call_id="1", answer=answer),
-        ]
+def _answered(answer, *, chosen=False, read=None, known=True, call="1", stop="sesoi"):
+    """An answer on the size, as the Question Workspace keeps it: the card, the answer, and the
+    decision recorded from it with the size read from their own words (``read``)."""
+    return [
+        _row("approval.requested", call_id=call, arguments={"stop": stop}),
+        _row("approval.decided", call_id=call, answer=answer,
+             response="choose" if chosen else "answer"),
+        _row("object.committed", data={
+            "stop": stop, "subject": "Q1", "choice": answer, "known": known,
+            **({"size": {"value": read, "metric": "USD"}} if read else {})}),
+    ]  # fmt: skip
 
-    assert service.size_answered(rows("250 dollars, what filming costs"), 250.0)
-    assert not service.size_answered(rows("I do not know"), 250.0)
-    assert not service.size_answered(rows("250", stop="question"), 250.0)
+
+@pytest.mark.parametrize(("said", "size", "theirs"), [
+    (dict(answer="250 dollars, what filming costs", read=250), 250.0, True),
+    (dict(answer="Not 5, use 2", read=2), 5.0, False),
+    (dict(answer="Not 5, use 2", read=2), 2.0, True),
+    (dict(answer="0,5", read=0.5), 5.0, False),
+    (dict(answer="0,5", read=0.5), 0.5, True),
+    (dict(answer="không phải 5, lấy 2", read=2), 5.0, False),
+    (dict(answer="5 percentage points", read=0.05), 0.05, True),
+    # nothing says which number is the size, or the number is not theirs: the assistant's
+    (dict(answer="250, or 300"), 250.0, False),
+    (dict(answer="as much as a video costs", read=250), 250.0, False),
+    (dict(answer="I do not know", read=250, known=False), 250.0, False),
+    (dict(answer="250", read=250, stop="goal"), 250.0, False),
+    # an option they chose is the answer itself
+    (dict(answer="250 USD", chosen=True), 250.0, True),
+    (dict(answer="0.05 (5 points)", chosen=True), 0.05, True),
+    (dict(answer="2 rather than 5", chosen=True), 5.0, False),
+    (dict(answer="500 USD", chosen=True), 5.0, False),
+])  # fmt: skip
+def test_the_size_is_the_persons_only_when_their_answer_gives_it(said, size, theirs):
+    assert service.size_answered(_answered(**said), size) is theirs
+
+
+def test_the_last_answer_on_the_size_is_the_one_that_counts():
+    rows = [*_answered("5", chosen=True), *_answered("2", chosen=True, call="2")]
+    assert service.size_answered(rows, 2.0) and not service.size_answered(rows, 5.0)
 
 
 def test_a_draft_left_for_a_newer_package_of_its_question_is_not_the_plan():

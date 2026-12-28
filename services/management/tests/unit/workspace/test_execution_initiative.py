@@ -42,6 +42,24 @@ def test_each_moment_is_asked_once():
     assert due(_state(done=both, seal={}, reading=READING)).key == "read"
 
 
+def test_numbers_that_do_not_agree_are_looked_into_first():
+    def row(part, low, high, fragile=()):
+        return {"key": f"d/{part}/E1", "design": "d", "item": "E1", "part": part,
+                "fragile": list(fragile), "decision": {"interval": [low, high]}}  # fmt: skip
+
+    def asked(rows, **sealed):
+        done = {("d", "development"): FINISHED_RUN, ("d", "sealed"): FINISHED_RUN | sealed}
+        return due(_state(done=done, seal={}, reading=READING | {"readings": rows})).text
+
+    first = row("development", 0.0, 1.0)
+    assert "do not agree" not in asked([first, row("sealed", 0.5, 2.0)])
+    assert "does not meet that of the first look" in asked([first, row("sealed", 1.5, 2.0)])
+    other = "By category: no difference"
+    assert other in asked([row("sealed", 1, 2, [other])])
+    apart = asked([first], recount={"state": "mismatch", "why": "0.2 against 0.4"})
+    assert "0.2 against 0.4" in apart and "the level stays as read" in apart
+
+
 def test_the_person_hears_how_little_the_final_check_can_show_before_it_is_opened(monkeypatch):
     """The plan page said 8%; the step that opens the rows, once and for all, said nothing."""
     monkeypatch.setattr(initiative, "_results", lambda *_: True)
@@ -205,3 +223,30 @@ def test_the_out_of_fold_predictions_are_results_and_an_overview_of_runs_shows_t
     assert from_runs(results(found, [run])["overview"])
     only_rows = {**run, "payload": {**run["payload"], "result": {"items": [], "arms": []}}}
     assert not from_runs(results(found, [only_rows])["overview"])
+
+
+def test_a_check_two_computations_disagree_on_counts_for_neither_side(monkeypatch):
+    from logos_execution.forks import ForkReading
+
+    read = [ForkReading(design="d", member="H1", part="sealed", fork=k, name=k, kind="run",
+                        holds=False) for k in ("x", "y")]  # fmt: skip
+    monkeypatch.setattr(service, "read_forks", lambda *_, **__: list(read))
+    monkeypatch.setattr("logos_execution.family._alpha", lambda _: 0.05)
+    state = _state()
+    state.forks = {
+        ("d", "sealed", "x"): {"recount": {"state": "mismatch", "why": "0.2 against 0.4"}},
+        ("d", "sealed", "y"): {"recount": {"state": "match"}},
+    }
+    result = SimpleNamespace(part="sealed", member="H1")
+    member = SimpleNamespace(design="d", protocol=None, result=result)
+    x, y = service._fork_readings(state, [member], [])
+    assert x.holds is None and "0.2 against 0.4" in x.why
+    assert y.holds is False
+
+
+def test_the_numbers_of_a_conclusion_are_held_against_the_results():
+    from management.workspace.show import numbers_not_given
+
+    given = [{"estimate": 1573.2, "interval": [1419.5, 1725.7], "alpha": 0.05}]
+    assert numbers_not_given("Video sells for 1,573 more (95% 1,420 to 1,726).", given) == []
+    assert numbers_not_given("Video sells for 2,850 more.", given) == ["2,850"]

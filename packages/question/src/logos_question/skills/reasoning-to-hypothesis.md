@@ -93,9 +93,10 @@ the assumption fails.
 Once the main question and its hypotheses are drafted, ask for the challenge
 (`question_request_challenge`): a reviewer on another model points out a stronger lead, a missing
 rival, a test that cannot run, or evidence used beyond what it shows, and scores every candidate
-and hypothesis 1 to 10 on data, literature, testable, purpose and novelty. Recheck each point on
-the data and answer it (`question_answer_challenge`): accepted once the work changed for it, or
-rejected with what the recheck found. Show the researcher the score table as the reviewer gave
+and hypothesis 1 to 10 on data, literature, testable, purpose and novelty. Recheck each point
+of high severity on the data and answer it (`question_answer_challenge`): accepted once the work
+changed for it, or rejected with what the recheck found; the others travel as limitations. Show the researcher the score table as the reviewer gave
 it when they choose; never score your own work. Ask again after the candidates or hypotheses
 changed, so the new versions are scored. The critic of the critique phase reviews the result
-later: repair what it shows wrong, and answer the rest with your evidence.
+later: repair what it shows wrong, and answer with your evidence what else it marks as able to change the
+answer.

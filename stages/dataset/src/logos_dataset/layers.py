@@ -482,17 +482,17 @@ def _declared(meta: Any) -> dict[str, list[str]]:
         for r in ranges:
             lo, hi = r.get("lo"), r.get("hi")
             codes.setdefault(name, []).append(
-                _code_text(lo) if lo == hi else f"{_code_text(lo)}..{_code_text(hi)}"
+                code_text(lo) if lo == hi else f"{code_text(lo)}..{code_text(hi)}"
             )
     for name, values in (getattr(meta, "missing_user_values", None) or {}).items():
         for v in values:
-            text = _code_text(v)
+            text = code_text(v)
             if text not in codes.get(name, []):
                 codes.setdefault(name, []).append(text)
     return codes
 
 
-def _code_text(value: Any) -> str:
+def code_text(value: Any) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
@@ -504,7 +504,7 @@ def read_stat(path: Path) -> Readable:
     reader = pyreadstat.read_dta if path.suffix.lower() == ".dta" else pyreadstat.read_sav
     frame, meta = reader(str(path), user_missing=True)
     labels = {
-        name: {_code_text(code): str(label) for code, label in mapping.items()}
+        name: {code_text(code): str(label) for code, label in mapping.items()}
         for name, mapping in (meta.variable_value_labels or {}).items()
     }
     return Readable(
@@ -538,11 +538,10 @@ def readable_of(
     suffix: str,
     header: bool | None,
     read: Callable[[], Readable],
-    sheet: str | None = None,
 ) -> Readable:
     """The table read from the raw file ``raw_sha256`` by the reader of ``suffix``: once per
     raw file and reader settings (``FACTS``)."""
-    return FACTS.of("readable", (raw_sha256, suffix.lower(), header, sheet), read)
+    return FACTS.of("readable", (raw_sha256, suffix.lower(), header), read)
 
 
 def sheet_names(data: bytes, file_name: str) -> list[str]:

@@ -74,7 +74,10 @@ NO_SANDBOX = "no sandbox is available: start Docker with the data stage's image"
 #: the start of a line the prelude writes to stderr each time the code reads the runs' results
 RESULTS_READ = "logos:results_read "
 
-PRELUDE = "\n" + "\n\n".join(map(getsource, (is_class, together, unit_codes, main_unit))) + """
+PRELUDE = (
+    "\n"
+    + "\n\n".join(map(getsource, (is_class, together, unit_codes, main_unit)))
+    + """
 import io
 import json
 import os
@@ -273,6 +276,7 @@ finally:
                and runfn.build is _kept[2] and _stderr_file() == _kept[3])
     _kept[0]({"prelude": "finished", "intact": bool(_intact)})
 """.replace("RESULTS_READ", repr(RESULTS_READ))
+)
 TIMEOUT_SECONDS = 600
 #: the exit code of a process the kernel killed (128 + SIGKILL)
 KILLED = 137
@@ -602,7 +606,8 @@ def independent_check(analysis: dict[str, Any], frozen: dict[str, Any] | None) -
         if c.get("model") in NO_PREPROCESSING
     }  # fmt: skip
     folds = (frozen.get("shown") or {}).get("folds") or {}
-    found = compare(reported, platform_numbers(frozen["result"], folds, skip))
+    alpha = (frozen.get("plan") or {}).get("alpha", 0.05)
+    found = compare(reported, platform_numbers(frozen["result"], folds, skip, alpha))
     return {**base, **found, "status": "found" if found["found"] else "not_found",
             "unmarked": bool(found["found"] and not marked)}  # fmt: skip
 

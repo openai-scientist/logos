@@ -808,6 +808,17 @@ def _meaning_asked(h: Json) -> Json:
     }
 
 
+def _applied(population: Any, groups: Json, asked: Json) -> tuple[list[Json] | None, Json | None]:
+    """The conditions of ``population`` both ``groups`` hold (None: none), and the groups without
+    those of them the groups ``asked`` for do not hold."""
+    if "a" not in groups or "b" not in groups:
+        return None, None
+    both = _conditions(groups["a"]) & _conditions(groups["b"])
+    held = [f for f in population or [] if _conditions([f]) <= both]
+    added = _conditions(held).difference(*(_conditions(asked.get(s) or []) for s in "ab"))
+    return held or None, {s: [f for f in groups[s] if not _conditions([f]) <= added] for s in "ab"}
+
+
 def _conditions(side: Any) -> Any:
     """A list of ``{column, op, value}`` as a set, whatever order or number form it is written in:
     two groups or populations with the same meaning compare equal."""
@@ -1234,6 +1245,9 @@ def _in_the_plan(p: Json, hypothesis: Json) -> dict[str, list[tuple[str, Any]]]:
     decided, analysis = p.get("decisions") or {}, p.get("analysis") or {}
     data, meant = p.get("data") or {}, _meaning_asked(hypothesis)
     groups = decided.get("groups") or {}
+    # what the plan applies of the population: it selects rows by its two groups only, so a
+    # condition counts when both hold it, and is then no part of what the groups compare
+    held, compared = _applied(meant["population"], groups, meant["groups"] or {})
     # no direction: the side the platform reads (``logos_design.reading.predicts``)
     side = DIRECTIONS.get(hypothesis.get("direction") or "") or {
         "compare_groups": "differ", "ablation": None
@@ -1255,9 +1269,8 @@ def _in_the_plan(p: Json, hypothesis: Json) -> dict[str, list[tuple[str, Any]]]:
                     ("decisions.primary_metric", decided.get("primary_metric")),
                     ("analysis.primary_metric", analysis.get("primary_metric"))],
         "groups": [(f"{hypothesis_}.contrast.groups", meant["groups"]),
-                   ("decisions.groups", {s: groups[s] for s in "ab"}
-                    if "a" in groups and "b" in groups else None)],
-        "population": [(f"{hypothesis_}.population.eligibility", meant["population"])],
+                   ("decisions.groups", compared)],
+        "population": [("decisions.groups", held)],
     }  # fmt: skip
 
 

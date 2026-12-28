@@ -17,6 +17,8 @@ from typing import Any, Literal, get_args
 #: Every kind of Workspace a project may hold.
 Kind = Literal["data", "question", "design", "execution", "explore"]
 NAMES: tuple[str, ...] = get_args(Kind)
+#: the kinds a study is made in, in the order the work goes through them
+MAKING: tuple[str, ...] = ("data", "question", "design", "execution")
 
 
 logger = logging.getLogger(__name__)
@@ -177,6 +179,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.question.agent import phase_access as question_phases
     from management.workspace.question.agent import question_toolkit
     from management.workspace.question.expectations import counted as question_counted
+    from management.workspace.question.follow import data_published as question_follows
     from management.workspace.question.phase_hooks import entered as question_entered
     from management.workspace.question.phase_hooks import finish_refused as question_refused
     from management.workspace.question.phase_hooks import received as question_received
@@ -237,6 +240,7 @@ def registry() -> dict[str, WorkspaceKind]:
             received=question_received,
             restarted=question_restarted,
             finish_refused=question_refused,
+            data_published=question_follows,
             prepare_completion=_question_completion,
             review_gates_completion=True,
             tutor_tools=frozenset(

@@ -28,7 +28,7 @@ import io
 import json
 import logging
 from collections import OrderedDict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -52,13 +52,14 @@ from logos_execution.family import (
     read_family,
     with_forks,
 )
-from logos_execution.forks import ForkReading, plan_of, read_forks, source_of, variants
+from logos_execution.forks import ForkReading, checked_as, plan_of, read_forks, source_of, variants
 from logos_execution.label import Deviation, label
 from logos_execution.measured import CURVES
 from logos_execution.measured import describe as describe_rows
 from logos_execution.phases import Progress
 from logos_execution.plan import Part, run_plan
 from logos_execution.results import Arm, Result, read
+from logos_execution.words import Scale
 from logos_question.handoff import HandoffRefused, read_snapshot
 from logos_question.objects import Handed
 from sqlalchemy import or_, select
@@ -67,15 +68,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core import ablation
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
-from management.workspace import objects, plain, products, runs
+from management.workspace import objects, plain, products, requests, runs, settled
 from management.workspace.configuration import in_use
 from management.workspace.design.facts import handoff_row
+from management.workspace.design.hand_on import HANDED
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.opened import rows_opened
 from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.show import numbers_not_given
 
 logger = logging.getLogger("management.workspace.execution")
 
-HANDED = "design.handed"
 STARTED, DONE = "execution.run_started", "execution.run_done"
 #: a run a restart of the server cut off: it gave nothing and may start again (``continuity.JOBS``)
 LOST = "execution.run_lost"
@@ -255,6 +258,8 @@ class State:
     analyses: list[dict[str, Any]] = field(default_factory=list)
     drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
     requests: list[dict[str, Any]] = field(default_factory=list)
+    #: what became of each request, by its id; beside ``requests``, which the review's basis reads
+    asked_state: dict[str, str] = field(default_factory=dict)
     #: the last review, and every one in order; each point has an ``id``
     critique: dict[str, Any] | None = None
     reviews: list[dict[str, Any]] = field(default_factory=list)
@@ -269,8 +274,12 @@ class State:
         return {p["id"]: p for r in self.reviews for p in r.get("points") or []}
 
     def open_points(self) -> list[dict[str, Any]]:
-        taken = {a["point"] for a in self.answers}
-        return [p for k, p in self.points().items() if k not in taken]
+        held = self.points()
+        return [
+            held[p.index]
+            for p in contents.review_points(self.reviews, self.answers)
+            if not p.resolved
+        ]
 
     def basis(self) -> str:
         """Identify the scientific work a review read, including edits and new evidence."""
@@ -305,6 +314,10 @@ class State:
         if found is None or "result" not in found:
             return None
         return Result.model_validate(found["result"])
+
+    def unmet(self) -> list[dict[str, Any]]:
+        """The requests no other Workspace did, so not part of this result."""
+        return [q for q in self.requests if self.asked_state.get(q.get("request_id")) != "done"]
 
     def needed(self) -> list[tuple[str, str]]:
         f = self.family
@@ -358,6 +371,8 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
         )
         .order_by(StudyRecord.seq)
     )
+    asked = await requests.sent_by(db, workspace.id)
+    state.asked_state = {k: q.state for k, q in asked.items()}
     late: dict[str, int] = {}
     deviation_seqs: list[int] = []
     for row in rows:
@@ -799,9 +814,12 @@ async def _execute(
             protocol, design=design, member=member["member"], part=part, facts=facts, scores=scores
         )
         checked = check.report(protocol, facts, scores, run_source=run_source, sent=sent, attempt=1)
-        second = None
-        if fork is None:  # before anyone reads the result: computed again by other code
-            second = await run_in_threadpool(_second, again, protocol, result)
+        # before anyone reads the result: computed again by other code, a check beside the plan
+        # too, as it may bring the claim down
+        locked = protocol.model_dump(mode="json")
+        if variant is not None:
+            locked = checked_as(protocol, variant, plan)
+        second = await run_in_threadpool(_second, again, locked, result, plan.get("only"))
         payload = {
             **base,
             "summary": f"{named} ran on {plain.PART[part]}. Its results are fixed now.",
@@ -861,13 +879,16 @@ async def _execute(
             logger.warning("execution check after run %s failed", job_id, exc_info=True)
 
 
-def _second(table: pd.DataFrame, protocol: Protocol, result: Result) -> dict[str, Any]:
+def _second(
+    table: pd.DataFrame, locked: dict[str, Any], result: Result, only: list[dict] | None = None
+) -> dict[str, Any]:
     """The second computation of a result (``logos_execution.recount``), which imports nothing of
-    the harness. One that stops proves nothing either way."""
+    the harness. ``only``: the conditions a check beside the plan keeps rows by. One that stops
+    proves nothing either way."""
     try:
-        return recount.check(
-            table, protocol.model_dump(mode="json"), result.model_dump(mode="json")
-        )
+        if only:
+            table = table[recount.side_of(table, only)].reset_index(drop=True)
+        return recount.check(table, locked, result.model_dump(mode="json"))
     except Exception as error:  # noqa: BLE001 - the result stands, not computed a second time
         logger.warning("the second computation stopped: %s", type(error).__name__, exc_info=True)
         return {"state": "unproven", "why": f"it stopped ({type(error).__name__})"}
@@ -1015,19 +1036,8 @@ async def open_seal(
             )
         seal_id = _seal_id(family)
         sealed = family.data.get("sealed") or {}
-        before = (
-            bool(sealed.get("spent"))
-            or await db.scalar(
-                select(StudyRecord.id)
-                .where(
-                    StudyRecord.study_id == workspace.project_id,
-                    StudyRecord.kind.in_((SEAL, "explore.confirmation_opened")),
-                    StudyRecord.payload["seal_id"].as_string() == seal_id,
-                )
-                .limit(1)
-            )
-            is not None
-        )
+        opened = await rows_opened(db, workspace.project_id, seal_id)
+        before = bool(sealed.get("spent")) or opened is not None
         await append_record(
             db,
             workspace.id,
@@ -1040,7 +1050,8 @@ async def open_seal(
                 "designs": family.confirms,
                 "reason": reason.strip(),
                 "opened_before": before,
-                "summary": "The rows kept aside were opened, once, for the final check.",
+                "summary": "The rows kept aside were opened, once, for the final check."
+                + (f" Before it, {opened.text}." if opened and opened.text else ""),
             },
         )
     await start_runs(app_state, workspace, "sealed", None, user_id=user_id)
@@ -1153,10 +1164,10 @@ def members_of(
                     part,
                     deviations=[d for d in state.deviations if d.design == design],
                     code_check=done["check"]["status"],
-                    recompute=done.get("recount"),
                     seal_opened_before=part == "sealed"
                     and bool((state.seal or {}).get("opened_before")),
                 ),
+                second=done.get("recount"),
             )
         )
     return found, missing
@@ -1252,6 +1263,13 @@ def _fork_readings(state: State, members: list[Member], readings) -> list:
             m.protocol, design=m.design, member=m.result.member, part=m.result.part,
             main=m.result, main_conclusions=main, runs=runs, alpha=_alpha(m.protocol),
         )  # fmt: skip
+        for i, f in enumerate(found):
+            run = state.forks.get((m.design, m.result.part, f.fork)) or {}
+            second = run.get("recount") or {}
+            if second.get("state") == "mismatch":  # it speaks for nothing until that is cleared
+                found[i] = f.model_copy(update={
+                    "holds": None, "why": f"Two computations of it disagree: {second['why']}."
+                })  # fmt: skip
         # a run fork runs on the design's last part, the Bayesian t reads the development
         # folds, and a fork code does not run is listed once, on the last part
         last = state.family.parts(m.design)[-1]
@@ -1329,11 +1347,19 @@ async def conclude(
             await append_record(db, workspace.id, kind=INITIAL, payload=body, actor_kind="user",
                                 actor_user_id=user_id)  # fmt: skip
             return body
+        given = [
+            state.reading, *state.done.values(), *state.forks.values(),
+            *({"items": (a.get("result") or {}).get("items")} for a in state.analyses),
+            *({"rule": p.analysis.rule.said()} for p in state.family.protocols.values()),
+        ]  # fmt: skip
+        unmatched = numbers_not_given(text, given)
         body = {
             "family": state.family.ref,
             "member": member,
             "text": text.strip(),
             "by": str(user_id),
+            # said beside their words, never a reason to refuse them
+            **({"numbers_not_in_results": unmatched} if unmatched else {}),
             "summary": f"The researcher's conclusion on {state.family.hypothesis(member)}.",
         }
         await append_record(
@@ -1458,6 +1484,7 @@ def render(
     title: str,
     reporting: Iterable[dict] = (),
     first_page: str = "",
+    scales: Mapping[str, Scale] | None = None,
 ) -> str:
     """The report: what the reviewer reads, and with its points, what the package holds."""
     f = state.family
@@ -1470,7 +1497,7 @@ def render(
     # what Execution asked of an earlier Workspace stays open in this package
     limitations += [
         f"Asked of the {q['to']} Workspace and not part of this result: {q['what']} ({q['why']})"
-        for q in state.requests
+        for q in state.unmet()
     ]
     review = state.critique
     said: set[str] = set()
@@ -1513,6 +1540,7 @@ def render(
         run_coverage=run_coverage(state),
         answers=contents.answers_section(work(state, now_read)),
         first_page=first_page,
+        scales=scales,
         arms=[
             (str(done["result"]["member"]), part, Arm.model_validate(a))
             for (_, part), done in sorted(state.done.items())
@@ -1583,7 +1611,8 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         products = await _products(db, held, state)
         held_in = await contents_of(db, held, state, title)
         first, drawn = page.first_page(held_in)
-        text = render(state, products, title, held_in["reporting"], first)
+        scales = {d["design"]: Scale(d, held_in["data"]) for d in held_in["designs"]}
+        text = render(state, products, title, held_in["reporting"], first, scales)
         # a bench arm: its label heads the report, and the check it lacked is a limitation
         held_in, text = ablation.marked(held_in, text)
         arm = ablation.label()
@@ -1692,7 +1721,7 @@ async def sources(db: AsyncSession, workspace: Workspace, state: State) -> conte
     it was handed on with; a missing or changed one is named, never filled in."""
     f = state.family
     assert f is not None
-    out = contents.Sources()
+    out = contents.Sources(person=await settled.person_said(db, workspace))
     q = next(iter(f.protocols.values())).question
     if q.external or q.object_id.startswith("input:"):
         out.question_why = "typed_in"
@@ -1831,6 +1860,7 @@ def work(state: State, now_read: dict[str, Any] | None = None) -> contents.Work:
         deviations=state.deviations,
         analyses=state.analyses,
         conclusions={k: v["text"] for k, v in said.items()},
+        unmatched={k: x for k, v in said.items() if (x := v.get("numbers_not_in_results"))},
         drafts={k: v.get("text", "") for k, v in state.drafts.items()},
         reviews=state.reviews,
         review_basis=state.basis() if state.reviews else None,
@@ -1841,7 +1871,7 @@ def work(state: State, now_read: dict[str, Any] | None = None) -> contents.Work:
             for member, draft in state.drafts.items()
             for x in draft.get("papers") or []
         ],
-        requests=state.requests,
+        requests=state.unmet(),
         not_computed=list(reading.get("not_computed") or []),
         seen_at=first_seen(state),
         seal=state.seal,

@@ -70,13 +70,13 @@ async def test_a_move_forward_with_nothing_open_is_made_at_once_and_one_back_too
         assert "Current phase: 3 of 9" in s.model.calls[-1].system_instructions
         assert "(understand)" in s.model.calls[-1].system_instructions
 
-        # a phase skipped: the move cannot happen, so nobody is asked to approve it
+        # past a phase with an integrity condition open the move cannot happen, and nobody is asked
         await _say(harness, client, s, ws, sess, function_call(
-            "propose_phase_change", {"to": "diagnose", "summary": "On."}, call_id="early",
+            "propose_phase_change", {"to": "handoff", "summary": "On."}, call_id="early",
         ))  # fmt: skip
         rows = await records(harness, ws["id"])
         assert _received(s, "early").startswith("refused:")
-        assert "done in order" in _received(s, "early")
+        assert "an integrity condition cannot be left open" in _received(s, "early")
         assert not [r for r in rows if r.kind == "approval.requested"]
         assert len([r for r in rows if r.kind == "phase.entered"]) == 1
 
@@ -95,9 +95,9 @@ async def test_the_researcher_moves_in_order_and_goes_back_with_a_recorded_reaso
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
         skip = await client.post(
-            phases_url(base), json={"to": "survey", "summary": "Skip."}, headers=s.headers
+            phases_url(base), json={"to": "handoff", "summary": "Skip."}, headers=s.headers
         )
-        assert skip.status_code == 422 and "Intake goes on to Understand next" in skip.text
+        assert skip.status_code == 422 and "cannot be left open" in skip.text
         forward = await client.post(
             phases_url(base), json={"to": "understand", "summary": "Read."}, headers=s.headers
         )

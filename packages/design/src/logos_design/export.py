@@ -232,6 +232,7 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
 
 _FIT_WORDS = {
     "fits": "fits the prediction",
+    "fits_side": "is on the predicted side; the size that matters is not settled",
     "against": "against the prediction",
     "not_settled": "not settled",
     "no_test": "no test of a hypothesis",

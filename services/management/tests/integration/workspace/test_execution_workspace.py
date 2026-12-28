@@ -127,54 +127,62 @@ async def _unpacked(harness, exec_ws: dict, archive: zipfile.ZipFile, to: Path) 
 async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, list[dict]]:
     # enough sealed rows that the planned interval is narrower than the smallest effect
     monkeypatch.setattr(design_tests, "bank", lambda: bank(ROWS))
-    data_ws = await _published_data(harness, client, s)
-    design_ws = await workspace(client, s, kind="design", name="Design")
-    first = (await _design(client, s, design_ws, data_ws)).json()["data"]
-    stored = next(r for r in await records(harness, design_ws["id"]) if r.object_id == first["id"])
-    data = stored.payload["data"]["data"]
-    doc = _two_hypotheses(data_ws["id"], data["clean_version_id"], data["clean_sha256"])
-    second = doc["hypotheses"][1]
-    second["statement"] = "Clients in Hanoi say yes more often."
-    second["prediction"] = "A larger share of clients in Hanoi say yes."
-    second["contrast"] = {
-        "kind": "groups",
-        "groups": {
-            "a": [{"column": "city", "op": "==", "value": "hanoi"}],
-            "b": [{"column": "city", "op": "!=", "value": "hanoi"}],
-            "a_label": "Hanoi",
-            "b_label": "Elsewhere",
-        },
-        "text": "Hanoi against the other cities",
-    }
-    doc["data"]["rows"] = ROWS
-    made = await client.post(
-        f"{_base(s, design_ws)}/from-input/family", json={"title": "Campaign", "input": doc},
-        headers=s.headers,
-    )  # fmt: skip
-    assert made.status_code == 201, made.text
-    body = made.json()["data"]
     harness.app.state.workspace_sandbox = lambda: (LocalSandbox(), None)
-    views = []
-    for created in body["created"]:
-        url = f"{_base(s, design_ws)}/{created['id']}"
-        view = (await client.get(url)).json()["data"]
-        put = await client.put(
-            f"{url}/decisions",
-            json={
-                "decisions": {**view["decisions"], "sesoi": 0.15, "level": "confirmation"},
-                "base_seq": view["base_seq"],
-            },
-            headers=s.headers,
+
+    async def build():
+        data_ws = await _published_data(harness, client, s)
+        design_ws = await workspace(client, s, kind="design", name="Design")
+        first = (await _design(client, s, design_ws, data_ws)).json()["data"]
+        stored = next(
+            r for r in await records(harness, design_ws["id"]) if r.object_id == first["id"]
         )
-        assert put.status_code == 200, put.text
-        started = await client.post(f"{url}/dry-run", headers=s.headers)
-        assert started.status_code == 202, started.text
-        await design_jobs(harness.app.state).settle()
-        view = (await client.get(url)).json()["data"]
-        assert view["protocol"]["dry_run"]["status"] == "passed", view["protocol"]["dry_run"]
-        assert view["protocol"]["ceiling"]["basis"] == "sealed_part", view["protocol"]["ceiling"]
-        views.append(view)
-    return data_ws, design_ws, body["family"], views
+        data = stored.payload["data"]["data"]
+        doc = _two_hypotheses(data_ws["id"], data["clean_version_id"], data["clean_sha256"])
+        second = doc["hypotheses"][1]
+        second["statement"] = "Clients in Hanoi say yes more often."
+        second["prediction"] = "A larger share of clients in Hanoi say yes."
+        second["contrast"] = {
+            "kind": "groups",
+            "groups": {
+                "a": [{"column": "city", "op": "==", "value": "hanoi"}],
+                "b": [{"column": "city", "op": "!=", "value": "hanoi"}],
+                "a_label": "Hanoi",
+                "b_label": "Elsewhere",
+            },
+            "text": "Hanoi against the other cities",
+        }
+        doc["data"]["rows"] = ROWS
+        made = await client.post(
+            f"{_base(s, design_ws)}/from-input/family", json={"title": "Campaign", "input": doc},
+            headers=s.headers,
+        )  # fmt: skip
+        assert made.status_code == 201, made.text
+        body = made.json()["data"]
+        views = []
+        for created in body["created"]:
+            url = f"{_base(s, design_ws)}/{created['id']}"
+            view = (await client.get(url)).json()["data"]
+            put = await client.put(
+                f"{url}/decisions",
+                json={
+                    "decisions": {**view["decisions"], "sesoi": 0.15, "level": "confirmation"},
+                    "base_seq": view["base_seq"],
+                },
+                headers=s.headers,
+            )
+            assert put.status_code == 200, put.text
+            started = await client.post(f"{url}/dry-run", headers=s.headers)
+            assert started.status_code == 202, started.text
+            await design_jobs(harness.app.state).settle()
+            view = (await client.get(url)).json()["data"]
+            assert view["protocol"]["dry_run"]["status"] == "passed", view["protocol"]["dry_run"]
+            assert view["protocol"]["ceiling"]["basis"] == "sealed_part", view["protocol"][
+                "ceiling"
+            ]
+            views.append(view)
+        return data_ws, design_ws, body["family"], views
+
+    return await harness.remembered(client, ("designed_family",), build)
 
 
 async def _phases_alone(app_state, workspace_id, user_id) -> None:
@@ -305,6 +313,15 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         (said,) = kept["initial"]["H1"]["readings"]
         assert said["part"] == "development" and said["level"] == "exploration"
         assert said["decision"]["estimate"] is not None
+        # the page the study can end with from here: that answer, its level, the person's words
+        (run,) = (await client.get(f"{s.base}/{exec_ws['id']}/runs")).json()["data"]
+        page = (await client.get(f"{s.base}/{exec_ws['id']}/runs/{run['id']}/closing")).json()
+        page = page["data"]
+        assert page["answered"] and page["level"] == "exploration" and page["kept"] is False
+        assert said["decision"]["estimate"] in [n["estimate"] for n in page["numbers"]]
+        assert all(n["source"]["where"]["result"] for n in page["numbers"])
+        assert {"what": "conclusion", "text": "Older clients seem to."} in page["person_says"]
+        assert any("kept aside for a final check were not opened" in x for x in page["not_done"])
         # a result is kept by design, under no id of its own: the assistant can still show it, and
         # a number no run gave is still sent back
         from management.workspace import show
@@ -403,7 +420,6 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             view = (await client.get(base)).json()["data"]
             now = {x["member"]: x for x in view["answers"]}[member]
             assert now["round_two_approved"] is bool(a["round_two"])
-            print("ANSWER", member, a["answer"], a["causes"])
 
         # the assistant reads the family and its reading and explains; a deviation it proposes
         # waits for the researcher, and is recorded only once approved

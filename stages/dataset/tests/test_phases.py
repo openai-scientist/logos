@@ -1,14 +1,17 @@
 """The current phase is a recorded fact: the phase of the last ``PhaseEntered``, else the choice of
-data, then the intake once there is a data version. The phases are done in order: a change
+data, then the intake once there is a data version. The phases are best done in order: a change
 forward goes to the next phase once the minimum holds, and writes a summary of the phase left
 and the phase entered; each condition past the minimum not met becomes a limitation that reaches
 the handoff; going back needs a reason. Nothing moves by itself."""
 
 import pytest
 
+from logos_data import phase_plan
 from logos_data.objects import PhaseEntered, PhaseSummary
 from logos_dataset import handoff, phases
 from logos_dataset.cleaning import Cleaning
+from logos_dataset.explore import Exploration
+from logos_dataset.runs import add_run
 from tests.bank_like import bank_like, checked_bank
 from tests.phasing import change, move, progress
 
@@ -48,7 +51,7 @@ def test_with_a_data_version_it_is_in_the_intake_and_each_phase_has_goal_and_exi
         assert [c["key"] for c in phase["exit"]] == [k for k, _ in handoff.EXITS[phase["key"]]]
         done = all(c["met"] for c in phase["exit"])
         assert (phase["state"] == "done") is done
-        assert all(c["state"] in handoff.CRITERION_STATES and c["why"] for c in phase["exit"])
+        assert all(c["state"] in phase_plan.STATES and c["why"] for c in phase["exit"])
         assert phase["decision"] in ("complete", "open", "blocked")
     understand = next(p for p in phases if p["key"] == "understand")
     states = {c["key"]: c["state"] for c in understand["exit"]}
@@ -65,10 +68,11 @@ def test_with_a_data_version_it_is_in_the_intake_and_each_phase_has_goal_and_exi
     assert {c["key"]: c["state"] for c in survey["exit"]}["checks_ran"] == "pass"
 
 
-def test_a_move_forward_goes_to_the_next_phase_and_says_what_it_leaves_open(bank):
+def test_a_move_forward_says_what_it_leaves_open(bank):
     cleaning = _fresh(bank)
-    with pytest.raises(ValueError, match="in order: Intake goes on to Understand next"):
-        change(cleaning, "diagnose")
+    passed_over = change(cleaning, "diagnose")
+    assert list(passed_over["over"]) == ["understand", "survey"]
+    assert "10 columns have no meaning yet" in str(passed_over["carried_over"])
     done, entered, limits = move(
         cleaning, "understand", by="agent:assistant", summary="Read the table and the seal."
     )
@@ -101,10 +105,21 @@ def test_a_condition_past_the_minimum_left_open_becomes_a_limitation(bank):
     assert limit.id in {x.id for x in cleaning.limitations()}
 
 
-def test_an_unchecked_pattern_is_carried_and_never_holds_the_study():
-    explore = next(p for p in phases.PLAN.phases if p.key == "explore")
-    assert not [e.key for e in explore.exits if e.minimum]
-    assert "patterns_checked" in {e.key for e in explore.exits}
+def test_an_unchecked_pattern_is_carried_and_never_holds_the_study(bank):
+    cleaning = _fresh(bank)
+    run = add_run(
+        cleaning.record, command="c", image="img", status="ok", version_id=cleaning.version.id,
+        output={"p_value": 0.01},
+    )  # fmt: skip
+    pattern = Exploration(cleaning).add_pattern(
+        description="a pattern", run=run.id, columns=["age"], size=3, by="agent:x"
+    )
+    move(cleaning, "explore", by="ana", summary="To the exploration.")
+    after = phases.PLAN.keys[phases.PLAN.keys.index("explore") + 1]
+    _, entered, limits = move(cleaning, after, by="ana", summary="On.")
+    assert entered.phase == after
+    (limit,) = [x for x in limits if pattern.id in x.text and "against chance" in x.text]
+    assert limit.kind == handoff.PHASE_EXIT
 
 
 def test_going_back_needs_a_reason_and_records_it(bank):

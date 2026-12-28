@@ -187,10 +187,10 @@ def test_a_domain_a_person_corrected_is_known_even_when_uncertain():
     assert data_view.read(_record(domain_by="person:dat", certainty="uncertain")).domain_known
 
 
-def test_causal_needs_a_random_assignment_or_a_reviewed_diagram():
+def test_causal_needs_a_random_assignment():
     data = data_view.read(_record())
     assert rules.ceiling("effect", data)[0] == "adjusted_association"
-    assert rules.ceiling("effect", data, dag_reviewed=True)[0] == "causal"
+    assert rules.ceiling("effect", data, randomised=True)[0] == "causal"
     assert rules.ceiling("associate", data, randomised=True)[0] == "association"
 
 

@@ -4,8 +4,8 @@ sets the ceiling and the look, and refuses what the data and the cards cannot ca
 import pytest
 
 from logos_data.objects import DatasetVersion
-from logos_question import data_view, hypothesis_candidates, proposals, synthesis
-from logos_question.objects import Decision, Sesoi
+from logos_question import data_view, hypothesis_candidates, proposals
+from logos_question.objects import Decision, EvidenceFinding, Sesoi
 from tests.test_rules import _record
 
 BY = "person:dat"
@@ -169,11 +169,11 @@ def test_hypotheses_can_use_checked_matrix_findings_without_losing_their_citatio
     record = _record()
     q = _effect(record, data_view.read(record))
     card = _kept_card(record)
-    finding = synthesis.add_finding(
-        record, claim="Work hours displace study time", card=card.id, population="Students",
-        study_design="observational", measure="Time", direction="supports", locator="Results",
-        by=BY,
-    )  # fmt: skip
+    finding = record.append(EvidenceFinding(
+        claim="Work hours displace study time", card=card.id, based_on=[card.id],
+        population="Students", study_design="observational", measure="Time",
+        direction="supports", locator="Results", by=BY,
+    ))  # fmt: skip
     made = proposals.new_hypothesis(
         record, data_view.read(record), question_id=q.id, form="effect",
         statement="Study time declines as work hours increase", refuted_if="No decline",
@@ -230,7 +230,7 @@ def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect(
         )  # fmt: skip
 
 
-def test_a_hypothesis_without_a_chain_or_a_rival_without_its_own_prediction_does_not_stand():
+def test_a_hypothesis_without_a_chain_is_named_and_a_rival_with_its_chain_is_not():
     record = _record()
     data = data_view.read(record)
     effect = _effect(record, data)

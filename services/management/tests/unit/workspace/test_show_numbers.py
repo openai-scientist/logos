@@ -17,6 +17,15 @@ from management.workspace import show
         ("97.9% did not", False),
         ("$58.40 less", False),
         ("12.6 percentage points higher", False),
+        # a flipped sign, and a scale the sentence does not name
+        ("$57.91 more", False),
+        ("The price fell by $57.91", True),
+        ("Giá thấp hơn 57,91", True),
+        ("1.11 stones in ten", False),
+        ("15000 sales", False),
+        ("1500 sales", False),
+        ("1500 thousand sales", True),
+        ("1.5 sales", False),
     ],
 )
 def test_a_number_said_another_way_is_still_the_records(said, held, monkeypatch):

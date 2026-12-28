@@ -1,8 +1,9 @@
 """The precision a design can expect before it runs (Lakens 2022, "accuracy").
 
-The half-width of a 95% interval from aggregates only: group sizes, the spread of the outcome or
-the share of cases. No relation between the outcome and anything else is read, so a blind
-analysis stays blind. Method comparisons get their precision from the dry run (``pending``)."""
+The half-width of the interval of the plan's level (``z``) from aggregates only: group sizes, the
+spread of the outcome or the share of cases. No relation between the outcome and anything else is
+read, so a blind analysis stays blind. Method comparisons get their precision from the dry run
+(``pending``)."""
 
 from __future__ import annotations
 

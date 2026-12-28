@@ -45,7 +45,7 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor
 
 SCHEMA = "logos.research/2"
-ORDER = ("data", "question", "design", "execution")
+ORDER = kinds.MAKING
 NAMES = {"data": "Dataset", "question": "Question", "design": "Design", "execution": "Execution",
          "explore": "Explore"}  # fmt: skip
 #: how a row of a comparison says what happened to what was given; anything else is unclear
@@ -157,12 +157,14 @@ FILE_NAMES = {f["name"] for f in FILES}
 # ---- reading the project ------------------------------------------------------------------------
 
 
-def line_of(workspaces: list[Any], items: list[dict[str, Any]]) -> tuple[dict, dict, list]:
+def line_of(workspaces: list[Any], items: list[dict[str, Any]],
+            ending: Any = None) -> tuple[dict, dict, list]:  # fmt: skip
     """The Workspace of each stage and the links between them, from the project's Workspaces and
     link items. The line is the longest chain of accepted links, the furthest along and newest
     when two are as long; a stage the line does not reach takes its newest Workspace. ``joined``
     holds the accepted links of each pair; ``others`` every other link of the project (rejected,
-    withdrawn, still open, or from Explore), with its status."""
+    withdrawn, still open, or from Explore), with its status. ``ending``: the line that leads to
+    this Workspace, and nothing beside it."""
     by_id = {str(w.id): w for w in workspaces if w.kind in ORDER}
     edges: dict[str, list[dict[str, Any]]] = defaultdict(list)
     others: list[dict[str, Any]] = []
@@ -188,14 +190,14 @@ def line_of(workspaces: list[Any], items: list[dict[str, Any]]) -> tuple[dict, d
             memo[key] = best
         return memo[key]
 
-    lines = [back(w) for w in by_id.values()]
+    lines = [back(w) for w in by_id.values() if ending is None or w.id == ending.id]
     line = max(lines, key=lambda x: (len(x), ORDER.index(x[-1].kind), x[-1].created_at),
                default=[])  # fmt: skip
     chosen: dict[str, Any] = {k: None for k in ORDER}
     for w in line:
         chosen[w.kind] = w
     for w in sorted(by_id.values(), key=lambda w: w.created_at):  # the newest last wins
-        if all(x.kind != w.kind for x in line):
+        if ending is None and all(x.kind != w.kind for x in line):
             chosen[w.kind] = w
     joined = {}
     for a, b in zip(ORDER, ORDER[1:], strict=False):
@@ -236,12 +238,13 @@ async def gather(app_state, db: AsyncSession, project_id: UUID, actor: Actor,
 
 
 async def collect(app_state, db: AsyncSession, project_id: UUID, actor: Actor,
-                  wait: float | None = None) -> tuple[dict, dict, dict]:  # fmt: skip
+                  wait: float | None = None, ending: Workspace | None = None,
+                  ) -> tuple[dict, dict, dict]:  # fmt: skip
     """The Workspace of each stage, the links between them (with ``others`` under the key
     ``"others"``), and each one's results. A stage still working is not kept in the cache."""
     found = list(await db.scalars(select(Workspace).where(Workspace.project_id == project_id)))
     items = await links.links_of(db, project_id)
-    chosen, joined, others = line_of(found, items)
+    chosen, joined, others = line_of(found, items, ending)
     await _pinned_now(db, joined)
     joined["others"] = others
     held = tuple((k, str(w.id), int(w.last_seq or 0)) for k, w in chosen.items() if w is not None)
@@ -448,7 +451,8 @@ def _first(made: dict, breaks: list[dict], chosen: dict) -> dict[str, Any]:
         "why_it_matters": q.get("why_it_matters"),
         "decides": q.get("decides"),
         "answer": answers,
-        "in_words": [a.get("in_words") for a in answers if isinstance(a, dict)],
+        "in_words": [f"“{a.get('hypothesis')}” {a.get('in_words')}" for a in answers
+                     if isinstance(a, dict)],
         "answered": bool(answers),
         "level": level if answers else None,
         "why_not_answered": None if answers else (

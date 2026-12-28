@@ -454,7 +454,7 @@ def test_phases_of_the_stage_never_move_the_data_stage():
 
 def test_a_phase_is_left_once_its_minimum_holds_and_carries_the_rest():
     record = MemoryRecord()
-    with pytest.raises(ValueError, match="in order: Context: understand the problem goes on"):
+    with pytest.raises(ValueError, match="no question claims more than its ceiling"):
         phases.PLAN.change(phases.progress(record, None), "literature")
     _context_done(record)
     stale = _map("provided", "stale")
@@ -502,7 +502,7 @@ def test_until_a_kept_study_goes_against_the_expected_answer_the_agent_is_told_t
     assert not any("found the opposite" in w for w in work)
 
 
-def test_every_objection_of_the_critique_needs_the_researchers_answer():
+def test_every_objection_that_could_change_the_answer_needs_an_answer():
     from logos_question.objects import Objection
 
     record = MemoryRecord()
@@ -510,16 +510,19 @@ def test_every_objection_of_the_critique_needs_the_researchers_answer():
     record.append(Critique(state="done", model="other", on=phases.subjects(record), objections=[
         Objection(subject="q", check="claim", text="too strong"),
         Objection(subject="q", check="support", text="the card says less"),
+        Objection(subject="q", check="chain", text="a plainer word exists", severity="low"),
     ]))  # fmt: skip
     assert _exit(record, "critique")["resolved"] is False
     with pytest.raises(ValueError, match="numbered from 0"):
-        phases.resolve(record, objection=2, outcome="fixed", why="x", by="person:dat")
+        phases.resolve(record, objection=3, outcome="fixed", why="x", by="person:dat")
     phases.resolve(record, objection=0, outcome="fixed", why="lowered", by="person:dat")
     assert _exit(record, "critique")["resolved"] is False
     phases.resolve(record, objection=1, outcome="limitation", why="kept", by="person:dat")
     assert _exit(record, "critique")["resolved"] is True
     shown = _critique(record)["objections"]
-    assert [o["answer"]["outcome"] for o in shown] == ["fixed", "limitation"]
+    assert [(o["answer"] or {}).get("outcome") for o in shown] == ["fixed", "limitation", None]
+    # nobody was asked about it, and it is not lost
+    assert any("a plainer word exists" in line for line in handoff._left_open(record))
 
 
 def test_a_confirmed_objection_is_repaired_or_says_what_it_waits_for():
@@ -531,9 +534,9 @@ def test_a_confirmed_objection_is_repaired_or_says_what_it_waits_for():
                           basis_sha256=phases.review_basis(record, include_stop=True), objections=[
         Objection(subject=asked.id, check="measure", text="wrong name"),
         Objection(subject=asked.id, check="feasible", text="one period", blocking=False),
-        Objection(subject="protocol", check="missed_study", text="a study", blocking=False),
+        Objection(subject="protocol", check="missed_study", text="a study", severity="medium"),
     ]))  # fmt: skip
-    assert phases.review_left(record) == ([0, 1], [])  # the missed study is only noted
+    assert phases.review_left(record) == ([0, 1], [])  # the study is a limitation, not a task
     phases.resolve(record, objection=0, outcome="confirmed", why="yes", by="agent:q")
     phases.resolve(record, objection=1, outcome="confirmed", why="yes", by="agent:q",
                    needs="a second later period")  # fmt: skip
@@ -565,3 +568,11 @@ def test_every_found_paper_has_a_screening_decision():
                              criterion="exclude_1", proposed_by="agent:q"))  # fmt: skip
     row = next(p for p in phases.progress(record, None) if p["key"] == "literature")
     assert {e["key"]: e["met"] for e in row["exit"]}["screened"] is True
+
+
+def test_a_critique_that_failed_again_holds_the_phase_no_more_and_is_said():
+    record = MemoryRecord()
+    record.append(_question("describe", {}, "describe"))
+    record.append(Critique(state="unavailable", reason="timeout", on=phases.subjects(record)))
+    assert phases.critique_state(record) == "unavailable"
+    assert _exit(record, "critique")["critique"] is True

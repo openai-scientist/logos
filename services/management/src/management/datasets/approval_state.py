@@ -15,7 +15,6 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.datasets.models import Dataset
 from management.notifications.service import notify_project_members
@@ -94,14 +93,3 @@ async def settle_new_version(db: AsyncSession, dataset_id: UUID, uploader_id: UU
     dataset.approval_note = None
     if not was_pending:
         await _ask_managers(db, dataset, uploader_id)
-
-
-async def ensure_dataset_approved(db: AsyncSession, dataset_id: UUID) -> None:
-    """409 DATASET_NOT_APPROVED unless a Project Manager has approved the dataset."""
-    status = await db.scalar(select(Dataset.approval_status).where(Dataset.id == dataset_id))
-    if status is not None and status != "approved":
-        raise APIError(
-            409,
-            "DATASET_NOT_APPROVED",
-            "Wait for a Project Manager to approve this dataset before using it in a run.",
-        )

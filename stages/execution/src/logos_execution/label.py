@@ -57,7 +57,6 @@ def label(
     *,
     deviations: list[Deviation] = (),  # type: ignore[assignment]
     code_check: str = "passed",
-    recompute: dict | None = None,
     seal_opened_before: bool = False,
 ) -> Label:
     reasons: list[str] = []
@@ -105,13 +104,6 @@ def label(
         )
     elif mine:
         reasons.append(f"{len(mine)} deviation(s) decided before any result, reported.")
-    second = recompute or {}
-    if second.get("state") == "mismatch":
-        level = "exploration"
-        reasons.append(
-            "A second computation, written apart from the first, gave another answer: "
-            f"{second.get('why')}. Nothing is confirmed until the reason is found."
-        )
     return Label(
         level=level,
         reasons=reasons,

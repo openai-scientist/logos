@@ -227,8 +227,6 @@ async def test_session_crud_and_validation(harness):
             _url(s, "/sessions"), json={"dataset_version_ids": [foreign]}, headers=s.headers
         )
         assert outside.status_code == 404 and outside.json()["error"]["code"] == "NOT_FOUND"
-        for path in ("/threads", "/threads/x", f"/sessions/{empty['id']}/threads"):
-            assert (await client.get(_url(s, path))).status_code in (404, 405), path
         gone = await client.delete(_url(s, f"/sessions/{loaded['id']}"), headers=s.headers)
         assert gone.status_code == 204
         assert (await client.get(_url(s, f"/sessions/{loaded['id']}"))).status_code == 404

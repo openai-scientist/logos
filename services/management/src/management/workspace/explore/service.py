@@ -23,6 +23,7 @@ from uuid import UUID
 import httpx
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
+from logos_data.params import Params
 from logos_dataset.answer import answer_chart, read_answer
 from logos_dataset.rebuild import table_bytes, table_from_bytes
 from logos_dataset.seal import NotSealed, PartGate, SealBroken
@@ -34,7 +35,6 @@ from management.core.errors import APIError
 from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.workspace import objects
-from management.workspace.data.lifecycle import HANDOFF
 from management.workspace.data.tables import ParentUnreadable, cached_parent
 from management.workspace.explore import catalog, issues, rules
 from management.workspace.explore.sandbox_run import Rerun, SandboxFailed, rerun
@@ -78,7 +78,7 @@ async def handoff_input(db: AsyncSession, workspace: Workspace, input_id: UUID |
     pinned = []
     for item in await objects.active_inputs(db, workspace.id):
         row = await objects.creation(db, workspace.project_id, item.object_id, item.version)
-        if row is not None and row.object_kind == HANDOFF:
+        if row is not None and row.object_kind == objects.DATA_HANDOFF:
             pinned.append((item, row))
     if input_id is not None:
         for item, row in pinned:
@@ -90,6 +90,26 @@ async def handoff_input(db: AsyncSession, workspace: Workspace, input_id: UUID |
     if len(pinned) > 1:
         raise APIError(422, "EXPLORE_INPUT_REQUIRED", "Name the input the question reads")
     return pinned[0]
+
+
+async def min_cell_of(
+    db: AsyncSession, app_state, workspace: Workspace, object_id: str, version: int
+) -> int:
+    """The fewest rows a group shown here may rest on: this project's setting, or the higher rule
+    of the data record that published the version the question reads."""
+    from management.workspace import kinds
+
+    own = (await effective(db, workspace.project_id, workspace.id)).values["data.min_cell"]
+    source = await db.scalar(
+        select(StudyRecord.workspace_id).where(
+            StudyRecord.study_id == workspace.project_id,
+            StudyRecord.object_id == object_id,
+            StudyRecord.version == version,
+        ).limit(1)
+    )  # fmt: skip
+    origin = await db.get(Workspace, source) if source is not None else None
+    rule = kinds.kind_of(origin.kind).min_cell if origin is not None else None
+    return own if rule is None else max(own, await rule(app_state, db, origin.id))
 
 
 def _sealed(contract: Mapping[str, Any]) -> bool:
@@ -245,6 +265,12 @@ def _read(
     result = rerun_.result
     intent = cell.get("chart_intent") or None
     reading = read_answer(result, intent, rows_read, rerun_.effects, units, min_cell)
+    if small := reading["small"]:  # named, and their values left out of the table and the chart
+        count = pd.to_numeric(result[reading["n_column"]], errors="coerce")
+        least = Params().min_cell if min_cell is None else min_cell
+        result = result[~(count < least)]
+        reading = read_answer(result, intent, rows_read, rerun_.effects, units, min_cell)
+        reading |= {"small": small, "flags": [*reading["flags"], "small_left_out"]}
     support = rerun_.effects.get("support") or {}
     if support.get("agrees") is False:
         reading["flags"].append("n_disagrees")
@@ -281,7 +307,6 @@ async def ask(
     settings = app_state.settings
     if not settings.explorer_url:
         raise APIError(503, "EXPLORER_OFF", "Exploration is not available on this server.")
-    values = (await effective(db, workspace.project_id, workspace.id)).values
     try:
         model = (await formulator.model(db, app_state)).model
     except APIError:
@@ -296,10 +321,11 @@ async def ask(
     version, table = await version_table(db, app_state, workspace, handed)
     table, frame, part = await readable(db, app_state, workspace, version, contract, table)
     units = rules.units(contract)
+    min_cell = await min_cell_of(db, app_state, workspace, item.object_id, item.version)
     parent = None if parent_cell_id is None else await _parent(db, workspace, parent_cell_id)
 
     workspace_id = workspace.id
-    based_on = [objects.ref(HANDOFF, item.object_id, item.version)]
+    based_on = [objects.ref(objects.DATA_HANDOFF, item.object_id, item.version)]
     refs = [] if parent_cell_id is None else [objects.ref(CELL, parent_cell_id, 1)]
     cell: dict[str, Any] = {
         "status": "ok",
@@ -359,9 +385,7 @@ async def ask(
         if not cell["code"] or not output_variable.isidentifier():
             failed = ("error.no_code", {})
         else:
-            failed = await rerun_into(
-                cell, sandbox, table, question, len(frame), units, values["data.min_cell"]
-            )
+            failed = await rerun_into(cell, sandbox, table, question, len(frame), units, min_cell)
     if failed is not None:
         cell.update(status="error", error_key=failed[0], error_params=failed[1])
 

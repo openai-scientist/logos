@@ -1,28 +1,99 @@
-"""The completion gate shared by Workspace reviews."""
+"""A point of an independent review, as every Workspace reads it: its one shape, when it is
+settled, what stops a handoff and what asks for an answer; and how a review may end. Each
+Workspace keeps the content of its own review and maps what it stored onto ``ReviewFinding``."""
 
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 Severity = Literal["high", "medium", "low"]
 
+#: how a review that came to its end may read: ``not_independent`` is no critic model, or the
+#: assistant's own, a limitation of what is handed on
+ENDED = ("done", "not_independent")
+#: the ends that let the work go on: ``unavailable`` is a review that failed, was started again and
+#: failed again (``gave_up``), a limitation too, since an outage of its model holds no study
+COMPLETE = (*ENDED, "unavailable")
+#: how many failures in a row end the wait for a review
+ATTEMPTS = 2
+
+
+def failures(ends: Iterable[str]) -> int:
+    """How many attempts failed since the last that ended otherwise; ``ends``, oldest first."""
+    count = 0
+    for end in ends:
+        count = count + 1 if end == "failed" else 0
+    return count
+
+
+def gave_up(failed: int) -> bool:
+    """Whether the work goes on without a review that failed ``failed`` times in a row."""
+    return failed >= ATTEMPTS
+
 
 @dataclass(frozen=True)
 class ReviewFinding:
-    index: int
-    severity: Severity
-    purpose: str
+    """``rule``: the integrity rule the point breaks, if any, and ``clear_when`` what clears it: a
+    point with both stops the handoff until it is settled. ``outcome``: the answer it got, None
+    before any, ``confirmed`` when the point is right and still there; ``needs``: what repairing a
+    confirmed one takes that this work does not have."""
+
+    index: int | str
     text: str
-    evidence: list[str]
-    clear_when: str
-    blocking: bool
-    resolved: bool
-    rechecked: bool = False
+    severity: Severity = "medium"
+    purpose: str = ""
+    evidence: list[str] = field(default_factory=list)
+    clear_when: str = ""
+    rule: str | None = None
+    outcome: str | None = None
+    needs: str = ""
+
+    @property
+    def blocking(self) -> bool:
+        return bool(self.rule and self.clear_when.strip())
+
+    @property
+    def rechecked(self) -> bool:
+        return self.outcome is not None
+
+    @property
+    def resolved(self) -> bool:
+        """Repaired, shown wrong, or right but beyond this work, which makes it a limitation."""
+        return self.rechecked and (self.outcome != "confirmed" or bool(self.needs.strip()))
+
+    @property
+    def stops(self) -> bool:
+        return self.blocking and not self.resolved
+
+    @property
+    def weighty(self) -> bool:
+        """It blocks, or it could change the answer of the study."""
+        return self.blocking or self.severity == "high"
+
+    @property
+    def asks(self) -> bool:
+        """Whether the assistant owes it work: an answer, or the repair of what it confirmed. Any
+        other point travels as a limitation with nothing asked."""
+        return self.weighty and not self.resolved
 
 
 def open_blockers(findings: Iterable[ReviewFinding]) -> list[dict]:
-    """Only unresolved findings that block the selected purpose gate completion."""
-    return [asdict(finding) for finding in findings if finding.blocking and not finding.resolved]
+    """The points that stop the handoff, as the screen and the refusals read them."""
+    return [
+        {
+            "index": f.index,
+            "severity": f.severity,
+            "purpose": f.purpose,
+            "text": f.text,
+            "evidence": f.evidence,
+            "clear_when": f.clear_when,
+            "blocking": f.blocking,
+            "resolved": f.resolved,
+            "rechecked": f.rechecked,
+        }
+        for f in findings
+        if f.stops
+    ]
 
 
 def split_review_work(items: list[dict]) -> dict[str, list[dict]]:

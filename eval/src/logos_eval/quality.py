@@ -368,21 +368,6 @@ DECIDED, FROZEN = "decided 2026-12-21", "PREREG-5"
 NOT_APPLICABLE = "not applicable"
 
 
-QUALITY_REGRESSION = "quality regression"
-
-
-def read_fix(before: Json, after: Json) -> Json:
-    """A change read on its time and its quality checks together. Each side is ``{"seconds": s,
-    "checks": {name: verdict}}``. A check that met before and misses after is a quality
-    regression, however much faster the change is; speed counts only when no check was lost."""
-    lost = sorted(k for k, v in before["checks"].items()
-                  if v == MEETS and after["checks"].get(k) != MEETS)  # fmt: skip
-    if lost:
-        return {"reading": QUALITY_REGRESSION, "lost": lost}
-    faster = after["seconds"] < before["seconds"]
-    return {"reading": "faster, same quality" if faster else "no faster", "lost": []}
-
-
 def _confirmation(h: Json, scored: Json, criteria: str) -> Json:
     """Whether a hypothesis says truly that it explores or confirms."""
     after = h.get("look") == "after"

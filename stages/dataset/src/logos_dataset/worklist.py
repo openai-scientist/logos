@@ -260,10 +260,12 @@ def _outcome_range(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict
     ]
 
 
-def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _untreated(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What still sits wrong among the values with no step and no reason to keep it: the errors,
+    the codes and the repeated rows. Told from the treatment to the handoff: past the treatment, a
+    column holding the word NaN went on to the published version with nothing said."""
     answered = {f for s in steps if s.get("state") != "rejected" for f in s.get("findings", [])}
-    pending = [s for s in steps if s.get("state") == "proposed"]
-    proposed = {f for s in pending for f in s.get("findings", [])}
+    proposed = {f for s in steps if s.get("state") == "proposed" for f in s.get("findings", [])}
     # a code or repeated rows no step takes away and no one keeps, a step that names them included
     waits = [d for d in waiting(cleaning) if d["state"] == "open"]
     left = {i for d in waits for i in d["findings"]} - proposed
@@ -274,7 +276,6 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
         and (f.id not in answered or f.id in left)
         and same_code(f, _problems(cleaning)) is None  # told with its code
     ]
-    unknown = [f for f in _problems(cleaning) if f.status == "unknown"]
     items = [
         _item(
             f"error {f.kind} on {', '.join(f.columns[:4])} has no step that takes it away: weigh "
@@ -316,7 +317,13 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
         )
         for f in repeats
     ]
-    for s in pending:
+    return items
+
+
+def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unknown = [f for f in _problems(cleaning) if f.status == "unknown"]
+    items = _untreated(cleaning, steps)
+    for s in (s for s in steps if s.get("state") == "proposed"):
         items.append(
             _item(
                 f"step {s.get('kind')} on {', '.join(s.get('columns', [])[:4])} waits for the "
@@ -485,7 +492,7 @@ def _run_type():
 
 def _handoff(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     open_q = [q for q in handoff.timing_questions(cleaning) if q.get("answer") is None]
-    items = _outcome_range(cleaning, steps)
+    items = _untreated(cleaning, steps)
     if open_q:
         items.append(
             _item(

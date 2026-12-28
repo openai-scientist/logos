@@ -43,7 +43,8 @@ def _run_source(design: service.Design, protocol: Protocol) -> str | None:
 
 async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) -> dict[str, Any]:
     committed = design.committed
-    if committed is None or design.status != "committed":
+    # a version drafted after the lock takes nothing from the locked one
+    if committed is None or design.status not in ("committed", "draft"):
         raise APIError(
             409, "NOT_LOCKED", f"{design.title} is {design.status}: lock it before handing it on"
         )

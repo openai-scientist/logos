@@ -202,14 +202,12 @@ def queue_file(db: AsyncSession, file: ProjectFile, user_id: UUID) -> PaperIndex
 async def index_paper(
     state: Any,
     db: AsyncSession,
-    store: Any,
     project_id: UUID,
     project_file_id: UUID,
     user_id: UUID,
     *,
     title: str | None = None,
     doi: str | None = None,
-    request_id: str | None = None,
 ) -> PaperItem:
     if not client.papers_enabled(state.settings):
         raise APIError(503, "PAPERS_OFF", "Paper indexing is not configured")
@@ -243,12 +241,8 @@ async def index_paper(
 async def reindex_paper(
     state: Any,
     db: AsyncSession,
-    store: Any,
     project_id: UUID,
     paper_id: UUID,
-    user_id: UUID,
-    *,
-    request_id: str | None = None,
 ) -> PaperItem:
     if not client.papers_enabled(state.settings):
         raise APIError(503, "PAPERS_OFF", "Paper indexing is not configured")
@@ -290,7 +284,6 @@ async def reindex_paper(
 
 
 async def remove_paper(
-    state: Any,
     db: AsyncSession,
     project_id: UUID,
     paper_id: UUID,

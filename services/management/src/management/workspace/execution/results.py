@@ -18,11 +18,13 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from logos_execution.answer import ONE_FOLD, OPPOSITE
 from logos_execution.forks import SAME_MODELS
 from logos_execution.sensitivity import Sensitivity
+from logos_execution.words import Scale, verdict
 from scipy import stats
 
 from management.workspace import guard, report, result_files, timeline
@@ -71,14 +73,6 @@ FILES: dict[str, tuple[str, str]] = {
 }
 #: the phases of the Execution Workspace, before any is entered
 FIRST = "receive"
-#: the five answers, in words
-ANSWERS = {
-    "yes": "yes: what the hypothesis predicted holds",
-    "more_unclear_size": "on the predicted side, but whether the size matters is not shown",
-    "no": "no: the data rule out what the hypothesis predicted",
-    "inconclusive": "inconclusive: the interval still holds both answers",
-    "not_answerable": "not answerable: no result came out",
-}
 #: the levels of evidence, the weakest first
 LEVELS = ("not_usable", "exploration", "confirmation")
 NO_LEVEL = "level not set"
@@ -274,6 +268,13 @@ class Held:
     def rule(self, design: str | None) -> dict[str, Any]:
         return (self.by_design.get(design) or {}).get("rule") or {}
 
+    def said(self, design: str | None, x: float | None) -> str:
+        """A number of a design's result in the unit the report gives it."""
+        return "none" if x is None else self.scale(design).exact(x)
+
+    def scale(self, design: str | None) -> Scale:
+        return Scale(self.by_design.get(design) or {}, self.data)
+
     def main_runs(self) -> list[tuple[tuple, dict]]:
         return [(k, v) for k, v in self.runs.items() if k[2] is None]
 
@@ -302,7 +303,7 @@ def _none_yet(h: Held, absent: str = "its runs keep no such rows") -> str:
 def _answers(h: Held) -> dict[str, Any]:
     rows = [{"hypothesis": h.name_of(a.get("member"), a.get("design")), "member": a.get("member"),
              "design": a.get("design"), "answer": a.get("answer"),
-             "in_words": ANSWERS.get(a.get("answer") or "", a.get("answer")),
+             "in_words": verdict(a),
              "level": a.get("level") or NO_LEVEL, "part": a.get("part"),
              "size_that_matters": a.get("size_that_matters"),
              "causes": a.get("causes") or [], "conditions": a.get("conditions") or [],
@@ -334,8 +335,9 @@ def _effect(h: Held) -> dict[str, Any]:
             "design": r.get("design"), "part": r.get("part"), "metric": r.get("metric"),
             "compared": r.get("compared"), "reference": r.get("reference"),
             "estimate": r.get("estimate"), "low": low, "high": high,
-            "interval_level": None if (r.get("sensitivity") or {}).get("alpha") is None
-            else 1 - r["sensitivity"]["alpha"],
+            "interval_level": 1 - r.get("alpha", 0.05) if both else None,
+            "in_words": h.scale(r.get("design")).result(r, sesoi)
+            if both and r.get("estimate") is not None else None,
             "size_that_matters": sesoi, "better_side": "higher" if side > 0 else "lower",
             "margin_on_the_better_side": margin,
             "conclusion": r.get("conclusion"), "rule_says": r.get("rule_says"),
@@ -596,7 +598,7 @@ def _shown_rows(h: Held) -> list[tuple[str, str, dict]]:
     return [(d, p, (run.get("shown") or {}).get("rows") or {}) for (d, p, _), run in h.main_runs()]
 
 
-def _tested(run: dict[str, Any], metric: str | None) -> int | None:
+def _tested(run: dict[str, Any]) -> int | None:
     """The rows in a test fold of the first repeat: each scored once."""
     for folds in ((run.get("shown") or {}).get("folds") or {}).values():
         n = [f.get("n") for f in folds or [] if not f.get("repeat")]
@@ -616,7 +618,7 @@ def _flow(h: Held) -> dict[str, Any]:
             rows.append({"design": design, "part": part, "order": i, "step": s.get("step"),
                          "rows": s.get("rows"), "dropped": dropped,
                          "why": DROPPED.get(s.get("step")) if dropped != 0 else None})  # fmt: skip
-        tested = _tested(run, None)
+        tested = _tested(run)
         used = flow[-1].get("rows") if flow else None
         if tested is not None and isinstance(used, int) and tested < used:
             rows.append({"design": design, "part": part, "order": len(flow),
@@ -911,14 +913,17 @@ def _explorations(h: Held) -> dict[str, Any]:
 
 def _exploration_results(h: Held) -> dict[str, Any]:
     rows = []
+    levels = {r.get("design"): r.get("alpha", 0.05) for r in h.results}
     for a in h.explored.get("analyses") or []:
+        alpha = levels.get(a.get("design"), 0.05)
         for item in a.get("items") or []:
             ev = item.get("evidence") or {}
             est, se, df = ev.get("estimate"), ev.get("se"), ev.get("df")
             half = (
                 None
                 if est is None or not se
-                else se * (float(stats.t.ppf(0.975, df)) if df else 1.96)
+                else se
+                * float(stats.t.ppf(1 - alpha / 2, df) if df else stats.norm.ppf(1 - alpha / 2))
             )
             rows.append({
                 "analysis": a.get("number"), "part": a.get("part"), "fork": a.get("fork"),
@@ -933,7 +938,8 @@ def _exploration_results(h: Held) -> dict[str, Any]:
          "color": "after_the_reading"},
         "no analysis beside the plan gave an estimate",
         notes=["Explorations: they may explain a result, they cannot confirm it.",
-               "low and high: a 95% interval from se, under t with df degrees of freedom when "
+               "low and high: the interval of the plan's level (95% unless it "
+               "set another) from se, under t with df degrees of freedom when "
                "the estimate has them, else normal."],
     )  # fmt: skip
 
@@ -1030,18 +1036,15 @@ def _deviations(h: Held) -> dict[str, Any]:
 
 
 def _review_rows(h: Held) -> list[dict[str, Any]]:
-    last = len(h.reviews) - 1
     rows = [{"round": i + 1, "seq": x.get("seq"), "state": x.get("state"),
              "stage": x.get("stage"), "model": x.get("model"),
              "covers_current_work": x.get("covers_current_work"),
              "point": p.get("id"), "on": p.get("on"), "text": p.get("text") or "",
              "evidence": p.get("evidence"),
-             "taken_up": bool(p.get("taken_up_by")), "taken_up_by": p.get("taken_up_by"),
-             "last_round": i == last}
+             "taken_up": bool(p.get("taken_up_by")), "taken_up_by": p.get("taken_up_by")}
             for i, x in enumerate(h.reviews) for p in x.get("points") or []]  # fmt: skip
     for r in rows:
-        r["open_in_this_round"] = sum(1 for x in rows if x["round"] == r["round"]
-                                      and not x["taken_up"])  # fmt: skip
+        r["open_now"] = sum(1 for x in rows if not x["taken_up"])
     return rows
 
 
@@ -1127,20 +1130,21 @@ def _made(h: Held, make: Callable[[Held], dict[str, Any]]) -> dict[str, Any]:
 # ---- the takeaways -----------------------------------------------------------------------------
 
 
-def _side(low: float | None, high: float | None, sesoi: float | None, side: int) -> str:
+def _side(low: float | None, high: float | None, sesoi: float | None, side: int,
+          say: Callable[[float], str]) -> str:  # fmt: skip
     if low is None or high is None:
         return "has no interval"
     parts = ["holds zero" if low <= 0 <= high else "excludes zero"]
     if sesoi is not None:
         margin = side * sesoi
         if -sesoi <= low and high <= sesoi:
-            parts.append(f"lies wholly within ±{_num(sesoi)} (practically equivalent)")
+            parts.append(f"lies wholly within ±{say(sesoi)} of zero")
         elif low <= margin <= high:
-            parts.append(f"holds {_num(margin)}")
+            parts.append(f"holds {say(margin)}")
         elif (high if side > 0 else -low) < sesoi:
-            parts.append(f"stays short of {_num(margin)}")
+            parts.append(f"stays short of {say(margin)}")
         else:
-            parts.append(f"lies wholly beyond {_num(margin)}")
+            parts.append(f"lies wholly beyond {say(margin)}")
     return "the interval " + " and ".join(parts)
 
 
@@ -1153,7 +1157,7 @@ def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]
         lead = a["level"] != "confirmation"
         out.append(_takeaway(
             4, "finding", "read", "answer",
-            f"The answer for the hypothesis: {a['in_words']} ({_level(a['level'])}).",
+            f"What the results say of the hypothesis: {a['in_words']} ({_level(a['level'])})",
             hypothesis=a["hypothesis"],
             why="A lead only: an exploration says what to test, not what holds."
             if lead else None, level=a["level"], causes=a["causes"],
@@ -1165,16 +1169,14 @@ def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]
     for r in made["effect"]["rows"]:
         sesoi, side = r["size_that_matters"], 1 if r["better_side"] == "higher" else -1
         where = {"result": r["result"]}
-        fields = ["estimate", "low", "high", "size_that_matters", "margin_on_the_better_side"]
-        level = r.get("interval_level")
-        if level is not None:
-            fields.append("interval_level")
+        fields = ["in_words", "estimate", "low", "high", "interval_level", "size_that_matters",
+                  "margin_on_the_better_side"]  # fmt: skip
         out.append(_takeaway(
             4, "finding", "read", "results",
             f"{r['metric'] or 'The difference'}, the compared model minus the reference: "
-            f"{_num(r['estimate'])} ({f'{level:.0%} ' if level is not None else ''}interval "
-            f"{_num(r['low'])} to {_num(r['high'])}); "
-            f"{_side(r['low'], r['high'], sesoi, side)}. The rule reads: "
+            f"{r['in_words'] or 'none'}; "
+            f"{_side(r['low'], r['high'], sesoi, side, partial(h.said, r['design']))}. "
+            "The rule reads: "
             f"{r['conclusion'] or 'no conclusion'} ({_level(r['level'])}).",
             hypothesis=r["hypothesis"], compared=r["compared"], reference=r["reference"],
             why=" ".join(x for x in (r.get("plan_says") or r.get("rule_says"),
@@ -1263,11 +1265,12 @@ def _t_sensitivity(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, A
         fields = ["measured_se"]
         if r["expected_se"] is not None:
             fields += ["expected_se", "size_that_matters"]
-            expected = f"The plan expected a standard error of {_num(r['expected_se'])}"
+            expected = ("The plan expected a standard error of "
+                        f"{h.said(r['design'], r['expected_se'])}")  # fmt: skip
             if r["expected_power"] is not None:
                 fields.append("expected_power")
                 expected += f" and power {r['expected_power']:.0%}"
-            expected += f" at {_num(r['size_that_matters'])}"
+            expected += f" at {h.said(r['design'], r['size_that_matters'])}"
         else:
             expected = "The plan gave no expected standard error"
         if t_power is not None:
@@ -1288,7 +1291,8 @@ def _t_sensitivity(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, A
         where = {"result": r["result"]}
         out.append(_takeaway(
             5, "warning", "read", "limits",
-            f"{expected}; the results measured a standard error of {_num(r['measured_se'])}"
+            f"{expected}; the results measured a standard error of "
+            f"{h.said(r['design'], r['measured_se'])}"
             + (f" ({ratio:.0f} times larger)" if ratio and ratio >= 3 else "")
             + f" and {under}.",
             why="The study could not see the size that matters as often as planned: an "
@@ -1325,10 +1329,12 @@ def _t_sealed(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     for r in made["development_and_sealed"]["rows"]:
         out.append(_takeaway(
             4, "finding", "confirm", "results",
-            f"On the sealed rows the result is {_num(r.get('sealed_estimate'))} "
-            f"({_num(r.get('sealed_low'))} to {_num(r.get('sealed_high'))}, "
+            f"On the sealed rows the result is {h.said(r['design'], r.get('sealed_estimate'))} "
+            f"({h.said(r['design'], r.get('sealed_low'))} to "
+            f"{h.said(r['design'], r.get('sealed_high'))}, "
             f"{r.get('sealed_conclusion')}); on the development rows it was "
-            f"{_num(r.get('development_estimate'))} ({r.get('development_conclusion')}).",
+            f"{h.said(r['design'], r.get('development_estimate'))} "
+            f"({r.get('development_conclusion')}).",
             basis=[_basis("development_and_sealed", f, design=r["design"], result=r["result"])
                    for f in ("sealed_estimate", "sealed_low", "sealed_high",
                              "development_estimate")], ids=[r["result"]],
@@ -1396,14 +1402,14 @@ def _t_secondary(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any
 def _t_review(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     rows = made["reviews"]["rows"]
-    open_ = [r for r in rows if r["last_round"] and not r["taken_up"]]
+    open_ = [r for r in rows if not r["taken_up"]]
     if open_:
         out.append(_takeaway(
             5, "warning", "read", "review",
             f"{_count(len(open_), 'point')} of the independent review not taken up; each "
             "stands as a limit of the result until an analysis or a draft takes it up.",
             points=[{"point": r["point"], "on": r["on"], "text": r["text"]} for r in open_],
-            basis=[_basis("reviews", "open_in_this_round", round=open_[0]["round"],
+            basis=[_basis("reviews", "open_now", round=open_[0]["round"],
                           point=open_[0]["point"])]
             + [_basis("reviews", "text", round=r["round"], point=r["point"]) for r in open_],
             ids=[r["point"] for r in open_],
@@ -1432,7 +1438,9 @@ def _t_forks(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             out.append(_takeaway(
                 4, "finding", "read", "robustness",
                 f"The conclusion does not hold under one alternative: "
-                f"{_num(r.get('estimate'))} ({_num(r.get('low'))} to {_num(r.get('high'))}), "
+                f"{h.said(r.get('design'), r.get('estimate'))} "
+                f"({h.said(r.get('design'), r.get('low'))} to "
+                f"{h.said(r.get('design'), r.get('high'))}), "
                 f"{r.get('conclusion')}.", alternative=r.get("name") or r.get("analysis"),
                 why=r.get("change"),
                 basis=[_basis("forks", f, design=r.get("design"), analysis=r.get("analysis"),
@@ -1650,7 +1658,9 @@ def overview(h: Held) -> dict[str, Any]:
                  "in_words": a["in_words"], "level": a["level"], "results": a["results"],
                  "size_that_matters": a["size_that_matters"]}
                 for a in made["answers"]["rows"]]  # fmt: skip
-    level = weakest([r.get("level") for r in h.results]) if h.results else None
+    # the level of what is answered: a first look kept beside a final check does not lower it
+    levels = [a["level"] for a in answered] or [r.get("level") for r in h.results]
+    level = weakest(levels) if levels else None
     versions = (h.found.get("trace") or {}).get("data_versions") or []
     body = {
         "headline": {
@@ -1688,9 +1698,7 @@ def overview(h: Held) -> dict[str, Any]:
                 for a in made["answers"]["rows"]
                 if a.get("round_two")
             ],
-            "open_points": [
-                r for r in made["reviews"]["rows"] if r["last_round"] and not r["taken_up"]
-            ],
+            "open_points": [r for r in made["reviews"]["rows"] if not r["taken_up"]],
         },  # fmt: skip
         "failed": list(h.failed),
         "report": h.report,

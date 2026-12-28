@@ -1,0 +1,1561 @@
+[
+ {
+  "lock_hash": "57acf7f43b9f8c8b2a28459e6d50ee53b61baf5cf211c1cf315d81f0da26667b",
+  "protocol": {
+   "standard": "ed-1.2",
+   "question_type": "compare_groups",
+   "question": {
+    "object_id": "input:H1",
+    "version": 1,
+    "status": "committed",
+    "external": true,
+    "question_type": "compare_groups",
+    "text": "Students working more than 15 hours a week have a lower final GPA.",
+    "looked": "before",
+    "max_claim": "associational",
+    "why_matters": "The student office decides whether to cap work hours.",
+    "rivals": [
+     "Students who work were already weaker",
+     "Workers skip exams"
+    ],
+    "hypothesis": {
+     "kind": "hypothesis",
+     "id": "H1",
+     "statement": "Students working more than 15 hours a week have a lower final GPA.",
+     "question_type": "compare_groups",
+     "claim": "associational",
+     "primary": true,
+     "population": {
+      "text": "First-year students, 18 or older",
+      "eligibility": [
+       {
+        "column": "nam_hoc",
+        "op": ">=",
+        "value": 1
+       }
+      ]
+     },
+     "outcome": {
+      "column": "gpa_cuoi_nam",
+      "positive_class": null,
+      "horizon": "end of the year"
+     },
+     "contrast": {
+      "kind": "groups",
+      "groups": {
+       "a": [
+        {
+         "column": "gio_lam",
+         "op": ">",
+         "value": 15
+        }
+       ],
+       "b": [
+        {
+         "column": "gio_lam",
+         "op": "==",
+         "value": 0
+        }
+       ],
+       "a_label": "Working more than 15 h",
+       "b_label": "Not working"
+      },
+      "arms": [],
+      "sets": [],
+      "text": "Working more than 15 hours against not working"
+     },
+     "direction": "decrease",
+     "prediction": "The mean GPA of students who work more than 15 hours is lower.",
+     "falsification": "An interval wholly within ±0.15 grade points.",
+     "answered_when": null,
+     "summary_measure": "mean_difference",
+     "intercurrent": [],
+     "confounders": [
+      {
+       "name": "thu_nhap_gd",
+       "measured": true,
+       "reason": "Family income drives both"
+      },
+      {
+       "name": "nganh",
+       "measured": true,
+       "reason": "Some majors leave more free time"
+      }
+     ],
+     "mediators": [
+      "gio_tu_hoc"
+     ],
+     "colliders": [],
+     "diagram": {
+      "nodes": [
+       {
+        "name": "gio_lam",
+        "measured": true
+       },
+       {
+        "name": "gpa_cuoi_nam",
+        "measured": true
+       },
+       {
+        "name": "thu_nhap_gd",
+        "measured": true
+       },
+       {
+        "name": "nganh",
+        "measured": true
+       },
+       {
+        "name": "gio_tu_hoc",
+        "measured": true
+       }
+      ],
+      "edges": [
+       [
+        "thu_nhap_gd",
+        "gio_lam"
+       ],
+       [
+        "thu_nhap_gd",
+        "gpa_cuoi_nam"
+       ],
+       [
+        "nganh",
+        "gio_lam"
+       ],
+       [
+        "nganh",
+        "gpa_cuoi_nam"
+       ],
+       [
+        "gio_lam",
+        "gio_tu_hoc"
+       ],
+       [
+        "gio_tu_hoc",
+        "gpa_cuoi_nam"
+       ]
+      ]
+     },
+     "rivals": [
+      {
+       "statement": "Students who work were already weaker",
+       "check": {
+        "kind": "adjust_for",
+        "column": "gpa_nam_truoc",
+        "filter": null,
+        "arm": null
+       },
+       "id": null,
+       "source": null,
+       "prediction": null,
+       "why_not": null
+      },
+      {
+       "statement": "Workers skip exams",
+       "check": {
+        "kind": "none",
+        "column": null,
+        "filter": null,
+        "arm": null
+       },
+       "id": null,
+       "source": null,
+       "prediction": null,
+       "why_not": null
+      }
+     ],
+     "prior_evidence": [
+      {
+       "source": "doi:10.1000/x",
+       "metric": "mean_difference",
+       "low": 0.1,
+       "high": 0.3,
+       "note": ""
+      }
+     ],
+     "sesoi_suggestion": {
+      "value": 0.15,
+      "basis": "literature",
+      "source": "doi:10.1000/x"
+     },
+     "origin": {
+      "kind": "theory",
+      "looks": []
+     },
+     "mechanism": null
+    },
+    "input_gaps": [
+     {
+      "field": "data.dictionary.measured",
+      "level": "recommended",
+      "step": "variables",
+      "method": "Kapoor & Narayanan 2023 (leakage)",
+      "message": "When these columns are known is not stated; they are left out until it is: gpa_nam_truoc."
+     },
+     {
+      "field": "hypotheses.rivals.check",
+      "level": "recommended",
+      "step": "robustness",
+      "method": "Tennant et al. 2021 (DAGs)",
+      "message": "The check of the rival 'Students who work were already weaker' reads gpa_nam_truoc, known after time zero or not placed in time: conditioning on it cannot tell the rival apart. Use a column known before time zero."
+     }
+    ]
+   },
+   "data": {
+    "handoff_schema_version": "1.2",
+    "workspace_id": "ws-data",
+    "data_version_id": "dv-9",
+    "clean_version_id": "cv-3",
+    "clean_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "rows": 1200,
+    "outcome": "gpa_cuoi_nam",
+    "outcome_kind": "continuous",
+    "positive_class": null,
+    "columns": [
+     {
+      "name": "gpa_cuoi_nam",
+      "role": "outcome",
+      "forbidden": false,
+      "measured_after_outcome": false,
+      "timing_open": false,
+      "level": "confirmation"
+     },
+     {
+      "name": "gio_lam",
+      "role": null,
+      "forbidden": false,
+      "measured_after_outcome": false,
+      "timing_open": false,
+      "level": "confirmation"
+     },
+     {
+      "name": "thu_nhap_gd",
+      "role": null,
+      "forbidden": false,
+      "measured_after_outcome": false,
+      "timing_open": false,
+      "level": "confirmation"
+     },
+     {
+      "name": "gio_tu_hoc",
+      "role": null,
+      "forbidden": false,
+      "measured_after_outcome": true,
+      "timing_open": false,
+      "level": "confirmation"
+     },
+     {
+      "name": "nganh",
+      "role": null,
+      "forbidden": false,
+      "measured_after_outcome": false,
+      "timing_open": false,
+      "level": "confirmation"
+     },
+     {
+      "name": "nam_hoc",
+      "role": null,
+      "forbidden": false,
+      "measured_after_outcome": false,
+      "timing_open": false,
+      "level": "confirmation"
+     },
+     {
+      "name": "gpa_nam_truoc",
+      "role": null,
+      "forbidden": false,
+      "measured_after_outcome": false,
+      "timing_open": true,
+      "level": "confirmation"
+     }
+    ],
+    "constraints": [],
+    "readiness": "confirmation",
+    "sealed": null,
+    "looks": [],
+    "published": true,
+    "published_revision": null
+   },
+   "decisions": {
+    "level": "confirmation",
+    "outcome": "gpa_cuoi_nam",
+    "primary_metric": "mean_difference",
+    "sesoi": 0.15,
+    "sesoi_unknown": false,
+    "groups": {
+     "a": [
+      {
+       "column": "gio_lam",
+       "op": ">",
+       "value": 15
+      }
+     ],
+     "b": [
+      {
+       "column": "gio_lam",
+       "op": "==",
+       "value": 0
+      }
+     ],
+     "a_label": "Working more than 15 h",
+     "b_label": "Not working"
+    },
+    "arms": [],
+    "variables": [
+     {
+      "column": "thu_nhap_gd",
+      "before": "yes",
+      "changed_by_exposure": "no",
+      "changed_by_outcome": "unknown"
+     },
+     {
+      "column": "nganh",
+      "before": "yes",
+      "changed_by_exposure": "no",
+      "changed_by_outcome": "unknown"
+     },
+     {
+      "column": "gio_tu_hoc",
+      "before": "no",
+      "changed_by_exposure": "yes",
+      "changed_by_outcome": "unknown"
+     }
+    ],
+    "features": [],
+    "horizon": null,
+    "target": null,
+    "population": "First-year students, 18 or older",
+    "known_before": "The column list and the published descriptor; no relation.",
+    "sesoi_basis": "literature",
+    "sesoi_source": "doi:10.1000/x"
+   },
+   "ceiling": {
+    "level": "confirmation",
+    "basis": "blind_all_rows",
+    "reasons": [
+     "The question came first and the main relation was never looked at: a blind analysis on all rows can confirm it."
+    ]
+   },
+   "level": "confirmation",
+   "features": [],
+   "adjust_for": [
+    "thu_nhap_gd",
+    "nganh"
+   ],
+   "roles": {
+    "thu_nhap_gd": "confounder",
+    "nganh": "confounder",
+    "gio_tu_hoc": "mediator"
+   },
+   "matrix": [
+    {
+     "id": "E1",
+     "model": "registered:mean_difference",
+     "steps": [],
+     "arm": null,
+     "role": "estimate"
+    }
+   ],
+   "validation": {
+    "scheme": "none_blind",
+    "folds": null,
+    "repeats": null,
+    "origins": null,
+    "resamples": null,
+    "group_by": [],
+    "time_by": [],
+    "sealed": false,
+    "blind": true,
+    "screening": "none",
+    "tuning": "none",
+    "learned_in_fold": [],
+    "locked_out": [
+     {
+      "value": "cross-validation",
+      "why_not": "This question does not need predictions on new rows."
+     }
+    ]
+   },
+   "analysis": {
+    "primary_metric": "mean_difference",
+    "secondary_metrics": [],
+    "test": "registered_method_ci",
+    "multiplicity": "none_needed",
+    "comparisons": 1,
+    "rule": {
+     "template": "comparison_min_effect_equivalence",
+     "sesoi": 0.15,
+     "target": null,
+     "higher_is_better": true,
+     "groups": true,
+     "text": "Working more than 15 h is higher by a meaningful amount if the 95% interval of the difference lies wholly beyond 0.15 on the higher side; practically equivalent if it lies wholly within ±0.15; higher with unclear size if it excludes zero but not 0.15; lower if it lies wholly on the other side of zero and not wholly within ±0.15; otherwise inconclusive. The conditions are read in this order and the first that holds is the conclusion. The same interval answers a hypothesis about one side of this amount ('higher by less than 0.15') whatever that conclusion is: it holds if the whole interval lies short of 0.15 on the higher side, fails if it lies wholly beyond, and is open otherwise."
+    },
+    "sensitivity": [
+     "missing_handling_alternatives",
+     "robust_standard_errors"
+    ]
+   },
+   "precision": {
+    "justification": "Resource constraints (the data are fixed), with a check of accuracy",
+    "half_width": 0.12702018362022363,
+    "enough": true,
+    "note": "Expected half-width 0.127 is below 0.15: the plan can tell 'meaningful' from 'equivalent'. A planning figure from the size and spread of the two groups, before anything is held equal; the interval of the result comes from the method itself."
+   },
+   "deviations": [],
+   "choices": [
+    {
+     "field": "level",
+     "value": "confirmation",
+     "set_by": "researcher",
+     "why": "The question came first and the main relation was never looked at: a blind analysis on all rows can confirm it.",
+     "alternatives": []
+    },
+    {
+     "field": "primary_metric",
+     "value": "mean_difference",
+     "set_by": "researcher",
+     "why": "The difference in the average outcome between the two groups, in the outcome's unit.",
+     "alternatives": []
+    },
+    {
+     "field": "sesoi",
+     "value": 0.15,
+     "set_by": "researcher",
+     "why": "Entered by the researcher; the standard has no default.",
+     "alternatives": []
+    },
+    {
+     "field": "validation.scheme",
+     "value": "none_blind",
+     "set_by": "standard",
+     "why": "The question is about the data at hand, not about new rows: use all rows, with the main relation hidden until the plan is locked.",
+     "alternatives": [
+      {
+       "value": "cross-validation",
+       "why_not": "This question does not need predictions on new rows."
+      }
+     ]
+    },
+    {
+     "field": "analysis.test",
+     "value": "registered_method_ci",
+     "set_by": "standard",
+     "why": "The interval of the estimate from the registered method.",
+     "alternatives": []
+    },
+    {
+     "field": "analysis.multiplicity",
+     "value": "none_needed",
+     "set_by": "standard",
+     "why": "1 comparisons counted from the matrix.",
+     "alternatives": []
+    },
+    {
+     "field": "sesoi_basis",
+     "value": "literature",
+     "set_by": "researcher",
+     "why": "doi:10.1000/x",
+     "alternatives": []
+    }
+   ],
+   "limits": [],
+   "statement": "I will conclude from the mean difference.",
+   "execution": {
+    "run_returns": "platform_method",
+    "scoring": "platform",
+    "scorer_read_only": true,
+    "code_matches_protocol": true,
+    "environment_fingerprint": true,
+    "unseen_seeds_recheck": false,
+    "budgets": {
+     "dry_run_fixes": 2,
+     "critique_runs": 1,
+     "assistant_calls_per_step": 1
+    }
+   },
+   "run_function_sha256": null,
+   "dry_run": null,
+   "critique": null,
+   "estimand": {
+    "claim": "associational",
+    "population": "First-year students, 18 or older, only those in Working more than 15 h or Not working (the rows between the two groups are left out)",
+    "unit": "one row",
+    "exposure": "Working more than 15 h (gio_lam > 15) against Not working (gio_lam == 0)",
+    "contrast": "Working more than 15 h minus Not working",
+    "outcome": "gpa_cuoi_nam",
+    "measure": "mean_difference",
+    "summary": "The difference in the mean of gpa_cuoi_nam between the two groups, standardized over thu_nhap_gd, nganh (as if both groups had the population's distribution of them), with its 95% interval",
+    "intercurrent": [],
+    "level": "confirmation",
+    "direction": "decrease",
+    "prediction": "The mean GPA of students who work more than 15 hours is lower.",
+    "falsification": "An interval wholly within ±0.15 grade points."
+   },
+   "variables": [
+    {
+     "column": "gpa_cuoi_nam",
+     "use": "outcome",
+     "role": null,
+     "timing": "unknown",
+     "ground": "The outcome the question asks about.",
+     "by": "researcher"
+    },
+    {
+     "column": "gio_lam",
+     "use": "group",
+     "role": null,
+     "timing": "unknown",
+     "ground": "Defines the two sides of the comparison.",
+     "by": "researcher"
+    },
+    {
+     "column": "thu_nhap_gd",
+     "use": "adjust",
+     "role": "confounder",
+     "timing": "before",
+     "ground": "There before the exposure and not changed by it: it may cause both sides, so it is adjusted for.",
+     "by": "researcher"
+    },
+    {
+     "column": "gio_tu_hoc",
+     "use": "excluded",
+     "role": null,
+     "timing": "after",
+     "ground": "Measured after the outcome: as an input it would leak the answer.",
+     "by": "data_stage"
+    },
+    {
+     "column": "nganh",
+     "use": "adjust",
+     "role": "confounder",
+     "timing": "before",
+     "ground": "There before the exposure and not changed by it: it may cause both sides, so it is adjusted for.",
+     "by": "researcher"
+    },
+    {
+     "column": "nam_hoc",
+     "use": "unused",
+     "role": null,
+     "timing": "unknown",
+     "ground": "Not needed by this question.",
+     "by": "standard"
+    },
+    {
+     "column": "gpa_nam_truoc",
+     "use": "unused",
+     "role": null,
+     "timing": "open",
+     "ground": "Not needed by this question.",
+     "by": "standard"
+    }
+   ],
+   "strategy": {
+    "rows_total": 1200,
+    "rows_used": null,
+    "part": "blind_all_rows",
+    "split": "One estimate on all rows, read once, blind until the plan is locked",
+    "looks": [],
+    "limitations": [],
+    "known_before": "The column list and the published descriptor; no relation.",
+    "declared": true
+   },
+   "if_then": [
+    {
+     "id": "outcome_missing",
+     "signal": "A row has no outcome (on rows not counted before the plan, or any row when some are missing)",
+     "action": "The row is left out of fitting and of scoring (in every fold when the plan has folds), which assumes outcomes are missing for reasons unrelated to them within each group; the report gives how many rows were left out in each group, and when more than 5% are, the result is reported with that assumption stated as a limit."
+    },
+    {
+     "id": "group_empty",
+     "signal": "A side of the comparison has fewer than 2 rows after the filters",
+     "action": "No estimate is reported; the result is 'not enough data' and the plan is not changed after the fact."
+    },
+    {
+     "id": "skewed_outcome",
+     "signal": "The outcome is strongly skewed (skewness beyond 2 on the exploration rows)",
+     "action": "Already in the main interval: the wider of Welch's and Student's (pooled spread), so a small group whose spread is read too low with its mean does not narrow it; the estimand stays the same difference. A bootstrap of the rows is not used: it misses the same way (it never sees the large values a small group lacks)."
+    },
+    {
+     "id": "unequal_spread",
+     "signal": "The spread of the outcome differs between the groups",
+     "action": "Intervals that do not rely on equal spread are reported (already among the other analyses); the conclusion is read on them if they disagree."
+    }
+   ],
+   "diagnosis": {
+    "method": "analytic",
+    "alpha": 0.05,
+    "se": 0.064807,
+    "detectable": 0.181563,
+    "power_at_sesoi": 0.6386,
+    "equivalence_at_zero": 0.2771,
+    "adequate": false,
+    "curve": [
+     {
+      "margin": 0.0,
+      "power": 0.05,
+      "meaningful": 0.0,
+      "equivalent": 0.2771
+     },
+     {
+      "margin": 0.075,
+      "power": 0.212,
+      "meaningful": 0.0009,
+      "equivalent": 0.1458
+     },
+     {
+      "margin": 0.1125,
+      "power": 0.4115,
+      "meaningful": 0.0056,
+      "equivalent": 0.0653
+     },
+     {
+      "margin": 0.15,
+      "power": 0.6386,
+      "meaningful": 0.025,
+      "equivalent": 0.0212
+     },
+     {
+      "margin": 0.225,
+      "power": 0.9347,
+      "meaningful": 0.2111,
+      "equivalent": 0.0008
+     },
+     {
+      "margin": 0.3,
+      "power": 0.9962,
+      "meaningful": 0.6386,
+      "equivalent": 0.0
+     }
+    ],
+    "inputs": {
+     "half_width": 0.12702018362022363,
+     "n_a": 120,
+     "n_b": 300,
+     "sd": 0.6
+    },
+    "note": "From the group sizes (counted on the rows the analysis reads) and the spread of the outcome alone, for a normal-approximation interval like the estimator's; the relation is not read."
+   },
+   "forks": [
+    {
+     "id": "unadjusted",
+     "name": "Before adjustment",
+     "change": "The same comparison with nothing held equal.",
+     "why": "Shown beside the main result: how much holding thu_nhap_gd, nganh equal changes it.",
+     "source": "standard",
+     "kept": true,
+     "reason_off": null
+    },
+    {
+     "id": "missing_handling_alternatives",
+     "name": "Missing values treated in other ways",
+     "change": "Other reasonable ways to treat missing values.",
+     "why": "A reasonable alternative the standard runs beside the main analysis.",
+     "source": "standard",
+     "kept": true,
+     "reason_off": null
+    },
+    {
+     "id": "robust_standard_errors",
+     "name": "Without assuming an equal spread",
+     "change": "Intervals that do not rely on equal spread.",
+     "why": "A reasonable alternative the standard runs beside the main analysis.",
+     "source": "standard",
+     "kept": true,
+     "reason_off": null
+    },
+    {
+     "id": "rival:1",
+     "name": "Other explanation 1",
+     "change": "Repeat the main analysis with gpa_nam_truoc added to the adjustment.",
+     "why": "Tells the rival apart: Students who work were already weaker",
+     "source": "rival",
+     "kept": true,
+     "reason_off": null,
+     "check": {
+      "adjust_for": "gpa_nam_truoc"
+     }
+    }
+   ],
+   "rivals": [
+    {
+     "statement": "Students who work were already weaker",
+     "testable": true,
+     "how": "If the difference shrinks once gpa_nam_truoc is held equal, the rival explains it."
+    },
+    {
+     "statement": "Workers skip exams",
+     "testable": false,
+     "how": "No check of this plan tells it apart from the hypothesis: stated as a limit."
+    }
+   ],
+   "received": [
+    {
+     "kind": "outcome",
+     "asked": "gpa_cuoi_nam",
+     "state": "kept",
+     "plan": "gpa_cuoi_nam"
+    },
+    {
+     "kind": "size",
+     "asked": "0.15",
+     "state": "kept",
+     "plan": "0.15"
+    },
+    {
+     "kind": "rival",
+     "asked": "Students who work were already weaker",
+     "state": "kept",
+     "plan": "If the difference shrinks once gpa_nam_truoc is held equal, the rival explains it."
+    },
+    {
+     "kind": "rival",
+     "asked": "Workers skip exams",
+     "state": "limit",
+     "plan": "No check of this plan tells it apart from the hypothesis: stated as a limit."
+    },
+    {
+     "kind": "refutes",
+     "asked": "An interval wholly within ±0.15 grade points.",
+     "state": "stated",
+     "plan": null
+    }
+   ],
+   "dag_check": {
+    "exposure": "gio_lam",
+    "outcome": "gpa_cuoi_nam",
+    "adjustment": [
+     "thu_nhap_gd",
+     "nganh"
+    ],
+    "problems": [],
+    "warnings": [],
+    "valid": true
+   },
+   "margins": [
+    {
+     "value": 0.1,
+     "kind": "literature_low",
+     "source": "doi:10.1000/x"
+    },
+    {
+     "value": 0.3,
+     "kind": "literature_high",
+     "source": "doi:10.1000/x"
+    },
+    {
+     "value": 0.15,
+     "kind": "suggested",
+     "source": "literature: doi:10.1000/x"
+    },
+    {
+     "value": 0.15,
+     "kind": "researcher",
+     "source": "literature: doi:10.1000/x"
+    },
+    {
+     "value": 0.181563,
+     "kind": "detectable",
+     "source": "The smallest effect this design finds 80% of the time (the power step)"
+    }
+   ],
+   "readings": [
+    {
+     "id": "better_meaningful",
+     "when": "The whole 95% interval of the difference lies beyond +0.15 on the higher side",
+     "conclusion": "Higher by a meaningful amount",
+     "hypothesis": "against",
+     "say": "Working more than 15 h is higher than Not working by more than the smallest difference that matters."
+    },
+    {
+     "id": "better_size_unclear",
+     "when": "The interval excludes zero on the higher side, reaches inside +0.15 and is not wholly within ±0.15",
+     "conclusion": "Higher, but the size is unclear",
+     "hypothesis": "against",
+     "say": "Working more than 15 h is higher than Not working; whether the difference matters is not shown."
+    },
+    {
+     "id": "equivalent",
+     "when": "The whole interval lies within ±0.15",
+     "conclusion": "Practically equivalent",
+     "hypothesis": "against",
+     "say": "Working more than 15 h and Not working are practically equivalent: any difference is smaller than the smallest that matters."
+    },
+    {
+     "id": "worse",
+     "when": "The whole interval is on the lower side of zero and not wholly within ±0.15",
+     "conclusion": "Lower",
+     "hypothesis": "fits",
+     "say": "Working more than 15 h is lower than Not working."
+    },
+    {
+     "id": "inconclusive",
+     "when": "Any other interval: it crosses zero and reaches beyond ±0.15",
+     "conclusion": "Inconclusive: a valid result, reported as such",
+     "hypothesis": "not_settled",
+     "say": "The data cannot tell Working more than 15 h from Not working: a valid result, reported as such."
+    },
+    {
+     "id": "low_power",
+     "when": "The interval crosses zero",
+     "conclusion": "Qualifies the reading",
+     "hypothesis": "qualifies",
+     "say": "Power at the smallest difference is 64%: an inconclusive result is read as 'not detected with these data', never as 'no difference'."
+    },
+    {
+     "id": "fragile",
+     "when": "The main result and the other analyses disagree",
+     "conclusion": "Qualifies the reading",
+     "hypothesis": "qualifies",
+     "say": "If the main result holds but one of the 4 other analyses reaches another conclusion, the result is reported as fragile, with both."
+    },
+    {
+     "id": "rivals_open",
+     "when": "Any result",
+     "conclusion": "Qualifies the reading",
+     "hypothesis": "qualifies",
+     "say": "The claim names the 1 rival explanation this table cannot tell apart; it does not rule them out."
+    },
+    {
+     "id": "falsified",
+     "when": "The result the hypothesis stage named",
+     "conclusion": "Qualifies the reading",
+     "hypothesis": "qualifies",
+     "say": "The hypothesis stage named the result that would refute it: An interval wholly within ±0.15 grade points."
+    },
+    {
+     "id": "population",
+     "when": "Any result",
+     "conclusion": "Qualifies the reading",
+     "hypothesis": "qualifies",
+     "say": "The result describes the population as its rows came into the data: carrying it to other people, or acting on it for them, assumes they would come in the same way (STROBE: generalisability)."
+    },
+    {
+     "id": "e_value",
+     "when": "Any result",
+     "conclusion": "Qualifies the reading",
+     "hypothesis": "qualifies",
+     "say": "Apart from the reading above, and only as a hypothetical causal sensitivity analysis: the E-value of the estimate and of the interval bound nearer the null, from the two observed group risks, says how strong an unmeasured confounder would have to be to explain the difference away if it were read as an effect."
+    }
+   ],
+   "figures": [
+    {
+     "id": "F1",
+     "key": "flow",
+     "title": "From the data to the analysis",
+     "shows": "How many rows each filter, the sealed part and missing values leave, step by step",
+     "data": "row counts",
+     "answers": "Which rows the result speaks for"
+    },
+    {
+     "id": "F2",
+     "key": "balance",
+     "title": "Balance of the two groups",
+     "shows": "The standardized difference of each adjusted column between the groups, against the 0.1 line",
+     "data": "the adjusted columns by group",
+     "answers": "Whether the groups are comparable on what the plan adjusts for"
+    },
+    {
+     "id": "F3",
+     "key": "effect",
+     "title": "The main difference and its interval",
+     "shows": "The difference with its 95% interval, drawn against zero and the smallest difference that matters",
+     "data": "the main estimate",
+     "answers": "Which reading of the table above the result meets"
+    },
+    {
+     "id": "F4",
+     "key": "groups",
+     "title": "The outcome in each group",
+     "shows": "The distribution of the outcome in each group, with its mean or proportion and interval",
+     "data": "the outcome by group",
+     "answers": "What the difference looks like in the rows behind it"
+    },
+    {
+     "id": "F5",
+     "key": "robustness",
+     "title": "The other analyses",
+     "shows": "The main analysis and each other analysis on one row each, with its estimate and interval",
+     "data": "the estimates of the other analyses",
+     "answers": "Whether the conclusion holds when one reasonable choice changes"
+    }
+   ],
+   "missing": {
+    "rows": [],
+    "largest": null,
+    "mechanism": null,
+    "reason": null,
+    "primary": "pending",
+    "primary_text": "The share missing in each column is counted on the data host before the plan is complete.",
+    "sensitivity": [],
+    "limit": null
+   },
+   "balance": {
+    "rows": [],
+    "largest": null,
+    "verdict": "pending",
+    "text": "The balance of each adjusted column is read on the data host before the plan is complete."
+   },
+   "e_value": {
+    "scale": "Risk ratio from the standardized difference (about exp(0.91 d), VanderWeele 2017)",
+    "baseline": null,
+    "at_sesoi": 1.822,
+    "curve": [
+     {
+      "effect": 0.075,
+      "risk_ratio": 1.1205,
+      "e_value": 1.488
+     },
+     {
+      "effect": 0.15,
+      "risk_ratio": 1.2555,
+      "e_value": 1.822
+     },
+     {
+      "effect": 0.225,
+      "risk_ratio": 1.4067,
+      "e_value": 2.163
+     },
+     {
+      "effect": 0.3,
+      "risk_ratio": 1.5762,
+      "e_value": 2.529
+     },
+     {
+      "effect": 0.45,
+      "risk_ratio": 1.9788,
+      "e_value": 3.371
+     }
+    ],
+    "report": "The report gives the E-value from the two observed group risks: of the estimate and of the interval bound nearer the null.",
+    "text": "The plan claims an association only. If a reader took a difference the size of the smallest that matters as an effect of the grouping, its E-value would be about 1.822: an unmeasured confounder linked to both the grouping and the outcome by a risk ratio of at least 1.822 each could explain it away fully, and one weaker on both could not on its own (VanderWeele & Ding 2017). The figure is approximate: the difference is read on the risk-ratio scale with the reference group's risk taken as the overall share, since the group risks are not read before the plan is locked; it bounds that causal reading and does not show there is no confounding."
+   },
+   "subgroups": {
+    "subgroups": [],
+    "multiplicity": "holm",
+    "text": "No subgroup analysis is planned; a subgroup looked at after the result is only exploratory."
+   },
+   "tables": [
+    {
+     "id": "T1",
+     "title": "Characteristics of the two groups",
+     "rows": [
+      "thu_nhap_gd",
+      "nganh"
+     ],
+     "columns": [
+      "Working more than 15 h",
+      "Not working",
+      "SMD"
+     ],
+     "note": "Mean (SD) or share of each column in each group, with the standardized difference: the columns adjusted for or, with none, every column known before the outcome."
+    },
+    {
+     "id": "T2",
+     "title": "The main result",
+     "rows": [
+      "Main analysis"
+     ],
+     "columns": [
+      "Estimate",
+      "95% interval",
+      "Conclusion"
+     ],
+     "note": "The difference with its 95% interval and the conclusion of the rule."
+    },
+    {
+     "id": "T3",
+     "title": "The other analyses",
+     "rows": [
+      "Main analysis",
+      "Before adjustment",
+      "Missing values treated in other ways",
+      "Without assuming an equal spread",
+      "Other explanation 1"
+     ],
+     "columns": [
+      "Estimate",
+      "95% interval",
+      "Conclusion"
+     ],
+     "note": "Each analysis on one row, with its estimate, interval and conclusion."
+    }
+   ],
+   "estimator": {
+    "name": "Covariate-adjusted difference in means (ANCOVA)",
+    "model": "A linear regression of gpa_cuoi_nam on the group and thu_nhap_gd, nganh; a number with ten values or more is held equal as a curve (restricted cubic spline, knots at its 5th, 35th, 65th and 95th percentiles), a category by its levels. Fixed before any result: with fewer than two rows for each column of the model, numbers are held equal as straight lines, and the result says so. No column is left out",
+    "contrast": "With a linear model the standardized difference is the coefficient of the group: Working more than 15 h minus Not working",
+    "interval": "95% interval, the wider of the one from heteroscedasticity-robust (HC3) standard errors and the one from a single spread for all rows; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3), and where units of two kinds cross, over both",
+    "source": "Hernán & Robins 2020, ch. 13; Long & Ervin 2000; MacKinnon, Nielsen & Webb 2023",
+    "executed_as": "The platform's harness: a linear regression with HC3 standard errors, checked on the twin in the dry run",
+    "few_rows": true
+   }
+  }
+ },
+ {
+  "lock_hash": "e705fa430bd8fdb91404f525dbcd1ec668fc6328f4de2489c03f324c13da9376",
+  "protocol": {
+   "standard": "ed-1.2",
+   "question_type": "predict",
+   "question": {
+    "object_id": "q-bank",
+    "version": 1,
+    "status": "approved",
+    "external": false,
+    "question_type": "predict",
+    "text": "How well is a subscription predicted?",
+    "looked": "before",
+    "max_claim": null,
+    "why_matters": null,
+    "rivals": []
+   },
+   "data": {
+    "handoff_schema_version": "1.2",
+    "workspace_id": "ws-data",
+    "data_version_id": "dv-1",
+    "clean_version_id": "cv-3",
+    "clean_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "rows": 41188,
+    "outcome": "y",
+    "outcome_kind": "binary",
+    "positive_class": "yes",
+    "columns": [
+     {
+      "name": "y",
+      "role": "outcome",
+      "forbidden": false,
+      "measured_after_outcome": false,
+      "timing_open": false,
+      "level": "confirmation"
+     },
+     {
+      "name": "age",
+      "role": null,
+      "forbidden": false,
+      "measured_after_outcome": false,
+      "timing_open": false,
+      "level": "confirmation"
+     },
+     {
+      "name": "balance",
+      "role": null,
+      "forbidden": false,
+      "measured_after_outcome": false,
+      "timing_open": true,
+      "level": "confirmation"
+     }
+    ],
+    "constraints": [
+     {
+      "kind": "sealed_part",
+      "columns": [],
+      "value": null
+     }
+    ],
+    "readiness": "confirmation",
+    "sealed": {
+     "method": "by_time",
+     "rows": 8238,
+     "spent": false
+    },
+    "looks": [],
+    "published": true,
+    "published_revision": null
+   },
+   "decisions": {
+    "level": "confirmation",
+    "outcome": "y",
+    "primary_metric": "average_precision",
+    "sesoi": 0.01,
+    "sesoi_unknown": false,
+    "groups": null,
+    "arms": [
+     "model:logistic_regression",
+     "model:random_forest"
+    ],
+    "variables": [],
+    "features": [],
+    "horizon": null,
+    "target": null,
+    "known_before": "Only the column list and the class counts; no relation to the outcome.",
+    "sesoi_basis": "practical",
+    "sesoi_source": "The fraud team acts on a gain of one point of average precision."
+   },
+   "ceiling": {
+    "level": "confirmation",
+    "basis": "sealed_part",
+    "reasons": [
+     "The sealed rows are whole: the confirmation runs once on them."
+    ]
+   },
+   "level": "confirmation",
+   "features": [
+    "age",
+    "balance"
+   ],
+   "adjust_for": [],
+   "roles": {},
+   "matrix": [
+    {
+     "id": "C1",
+     "model": "logistic_regression",
+     "steps": [
+      "impute_missing",
+      "encode_categories",
+      "scale_numeric"
+     ],
+     "arm": "model:logistic_regression",
+     "role": "baseline"
+    },
+    {
+     "id": "C2",
+     "model": "random_forest",
+     "steps": [
+      "impute_missing",
+      "encode_categories"
+     ],
+     "arm": "model:random_forest",
+     "role": "compared"
+    }
+   ],
+   "validation": {
+    "scheme": "repeated_kfold",
+    "folds": 5,
+    "repeats": 5,
+    "origins": null,
+    "resamples": null,
+    "group_by": [],
+    "time_by": [],
+    "sealed": true,
+    "blind": false,
+    "screening": "none",
+    "tuning": "small_random_search",
+    "learned_in_fold": [
+     "impute_missing",
+     "encode_categories",
+     "scale_numeric"
+    ],
+    "locked_out": []
+   },
+   "analysis": {
+    "primary_metric": "average_precision",
+    "secondary_metrics": [
+     "roc_auc",
+     "calibration_slope",
+     "calibration_intercept",
+     "brier"
+    ],
+    "test": "paired_bootstrap_on_sealed",
+    "multiplicity": "none_needed",
+    "comparisons": 1,
+    "rule": {
+     "template": "comparison_min_effect_equivalence",
+     "sesoi": 0.01,
+     "target": null,
+     "higher_is_better": true,
+     "text": "the model is better by a meaningful amount if the 95% interval of the difference lies wholly beyond 0.01 on the better side; practically equivalent if it lies wholly within ±0.01; better with unclear size if it excludes zero but not 0.01; worse if it lies wholly on the other side of zero and not wholly within ±0.01; otherwise inconclusive. The conditions are read in this order and the first that holds is the conclusion. The same interval answers a hypothesis about one side of this amount ('better by less than 0.01') whatever that conclusion is: it holds if the whole interval lies short of 0.01 on the better side, fails if it lies wholly beyond, and is open otherwise."
+    },
+    "sensitivity": [
+     "no_tuning",
+     "unseen_seeds_recheck"
+    ]
+   },
+   "precision": {
+    "justification": "Resource constraints (the data are fixed), with a check of accuracy",
+    "half_width": null,
+    "enough": null,
+    "note": "Estimated from the dry run: the spread of the metric difference across folds."
+   },
+   "deviations": [],
+   "choices": [
+    {
+     "field": "level",
+     "value": "confirmation",
+     "set_by": "researcher",
+     "why": "The sealed rows are whole: the confirmation runs once on them.",
+     "alternatives": []
+    },
+    {
+     "field": "primary_metric",
+     "value": "average_precision",
+     "set_by": "researcher",
+     "why": "Scores how well the positive cases are ranked first; fits a rare positive class. Tied scores are read in every order they could come in, on average, so a model that ranks at random and a constant one expect the same.",
+     "alternatives": []
+    },
+    {
+     "field": "sesoi",
+     "value": 0.01,
+     "set_by": "researcher",
+     "why": "Entered by the researcher; the standard has no default.",
+     "alternatives": []
+    },
+    {
+     "field": "validation.scheme",
+     "value": "repeated_kfold",
+     "set_by": "standard",
+     "why": "Rows are independent: k-fold cross-validation, repeated, scores each model on rows it did not learn from. The confirmation runs once on the sealed rows, after the plan is locked.",
+     "alternatives": []
+    },
+    {
+     "field": "analysis.test",
+     "value": "paired_bootstrap_on_sealed",
+     "set_by": "standard",
+     "why": "One scoring of the sealed rows; the bootstrap of the paired difference gives its interval.",
+     "alternatives": []
+    },
+    {
+     "field": "analysis.multiplicity",
+     "value": "none_needed",
+     "set_by": "standard",
+     "why": "1 comparisons counted from the matrix.",
+     "alternatives": []
+    },
+    {
+     "field": "matrix.baseline",
+     "value": "logistic_regression",
+     "set_by": "standard",
+     "why": "The simplest model to compare against: without it no one knows whether the others add anything.",
+     "alternatives": []
+    },
+    {
+     "field": "features",
+     "value": [
+      "age",
+      "balance"
+     ],
+     "set_by": "standard",
+     "why": "Every usable column of the data handoff: not the outcome, not forbidden, not measured after the outcome, no open timing question.",
+     "alternatives": []
+    },
+    {
+     "field": "sesoi_basis",
+     "value": "practical",
+     "set_by": "researcher",
+     "why": "The fraud team acts on a gain of one point of average precision.",
+     "alternatives": []
+    }
+   ],
+   "limits": [
+    "1 columns are used on the assumption that they are known before the outcome, which the data stage did not confirm: balance."
+   ],
+   "statement": "I will conclude from the average precision.",
+   "execution": {
+    "run_returns": "predictions",
+    "scoring": "platform",
+    "scorer_read_only": true,
+    "code_matches_protocol": true,
+    "environment_fingerprint": true,
+    "unseen_seeds_recheck": true,
+    "budgets": {
+     "dry_run_fixes": 2,
+     "critique_runs": 1,
+     "assistant_calls_per_step": 1
+    }
+   },
+   "run_function_sha256": null,
+   "dry_run": null,
+   "critique": null,
+   "estimand": {
+    "claim": "predictive",
+    "population": "The 8238 rows kept sealed of the clean data version (41188 rows).",
+    "unit": "one row",
+    "exposure": "The models: random_forest",
+    "contrast": "Each model minus the baseline (logistic_regression)",
+    "outcome": "y",
+    "measure": "average_precision",
+    "summary": "The difference in average_precision on the sealed rows, scored once by the models fitted on every development row, with a paired bootstrap interval. The differences over the 25 development folds are a lead read before it; the two are never combined",
+    "intercurrent": [],
+    "level": "confirmation"
+   },
+   "variables": [
+    {
+     "column": "y",
+     "use": "outcome",
+     "role": null,
+     "timing": "unknown",
+     "ground": "The outcome the question asks about.",
+     "by": "researcher"
+    },
+    {
+     "column": "age",
+     "use": "feature",
+     "role": null,
+     "timing": "before",
+     "ground": "Known before the outcome: used as an input of every model.",
+     "by": "standard"
+    },
+    {
+     "column": "balance",
+     "use": "feature",
+     "role": null,
+     "timing": "before",
+     "ground": "Known before the outcome: used as an input of every model.",
+     "by": "standard"
+    }
+   ],
+   "strategy": {
+    "rows_total": 41188,
+    "rows_used": 8238,
+    "part": "sealed_part",
+    "split": "5-fold cross-validation repeated 5 times, stratified for a binary outcome",
+    "looks": [],
+    "limitations": [],
+    "known_before": "Only the column list and the class counts; no relation to the outcome.",
+    "declared": true
+   },
+   "if_then": [
+    {
+     "id": "fit_fails",
+     "signal": "A configuration fails to fit or predict in a fold",
+     "action": "The configuration stops at its first failure and is reported as failed, with the error and the folds it ran; it is never left out of the report."
+    },
+    {
+     "id": "one_class",
+     "signal": "A fold would hold one class of a binary outcome",
+     "action": "Binary outcomes are split stratified, so each fold keeps both classes; a fold that still cannot be fitted fails like any other fit (the rule above)."
+    },
+    {
+     "id": "metric_undefined",
+     "signal": "The primary metric cannot be computed on a fold",
+     "action": "The scorer records the metric of that fold as missing with the reason; the summary uses the folds that have it and says how many are missing."
+    },
+    {
+     "id": "over_budget",
+     "signal": "The run goes over its time budget",
+     "action": "The run stops and reports what finished; no configuration is cut to fit the budget without a recorded change of plan."
+    },
+    {
+     "id": "outcome_missing",
+     "signal": "A row has no outcome (on rows not counted before the plan, or any row when some are missing)",
+     "action": "The row is left out of fitting and of scoring (in every fold when the plan has folds), which assumes outcomes are missing for reasons unrelated to them within each group; the report gives how many rows were left out in each group, and when more than 5% are, the result is reported with that assumption stated as a limit."
+    },
+    {
+     "id": "fold_differences_skewed",
+     "signal": "The differences between configurations across folds are far from normal",
+     "action": "The Bayesian correlated t-test on the same folds (an other analysis) is read beside the corrected t-test; a disagreement is reported."
+    }
+   ],
+   "diagnosis": {
+    "method": "pending",
+    "alpha": 0.05,
+    "se": null,
+    "detectable": null,
+    "power_at_sesoi": null,
+    "equivalence_at_zero": null,
+    "adequate": null,
+    "curve": [],
+    "inputs": {},
+    "note": "Run the dry run: a design that confirms on sealed rows rehearses that scoring on development rows and reads the noise of the comparison."
+   },
+   "forks": [
+    {
+     "id": "no_tuning",
+     "name": "Models with their default settings",
+     "change": "The models with library defaults, without tuning.",
+     "why": "A reasonable alternative the standard runs beside the main analysis.",
+     "source": "standard",
+     "kept": true,
+     "reason_off": null
+    },
+    {
+     "id": "unseen_seeds_recheck",
+     "name": "Run again with new random draws",
+     "change": "The confirmation is run again with seeds never used during development; the conclusion must hold on them.",
+     "why": "A reasonable alternative the standard runs beside the main analysis.",
+     "source": "standard",
+     "kept": true,
+     "reason_off": null
+    }
+   ],
+   "margins": [
+    {
+     "value": 0.01,
+     "kind": "researcher",
+     "source": "practical: The fraud team acts on a gain of one point of average precision."
+    }
+   ],
+   "readings": [
+    {
+     "id": "better_meaningful",
+     "when": "The whole 95% interval of the difference lies beyond +0.01 on the better side",
+     "conclusion": "Better by a meaningful amount",
+     "hypothesis": "fits",
+     "say": "the model is better than the baseline by more than the smallest difference that matters."
+    },
+    {
+     "id": "better_size_unclear",
+     "when": "The interval excludes zero on the better side, reaches inside +0.01 and is not wholly within ±0.01",
+     "conclusion": "Better, but the size is unclear",
+     "hypothesis": "fits",
+     "say": "the model is better than the baseline; whether the difference matters is not shown."
+    },
+    {
+     "id": "equivalent",
+     "when": "The whole interval lies within ±0.01",
+     "conclusion": "Practically equivalent",
+     "hypothesis": "against",
+     "say": "the model and the baseline are practically equivalent: any difference is smaller than the smallest that matters."
+    },
+    {
+     "id": "worse",
+     "when": "The whole interval is on the worse side of zero and not wholly within ±0.01",
+     "conclusion": "Worse",
+     "hypothesis": "against",
+     "say": "the model is worse than the baseline."
+    },
+    {
+     "id": "inconclusive",
+     "when": "Any other interval: it crosses zero and reaches beyond ±0.01",
+     "conclusion": "Inconclusive: a valid result, reported as such",
+     "hypothesis": "not_settled",
+     "say": "The data cannot tell the model from the baseline: a valid result, reported as such."
+    },
+    {
+     "id": "power_pending",
+     "when": "The interval crosses zero",
+     "conclusion": "Qualifies the reading",
+     "hypothesis": "qualifies",
+     "say": "Power is known after the dry run: until then an inconclusive result may not be read as 'no difference'."
+    },
+    {
+     "id": "fragile",
+     "when": "The main result and the other analyses disagree",
+     "conclusion": "Qualifies the reading",
+     "hypothesis": "qualifies",
+     "say": "If the main result holds but one of the 2 other analyses reaches another conclusion, the result is reported as fragile, with both."
+    }
+   ],
+   "figures": [
+    {
+     "id": "F1",
+     "key": "flow",
+     "title": "From the data to the analysis",
+     "shows": "How many rows each filter, the sealed part and missing values leave, step by step",
+     "data": "row counts",
+     "answers": "Which rows the result speaks for"
+    },
+    {
+     "id": "F2",
+     "key": "effect",
+     "title": "The main difference and its interval",
+     "shows": "The difference with its 95% interval, drawn against zero and the smallest difference that matters",
+     "data": "the main estimate",
+     "answers": "Which reading of the table above the result meets"
+    },
+    {
+     "id": "F3",
+     "key": "folds",
+     "title": "The difference on each test fold",
+     "shows": "The difference on every test fold, paired, with the corrected interval of their mean",
+     "data": "the scores of every fold",
+     "answers": "Whether one fold or a few carry the result"
+    },
+    {
+     "id": "F4",
+     "key": "configs",
+     "title": "Each configuration",
+     "shows": "The primary metric of each configuration with its interval, the baseline marked",
+     "data": "the scores of every configuration",
+     "answers": "How far apart the compared configurations are"
+    },
+    {
+     "id": "F5",
+     "key": "pr_curve",
+     "title": "Precision and recall",
+     "shows": "The precision-recall curves of the compared configurations, with the share of positives",
+     "data": "the predictions on test folds",
+     "answers": "Where on the curve one configuration beats the other"
+    },
+    {
+     "id": "F6",
+     "key": "calibration",
+     "title": "Calibration",
+     "shows": "Predicted against observed risk, by tenths of the predicted risk",
+     "data": "the predictions on test folds",
+     "answers": "Whether the predicted risks can be read as risks"
+    },
+    {
+     "id": "F7",
+     "key": "decision_curve",
+     "title": "Decision curve",
+     "shows": "The net benefit of acting on each configuration's predictions at each threshold, against acting on everyone or no one",
+     "data": "the predictions on test folds",
+     "answers": "Whether the predictions would help a decision, and at which thresholds"
+    },
+    {
+     "id": "F8",
+     "key": "robustness",
+     "title": "The other analyses",
+     "shows": "The main analysis and each other analysis on one row each, with its estimate and interval",
+     "data": "the estimates of the other analyses",
+     "answers": "Whether the conclusion holds when one reasonable choice changes"
+    }
+   ],
+   "missing": {
+    "rows": [],
+    "largest": null,
+    "mechanism": null,
+    "reason": null,
+    "primary": "pending",
+    "primary_text": "The share missing in each column is counted on the data host before the plan is complete.",
+    "sensitivity": [],
+    "limit": null
+   },
+   "subgroups": {
+    "subgroups": [],
+    "multiplicity": "holm",
+    "text": "No subgroup analysis is planned; a subgroup looked at after the result is only exploratory."
+   },
+   "tables": [
+    {
+     "id": "T1",
+     "title": "Characteristics of the rows analysed",
+     "rows": [
+      "age",
+      "balance"
+     ],
+     "columns": [
+      "All rows",
+      "Missing"
+     ],
+     "note": "Mean (SD) or share of each column the models read, with its share missing."
+    },
+    {
+     "id": "T2",
+     "title": "The main result",
+     "rows": [
+      "Each configuration"
+     ],
+     "columns": [
+      "Primary metric",
+      "95% interval",
+      "Difference"
+     ],
+     "note": "The primary metric of each configuration and the difference to the baseline, with corrected intervals."
+    },
+    {
+     "id": "T3",
+     "title": "The other analyses",
+     "rows": [
+      "Main analysis",
+      "Models with their default settings",
+      "Run again with new random draws"
+     ],
+     "columns": [
+      "Estimate",
+      "95% interval",
+      "Conclusion"
+     ],
+     "note": "Each analysis on one row, with its estimate, interval and conclusion."
+    }
+   ],
+   "estimator": {
+    "name": "One comparison on the sealed rows",
+    "model": "Each configuration fitted once on every development row, every step that learns fitted there",
+    "contrast": "The primary metric of each configuration on the sealed rows, and its difference to the one it is compared with: one number, not a mean over folds",
+    "interval": "95% percentile interval of the paired difference over bootstrap draws of the sealed rows (whole units when rows repeat them); in average precision each side is at least as wide as the spread of a random ranking's score on the same outcomes, since a draw of the rows never puts a positive at the top when none was there; it does not cover the variation of fitting again on other rows",
+    "source": "Efron & Tibshirani 1993",
+    "executed_as": "The run function in the sandbox and the platform's scorer, checked in the dry run"
+   }
+  }
+ }
+]

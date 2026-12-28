@@ -2,7 +2,6 @@
 situations and the citation check, with every registry answer mocked. No model, no network."""
 
 import copy
-import csv
 import json
 
 import httpx
@@ -229,7 +228,7 @@ class Registry:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.asked.append(str(request.url))
-        assert request.headers["user-agent"] == literature.USER_AGENT
+        assert request.headers["user-agent"] == literature.AGENT
         if self.down:
             raise httpx.ConnectError("no network", request=request)
         path = request.url.path
@@ -316,36 +315,3 @@ def test_only_kept_cards_are_cited(tmp_path):
     doc = {"evidence": {"cards": [{"id": "C1", "title": "x", "doi": "10.1/x", "included": False}]}}
     assert check_citations(doc, _registries(tmp_path, registry))["fabricated"] == []
     assert registry.asked == []
-
-
-# the sample of 30 citations a reviewer reads
-
-
-def test_the_review_sample_reads_back_as_wrong_citations_with_an_exact_interval(tmp_path):
-    cards = [{"id": f"c{i}", "title": f"t{i}", "doi": None, "quote": "q", "included": True}
-             for i in range(40)]  # fmt: skip
-    gaps = [{"id": "g1", "text": "no study of X", "cards": ["c1"]}]
-    doc = {"evidence": {"cards": cards, "gaps": gaps}}
-    path = literature.review_sample(
-        {"bcw_diag-algorithm-benchmark": doc, "wine-feature-scaling": None}, tmp_path
-    )
-    assert literature.read_review(path) is None
-    lines = path.read_text("utf-8").splitlines()
-    assert len(lines) == 1 + literature.SAMPLE
-    assert (
-        path.read_bytes()
-        == literature.review_sample({"bcw_diag-algorithm-benchmark": doc}, tmp_path).read_bytes()
-    )
-    with path.open(encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-    for n, row in enumerate(rows):
-        row["says_it"] = "0" if n == 0 else "1"
-    with path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0]))
-        w.writeheader()
-        w.writerows(rows)
-    got = literature.read_review(path)
-    assert got["reviewed"] == 30 and len(got["wrong"]) == 1
-    low, high = got["interval_95"]
-    assert low == pytest.approx(0.000844, abs=1e-5) and high == pytest.approx(0.1722, abs=1e-3)
-    assert literature.clopper_pearson(0, 30)[1] == pytest.approx(0.1157, abs=1e-3)

@@ -185,7 +185,8 @@ def _package(folder, *, family="holm", drop=None, change=None):
     files = {"readings.json": json.dumps(readings).encode()}
     for d in seen:
         files[f"protocols/{d}.json"] = json.dumps(
-            {"analysis": {"rule": rule.model_dump(mode="json")}}).encode()  # fmt: skip
+            {"analysis": {"rule": rule.model_dump(mode="json")},
+             "ceiling": {"basis": "sealed_part"}}).encode()  # fmt: skip
         files[f"results/{d}-sealed.json"] = json.dumps(results[d]).encode()
     built = package.assemble(title="t", description="d", created_at="2026-01-01", files=files,
                              products=[], actions=[])  # fmt: skip

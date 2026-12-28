@@ -132,7 +132,10 @@ async def move(
             for left in plan.summaries(record):  # with the phases passed over by this move
                 if left.number == done.number:
                     reached.moved(record, left, entered)
-        return {"from": done.phase, "phase": entered.phase, "carried": done.carried,
+        carried = [
+            text for s in plan.summaries(record) if s.number == done.number for text in s.carried
+        ]
+        return {"from": done.phase, "phase": entered.phase, "carried": carried,
                 "entered": entered.id, **({"note": note} if note else {})}  # fmt: skip
 
     moved = await reached.run(work, write=True)
@@ -190,16 +193,14 @@ def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitabl
         async with study_reads(app_state, workspace_id) as db:
             before = await settled.note(db, workspace)
         return PhaseNow(
-            key, "\n\n".join(t for t in (text, note, before) if t), plan.tools_refused(key)
+            key, "\n\n".join(t for t in (text, note, before, WAY_OUT) if t), plan.tools_refused(key)
         )
 
     return now
 
 
 #: A question in words has nothing to tap, and was asked again at every nudge.
-ONCE = (
-    "What only they can say is put to them once, with ask_researcher; do not repeat it in words."
-)
+ONCE = "What only they can say is put to them once, with ask_researcher; do not repeat it in words."
 #: What the model is told, once in each phase, when it ends a turn before the plan's last phase:
 #: it judges by itself whether what it was asked is done.
 GO_ON_OR_SAY = (
@@ -207,6 +208,16 @@ GO_ON_OR_SAY = (
     "delivered, end the turn. When you hold the whole walk, go on with what is yours to do next, "
     "in this phase or the next one. When something stands in the way, or only the researcher can "
     "say, end the turn with what it is and what you need: that is a good place to stop. " + ONCE
+)
+
+
+#: The way out, told at every phase of every kind and nowhere else.
+WAY_OUT = (
+    "The study can end well in any phase. When something you cannot clear stands in the way, or "
+    "the researcher says they hold an answer they can act on, tell them once that they may stop "
+    "here: when they finish the Run as stopped, LOGOS writes one page with the best answer so "
+    "far, how sure it is, its numbers and their source, what was not done and what could change "
+    "it. Offer it; only the researcher ends the Run."
 )
 
 
@@ -277,8 +288,8 @@ def toolkit(context) -> list[ToolSpec]:
         made and what stays open; or back to an earlier phase, with ``reason``. Move only when
         the next work cannot be done where you are. Go back once for something new (a review, a
         failed rehearsal, an answer), make every change it asks for, then go straight to the
-        phase that has to run again. The phases are done in order the first time; one done
-        before that still holds is not walked again. A move with an integrity condition open is
+        phase that has to run again. The phases are best done in order; one passed over
+        leaves its open conditions as limitations. A move with an integrity condition open is
         refused. Any other condition you cannot meet may be left open: say why in
         ``open_reasons``, one per condition: its ``key`` and ``why`` (what was tried and what is
         missing). The move is made at once and the researcher is told; each condition not met is

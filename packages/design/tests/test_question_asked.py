@@ -6,6 +6,7 @@ researcher (spec 3, part 2); one these data cannot reach goes with the conclusio
 from __future__ import annotations
 
 from logos_design import fill
+from logos_design.brief import brief
 from logos_design.critique import (
     NO_REASON,
     PROMISE,
@@ -227,6 +228,10 @@ def test_the_size_the_question_set_counts_even_when_the_input_suggests_another()
     """The agent filled sesoi_suggestion itself: the question's own size is still read."""
     assert "the size that matters was 0.05, the plan uses 0.01" in _lost(_plan({"sesoi": 0.05}))
     assert "size that matters" not in _lost(_plan({"sesoi": 0.01}))
+    said = {"sesoi": 0.05, "sesoi_unit": "share of clients", "sesoi_source": "The team's own word"}
+    p = _plan(said)
+    assert "the size that matters was 0.05 share of clients" in _lost(p)
+    assert p.question.hypothesis["asked"]["sesoi_source"] == "The team's own word"
 
 
 def test_another_population_is_a_change_and_the_same_words_are_not():
@@ -260,6 +265,36 @@ def test_groups_compared_the_other_way_round_flip_the_predicted_side():
     other = Groups(a=[RowFilter(column="gio_lam", op=">", value=20)], b=asked_groups.b,
                    a_label="More than 20 h", b_label="Not working")  # fmt: skip
     assert "swapped" not in _lost(fill(question, gpa_data(), gpa_decisions(groups=other)).protocol)
+
+
+def _compared(groups=None, **asked):
+    planned = gpa_decisions().groups
+    contrast = {"kind": "groups", "groups": planned.model_dump(mode="json"), "text": "work, none"}
+    question = gpa_question(hypothesis={"contrast": contrast, "asked": {
+        "contrast": "GPA difference by work hours", "compared": ["gio_lam"], **asked}})  # fmt: skip
+    protocol = fill(question, gpa_data(), gpa_decisions(groups=groups or planned)).protocol
+    return next(x for x in protocol.received if x.kind == "contrast"), _lost(protocol)
+
+
+def test_another_compared_column_or_other_groups_change_the_question():
+    asked = gpa_decisions().groups
+    same, lost = _compared()
+    assert same.state == "kept" and "compares" not in lost
+    column = Groups(a=[RowFilter(column="nam_hoc", op=">=", value=3)],
+                    b=[RowFilter(column="nam_hoc", op="<", value=3)],
+                    a_label="Later years", b_label="First years")  # fmt: skip
+    found, lost = _compared(column)
+    assert found.state == "changed" and "nam_hoc" in found.plan and "gio_lam" in found.asked
+    assert "compares" in lost
+    values = asked.model_copy(update={"a": [RowFilter(column="gio_lam", op=">", value=20)]})
+    found, lost = _compared(values)
+    assert found.state == "changed" and "gio_lam > 20" in found.plan and "compares" in lost
+    # the input itself may name another column than the question asked about
+    found, _ = _compared(compared=["nganh"])
+    assert found.state == "changed" and "nganh" in found.asked
+    # the same groups the other way round are told by the side they predict
+    turned = asked.model_copy(update={"a": asked.b, "b": asked.a})
+    assert _compared(turned)[0].state == "kept"
 
 
 def test_a_plan_whose_input_holds_no_copy_of_the_question_says_so():
@@ -297,3 +332,63 @@ def test_without_the_plan_check_a_changed_question_raises_nothing():
         plan_check=False,
     )  # fmt: skip
     assert "QUESTION_CHANGED" not in [p.code for p in critique_problems(found, required=False)]
+
+
+ADULTS = {"column": "nam_hoc", "op": ">=", "value": 2}
+
+
+def _of(eligibility, **changes):
+    hypothesis = {"population": {"text": "Later years only.", "eligibility": eligibility}}
+    question = gpa_question(hypothesis=hypothesis)
+    return fill(question, gpa_data(), gpa_decisions(population="Later years only.", **changes))
+
+
+def test_a_condition_on_the_rows_the_plan_does_not_apply_is_said_on_the_plan():
+    made = _of([ADULTS])
+    p = made.protocol
+    assert any("nam_hoc >= 2" in x and "does not apply" in x for x in p.limits)
+    assert "does not apply nam_hoc >= 2" in p.estimand.population
+    (row,) = [r for r in p.received if r.kind == "population" and r.state == "limit"]
+    assert row.asked == "nam_hoc >= 2"
+    (problem,) = [x for x in made.problems if x.code == "POPULATION_NOT_APPLIED"]
+    assert not problem.blocking
+
+
+def test_a_condition_both_groups_hold_is_applied():
+    groups = gpa_decisions().groups
+    both = groups.model_copy(
+        update={s: [*getattr(groups, s), RowFilter(**ADULTS)] for s in ("a", "b")}
+    )
+    made = _of([ADULTS], groups=both)
+    assert not any("does not apply" in x for x in made.protocol.limits)
+    assert not any(x.code == "POPULATION_NOT_APPLIED" for x in made.problems)
+
+
+def _effect(assigned, **decisions):
+    asked = {"claim_kind": "effect", **({"assigned": assigned} if assigned else {})}
+    question = gpa_question(hypothesis={"asked": asked, "claim": "associational"})
+    return fill(question, gpa_data(), gpa_decisions(**decisions)).protocol
+
+
+def test_groups_assigned_at_random_keep_the_causal_claim():
+    """An effect question whose data source quotes a random draw came out as "a difference, not
+    what caused it"."""
+    p = _effect({"gio_lam": "hours were drawn at random for each student"})
+    assert p.estimand.claim == "causal" and p.e_value is None
+    (claim,) = [x for x in p.received if x.kind == "claim"]
+    assert claim.state == "kept" and "causal" in claim.asked and "causal" in claim.plan
+    said = str(brief(p))
+    assert "assigned at random" in said and "not what caused it" not in said
+
+
+def test_groups_nobody_assigned_show_a_difference_only():
+    p = _effect({})
+    assert p.estimand.claim == "associational"
+    assert next(x for x in p.received if x.kind == "claim").state == "kept"
+    assert "not what caused it" in str(brief(p))
+
+
+def test_groups_of_another_column_than_the_assigned_one_claim_less_and_say_so():
+    p = _effect({"hoc_bong": "drawn at random"})
+    assert p.estimand.claim == "associational"
+    assert next(x for x in p.received if x.kind == "claim").state == "limit"

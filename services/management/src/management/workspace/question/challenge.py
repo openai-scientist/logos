@@ -5,7 +5,7 @@ reviewer reads the questions, the leads of the data handoff with what was noted 
 candidates, the hypotheses with their test plans, and the data items they rest on. It records
 each point on an id, citing the ids it rests on; code keeps what stands on the record. It changes
 nothing: before the choice its points stand beside it, after it the assistant rechecks and
-answers every point. With no critic model, or the assistant's own, it is recorded as
+answers those of high severity. With no critic model, or the assistant's own, it is recorded as
 ``not_independent``, a limitation of the handoff."""
 
 from __future__ import annotations
@@ -14,17 +14,18 @@ from typing import Any
 from uuid import UUID
 
 from logos_agent import OpenDisclosure, Refused, Result, Role, Runtime, tool
+from logos_data.review import Severity
 from logos_question import challenge as core
 from logos_question import data_view
 from logos_question.objects import Challenge, ChallengeCheck, ChallengePoint, CheckVerdict, Score
 
 from management.core.errors import APIError
+from management.workspace import final_review
 from management.workspace.configuration import critic_of
 from management.workspace.context import context_toolkit
 from management.workspace.models import Workspace
 from management.workspace.question import store
-from management.workspace.question.critic import _ran
-from management.workspace.record import Actor, study_reads, study_writes
+from management.workspace.record import Actor, study_reads
 from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
@@ -54,8 +55,9 @@ INSTRUCTIONS = (
     "most, a size predicted that the study's own analysis does not show, or no hypothesis for a "
     "difference too small to matter when the numbers point there; a hypothesis only new data "
     "could test tells nothing apart here. Record each "
-    "point with challenge_point on the id it concerns, citing the ids it rests on and what the "
-    "work should change. Then score every current candidate and hypothesis with challenge_score, "
+    "point with challenge_point on the id it concerns, citing the ids it rests on, what the "
+    "work should change and how much it matters (severity). Then score every current candidate "
+    "and hypothesis with challenge_score, "
     "1 to 10 on each criterion: data (how well the data handoff grounds it, on which part, with "
     "what size), literature (how well kept studies ground its mechanism), testable (how cleanly a "
     "design on these rows could refute it), purpose (how much its answer changes what the "
@@ -116,7 +118,7 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     if done and sorted(made.on) == sorted(on):
         return made.model_dump(mode="json")
     if why:
-        return await _save(
+        return await store.add(
             app_state,
             workspace,
             actor,
@@ -143,10 +145,14 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         return Result({**found, "not_found": [i for i in ids if i not in found]})
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a point")
-    async def challenge_point(on: str, text: str, evidence: list[str], change: str = "") -> Result:
+    async def challenge_point(
+        on: str, text: str, evidence: list[str], change: str = "", severity: Severity = "medium"
+    ) -> Result:
         """One point on an id of the work (a question, a hypothesis, a candidate, a lead),
         citing the ids of the record it rests on (``evidence``) and what the work should change
-        (``change``). The researcher reads ``text`` and ``change`` on the card where they
+        (``change``). ``severity``: high when leaving it could change the answer or what the
+        test shows (the assistant answers those), else medium or low (it travels as a
+        limitation). The researcher reads ``text`` and ``change`` on the card where they
         choose: what it means for their answer first, then the number behind it."""
         if not text.strip():
             raise Refused("say what the point is")
@@ -154,7 +160,7 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         if not cited:
             raise Refused("cite the ids of the record the point rests on")
         points.append(ChallengePoint(on=on, text=text.strip(), evidence=cited,
-                                     change=change.strip()))  # fmt: skip
+                                     change=change.strip(), severity=severity))  # fmt: skip
         return Result({"noted": len(points)})
 
     scores: list[Score] = []
@@ -223,14 +229,14 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         # the reviewer reads only the platform's Skills, as the data stage's critic does
         skills=await skill_source(app_state, workspace, actor, platform_only=True),
     )
-    status, output = await _ran(
+    status, output = await final_review.ran(
         runtime,
         "Challenge the open questions."
         if stage == "questions"
         else "Challenge the chosen question's candidates and hypotheses.",
     )
     if status != "done":
-        return await _save(
+        return await store.add(
             app_state,
             workspace,
             actor,
@@ -245,7 +251,7 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         )
     kept, aside = core.kept(record, points, data)
     rated, unrated = core.scored(record, scores, data)
-    return await _save(
+    return await store.add(
         app_state,
         workspace,
         actor,
@@ -263,8 +269,8 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
 
 
 RECHECK_INSTRUCTIONS = (
-    "You challenged a study's chosen question and hypotheses; the assistant answered each of your "
-    "points, accepting it and changing the work or rejecting it with evidence. Reread each point "
+    "You challenged a study's chosen question and hypotheses; the assistant answered the points "
+    "below, accepting it and changing the work or rejecting it with evidence. Reread each point "
     "with its answer and the work as it now stands (recheck_read), and the data items you need "
     "(challenge_read_data). For each point, record with recheck_verdict whether it is resolved: "
     "an acceptance is resolved only when the work now does what the point asked (the new "
@@ -289,7 +295,7 @@ async def recheck(app_state, workspace: Workspace, user_id: UUID) -> dict[str, A
         raise APIError(409, "NOTHING_TO_RECHECK", "No challenge with points: ask for one first")
     answered = core.answered_now(record, found)
     if why:
-        return await _save(app_state, workspace, actor, ChallengeCheck(
+        return await store.add(app_state, workspace, actor, ChallengeCheck(
             challenge=found.id, state="not_independent", model=name, reason=why,
             answers=answered))  # fmt: skip
     data = data_view.read(record, None, record.facts)
@@ -341,22 +347,12 @@ async def recheck(app_state, workspace: Workspace, user_id: UUID) -> dict[str, A
         model_settings=reviewer.settings,
         budget=budget_of(context),
     )
-    status, output = await _ran(runtime, "Recheck each answer to your challenge.")
+    status, output = await final_review.ran(runtime, "Recheck each answer to your challenge.")
     if status != "done":
-        return await _save(app_state, workspace, actor, ChallengeCheck(
+        return await store.add(app_state, workspace, actor, ChallengeCheck(
             challenge=found.id, state="failed", model=name,
             reason=f"the recheck ended with {status}", answers=answered, text=output))  # fmt: skip
     kept, _aside = core.checked(record, found, verdicts, data)
-    return await _save(app_state, workspace, actor, ChallengeCheck(
+    return await store.add(app_state, workspace, actor, ChallengeCheck(
         challenge=found.id, state="done", model=name, answers=answered, verdicts=kept,
         text=output))  # fmt: skip
-
-
-async def _save(
-    app_state, workspace: Workspace, actor: Actor, made: Challenge | ChallengeCheck
-) -> dict[str, Any]:
-    async with study_writes(app_state, workspace.id) as db:
-        record = await store.load(db, workspace)
-        record.append(made)
-        await store.flush(db, workspace, record, actor)
-    return made.model_dump(mode="json")

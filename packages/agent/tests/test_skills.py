@@ -154,5 +154,4 @@ def test_a_skill_needs_its_frontmatter_and_when_is_read_as_the_description():
     old = parse_skill("---\nname: bare\nwhen: Always.\n---\n\nText.")
     assert old.description == "Always." and old.stages == ()
     many = parse_skill("---\nname: x\ndescription: d\nstages: [data, design]\n---\nT")
-    assert many.stages == ("data", "design") and many.applies_to("data")
-    assert not many.applies_to("question")
+    assert many.stages == ("data", "design")

@@ -63,6 +63,10 @@ def test_a_column_known_after_the_outcome_is_handed_on_as_forbidden(tmp_path):
     assert "duration" not in [q["column"] for q in document["open_questions"]]
     json.dumps(document)  # plain JSON
 
+    # a later answer replaces the earlier one: the column is no longer forbidden
+    handoff.answer_timing(cleaning, "duration", True, "recorded before the call here", "binh")
+    assert "forbidden_column" not in _kinds(handoff.handoff(cleaning))
+
 
 def test_a_column_filled_in_without_being_sure_stays_a_limitation(tmp_path):
     record, version = checked_bank(tmp_path)
@@ -77,10 +81,6 @@ def test_a_column_filled_in_without_being_sure_stays_a_limitation(tmp_path):
     assert handoff.schema_errors(handoff.handoff(cleaning)) == []
     handoff.answer_timing(cleaning, "duration", True, "recorded before the call here", "ana")
     assert handoff.timing_open(cleaning) == []
-
-    # a later answer replaces the earlier one: the column is no longer handed on
-    handoff.answer_timing(cleaning, "duration", True, "recorded before the call here", "binh")
-    assert "forbidden_column" not in _kinds(handoff.handoff(cleaning))
 
 
 def test_open_timing_questions_are_handed_on_as_a_limitation_that_names_their_columns(tmp_path):
@@ -245,7 +245,7 @@ def test_a_step_on_an_assumption_carries_it_to_the_handoff_and_one_on_evidence_d
         cleaning.propose("clip", ["age"], {"lower": 20}, reason="r", by="ana", evidence=["nope"])
 
 
-def test_readiness_rises_with_its_conditions_and_progress_names_nine_phases(tmp_path):
+def test_readiness_starts_at_exploration_and_progress_names_nine_phases(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
     first = handoff.handoff(cleaning)["readiness"]
@@ -294,8 +294,8 @@ def test_findings_left_open_are_stated_and_an_unfixed_error_still_lowers_the_lev
     rerun = {"name": "rerun", "holds": False}
     opened = {"name": "findings", "holds": False, "errors_unfixed": []}
     reached, unmet, (limit,) = read(opened, rerun)
-    assert "verified_clean" in unmet and limit["kind"] == handoff.FINDINGS_OPEN
-    assert reached == (set(unmet) <= {"verified_clean", *handoff.STATED})
+    assert reached is True and set(unmet) == {"verified_clean"}
+    assert limit["kind"] == handoff.FINDINGS_OPEN
     for broken in (
         {**opened, "errors_unfixed": ["finding-1"]},
         {"name": "rebuild", "holds": False},

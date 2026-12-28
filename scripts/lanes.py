@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "scripts" / "lanes.toml"
-CACHE = ROOT / ".cache" / "lanes" / "parsed-5.json"  # a new name when the parse changes
+CACHE = ROOT / ".cache" / "lanes" / "parsed-6.json"  # a new name when the parse changes
 SKIP_DIRS = {"__pycache__", "node_modules", "runs"}  # and every dot directory
 
 # light and impact leave out what is slow, the second event loop and what needs a database
@@ -203,8 +203,9 @@ def parse_http(tree: ast.AST) -> tuple[list[str], list[str]]:
 
 
 def parse_imports(source: str | ast.AST) -> list[list]:
-    """[module, names, level] per import, plus imports by literal name: importlib with a
-    constant or an f-string prefix (``["*"]``: every module below it) and ``pytest_plugins``."""
+    """[module, names, level] per import, plus imports by literal name: importlib or
+    importorskip with a constant or an f-string prefix (``["*"]``: every module below it) and
+    ``pytest_plugins``."""
     found: list[list] = []
     for node in ast.walk(ast.parse(source) if isinstance(source, str) else source):
         if isinstance(node, ast.Import):
@@ -215,7 +216,7 @@ def parse_imports(source: str | ast.AST) -> list[list]:
             isinstance(node, ast.Call)
             and node.args
             and (
-                ast.unparse(node.func).endswith("import_module")
+                ast.unparse(node.func).endswith(("import_module", "importorskip"))
                 or ast.unparse(node.func) == "__import__"
             )
         ):
@@ -744,8 +745,11 @@ def validate(plan: object) -> dict:
 def command(
     project: str, files: list[str], plan: dict, workers: str, extra: list[str]
 ) -> list[str]:
-    package = ["--package", project] if projects()[project].get("package", True) else []
+    spec = projects()[project]
+    package = ["--package", project] if spec.get("package", True) else []
     parallel = ["-p", "no:xdist"] if workers == "0" else ["-n", workers]
+    if spec.get("standalone"):  # its own environment holds no pytest, and starts slowly: one worker
+        package, parallel = ["--locked", "--with", "pytest>=8,<9"], ["-p", "no:xdist"]
     return [
         "uv",
         "run",
@@ -1033,7 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument(
                 "-n",
                 dest="workers",
-                help="xdist workers (default: 0 for up to 3 files, else $N or 2)",
+                help="xdist workers (default: 0 for up to 3 files, else $N or 4)",
             )
             p.add_argument("--trace", action="store_true", help="check the files tests read")
     sub.add_parser("why").add_argument("paths", nargs="+")

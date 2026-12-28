@@ -67,6 +67,11 @@ CODE_LIMITATION_TEXT = (
     "A step the agent wrote as code is only rebuildable: run again in the sandbox it gives the "
     "same digest, with none of the other guarantees of a catalogue step"
 )
+READ_LIMITATION = "file_reads_differently"
+READ_LIMITATION_TEXT = (
+    "The original file now reads into a table that differs from the one first checked, so the "
+    "checks may describe values that changed; the cleaned table itself is rebuilt the same"
+)
 
 NAMES = {
     "findings": "every finding has a treatment",
@@ -398,6 +403,9 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
             built = rebuild_elsewhere(data, name, version.recipe, outcomes, header)
             rebuilt = built["tier2_sha256"]
         recipe_same = recipe_sha256(version.recipe) == version.recipe_sha256
+        read_same = built["tier1_sha256"] == version.tier1_sha256
+        if not read_same and rebuilt == version.tier2_sha256:
+            cleaning.add_limitation(READ_LIMITATION, READ_LIMITATION_TEXT)
         conditions.append(
             {
                 "name": "rebuild",
@@ -405,7 +413,7 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
                 "recorded_sha256": version.tier2_sha256,
                 "rebuilt_sha256": rebuilt,
                 "recipe_matches": recipe_same,
-                "tier1_matches": built["tier1_sha256"] == version.tier1_sha256,
+                "tier1_matches": read_same,
                 **({"code_steps": code, "rebuilt_in": "sandbox"} if code else {}),
             }
         )

@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from logos_data.product import ProductDraft
+from logos_design.ceiling import OFFICIAL
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,11 +25,16 @@ from management.workspace import plain
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 from management.workspace.record import append_record
 
+#: The object a published version hands on: its research contract, committed in the Workspace's
+#: Study Record so another Workspace (a question Workspace) can pin it once a link is approved
+#: and accepted. One per dataset of the Workspace, a new version at each publication. The
+#: Workspace states facts; the Workspace that pins it decides what they mean.
+DATA_HANDOFF = "data.handoff"
+
 EXTERNAL = "external source, not checked"
 #: Every word the label was ever written with: the Study Record is append-only, so records
 #: written before the core spoke English keep the label they were written with.
 EXTERNAL_LABELS = (EXTERNAL, "nguồn ngoài, chưa kiểm")
-OFFICIAL = ("approved", "committed")
 ALLOWED = {
     None: {"draft", "proposed", "committed"},
     "draft": {"proposed"},

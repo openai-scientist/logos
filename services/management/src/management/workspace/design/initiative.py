@@ -6,6 +6,7 @@ import logging
 from logos_agent import Role
 from logos_agent.runtime import SETTLE_NUDGES
 from logos_design.critique import PROMISE
+from logos_design.lifecycle import submit_problems
 from logos_design.problems import DesignError
 from sqlalchemy import select
 
@@ -80,33 +81,21 @@ def _current(designs: list) -> list:
     return [d for d in service.live(designs) if newest[d.question.object_id] == d.object_id]
 
 
-async def _waits_for_the_lock(db, workspace_id, designs) -> bool:
-    """Whether every open plan was reviewed, has its statement (the assistant's, or the
-    researcher's own) and did not change since: what is left is the researcher's lock."""
-    last, reviewed = {}, set()
-    for kind, actor, design, body in await db.execute(
-        select(
-            StudyRecord.kind, StudyRecord.actor_kind, StudyRecord.object_id, StudyRecord.payload
-        ).where(
-            StudyRecord.workspace_id == workspace_id,
-            StudyRecord.kind.in_(
-                ("design.statement", "design.decided", "design.refreshed", service.DRY_RUN,
-                 service.CRITIQUE)
-            ),
-        ).order_by(StudyRecord.seq)
-    ):  # fmt: skip
-        if kind == service.DRY_RUN and body["dry_run"]["status"] == "passed":
-            continue  # the plan as it stands, run and found good: nothing new to do
-        last[design] = (kind, actor)
-        if kind == service.CRITIQUE:
-            reviewed.add(design)
-    left = [d for d in designs if d.status in service.EDITABLE]
-    return all(
-        last.get(d.object_id) == ("design.statement", "agent")
-        or last.get(d.object_id) == ("design.statement", "user")
-        and d.object_id in reviewed
-        for d in left
-    )
+def _open(designs: list) -> list:
+    return [d for d in designs if d.status in service.EDITABLE and d.status != service.LOCKED]
+
+
+def _waits_for_the_lock(designs) -> bool:
+    """Whether the gate the researcher submits through takes every open plan as it stands: what
+    is left is their lock."""
+    for d in _open(designs):
+        try:
+            made = service.filled(d)
+        except DesignError:
+            return False
+        if made is None or submit_problems(made.protocol, made.problems):
+            return False
+    return True
 
 
 async def _start(app_state, workspace_id, user_id, *, received: bool) -> None:
@@ -136,7 +125,7 @@ async def _start(app_state, workspace_id, user_id, *, received: bool) -> None:
                     StudyRecord.kind.in_((ASKED, *MOVED)),
                 ).order_by(StudyRecord.seq.desc())
             ))  # fmt: skip
-            if await _waits_for_the_lock(db, workspace_id, designs):
+            if _waits_for_the_lock(designs):
                 return
             answers = [
                 r
@@ -224,9 +213,8 @@ async def stands(app_state, db, workspace: Workspace) -> Stand | None:
             why="every method of the plan is tried on rows whose outcome is made up",
             next="I read how often it errs, and mend what failed",
         )  # fmt: skip
-    open_ = [d for d in designs if d.status in service.EDITABLE and d.status != service.LOCKED]
-    if open_:
-        if not await _waits_for_the_lock(db, workspace.id, designs):
+    if open_ := _open(designs):
+        if not _waits_for_the_lock(designs):
             return None
         return Stand(
             "you", "read the plan on one page, then lock it or say what to change",
@@ -235,6 +223,12 @@ async def stands(app_state, db, workspace: Workspace) -> Stand | None:
         )  # fmt: skip
     if not designs:
         return None
+    if submitted := [d for d in designs if d.status == "proposed"]:
+        return Stand(
+            "you", "the project manager approves the submitted plan, or returns it with a reason",
+            next="once approved, the plan is locked and handed on",
+            answer=[{"by": "screen", "part": "lock", "design_id": d.object_id} for d in submitted],
+        )  # fmt: skip
     handed = await db.scalar(
         select(StudyRecord.id).where(
             StudyRecord.workspace_id == workspace.id, StudyRecord.object_kind == HANDED,

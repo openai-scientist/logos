@@ -23,6 +23,7 @@ from logos_data.objects import (
     TimingAnswer,
 )
 from logos_data.reads import AGENT, confirmed_roles, context_of, roles_of, sealing
+from logos_data.reads import current as latest
 from logos_data.record import StudyRecord
 
 #: The version of this section of the package: a reader refuses a version it does not know.
@@ -33,12 +34,6 @@ FACTS_VERSION = 2
 #: The statuses of the registry of candidates that set a pattern aside: its question is not
 #: handed on, though the pattern and its run stay in ``patterns``.
 SET_ASIDE = frozenset({"not_relevant", "duplicate", "rejected"})
-
-
-def _current[T](items: list[T]) -> list[T]:
-    """The latest version of each object: those no other one is based on."""
-    replaced = {b for item in items for b in item.based_on}  # type: ignore[attr-defined]
-    return [item for item in items if item.id not in replaced]  # type: ignore[attr-defined]
 
 
 def _measured_before(finding: Any, cleans: list[Any]) -> dict[str, Any]:
@@ -72,7 +67,7 @@ def facts(record: StudyRecord) -> dict[str, Any]:
     earlier = {v.id for v in versions[:-1]}
     current = [
         f
-        for f in _current(list(record.items(Finding)))
+        for f in latest(list(record.items(Finding)))
         if f.source != "rejected" and not earlier & set(f.based_on)  # type: ignore[attr-defined]
     ]
     # a check skipped once (no outcome named yet) and run later has the later run's findings
@@ -82,7 +77,7 @@ def facts(record: StudyRecord) -> dict[str, Any]:
         for i, f in enumerate(current)
         if f.kind != "skipped" or f.check not in ran[i + 1 :]  # type: ignore[attr-defined]
     ]
-    patterns = _current(list(record.items(Pattern)))
+    patterns = latest(list(record.items(Pattern)))
     analyses = [
         r
         for r in record.items(Run)

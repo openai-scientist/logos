@@ -54,6 +54,17 @@ def test_the_page_opens_with_the_question_and_the_finding_and_draws_it():
     assert f"]({path})" in text and b"By category" in drawn
 
 
+def test_groups_assigned_at_random_are_not_said_to_have_no_draw():
+    contents = _contents(SEALED)
+    (design,) = contents["designs"]
+    assert "read it as an association" in first_page(
+        {**contents, "designs": [{**design, "assignment": ""}]}
+    )[0]
+    drawn = {**design, "estimand": {**design["estimand"], "claim": "causal"}}
+    text, _ = first_page({**contents, "designs": [drawn]})
+    assert "assigned at random" in text and "association" not in text
+
+
 def test_a_final_check_that_contradicts_the_first_look_or_is_too_narrow_says_so():
     first = {"part": "development", "estimate": -0.017, "low": -0.038, "high": 0.004}
     text, _ = first_page(_contents(first, SEALED))
@@ -233,3 +244,63 @@ def test_a_wave_is_not_read_as_no_relation():
     assert "No curve was found" in page(curve_p=0.4)
     untested = page(curve_p=None)
     assert "Only one bend was looked for" in untested and "no clear sign" not in untested
+
+
+def test_a_score_where_lower_is_better_keeps_the_sign_of_the_subtraction():
+    """A forest 0.5 below a linear model in RMSE: the page said "forest minus linear is 0.5"."""
+    found = _contents(SEALED | {"estimate": -0.5, "low": -0.7, "high": -0.3, "alpha": 0.01,
+                                "compared": "c1", "reference": "c0", "metric": "rmse"})  # fmt: skip
+    found["designs"][0] |= {
+        "groups": None, "estimand": {}, "rule": {"higher_is_better": False},
+        "configs": [{"id": "c0", "model": "linear"}, {"id": "c1", "model": "forest"}],
+    }  # fmt: skip
+    text, _ = first_page(found)
+    assert "(forest minus linear; lower is better) is -0.5 (99% range: -0.7 to -0.3)" in text
+
+
+def test_a_final_check_brought_down_says_why_and_is_not_called_a_first_look():
+    check = {"part": "sealed", "result": "E1", "holds": False, "estimate": 0.0, "low": -0.03,
+             "high": 0.03, "conclusion": "inconclusive"}  # fmt: skip
+    # the second only settles less: the number of the result is still inside its range
+    beside = {"d": [{**check, "analysis": "f1", "name": "By category"},
+                    {**check, "analysis": "f2", "name": "Fewer rows", "high": 0.2}]}  # fmt: skip
+    main = SEALED | {"conclusion": "better_size_unclear"}
+    text, _ = first_page(_contents(main, beside=beside, answer={
+        "level": "exploration", "reasons": ["1 of the 2 analyses planned beside it contradict it."],
+    }))  # fmt: skip
+    opening = text.split("## How sure")[0]
+    assert "This answer is not steady.** 1 of the 2 planned checks" in opening
+    sure = text.split("## How sure")[1]
+    assert "1 of the 2 analyses planned beside it contradict it." in sure
+    assert "first look" not in sure and "were not opened" not in sure
+
+
+def test_what_removes_the_difference_is_named_beside_the_number():
+    """a1fc: video 1,573 USD dearer, and 51 cheaper among stones of one weight. The page said a
+    count of checks, not that the weight explains it."""
+    check = {"analysis": "rival:2", "name": "Rival 2", "part": "sealed", "result": "E1",
+             "holds": False, "estimate": 0.0, "low": -0.03, "high": 0.03,
+             "conclusion": "inconclusive"}  # fmt: skip
+    found = _contents(SEALED | {"conclusion": "better_size_unclear"}, beside={"d": [check]})
+    changed = "Repeat the main analysis with carat added to the adjustment."
+    found["designs"][0]["forks"] = [{"id": "rival:2", "change": changed}]
+    text, _ = first_page(found)
+    assert f"What they changed: {changed}" in text.split("## How sure")[0]
+
+
+def test_a_conclusion_stands_beside_what_the_results_say():
+    text, _ = first_page(_contents(
+        SEALED, answer={"member": "H1", "level": "exploration", "reasons": ["Few rows."]},
+        conclusions={"H1": "Confirmed: early visits raise deaths by 12.5 points."},
+        numbers_not_in_results={"H1": ["12.5"]},
+    ))  # fmt: skip
+    theirs = text.split("## The researcher's own conclusion")[1]
+    assert "what the results say: " in theirs and "It is a lead." in theirs
+    assert "No result here gives 12.5" in theirs
+
+
+def test_a_result_nobody_computed_again_says_so():
+    run = {"design": "d", "part": "sealed", "scope_rows": 1821,
+           "recount": {"state": "unproven", "why": "a model's scores are not computed again"}}
+    text, _ = first_page(_contents(SEALED, coverage={"runs": [run]}))
+    assert "does not compute this result a second time: a model's scores" in text

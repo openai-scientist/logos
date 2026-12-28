@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.objects import Run
 from logos_data.record import StudyRecord
+from logos_data.review import COMPLETE
 from logos_question import challenge, ethics, framing, hypothesis_candidates, review, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import (
@@ -65,9 +66,9 @@ from logos_question.phases import (
     current_questions,
     intake_of,
     latest,
-    open_blockers,
     publication_basis,
     resolutions,
+    review_points,
     stopped_of,
     unreviewed,
 )
@@ -85,6 +86,13 @@ HANDOFF_VERSION = "1.1.0"
 SCHEMA_ID = f"https://logos.local/schemas/question-handoff/{HANDOFF_VERSION}.json"
 #: The stop at which a person sends a request back to the data stage.
 REQUEST_BACK = "request_back"
+
+#: the kind of the rule that names the columns a person said are known only after the outcome
+KNOWN_AFTER = "known_after_outcome"
+
+
+#: what the document carries of the purpose
+PURPOSE = {"use", "users", "if_a", "if_b", "same_action", "a_when", "b_when", "by"}
 
 
 class HandoffRefused(ValueError):
@@ -493,6 +501,7 @@ def _critique(record: StudyRecord) -> dict[str, Any] | None:
     if found is None:
         return None
     answers = resolutions(record, found)
+    blocking = {p.index for p in review_points(record, found) if p.blocking}
     return {
         "state": critique_state(record),
         "model": found.model,
@@ -500,7 +509,7 @@ def _critique(record: StudyRecord) -> dict[str, Any] | None:
         **({"blind": found.blind} if found.blind else {}),
         **({"agreement": found.agreement.model_dump(mode="json")} if found.agreement else {}),
         "objections": [
-            {**o.model_dump(), "severity": o.severity, "blocking": o.blocking,
+            {**o.model_dump(), "severity": o.severity, "blocking": n in blocking,
              "answer": None if n not in answers
              else answers[n].model_dump(include={"outcome", "why", "by", "evidence"})}
             for n, o in enumerate(found.objections)
@@ -538,27 +547,24 @@ def _judged(record: StudyRecord) -> list[str]:
 
 
 def _left_open(record: StudyRecord) -> list[str]:
-    """The blocking objections of the review still open at the handoff, each a limitation in the
-    reviewer's words: the review finds limits, the researcher decides to hand on with them."""
-    blockers = open_blockers(record, include_stale=True)
-    out = [
-        f"Open after the independent review (#{item['index']}): {item['text']}" for item in blockers
-    ]
-    # a finding that does not block still counts: one confirmed, or never answered, is a limit
-    # the study hands on with (a missed study, a screening the reviewer reads otherwise)
+    """The objections of the review still open at the handoff, those that break an integrity rule
+    first, each a limitation in the reviewer's words: the review finds limits, the researcher
+    decides to hand on with them. One confirmed, or never answered, is such a limit too (a missed
+    study, a screening the reviewer reads otherwise)."""
     review_ = critique_of(record)
-    if review_ is not None and review_.state == "done":
-        answered = resolutions(record, review_)
-        held = {item["index"] for item in blockers}
-        out += [
-            f"Noted by the independent review (#{index}): {objection.text}"
-            + (f" It waits for: {answered[index].needs}"
-               if index in answered and answered[index].needs else "")
-            for index, objection in enumerate(review_.objections)
-            if index not in held and objection.status == "open"
-            and (index not in answered or answered[index].outcome == "confirmed")
-        ]  # fmt: skip
-    return out
+    if review_ is None or review_.state not in ("done", "unavailable"):
+        return []
+    if review_.state == "unavailable":
+        return [f"No independent review: {review_.reason}"]
+    points = review_points(record, review_)
+    return [
+        f"Open after the independent review (#{p.index}): {p.text}" for p in points if p.stops
+    ] + [
+        f"Noted by the independent review (#{p.index}): {p.text}"
+        + (f" It waits for: {p.needs}" if p.needs else "")
+        for p in points
+        if not p.stops and p.outcome in (None, "confirmed")
+    ]
 
 
 def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
@@ -587,14 +593,19 @@ def readiness(
     state = critique_state(record)
     repaired = bool(repair_note and found and found.state == "done" and found.basis_sha256)
     unread = unreviewed(record)
+    scope = getattr(record, "question_intake", None) or {}
+    from_literature = scope.get("mode") == "literature_only"
     conditions = [
         _condition("chosen", len(main) == 1, "the main question is chosen",
                    "no main question is chosen"),
         _condition("testable", bool(mine or (main and not HYPOTHESES[main[0].family][0])),
                    "a hypothesis is handed" if mine else "the question is answered as it stands",
                    "no hypothesis is handed"),
-        _condition("critique", state == "done" or (repaired and not unread),
-                   "review and repairs recorded" if repaired else "this version was reviewed",
+        _condition("critique", state in COMPLETE or (repaired and not unread),
+                   "review and repairs recorded" if repaired
+                   else "the review failed again: a limitation" if state == "unavailable"
+                   else "read by no other model: a limitation" if state == "not_independent"
+                   else "this version was reviewed",
                    "the independent review did not read what is handed: "
                    + (f"{', '.join(unread)}. When the change answers a point of the review, record "
                       "it as fixed (record_finding_recheck); else ask for another review "
@@ -603,8 +614,9 @@ def readiness(
                        "it answers as fixed, with what you made, then say what changed when you "
                        "hand on (summary)" if state == "stale"
                        else "no review of this version"))),
-        _condition("data", getattr(record, "data_handoff", None) is not None,
-                   "the data stage's package is pinned",
+        _condition("data", from_literature or getattr(record, "data_handoff", None) is not None,
+                   "this Run reads literature alone: what it hands on waits for data"
+                   if from_literature else "the data stage's package is pinned",
                    "no data stage's package is pinned: design reads the data from it"),
     ]  # fmt: skip
     reached = all(c["holds"] for c in conditions)
@@ -650,6 +662,17 @@ def not_ready(record: StudyRecord, data: DataView | None) -> list[str]:
         for condition in level["conditions"]
         if not condition["holds"] and condition["name"] != "critique"
     ]
+
+
+def _known_after(data: DataView) -> list[dict[str, Any]]:
+    """The columns a person said are known only after the outcome, as a rule the design keeps. One
+    the assistant judged so is no rule: the limitations say it (``issues_for``)."""
+    late = [c for c, known in data.known_before.items() if not known]
+    columns = sorted(c for c in late if c not in data.timing_judged)
+    if not columns:
+        return []
+    return [{"kind": KNOWN_AFTER, "columns": columns, "value": None, "binding": True,
+             "rule": "known only after the outcome: never use to predict or adjust"}]  # fmt: skip
 
 
 def handoff(
@@ -727,7 +750,7 @@ def handoff(
         evidence=_evidence(record),
         purpose=None
         if (p := framing.purpose(record)) is None
-        else p.model_dump(include={"use", "users", "if_a", "if_b", "same_action", "by"}),
+        else p.model_dump(include=PURPOSE),
         ethics=ethics.checklist(record, [chosen] if chosen else questions, data),
         hypotheses=[
             HandedHypothesis(
@@ -789,7 +812,7 @@ def handoff(
                 )
             )
         ),
-        data_constraints=list(data.constraints) if data is not None else [],
+        data_constraints=[*data.constraints, *_known_after(data)] if data is not None else [],
     ).model_dump(mode="json")
     if errors := schema_errors(document):
         raise HandoffRefused(f"the handoff breaks its schema: {errors}")

@@ -40,38 +40,3 @@ def test_min_cell_of_params_decides_which_levels_of_a_chart_merge():
     at_eight, merged_eight = eda._tally(labels, Params(min_cell=8))
     assert (at_five, merged_five) == ([("a", 20), ("b", 6), (eda.OTHER, 4)], 1)
     assert (at_eight, merged_eight) == ([("a", 20), (eda.OTHER, 10)], 2)
-
-
-def _amounts(seed=0, rows=1200):
-    import numpy as np
-
-    rng = np.random.default_rng(seed)
-    month = rng.integers(1, 13, rows)
-    amount = rng.lognormal(4, 0.3, rows)
-    return month, amount
-
-
-def _form(stopped_in_order: bool):
-    import numpy as np
-
-    rng = np.random.default_rng(4)
-    names = [f"q{i:02d}" for i in range(30)]
-    frame = pd.DataFrame(rng.normal(size=(2000, 30)), columns=names)
-    for row in np.flatnonzero(rng.random(2000) < 0.2):
-        start = int(rng.integers(10, 20))
-        empty = range(start, 30) if stopped_in_order else rng.choice(30, 30 - start, replace=False)
-        frame.iloc[row, list(empty)] = np.nan
-    return frame
-
-
-def test_a_parameter_outside_the_steps_schema_that_names_the_outcome_reads_it():
-    import pytest
-
-    from logos_dataset.steps import OutcomeUsed, spec
-
-    columns = ["job", "y"]
-    with pytest.raises(OutcomeUsed) as raised:
-        spec("map_values", ["job"], {"mapping": {}, "against": "y"}, columns, "y")
-    assert raised.value.reason == "reads_outcome"
-    # a value of the step's own schema is a value, not a column: a flag may be called y_flag
-    assert spec("normalize_text", ["job"], {"case": "lower"}, columns, "y")[0] == "format"

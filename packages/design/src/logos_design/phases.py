@@ -17,6 +17,7 @@ from logos_data.phase_plan import (
     unknown,
 )
 
+from logos_design.critique import points
 from logos_design.model import Protocol
 from logos_design.problems import Problem
 from logos_design.steps import steps
@@ -42,8 +43,8 @@ DESIGN_REASONS = {
     "budget": "Fit the plan within the run budget.",
     "own_checked": "Validate each declared method outside the menu.",
     "critiqued": "Have the independent reviewer read what makes the main number.",
-    "answered": "Answer each point of the review; one left open goes with the plan as a "
-    "limitation.",
+    "answered": "Answer each point of the review that asks for a fix; one left open goes with the "
+    "plan as a limitation.",
     "no_blocker": "Resolve all blocking critique points.",
     "requests": "Have each request to Data or Question answered, or carried as a limitation.",
     "locked": "Have the researcher lock the protocol with a verified hash.",
@@ -93,6 +94,9 @@ PROBLEM_EXIT = {
     "SUBGROUP_INVALID": "sensitivity",
     "REVIEW_STALE": "critiqued",
     "OWN_METHOD_INVALID": "own_checked",
+    "POPULATION_NOT_APPLIED": "estimand",
+    "SIZE_BEFORE_CORRECTION": "power",
+    "NO_STANDARD_ERROR": "power",
 }
 
 
@@ -248,10 +252,11 @@ def _conditions(member: Member) -> dict[str, bool | None]:
                      for c in p.matrix),
         "critiqued": member.critiqued,
         "answered": None if critique is None else all(
-            i.verdict == "pass" or i.resolution is not None for i in critique.items
+            x.rechecked or not x.weighty for x in points(critique)
         ),
+        # a fix the reviewer has not found so is in the problems below
         "no_blocker": None if critique is None else all(
-            not i.blocking or i.resolution == "fixed" for i in critique.items
+            x.rechecked for x in points(critique) if x.blocking
         ),
         "locked": member.locked,
     }  # fmt: skip

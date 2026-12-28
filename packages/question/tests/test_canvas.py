@@ -1,6 +1,6 @@
 from logos_data.record import MemoryRecord
 from logos_question import framing
-from logos_question.canvas import PIECES, canvas
+from logos_question.canvas import canvas
 from logos_question.cards import card
 from logos_question.objects import Chain, Decision, FoundPaper, Gap, Hypothesis, Question
 
@@ -53,7 +53,10 @@ def test_the_record_is_drawn_as_the_run_screen_draws_a_run():
 def test_the_nine_pieces_fill_from_the_record_and_wait_for_later_stages():
     record, _, gap, question = _study()
     pieces = {p["id"]: p for p in canvas(record, None)["pieces"]}
-    assert tuple(pieces) == PIECES
+    assert list(pieces) == [
+        "puzzle", "audience", "question", "theory", "setting", "design", "findings",
+        "contributions", "boundaries",
+    ]  # fmt: skip
     assert pieces["puzzle"]["items"][0]["refs"][0] == gap.id
     assert pieces["question"]["items"] == [{"text": question.text, "refs": [question.id]}]
     assert pieces["theory"]["status"] == "filled"

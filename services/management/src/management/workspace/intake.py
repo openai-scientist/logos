@@ -13,6 +13,7 @@ from management.datasets.governance import ensure_publication_use
 from management.datasets.models import DatasetVersion
 from management.projects.models import ProjectFile
 from management.workspace import objects, runs
+from management.workspace.data_use import use_of, withdrawn_text
 from management.workspace.models import StudyRecord, Workspace
 
 DOCUMENT_KINDS = ("pdf", "docx", "text")
@@ -103,8 +104,8 @@ async def unavailable_publication(
     ):
         raise APIError(409, "PRODUCT_INTEGRITY", "The publication differs from the accepted input")
     published = await db.get(DatasetVersion, UUID(version_id))
-    if published is None or published.status == "withdrawn":
-        return "The pinned data publication was withdrawn or is unavailable."
+    if use_of(published) == "withdrawn":
+        return withdrawn_text(published, "question")
     if published.kind != "published" or published.sha256 != binding.get("dataset_sha256"):
         raise APIError(409, "PRODUCT_INTEGRITY", "The data version differs from the accepted input")
     try:

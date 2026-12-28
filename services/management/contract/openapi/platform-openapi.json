@@ -44291,9 +44291,73 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/runs/{run_id}/closing": {
+      "get": {
+        "description": "The best answer the record holds to the question, with its level, its numbers and their\nsource, the person's own words, what was not done and what could change it. With no number it\nsays ``not answered yet`` and why. ``kept``: frozen when the Run ended (stopped, failed or\nabandoned); otherwise it is read live, for an open Run too, before the person decides.",
+        "operationId": "read_closing_api_v1_projects__project_id__workspaces__workspace_id__runs__run_id__closing_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The page the study ends with at this Run",
+        "tags": [
+          "workspaces",
+          "workspace runs"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/runs/{run_id}/finish": {
       "post": {
-        "description": "Its outputs and metrics are frozen with it. Refused for a finished Run (409\n``RUN_FINISHED``), while a turn runs or waits (409 ``RUN_BUSY``), and without a reason for a\nRun that does not end completed (422 ``REASON_REQUIRED``).",
+        "description": "Its outputs and metrics are frozen with it. Refused for a finished Run (409\n``RUN_FINISHED``), while a turn runs, or waits and the Run is to end completed\n(409 ``RUN_BUSY``), and without a reason for a Run that does not end completed (422\n``REASON_REQUIRED``).",
         "operationId": "finish_run_api_v1_projects__project_id__workspaces__workspace_id__runs__run_id__finish_post",
         "parameters": [
           {

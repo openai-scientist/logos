@@ -22,12 +22,12 @@ from logos_design.parts import PLATFORM_METHOD, SENSITIVITY
 from logos_design.rules import TEXTS, Conclusion
 from logos_design.standard import load
 from logos_execution.decide import Kind
+from logos_execution.words import VERDICT
 from logos_question.families import CLAIMS
 from logos_question.feasibility import OUTCOME_CHECKS
 from logos_question.objects import QuestionSource
 
 from management.workspace import plain
-from management.workspace.execution.results import ANSWERS
 
 
 def _kinds_made() -> set[str]:
@@ -65,7 +65,7 @@ def _declared() -> dict[str, tuple[set[str], set[str]]]:
         ),
         "steps": ({*CATALOGUE, CODE}, set(STEP_WORDS)),
         "conclusions": (set(get_args(Conclusion)), set(TEXTS)),
-        "answers": (set(get_args(Kind)), set(ANSWERS)),
+        "answers": (set(get_args(Kind)), set(VERDICT)),
         "other analyses": (
             checks | set(standard["why"]) | set(standard["confirmation_replaces"].values()),
             set(SENSITIVITY),

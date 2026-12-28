@@ -65,7 +65,7 @@ from logos_dataset.rebuild import (
     table_bytes,
     table_from_bytes,
 )
-from logos_dataset.seal import published_part, units_now
+from logos_dataset.seal import published_part, seal_mask, units_now
 from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,8 +73,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.heavy import PARQUET, run_heavy
-from management.datasets.models import Dataset, DatasetVersion
-from management.infra.file_store import FileStore
+from management.datasets.models import SEALED_POSITIONS, Dataset, DatasetVersion
+from management.infra.file_store import FileStore, discard
 from management.workspace import objects, settled
 from management.workspace.data.store import KIND_PREFIX, SOURCE_PREFIX, facts_of
 from management.workspace.data.tables import (
@@ -84,20 +84,16 @@ from management.workspace.data.tables import (
     line_table,
 )
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.objects import DATA_HANDOFF
+from management.workspace.opened import positions
 from management.workspace.record import CORE, Actor, append_record, parse
 
 logger = logging.getLogger("management.workspace.data")
 
 PUBLISHED = "dataset.published"
-#: The object a published version hands on: its research contract, committed in the Workspace's
-#: Study Record so another Workspace (a question Workspace) can pin it once a link is approved
-#: and accepted. One per dataset of the Workspace, a new version at each publication. The
-#: Workspace states facts; the Workspace that pins it decides what they mean.
-HANDOFF = "data.handoff"
 STALE = "input.stale"
 WITHDRAWN = "input.withdrawn"
 OPENABLE = ("intake", "published")
-CLAIMS = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
 #: The readiness level a confirmatory claim needs (``logos_dataset.handoff.readiness``).
 CONFIRMATION = "confirmation"
 SEAL_ADVICE = (
@@ -388,7 +384,7 @@ class Assessment:
         head = (
             f"{dataset.name} · v{number} (published) · parent: {parent.kind} "
             f"v{parent.version_number} · {steps} steps · checks {SUITE_VERSION} · "
-            f"claim: {CLAIMS[self.claim_level]}"
+            f"claim: {self.claim_level}"
         )
         if not self.limitations:
             return head + " · no limitations"
@@ -768,7 +764,7 @@ async def handoff_of(db: AsyncSession, workspace_id: UUID, dataset_id: UUID) -> 
     written before it named its dataset is known by the version it hands on."""
     rows = await db.scalars(
         select(StudyRecord)
-        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == HANDOFF)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == DATA_HANDOFF)
         .order_by(StudyRecord.seq.desc())
     )
     for row in rows:
@@ -838,6 +834,7 @@ async def _sealed_part(
         "source_confirmation_digest": seal.confirmation_digest,
         "storage_key": part_key,
         "sha256": stored.sha256,
+        SEALED_POSITIONS: positions(await run_in_threadpool(seal_mask, parent, seal)),
         **facts,
     }
 
@@ -1080,7 +1077,7 @@ async def publish(
                 open_items=[{"text": item} for item in contract.get("limitations", [])],
             )  # fmt: skip
             await objects.create_object(
-                db, workspace, object_kind=HANDOFF, status="committed", object_id=earlier,
+                db, workspace, object_kind=DATA_HANDOFF, status="committed", object_id=earlier,
                 data=payload, product=product,
                 actor_kind="user", actor_user_id=user_id,
                 summary=f"Handed off {dataset.name} v{number}: a research contract other "
@@ -1088,18 +1085,11 @@ async def publish(
             )  # fmt: skip
         await db.flush()
     except BaseException:
-        await asyncio.shield(_discard(store, key))
+        await asyncio.shield(discard(store, key))
         if sealed:
-            await asyncio.shield(_discard(store, sealed["storage_key"]))
+            await asyncio.shield(discard(store, sealed["storage_key"]))
         raise
     return version
-
-
-async def _discard(store: FileStore, key: str) -> None:
-    try:
-        await store.delete(key)
-    except Exception:
-        logger.exception("could not remove the unused file %s", key)
 
 
 async def withdraw(
@@ -1222,7 +1212,7 @@ async def frozen_contract(
     """The research contract handed on with ``version``."""
     rows = await db.scalars(
         select(StudyRecord)
-        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == HANDOFF)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == DATA_HANDOFF)
         .order_by(StudyRecord.seq.desc())
     )
     for row in rows:

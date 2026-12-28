@@ -191,7 +191,7 @@ async def test_a_card_shows_only_numbers_a_recorded_run_gave(harness: Harness):
             [function_call("ask_researcher", {**question, "context": why("901 rows sit apart")},
                            call_id="made_up_why")],
             [function_call("ask_researcher", {**question, "picture": drawn(run.id, 826),
-                                              "context": why("826 rows, 82.6 tens, 3 times fewer")},
+                                              "context": why("826, 0.826 thousand, 3 times fewer")},
                            call_id="true")],
             [function_call("show_researcher", {"headline": "The prices are settled",
                                                "evidence": [{"says": "You chose to divide",
@@ -466,20 +466,6 @@ async def test_an_answer_is_never_cleared_without_a_conclusion_code_checked(harn
     assert await open_text(harness.app.state, rows[0].workspace_id) is None
 
 
-async def test_a_critic_whose_sources_do_not_settle_the_answer_says_what_is_missing(harness):
-    critic = ScriptedModel([
-        [function_call("critic_conclude", {"verdict": "insufficient", "why": "check",
-                       "text": "no document says when the length is recorded"}, call_id="c")],
-        [assistant_message("The documents do not settle it.")],
-    ])  # fmt: skip
-    async with harness.client() as client:
-        rows = await _check_with(harness, client, critic)
-    assert _payloads(rows, "critic.answer_checked") == []
-    (unsettled,) = _payloads(rows, "critic.answer_unsettled")
-    assert unsettled["text"] == "no document says when the length is recorded"
-    assert await open_text(harness.app.state, rows[0].workspace_id) is None
-
-
 async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(harness: Harness):
     question = ask("Is the call's length known before the call?", ["yes", "no"])
     async with harness.client() as client:
@@ -674,6 +660,10 @@ async def test_the_critics_turn_and_what_it_found_link_to_what_caused_them(harne
     assert (asked.kind, asked.payload["tool"]) == ("tool.started", "ask_researcher")
     (unsettled,) = [r for r in rows if r.kind == "critic.answer_unsettled"]
     assert unsettled.causation_id == turn_finished.id
+    # sources that do not settle the answer: it says what is missing, and contradicts nothing
+    assert unsettled.payload["text"] == "no document says when the length is recorded"
+    assert _payloads(rows, "critic.answer_checked") == []
+    assert await open_text(harness.app.state, rows[0].workspace_id) is None
     critic_calls = [r for r in rows if r.kind == "tool.started" and r.payload["role"] == "critic"]
     assert critic_calls and all(r.causation_id == asked.id for r in critic_calls)
 

@@ -1,17 +1,21 @@
 """Design computations on the pinned exploration rows."""
 
 import hashlib
+import io
 from uuid import UUID
 
+import pandas as pd
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_agent.sandbox import feedback
 from logos_data.objects import Look
 from logos_data.record import MemoryRecord
+from logos_dataset.rebuild import table_bytes
 from logos_dataset.runs import add_run
 from sqlalchemy import select
 
 from management.datasets.models import DatasetVersion
 from management.workspace import kinds, notebook, sandbox
+from management.workspace.data_use import use_of, withdrawn_text
 from management.workspace.design import facts, service
 from management.workspace.exposure import OPEN, scope_of
 from management.workspace.models import StudyRecord, Workspace
@@ -20,6 +24,15 @@ from management.workspace.record import CORE, Actor, append_record, parse, study
 COMPUTE = "design.compute"
 #: the first step of every notebook, kept with its code so the run can be made again
 LOADED = 'import pandas as pd\n\ndf = pd.read_parquet("exploration.parquet")'
+
+
+def rows_for(given: dict, outcomes: set[str | None]) -> dict:
+    """The rows as the plans may read them. The Data notebook attaches its own outcome even when
+    it was not asked for: where no plan of the family studies it, it is taken out."""
+    if given["outcome"] in outcomes:
+        return given
+    table = pd.read_parquet(io.BytesIO(given["table"])).drop(columns=given["outcome"])
+    return {**given, "table": table_bytes(table)}
 
 
 def toolkit(context) -> list[ToolSpec]:
@@ -56,12 +69,8 @@ def toolkit(context) -> list[ToolSpec]:
             version = d.clean_version_id
             if d.publication_id:
                 publication = await db.get(DatasetVersion, UUID(d.publication_id))
-                if (
-                    publication is None
-                    or publication.status == "withdrawn"
-                    or publication.sha256 != d.clean_sha256
-                ):
-                    raise Refused("The pinned publication was withdrawn.")
+                if use_of(publication) == "withdrawn" or publication.sha256 != d.clean_sha256:
+                    raise Refused(withdrawn_text(publication, "design"))
                 contract = (publication.source_details or {}).get("research_contract") or {}
                 version = (contract.get("clean_version") or {}).get("id")
                 if not version:
@@ -92,16 +101,15 @@ def toolkit(context) -> list[ToolSpec]:
             for c in design.data.columns
             if c.forbidden or c.measured_after_outcome
         }
+        # a plan of the family studies it: no leak on these rows
+        outcomes = {design.data.outcome for design in designs}
+        forbidden -= outcomes
         if forbidden.intersection(read):
             raise Refused("The computation reads a forbidden or post-outcome column.")
         given = await kind.rows(
             context.app_state, source.id, version, read, max(1, comparisons), actor
         )
-        # The Data notebook also attaches its own outcome, even when it was not requested.
-        if given["outcome"] in forbidden or any(
-            design.data.outcome != given["outcome"] for design in designs
-        ):
-            raise Refused("The data notebook's outcome differs from the pinned Design outcome.")
+        given = rows_for(given, outcomes)
         looks = [look for line in given["lines"] if isinstance(look := parse(line), Look)]
         if not looks or any(
             design.data.sealed is None or look.seal != design.data.sealed.id

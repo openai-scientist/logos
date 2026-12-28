@@ -881,11 +881,8 @@ async def read_critic_review(
     label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    critics = critic.critics_of(request.app.state)
-    if critics.running(workspace.id):
+    if critic.critics_of(request.app.state).running(workspace.id):
         return ok({"state": "running"})
-    if workspace.id in critics.failed:
-        return ok(await critic.state_of(request.app.state, workspace))
     async with study_reads(request.app.state, workspace.id) as reads:
         found = await critic.latest(reads, workspace)
         return ok(plain.say(found, columns=await study_columns(reads, workspace.project_id)))

@@ -23,7 +23,7 @@ from typing import Any
 from uuid import UUID
 
 from logos_agent import CellDisclosure, Refused, Result, Role, Runtime, tool
-from logos_design import Decisions, DesignError
+from logos_design import Decisions, DesignError, reviewed
 from logos_design.model import Protocol
 from logos_design.standard import standard_of
 from pydantic import ValidationError
@@ -42,8 +42,15 @@ from management.workspace.turns import (
 KIND = "design.step_review"
 #: The decisions each step's methodologist may propose a value for.
 STEP_FIELDS: dict[str, tuple[str, ...]] = {
-    "estimand": ("level", "population", "intercurrent", "outcome", "primary_metric", "groups",
-                 "exposure"),  # fmt: skip
+    "estimand": (
+        "level",
+        "population",
+        "intercurrent",
+        "outcome",
+        "primary_metric",
+        "groups",
+        "exposure",
+    ),  # fmt: skip
     "variables": ("variables", "features"),
     "rows": ("missing_mechanism",),
     "analysis": ("arms", "feature_sets"),
@@ -374,6 +381,7 @@ async def review_step(
         "independent": independent,
         "skills": review_skills,
         "plan_hash": service.dry_check.content_hash(protocol),
+        "main_sha256": reviewed.reading(protocol)["main_sha256"],
         "causes": causes,
         "finished": finished,
     }

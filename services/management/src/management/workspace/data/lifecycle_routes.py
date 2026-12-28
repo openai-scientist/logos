@@ -33,6 +33,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
+from management.infra.file_store import discard
 from management.workspace import final_review, kinds, objects, results, runs
 from management.workspace import phases as phase_service
 from management.workspace.data import code, critic, dossier, lifecycle, service, store
@@ -721,11 +722,9 @@ async def _publish_assessed(
         again=again,
     )
     if cleanup is not None:
-        cleanup.push_async_callback(lifecycle._discard, app_state.file_store, version.storage_key)
+        cleanup.push_async_callback(discard, app_state.file_store, version.storage_key)
         if part := version.source_details.get("seal_part"):
-            cleanup.push_async_callback(
-                lifecycle._discard, app_state.file_store, part["storage_key"]
-            )
+            cleanup.push_async_callback(discard, app_state.file_store, part["storage_key"])
     if restatement:
         await append_record(
             writes,
@@ -796,7 +795,7 @@ async def prepare_completion(
                 select(StudyRecord).where(
                     StudyRecord.workspace_id == held.id,
                     StudyRecord.seq > run.start_seq,
-                    StudyRecord.object_kind == lifecycle.HANDOFF,
+                    StudyRecord.object_kind == objects.DATA_HANDOFF,
                     StudyRecord.kind == "object.committed",
                 )
             )
@@ -900,7 +899,7 @@ async def publish_revision_as(
             )
             if own_run is not None:
                 await runs.finish_run(
-                    writes, held, own_run.id, status="completed", reason=None,
+                    app_state, writes, held, own_run.id, status="completed", reason=None,
                     actor_user_id=principal.user.id,
                 )  # fmt: skip
         cleanup.pop_all()
@@ -931,12 +930,18 @@ async def publication_open(app_state, db, workspace: Workspace, number: int) -> 
 async def reviewed_terms(writes, held, record, restatement: str | None):
     """The one rule every path that publishes a revision follows: an independent final review is
     complete, work changed after it is restated with a repair shown, and no open blocker stands.
-    Returns what puts the review into the contract: its findings, its state, and its
-    limitations, a review by the agent's own model among them."""
+    A review started again and failed again (``unavailable``) holds nothing: the version goes on
+    with that as its limitation. Returns what puts the review into the contract: its findings, its
+    state, and its limitations, a review by the agent's own model among them."""
     review = await critic.latest(writes, held)
-    if review is None or review["critique"]["state"] not in final_review.REVIEWED:
-        raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
-    changed = review["state"] == "stale"
+    none = review is not None and review["state"] == "unavailable"
+    if review is None or not (none or review["critique"]["state"] in final_review.REVIEWED):
+        raise APIError(
+            409, "REVIEW_REQUIRED",
+            "Complete an independent final review: verify again, which starts it",
+        )  # fmt: skip
+    # a review of the version before still speaks for what it read
+    changed = review["state"] == "stale" or (none and review["object_id"] is not None)
     findings = review["critique"].get("disagreements", [])
     final_review.require_clear(
         critic.open_blockers(review, service.purpose_of(record), include_stale=True),
@@ -944,6 +949,8 @@ async def reviewed_terms(writes, held, record, restatement: str | None):
     )
     state = review["critique"]["state"]
     limits = list(review["limitations"])
+    if none and changed:
+        limits += critic.limitations(review["critique"])
     if state == "not_independent":
         limits.append("The final review ran on the agent's own model, so it is not independent.")
 
@@ -956,8 +963,8 @@ async def reviewed_terms(writes, held, record, restatement: str | None):
             "repair_note": restatement if changed else None,
         }
         contract["limitations"].extend(
-            {"id": f"{review['object_id']}:{index}", "kind": "critique", "text": limit,
-             "columns": []}
+            {"id": f"{review['object_id'] or 'critique'}:{index}", "kind": "critique",
+             "text": limit, "columns": []}
             for index, limit in enumerate(limits)
         )  # fmt: skip
 

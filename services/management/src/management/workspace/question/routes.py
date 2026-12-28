@@ -14,7 +14,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_data.review import split_review_work
+from logos_data.review import COMPLETE, split_review_work
 from logos_question import (
     canvas,
     cards,
@@ -45,6 +45,7 @@ from logos_question.objects import (
     SearchRun,
     Sesoi,
     Stance,
+    StudyAnswer,
 )
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,7 +54,7 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import evidence, final_review, intake, runs
+from management.workspace import evidence, intake, runs
 from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
 from management.workspace.question import critic, store
@@ -186,6 +187,12 @@ class PurposeWritten(BaseModel):
     if_a: str = Field(default="", max_length=4000)
     if_b: str = Field(default="", max_length=4000)
     same_action: bool = False
+    a_when: list[StudyAnswer] = Field(
+        default=[], description="The answers of the study that lead to action A"
+    )
+    b_when: list[StudyAnswer] = Field(
+        default=[], description="The answers of the study that lead to action B"
+    )
 
 
 class Arrow(BaseModel):
@@ -289,6 +296,7 @@ async def read_progress(
                 "readiness": data.readiness,
                 "pin_status": record.pin_status,
                 "pin_reason": record.pin_reason,
+                "look_again": record.look_again,
                 "handoff": _dump(record.data_handoff) if record.data_handoff else None,
                 # the rows the data stage held out, and whether they are still unseen: a seal
                 # after a look at the outcome leaves none unseen; None where it does not say
@@ -847,7 +855,7 @@ def publish_handoff(
 ) -> Handed:
     """Use the same publication contract for the finish action and the agent's card."""
     found = phases.critique_of(record)
-    if found is None or found.state not in final_review.REVIEWED or not found.basis_sha256:
+    if found is None or found.state not in COMPLETE or not found.basis_sha256:
         raise APIError(409, "REVIEW_REQUIRED", _review_required_message(record))
     try:
         previous = phases.handed_of(record)

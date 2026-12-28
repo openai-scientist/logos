@@ -179,8 +179,9 @@ def feasibility(
 
 def unseen_rows(data: DataView | None) -> int:
     """The rows held out that no look at the outcome read: none when the seal came after a look,
-    or when the data stage's package does not say (version 1)."""
-    if data is None or data.late_seal is not False:
+    when some of them were already opened (``seal["opened"]``, under this split or another), or
+    when the data stage's package does not say (version 1)."""
+    if data is None or data.late_seal is not False or (data.seal or {}).get("opened"):
         return 0
     return data.confirmation_rows or 0
 
@@ -191,6 +192,11 @@ def _unseen(data: DataView) -> dict[str, Any]:
         return _item(
             "unseen", True, f"{unseen} unseen rows remain to confirm the hypotheses stated after "
             "looking",
+        )  # fmt: skip
+    if held and (opened := (data.seal or {}).get("opened")):
+        return _item(
+            "unseen", False, f"the {held} rows held out are not unseen: {opened}. A hypothesis "
+            "stated after looking needs new data, a replication or a split over rows nobody opened",
         )  # fmt: skip
     if held and data.late_seal is None:
         return _item(

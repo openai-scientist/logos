@@ -188,19 +188,25 @@ def test_an_outcome_is_read_without_its_declared_missing_codes(tmp_path):
     assert columns["age"].missing == 15
 
 
-def test_the_recommended_seal_can_be_made(tmp_path):
+@pytest.mark.parametrize(
+    ("blank", "method", "columns"), [(False, "by_time", ["day"]), (True, "random", [])]
+)
+def test_the_recommended_seal_can_be_made(tmp_path, blank, method, columns):
+    """A day left out makes an order no cut can follow, so none is recommended."""
     from logos_dataset.seal import decide
 
     rng = np.random.default_rng(6)
     n = 600
     days = pd.date_range("2020-01-01", periods=n, freq="D").strftime("%Y-%m-%d").to_series()
-    days.iloc[10] = ""
+    if blank:
+        days.iloc[10] = ""
     frame = pd.DataFrame({"day": days.to_numpy(), "x": rng.normal(size=n).round(3)})
     path = tmp_path / "d.csv"
     frame.to_csv(path, index=False)
     rec = check(path, MemoryRecord()).profile.recommendation
     ingested = ingest(path, MemoryRecord())
-    decide(ingested.frame, ingested.version, rec.method, rec.fraction, rec.columns)
+    made = decide(ingested.frame, ingested.version, rec.method, rec.fraction, rec.columns)
+    assert (made.method, made.columns, made.confirmation_rows) == (method, columns, n // 5)
 
 
 def test_the_same_file_and_settings_give_the_same_version_and_findings(tmp_path):

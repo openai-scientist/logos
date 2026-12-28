@@ -167,9 +167,6 @@ async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_fi
         harness.app.state.workspace_replay = lambda run: run["output"]
         before = len(await _entries(harness, s.project["id"]))
         blind = [
-            [function_call("critic_columns", {}, call_id="b1")],
-            [function_call("critic_library_findings", {}, call_id="b2")],
-            [function_call("critic_documents", {}, call_id="b3")],
             [function_call("critic_note", {
                 "name": "ma-dac-biet", "columns": ["pdays"], "evidence": [end_code],
                 "reason": "pdays uses a special code", "treatment": "turn the code into missing"},
@@ -201,7 +198,10 @@ async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_fi
     for secret in (SECRET_FINDING, SECRET_STEP, SECRET_TEXT, mine["finding"], mine["step"],
                    mine["run"].split("~")[0]):  # fmt: skip
         assert secret not in seen, secret
-    assert end_code in seen  # the library's findings it may read
+    # the columns and the library's findings open both runs: neither has a tool to ask again
+    for first in (critic.calls[0], critic.calls[len(blind)]):
+        assert end_code in str(first.input) and '"columns": {"age"' in str(first.input)
+        assert not {"critic_columns", "critic_library_findings"} & {t.name for t in first.tools}
     later = json.dumps([c.input for c in critic.calls[len(blind) :]], ensure_ascii=False,
                        default=str)  # fmt: skip
     assert mine["finding"] in later  # the comparison reads the assistant's work
@@ -481,10 +481,13 @@ async def test_the_critique_of_explore_waits_for_the_last_step_to_be_decided(har
 
 
 async def test_a_critique_that_fails_again_holds_the_study_no_more(harness: Harness, monkeypatch):
+    """Its state comes from the record: a restart forgets nothing, and the version is published
+    with the missing review as its limitation."""
+
     async def down(*args, **kwargs):
         raise ConnectionError("no model")
 
-    monkeypatch.setattr(critic_module, "critique", down)
+    monkeypatch.setattr(critic_module, "_critique", down)
     async with harness.client() as client:
         s, ws, base = await _open_lifecycle(harness, client)
         seen = []
@@ -494,9 +497,24 @@ async def test_a_critique_that_fails_again_holds_the_study_no_more(harness: Harn
             await critic_module.critics_of(harness.app.state).settle()
             progress = await _progress(client, base)
             seen.append((progress["critique"], _phase(progress)["decision"]))
+            if len(seen) == 1:
+                early = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
+                assert early.status_code == 409 and "verify again" in early.text
         # once: the verification is asked again; twice: it goes on, and the label says so
         assert seen == [("failed", "open"), ("unavailable", "complete")]
-        assert "independent review did not finish" in progress["critique_limitations"][0]
+        assert "No independent review" in progress["critique_limitations"][0]
+        harness.app.state.workspace_critics = critic_module.Critics()  # the server started again
+        assert (await _progress(client, base))["critique"] == "unavailable"
+        published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
+        assert published.status_code == 201, published.text
+        (handed,) = [
+            r
+            for r in await records(harness, ws["id"])
+            if r.object_kind == objects.DATA_HANDOFF and r.kind == "object.committed"
+        ]
+    contract = handed.payload["data"]["research_contract"]
+    assert "No independent review" in json.dumps(contract["limitations"])
+    assert contract["critic_review"]["state"] == "unavailable"
 
 
 class _LosesReplies:
@@ -660,11 +678,12 @@ async def test_the_critic_runs_code_in_its_sandbox_under_the_seal_and_its_runs_r
     early = next(r for r in rows if r.kind == "tool.finished" and r.payload["call_id"] == "early")
     assert early.payload["role"] == "critic" and early.payload["status"] == "refused"
     looks = [r for r in rows if r.object_kind == "data.look" and r.actor_label == CRITIC]
-    # the load is one look and the run that read the outcome after it is another
-    assert [x.payload["data"]["check"] for x in looks] == ["agent_sandbox", "agent_run"] * 2
+    # the columns given to both runs are one look; then each load, and the run after it
+    assert [x.payload["data"]["check"] for x in looks] == [
+        "critic_columns", *["agent_sandbox", "agent_run"] * 2]  # fmt: skip
     assert all(x.payload["data"]["rows_read"] == 320 for x in looks)
     assert found["critique"]["runs"] == [r.object_id for r in runs[1:]]
-    assert found["critique"]["looks"] == 4  # each load and the run after it
+    assert found["critique"]["looks"] == 5
 
     # the critic's first run gives the same output again in a new sandbox
     context = critic_module.WorkspaceContext(
@@ -698,15 +717,15 @@ async def test_after_the_seal_the_critic_counts_the_outcome_on_the_exploration_r
             harness,
             s,
             [
-                [function_call("critic_columns", {}, call_id="columns")],
                 [assistant_message("Blind analysis done.")],
                 [assistant_message("Comparison done.")],
             ],
         )
         await _critic_review(harness, client, s, base)
 
-    shown = json.loads(_output(critic, "columns"))
-    columns = shown.get("columns", shown)
+    opened = critic.calls[0].input
+    text = opened if isinstance(opened, str) else str(opened[0]["content"])
+    columns = json.loads(text.split("What the library read of the data:\n", 1)[1])["columns"]
     assert columns["age"]["n"] == 400
     assert columns["y"]["n"] == 320 and columns["y"]["distinct"] == 2
     rows = await records(harness, ws["id"])

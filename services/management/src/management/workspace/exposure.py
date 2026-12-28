@@ -41,7 +41,6 @@ from management.workspace.models import StudyRecord, Workspace
 OPEN, STRICT = "open", "strict"
 OPEN_LEVELS = frozenset({"public", "internal"})
 EXPOSURE = "exposure"
-TOOL_FINISHED = "tool.finished"
 #: The parts of the rows a result can rest on.
 FEATURES = "features"  # every row, the outcome kept out
 EXPLORATION = "exploration"  # the exploration rows, with the outcome, after the seal

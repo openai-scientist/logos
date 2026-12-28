@@ -12,6 +12,7 @@ from logos_execution.phases import rows
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.workspace.data_use import use_of
 from management.workspace.execution import service
 from management.workspace.execution.initiative import ASKED
 from management.workspace.models import StudyRecord, Workspace
@@ -73,9 +74,8 @@ async def data_readable(db: AsyncSession, state: service.State) -> bool | None:
 
     version = await db.get(PlatformVersion, UUID(publication))
     return (
-        version is not None
+        use_of(version) != "withdrawn"
         and version.kind == "published"
-        and version.status != "withdrawn"
         and version.sha256 == f.data["clean_sha256"]
     )
 

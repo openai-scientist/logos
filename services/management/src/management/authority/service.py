@@ -101,7 +101,6 @@ async def request_approval(
     summary: dict | None = None,
     subject_version: int | None = None,
     required_votes: int = 1,
-    notify_user_id: UUID | None = None,
 ) -> ApprovalRequest:
     """Open a request, or return the one already opened with this key. The request carries the
     version of the project's approval policy in force now."""
@@ -154,7 +153,6 @@ async def request_approval(
         actor_user_id=requested_by_user_id,
         roles=APPROVER_ROLES[kind],
         exclude_user_id=requested_by_user_id,
-        only_user_id=notify_user_id,
     )
     return request
 

@@ -52,6 +52,7 @@ def overview(h: Any, analyses: list[dict[str, Any]]) -> dict[str, Any]:
             (_from_prediction, lambda: _from_prediction(h)),
             (_from_recipes, lambda: _from_recipes(h)),
             (_from_problems, lambda: _from_problems(h)),
+            (_from_review, lambda: _from_review(h)),
         )
     ]
 
@@ -114,9 +115,9 @@ def _count(n: int, name: str) -> str:
     return f"{n:,} {name}{'' if n == 1 else 's'}"
 
 
-def _go(n: int, name: str = "column") -> str:
+def _go(n: int) -> str:
     """``1 column goes``, ``3 columns go``."""
-    return f"{_count(n, name)} {'goes' if n == 1 else 'go'}"
+    return f"{_count(n, 'column')} {'goes' if n == 1 else 'go'}"
 
 
 def _share(value: float) -> str:
@@ -816,6 +817,26 @@ def _model(found: dict, y: str, basis: list[str]) -> list[dict[str, Any]]:
                     "where": {"measure": main, "model": {">": {"field": "guess"}}}},
                    {"analysis": "plain_model", "outcome": y, "of": "columns", "count": True}],
             figure=_shown("plain_model", y),
+        )
+    ]  # fmt: skip
+
+
+def _from_review(h: Any) -> list[dict[str, Any]]:
+    """The points of the independent review that could change the answer and nobody settled: they
+    stop nothing when they break no integrity rule, so a reader meets them first."""
+    from management.workspace.data.critic import points  # it imports this Workspace's tools
+
+    review = h.critique or {}
+    left = [p for p in points(review.get("critique") or {}) if p.weighty
+            and p.outcome in (None, "confirmed")]  # fmt: skip
+    if not left:
+        return []
+    return [
+        _takeaway(
+            5, "warning", "evidence", "verify",
+            "An independent review raised what could change the answer, and nobody settled it.",
+            why=" ".join(p.text for p in left[:3]),
+            points=[{"point": p.index, "text": p.text} for p in left],
         )
     ]  # fmt: skip
 

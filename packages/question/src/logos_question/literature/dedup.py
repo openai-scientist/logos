@@ -166,12 +166,10 @@ def identify(papers: Iterable[Paper]) -> list[Paper]:
     return assign_unique_cite_keys(identified)
 
 
-def assign_unique_cite_keys(papers: list[Paper], taken: Iterable[str] = ()) -> list[Paper]:
-    """Give every paper a distinct BibTeX key (``a``, ``b`` ... suffixes on collisions).
-
-    ``taken`` are keys of papers outside this list that the new keys must not repeat."""
+def assign_unique_cite_keys(papers: list[Paper]) -> list[Paper]:
+    """Give every paper a distinct BibTeX key (``a``, ``b`` ... suffixes on collisions)."""
     used: dict[str, int] = {}
-    keys = set(taken)
+    keys: set[str] = set()
     out: list[Paper] = []
     for paper in papers:
         base = paper.derived_cite_key()

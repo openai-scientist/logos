@@ -20,11 +20,12 @@ from logos_agent import OpenDisclosure, Refused, Result, Role, Runtime, tool
 from logos_execution import page
 from logos_execution.contents import literature, papers_of, review_rounds
 
+from management.core.errors import APIError
+from management.workspace import final_review
 from management.workspace.configuration import critic_of
 from management.workspace.execution import service
 from management.workspace.execution.initiative import stage_of
 from management.workspace.models import Workspace
-from management.workspace.question.critic import _ran
 from management.workspace.record import (
     Actor,
     append_record,
@@ -176,17 +177,25 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         budget=budget_of(context),
         skills=await skill_source(app_state, workspace, actor, platform_only=True),
     )
-    status, output = await _ran(runtime, "Review the results before they are packaged.")
-    for _ in range(RETRIES):
-        # the model provider went away mid-review: what was noted stands, the review goes on
-        if status != "interrupted":
-            break
-        noted = "; ".join(f"[{p['on']}] {p['text'][:200]}" for p in points) or "nothing yet"
-        status, output = await _ran(
-            runtime,
-            "Your review was cut off by the model provider. You had noted: "
-            f"{noted}. Read the work again and note only what is left.",
-        )
+
+    async def read_through() -> tuple[str, str]:
+        ended = await final_review.ran(runtime, "Review the results before they are packaged.")
+        for _ in range(RETRIES):
+            # the model provider went away mid-review: what was noted stands, the review goes on
+            if not ended[0].startswith("interrupted"):
+                break
+            noted = "; ".join(f"[{p['on']}] {p['text'][:200]}" for p in points) or "nothing yet"
+            ended = await final_review.ran(
+                runtime,
+                "Your review was cut off by the model provider. You had noted: "
+                f"{noted}. Read the work again and note only what is left.",
+            )
+        return ended
+
+    try:
+        status, output = await final_review.limited(read_through)
+    except APIError:
+        status, output = "its time limit", ""
     if status == "done" and not read:
         status = "no reading of the work"
     with caused_by(port.finished):  # what the reviewer's turn found

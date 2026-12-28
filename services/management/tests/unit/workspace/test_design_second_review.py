@@ -4,7 +4,8 @@ had not seen the notes before, and came back to the plan it had."""
 import asyncio
 from types import SimpleNamespace as N
 
-from logos_design.critique import text_hash
+from logos_design.critique import critique_problems, text_hash
+from logos_design.model import Critique, CritiqueItem
 
 from management.workspace.design import critic, service
 
@@ -31,12 +32,14 @@ def test_a_point_the_reviewer_does_not_find_settled_is_a_limitation_unless_it_bl
     alone = service.standing_answers(_design(answers=said), {})
     assert [alone[k]["resolution"] for k in "abc"] == ["limit", "limit", "fixed"]
     assert alone["b"]["reason"] == said["b"]["reason"]  # carried, with the answer beside it
-    items = [N(id="c", source="critic", blocking=True, resolution="fixed", ref="L2")]
-    (stop,) = service.fix_problems(N(items=items), {})
+    found = Critique(plan_hash="p", items=[
+        CritiqueItem(source="critic", verdict="fix", resolution="fixed", **_note("c", True))
+    ])  # fmt: skip
+    (stop,) = critique_problems(found, required=False, checks={})
     assert stop.blocking and stop.field == "c"  # a word alone never lifts a level one point
     agreed = {k: {"resolved": True, "why": "it does"} for k in "abc"}
     assert service.standing_answers(_design(answers=said), agreed) == said
-    assert service.fix_problems(N(items=items), agreed) == []
+    assert critique_problems(found, required=False, checks=agreed) == []
 
 
 def test_a_limitation_the_reviewer_finds_gone_is_settled_until_it_is_kept_again():

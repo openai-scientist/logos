@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
-from scipy.stats import beta, binom, norm
+from scipy.stats import beta, binom
 
 LEVEL = 0.95
 POWER = 0.80
@@ -89,13 +89,6 @@ def runs_needed(rate: float, mark: float, *, below: bool = True, power: float = 
         if power_of_reading(n, rate, mark, below=below, level=level) >= power:
             return n
     return None
-
-
-def noninferiority_runs(discordance: float, margin: float = MARGIN, level: float = LEVEL,
-                        power: float = POWER) -> int:  # fmt: skip
-    """Paired runs for a true difference of zero; ``discordance`` the share of pairs that differ."""
-    z = norm.ppf(1 - (1 - level) / 2) + norm.ppf(power)
-    return math.ceil(z**2 * discordance / margin**2 - 1e-9)
 
 
 def noninferior(a: Sequence[float], b: Sequence[float], clusters: Sequence[str],

@@ -101,3 +101,14 @@ def test_a_limit_and_the_unclear_columns_are_run_by_code_in_a_comparison():
     assert one.kind == "run" and plan_of(p, one, plan)["adjust_for"] == ["age"]
     assert every.kind == "same"  # with nothing left to hold equal it is the comparison before it
     assert plan_of(p, unclear, plan)["adjust_for"] == ["age", "site", "dose"]
+
+
+def test_the_models_are_run_with_the_columns_whose_timing_is_open_and_without_them():
+    p = _protocol(with_open_timing={"features": ["balance"]},
+                  without_open_timing={"without": ["age"]})  # fmt: skip
+    p.question_type, p.features = "predict", ["age", "job"]
+    more, less = variants(p)
+    plan = {"features": ["age", "job"], "adjust_for": []}
+    assert (more.kind, more.reads) == ("run", ["balance"])
+    assert plan_of(p, more, plan)["features"] == ["age", "job", "balance"]
+    assert less.kind == "run" and plan_of(p, less, plan)["features"] == ["job"]

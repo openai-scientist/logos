@@ -335,6 +335,39 @@ async def test_a_request_waits_for_the_turn_that_runs(harness):
     assert "names a case" in str(s.model.last_call.input)
 
 
+@pytest.mark.parametrize("approve", [True, False])
+async def test_a_request_a_person_decides_before_the_assistant_hears_of_it(harness, approve):
+    """Approved, the work is still to do, so the assistant is told; rejected, it is closed."""
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("ok")]] * 20)
+        data = await workspace(client, s)
+        design = await workspace(client, s, kind="design", name="Design")
+        session = await agent_session(client, s, data["id"])
+        async with study_writes(harness.app.state, UUID(data["id"])) as db:
+            (await db.get(AgentSession, UUID(session["id"]))).status = "waiting_approval"
+        request_id = await _asked(harness, s, design, data)
+        decided = await client.post(
+            f"{s.base}/{data['id']}/requests/{request_id}/decision",
+            json={"approve": approve}, headers=s.headers,
+        )  # fmt: skip
+        assert decided.status_code == 200, decided.text
+        await settle(harness)
+        async with study_writes(harness.app.state, UUID(data["id"])) as db:
+            (await db.get(AgentSession, UUID(session["id"]))).status = "idle"
+        await turn(harness, client, s, data["id"], session["id"])
+        await settle(harness)
+        found = await records(harness, data["id"])
+        asker = await records(harness, design["id"])
+        async with study_reads(harness.app.state) as db:
+            pending = await pending_requests(db, UUID(design["id"]))
+    assert len([r for r in found if r.kind == "request.told"]) == (1 if approve else 0)
+    # the one who asked hears of a no, once, and does not wait for an answer that never comes
+    heard = [r.payload["text"] for r in asker if r.kind == "turn.started"]
+    assert len([x for x in heard if f"Your request {request_id}" in x]) == (0 if approve else 1)
+    assert len([r for r in asker if r.kind == "request.told"]) == (0 if approve else 1)
+    assert list(pending) == ([request_id] if approve else [])
+
+
 async def test_an_answer_told_late_comes_with_what_the_researcher_said_since(harness):
     """Bench run 1222-215342-eb60: Data's "no source gives the hour", told after the researcher had
     given it, took illness severity out of the main comparison again."""
@@ -468,7 +501,7 @@ def test_the_preview_and_the_hand_on_read_the_same_repairs():
                                       proposed_by="agent:q", source="agent",
                                       ceiling="describe", main=True, chosen_by="p"))  # fmt: skip
     objection = {"subject": question.id, "text": "No population.", "evidence": [question.id],
-                 "severity": "high", "blocking": True, "clear_when": "It is named."}  # fmt: skip
+                 "severity": "high", "rule": "meaning", "clear_when": "It is named."}  # fmt: skip
     review = record.append(Critique(state="done", on=[question.id], objections=[objection],
                                     basis_sha256=phases.review_basis(record)))  # fmt: skip
     record.append(question.model_copy(update={"version": 2, "population": "clients"}))

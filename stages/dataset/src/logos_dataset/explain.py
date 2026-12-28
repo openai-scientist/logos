@@ -65,10 +65,10 @@ def rows_read(part: str) -> str:
 FEW = 5
 
 
-def _of_rows(f: Finding, key: str, total: str = "n_rows") -> str:
+def _of_rows(f: Finding, key: str) -> str:
     n = f.counts.get(key)
     said = f"fewer than {FEW}" if isinstance(n, int) and 0 < n < FEW else count(n)
-    return f"{said} of {count(f.counts.get(total))} rows"
+    return f"{said} of {count(f.counts.get("n_rows"))} rows"
 
 
 def _value(f: Finding) -> float:

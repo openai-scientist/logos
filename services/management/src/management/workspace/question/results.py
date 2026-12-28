@@ -34,6 +34,7 @@ from logos_question import (
 from logos_question import handoff as core
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView
+from logos_question.design_input import EXPOSURE_ROLES, OUTCOME_ROLES
 from logos_question.independent import cohen_kappa
 from logos_question.literature import screening
 from logos_question.objects import (
@@ -710,12 +711,15 @@ def _expected_studies(h: Held) -> dict[str, Any]:
 def _objections(h: Held) -> dict[str, Any]:
     h.need("independent review", "answers to the review")
     rows = []
+    points = {p.index: p for p in phases.review_points(h.record, h.critique)} if h.critique else {}
     for n, o in enumerate(h.critique.objections if h.critique else []):
         a = h.answers.get(n)
         rows.append(
             {"index": n, "on": o.subject, "on_text": h.labels.get(o.subject), "check": o.check,
              "text": o.text,
-             "severity": o.severity, "blocking": o.blocking, "status": o.status,
+             "severity": o.severity, "blocking": n in points and points[n].blocking,
+             "weighty": n in points and points[n].weighty,
+             "asks": n in points and points[n].asks, "status": o.status,
              "by": o.by, "clear_when": o.clear_when or None,
              "answer": None if a is None else a.outcome, "answer_why": None if a is None else a.why,
              "answer_by": None if a is None else a.by,
@@ -754,12 +758,6 @@ def _considered(h: Held) -> dict[str, Any]:
     )
 
 
-#: the roles that name what a question explains or predicts, in the order they are read
-_OUTCOME_ROLES = ("outcome", "target", "y", "measure")
-#: the roles a confounder of a causal sketch points into, beside the outcome
-_EXPOSURE_ROLES = ("exposure", "x", "predictors", "group", "features")
-
-
 def _for_design(h: Held, x: Hypothesis) -> dict[str, Any]:
     """What this stage chose for the design of a hypothesis, each with the field of the stage it
     is read from (``for_design_basis``): the claim kind (the question's family), the level
@@ -774,7 +772,7 @@ def _for_design(h: Held, x: Hypothesis) -> dict[str, Any]:
     if q is not None:
         q = next((c for c in h.current if c.id == q.id), q)
     targets = {**((q.targets if q else {}) or {}), **(x.columns or {})}
-    outcome = next((targets[r] for r in _OUTCOME_ROLES if targets.get(r)), [])
+    outcome = next((targets[r] for r in OUTCOME_ROLES if targets.get(r)), [])
     t = x.test
     against = [s.label for s in t.against] if t else []
     rivals = ([*q.rivals, *q.threats] if q else []) + [
@@ -783,10 +781,10 @@ def _for_design(h: Held, x: Hypothesis) -> dict[str, Any]:
     sketch = guard.call("the causal sketch", lambda: framing.sketch(h.record, x.question), None,
                         h.failed) if q is not None else None  # fmt: skip
     edges = list(sketch.edges) if sketch is not None else []
-    exposures = {c for r in _EXPOSURE_ROLES for c in targets.get(r, [])}
+    exposures = {c for r in EXPOSURE_ROLES for c in targets.get(r, [])}
     into = lambda ends: {e.cause for e in edges if e.effect in ends}  # noqa: E731
     confounders = sorted(into(set(outcome)) & into(exposures)) if edges else []
-    role = next((r for r in _OUTCOME_ROLES if targets.get(r)), None)
+    role = next((r for r in OUTCOME_ROLES if targets.get(r)), None)
     # exploratory when stated after looking, or when the question can claim no more than an
     # exploration (its ceiling): a hypothesis never claims above its question
     ceiling = q.ceiling if q else None
@@ -1004,8 +1002,8 @@ def _t_question(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
             basis=[n("stop", h.stopped.why, "why the study stopped")],
         ))  # fmt: skip
     if h.purpose is not None:
-        leads = [f"{when}, {what.rstrip('.')}" for when, what in
-                 (("if it holds", h.purpose.if_a), ("if not", h.purpose.if_b)) if what]  # fmt: skip
+        leads = [f"{which}, {what.rstrip('.')}" for which, what in
+                 (("answer A", h.purpose.if_a), ("answer B", h.purpose.if_b)) if what]  # fmt: skip
         said = f"What the answer decides: {'; '.join(leads) or h.purpose.use.rstrip('.')}."
         out.append(_takeaway(
             4, "finding", "context", said, why=f"It serves: {h.purpose.use}",
@@ -1244,33 +1242,33 @@ def _t_synthesis(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
 
 def _t_critique(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
     out, rows = [], _of(made, "objections")
-    blocking = [r for r in rows if r["open"] and r["blocking"]]
-    unanswered = [r for r in rows if r["open"] and not r["blocking"]]
-    dismissed = [r for r in rows if r["blocking"] and r["answer"] in ("disagree", "limitation")
+    asked = [r for r in rows if r["asks"]]
+    unanswered = [r for r in rows if r["open"] and not r["asks"]]
+    dismissed = [r for r in rows if r["weighty"] and r["answer"] in ("disagree", "limitation")
                  and r["answer_by_a_person"] is False]  # fmt: skip
     cannot = [r for r in rows if r["answer"] == "confirmed" and r["needs"]]
-    if blocking:
+    if asked:
         out.append(_takeaway(
             5, "warning", "critique",
-            f"{_count(len(blocking), 'blocking objection')} of the independent review still "
-            "open: " + _some([r["text"] for r in blocking], "objections"),
-            basis=[_cell("objections", "text", open=True, blocking=True),
-                   n("blocking_open", len(blocking), "blocking objections still open")],
+            f"{_count(len(asked), 'objection')} of the independent review that could change the "
+            "answer still open: " + _some([r["text"] for r in asked], "objections"),
+            basis=[_cell("objections", "text", asks=True),
+                   n("asks_open", len(asked), "objections that could change the answer, open")],
             figure=_shown("objections"), section="limits",
         ))  # fmt: skip
     if dismissed:
         out.append(_takeaway(
             5, "warning", "critique",
             f"The assistant, not a person, set aside "
-            f"{_count(len(dismissed), 'blocking objection')} of the independent review: "
+            f"{_count(len(dismissed), 'weighty objection')} of the independent review: "
             + _some([f"{r['text']} ({r['answer']}: {r['answer_why']})" for r in dismissed],
                     "objections"),
             why="An independent check is answered by a person: the assistant's own answer does "
             "not clear what it was checked on.", section="limits", figure=_shown("objections"),
-            basis=[_cell("objections", f, blocking=True, answer_by_a_person=False)
+            basis=[_cell("objections", f, weighty=True, answer_by_a_person=False)
                    for f in ("text", "answer_why")]
             + [n("dismissed_by_assistant", len(dismissed),
-                 "blocking objections the assistant set aside")],
+                 "weighty objections the assistant set aside")],
         ))  # fmt: skip
     if cannot:
         out.append(_takeaway(

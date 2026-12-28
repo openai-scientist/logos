@@ -49,6 +49,8 @@ def test_no_row_value_leaves_in_the_answer():
     x[:8] = np.linspace(4000, 6000, 8)
     (item,) = _found(pd.DataFrame({"age": x}))
     assert set(item) == {"column", "n_beyond", "n_apart", "skew", "negative", "lopsided"}
+    assert item["n_beyond"] == 8
+    assert not {v for v in item.values() if isinstance(v, float)} & set(x.tolist())
 
 
 def test_a_tail_of_real_values_that_goes_on_to_the_rest_is_no_other_unit():

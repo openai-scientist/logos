@@ -213,19 +213,15 @@ def test_after_a_review_the_plan_is_mended_once_and_goes_straight_to_what_runs_a
     from logos_data.record import MemoryRecord
 
     record = MemoryRecord()
-    with pytest.raises(ValueError, match="in order: Estimand goes on to Analysis next"):
-        _walk(record, "decision")
     _walk(record, "analysis", "decision")
     _walk(record, "analysis", by="user:r")
-    # left only by going back: not done, so not passed over
-    with pytest.raises(ValueError, match="in order: Analysis goes on to Decision next"):
-        _walk(record, "robustness")
     _walk(record, "decision", "robustness", "dry_run", "lock")
     record.append(Limitation(id="review-1", kind="design.critique", text=""))
     _walk(record, "analysis")
-    with pytest.raises(ValueError, match="Dry run next"):  # the changed plan is not rehearsed
-        _walk(record, "lock", ready=False)
+    _walk(record, "lock", ready=False)  # the changed plan is not rehearsed: the plan says so
+    assert any("Dry run" in text for text in PLAN.carried(record))
     _walk(record, "dry_run", "lock")
+    assert not any("Dry run" in text for text in PLAN.carried(record))
     assert "nothing new came" in _walk(record, "analysis")  # told, and the move is made
     assert PLAN.current(record) == "analysis"
     _walk(record, "lock")

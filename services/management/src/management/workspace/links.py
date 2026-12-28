@@ -656,6 +656,8 @@ async def respond(
         else:
             if question_data is not None:
                 question_data["input_id"] = pins[0]
+            before = await runs.runs_of(db, target.id)
+            carries = 0 if not before else before[-1].carries_after
             run = await runs.start_run(
                 db, app_state, target, actor_user_id=actor_user_id,
                 title=f"From {source.name} Run #{data['source']['run_number']:03d}",
@@ -665,7 +667,9 @@ async def respond(
                                   "source_run_id": data["source"]["run_id"],
                                   "source_run_number": data["source"]["run_number"],
                                   "approved_by": decision["by"],
-                                  "decided_on": decision["on_version"]}},
+                                  "decided_on": decision["on_version"]},
+                         # the work before goes on: new data does not undo what was read
+                         "carries_after": before[-1].start_seq if carries is None else carries},
                 conditions=decision["conditions"],
                 question_intake=question_intake, question_data=question_data,
             )  # fmt: skip

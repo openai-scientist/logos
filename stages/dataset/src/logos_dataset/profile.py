@@ -213,15 +213,10 @@ def declared_mask(series: pd.Series, codes: list[str]) -> pd.Series:
 READ_AS = {"unit": "identifier", "time": "datetime"}
 
 
-def view_of(
-    ingested: Ingested,
-    outcome: Outcomes,
-    max_levels: int,
-    roles: dict[str, str] | None = None,
-) -> View:
+def view_of(ingested: Ingested, outcome: Outcomes, max_levels: int) -> View:
     """The view the checks read. ``outcome``: the outcome, or every column declared one (the first
     the outcome the checks read through the gate); the others are in no frame of the view."""
-    full = _full_view(ingested, outcome, max_levels, roles)
+    full = _full_view(ingested, outcome, max_levels)
     return full.without(protected_of(outcome)[1:])
 
 

@@ -64,14 +64,15 @@ def text_of(rule: Rule, conclusion: str) -> str:
 
 def comparison(
     *, sesoi: float | None, higher_is_better: bool, compared: str, reference: str,
-    groups: bool = False,
+    groups: bool = False, interval: str = "95%",
 ) -> Rule:  # fmt: skip
     better, worse = ("higher", "lower") if higher_is_better else ("lower", "higher")
     if not groups:
         better, worse = "better", "worse"
     if sesoi is None:
         text = (
-            f"{compared} is {better} than {reference} if the whole 95% interval of the difference "
+            f"{compared} is {better} than {reference} if the whole {interval} interval of the "
+            f"difference "
             f"is on the {better} side of zero, {worse} if it is on the other side; otherwise "
             "inconclusive. With no smallest difference, there is no 'meaningful' or "
             "'equivalent' conclusion."
@@ -81,7 +82,8 @@ def comparison(
             text=text,
         )  # fmt: skip
     text = (
-        f"{compared} is {better} by a meaningful amount if the 95% interval of the difference lies "
+        f"{compared} is {better} by a meaningful amount if the {interval} interval of the "
+        f"difference lies "
         f"wholly beyond {sesoi:g} on the {better} side; practically equivalent if it lies wholly "
         f"within ±{sesoi:g}; {better} with unclear size if it excludes zero but not {sesoi:g}; "
         f"{worse} if it lies wholly on the other side of zero and not wholly within ±{sesoi:g}; "
@@ -100,20 +102,20 @@ def comparison(
     )
 
 
-def precision_rule(target: float) -> Rule:
+def precision_rule(target: float, interval: str = "95%") -> Rule:
     return Rule(
         template="precision",
         target=target,
-        text=f"Estimated with the precision asked if the half-width of the 95% interval is at "
-        f"most {target:g}.",
+        text=f"Estimated with the precision asked if the half-width of the {interval} interval is "
+        f"at most {target:g}.",
     )
 
 
-def estimate_rule() -> Rule:
+def estimate_rule(interval: str = "95%") -> Rule:
     return Rule(
         template="estimate",
-        text="The estimate is reported with its 95% interval. No precision was asked for and "
-        "nothing is compared, so no conclusion is drawn from it.",
+        text=f"The estimate is reported with its {interval} interval. No precision was asked for "
+        "and nothing is compared, so no conclusion is drawn from it.",
     )
 
 

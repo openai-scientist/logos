@@ -20,7 +20,6 @@ __all__ = [
     "DATA_INTELLIGENCE",
     "DESIGN",
     "FIGURES",
-    "LEDGER",
     "PROTOCOL",
     "PROVENANCE",
     "QUALITY",
@@ -55,10 +54,6 @@ SECTION_OWNERS = {
     RESEARCH_TREE: "execution",
     QUALITY: "execution",
 }
-
-#: The key of ``built_from`` that names the decisions a section was built on.
-LEDGER = "ledger"
-
 
 def section_hash(content: Any) -> str:
     """The sha256 of the canonical JSON of a section's content."""

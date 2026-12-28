@@ -824,7 +824,7 @@ def _events(folder: Path) -> list[Json]:
     return [json.loads(t) for t in path.read_text(encoding="utf-8").splitlines() if t]
 
 
-def end_to_end(run_id: str, folder: Path, run: Json, events: list[Json]) -> Json:
+def end_to_end(run_id: str, run: Json, events: list[Json]) -> Json:
     """The journey of one run: its Workspaces and phases in time, where the time went, and what
     each phase cost."""
     spaces = [
@@ -1805,7 +1805,7 @@ def build(name: str, batch_file: Path | None = None) -> Json:
         runs_kind = PRIMARY if role.get("role") == PRIMARY else EXTRA
         for said in case_limits(run):
             told[said].add(folder.name)
-        events = _events(folder)
+        events = latency.read(folder)
         timed.append((folder.name, run | {"platform": version}, events, kind_of(run),
                       _rows_of(run)))  # fmt: skip
         setup = setup_of(run)
@@ -1848,7 +1848,7 @@ def build(name: str, batch_file: Path | None = None) -> Json:
             # pair is read beside the LOGOS run it names
             pairs.append(_pair(folder.name, run, scored, partner_of.get(folder.name), versions))
         elif kind_of(run) == "end to end":
-            journeys.append(end_to_end(folder.name, folder, run, events))
+            journeys.append(end_to_end(folder.name, run, events))
         mine = grade(folder, run, scored, events) if arm != PLAIN else []
         # the Question criteria frozen for the small batch, beside today's (both reported)
         frozen = grade(folder, run, first_scored, events, quality.FROZEN) if arm != PLAIN else []

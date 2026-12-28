@@ -10,9 +10,14 @@ from uuid import UUID
 
 import pandas as pd
 import pytest
+from logos_design.ceiling import seen
+from logos_design.model import DataFacts, Sealed
 
 from management.datasets.models import DatasetVersion
 from management.workspace.data.jobs import jobs_of
+from management.workspace.design.facts import with_current_exposure
+from management.workspace.opened import rows_opened
+from management.workspace.question.store import with_openings
 from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
@@ -51,41 +56,45 @@ P_CODE = (
 )
 
 
+async def _published(harness, client, s, method: str, fraction: float, version_id=None):
+    """A data Workspace that sealed the clinic rows and published: its version and its handoff."""
+    data = await workspace(client, s)
+    base = f"{s.base}/{data['id']}/data"
+    if version_id is None:
+        up = await upload_dataset(
+            client, s.session, s.project["id"], content=clinic_csv(), filename="clinic.csv"
+        )
+        assert up.status_code == 201, up.text
+        version_id = await intake_of(client, s, up.json()["data"])
+    await open_data(client, s, data, version_id, outcome="no_show", purpose="explore")
+    checks = await client.post(
+        f"{base}/checks", json={"dataset_version_id": version_id}, headers=s.headers
+    )
+    await _job(harness, client, base, checks)
+    sealed = await client.post(
+        f"{base}/seal", json={"method": method, "fraction": fraction}, headers=s.headers
+    )
+    made = await _job(harness, client, base, sealed)
+    assert made["seal"]["confirmation_rows"] == round(ROWS * fraction)
+    await jobs_of(harness.app.state).run(harness.app.state, UUID(data["id"]), _meanings, AGENT)
+    await verify(harness, client, s, base)
+    published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
+    assert published.status_code == 201, published.text
+    (handoff,) = [r for r in await records(harness, data["id"]) if r.object_kind == "data.handoff"]
+    return published.json()["data"], handoff, version_id
+
+
 async def _sealed_setup(harness: Harness, client):
     """A data Workspace that sealed a fifth of the clinic rows and published, an Explore
     Workspace pinning the version, and a question Workspace."""
     s = await study(harness, client)
 
     async def build():
-        data = await workspace(client, s)
-        base = f"{s.base}/{data['id']}/data"
-        up = await upload_dataset(
-            client, s.session, s.project["id"], content=clinic_csv(), filename="clinic.csv"
-        )
-        assert up.status_code == 201, up.text
-        version_id = await intake_of(client, s, up.json()["data"])
-        await open_data(client, s, data, version_id, outcome="no_show", purpose="explore")
-        checks = await client.post(
-            f"{base}/checks", json={"dataset_version_id": version_id}, headers=s.headers
-        )
-        await _job(harness, client, base, checks)
-        sealed = await client.post(
-            f"{base}/seal", json={"method": "random", "fraction": 0.2}, headers=s.headers
-        )
-        assert (await _job(harness, client, base, sealed))["seal"][
-            "confirmation_rows"
-        ] == CONFIRMATION
-        await jobs_of(harness.app.state).run(harness.app.state, UUID(data["id"]), _meanings, AGENT)
-        await verify(harness, client, s, base)
-        published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
-        assert published.status_code == 201, published.text
-        (handoff,) = [
-            r for r in await records(harness, data["id"]) if r.object_kind == "data.handoff"
-        ]
+        version, handoff, _ = await _published(harness, client, s, "random", 0.2)
         explore = await workspace(client, s, kind="explore", name="Explore")
         pinned = await _pin(client, s, explore, handoff.object_id)
         question = await workspace(client, s, kind="question", name="Hypothesis")
-        return explore, pinned, question, published.json()["data"]
+        return explore, pinned, question, version
 
     explore, pinned, question, version = await harness.remembered(
         client, ("sealed_explore",), build
@@ -162,6 +171,59 @@ async def test_the_confirmation_part_opens_only_with_a_reason_and_stays_open(har
     assert record.payload["reason"] == reason
     assert cell["part"] == "all_opened" and cell["rows_read"] == ROWS
     assert _rows_sent(sent[-1]) == ROWS
+
+
+async def test_rows_opened_under_one_split_are_seen_under_another(harness: Harness):
+    """The clinic table split three ways; only the first split is opened."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        first, handoff, table = await _published(harness, client, s, "random", 0.2)
+        wider, _, _ = await _published(harness, client, s, "random", 0.3, table)
+        last, _, _ = await _published(harness, client, s, "tail_by_order", 0.2, table)
+        masks, seals = [], []
+        for version in (first, wider, last):
+            async with harness.factory() as db:
+                part = (await db.get(DatasetVersion, UUID(version["id"]))).source_details[
+                    "seal_part"
+                ]
+            file = harness.app.state.file_store.open(part["storage_key"])
+            raw = b"".join([chunk async for chunk in file])
+            masks.append(pd.read_parquet(io.BytesIO(raw))["confirmation"])
+            seals.append(part["seal_id"])
+        project = UUID(s.project["id"])
+        facts = [
+            DataFacts(
+                handoff_schema_version="1.3", workspace_id="ws", data_version_id="dv",
+                clean_version_id="cv", clean_sha256="a" * 64, rows=ROWS, columns=[],
+                outcome="no_show", outcome_kind="binary",
+                readiness="confirmation", published=True,
+                sealed=Sealed(id=seal, method="random", rows=int(mask.sum())),
+            )
+            for seal, mask in zip(seals, masks, strict=True)
+        ]  # fmt: skip
+        async with harness.factory() as db:
+            before = [await with_current_exposure(db, project, f) for f in facts]
+        explore = await workspace(client, s, kind="explore", name="Explore")
+        pinned = await _pin(client, s, explore, handoff.object_id)
+        opened = await client.post(
+            f"{s.base}/{explore['id']}/explore/inputs/{pinned['id']}/open-confirmation",
+            json={"reason": "Too few east clinic visits to see the wait."}, headers=s.headers,
+        )  # fmt: skip
+        assert opened.status_code == 201, opened.text
+        async with harness.factory() as db:
+            after = [await with_current_exposure(db, project, f) for f in facts]
+            question = [await with_openings(db, project, {"seal": {"id": x}}) for x in seals]
+            counts = [await rows_opened(db, project, x) for x in seals]
+
+    assert [f.sealed.spent for f in before] == [False] * 3
+    assert [f.sealed.spent for f in after] == [True] * 3
+    # counted on the parts themselves, row by row
+    shared = [int((masks[0] & m).sum()) for m in masks]
+    assert shared[1] == 60 and 0 < shared[2] < 60
+    assert counts[0].same_split and [c.rows for c in counts[1:]] == shared[1:]
+    for fact, asked, n in zip(after[1:], question[1:], shared[1:], strict=True):
+        said = f"{n} of these rows were opened under another split of the same data"
+        assert asked["seal"]["opened"] == said and said in seen(fact)
 
 
 async def test_a_nomination_carries_the_looks_and_the_fdr_correction_through_a_link(

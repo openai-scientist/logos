@@ -126,6 +126,16 @@ def cleaning(record: WorkspaceRecord) -> Cleaning:
     )
 
 
+def read_from(record: WorkspaceRecord, version_id: str, outcome: str | None, name: str) -> None:
+    """From the next revision on, an opened Workspace reads ``version_id``, taken in now. The
+    steps made for the version before were made for its table: they stay with it."""
+    record.opened_from = version_id
+    record.outcome = outcome
+    record.parent_table = None
+    record.steps = []
+    record.change = f"reads {name}, taken in now; the steps made before stay with the table before"
+
+
 def _revising(record: WorkspaceRecord) -> Cleaning:
     """The cleaning a change of the steps runs on: the table of the version the Workspace was
     opened from (its layer 1 kept in the core record the first time, with no check run)."""
@@ -1166,15 +1176,13 @@ def progress(
     return copy.deepcopy(
         record.derived(
             "progress",
-            lambda: record.read(lambda: _progress(record, published, critique)),
+            lambda: record.read(lambda: _progress(record, critique)),
             key=(published, json.dumps(critique, sort_keys=True, default=str)),
         )
     )
 
 
-def _progress(
-    record: WorkspaceRecord, published: bool, critique: dict[str, Any] | None
-) -> dict[str, Any]:
+def _progress(record: WorkspaceRecord, critique: dict[str, Any] | None) -> dict[str, Any]:
     state = None if critique is None else critique["state"]
     work = _work_or_none(record)
     if work is None:

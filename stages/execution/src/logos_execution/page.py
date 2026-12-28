@@ -13,6 +13,9 @@ from typing import Any
 
 from logos_design.parts import UNADJUSTED
 
+from logos_execution.forks import apart, contradicts, is_check
+from logos_execution.words import Scale, number, range_of, verdict
+
 TIMING = "Nobody said for sure when this was measured; it is taken as known before the outcome: {}"
 FIGURE = "figures/first-page{}.svg"
 #: limits of the plan the page says another way: how little few rows show is beside the number, and
@@ -20,35 +23,12 @@ FIGURE = "figures/first-page{}.svg"
 SAID_APART = ("Expected half-width", "Not met for a confirmation:")
 UNFIXED = ("Known weakness:", "Asked to be fixed and left as it is:")  # and as older plans say it
 MODELLED = ("comparison", "stability")
-#: the answer to what the hypothesis said, second to the finding itself
-VERDICT = {
-    "yes": "The result fits it.",
-    "more_unclear_size": "The result is on the side it said, but the size is not settled.",
-    "no": "The result goes against it.",
-    "inconclusive": "The data do not settle it.",
-    "not_answerable": "No result answers it.",
-}
-#: how far an answer goes, by its level: said the same on this page and in the appendix
-STRENGTH = {
-    "confirmation": "the final check, on rows not used before",
-    "exploration": "a lead, not a confirmed result",
-}
 NEXT = {
     "confirm_on_sealed": "make the final check on the rows kept aside",
     "more_data": "collect more rows",
     "ask_when_it_holds": "ask when the difference holds, as it changes between parts of the data",
     "fewer_comparisons": "test fewer comparisons at once",
 }
-
-
-def number(x: float) -> str:
-    """A number as a person says it: 1,491; 22.5; 0.034."""
-    size = abs(x)
-    if size >= 100 or x == 0:
-        return f"{x:,.0f}"
-    if size >= 1:
-        return f"{x:,.1f}".removesuffix(".0")
-    return f"{x:.2g}" if size >= 0.0001 else f"{x:.0e}"
 
 
 def _sentence(text: str, most: int = 260) -> str:
@@ -60,40 +40,13 @@ def _sentence(text: str, most: int = 260) -> str:
     return cut[: ends[-1]].strip() if ends else cut.rsplit(" ", 1)[0] + "…"
 
 
-class _Scale:
-    """How a design's numbers are said: the unit its outcome was recorded in, percentage points
-    for a share, and the sign as compared (a rule where lower is better reads it turned round)."""
-
-    def __init__(self, design: dict[str, Any], data: dict[str, Any]) -> None:
-        said = design.get("estimand") or {}
-        self.share = said.get("measure") == "risk_difference"
-        self.outcome = design.get("outcome") or data.get("outcome") or "the outcome"
-        known = {m.get("column"): m for m in data.get("dictionary") or []}
-        unit = (known.get(self.outcome) or {}).get("unit")
-        means = said.get("measure") == "mean_difference"
-        self.unit = " percentage points" if self.share else f" {unit}" if unit and means else ""
-        self.positive = data.get("positive_class")
-        self.times = 100.0 if self.share else 1.0
-        self.turn = 1 if (design.get("rule") or {}).get("higher_is_better", True) else -1
-
-    def of(self, r: dict[str, Any]) -> tuple[float, float, float] | None:
-        if any(r.get(k) is None for k in ("estimate", "low", "high")):
-            return None
-        found = [float(r[k]) * self.times * self.turn for k in ("estimate", "low", "high")]
-        if self.share:  # a hundredth of a point is as fine as a person reads
-            found = [round(x, 2) + 0.0 for x in found]
-        return found[0], min(found[1:]), max(found[1:])
-
-    def say(self, x: float) -> str:
-        return f"{number(x)}{self.unit}"
-
-
-def _waves(bend: dict) -> bool:
+def _waves(r: dict) -> bool:
     """A relation that is no straight line, and that two straight parts do not describe."""
-    return not bend.get("clear") and (bend.get("curve_p") or 1) < 0.05
+    bend = r.get("bend") or {}
+    return not bend.get("clear") and (bend.get("curve_p") or 1) < r.get("alpha", 0.05)
 
 
-def _change(design: dict, r: dict, s: _Scale) -> str:
+def _change(design: dict, r: dict, s: Scale) -> str:
     """What goes with a step more of an amount: "Each extra hour of study goes with 0.12 points
     more grade"; where the relation clearly bends, each part before the one line."""
     amount = design["exposure"]
@@ -108,16 +61,16 @@ def _change(design: dict, r: dict, s: _Scale) -> str:
         else:
             said = f"{s.say(abs(at))} {'more' if at >= 0 else 'less'} {s.outcome}"
         if low <= 0 <= high:
-            flat = "" if _waves(bend) else ", so there may be no relation at all"
-            return f"{said} (95% range: {number(-low)} less to {number(high)} more{flat})"
+            flat = "" if _waves(r) else ", so there may be no relation at all"
+            return f"{said} ({range_of(r)}: {number(-low)} less to {number(high)} more{flat})"
         ends = sorted((abs(low), abs(high)))
-        return f"{said} (95% range: {number(ends[0])} to {number(ends[1])})"
+        return f"{said} ({range_of(r)}: {number(ends[0])} to {number(ends[1])})"
 
     held = design.get("adjust_for")
     alike = f" among rows alike in {', '.join(held)}" if held else ""
     bend = r.get("bend") or {}
     whole = goes(*s.of(r))  # type: ignore[misc]
-    if _waves(bend):
+    if _waves(r):
         return (
             f"The relation is not a straight line: how {s.outcome} changes is not the same all "
             f"along {amount['column']}. As one line, {amount['more']} goes with {whole}{alike}, "
@@ -134,7 +87,7 @@ def _change(design: dict, r: dict, s: _Scale) -> str:
     )
 
 
-def _finding(design: dict, r: dict, s: _Scale) -> str:
+def _finding(design: dict, r: dict, s: Scale) -> str:
     at, low, high = s.of(r)  # type: ignore[misc]
     if design.get("exposure"):
         return _change(design, r, s)
@@ -144,10 +97,11 @@ def _finding(design: dict, r: dict, s: _Scale) -> str:
         if r.get("compared") and r.get("reference"):
             models = {c["id"]: c["model"].replace("_", " ") for c in design.get("configs") or []}
             a, b = (models.get(r[k], r[k]) for k in ("compared", "reference"))
-            name = f"the difference in {name} between {a} and {b} ({a} minus {b})"
+            better = "; lower is better" * s.lower_is_better
+            name = f"the difference in {name} between {a} and {b} ({a} minus {b}{better})"
         return (
             f"{name[0].upper()}{name[1:]} is {s.say(at)} "
-            f"(95% range: {number(low)} to {number(high)})."
+            f"({range_of(r)}: {number(low)} to {number(high)})."
         )
     a, b = groups["a_label"], groups["b_label"]
     what = (
@@ -159,14 +113,11 @@ def _finding(design: dict, r: dict, s: _Scale) -> str:
         some = ", ".join(held[:4]) + (f" and {len(held) - 4} more columns" if held[4:] else "")
         out += f", when rows alike in {some} are compared"
 
-    def side(x: float) -> str:
-        return f"{number(abs(x))} {'higher' if x >= 0 else 'lower'}"
-
-    out += f". The 95% range runs from {side(low)} to {side(high)}"
+    out += f". The {range_of(r)} runs from {_ends(low, high)}"
     return out + (", so there may be no difference at all." if low <= 0 <= high else ".")
 
 
-def _against_size(design: dict, r: dict, s: _Scale) -> str:
+def _against_size(design: dict, r: dict, s: Scale) -> str:
     size = (design.get("rule") or {}).get("smallest_difference")
     if not size:
         return "No size that matters was set, so the result says nothing on whether it is large."
@@ -184,27 +135,13 @@ def _against_size(design: dict, r: dict, s: _Scale) -> str:
     return out + "Whether the difference reaches that size is not settled."
 
 
-def verdict(a: dict, size: float | None, bends: list[dict]) -> str:
-    """The answer to what the hypothesis said: one sentence, the same wherever it is printed."""
-    said = VERDICT[a["answer"]]
-    found = [r for r in a["results"] if "estimate" in r]
-    if a["answer"] == "no" and size and found and all(
-        max(abs(r["low"]), abs(r["high"])) < size for r in found
-    ):  # fmt: skip
-        # "goes against it" beside a range above zero reads as a contradiction
-        return "The difference, if there is one, is smaller than the size that matters."
-    if any(b["below"][0] * b["above"][0] < 0 for b in bends):
-        return "That can hold in one part only: the two parts go opposite ways."
-    return said + (" That is read on the one line; the parts say more." if bends else "")
-
-
 def _plan_part(design: dict) -> str:
     """The rows the plan's own chance (``diagnosis``) speaks of."""
     sealed = (design.get("ceiling") or {}).get("basis") == "sealed_part"
     return "sealed" if design.get("level") == "confirmation" and sealed else "development"
 
 
-def _few(design: dict, r: dict, s: _Scale) -> str | None:
+def _few(design: dict, r: dict, s: Scale) -> str | None:
     """What few rows do to this number, beside it: read from the plan's own chance of seeing the
     size that matters, never from a count of rows. Nothing where the range settles the size."""
     size = (design.get("rule") or {}).get("smallest_difference")
@@ -237,19 +174,33 @@ def _few(design: dict, r: dict, s: _Scale) -> str | None:
     )
 
 
-def _short(design: dict, n: tuple[float, float, float], s: _Scale) -> str:
+def _side(x: float) -> str:
+    return "higher" if x >= 0 else "lower"
+
+
+def _ends(low: float, high: float) -> str:
+    return " to ".join(f"{number(abs(x))} {_side(x)}" for x in (low, high))
+
+
+def _short(design: dict, n: tuple[float, float, float], s: Scale) -> str:
     """A number and its range in the words of the finding: which side, never a sign."""
     if not design.get("groups"):
         return f"{s.say(n[0])} ({number(n[1])} to {number(n[2])})"
 
-    def side(x: float) -> str:
-        return "higher" if x >= 0 else "lower"
-
-    low, high = (f"{number(abs(x))} {side(x)}" for x in n[1:])
-    return f"{s.say(abs(n[0]))} {side(n[0])} ({low} to {high})"
+    return f"{s.say(abs(n[0]))} {_side(n[0])} ({_ends(n[1], n[2])})"
 
 
-def _first_look(found: dict, design: dict, r: dict, s: _Scale) -> str | None:
+def _together(design: dict, r: dict, s: Scale) -> str:
+    """The range widened for all the results read together, which the answer is read on."""
+    wide = r.get("together")
+    if not wide:
+        return ""
+    low, high = wide["low"] * s.times, wide["high"] * s.times
+    ends = _ends(low, high) if design.get("groups") else f"{number(low)} to {number(high)}"
+    return f" The range wide enough for all of them ({range_of(wide)}) runs from {ends}."
+
+
+def _first_look(found: dict, design: dict, r: dict, s: Scale) -> str | None:
     """Beside a final check: what the first look gave, and why the two ranges differ in width.
     Two looks that contradict each other are said by ``_odd``."""
     first = next((x for x in found["results"] if x["design"] == r["design"]
@@ -257,7 +208,7 @@ def _first_look(found: dict, design: dict, r: dict, s: _Scale) -> str | None:
     if r["part"] != "sealed" or r["kind"] in MODELLED or first is None or not s.of(first):
         return None
     (_, low, high), (was, a, b) = s.of(r), s.of(first)  # type: ignore[misc]
-    if low > b or high < a:
+    if apart((low, high), (a, b)):
         return None
     rows = _rows(found, design)
     n, m = rows.get("sealed"), rows.get("development")
@@ -282,6 +233,9 @@ REHEARSED = {
     "drawn_again": "its own values drawn again",
     "rows_alike": "no difference to find, and neighbouring rows alike",
     "groups_differ": "no difference to find, and groups unlike on the columns held equal",
+    "own_spread": "no relation to find, and a spread that goes with the amount as in these rows",
+    "finer_pattern": "no difference to find, and an outcome that goes up and down with a column "
+    "held equal, as the groups do",
 }
 
 
@@ -326,7 +280,8 @@ def _doubts(run: dict, design: dict) -> list[str]:
         out.append(
             "**The range below is likely too narrow.** Tried before the result on "
             f"{REHEARSED[worst['case']]}, this method's range missed the truth in "
-            f"{worst['missed']:.0%} of {worst['draws']} tries; 5% is meant."
+            f"{worst['missed']:.0%} of {worst['draws']} tries; "
+            f"{100 * worst.get('meant', 0.05):.4g}% is meant."
         )
     return out
 
@@ -338,7 +293,7 @@ def _rows(found: dict, design: dict) -> dict[str, int | None]:
     }  # fmt: skip
 
 
-def _odd(found: dict, design: dict, s: _Scale) -> list[str]:
+def _odd(found: dict, design: dict, s: Scale) -> list[str]:
     """Where the first look and the final check disagree in a way more rows would not explain."""
     parts = {
         (r["part"], r["result"]): r for r in found["results"]
@@ -351,7 +306,7 @@ def _odd(found: dict, design: dict, s: _Scale) -> list[str]:
         if part != "sealed" or first is None:
             continue
         (at, low, high), (was, a, b) = s.of(last), s.of(first)  # type: ignore[misc]
-        if low > b or high < a:
+        if apart((low, high), (a, b)):
             out.append(
                 f"**The two looks disagree.** The first look gave a difference of {s.say(was)} "
                 f"({number(a)} to {number(b)}), the final check {s.say(at)} "
@@ -368,7 +323,7 @@ def _odd(found: dict, design: dict, s: _Scale) -> list[str]:
     return out
 
 
-def _sure(found: dict, a: dict, design: dict, s: _Scale) -> list[str]:
+def _sure(found: dict, a: dict, design: dict, s: Scale) -> list[str]:
     rows = _rows(found, design)
     kept = (found["data"].get("sealed") or {}).get("rows")
     n = rows.get(a["part"])
@@ -384,6 +339,11 @@ def _sure(found: dict, a: dict, design: dict, s: _Scale) -> list[str]:
         )
     elif a["level"] == "not_usable":
         out.append("The result cannot be used: the run did not pass its checks.")
+    elif a["part"] == "sealed":
+        out.append(
+            f"This was read on the {f'{n:,} ' if n else ''}rows kept aside, by a plan fixed before "
+            f"the result. It is still a lead, not a confirmed result. {' '.join(a['reasons'])}"
+        )
     elif any("estimate" in r for r in a["results"]):
         out.append(
             f"This is a first look{f' at {n:,} rows' if n else ''}. It is a lead, not a "
@@ -403,10 +363,11 @@ def _sure(found: dict, a: dict, design: dict, s: _Scale) -> list[str]:
         if any((r.get("bend") or {}).get("clear") for r in found["results"]
                if (r["design"], r["part"]) == (a["design"], a["part"])):  # fmt: skip
             out.append("That is the one line: the two parts where it bends were computed once.")
-    elif second.get("state") == "unproven" and "units" in second:
+    elif second.get("state") == "unproven":
+        rows = "counted the same rows; it does " if "units" in second else "does "
         out.append(
-            "A second computation, written apart from the first, counted the same rows; it does "
-            f"not compute this result a second time: {second['why']}."
+            f"A second computation, written apart from the first, {rows}not compute this result a "
+            f"second time: {second['why']}."
         )
     if counted := _count(run):
         out.append(counted)
@@ -424,7 +385,9 @@ def _sure(found: dict, a: dict, design: dict, s: _Scale) -> list[str]:
     )  # fmt: skip
     out += _odd(found, design, s)
     beside = _checks(found, a["design"])
-    held = [f for f in beside if f.get("holds") is not None]
+    held = [f for f in beside if f.get("holds") is not None and is_check(f["analysis"])]
+    if not held and second.get("state") != "match" and a["results"]:
+        out.append("No other calculation has checked this number yet.")
     if held:
         other = [f for f in held if not f["holds"]]
         out.append(
@@ -444,9 +407,9 @@ def _sure(found: dict, a: dict, design: dict, s: _Scale) -> list[str]:
         )  # fmt: skip
     out += _missing(found, a, design)
     if amount := design.get("exposure"):
-        bend = next((r["bend"] for r in found["results"] if r["design"] == design["design"]
+        bent = next((r for r in found["results"] if r["design"] == design["design"]
                      and r["part"] == a["part"] and r.get("bend")), None)  # fmt: skip
-        if bend and not bend["clear"] and not _waves(bend):
+        if bent and not (bend := bent["bend"])["clear"] and not _waves(bent):
             out.append(
                 f"No curve was found in the relation, over the middle 95% of {amount['column']}."
                 if bend.get("curve_p") is not None
@@ -459,7 +422,12 @@ def _sure(found: dict, a: dict, design: dict, s: _Scale) -> list[str]:
             "may differ in other ways too."
             + (f" How the amounts came about, as told: “{_sentence(how)}”" if how else "")
         )
-    if design.get("groups"):
+    if design.get("groups") and (design.get("estimand") or {}).get("claim") == "causal":
+        out.append(
+            "The groups were assigned at random, so a clear difference can be read as their "
+            "effect, as far as the assignment was kept and few outcomes are missing."
+        )
+    elif design.get("groups"):
         how = design.get("assignment") or ""
         out.append(
             "This compares groups as they were. It shows a cause only if a random draw formed "
@@ -468,6 +436,33 @@ def _sure(found: dict, a: dict, design: dict, s: _Scale) -> list[str]:
                else "No draw is recorded, so read it as an association.")
         )  # fmt: skip
     return out
+
+
+def _unsteady(found: dict, a: dict, design: dict) -> str | None:
+    """Beside the number: that planned checks speak against it, whatever the level."""
+    mains = {(r["part"], r["result"]): r for r in found["results"]
+             if r["design"] == design["design"]}  # fmt: skip
+    ran = [
+        (f, m) for f in _checks(found, design["design"])
+        if f.get("holds") is not None and f.get("estimate") is not None
+        and is_check(f["analysis"])
+        and (m := mains.get((f.get("part"), f.get("result")))) and m.get("estimate") is not None
+    ]  # fmt: skip
+    against = [
+        f for f, m in ran
+        if contradicts(f.get("conclusion"), (f["low"], f["high"]), m.get("conclusion"),
+                       m["estimate"])
+    ]  # fmt: skip
+    if not against or a["answer"] == "not_answerable":
+        return None
+    change = {f["id"]: f.get("change") for f in design.get("forks") or []}
+    what = list(dict.fromkeys(c for f in against if (c := change.get(f.get("analysis")))))
+    more = f" (and {len(what) - 3} more)" if what[3:] else ""
+    return (
+        f"**This answer is not steady.** {len(against)} of the {len(ran)} planned checks that ran "
+        "contradict it, so do not rest a decision on this number alone."
+        + (f" What they changed: {' '.join(what[:3])}{more}" if what else "")
+    )
 
 
 def _missing(found: dict, a: dict, design: dict) -> list[str]:
@@ -592,19 +587,40 @@ def _next(found: dict, answers: list[dict]) -> list[str]:
     return out
 
 
+def _actions(found: dict, answers: list[dict]) -> list[str]:
+    """What the person said each answer would lead to: the one they tied to the answers given,
+    or both, when they tied none of them to it."""
+    told = (found.get("question") or {}).get("purpose") or {}
+    if not answers or told.get("if_a") == told.get("if_b"):  # no action that turns on the answer
+        return []
+    tied = [k for k in ("a", "b") if told.get(f"if_{k}")
+            and all(a["answer"] in (told.get(f"{k}_when") or []) for a in answers)]  # fmt: skip
+    if len(tied) == 1:
+        return [f"For this answer, as you said before the result: {told[f'if_{tied[0]}']}"]
+    why = (
+        "None of what you said before the result is tied to this answer alone"
+        if told.get("a_when") or told.get("b_when")
+        else "Before the result, nobody said which answer leads to which"
+    )
+    return [f"{why}, so the choice is yours:", ""] + [
+        f"- {told[k]}" for k in ("if_a", "if_b") if told.get(k)
+    ]
+
+
 def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
     """The page as Markdown, without the title, and its figures by path."""
     designs = {d["design"]: d for d in found["designs"]}
     q = (found.get("question") or {}).get("question")
     out: list[str] = []
     files: dict[str, bytes] = {}
+    said: dict[str, str] = {}
     if isinstance(q, dict) and q.get("text"):
         out += [f"**The question.** {q['text']}", ""]
     results = {r["key"]: r for r in found["results"]}
     answers = found["answers"]
     for i, a in enumerate(answers, start=1):
         design = designs[a["design"]]
-        s = _Scale(design, found["data"])
+        s = Scale(design, found["data"])
         which = f" ({i} of {len(answers)})" if answers[1:] else ""
         out += [f"## What was found{which}", ""]
         out += [x for d in _doubts(_run(found, a), design) for x in (d, "")]
@@ -618,15 +634,18 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
                 against = f"As one line: {against[:1].lower()}{against[1:]}"
             out += [f"**{_finding(design, r, s)}** {against}", ""]
             beside = (_few(design, r, s), _first_look(found, design, r, s))
-            out += [x for said in beside if said for x in (said, "")]
+            out += [x for note in beside if note for x in (note, "")]
             if (r.get("read_with") or []) and r.get("rule_says"):
                 out += [f"Read together with {len(r['read_with'])} other results, the rule fixed "
-                        f"before says: {r['rule_says']}.", ""]  # fmt: skip
+                        f"before says: {r['rule_says']}.{_together(design, r, s)}", ""]  # fmt: skip
         if not read:
             why = a.get("why_no_result") or a.get("no_final_check") or "no run gave a number."
             out += [f"**No number came out, so the question stays open.** {_sentence(why)}", ""]
-        said = verdict(a, (design.get("rule") or {}).get("smallest_difference"), bends)
-        out += [f"The hypothesis said: “{design['question']}” {said}", ""]
+        if steady := _unsteady(found, a, design):
+            out += [steady, ""]
+        size = (design.get("rule") or {}).get("smallest_difference")
+        said[a["design"]] = verdict({**a, "size_that_matters": size}, bends)
+        out += [f"The hypothesis said: “{design['question']}” {said[a['design']]}", ""]
         out += [f"## How sure this is{which}", ""]
         for line in _sure(found, a, design, s):
             tight = line.startswith("- ") and out[-1] == "" and out[-2].startswith("- ")
@@ -640,7 +659,19 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
         out += ["## What could change this answer", "", *limits, ""]
     out += ["## The researcher's own conclusion", ""]
     theirs = found.get("conclusions") or {}
-    out += [x for text in theirs.values() for x in (text, "")] or ["Not written yet.", ""]
+    for member, text in theirs.items():
+        out += [text, ""]
+        for a in answers:
+            if a.get("member") == member:
+                level = "a confirmed result" if a["level"] == "confirmation" else "a lead"
+                out += [f"Beside these words, what the results say: {said[a["design"]]} It is "
+                        f"{level}.", ""]  # fmt: skip
+        if wrong := (found.get("numbers_not_in_results") or {}).get(member):
+            out += [f"No result here gives {', '.join(wrong)}: check it before you use it.", ""]
+    if not theirs:
+        out += ["Not written yet.", ""]
+    if then := _actions(found, answers):
+        out += ["## What each answer would lead to", "", *then, ""]
     if step := _next(found, answers):
         out += ["## What to do next", "", *step, ""]
     return "\n".join(out), files
@@ -657,8 +688,8 @@ def _ticks(low: float, high: float) -> list[float]:
     return [k * step for k in range(first, math.floor(high / step) + 1)]
 
 
-def _figure(found: dict, design: dict, s: _Scale) -> str | None:
-    """Each look and each planned check as a dot and its 95% interval, on one scale with zero and
+def _figure(found: dict, design: dict, s: Scale) -> str | None:
+    """Each look and each planned check as a dot and its interval, on one scale with zero and
     the size that matters. Self-contained SVG."""
     names = {"development": "First look", "sealed": "Final check"}
     mine = [r for r in found["results"] if r["design"] == design["design"]]
@@ -716,7 +747,7 @@ def _figure(found: dict, design: dict, s: _Scale) -> str | None:
             for v in (a, b)
         ]
         out.append(text(12, 42, f"Grey band: smaller than the size that matters ({s.say(size)}). "
-                        "Line: 95% range.", 'fill="#555" font-size="12"'))  # fmt: skip
+                        f"Line: {range_of(mine[0])}.", 'fill="#555" font-size="12"'))  # fmt: skip
     out.append(f'<line x1="{x(0)}" x2="{x(0)}" y1="{top - 12}" y2="{bottom}" stroke="#222"/>')
     for i, (name, (at, a, b), main) in enumerate(rows):
         y = top + step * i + 12

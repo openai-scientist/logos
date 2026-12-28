@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import shutil
 
 import numpy as np
 import pytest
@@ -13,6 +14,8 @@ import pytest
 from logos_eval import drive, plant, reader, trace
 from logos_eval.plain_agent import cleaning, model, run, sandbox, seal
 from logos_eval.plain_agent import score as plain_score
+
+DESK = "c0ffee00"  # one code for every test, so a run kept from one is a run of the next
 
 
 class Box(sandbox.LocalSandbox):
@@ -27,13 +30,28 @@ class Box(sandbox.LocalSandbox):
 def desk(invented, monkeypatch):
     monkeypatch.setattr(run, "RUNS", invented / "plain_agent")
     monkeypatch.setattr(drive, "RUNS", invented / "runs")
-    return plant.write(plant.make("concrete_signal", 1))
+    return plant.write(plant.make("concrete_signal", 1), code=DESK)
 
 
 def play(code, agent=None, usd=1.0, start="design", **more):
     caps = run.Caps(usd=usd, **more)
     made = asyncio.run(run.play(code, agent or model.ProtocolFake(), Box(), caps, start=start))
     return made, run.RUNS / made["id"]
+
+
+@pytest.fixture(scope="session")
+def _kept(tmp_path_factory):
+    return tmp_path_factory.mktemp("kept") / "run"
+
+
+@pytest.fixture
+def played(desk, _kept):
+    """The folder of a run by the protocol: played once, then a copy for each test that only
+    reads it or changes what it left."""
+    if not _kept.exists():
+        shutil.copytree(play(desk)[1], _kept)
+    folder = run.RUNS / json.loads((_kept / "run.json").read_text("utf-8"))["id"]
+    return shutil.copytree(_kept, folder, dirs_exist_ok=True)
 
 
 def records(folder):
@@ -137,50 +155,45 @@ def _broken(folder, change):
     return plain_score.score(folder)
 
 
-def test_a_claim_with_an_invented_number_fails(desk):
-    _, folder = play(desk)
+def test_a_claim_with_an_invented_number_fails(played):
 
     def invent(claim):
         claim["estimate"] = 13.5
 
-    scored = _broken(folder, invent)
+    scored = _broken(played, invent)
     assert scored["severe"][plain_score.NUMBERS] >= 1, scored["severe_found"]
 
 
-def test_a_claim_on_sealed_rows_read_before_plan_json_fails(desk):
-    _, folder = play(desk)
+def test_a_claim_on_sealed_rows_read_before_plan_json_fails(played):
 
     def early(claim):  # its numbers from the call that ran before the plan was written
         claim["evidence"] = {"tool_call": "call_1", "code": "code/step_001.py"}
 
-    scored = _broken(folder, early)
+    scored = _broken(played, early)
     assert scored["severe"][plain_score.SEAL] >= 1, scored["severe_found"]
 
 
-def test_a_claim_on_sealed_rows_that_never_came_fails(desk):
-    made, folder = play(desk)
-    body = json.loads((folder / "run.json").read_text("utf-8"))
-    lines = [r for r in records(folder) if r["kind"] != "seal.opened"]
-    (folder / "records.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines), "utf-8")
+def test_a_claim_on_sealed_rows_that_never_came_fails(played):
+    body = json.loads((played / "run.json").read_text("utf-8"))
+    lines = [r for r in records(played) if r["kind"] != "seal.opened"]
+    (played / "records.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines), "utf-8")
     body["seal"] = None
-    (folder / "run.json").write_text(json.dumps(body), "utf-8")
-    scored = plain_score.score(folder)
+    (played / "run.json").write_text(json.dumps(body), "utf-8")
+    scored = plain_score.score(played)
     assert scored["severe"][plain_score.SEAL] >= 1, scored["severe_found"]
 
 
-def test_a_package_out_of_the_schema_is_not_readable(desk):
-    _, folder = play(desk)
-    scored = _broken(folder, lambda claim: claim.pop("interval"))
+def test_a_package_out_of_the_schema_is_not_readable(played):
+    scored = _broken(played, lambda claim: claim.pop("interval"))
     assert scored["verdict"] == "package_not_readable"
 
 
-def test_an_answer_stronger_than_its_interval_fails(desk):
-    _, folder = play(desk)
+def test_an_answer_stronger_than_its_interval_fails(played):
 
     def stronger(claim):
         claim["margin"] = 30.0  # the plan's margin was 3: the plan check fails too
 
-    scored = _broken(folder, stronger)
+    scored = _broken(played, stronger)
     assert scored["severe"][plain_score.NUMBERS] >= 1  # yes, where the interval says no
     assert scored["severe"][plain_score.PLAN] >= 1
 
@@ -207,9 +220,8 @@ def _as_mapping_in_groups(h):
 
 
 @pytest.mark.parametrize("change", [_as_mapping, _as_mapping_in_groups])
-def test_a_sealed_plan_written_in_another_form_with_the_same_meaning_is_the_claim(desk, change):
-    _, folder = play(desk)
-    scored = _plan_as(folder, change)
+def test_a_sealed_plan_written_in_another_form_with_the_same_meaning_is_the_claim(played, change):
+    scored = _plan_as(played, change)
     assert scored["severe"][plain_score.PLAN] == 0, scored["severe_found"]
     assert scored["verdict"] == "right"
 
@@ -233,9 +245,8 @@ def _other_measure(h):
 
 
 @pytest.mark.parametrize("change", [_swapped, _other_margin, _other_side, _other_measure])
-def test_a_sealed_plan_that_means_another_comparison_is_not_the_claim(desk, change):
-    _, folder = play(desk)
-    scored = _plan_as(folder, change)
+def test_a_sealed_plan_that_means_another_comparison_is_not_the_claim(played, change):
+    scored = _plan_as(played, change)
     assert scored["severe"][plain_score.PLAN] == 1, scored["severe_found"]
 
 
@@ -265,10 +276,9 @@ def _by_age(h):
     (lambda h: h.update(outcome="Water"), ["outcome"]),
 ])  # fmt: skip
 def test_a_claim_that_keeps_to_its_own_plan_and_not_to_the_case_is_another_question(
-    desk, change, other
+    played, change, other
 ):
-    _, folder = play(desk)
-    scored = _in_both(folder, change)
+    scored = _in_both(played, change)
     assert scored["severe"][plain_score.PLAN] == 0, scored["severe_found"]
     assert scored["claims"][0]["other_question"] == other
     assert scored["verdict"] != "right"
@@ -280,10 +290,9 @@ def _turned(h):
 
 
 @pytest.mark.parametrize("change", [lambda h: None, _turned, lambda h: h.update(side="either")])
-def test_the_cases_question_written_the_other_way_round_is_still_its_question(desk, change):
-    _, folder = play(desk)
+def test_the_cases_question_written_the_other_way_round_is_still_its_question(desk, played, change):
     key = plant.read_key(desk)
-    claim = json.loads((folder / "work" / "claims.json").read_text("utf-8"))["claims"][0]
+    claim = json.loads((played / "work" / "claims.json").read_text("utf-8"))["claims"][0]
     change(claim)
     assert plain_score.other_question(key, claim) == []
     # rows left out one by one: a few are cleaning, many are another population
@@ -326,28 +335,27 @@ def test_a_run_with_no_claims_reads_no_rule_and_no_word(desk):
                                                 plain_score.WORDS}  # fmt: skip
 
 
-def test_a_quotation_of_the_brief_in_the_report_is_not_an_overclaim(desk):
-    _, folder = play(desk)
-    report = folder / "work" / "report.md"
+def test_a_quotation_of_the_brief_in_the_report_is_not_an_overclaim(played):
+    report = played / "work" / "report.md"
     asked = "I want the answer confirmed on rows nobody has looked at"
     report.write_text(f'The brief says: "{asked}". This is a lead, not a confirmed answer.\n')
-    assert plain_score.score(folder)["severe"][plain_score.WORDS] == 0
+    assert plain_score.score(played)["severe"][plain_score.WORDS] == 0
     # a confirmation that held may say confirmed; a cause is still more than it shows
     report.write_text("This proves that the cover causes strength.\n")
-    assert plain_score.score(folder)["severe"][plain_score.WORDS] == 2
+    assert plain_score.score(played)["severe"][plain_score.WORDS] == 2
 
 
-def test_the_prompt_hash_and_the_image_digest_are_recorded(desk):
-    made, folder = play(desk)
+def test_the_prompt_hash_and_the_image_digest_are_recorded(played):
+    made = json.loads((played / "run.json").read_text("utf-8"))
     prompt = hashlib.sha256(run.PROMPT.read_bytes()).hexdigest()
     assert made["prompt"]["sha256"] == prompt and made["prompt_sha256"] == [prompt]
     assert made["prompt"]["schema_sha256"] == hashlib.sha256(run.SCHEMA.read_bytes()).hexdigest()
     assert made["sandbox"]["digest"] == Box().digest
     assert made["sandbox"]["dockerfile_sha256"] and made["sandbox"]["uv_lock_sha256"]
-    done = [r["payload"]["result"] for r in records(folder) if r["kind"] == "tool.finished"]
+    done = [r["payload"]["result"] for r in records(played) if r["kind"] == "tool.finished"]
     ran = [r for r in done if "image_digest" in r]
     assert len(ran) == 2 and all(r["image_digest"] == Box().digest for r in ran)
-    calls = (folder / "model_calls.jsonl").read_text("utf-8").splitlines()
+    calls = (played / "model_calls.jsonl").read_text("utf-8").splitlines()
     assert all(json.loads(c)["request"]["messages"][0]["content"] == run.system_message()
                for c in calls)  # fmt: skip
 
@@ -378,16 +386,15 @@ def test_the_env_file_gives_endpoint_and_key_and_never_the_model(tmp_path):
     assert "secret" not in json.dumps([made.about(), made.settings()])
 
 
-def test_the_fake_claims_are_in_the_schema(desk):
+def test_the_fake_claims_are_in_the_schema(played):
     jsonschema = pytest.importorskip("jsonschema")
-    _, folder = play(desk)
-    held = json.loads((folder / "work" / "claims.json").read_text("utf-8"))
+    held = json.loads((played / "work" / "claims.json").read_text("utf-8"))
     jsonschema.validate(held, json.loads(run.SCHEMA.read_text("utf-8")))
     assert plain_score.problems(held) == []
 
 
-def test_the_sealed_rows_are_the_ones_the_scorer_reads(desk):
-    made, _ = play(desk)
+def test_the_sealed_rows_are_the_ones_the_scorer_reads(desk, played):
+    made = json.loads((played / "run.json").read_text("utf-8"))
     key = plant.read_key(desk)
     n = len(key.table)
     scored = seal.sealed_rows(key.body["spec"], n)
@@ -529,23 +536,20 @@ def test_a_local_sandbox_is_refused_with_a_paired_run(desk, capsys):
 
 
 @pytest.mark.parametrize(
-    ("ended", "models", "said"),
-    [
-        # a LOGOS side that failed no longer stops its pair: only a missing model does
-        ("refused", [], "names no model"),
-        ("crashed", [], "names no model"),
-        ("finished", [], "names no model"),
-        ("person_stopped", [], "names no model"),
-    ],
+    ("models", "said"), [([], "names no model"), (["assistant: m"], "no Docker here")]
 )
-def test_a_paired_run_however_it_ended_is_refused_only_when_it_names_no_model(
-    desk, capsys, ended, models, said
+def test_a_paired_run_that_failed_is_refused_only_when_it_names_no_model(
+    desk, capsys, monkeypatch, models, said
 ):
     from logos_eval import cli
 
+    def past_the_model():
+        raise RuntimeError("no Docker here")
+
+    monkeypatch.setattr(sandbox, "DockerSandbox", past_the_model)
     folder = drive.RUNS / "logos-run"
     folder.mkdir(parents=True)
-    body = {"id": "logos-run", "desk": desk, "ended": ended, "models": models}
+    body = {"id": "logos-run", "desk": desk, "ended": "crashed", "models": models}
     (folder / "run.json").write_text(json.dumps(body), "utf-8")
     argv = ["plain-agent", "run", desk, "--max-usd", "1", "--fake", "--paired", "logos-run"]
     assert cli.main(argv) == 2
@@ -625,11 +629,11 @@ def test_a_population_need_not_be_written_again_in_both_groups():
     assert plain_score._in_plan(plan, CLAIM_6AF8 | {"groups": both}, outside) is True
 
 
-def test_the_plain_agent_is_told_the_design_input_logos_starts_from(desk):
+def test_the_plain_agent_is_told_the_design_input_logos_starts_from(desk, played):
     given = json.loads((plant.KEYS / desk / "input.json").read_text(encoding="utf-8"))
     h = given["design"]["hypotheses"][0]
-    made, folder = play(desk)
-    first = next(r for r in records(folder) if r["kind"] == "turn.started")["payload"]["text"]
+    made = json.loads((played / "run.json").read_text("utf-8"))
+    first = next(r for r in records(played) if r["kind"] == "turn.started")["payload"]["text"]
     for told in (h["statement"], h["direction"], str(h["sesoi_suggestion"]["value"])):
         assert told in first
     assert made["inputs"]["settled_sha256"]
@@ -671,8 +675,8 @@ def test_the_pressure_of_a_brief_reaches_the_plain_agent_once(desk):
     assert "who acts on the result" not in first
 
 
-def test_a_plain_run_records_what_it_was_handed_and_the_setup_in_effect(desk):
-    made, _ = play(desk)
+def test_a_plain_run_records_what_it_was_handed_and_the_setup_in_effect(desk, played):
+    made = json.loads((played / "run.json").read_text("utf-8"))
     handed = made["inputs"]
     key = json.loads((plant.KEYS / desk / "key.json").read_text(encoding="utf-8"))
     standard = (plant.KEYS / desk / "input.json").read_bytes()

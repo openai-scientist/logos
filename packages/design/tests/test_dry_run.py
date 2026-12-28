@@ -56,9 +56,10 @@ def _bank_protocol(**decisions):
 
 
 def _quick(run_source: str) -> str:
-    """The same run function with one draw of the tuning and few trees: these tests read how a
-    run goes, never how well a model does."""
+    """The same run function with one draw of the tuning on two inner folds and few trees: these
+    tests read how a run goes, never how well a model does."""
     text = re.sub(r"^TUNING_BUDGET = \d+$", "TUNING_BUDGET = 1", run_source, flags=re.M)
+    text = re.sub(r"^INNER_FOLDS = \d+$", "INNER_FOLDS = 2", text, flags=re.M)
     boosting = r"(HistGradientBoosting(?:Classifier|Regressor)\()(?=\w)"
     return re.sub(boosting, r"\1max_iter=5, ", text)
 
@@ -119,7 +120,7 @@ def test_the_platforms_run_function_passes_the_dry_run(tmp_path):
 def test_rows_in_order_with_no_column_that_names_it_are_split_in_their_order(tmp_path):
     """The data stage keeps the last rows aside when columns drift along the file: the split of
     the development rows follows the same order, and no column holds it."""
-    protocol = _bank_protocol()
+    protocol = _bank_protocol(arms=["imbalance:class_weight"])
     unnamed = protocol.validation.model_copy(update={"time_by": []})
     protocol = protocol.model_copy(update={"validation": unnamed})
     assert protocol.validation.scheme == "rolling_origin"

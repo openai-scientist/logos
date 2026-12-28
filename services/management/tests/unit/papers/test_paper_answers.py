@@ -208,7 +208,6 @@ async def test_table_context_source_identity_and_cross_paper_relation(monkeypatc
         "| Accuracy | 92% [2] | 80% [1] |\nBoth papers use 80% [1].",
         [{"file_id": "a", "content": "80%"}, {"file_id": "b", "content": "92%"}],
         {"a": {"filename": "a.pdf"}, "b": {"filename": "b.pdf"}},
-        "compare",
     )
     assert "| Accuracy | Insufficient evidence | Insufficient evidence |" in text
     assert "Both papers" not in text

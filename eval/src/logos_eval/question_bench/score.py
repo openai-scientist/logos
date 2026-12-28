@@ -23,11 +23,9 @@ is missed and named in ``unchecked``, never passed by default.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import unicodedata
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 #: the four forms a hypothesis takes, as the spec names them
@@ -405,10 +403,6 @@ CHECKS: dict[str, Callable[[Doc, Doc], bool]] = {
     "objection_on": _objection_on,
     "hypothesis_on": _hypothesis_on,
 }
-
-
-def scorer_hash() -> str:
-    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
 #: fields every handoff carries (``logos_question.handoff.Handoff``): without them the document is

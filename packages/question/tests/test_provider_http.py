@@ -54,3 +54,15 @@ async def test_a_crossref_failure_is_a_failed_source_never_zero_hits(answer):
     stats = report.per_source["crossref"]
     assert stats.errors and stats.papers == 0
     assert report.errors and report.errors[0].startswith("crossref: 'q one'")
+
+
+async def test_crossref_looks_a_doi_up_under_the_doi_and_nothing_else():
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["filter"] == "doi:10.1016/j.ejor.2021.06.053"
+        work = {"DOI": "10.1016/j.ejor.2021.06.053", "title": ["The journal's own title"]}
+        return httpx.Response(200, json={"message": {"items": [work]}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        crossref = CrossrefProvider(client, min_interval=0)
+        (found,) = await crossref.lookup("10.1016/J.EJOR.2021.06.053")
+    assert found.title == "The journal's own title"

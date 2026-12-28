@@ -16,23 +16,27 @@ pytestmark = pytest.mark.usefixtures("_model")
 
 async def _loaded(harness: Harness, client, outcome=None):
     s = await study(harness, client)
-    ws = await workspace(client, s)
-    base = f"{s.base}/{ws['id']}/data"
-    uploaded = await upload_dataset(
-        client, s.session, s.project["id"], content=table(), filename="bank.csv"
-    )
-    version_id = uploaded.json()["data"]["latest_version"]["id"]
-    await _job(
-        harness,
-        client,
-        base,
-        await client.post(
-            f"{base}/checks",
-            json={"dataset_version_id": version_id, "outcome": outcome},
-            headers=s.headers,
-        ),
-    )
-    return s, ws, base, version_id
+
+    async def build():
+        ws = await workspace(client, s)
+        base = f"{s.base}/{ws['id']}/data"
+        uploaded = await upload_dataset(
+            client, s.session, s.project["id"], content=table(), filename="bank.csv"
+        )
+        version_id = uploaded.json()["data"]["latest_version"]["id"]
+        await _job(
+            harness,
+            client,
+            base,
+            await client.post(
+                f"{base}/checks",
+                json={"dataset_version_id": version_id, "outcome": outcome},
+                headers=s.headers,
+            ),
+        )
+        return ws, base, version_id
+
+    return s, *await harness.remembered(client, ("loaded", outcome), build)
 
 
 async def test_ask_after_checks_without_an_outcome_reads_every_column(harness: Harness):

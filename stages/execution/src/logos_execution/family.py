@@ -10,6 +10,8 @@ the development rows and of explorations are adjusted within their design, at th
 
 from __future__ import annotations
 
+from typing import Any
+
 from logos_design import survey
 from logos_design.model import MODEL_COMPARISONS, Protocol
 from logos_design.standard import standard_of
@@ -17,7 +19,7 @@ from pydantic import BaseModel, ConfigDict
 
 from logos_execution.decide import Adjustment, Claimed, Decision, decide
 from logos_execution.evidence import fewest_apart, fewest_units
-from logos_execution.forks import ForkReading
+from logos_execution.forks import ForkReading, contradicts, is_check
 from logos_execution.label import Label
 from logos_execution.results import Item, Result
 from logos_execution.sensitivity import Sensitivity, retrodesign, spread_of
@@ -40,6 +42,8 @@ class Member(_Frozen):
     protocol: Protocol
     result: Result
     label: Label
+    #: what the second computation of the run found (``recount``)
+    second: dict[str, Any] | None = None
 
 
 class Reading(_Frozen):
@@ -135,13 +139,39 @@ def before_seal(protocol: Protocol, development: Result, units: int | None) -> l
 
 
 def with_forks(readings: list[Reading], forks: list[ForkReading]) -> list[Reading]:
-    """The readings, each one a locked analysis beside it disagrees with marked fragile."""
-    against: dict[str, list[str]] = {}
+    """The readings, each one a locked analysis beside it disagrees with marked fragile; where
+    half of those that ran or more speak against it, the claim is a lead (``lowered``)."""
+    beside: dict[str, list[ForkReading]] = {}
     for f in forks:
-        if f.holds is False and f.decision is not None:
-            key = f"{f.design}/{f.part}/{f.key}"
-            against.setdefault(key, []).append(f"{f.name}: {f.decision.text}")
-    return [r.model_copy(update={"fragile": against.get(r.key, [])}) for r in readings]
+        if f.holds is not None and f.decision is not None and is_check(f.fork):
+            beside.setdefault(f"{f.design}/{f.part}/{f.key}", []).append(f)
+    out = []
+    for r in readings:
+        ran = beside.get(r.key, [])
+        other = [f"{f.name}: {f.decision.text}" for f in ran if f.holds is False and f.decision]
+        against = [
+            f for f in ran
+            if f.decision and r.decision and contradicts(
+                f.decision.conclusion, f.decision.interval, f.main, r.decision.estimate)
+        ]  # fmt: skip
+        r = r.model_copy(update={"fragile": other})
+        if against and 2 * len(against) >= len(ran):
+            r = lowered(
+                r,
+                f"{len(against)} of the {len(ran)} analyses planned beside it contradict it "
+                f"({', '.join(f.name for f in against[:3])}): a lead, until the reason is found.",
+            )
+        out.append(r)
+    return out
+
+
+def lowered(reading: Reading, why: str) -> Reading:
+    """The reading with its claim brought down to an exploration. Only ever after the family was
+    read: a result taken out of the confirmations before would shrink the family the others are
+    adjusted in, and so change what they conclude."""
+    if reading.level != "confirmation":
+        return reading
+    return reading.model_copy(update={"level": "exploration", "reasons": [why]})
 
 
 def _units(item: Item) -> int | None:
@@ -157,12 +187,12 @@ def after_reading(readings: list[Reading], changed: dict[str, int]) -> list[Read
     out = []
     for r in readings:
         n = changed.get(r.design, 0)
-        if n and r.level == "confirmation":
-            why = (
+        if n:
+            r = lowered(
+                r,
                 f"{n} deviation(s) changed a test after the results were read: the numbers are "
-                "as they were read, the claim is now an exploration."
+                "as they were read, the claim is now an exploration.",
             )
-            r = r.model_copy(update={"level": "exploration", "reasons": [why]})
         out.append(r)
     return out
 
@@ -267,4 +297,12 @@ def read_family(members: list[Member]) -> list[Reading]:
                 )
             )  # fmt: skip
     order = list(found)
+    for i, r in enumerate(readings):
+        second = found[r.key][0].second or {}
+        if second.get("state") == "mismatch":
+            readings[i] = lowered(
+                r,
+                "A second computation, written apart from the first, gave another answer: "
+                f"{second.get('why')}. Nothing is confirmed until the reason is found.",
+            )
     return sorted(readings, key=lambda r: order.index(r.key))

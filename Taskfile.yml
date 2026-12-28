@@ -3,17 +3,6 @@ version: '3'
 vars:
   # Test workers, the same default as scripts/lanes.py; four management workers peak at about 2.5GB.
   N: '{{.N | default 4}}'
-  # Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
-  DIR_management: services/management
-  DIR_logos-dataset: stages/dataset
-  DIR_logos-contract: packages/contract
-  DIR_logos-eval: eval
-  DIR_logos-data: packages/data
-  DIR_logos-question: packages/question
-  DIR_logos-analysis: packages/analysis
-  DIR_logos-agent: packages/agent
-  DIR_logos-design: packages/design
-  DIR_logos-execution: stages/execution
 
 includes:
   platform:
@@ -42,7 +31,10 @@ tasks:
     desc: "Quick tests of one project (not slow, second_loop, db or live): task test P=<project> (extra pytest args after --)"
     requires:
       vars: [P]
-    dir: '{{index . (print "DIR_" .P)}}'
+    vars:
+      DIR:  # the folder of the project, from the one map of them
+        sh: uv run --no-project python -c "import tomllib; print(tomllib.load(open('scripts/lanes.toml', 'rb'))['projects']['{{.P}}']['dir'])"
+    dir: '{{.DIR}}'
     cmds:
       - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live" {{.CLI_ARGS}}
 
@@ -56,7 +48,7 @@ tasks:
   test:papers:
     desc: "Standalone paper service tests; set PAPERS_TEST_DATABASE_URL for PostgreSQL"
     cmds:
-      - uv run --project services/papers --with pytest pytest services/papers {{.CLI_ARGS}}
+      - uv run --project services/papers --locked --with 'pytest>=8,<9' pytest services/papers {{.CLI_ARGS}}
 
   test:impact:
     desc: "Quick tests of everything your uncommitted work can break (before a commit)"
@@ -71,7 +63,7 @@ tasks:
       - uv run python scripts/lanes.py run --base {{.BASE}} --tier feature {{.CLI_ARGS}}
 
   test:critical:
-    desc: "Every test of every project, slow and db ones too, never live (before a merge; CI on main)"
+    desc: "Every test of every project, slow and db ones too, never live (before a merge; CI every night and by hand)"
     cmds:
       - uv run python scripts/lanes.py run --full --tier critical {{.CLI_ARGS}}
 

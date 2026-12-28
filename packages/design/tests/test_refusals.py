@@ -153,19 +153,15 @@ def test_i_dont_know_gives_a_sign_only_rule_and_a_limit():
     assert apply(filled.protocol.analysis.rule, 0.001, 0.002) == "better_size_unclear"
 
 
-def test_too_little_precision_is_a_warning():
-    agg = Aggregates(n_a=30, n_b=30, sd=0.6)
-    confirm = fill(gpa_question(), gpa_data(), gpa_decisions(), aggregates=agg)
-    assert next(p for p in confirm.problems if p.code == "PRECISION_TOO_LOW").blocking is False
-
-
 def test_too_little_precision_is_a_limit_the_locked_plan_carries():
     """Bench run 1221-125244-0f94: half-width 5.43 against a smallest difference of 3."""
     from logos_design.critique import accepted_limits, critique, critique_problems
 
     agg = Aggregates(n_a=30, n_b=30, sd=0.6)
-    protocol = fill(gpa_question(), gpa_data(), gpa_decisions(), aggregates=agg).protocol
+    filled = fill(gpa_question(), gpa_data(), gpa_decisions(), aggregates=agg)
+    protocol = filled.protocol
     assert protocol.level == "confirmation"
+    assert next(p for p in filled.problems if p.code == "PRECISION_TOO_LOW").blocking is False
     found = critique(
         protocol, "h", critic_items=[], answers={}, independent=True, model="critic", ran=True
     )

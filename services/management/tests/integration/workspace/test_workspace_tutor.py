@@ -259,4 +259,5 @@ async def test_a_waiting_tutor_neither_holds_the_run_nor_counts_in_its_metrics(h
         metrics = await runs.metrics_of(db, rows, rows[0].created_at, None)
         assert metrics["turns"] == 0
         run = await runs.open_run(db, held.id)
-        await runs.ensure_finishable(db, held, run)  # a tutor waiting holds nothing
+        # a tutor waiting holds nothing
+        await runs.ensure_finishable(harness.app.state, db, held, run)

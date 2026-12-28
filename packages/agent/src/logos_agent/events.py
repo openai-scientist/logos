@@ -82,7 +82,6 @@ WITHHELD_TEXT = (
     "The result holds raw rows, so it was not sent to the agent: rows do not leave the sandbox."
 )
 DELTA_TEXT = "The agent is writing its answer."
-CLAIM_NAMES = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
 NOT_INDEPENDENT = "not independently critiqued"
 DELIVERED_TEXT = "The agent received the message you sent while it ran."
 RESPONSE_NAMES = {

@@ -4,7 +4,7 @@ guards refuse (redirect hops included), and an allowed host gives the paper's te
 import httpx
 import pytest
 
-from logos_question.literature.fulltext import fetch_sections
+from logos_question.literature.fulltext import Refused, check_request, fetch_sections
 
 ALLOWED = ["europepmc.org", "arxiv.org"]
 PAGE = """<html><head><title>A study</title><script>var secret = 1;</script></head><body>
@@ -66,10 +66,13 @@ async def test_a_redirect_between_allowed_hosts_is_followed():
     "target",
     [
         "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:8000/health",
         "https://10.0.0.5/internal",
         "https://[::1]/",
         "https://localhost/admin",
+        "https://evil.example.com/page",
         "https://europepmc.org.evil.example.com/page",
+        "https://" + "a" * 70 + ".europepmc.org/page",
     ],
 )
 async def test_a_redirect_to_a_refused_host_is_never_requested(target: str):
@@ -90,6 +93,22 @@ async def test_a_redirect_to_a_refused_host_is_never_requested(target: str):
 async def test_a_first_request_off_the_allowlist_is_refused(url: str):
     text, seen = await fetch(page, url=url)
     assert (text, seen) == (None, [])
+
+
+@pytest.mark.parametrize(
+    ("url", "why"),
+    [
+        ("https://169.254.169.254/latest/meta-data/", "private, loopback or link-local"),
+        ("https://10.0.0.5/internal", "private, loopback or link-local"),
+        ("https://[::1]/", "private, loopback or link-local"),
+        ("https://localhost/admin", "loopback host"),
+        ("https://93.184.216.34/paper", "an address, not an allowed host name"),
+        ("https://" + "a" * 70 + ".example.edu/paper", "cannot be encoded"),
+    ],
+)
+def test_without_an_allowlist_an_address_or_an_unusable_name_is_refused(url: str, why: str):
+    with pytest.raises(Refused, match=why):
+        check_request(httpx.URL(url), None)
 
 
 async def test_a_response_over_the_size_cap_is_dropped_not_truncated():

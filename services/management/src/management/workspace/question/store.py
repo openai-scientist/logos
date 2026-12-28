@@ -17,19 +17,28 @@ from typing import Any
 from uuid import UUID
 
 from logos_agent import Refused
-from logos_data.objects import PhaseEntered, PhaseSummary, Stored
+from logos_data.objects import Look, PhaseEntered, PhaseSummary, Stored
 from logos_data.product import ProductDraft, sha256
 from logos_data.record import MemoryRecord
 from logos_question import data_view, feasibility
 from logos_question.objects import (
     DataHandoffRef,
     Decision,
+    EvidenceComparison,
+    EvidenceFinding,
+    ExtractionLimit,
+    FullText,
+    Gap,
     Handed,
     Hypothesis,
+    Protocol,
+    Purpose,
     Question,
     ScreeningDecision,
     SearchRun,
+    SourceCard,
     Stopped,
+    StudyGroup,
 )
 from logos_question.phases import PLAN, handed_of, publication_basis
 from sqlalchemy import select
@@ -39,9 +48,11 @@ from management.core.errors import APIError
 from management.workspace import intake, kinds, objects, products
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import creation
+from management.workspace.opened import rows_opened
 from management.workspace.record import (
     CAUSATION,
     CORE,
+    PHASE_ENTERED,
     Actor,
     append_record,
     core_events,
@@ -50,15 +61,43 @@ from management.workspace.record import (
     object_id,
     parse,
     replay,
+    study_writes,
 )
 from management.workspace.record import head as record_head
 
 KIND_PREFIX = "question."
-PHASE_ENTERED = "phase.entered"
 
 
 def object_kind(item: Stored) -> str:
     return KIND_PREFIX + type(item).__name__.lower()
+
+
+#: What a new data version leaves as it was: what the literature says and what the answer is for.
+LITERATURE = (
+    EvidenceComparison, EvidenceFinding, ExtractionLimit, FullText, Gap, Protocol,
+    ScreeningDecision, SearchRun, SourceCard, StudyGroup,
+)  # fmt: skip
+
+
+def _carried(rows, selected_only: bool) -> tuple[list[StudyRecord], list[dict[str, str]]]:
+    """Of the work before a new Data link: the rows that go on as they are, and the questions and
+    hypotheses that rest on the data before, to be looked at again (the latest of each). A person
+    who chose only selected sources for the new Run gets no earlier paper in it. The looks at the
+    outcome go on always: a hypothesis written again after them was not written before them."""
+    kept: list[StudyRecord] = []
+    again: dict[str, dict[str, str]] = {}
+    for row in rows:
+        if CORE not in (row.payload or {}):
+            continue
+        item = parse(row.payload[CORE])
+        if isinstance(item, Purpose | Look) or (isinstance(item, LITERATURE) and not selected_only):
+            kept.append(row)
+        elif isinstance(item, Question | Hypothesis):
+            for old in item.based_on:
+                again.pop(old, None)
+            text = item.text if isinstance(item, Question) else item.statement
+            again[item.id] = {"id": item.id, "kind": type(item).__name__.lower(), "text": text}
+    return kept, list(again.values())
 
 
 class QuestionRecord(MemoryRecord):
@@ -72,6 +111,8 @@ class QuestionRecord(MemoryRecord):
     pin_status: str = "na"
     pin_reason: str | None = None
     run_id: str | None = None
+    #: the questions and hypotheses made on the data before this Run's (``_carried``)
+    look_again: list[dict[str, str]] = []
 
     def __init__(
         self,
@@ -114,7 +155,7 @@ async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | 
         if source is None or source.kind != "data":
             continue
         made = await creation(db, workspace.project_id, pinned.object_id, pinned.version)
-        if made is not None and made.object_kind == "data.handoff":
+        if made is not None and made.object_kind == objects.DATA_HANDOFF:
             return source
         if fallback is None:
             fallback = source
@@ -153,9 +194,21 @@ async def _pinned_handoff(
         if pin.source_workspace_id != data.id:
             continue
         row = await creation(db, workspace.project_id, pin.object_id, pin.version)
-        if row is not None and row.object_kind == "data.handoff":
+        if row is not None and row.object_kind == objects.DATA_HANDOFF:
             return row
     return None
+
+
+async def with_openings(
+    db: AsyncSession, project_id: UUID, facts: dict[str, Any]
+) -> dict[str, Any]:
+    """``facts`` with what was opened of the rows kept aside since the package was frozen."""
+    seal = facts.get("seal")
+    opened = await rows_opened(db, project_id, seal["id"]) if seal and seal.get("id") else None
+    if opened is None:
+        return facts
+    said = opened.text or "these rows were already opened for a final check"
+    return {**facts, "seal": {**seal, "opened": said}}
 
 
 async def package_facts(
@@ -189,12 +242,14 @@ async def package_facts(
             },
         }
         if frozen:
-            return {**frozen, **carried}, True
+            return {**await with_openings(db, workspace.project_id, frozen), **carried}, True
         built = kinds.kind_of(data.kind).facts
-        return {**await built(db, data, made.seq), **carried}, False
+        live = await built(db, data, made.seq)
+        return {**await with_openings(db, workspace.project_id, live), **carried}, False
     # no package frozen yet: the source kind builds its facts from its own record
     built = kinds.kind_of(data.kind).facts
-    return await built(db, data, await pinned_at(db, workspace, data)), False
+    live = await built(db, data, await pinned_at(db, workspace, data))
+    return await with_openings(db, workspace.project_id, live), False
 
 
 async def _product(
@@ -243,9 +298,10 @@ async def _product(
 
 
 async def load(
-    db: AsyncSession,
-    workspace: Workspace,
+    db: AsyncSession, workspace: Workspace, *, withdrawn: bool = False
 ) -> QuestionRecord:
+    """``withdrawn``: read the facts of a pinned version nobody may use any more too, to compare
+    the question with what it was; never to work on it."""
     run = await intake.current(db, workspace)
     data = await data_workspace(db, workspace)
     made = None if data is None else await _pinned_handoff(db, workspace, data)
@@ -259,11 +315,21 @@ async def load(
             )
         else:
             pin_reason = await intake.unavailable_publication(db, made, manifest, binding)
-        if pin_reason:
+        if pin_reason and not (withdrawn and made is not None):
             data = None
     facts, pinned = (None, False) if data is None else await package_facts(db, workspace, data)
+    again: list[dict[str, str]] = []
     if run is not None:
-        scoped = list(
+        before = []
+        if run.carries_after is not None:
+            earlier = await db.scalars(
+                core_events(workspace.id, KIND_PREFIX)
+                .where(StudyRecord.seq > run.carries_after, StudyRecord.seq < run.start_seq)
+                .order_by(StudyRecord.seq.asc())
+            )
+            sources = run.data["question_intake"]["public_sources"]
+            before, again = _carried(earlier, sources == "selected_only")
+        scoped = before + list(
             await db.scalars(
                 core_events(workspace.id, KIND_PREFIX)
                 .where(StudyRecord.seq > run.start_seq)
@@ -276,6 +342,7 @@ async def load(
         own = await replay(db, workspace.id, KIND_PREFIX)
     record = QuestionRecord(own, data, facts, pinned, await record_head(db, workspace.id))
     record.run_id = run.id if run else None
+    record.look_again = again
     record.object_ids = {
         parse(row.payload[CORE]).id: row.object_id
         for row in scoped
@@ -382,10 +449,13 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
     }
 
 
-async def handoff_current(db: AsyncSession, workspace: Workspace, snapshot: Handed) -> bool:
-    """Check whether an accepted or pending handoff still describes the current study."""
+async def handoff_current(
+    db: AsyncSession, workspace: Workspace, snapshot: Handed, *, data: bool = True
+) -> bool:
+    """Check whether an accepted or pending handoff still describes the current study.
+    ``data`` false: also when its data version was withdrawn, for a reader on a later one."""
     try:
-        record = await load(db, workspace)
+        record = await load(db, workspace, withdrawn=not data)
         if record.question_intake:
             await intake.check_documents(db, workspace.project_id, record.question_intake)
     except APIError:
@@ -472,6 +542,15 @@ def _summary(item: Stored) -> str:
             return f"Left phase {item.phase} ({item.by}): {item.text}{left}."
         case _:
             return f"{type(item).__name__}."
+
+
+async def add(app_state, workspace: Workspace, actor: Actor, made: Stored) -> dict[str, Any]:
+    """Put one object on the study's record, in a write of its own; returns it."""
+    async with study_writes(app_state, workspace.id) as db:
+        record = await load(db, workspace)
+        record.append(made)
+        await flush(db, workspace, record, actor)
+    return made.model_dump(mode="json")
 
 
 async def flush(

@@ -10,6 +10,7 @@ from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
 from logos_design.check import plan_hash
 from logos_design.critique import PROMISE, checklist, resolve
+from logos_design.lifecycle import lock_hash
 
 from management.workspace import objects
 from management.workspace.design import assistant, initiative, service
@@ -171,30 +172,22 @@ async def test_received_starts_the_unbound_assistant(harness):
     assert any(r.kind == "turn.finished" for r in found)
 
 
-async def test_a_plan_ready_to_lock_is_left_to_the_researcher_and_a_changed_one_is_not(harness):
-    """Nobody is asked whether to lock, so the drafted statement is what ends the nudges: each one
-    is a paid turn that could change a plan already ready."""
+async def test_a_drafted_statement_alone_makes_no_plan_ready_to_lock(harness):
+    """The screen asked for a lock the gate refuses: only the last event was read."""
     async with harness.client() as client:
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None
         ws = await workspace(client, s, kind="design")
         design = await _draft(harness, s, ws)
-        workspace_id, waits = UUID(ws["id"]), []
-        passed = {"dry_run": {"status": "passed"}}
-        for kind, body in (
-            ("design.statement", {}), (service.DRY_RUN, passed),
-            (service.DRY_RUN, {"dry_run": {"status": "failed"}}),
-            ("design.statement", {}), ("design.decided", {}),
-        ):  # fmt: skip
-            async with study_writes(harness.app.state, workspace_id) as db:
-                await append_record(
-                    db, workspace_id, kind=kind, actor_kind="agent", actor_user_id=None,
-                    object_id=design, object_kind=service.KIND, payload={"summary": kind, **body},
-                )  # fmt: skip
-            async with study_writes(harness.app.state, workspace_id) as db:
-                designs = [SimpleNamespace(object_id=design, status="draft")]
-                waits.append(await initiative._waits_for_the_lock(db, workspace_id, designs))
-    assert waits == [True, True, False, True, False]  # a trial run that passed changes nothing
+        workspace_id = UUID(ws["id"])
+        async with study_writes(harness.app.state, workspace_id) as db:
+            await append_record(
+                db, workspace_id, kind="design.statement", actor_kind="agent", actor_user_id=None,
+                object_id=design, object_kind=service.KIND, 
+                payload={"summary": "Drafted.", "statement": "Video sells for more."},
+            )  # fmt: skip
+        async with study_writes(harness.app.state, workspace_id) as db:
+            assert await initiative.stands(None, db, await db.get(Workspace, workspace_id)) is None
 
 
 async def test_a_method_choice_runs_at_once_and_is_recorded_as_the_assistants(harness):
@@ -771,3 +764,44 @@ async def test_every_workspace_says_who_it_waits_for_and_what_answers_it(harness
             line = await _waiting(client, s, await workspace(client, s, kind=kind))
             assert line["on"] == "you" and line["answer"], kind
             assert line["line"].startswith("Waiting for you: "), kind
+
+
+@pytest.mark.parametrize("tool, arguments", [
+    ("design_decide", {"field": "primary_metric", "value_json": '"roc_auc"',
+                       "why_text": "Both classes matter.", "refs": []}),
+    ("design_propose_sesoi", {"value": 0.02, "why_text": "The team acts on two points."}),
+    ("design_own_method", {"id": "forest", "kind": "model", "label": "Forest of trees",
+                           "learns": True, "why_text": "It bends where a line cannot.",
+                           "code": "", "columns": [], "refs": []}),
+])  # fmt: skip
+async def test_a_change_of_a_locked_plan_opens_a_new_version_and_says_so(harness, tool, arguments):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        workspace_id = UUID(ws["id"])
+        design = await _draft(harness, s, ws)
+        async with study_writes(harness.app.state, workspace_id) as db:
+            mine = await db.get(Workspace, workspace_id)
+            plan = service.filled(await service.design_of(db, workspace_id, design)).protocol
+            await objects.create_object(
+                db, mine, object_kind=service.KIND, object_id=design, status="committed",
+                actor_kind="user", actor_user_id=UUID(s.session["user"]["id"]),
+                data={"protocol": plan.model_dump(mode="json"), "lock_hash": lock_hash(plan)},
+            )  # fmt: skip
+        session = await agent_session(client, s, ws["id"])
+        call = function_call(tool, {"design_id": design, **arguments}, call_id="change")
+        await _say(harness, client, s, ws, session, call)
+        journal = await records(harness, ws["id"])
+        ran = _finished(journal)["change"]
+        assert ran["status"] == "ran", ran
+        assert "opened version 3" in ran["sent_text"] and "Version 2 stays" in ran["sent_text"]
+        page = (await client.get(f"{s.base}/{ws['id']}/design/designs/{design}")).json()["data"]
+    assert page["status"] == "draft"
+    assert [(v["version"], v["status"]) for v in page["versions"]] == [
+        (1, "draft"), (2, "committed"), (3, "draft"),
+    ]  # fmt: skip
+    (opened,) = [r for r in journal if r.kind == "object.draft" and r.version == 3]
+    assert "opened version 3" in opened.payload["summary"]
+    (locked,) = [r for r in journal if r.kind == "object.committed"]
+    assert locked.payload["data"]["lock_hash"] == lock_hash(plan)

@@ -32,7 +32,9 @@ def _protocol(direction: str = "increase", *, spent: bool = False, sets: bool = 
     return p.model_copy(update={"question": question, "data": data, "matrix": matrix})
 
 
-def _read(p, estimate: float, se: float, *, part="development", key="C2-C1") -> Reading:
+def _read(
+    p, estimate: float, se: float, *, part="development", key="C2-C1", alpha=0.05
+) -> Reading:
     claimed = Claimed(
         key=f"D/{part}/{key}",
         design="D",
@@ -40,7 +42,7 @@ def _read(p, estimate: float, se: float, *, part="development", key="C2-C1") -> 
         rule=p.analysis.rule,  # the size that matters is 0.01
         evidence=Evidence(method="registered_interval", estimate=estimate, se=se, n=100),
     )
-    (d,) = decide([claimed], within={}, family=None, level="exploration")
+    (d,) = decide([claimed], within={}, family=None, level="exploration", alpha=alpha)
     return Reading(
         design="D", member="H1", part=part, key=claimed.key, item=key, level="exploration",
         reasons=[], conditions=["rows may repeat one client"], decision=d,
@@ -189,3 +191,12 @@ def test_the_full_model_must_beat_every_rival_it_was_set_against():
     open_ = _read(p, 0.014, 0.03, key="C3-C2")
     found = _answer(p, rival_alone, beats_constant, open_)
     assert found["answer"] == "inconclusive" and len(found["results"]) == 2
+
+
+def test_how_many_more_rows_follows_the_level_of_the_plan():
+    """At 99%, a half-width equal to the size that matters: ((2.576 + 0.842) / 2.576)^2 = 1.76,
+    twice the rows; read as a 95% interval it said three times."""
+    p = _protocol()
+    se = p.analysis.rule.sesoi / stats.norm.ppf(0.995)
+    [why] = _answer(p, _read(p, 0.0, se, alpha=0.01))["causes"]
+    assert why["code"] == "too_imprecise" and why["times_more_data"] == 2

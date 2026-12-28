@@ -21,6 +21,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from management.db.base import Base
 
+#: where ``source_details["seal_part"]`` keeps which rows of the split table are kept aside
+SEALED_POSITIONS = "source_positions"
+
 
 class Dataset(Base):
     __tablename__ = "datasets"
@@ -238,6 +241,8 @@ class DatasetColumnClassification(Base):
 
 
 CLASSIFICATIONS = ("public", "internal", "confidential", "restricted")
+#: the levels a person reads only when named to them
+NEEDS_GRANT = ("confidential", "restricted")
 
 
 class DatasetClassification(Base):

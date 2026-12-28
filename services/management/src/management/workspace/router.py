@@ -865,6 +865,15 @@ async def decide_request(
             writes, target, object_id, approve=body.approve, actor_user_id=principal.user.id
         )
         item = record_item(row)
+        asker = (
+            (await objects.creation(writes, project_id, object_id, 1))
+            .payload["data"]
+            .get("from_workspace_id")
+        )
+    # approved: the assistant here is told, when it was not yet; rejected: the one who asked is
+    told = workspace_id if body.approve else asker and UUID(asker)
+    if told:
+        continuity.deliver(request.app.state, told)
     return ok(RecordItem(**item))
 
 

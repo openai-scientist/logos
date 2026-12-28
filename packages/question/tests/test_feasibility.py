@@ -112,12 +112,23 @@ def test_rows_held_out_after_a_look_at_the_outcome_are_not_unseen():
     assert confirm_on(after, unknown) == "new data or a replication"
 
 
+def test_rows_opened_under_another_split_are_not_unseen():
+    question = _question()
+    after = _hypothesis(question, look="after", looked=["look-1"])
+    said = "60 of these rows were opened under another split of the same data"
+    data = _data(known_before={"work_hours": True}, confirmation_rows=90, late_seal=False,
+                 seal={"opened": said})  # fmt: skip
+    (item,) = [i for i in feasibility(question, [after], data) if i["key"] == "unseen"]
+    assert item["met"] is False and said in item["text"] and "rows nobody opened" in item["text"]
+    assert confirm_on(after, data) == "new data or a replication"
+
+
 def test_ethics_warns_of_small_groups_and_refuses_a_causal_claim_on_an_attribute():
     from logos_question import ethics, rules
 
     question = _question(targets={"exposure": ["year"], "outcome": ["gpa"]}, ceiling="causal")
     data = _data(distinct={"year": 400}, rows=1200, attributes=frozenset({"year"}))
-    shown = ethics.warnings(_record(), [question], data)
+    shown = ethics.warnings([question], data)
     assert any("point to one person" in w for w in shown)
     assert any("attribute nobody can change" in w for w in shown)
     assert any("no causal claim" in p for p in rules.question_problems(question, data))

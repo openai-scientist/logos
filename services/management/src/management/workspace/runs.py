@@ -46,6 +46,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.research.models import CostEntry
 from management.workspace import configuration
 from management.workspace.data import lifecycle
+from management.workspace.kinds import MAKING
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.objects import active_inputs, creation, ref
 from management.workspace.record import append_record, record_item
@@ -100,6 +101,12 @@ class Run:
     @property
     def status(self) -> str:
         return "running" if self.finished is None else str(self.finished.status)
+
+    @property
+    def carries_after(self) -> int | None:
+        """The sequence after which the Workspace's earlier work goes on in this Run, for one a
+        new Data link started; None for a Run that starts afresh."""
+        return (self.data.get("lineage") or {}).get("carries_after")
 
     @property
     def start_seq(self) -> int:
@@ -676,18 +683,30 @@ async def requested_of(
     )
 
 
-async def ensure_finishable(db: AsyncSession, workspace: Workspace, run: Run) -> None:
+async def ensure_finishable(
+    app_state, db: AsyncSession, workspace: Workspace, run: Run, status: str = "completed"
+) -> None:
+    """Refuse a Run already finished, or one a turn works in. A turn a failure left marked
+    ``running`` works in none, and a card that waits for an answer never keeps the person from
+    stopping the study."""
+    from management.workspace.turns import turns_of
+
     if run.finished is not None:
         raise APIError(409, "RUN_FINISHED", "This Run is finished; a correction is a new Run")
-    busy = await db.scalar(
-        select(func.count(AgentSession.id)).where(
+    sessions = await db.scalars(
+        select(AgentSession).where(
             AgentSession.workspace_id == workspace.id,
             AgentSession.status.in_(BUSY),
             AgentSession.role != "tutor",  # a question to the tutor is not work of the Run
         )
     )
-    if busy:
-        raise APIError(409, "RUN_BUSY", "A turn of the agent runs or waits in this Run")
+    busy = BUSY if status == "completed" else ("running",)
+    if any(turns_of(app_state).status_of(s) in busy for s in sessions):
+        raise APIError(
+            409, "RUN_BUSY",
+            "The assistant works or waits for your answer in this Run: answer it or stop its turn, "
+            "then finish the Run",
+        )  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -700,6 +719,7 @@ class PreparedCompletion:
 
 
 async def finish_run(
+    app_state,
     db: AsyncSession,
     workspace: Workspace,
     run_id: str,
@@ -711,14 +731,14 @@ async def finish_run(
     handoff: bool = False,
 ) -> Run:
     """End the open Run ``run_id`` with ``status``: its outputs and metrics are computed from
-    its records and frozen with it. Refused while a turn runs or waits in the Workspace (the
-    turn belongs to the Run), and for a Run already finished: history is not rewritten."""
+    its records and frozen with it. Refused while a turn of the Workspace is part of it
+    (``ensure_finishable``), and for a Run already finished: history is not rewritten."""
     if status not in ENDS:
         raise APIError(422, "INVALID_STATUS", f"A Run ends as one of: {', '.join(ENDS)}")
     if status != "completed" and not (reason or "").strip():
         raise APIError(422, "REASON_REQUIRED", f"A Run that ends {status} needs its reason")
     run = await run_of(db, workspace.id, run_id)
-    await ensure_finishable(db, workspace, run)
+    await ensure_finishable(app_state, db, workspace, run, status)
     rows = await _records_between(db, workspace.id, run.start_seq, None)
     finished_at = datetime.now(UTC)
     inputs, _ = await _inputs(db, workspace)
@@ -796,10 +816,6 @@ async def project_history(db: AsyncSession, project_id: UUID) -> list[dict[str, 
     return sorted(items, key=lambda i: i["started_at"], reverse=True)
 
 
-#: The modules of the platform, each a kind of Workspace, in the order the work goes through them.
-MODULES = ("data", "question", "design", "execution")
-
-
 def summary(item: dict[str, Any]) -> dict[str, Any]:
     """A Run as a list shows it: what it read and what it made, without its environment and
     metrics (``detail`` has them)."""
@@ -841,7 +857,7 @@ async def modules(db: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
     workspaces = await db.scalars(
         select(Workspace).where(Workspace.project_id == project_id).order_by(Workspace.name)
     )
-    lines: dict[str, list[dict[str, Any]]] = {kind: [] for kind in MODULES}
+    lines: dict[str, list[dict[str, Any]]] = {kind: [] for kind in MAKING}
     for w in workspaces:
         own = by_workspace.get(str(w.id), [])
         open_run = next((r for r in own if r["status"] == "running"), None)

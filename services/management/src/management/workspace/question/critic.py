@@ -16,9 +16,10 @@ critic's own model, in two runs of the SDK, each with its own tools:
 
 Code then adjudicates what it can check (``logos_question.independent``): a finding citing
 nothing on the record is rejected with why; a blocker says what clears it. Nobody is right by
-default: the assistant rechecks each finding against the source and records what it found, and
-only open blockers stop the handoff. With no critic model, or the assistant's own, the review is
-recorded as ``not_independent``: a limitation, not a refusal."""
+default: the assistant rechecks the findings that could change the answer against the source and
+records what it found; every other finding is a limitation of the handoff. With no critic model,
+or the assistant's own, the review is recorded as ``not_independent``: a limitation, not a
+refusal."""
 
 from __future__ import annotations
 
@@ -30,12 +31,11 @@ from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
 
-from agents.exceptions import AgentsException
 from logos_agent import OpenDisclosure, Refused, Result, Role, Runtime, ToolSpec, tool
 from logos_agent.events import TOOL_FINISHED
 from logos_agent.framing import frame, nonce_for
 from logos_data.objects import Run
-from logos_data.review import Severity
+from logos_data.review import Severity, gave_up
 from logos_question import (
     cards,
     data_view,
@@ -59,11 +59,13 @@ from logos_question.objects import (
     ExpectedStudy,
     FoundPaper,
     Gap,
+    IntegrityRule,
     Objection,
     SearchRun,
 )
 
 from management.core.errors import APIError
+from management.workspace import final_review, runs
 from management.workspace.configuration import critic_of
 from management.workspace.context import context_toolkit
 from management.workspace.models import Workspace
@@ -117,8 +119,10 @@ COMPARE_INSTRUCTIONS = (
     "citing the ids it rests on (cards, questions, hypotheses, gaps, the papers you expected, "
     "the data handoff's items and leads, column:<name>); code rejects "
     "a finding that cites nothing on the record. Do not restate what code counted: say when one "
-    "of those changes an answer, citing the paper. Block only what keeps the study from serving "
-    "its purpose, and say how a recheck shows it cleared (clear_when). Do not agree by default "
+    "of those changes an answer, citing the paper. Rate it high only when leaving it could change "
+    "the answer or how far it can be trusted: the assistant answers those, and the others travel "
+    "as limitations. When it breaks an integrity rule, name the rule and say how a recheck shows "
+    "it cleared (clear_when). Do not agree by default "
     "and do not invent problems: no finding is a valid result. You rewrite nothing."
 )
 
@@ -263,19 +267,45 @@ def _findings_on(record, on: list[str]) -> list[str]:
 
 async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
     """The review, under the Run's round policy (``final_review``); returns the critique."""
-    from management.workspace import final_review
-
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
     # another round reads something new: the last one did not end, or what it read changed
     changed = phases.critique_state(record) != "done" or bool(phases.beyond_review(record))
-    return await final_review.review(
-        app_state,
-        workspace.id,
-        user_id,
-        lambda: _critique(app_state, workspace, user_id),
-        changed=changed,
-    )
+    try:
+        found = await final_review.review(
+            app_state,
+            workspace.id,
+            user_id,
+            lambda: _critique(app_state, workspace, user_id),
+            changed=changed,
+        )
+    except Exception:
+        await _gave_up(app_state, workspace, user_id)
+        raise
+    if found["state"] == "failed":
+        await _gave_up(app_state, workspace, user_id)
+    return found
+
+
+async def _gave_up(app_state, workspace: Workspace, user_id: UUID) -> None:
+    """Failed again in the open Run: the record says the study goes on without a review, a
+    limitation of what it hands on (``unavailable``)."""
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        run = await runs.open_run(db, workspace.id)
+        if run is None:
+            return
+        failures = await final_review.failed_in_a_row(db, held.id, run)
+        record = await store.load(db, held)
+        last, on = phases.critique_of(record), phases.subjects(record, include_stop=True)
+        if not gave_up(failures) or not on or (last is not None and last.state != "failed"):
+            return
+        record.append(Critique(
+            state="unavailable", on=on,
+            reason=f"it was started {failures} times and failed each time",
+            basis_sha256=phases.review_basis(record, include_stop=True),
+        ))  # fmt: skip
+        await store.flush(db, held, record, Actor("platform", user_id, "platform"))
 
 
 def _critic_context(app_state, workspace: Workspace, user_id: UUID, name: str | None):
@@ -316,7 +346,7 @@ async def _blind(
     if (same := _same_blind(record, name or "none", notes)) is not None:
         return same, "", ""
     trace = _ReviewRecord(context)
-    status, output = await _ran(
+    status, output = await final_review.ran(
         _critic_runtime(
             context, critic, reviewer.settings, notes.tools(app_state, workspace.id),
             BLIND_INSTRUCTIONS, trace, blind=True,
@@ -394,7 +424,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     if not on:
         raise APIError(409, "NOTHING_TO_CRITIQUE", "Propose a question before the critique")
     if reason:
-        return await _save(
+        return await store.add(
             app_state,
             workspace,
             actor,
@@ -423,7 +453,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     # the review added since are the ones a review asked for, so screening them blind adds nothing
     blind, output, why = await _blind(app_state, workspace, record, reviewer, context, actor)
     if blind is None:
-        return await _save(app_state, workspace, actor, failed(output, why))
+        return await store.add(app_state, workspace, actor, failed(output, why))
     counted = independent.counted(record, blind, on)
     agreement = independent.agreement(record, blind)
 
@@ -432,7 +462,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     snapshot = _snapshot(record, blind, counted, agreement)
     trace = _ReviewRecord(context)
     allowed = _findings_on(record, on)
-    status, output = await _ran(
+    status, output = await final_review.ran(
         runtime(
             _compare_tools(
                 snapshot,
@@ -456,9 +486,9 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             if status != "done"
             else "The reviewer did not read the work."
         )
-        return await _save(app_state, workspace, actor, failed(output, why, blind.id))
+        return await store.add(app_state, workspace, actor, failed(output, why, blind.id))
     judged = independent.adjudicate(record, findings, blind=blind, data=_data(record))
-    return await _save(
+    return await store.add(
         app_state,
         workspace,
         actor,
@@ -473,24 +503,6 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             agreement=agreement,
         ),
     )
-
-
-async def _ran(runtime: Runtime, text: str) -> tuple[str, str]:
-    """How a run of the reviewer ended, and what it said: a model that calls a tool it does not
-    have, or answers out of shape, ends the review ``failed`` on the record, never in an error."""
-    try:
-        outcome = await runtime.run(text)
-    except AgentsException as error:
-        return f"an error of the model ({type(error).__name__})", ""
-    return outcome.status, outcome.output or ""
-
-
-async def _save(app_state, workspace: Workspace, actor: Actor, made: Critique) -> dict[str, Any]:
-    async with study_writes(app_state, workspace.id) as db:
-        record = await store.load(db, workspace)
-        record.append(made)
-        await store.flush(db, workspace, record, actor)
-    return made.model_dump(mode="json")
 
 
 def _brief_digest(record) -> str:
@@ -745,7 +757,7 @@ def _compare_tools(
         evidence: list[str],
         check: str = "other",
         severity: Severity = "medium",
-        blocking: bool = False,
+        rule: IntegrityRule | None = None,
         clear_when: str = "",
     ) -> Result:
         """One finding on an id of the work (a question, a hypothesis, a card, a gap, the
@@ -753,8 +765,12 @@ def _compare_tools(
         confounder, claim, measure, feasible or other), citing the ids it rests on
         (``evidence``: cards, questions, hypotheses, gaps, papers you expected, the data
         handoff's items and leads, column:<name>).
-        Rate impact high, medium or low. ``blocking`` only when the study cannot serve its
-        purpose until it is fixed, saying in ``clear_when`` how a recheck shows it cleared."""
+        Rate impact high (leaving it could change the answer: it gets an answer), medium or low
+        (it travels as a limitation). ``rule``: the integrity rule it breaks, or none: provenance
+        (a quote or a number nobody can trace), no_peeking (the sealed rows or the outcome chose
+        the question or its test), full_denominator (what was left out is not said),
+        claim_above_evidence, meaning (what the researcher asked was changed without them); say
+        in ``clear_when`` how a recheck shows it cleared."""
         subject = subject.rsplit("/", 1)[-1].strip()  # an id, with or without a section before it
         if subject not in allowed:
             raise Refused(f"no item {subject} to review; one of {allowed}")
@@ -768,7 +784,8 @@ def _compare_tools(
                 check=check,
                 text=text.strip(),
                 severity=severity,
-                blocking=blocking,
+                blocking=rule is not None,
+                rule=rule,
                 clear_when=clear_when.strip(),
                 evidence=[e.strip() for e in evidence if e.strip()],
             )

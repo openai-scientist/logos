@@ -1,10 +1,13 @@
-from sqlalchemy import select, update
+from sqlalchemy import event, func, select, update
 
 from management.audit.chain import write_checkpoint
 from management.audit.models import AuditEvent, Incident
 from management.audit.service import record_audit
+from management.projects.models import Project
 from tests.helpers.harness import Harness
+from tests.helpers.identity import login, mutation_headers
 from tests.helpers.monitoring import login_admin
+from tests.helpers.projects import PROJECTS
 
 INTEGRITY = "/api/v1/audit/integrity"
 
@@ -82,3 +85,21 @@ async def test_a_member_cannot_read_the_integrity_report(harness: Harness) -> No
         response = await client.get(INTEGRITY)
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
+async def test_an_action_whose_audit_row_cannot_be_written_does_not_happen(harness: Harness):
+    def fails(_mapper, _connection, _row):
+        raise RuntimeError("the audit row cannot be written")
+
+    async with harness.client() as client:
+        session = await login(harness, client, uid="manager", email="manager@example.com")
+        event.listen(AuditEvent, "before_insert", fails)
+        try:
+            made = await client.post(
+                PROJECTS, json={"name": "Study"}, headers=mutation_headers(session["csrf_token"])
+            )
+        finally:
+            event.remove(AuditEvent, "before_insert", fails)
+    assert made.status_code == 500
+    async with harness.factory() as db:
+        assert await db.scalar(select(func.count()).select_from(Project)) == 0

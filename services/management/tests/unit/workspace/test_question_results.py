@@ -60,6 +60,10 @@ def test_a_read_of_the_record_failing_leaves_the_rest(monkeypatch):
     flow = {a["key"]: a for a in made["overview"]["analyses"]}["search_flow"]
     assert flow["rows"] == [] and "could not be read" in flow["empty"]
     assert made["overview"]["headline"]["work"]["searches"] is None
+    first = made["overview"]["first_screen"]
+    assert "searches: could not be read" in first["what_was_done"]
+    assert "the record's flow of the review" in {f["what"] for f in first["failed"]}
+    assert all(f["may_hide_a_warning"] for f in first["failed"])
 
 
 def test_a_takeaway_group_failing_leaves_the_others(monkeypatch):
@@ -90,18 +94,6 @@ def test_guard_names_what_failed():
     assert failed == [{"what": "x", "error": "ZeroDivisionError: division by zero"}]
     empty = guard.analysis("k", "q?", failed[0]["error"])
     assert empty["rows"] == [] and empty["empty"].startswith("could not be made")
-
-
-def test_a_read_that_fails_is_unknown_on_the_first_screen(monkeypatch):
-    def broken(record):
-        raise ValueError("no such paper")
-
-    monkeypatch.setattr(review, "prisma", broken)
-    record = QuestionRecord([], None, None, False)
-    first = results.overview(results.Held(record, None, []))["first_screen"]
-    assert "searches: could not be read" in first["what_was_done"]
-    assert {"the record's flow of the review"} <= {f["what"] for f in first["failed"]}
-    assert all(f["may_hide_a_warning"] for f in first["failed"])
 
 
 def test_readiness_with_no_level_does_not_break_the_page(monkeypatch):

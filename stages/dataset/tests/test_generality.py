@@ -312,7 +312,7 @@ def test_the_findings_do_not_change_when_the_meaning_does_not(tmp_path, name, re
 @pytest.mark.parametrize("ids", ["int", "uuid"])
 def test_with_its_unit_declared_the_format_of_the_codes_changes_nothing(tmp_path, ids):
     roles = FAMILIES["panel"][1]
-    base = _found(_check(tmp_path, panel(np.random.default_rng(3), True), "str", roles))
+    _, base = _base("panel", True)
     other = _found(_check(tmp_path, panel(np.random.default_rng(3), True, ids), ids, roles))
     assert other == base
 
@@ -320,11 +320,11 @@ def test_with_its_unit_declared_the_format_of_the_codes_changes_nothing(tmp_path
 @pytest.mark.parametrize("times", ["year", "yyyymm"])
 def test_with_its_time_declared_the_format_of_the_times_changes_nothing(tmp_path, times):
     roles = {"date": "time"}
-    base = _found(_check(tmp_path, series(np.random.default_rng(3), True), "date", roles))
+    _, base = _base("series", True)
     other = series(np.random.default_rng(3), True, times)
     assert _found(_check(tmp_path, other, times, roles)) == base
     roles = FAMILIES["panel"][1]
-    waves = _found(_check(tmp_path, panel(np.random.default_rng(3), True), "wave", roles))
+    _, waves = _base("panel", True)
     for written in (times, "date"):
         frame = panel(np.random.default_rng(3), True, times=written)
         assert _found(_check(tmp_path, frame, written, roles)) == waves, written

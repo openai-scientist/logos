@@ -14,7 +14,6 @@ from typing import Any, Literal, Self
 from pydantic import Field, ValidationError, model_validator
 
 from .base import ContractModel
-from .review import ResearchProfile
 
 TEXT_MIN = 12
 TEXT_MAX = 2000
@@ -27,6 +26,11 @@ MAX_OPEN_QUESTIONS = 5
 MAX_CLARIFICATIONS = 10
 
 _DOI = re.compile(r"\b(10\.\d{4,9}/[^\s\"<>]+)", re.IGNORECASE)
+
+
+class ResearchProfile(ContractModel):
+    domain: str | None = None
+    research_type: str | None = None
 
 
 class IntentKind(StrEnum):

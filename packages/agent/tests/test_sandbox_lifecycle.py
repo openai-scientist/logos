@@ -134,7 +134,7 @@ async def test_a_turn_that_ends_after_a_rejection_stops_its_sandbox():
     assert events[-1]["status"] == "waiting_approval"
     again = _runtime(model, client, live)
     events = await _collect(again.resume_stream(rt.outcome.state, reject=["c1"]))
-    assert events[-1]["status"] != "waiting_approval"
+    assert events[-1]["status"] == "done"
     assert client.deleted == client.created and live.held == {}
 
 

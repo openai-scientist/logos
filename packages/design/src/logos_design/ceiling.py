@@ -98,6 +98,13 @@ def ceiling(
     return found.model_copy(update={"conditions": conditions(data, used)})
 
 
+def seen(data: DataFacts) -> str:
+    """Why the sealed rows are no longer unseen, with how many another split opened."""
+    said = data.sealed_seen()
+    under = [x.check for x in data.looks if x.part == "sealed" and not x.columns and x.check]
+    return " ".join([said, *(f"{x[0].upper()}{x[1:]}." for x in under)]) if said else ""
+
+
 def _ceiling(
     question: QuestionFacts,
     data: DataFacts,
@@ -125,14 +132,14 @@ def _ceiling(
         relation = _looked(data, outcome, exposed, ("sealed", "all"))
         if sealed.spent:
             reasons.append(
-                data.sealed_seen()
+                seen(data)
                 + (
                     " The main relation was among what was read."
                     if relation
                     else " No look is recorded on the main relation, but rows whose outcome was "
                     "read are not unseen for another relation."
                 )
-                + " A confirmation needs new rows."
+                + " A confirmation needs new rows, or a split over rows nobody opened."
             )
         elif sealed_held_by_other:
             reasons.append(

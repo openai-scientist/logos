@@ -59,6 +59,8 @@ def test_a_step_never_sees_the_outcome_and_the_outcome_follows_its_rows():
 
 
 def test_a_step_chosen_by_the_outcome_is_refused_with_its_reason(tmp_path):
+    from logos_dataset.steps import spec
+
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
     with pytest.raises(OutcomeUsed, match="computed from the outcome y") as raised:
@@ -77,6 +79,12 @@ def test_a_step_chosen_by_the_outcome_is_refused_with_its_reason(tmp_path):
     with pytest.raises(OutcomeUsed, match="may not change the outcome") as raised:
         cleaning.propose("clip", ["y"], {"upper": 1}, reason="r", by="a")
     assert raised.value.reason == "changes_outcome"
+    with pytest.raises(OutcomeUsed) as raised:  # a parameter the step's schema does not have
+        spec("map_values", ["job"], {"mapping": {}, "against": "y"}, ["job", "y"], "y")
+    assert raised.value.reason == "reads_outcome"
+    # a parameter of the step's own schema holds a value: "y" there is no column
+    flag = {"value": "y", "flag": "job_is_y"}
+    assert spec("flag_value", ["job"], flag, ["job", "y"], "y")[0] == "value"
 
 
 def test_recoding_the_outcome_itself_is_allowed_but_merging_its_classes_is_not(tmp_path):
@@ -127,13 +135,12 @@ def test_dates_written_several_ways_become_one_day_and_an_ambiguous_cell_refuses
         spec("parse_date", ["joined"], {"formats": ["dd/mm/yyyy"]}, ["joined", "y"], "y")
 
 
-def test_units_converted_only_beyond_a_fixed_bound_leave_the_other_rows_as_they_were():
-    frame = pd.DataFrame({"weight_kg": [60.0, 72000.0, None, 55.5], "y": [1, 0, 1, 0]})
-    step = {"kind": "convert_units", "columns": ["weight_kg"],
-            "params": {"factor": 0.001, "above": 1000}}  # fmt: skip
-    out = apply_step(frame, step, "y")
-    assert out["weight_kg"].tolist()[:2] == [60.0, 72.0] and out["weight_kg"].tolist()[3] == 55.5
-    assert out["weight_kg"].isna().tolist()[2]
+def test_units_converted_only_below_a_fixed_bound_leave_the_other_rows_as_they_were():
+    frame = pd.DataFrame({"height_cm": [170.0, 1.65, None, 182.5], "y": [1, 0, 1, 0]})
+    step = {"kind": "convert_units", "columns": ["height_cm"],
+            "params": {"factor": 100, "below": 3}}  # fmt: skip
+    out = apply_step(frame, step, "y")["height_cm"]
+    assert out.dropna().tolist() == [170.0, 165.0, 182.5] and out.isna().tolist()[2]
 
 
 def test_a_bounded_conversion_keeps_every_other_cell_and_a_date_format_must_be_a_whole_day():

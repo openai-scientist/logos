@@ -1,7 +1,7 @@
 name: Deploy
 
-# Runs after CI passes on main: builds the Platform and writing images, pushes them to Docker Hub
-# and asks Dokploy to redeploy the stack (deploy/docker-compose.prod.yml), which pulls them.
+# Runs after CI passes on main: builds the Platform image, pushes it to Docker Hub
+# and asks Dokploy to redeploy the stack (deploy/docker-compose.prod.yml), which pulls it.
 on:
   workflow_run:
     workflows: [CI]
@@ -29,8 +29,6 @@ jobs:
         include:
           - image: capstone-be
             dockerfile: services/management/Dockerfile
-          - image: capstone-writing
-            dockerfile: stages/writing/Dockerfile
     steps:
       - name: Check out the commit CI passed
         uses: actions/checkout@v4

@@ -12,9 +12,15 @@ import tomllib
 from dataclasses import dataclass
 from functools import cache
 from importlib import resources
+from statistics import NormalDist
 from typing import Any
 
 CURRENT = "ed-1.2"
+
+
+def coverage(alpha: float) -> str:
+    """The coverage of an interval read at ``alpha``, as a text: ``95%``, ``97.5%``."""
+    return f"{100 * (1 - alpha):.4g}%"
 
 
 @dataclass(frozen=True)
@@ -138,11 +144,29 @@ class Standard:
         return float(self.data.get("diagnosis", {}).get("alpha", 0.05))
 
     def at_level(self, alpha: float | None) -> Standard:
-        """This standard with the study's own level, when the study set one."""
+        """This standard with the study's own level, when the study set one: its interval, how
+        wide it is and what its texts call it, follow."""
         if alpha is None or alpha == self.alpha:
             return self
-        diagnosis = {**self.data.get("diagnosis", {}), "alpha": float(alpha)}
-        return Standard(id=self.id, data={**self.data, "diagnosis": diagnosis})
+        named = f"{self.interval} "
+
+        def said(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: said(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [said(v) for v in value]
+            return value.replace(named, f"{coverage(alpha)} ") if isinstance(value, str) else value
+
+        data = said(self.data)
+        data["diagnosis"] = {**data.get("diagnosis", {}), "alpha": float(alpha)}
+        z = NormalDist().inv_cdf(1 - float(alpha) / 2)
+        data["defaults"] = {**data.get("defaults", {}), "z": z}
+        return Standard(id=self.id, data=data)
+
+    @property
+    def interval(self) -> str:
+        """The coverage of the interval each primary test is read by, as a text: ``95%``."""
+        return coverage(self.alpha)
 
 
 @cache

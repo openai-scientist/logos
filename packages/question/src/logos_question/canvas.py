@@ -28,10 +28,6 @@ from logos_question.data_view import DataView
 from logos_question.objects import Decision, Gap
 
 STAGE = 2  # the run screen's number for the Hypothesis stage
-PIECES = (
-    "puzzle", "audience", "question", "theory", "setting", "design", "findings",
-    "contributions", "boundaries",
-)  # fmt: skip
 LATER = {
     "design": "the design stage sets how the question is studied",
     "findings": "no experiment has run yet",

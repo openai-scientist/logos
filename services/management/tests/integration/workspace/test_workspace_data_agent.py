@@ -25,16 +25,20 @@ from sqlalchemy import select
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace.ask import OWN_WORDS_NEXT
+from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import NO_CODE_TEXT
-from management.workspace.record import append_record, study_writes
+from management.workspace.record import Actor, append_record, study_writes
 from management.workspace.sandbox import image
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
+    add_step,
     agent_session,
     at_phase,
+    intake_of,
+    open_data,
     records,
     settle,
     study,
@@ -893,6 +897,51 @@ async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
         assert details["file_url"] == "https://www.openml.org/data/get_csv/1061"
         assert details["license"] == "CC0" and details["fetched_at"].endswith("Z")
         assert details["sha256"] == hashlib.sha256(data).hexdigest()
+
+
+async def test_data_taken_in_later_is_what_an_opened_workspace_reads(harness: Harness, monkeypatch):
+    """The Workspace was opened on 300 rows with a step approved; the 400 taken in since are what
+    every tool reads, and the step made for the table before is not run on them."""
+    _openml(monkeypatch, [(61, 1)])
+    steps = [
+        [function_call("data_intake", {"key": "openml:61"}, call_id="taken")],
+        [assistant_message("taken in")],
+    ]
+    async with harness.client() as client:
+        w = await ready(harness, client, steps, data=False)
+        up = await upload_dataset(
+            client, w.s.session, w.s.project["id"], content=csv_bytes(table()), filename="own.csv"
+        )
+        first = await intake_of(client, w.s, up.json()["data"])
+        await open_data(client, w.s, w.ws, first, outcome="y")
+        stepped = await add_step(
+            harness,
+            client,
+            w.s,
+            w.ws,
+            kind="convert_units",
+            columns=["income"],
+            params={"factor": 0.5},
+            reason="wrong unit",
+        )
+        assert stepped.is_success, stepped.text
+        csv_url = "https://www.openml.org/data/get_csv/1061"
+        _network(harness, {csv_url: httpx.Response(200, content=csv_bytes(table(400)))})
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await settle(harness)
+        taken = json.loads(sent(w.s.model, "taken"))
+        assert taken["taken_in"] == {"n": 1} and taken["rows"] == {"n": 400}
+        read = await jobs_of(harness.app.state).run(
+            harness.app.state, UUID(w.ws["id"]), lambda r: service.cleaning(r).version.rows,
+            Actor("system", None, None),
+        )  # fmt: skip
+        recipes = [
+            r.payload["data"] for r in await records(harness, w.ws["id"])
+            if r.object_kind == "recipe" and "data" in r.payload
+        ]  # fmt: skip
+    assert read == 400
+    assert recipes[-1]["opened_from_version_id"] != first and recipes[-1]["steps"] == []
+    assert recipes[-2]["steps"] and recipes[-2]["opened_from_version_id"] == first
 
 
 async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: Harness):

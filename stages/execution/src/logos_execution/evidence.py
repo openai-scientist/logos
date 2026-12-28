@@ -31,7 +31,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from scipy import stats
 
 Method = Literal["corrected_resampled_t", "paired_bootstrap", "registered_interval", "spread"]
-Z95 = 1.959963984540054
 
 
 class Evidence(BaseModel):

@@ -96,11 +96,7 @@ def test_an_unknown_phase_is_refused():
         PLAN.progress(_rows(), "gone")
 
 
-def test_a_move_forward_waits_for_the_minimum_and_goes_to_the_next_phase_only():
-    with pytest.raises(ValueError, match="First is not done: its minimum is open: First: x holds"):
-        PLAN.change(PLAN.progress(_rows(), "a"), "b")
-    with pytest.raises(ValueError, match="in order: First goes on to Second next"):
-        PLAN.change(PLAN.progress(_rows(x=passed("ok")), "a"), "c")
+def test_a_move_forward_carries_what_the_phases_it_leaves_did_not_meet():
     forward = PLAN.change(PLAN.progress(_rows(x=passed("ok")), "a"), "b")
     assert forward["back"] is False and forward["counts"] == {"n": 1} and forward["carried"] == []
     # a condition past the minimum left open is carried to the handoff as a limitation
@@ -109,6 +105,22 @@ def test_a_move_forward_waits_for_the_minimum_and_goes_to_the_next_phase_only():
     # a phase that does not apply is passed over
     over = PLAN.change(PLAN.progress(_rows(x=passed("ok"), b_applies=False), "a"), "c")
     assert over["to"] == "c"
+
+
+def test_a_phase_passed_over_leaves_its_open_conditions_with_the_handoff():
+    from dataclasses import replace
+
+    from logos_data.record import MemoryRecord
+
+    lenient, record = replace(PLAN, open_with_reasons=True), MemoryRecord()
+    rows = _rows(x=passed("ok"), y=passed("ok"))
+    lenient.move(record, lenient.progress(rows, "a"), "c", by="ana", summary="on")
+    assert lenient.current(record) == "c"
+    assert lenient.carried(record) == ["Second: z holds (not met: not yet)"]
+    # one of integrity is never passed over
+    held = lenient.progress(_rows(x=passed("ok")), "a")
+    with pytest.raises(ValueError, match="Second is not done: an integrity condition"):
+        lenient.change(held, "c")
 
 
 def test_a_condition_met_after_going_back_is_no_longer_carried():
@@ -184,8 +196,6 @@ def test_a_plan_that_allows_it_leaves_a_minimum_open_never_an_integrity_one():
     out = lenient.progress(rows, "a")
     # no reason given: the record's own words go with it, and nothing is refused
     assert lenient.change(out, "b")["carried"] == ["First: x holds (left open: not yet)"]
-    with pytest.raises(ValueError, match="minimum is open"):
-        PLAN.change(PLAN.progress(_rows(), "a"), "b", {"x": "tried"})  # not in a strict plan
     moved = lenient.change(out, "b", {"x": "the source is closed"})
     assert moved["carried"] == ["First: x holds (left open: the source is closed)"]
     rows["a"] = Row({"x": NO, "v": NO}, True)

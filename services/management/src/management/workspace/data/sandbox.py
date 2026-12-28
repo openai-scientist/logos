@@ -59,7 +59,7 @@ from logos_dataset.facts import FACTS
 from logos_dataset.rebuild import recipe_sha256, table_bytes
 from logos_dataset.runs import add_run
 from logos_dataset.seal import SealGate
-from logos_dataset.steps import apply_recipe
+from logos_dataset.steps import UNAVAILABLE, apply_recipe
 
 from management.workspace import objects
 from management.workspace.data import service
@@ -78,7 +78,6 @@ SELF_CONTAINED = re.compile(r"\s*python3?\s+(-c\b|-\s*<<)")
 EXPLORATION = "exploration.csv"
 #: The same rows after the approved cleaning steps, loaded with it once there are any.
 CLEAN_EXPLORATION = "clean_exploration.csv"
-UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
 NO_CODE_TEXT = "cannot be investigated with code"
 UNDECLARED = (

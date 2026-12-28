@@ -17,6 +17,7 @@ from typing import Any
 from uuid import UUID
 
 from logos_agent import PROJECT_LABEL, Skill, parse_skill, skill_sha256
+from logos_agent.skills import PLATFORM, PROJECT
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,8 +29,6 @@ from management.core.sessions import Principal
 from management.skills.models import Skill as SkillRow
 from management.skills.models import SkillVersion, SkillVersionPhases, WorkspaceSkillPin
 
-PLATFORM = "platform"
-PROJECT = "project"
 DEPRECATED_WARNING = (
     "This version is deprecated; it is read because this Workspace pinned it, to rebuild its "
     "results. Do not start new work on it."

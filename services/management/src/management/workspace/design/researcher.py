@@ -17,16 +17,15 @@ from logos_design.parts import received
 from pydantic import Field
 from sqlalchemy import select
 
-from management.workspace import ask, objects, phases
-from management.workspace.continuity import ANSWERED, deliver
+from management.workspace import ask, objects, phases, requests
+from management.workspace.continuity import deliver
 from management.workspace.design import decision, service
 from management.workspace.design.agent import DECIDED
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
-STOP = "design.researcher_answered"
 REQUEST = "design.request"
-LIMIT = "design.request_limited"
+LIMIT = requests.LIMITED
 STOPS = frozenset({"sesoi", "level", "lock"})
 
 
@@ -131,27 +130,10 @@ async def settle_change(db, workspace_id, subject: str, user_id, item, answer: s
 
 
 async def pending_requests(db, workspace_id):
-    """List Design's outgoing requests not done and not carried as an accepted limitation."""
-    rows = await db.scalars(
-        select(StudyRecord)
-        .where(
-            StudyRecord.workspace_id == workspace_id,
-            StudyRecord.kind.in_((REQUEST, LIMIT, "request.decided", ANSWERED)),
-        )
-        .order_by(StudyRecord.seq)
-    )
-    pending = {}
-    for event in rows:
-        if event.kind == REQUEST:
-            pending[event.payload["request_id"]] = event.payload["what"]
-        elif event.kind == LIMIT or (event.kind == ANSWERED and event.payload["done"]):
-            pending.pop(event.payload["request_id"], None)
-        elif event.kind == ANSWERED:
-            continue  # not done: what is missing is still to carry, or to plan around
-        else:
-            for ref in event.refs:
-                pending.pop(ref["id"], None)
-    return pending
+    """Design's outgoing requests whose missing evidence is still to come, to carry or to plan
+    around: one that could not be done stays until it is carried as a limitation."""
+    asked = await requests.sent_by(db, workspace_id)
+    return {k: q.what for k, q in asked.items() if q.what and q.state in ("waiting", "not_done")}
 
 
 def _level(text: str, *, chosen: bool) -> str | None:
@@ -225,7 +207,7 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             .where(
                 StudyRecord.workspace_id == context.workspace_id,
                 StudyRecord.object_id == subject,
-                StudyRecord.kind == STOP,
+                StudyRecord.kind == service.SIZE_ANSWERED,
                 StudyRecord.payload["stop"].as_string() == stop,
             )
             .order_by(StudyRecord.seq.desc())
@@ -278,9 +260,8 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             actor = Actor("agent", context.user_id, label)
             progress = await phases.progress(context.app_state, workspace, actor)
             final = next(row for row in progress["phases"] if row["key"] == "lock")
-            # an independent review and no broken rule; anything else open is told in the question
-            required = {"critiqued", "no_blocker"}
-            left = [c for c in final["exit"] if c["key"] in required and not c["met"]]
+            # no broken rule; anything else open, the review too, is told in the question
+            left = [c for c in final["exit"] if c["key"] == "no_blocker" and c["state"] == "fail"]
             if left:
                 return "Before the lock, still to do: " + "; ".join(
                     f"{c['text']} ({c['why']})" for c in left
@@ -366,7 +347,8 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
                     "their words are kept beside it. Do not ask again."
                 )
                 return Result(given.data, words=[*given.words, given.data["next"]])
-        await _keep(subject, stop, answer, values, reads_as)
+        opened = await _keep(subject, stop, answer, values, reads_as)
+        given.data |= service.new_version(opened)
         if stop == "lock":
             given.data["next"] = "The researcher submits and locks in the Design screen."
         elif reads_as in ("unknown", "delegated"):
@@ -378,9 +360,10 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
     async def _keep(
         subject: str, stop: str, answer: str, values: dict, reads_as: str | None,
         *, theirs: bool = True,
-    ) -> None:  # fmt: skip
+    ) -> str:  # fmt: skip
         """The researcher's words and what they decide. ``theirs``: whether the value is in their
-        words; one the assistant put there is recorded as its own choice."""
+        words; one the assistant put there is recorded as its own choice. Says when it opened a
+        new version of a locked plan."""
         user = workspace_context.user_id
         async with study_writes(workspace_context.app_state, workspace_context.workspace_id) as db:
             workspace, design = await load(db, subject, for_update=True)
@@ -388,7 +371,7 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             if await _answered(db, design, subject, stop):
                 raise Refused(f"The researcher already answered {stop}.")
             await append_record(
-                db, workspace.id, kind=STOP,
+                db, workspace.id, kind=service.SIZE_ANSWERED,
                 payload={"stop": stop, "answer": answer,
                          **({"reads_as": reads_as} if reads_as else {}),
                          "summary": f"The researcher answered: {field_label(stop)}."},
@@ -396,7 +379,9 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
                 object_kind=service.KIND,
             )  # fmt: skip
             if not values:
-                return
+                return ""
+            by = ("user", user, None) if theirs else ("agent", user, label)
+            opened = await service.reopened(db, workspace, design, *by)
             proposed = decision.changed(design, values)
             whose = {"actor_kind": "user"} if theirs else {
                 "actor_kind": "agent", "actor_label": label
@@ -413,10 +398,11 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             )  # fmt: skip
             if theirs:
                 await accept_change(db, workspace, subject, user, answer, {stop})
+            return opened
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False, title="Record your answer",
-        words=["recorded", "next"],
+        words=["recorded", "next", "new_version"],
     )  # fmt: skip
     async def design_record_answer(
         question: str,
@@ -445,8 +431,8 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             raise Refused(f"At {stop}, reads_as is one of {', '.join(READS.get(stop, READS))}; an "
                           "amount comes with its number above 0.")  # fmt: skip
         theirs = reads_as != "amount" or _names(words, float(amount or 0))
-        await _keep(subject, stop, words, values, reads_as, theirs=theirs)
-        told = {"recorded": reads_as}
+        opened = await _keep(subject, stop, words, values, reads_as, theirs=theirs)
+        told = {"recorded": reads_as, **service.new_version(opened)}
         if reads_as in ("unknown", "delegated"):
             told["next"] = PROPOSE
         return Result(told, words=[*told.values()])
@@ -496,6 +482,7 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             await may_change(db, ws, design)
             if design.decisions is not None and design.decisions.sesoi_basis:
                 values["sesoi_basis"] = design.decisions.sesoi_basis
+            opened = await service.reopened(db, ws, design, "agent", context.user_id, label)
             proposal = decision.changed(design, values)
             approved = await decision.approver(db, context, design, proposal, why_text)
             await append_record(
@@ -509,7 +496,7 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             )  # fmt: skip
             if approved is not None:
                 await accept_change(db, ws, design_id, context.user_id, why_text, {"sesoi"})
-        said = {"set": "sesoi"}
+        said = {"set": "sesoi", **service.new_version(opened)}
         size = next((r for r in received(design.question, proposal.decisions, [])
                      if r.kind == "size" and r.state == "changed"), None)  # fmt: skip
         if size is not None and approved is None:

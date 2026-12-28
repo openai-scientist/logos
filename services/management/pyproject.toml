@@ -14,7 +14,6 @@ dependencies = [
     "httpx>=0.27,<1",
     # The agent core: a Workspace's agent turns and their integrity rules.
     "logos-agent",
-    "logos-analysis",
     "logos-contract",
     # The shared data core, and the Dataset Workspace's core on it: checks, seal, cleaning steps,
     # versions, verify, exploration, mining and handoff.
@@ -46,7 +45,6 @@ dependencies = [
 
 [tool.uv.sources]
 logos-agent = { workspace = true }
-logos-analysis = { workspace = true }
 logos-contract = { workspace = true }
 logos-data = { workspace = true }
 logos-dataset = { workspace = true }

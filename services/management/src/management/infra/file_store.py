@@ -6,6 +6,7 @@ Routes depend on the ``FileStore`` protocol. ``LocalFileStore`` keeps files on d
 
 import asyncio
 import hashlib
+import logging
 import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from uuid import uuid4
 from fastapi import Request
 
 from management.core.config import Settings
+
+logger = logging.getLogger("management.file_store")
 
 CHUNK_BYTES = 64 * 1024
 
@@ -103,6 +106,14 @@ def build_file_store(settings: Settings) -> FileStore:
 
 def get_file_store(request: Request) -> FileStore:
     return request.app.state.file_store
+
+
+async def discard(store: FileStore, key: str) -> None:
+    """Remove a file no record refers to. A failure here must not hide the error being raised."""
+    try:
+        await store.delete(key)
+    except Exception:
+        logger.exception("could not remove the unused file %s", key)
 
 
 async def iter_file(handle: IO[bytes]) -> AsyncIterator[bytes]:

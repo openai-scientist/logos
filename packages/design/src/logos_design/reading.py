@@ -47,16 +47,16 @@ _CONCLUSIONS = {
 _FITS: dict[str, dict[str, str]] = {
     "better": {
         "better_meaningful": "fits",
-        "better_size_unclear": "fits",
+        "better_size_unclear": "fits_side",
         "equivalent": "against",
         "worse": "against",
         "inconclusive": "not_settled",
     },
     "either": {
         "better_meaningful": "fits",
-        "better_size_unclear": "fits",
+        "better_size_unclear": "fits_side",
         "equivalent": "against",
-        "worse": "fits",
+        "worse": "fits_side",
         "inconclusive": "not_settled",
     },
     "none": {
@@ -86,7 +86,7 @@ _FITS: dict[str, dict[str, str]] = {
         "better_meaningful": "against",
         "better_size_unclear": "against",
         "equivalent": "against",
-        "worse": "fits",
+        "worse": "fits_side",
         "inconclusive": "not_settled",
     },
 }
@@ -152,10 +152,11 @@ def readings(
     found: list[Reading] = []
     if side.startswith("short") and rule.sesoi is not None:
         below = (question.hypothesis or {}).get("direction") == "below_size"
+        whole = f"The whole {s.interval} interval"
         limit, way, back = (sesoi, "below", "above") if below else (f"-{sesoi}", "above", "below")
         for name, said, when_text in (
-            ("fits", "fits", f"The whole 95% interval lies {way} {limit}, whatever the rows below"),
-            ("against", "against", f"The whole 95% interval lies {back} {limit}"),
+            ("fits", "fits", f"{whole} lies {way} {limit}, whatever the rows below"),
+            ("against", "against", f"{whole} lies {back} {limit}"),
         ):
             found.append(
                 Reading(

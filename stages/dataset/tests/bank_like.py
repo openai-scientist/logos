@@ -42,11 +42,6 @@ def bank_like(n: int = 1200, seed: int = 7) -> pd.DataFrame:
     return frame
 
 
-#: The record of each table already checked, by its file name and bytes: checking a table is the
-#: slow part of these tests, and the same bytes always give the same record.
-_CHECKED: dict[tuple[str, bytes], MemoryRecord] = {}
-
-
 def copy_of(record: MemoryRecord) -> MemoryRecord:
     """A record of its own with the same lines and files, so that a test changes only its copy."""
     copy = MemoryRecord()
@@ -56,13 +51,24 @@ def copy_of(record: MemoryRecord) -> MemoryRecord:
     return copy
 
 
+#: The record of each table already checked, by its file name, bytes and settings: checking a table
+#: is the slow part of these tests, and the same file and settings always give the same record.
+_CHECKED: dict[tuple, MemoryRecord] = {}
+
+
+def checked_once(path: Path, **settings) -> MemoryRecord:
+    """The record of ``check(path, **settings)``, one of its own for each caller."""
+    key = (path.name, path.read_bytes(), repr(sorted(settings.items())))
+    if key not in _CHECKED:
+        record = MemoryRecord()
+        check(path, record, **settings)
+        _CHECKED[key] = record
+    return copy_of(_CHECKED[key])
+
+
 def checked_bank(tmp_path: Path, frame: pd.DataFrame | None = None, name: str = "bank.csv"):
     """The table through the data core with a seal: a record of its own and the data version."""
     path = tmp_path / name
     (bank_like() if frame is None else frame).to_csv(path, index=False)
-    key = (name, path.read_bytes())
-    if key not in _CHECKED:
-        _CHECKED[key] = MemoryRecord()
-        check(path, _CHECKED[key], outcome="y", positive="yes", seal_text="tail_by_order:0.2")
-    record = copy_of(_CHECKED[key])
+    record = checked_once(path, outcome="y", positive="yes", seal_text="tail_by_order:0.2")
     return record, next(iter(record.items(DatasetVersion)))

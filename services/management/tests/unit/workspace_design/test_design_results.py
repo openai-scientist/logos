@@ -7,22 +7,28 @@ from __future__ import annotations
 import asyncio
 import copy
 import re
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+import pytest
 from logos_design import fill
 from logos_design.fill import Aggregates
+from logos_design.lifecycle import lock_hash
 from logos_design.model import (
     ColumnFact,
     DataFacts,
     Decisions,
     Groups,
+    Protocol,
     QuestionFacts,
     RowFilter,
 )
 
+from management.core.errors import APIError
 from management.workspace import report
-from management.workspace.design import reading, results
+from management.workspace.design import hand_on, reading, results, routes
 
 
 def _protocol() -> dict[str, Any]:
@@ -230,3 +236,120 @@ def test_power_without_a_smallest_difference_is_not_assessed_not_inadequate():
     o = results.results([_view(p)], [], [], {}, None)["overview"]
     texts = " ".join(t["text"] for t in o["takeaways"])
     assert "Power not assessed: no smallest difference" in texts and "not adequate" not in texts
+
+
+async def test_a_locked_plan_that_no_longer_has_its_hash_is_not_handed_on(monkeypatch):
+    plan = {**_protocol(), "critique": None, "dry_run": None}
+    kept = {"protocol": plan, "lock_hash": lock_hash(Protocol.model_validate(plan))}
+
+    async def creation(*_args):
+        return SimpleNamespace(payload={"data": kept})
+
+    monkeypatch.setattr(hand_on.objects, "creation", creation)
+    design = SimpleNamespace(object_id="d1", title="Plan", status="committed", run_source=None,
+                             committed={"version": 2}, data_workspace_id="ws")  # fmt: skip
+    handed = await hand_on._locked(None, None, design)
+    assert handed["lock_hash"] == kept["lock_hash"]
+    kept["protocol"] = {**plan, "decisions": {**plan["decisions"], "sesoi": 0.01}}
+    with pytest.raises(APIError) as refused:
+        await hand_on._locked(None, None, design)
+    assert refused.value.code == "LOCK_BROKEN"
+
+
+def _committed(monkeypatch, plans: dict[str, dict[str, Any]]) -> list[Any]:
+    """A locked design for each plan, by its id."""
+
+    async def creation(_db, _project, object_id, _version):
+        plan = plans[object_id]
+        return SimpleNamespace(payload={"data": {
+            "protocol": plan, "lock_hash": lock_hash(Protocol.model_validate(plan))}})  # fmt: skip
+
+    monkeypatch.setattr(hand_on.objects, "creation", creation)
+    return [
+        SimpleNamespace(object_id=k, title=k, status="committed", run_source=None,
+                        committed={"version": 2}, data_workspace_id="ws",
+                        question=SimpleNamespace(family=None))
+        for k in plans
+    ]  # fmt: skip
+
+
+async def test_only_the_run_function_the_dry_run_checked_is_handed_on(monkeypatch):
+    checked = "def run():\n    return 1\n"
+    plan = {**_protocol(), "critique": None, "dry_run": None,
+            "run_function_sha256": hand_on.sha256(checked)}  # fmt: skip
+    (design,) = _committed(monkeypatch, {"d1": plan})
+    design.run_source = checked
+    assert (await hand_on._locked(None, None, design))["run_source"] == checked
+    design.run_source = checked.replace("1", "2")
+    with pytest.raises(APIError) as refused:
+        await hand_on._locked(None, None, design)
+    assert refused.value.code == "RUN_FUNCTION_CHANGED"
+
+
+async def test_a_family_is_handed_on_only_on_one_data_version(monkeypatch):
+    plan = {**_protocol(), "critique": None, "dry_run": None}
+    plans = {"d1": plan, "d2": copy.deepcopy(plan)}
+    members = _committed(monkeypatch, plans)
+
+    async def of_family(*_args):
+        return members
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    async def create(*_args, data, **_kwargs):
+        return data
+
+    monkeypatch.setattr(hand_on, "family_members", of_family)
+    monkeypatch.setattr(hand_on.runs, "ensure_open", nothing)
+    monkeypatch.setattr(hand_on.objects, "create_object", create)
+    db, workspace = SimpleNamespace(scalar=nothing), SimpleNamespace(id=UUID(int=1), project_id=1)
+    handed = await hand_on.hand_on(db, None, workspace, "f", actor_user_id=UUID(int=2))
+    assert handed["data"]["clean_sha256"] == "a" * 64 and len(handed["members"]) == 2
+    plans["d2"]["data"]["clean_sha256"] = "b" * 64
+    with pytest.raises(APIError) as refused:
+        await hand_on.hand_on(db, None, workspace, "f", actor_user_id=UUID(int=2))
+    assert refused.value.code == "FAMILY_DATA_DIFFERS"
+
+
+@pytest.mark.parametrize(
+    ("status", "committed", "refused"),
+    [("draft", None, False), ("proposed", None, True), ("draft", {"version": 2}, True)],
+)
+async def test_how_a_family_is_read_is_fixed_once_a_plan_of_it_was_submitted(
+    monkeypatch, status, committed, refused
+):
+    kept = []
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    async def member(*_args, **_kwargs):
+        return SimpleNamespace(id=UUID(int=1)), None
+
+    async def of_family(*_args):
+        return [SimpleNamespace(title="Plan", status=status, committed=committed)]
+
+    async def record(*_args, payload, **_kwargs):
+        kept.append(payload["combine"])
+
+    @asynccontextmanager
+    async def writes(*_args):
+        yield SimpleNamespace(get=nothing)
+
+    for name, fake in {"_workspace": member, "study_writes": writes, "_family_members": of_family,
+                       "_ensure_editor": nothing, "append_record": record}.items():  # fmt: skip
+        monkeypatch.setattr(routes, name, fake)
+    monkeypatch.setattr(routes.build, "record", nothing)
+    put = routes.put_family(
+        None, None, "f", routes.FamilyPut(combine="all"),
+        SimpleNamespace(app=SimpleNamespace(state=None)),
+        SimpleNamespace(user=SimpleNamespace(id=UUID(int=2))), SimpleNamespace(commit=nothing),
+    )  # fmt: skip
+    if refused:
+        with pytest.raises(APIError) as error:
+            await put
+        assert error.value.reason == "FAMILY_READING_FIXED" and kept == []
+    else:
+        await put
+        assert kept == ["all"]

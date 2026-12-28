@@ -1,6 +1,5 @@
 """User avatars: a small image kept in the file store under its own ``users/`` prefix."""
 
-import logging
 from collections.abc import AsyncIterator
 from uuid import UUID, uuid4
 
@@ -16,9 +15,7 @@ from management.core.errors import APIError
 from management.core.responses import ErrorResponse
 from management.core.urls import avatar_version
 from management.identity.models import User
-from management.infra.file_store import FileStore, iter_file
-
-logger = logging.getLogger("management.avatars")
+from management.infra.file_store import FileStore, discard, iter_file
 
 # Extension -> content type sent when the image is served. The client's own is ignored.
 AVATAR_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}
@@ -42,12 +39,8 @@ def sniff_image(head: bytes) -> str | None:
 
 
 async def _discard(store: FileStore, storage_key: str | None) -> None:
-    if not storage_key:
-        return
-    try:
-        await store.delete(storage_key)
-    except Exception:
-        logger.warning("stored avatar was not removed", exc_info=True, extra={"key": storage_key})
+    if storage_key:
+        await discard(store, storage_key)
 
 
 async def replace_avatar(

@@ -90,7 +90,7 @@ from management.datasets.schemas import (
     ImportDataset,
     ImportVersion,
     UploadResult,
-    _clean_name,
+    clean_name,
 )
 from management.datasets.service import (
     _dataset_item,
@@ -278,7 +278,7 @@ async def create_dataset(
     store: FileStore = Depends(get_file_store),
 ) -> DatasetUploadResponse:
     try:
-        name = _clean_name(name)
+        name = clean_name(name)
     except ValueError as exc:
         raise APIError(422, "VALIDATION_ERROR", str(exc)) from exc
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
@@ -402,7 +402,7 @@ async def create_dataset_package(
     store: FileStore = Depends(get_file_store),
 ) -> DatasetUploadResponse:
     try:
-        name = _clean_name(name)
+        name = clean_name(name)
     except ValueError as exc:
         raise APIError(422, "VALIDATION_ERROR", str(exc)) from exc
     await require_project_access(db, principal, project_id, contribute=True)

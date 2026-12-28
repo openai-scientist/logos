@@ -1,5 +1,5 @@
 """The phases of the data Workspace, eight of the work and the handoff, on the phase engine
-every kind shares, done in order: each marks its minimum (``MINIMUM``).
+every kind shares, best done in order: each marks its minimum (``MINIMUM``).
 
 The criteria are the data core's own (``handoff.EXITS``, read by ``handoff._rows``): this module
 declares them on ``logos_data.phase_plan`` with what each phase is worth, who does what in it,
@@ -137,7 +137,7 @@ HINTS: dict[str, str] = {
 }
 
 #: The exit conditions each phase cannot be left forward without (``Exit.minimum``): the phases
-#: are done in order, and each leaves only with the work that gives it its value; every other
+#: are best done in order, and each leaves only with the work that gives it its value; every other
 #: condition is carried as a limitation.
 MINIMUM: dict[str, tuple[str, ...]] = {
     "choose": ("data_version",),

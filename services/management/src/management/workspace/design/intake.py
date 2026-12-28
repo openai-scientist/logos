@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from logos_data.review import COMPLETE
 from logos_question import design_input
 from logos_question.objects import Handed
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +14,7 @@ from management.core.errors import APIError
 from management.datasets.governance import ensure_publication_use
 from management.datasets.models import DatasetVersion
 from management.workspace import kinds, links, objects, products, runs
+from management.workspace.data_use import require_usable
 from management.workspace.models import StudyRecord, Workspace
 
 
@@ -60,7 +62,7 @@ async def build_input(
     if (
         (document.get("readiness") or {}).get("level") != "handoff"
         or not (
-            review.get("state") == "done"
+            review.get("state") in COMPLETE
             or (review.get("state") == "repaired" and review.get("repair_note"))
         )
         or not review.get("basis_sha256")
@@ -167,11 +169,9 @@ async def _verified_data(
             "Use the data version pinned by the snapshot: leave data.workspace_id and "
             "data.clean_version_id out and the platform fills them",
         )  # fmt: skip
-    version = await db.get(DatasetVersion, UUID(published_id))
+    version = require_usable(await db.get(DatasetVersion, UUID(published_id)), "design")
     if (
-        version is None
-        or version.kind != "published"
-        or version.status == "withdrawn"
+        version.kind != "published"
         or version.sha256 != data["sha256"]
         or version.row_count != data["rows"]
         or (manifest is not None and manifest["result"].get("dataset_sha256") != version.sha256)
@@ -187,14 +187,20 @@ async def _verified_data(
     return row
 
 
-async def _current(db: AsyncSession, source: Workspace | None, snapshot: Handed) -> bool:
+async def _current(
+    db: AsyncSession, source: Workspace | None, snapshot: Handed, *, data: bool = True
+) -> bool:
     check = kinds.kind_of(source.kind).handoff_current if source is not None else None
-    return check is not None and await check(db, source, snapshot)
+    return check is not None and await check(db, source, snapshot, data=data)
 
 
 async def still_current(
-    db: AsyncSession, workspace: Workspace, provenance: dict, *, lock_source: bool = False
-) -> bool:
+    db: AsyncSession, workspace: Workspace, provenance: dict, *, reads: str | None = None,
+    lock_source: bool = False,
+) -> bool:  # fmt: skip
+    """Whether the question handed on still stands. ``reads``: the data version the plan reads;
+    when it followed Data to a later one than the question was handed on with, what became of
+    the question's own no longer matters to it."""
     try:
         link, snapshots = await received(db, workspace, provenance["link_id"])
     except APIError as error:
@@ -204,5 +210,7 @@ async def still_current(
     source = await db.get(Workspace, link.workspace_id, with_for_update=lock_source)
     for snapshot in snapshots:
         if snapshot.document_sha256 == provenance["document_sha256"]:
-            return await _current(db, source, snapshot)
+            pinned = await pinned_data(db, workspace, snapshot)
+            followed = reads is not None and pinned and pinned["clean_version_id"] != reads
+            return await _current(db, source, snapshot, data=not followed)
     return False

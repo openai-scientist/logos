@@ -31,6 +31,11 @@ AUDIT_ACTION = "study_record.appended"
 
 #: The key of a research event's payload that holds the core object's line.
 CORE = "core"
+#: the Record's own records of a change of phase, beside the core objects that hold it
+PHASE_ENTERED = "phase.entered"
+PHASE_SUMMARY = "phase.summary"
+#: the decision on whether rows are kept sealed
+SEAL_DECIDED = "seal.decided"
 #: What joins a core id to the Workspace in an object id.
 MARK = "~"
 #: before the id of an object an earlier Workspace handed on

@@ -119,6 +119,40 @@ def test_a_question_of_how_much_reaches_design_without_a_hypothesis():
     assert not {"prediction", "falsification"} & set(target)  # it promises no result
 
 
+def test_a_hypothesis_stated_after_a_look_reaches_design_as_exploration_only():
+    record = MemoryRecord()
+    _theory_citation(record)
+    question = record.append(_question("What affects GPA?", main=True, chosen_by="person:dat"))
+    seen = record.append(
+        _hypothesis(question, "Work lowers GPA.").model_copy(update={"look": "after"})
+    )
+    record.append(_hypothesis(question, "Weak students work more.", rival=True))
+    _ready(record)
+    snapshot = publish(record, by="person:dat")
+    column = {"name": "gpa", "meaning": "Grade average", "kind": "numeric", "role": "outcome",
+              "measured": "at_outcome"}  # fmt: skip
+    spec = {"id": seen.id, "question_type": "explore", "claim": "exploratory",
+            "population": {"text": "Students"},
+            "direction": "decrease", "contrast": {"kind": "none", "text": "No group contrast"},
+            "prediction": "Lower GPA with more work"}  # fmt: skip
+
+    def built(**origin):
+        fields = {
+            "data": {"workspace_id": "data-1", "clean_version_id": "clean-1", "sha256": "a" * 64,
+                     "rows": 400, "source": "Licensed", "unit": "one student",
+                     "dictionary": [column]},
+            "hypotheses": [{**spec, **origin}],
+            "researcher": {"prior_knowledge": "Nothing else."},
+        }  # fmt: skip
+        return design_input.build(snapshot, fields, at=datetime(2026, 12, 25, tzinfo=UTC))
+
+    for claimed in ({}, {"origin": {"kind": "theory"}}):
+        with pytest.raises(design_input.InputRefused, match="must be exploration after looking"):
+            built(**claimed)
+    (target,) = built(origin={"kind": "exploration"})["hypotheses"]
+    assert target["origin"]["kind"] == "exploration"
+
+
 def test_a_question_that_claims_something_is_not_handed_without_its_hypothesis():
     record = MemoryRecord()
     record.append(_question("Does work lower GPA?", main=True, chosen_by="person:dat"))
@@ -327,3 +361,27 @@ def test_whether_an_amount_goes_with_the_outcome_reaches_design_with_no_groups_t
     model = {"contrast": {"kind": "groups"}}
     design_input._amount(model, question, {}, fields)
     assert model == {"contrast": {"kind": "groups"}}
+
+
+def test_the_size_goes_with_its_unit_and_source_and_the_compared_columns_by_name():
+    question = {"family": "compare", "targets": {"group": ["media"], "measure": ["price"]}}
+    document = {"question": question, "hypotheses": []}
+    size = {"value": 250.0, "metric": "USD per stone", "source": "Filming costs me about 250"}
+    h = {"id": "H1", "look": "before", "rivals": [], "sesoi": size}
+    asked = design_input.asked_of(document, h)
+    assert (asked["sesoi"], asked["sesoi_unit"]) == (250.0, "USD per stone")
+    assert asked["sesoi_source"] == "Filming costs me about 250"
+    assert asked["compared"] == ["media"]
+    one = {**h, "columns": {"group": ["cut"], "measure": ["price"]}}
+    assert design_input.asked_of(document, one)["compared"] == ["cut"]
+
+
+def test_the_words_of_a_random_assignment_go_with_the_question():
+    said = "hours were drawn at random for each student"
+    question = {"family": "effect", "ceiling": "causal", "assigned": said,
+                "targets": {"exposure": ["hours"], "outcome": ["gpa"]}}  # fmt: skip
+    h = {"id": "H1", "look": "before", "rivals": []}
+    asked = design_input.asked_of({"question": question, "hypotheses": []}, h)
+    assert asked["assigned"] == {"hours": said}
+    observed = {**question, "ceiling": "adjusted_association"}
+    assert "assigned" not in design_input.asked_of({"question": observed, "hypotheses": []}, h)

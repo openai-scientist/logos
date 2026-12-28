@@ -16,6 +16,9 @@ name, not a screen:
 5. Package: what the four Workspaces made, by hash, with the report (Registered Report order)
    and the RO-Crate of the runs.
 
+No tool belongs to one phase: a run that gave no result can be run again wherever that shows, and
+the service holds what an integrity rule needs (a frozen result, the sealed rows, a family read).
+
 Code runs, scores, adjusts and labels; the researcher decides to open the seal, records each
 deviation with its reason, and writes the conclusions."""
 
@@ -120,7 +123,6 @@ PLAN = PhasePlan(
         Phase(
             key="run",
             name="Run",
-            tools=("execution_run",),
             value="Every design runs as planned, on every split, with its code checked.",
             roles=Roles(
                 code="Runs each design in the sandbox by itself, scores it with the platform's "

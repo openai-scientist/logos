@@ -5,7 +5,6 @@ root_packages =
     management
     logos_dataset
     logos_contract
-    logos_analysis
     logos_agent
     logos_data
     logos_question
@@ -38,15 +37,6 @@ name = The contract package imports no service or stage
 type = forbidden
 source_modules =
     logos_contract
-forbidden_modules =
-    management
-    logos_dataset
-
-[importlinter:contract:analysis-is-a-leaf]
-name = The analysis package imports no service or stage
-type = forbidden
-source_modules =
-    logos_analysis
 forbidden_modules =
     management
     logos_dataset
@@ -95,7 +85,6 @@ forbidden_modules =
     management
     logos_dataset
     logos_contract
-    logos_analysis
     logos_agent
 
 ; The Execution core is pure like the design core it reads: it runs nothing and reads no

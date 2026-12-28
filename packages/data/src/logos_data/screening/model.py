@@ -18,12 +18,13 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from logos_data.related import TOO_FEW_ROWS as TOO_FEW_ROWS
+
 Answer = dict[str, Any]
 Category = Literal["conformance", "completeness", "plausibility"]
 Severity = Literal["major", "minor"]
 
 MINOR: Severity = "minor"
-TOO_FEW_ROWS = "too_few_rows"
 NO_OUTCOME = "no_outcome_named"  # a check that relates columns to an outcome has none to read
 NOT_READ = "not_read"  # a column the check is not given the values of, or cannot read
 CHECK_FAILED = "check_failed"  # the check raised; its message may quote a cell, so it stays here

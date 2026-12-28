@@ -43,7 +43,6 @@ from management.datasets.dataset_ingest import (
     _add_version,
     _commit,
     _copy_name,
-    _discard,
     _locked_writable_project,
     dataset_by_name,
     ensure_file_type_allowed,
@@ -67,7 +66,7 @@ from management.datasets.table_inspection import (
     inspect_by_extension,
     text_delimiter,
 )
-from management.infra.file_store import StoredFile
+from management.infra.file_store import StoredFile, discard
 from management.projects.project_status import refresh_project_status
 
 _INTEGER_RE = re.compile(r"-?(0|[1-9]\d*)")
@@ -1123,7 +1122,7 @@ async def upload_package(
 
             async def cleanup():
                 for path in stored:
-                    await _discard(store, path)
+                    await discard(store, path)
 
             await asyncio.shield(cleanup())
         raise

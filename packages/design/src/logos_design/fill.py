@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import combinations
-from statistics import NormalDist
 from typing import Any, Literal
 
 from logos_design import check, decide, own, parts, precision, reading, rules, science, survey
@@ -37,6 +36,7 @@ from logos_design.model import (
     Rule,
     Validation,
 )
+from logos_design.parts import PREDICTIVE
 from logos_design.problems import Problem
 from logos_design.standard import Standard, load, standard_of
 
@@ -142,20 +142,20 @@ class Filled:
     problems: list[Problem] = field(default_factory=list)
 
 
-def _main_columns(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[str]:
+def _main_columns(data: DataFacts, d: Decisions) -> list[str]:
     columns = [d.outcome or data.outcome or "", *d.exposed]
     return [c for c in columns if c]
 
 
 #: The roles of the data stage a predictor may hold when the researcher names none.
 PREDICTOR_ROLES = (None, "measure", "other", "stratum")
-PREDICTIVE = ("predict", "compare_methods", "ablation", "forecast")
 
 
 def predictors(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[str]:
     """The variables the models read: those the researcher named, or for a prediction every
     usable column (not the outcome, not forbidden, not measured after it, no open timing
-    question, not an identifier, a unit, a time or a weight)."""
+    question, not an identifier, a unit, a time or a weight). Where the timing of every usable
+    column is open they are all read, and the plan says on what assumption."""
     if question.question_type not in (*PREDICTIVE, "cluster"):
         return []
     if d.feature_sets:
@@ -165,18 +165,30 @@ def predictors(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[s
     if question.question_type == "cluster":
         return []
     outcome = d.outcome or data.outcome
-    return [
-        c.name
+    usable = [
+        c
         for c in data.columns
         if c.name != outcome
         and c.role in PREDICTOR_ROLES
         and not (c.forbidden or c.measured_after_outcome)
     ]
+    return [c.name for c in [c for c in usable if not c.timing_open] or usable]
+
+
+def _left_out(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[str]:
+    """The columns the default predictors leave out only because their timing is open."""
+    if question.question_type not in PREDICTIVE or d.features or d.feature_sets:
+        return []
+    read = predictors(question, data, d)
+    placed = data.model_copy(
+        update={"columns": [c.model_copy(update={"timing_open": False}) for c in data.columns]}
+    )
+    return [c for c in predictors(question, placed, d) if c not in read]
 
 
 def _used_columns(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[str]:
     columns = (
-        _main_columns(question, data, d)
+        _main_columns(data, d)
         + [v.column for v in d.variables]
         + predictors(question, data, d)
     )
@@ -518,14 +530,16 @@ def _rule(question: QuestionFacts, d: Decisions, s: Standard) -> Rule:
     higher = s.higher_is_better(d.primary_metric or "")
     if qtype in ("describe", "cluster"):
         if d.target is None:  # nothing is compared: no side is "better"
-            return rules.estimate_rule()
-        return (rules.precision_rule if qtype == "describe" else rules.stability_rule)(d.target)
+            return rules.estimate_rule(s.interval)
+        if qtype == "cluster":
+            return rules.stability_rule(d.target)
+        return rules.precision_rule(d.target, s.interval)
     if qtype == "explore":
         return rules.screen_rule()
     compared, reference = sides(question, d, s)
     return rules.comparison(
         sesoi=d.sesoi, higher_is_better=higher, compared=compared, reference=reference,
-        groups=qtype == "compare_groups",
+        groups=qtype == "compare_groups", interval=s.interval,
     )  # fmt: skip
 
 
@@ -564,9 +578,9 @@ def _test(question: QuestionFacts, v: Validation) -> str:
 
 
 def _precision(
-    question: QuestionFacts, data: DataFacts, d: Decisions, agg: Aggregates | None
+    question: QuestionFacts, data: DataFacts, d: Decisions, agg: Aggregates | None, s: Standard
 ) -> Precision | None:
-    qtype = question.question_type
+    qtype, z = question.question_type, float(s.defaults["z"])
     if qtype in PREDICTIVE:
         return precision.pending(LAKENS_RESOURCES)
     if agg is None:
@@ -575,11 +589,11 @@ def _precision(
         if data.outcome_kind == "binary":
             p_a, p_b = agg.planned(agg.p_a, data), agg.planned(agg.p_b, data)
             hw = precision.risk_difference(
-                agg.n_a, agg.n_b, p_a, p_b, design_effect=agg.design_effect
+                agg.n_a, agg.n_b, p_a, p_b, z, design_effect=agg.design_effect
             )
         elif agg.sd is not None:
             hw = precision.mean_difference(
-                agg.sd, agg.n_a, agg.n_b, design_effect=agg.design_effect
+                agg.sd, agg.n_a, agg.n_b, z, design_effect=agg.design_effect
             )
         else:
             return None
@@ -592,9 +606,9 @@ def _precision(
         return found.model_copy(update={"note": note})
     if qtype == "describe" and agg.n:
         if data.outcome_kind == "binary":
-            hw = precision.proportion(agg.n, agg.p_a or 0.5, agg.design_effect)
+            hw = precision.proportion(agg.n, agg.p_a or 0.5, agg.design_effect, z)
         elif agg.sd is not None:
-            hw = precision.mean(agg.sd, agg.n, agg.design_effect)
+            hw = precision.mean(agg.sd, agg.n, agg.design_effect, z)
         else:
             return None
         return precision.judged(hw, d.target, LAKENS_ACCURACY)
@@ -790,19 +804,36 @@ def fill(
         limits.append(f"Unclear variables left out of the main analysis: {', '.join(unclear)}.")
     if decisions.sesoi_unknown:
         limits.append("No smallest difference that matters: the result gives an interval only.")
-    held_back = [
-        c.name
-        for c in data.columns
-        if c.timing_open
-        and not (c.forbidden or c.measured_after_outcome)
-        and c.name != (decisions.outcome or data.outcome)
-    ]
-    if held_back and qtype in PREDICTIVE:
+    features = predictors(question, data, decisions)
+    timing_open = {c.name for c in data.columns if c.timing_open}
+    assumed = [c for c in features if c in timing_open]
+    left_out = _left_out(question, data, decisions)
+    if assumed and qtype in PREDICTIVE:
         limits.append(
-            f"{len(held_back)} columns are used on the assumption that they are known before the "
-            f"outcome, which the data stage did not confirm: {', '.join(held_back)}."
+            f"{len(assumed)} columns are used on the assumption that they are known before the "
+            f"outcome, which the data stage did not confirm: {', '.join(assumed)}."
+        )
+    if left_out:
+        limits.append(
+            f"{len(left_out)} columns are left out of the main models, because the data stage did "
+            f"not confirm that they are known before the outcome: {', '.join(left_out)}."
         )
 
+    if missed := parts.not_applied(question, decisions):
+        limits.append(
+            f"The question is about the rows where {missed}; this plan does not apply that "
+            "condition, so the result also speaks for the other rows."
+        )
+        problems.append(
+            Problem(
+                code="POPULATION_NOT_APPLIED",
+                field="groups",
+                message=f"No row is left out by {missed}. To apply it, have the data Workspace "
+                "keep only those rows, or in a comparison add the condition to both groups. "
+                "Otherwise the plan states it as a limit.",
+                blocking=False,
+            )
+        )
     limits += filter(None, [survey.unfollowed(qtype, data, decisions), survey.extra_weights(data)])
 
     matrix = _matrix(question, data, decisions, s)
@@ -883,10 +914,9 @@ def fill(
         analysis = Analysis.model_validate(raw["analysis"])
         choices += deviation_choices
 
-    found = _precision(question, data, decisions, aggregates)
+    found = _precision(question, data, decisions, aggregates, s)
     problems += _too_low(found, None, s)
 
-    features = predictors(question, data, decisions)
     if qtype in PREDICTIVE:
         choices.append(
             Choice(
@@ -896,7 +926,13 @@ def fill(
                 why="Named by the researcher."
                 if decisions.features
                 else "Every usable column of the data handoff: not the outcome, not forbidden, "
-                "not measured after the outcome, no open timing question.",
+                "not measured after the outcome"
+                + (
+                    ". The timing of these is not confirmed, and no other column is left: "
+                    f"{', '.join(assumed)}."
+                    if assumed
+                    else ", no open timing question."
+                ),
             )
         )
         if not features:
@@ -1003,12 +1039,14 @@ def fill(
             own_estimator=own.estimator(decisions) is not None
             and (qtype != "compare_groups" or bool(decisions.exposed)),
             beside=own.beside(decisions),
+            main=adjust_for if qtype == "compare_groups" else features,
+            left_out=left_out,
         )
         + rival_forks
     )  # fmt: skip
     compared, reference = sides(question, decisions, s)
     sci, found_problems = _science(
-        question, data, decisions, level, features, adjust_for, analysis, found_diagnosis,
+        question, data, decisions, features, adjust_for, analysis, found_diagnosis,
         aggregates, s,
     )  # fmt: skip
     problems += found_problems
@@ -1044,7 +1082,7 @@ def fill(
             question, data, decisions, matrix, validation, level, s, adjust_for
         ),
         variables=parts.variables(
-            question, data, decisions, features, adjust_for, derived, validation
+            question, data, decisions, features, adjust_for, derived, validation, left_out
         ),
         strategy=parts.strategy(data, decisions, ceil, level, validation, used),
         if_then=parts.if_then(
@@ -1092,7 +1130,6 @@ def fill(
 def diagnosis_of(
     protocol: Protocol,
     twin: dict[str, Any] | None,
-    standard: Standard | None = None,
     *,
     rehearsal: dict[str, Any] | None = None,
 ):
@@ -1102,7 +1139,7 @@ def diagnosis_of(
         return None
     if protocol.diagnosis.method == "simulated":  # from the counts alone: no dry run changes it
         return protocol.diagnosis
-    s = standard or standard_of(protocol)
+    s = standard_of(protocol)
     return _diagnosis(
         protocol.question,
         protocol.decisions,
@@ -1213,7 +1250,8 @@ def rehearsed(protocol: Protocol, problems: list[Problem]) -> tuple[Protocol, li
         said = (
             f"The main method's interval left out the truth in {seen['missed']:.0%} of its "
             "rehearsals, "
-            "where 5% is meant: it is narrower than it should be on rows like these."
+            f"where {100 * s.alpha:g}% is meant: it is narrower than it should be on rows "
+            "like these."
         )
         note, limits = f"{note} {said}", [*limits, said]
     judged = (
@@ -1233,7 +1271,7 @@ def rehearsed(protocol: Protocol, problems: list[Problem]) -> tuple[Protocol, li
         rules_of = s.data["diagnosis"]
         update["diagnosis"] = diagnose.analytic(
             half,
-            z=NormalDist().inv_cdf(1 - float(s.alpha) / 2),
+            z=float(s.defaults["z"]),
             sesoi=d.sesoi,
             alpha=float(protocol.family.alpha if protocol.family is not None else s.alpha),
             target=float(rules_of["power_target"]),
@@ -1367,7 +1405,6 @@ def _science(
     question: QuestionFacts,
     data: DataFacts,
     d: Decisions,
-    level: str,
     features: list[str],
     adjust_for: list[str],
     analysis: Analysis,
@@ -1389,7 +1426,7 @@ def _science(
         uses.setdefault(c, "feature")
     problems: list[Problem] = []
     missing = science.missing_plan(
-        question, data, d, uses, agg.missing if agg else None, s, agg.complete if agg else None
+        question, d, uses, agg.missing if agg else None, s, agg.complete if agg else None
     )
     found_balance = science.balance(question, adjust_for, agg.balance if agg else None, s)
     if found_balance is not None and found_balance.verdict == "severe":
@@ -1406,6 +1443,8 @@ def _science(
     e_plan = science.e_value_plan(
         question, data.outcome_kind, d.sesoi, diagnosis.detectable, baseline, sd, s
     )
+    if parts.claim_of(question, d) == "causal":  # no confounder is left to measure
+        e_plan = None
     if d.groups is None:  # a relation with an amount has no two groups to weigh
         e_plan = found_balance = None
     size = science.sample_size(

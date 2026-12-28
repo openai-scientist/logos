@@ -175,3 +175,20 @@ def test_an_order_cut_with_classes_is_one_cut_for_every_row(tmp_path):
     assert seal.strata is None
     older = seal.model_copy(update={"strata": "y"})
     assert not np.array_equal(seal_mask(frame, older), mask)
+
+
+@pytest.mark.parametrize(
+    ("method", "columns", "strata", "digest"),
+    [
+        ("random", [], None, "2664e1c003772505"),
+        ("random", [], "y", "9f1196f6a47a7d5e"),
+        ("by_group", ["unit"], None, "d4076cc4cee950aa"),
+    ],
+)
+def test_the_rows_a_seed_keeps_aside_never_change(method, columns, strata, digest):
+    """A seal is read again from its method and its seed: a new way to draw would open sealed
+    rows of every study sealed before it, so the rows drawn once are written here."""
+    n = 200
+    frame = pd.DataFrame({"unit": np.arange(n) * 7 % 31, "y": np.where(np.arange(n) % 3, "a", "b")})
+    mask = confirmation_mask(frame, method, 0.2, 20_261, columns, strata)
+    assert rows_digest(np.flatnonzero(mask))[:16] == digest

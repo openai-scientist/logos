@@ -1,0 +1,232 @@
+"""The page a study ends with, wherever it stopped: the best answer the record holds to the
+person's question, its level, its numbers with their source, what was not done and what could
+change it.
+
+It is built from what each step of the line already gathered (``results``), read upstream from the
+Workspace whose Run ends, and it adds no number and no judgement: a planned test's own answer with
+its level, else the first look the main hypothesis rests on, else "not answered yet" and why. When
+a Run ends otherwise than completed the page is kept with its results; for any other Run it is read
+live. Nothing here blocks."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from logos_execution.words import number
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.workspace import research
+from management.workspace.design.compute import COMPUTE
+from management.workspace.execution.service import CONCLUSION, INITIAL, UNOPENED
+from management.workspace.explore.service import CELL
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import Actor
+from management.workspace.runs import Run
+
+SCHEMA = "logos.closing/1"
+EXPLORATION = "exploration"
+#: what a step that was not reached leaves out
+_LEFT_OUT = {
+    "data": "Dataset: no version of the data was read and published",
+    "question": "Question: no question was settled",
+    "design": "Design: no test was planned",
+    "execution": "Execution: no planned test was run",
+}
+
+
+def _numbers_text(x: dict[str, Any]) -> str:
+    """One estimate in words: its interval, its unit and the size that matters, where recorded."""
+    if x.get("in_words"):
+        return x["in_words"]
+    text = number(x["estimate"])
+    if x["low"] is not None and x["high"] is not None:
+        text += f" ({number(x['low'])} to {number(x['high'])})"
+    if x["unit"]:
+        text += f", in {x['unit']}"
+    if x["size_that_matters"] is not None:
+        text += f"; the size that matters is {number(x['size_that_matters'])}"
+    return text
+
+
+def _tested(made: dict, unit: str | None) -> list[dict[str, Any]]:
+    """What Execution answers, each hypothesis with the estimates its answer was read from."""
+    said = research._fs(made, "execution").get("answer") or []
+    effects = {r.get("result"): r for r in research._rows(made, "execution", "effect")}
+    out = []
+    for a in said:
+        numbers = []
+        for r in a.get("results") or []:
+            if r.get("estimate") is None:
+                continue
+            effect = effects.get(r["key"]) or {}
+            numbers.append({
+                "what": effect.get("metric") or "estimate", "estimate": r["estimate"],
+                "low": r.get("low"), "high": r.get("high"),
+                "interval_level": effect.get("interval_level"), "unit": unit,
+                "in_words": effect.get("in_words"),
+                "size_that_matters": a.get("size_that_matters"),
+                "source": {"stage": "execution", "analysis": "effect",
+                           "where": {"result": r["key"]}},
+            })  # fmt: skip
+        level = a.get("level") or EXPLORATION
+        text = f'"{a.get("hypothesis")}": {a.get("in_words") or a.get("answer")}'
+        if numbers:
+            text += " The estimate is " + "; and ".join(map(_numbers_text, numbers)) + "."
+        if level == EXPLORATION:
+            text = f"A first answer, not confirmed. {text}"
+        out.append({"text": text, "level": level, "numbers": numbers})
+    return out
+
+
+def _first_look(made: dict) -> list[dict[str, Any]]:
+    """What the rows already seen say of the main hypothesis: only a number a run made."""
+    out = []
+    for h in research._rows(made, "question", "hypotheses"):
+        if not h.get("main") or h.get("expected") is None or not h.get("expected_run"):
+            continue
+        number = {
+            "what": h.get("quantity"), "estimate": h["expected"], "low": h.get("expected_low"),
+            "high": h.get("expected_high"), "interval_level": None,
+            "unit": h.get("sesoi_metric"), "size_that_matters": h.get("sesoi"),
+            "source": {"stage": "question", "analysis": "hypotheses", "where": {"id": h["id"]},
+                       "run": h["expected_run"]},
+        }  # fmt: skip
+        out.append({
+            "text": f'A first look, not a test. The claim, still to be tested: "{h["statement"]}" '
+                    f"On the rows already seen, the estimate is {_numbers_text(number)}.",
+            "level": EXPLORATION, "numbers": [number],
+        })  # fmt: skip
+    return out
+
+
+def _other_looks(made: dict, own: list[StudyRecord], used: set[str]) -> list[dict[str, Any]]:
+    """The other runs that read the outcome, with the plain numbers they gave."""
+    looks = [
+        {"run": p["id"], "stage": "question", "what": "an exploratory run of the question",
+         "output": p.get("output")}
+        for p in research._rows(made, "question", "pilots")
+        if p.get("reads_outcome") and p.get("output_status") == "shown"
+    ]  # fmt: skip
+    for row in own:
+        if row.kind == COMPUTE and row.payload.get("succeeded"):
+            ran = json.loads(row.payload["core"])["object"]
+            if ran.get("reads_outcome") and ran.get("output_status") == "shown":
+                looks.append(
+                    {"run": ran["id"], "stage": "design", "what": row.payload.get("summary"),
+                     "output": ran.get("output")}
+                )  # fmt: skip
+        elif row.object_kind == CELL and row.kind == "object.committed":
+            looks.append({"run": row.object_id, "stage": "explore",
+                          "what": row.payload.get("summary"), "output": None})  # fmt: skip
+    out = []
+    for x in looks:
+        if x["run"] in used:
+            continue
+        given = x["output"] if isinstance(x["output"], dict) else {}
+        plain = {k: v for k, v in given.items() if isinstance(v, (int, float, str))}
+        out.append({**x, "output": plain})
+    return out
+
+
+def _not_done(made: dict) -> list[str]:
+    out = []
+    for kind in research.ORDER:
+        name, stage = research.NAMES[kind], made.get(kind)
+        if stage is None:
+            out.append(_LEFT_OUT[kind])
+            continue
+        if stage.get("failed") or stage.get("working"):
+            out.append(f"{name}: its results could not be read for this page")
+            continue
+        out += [
+            f"{name}: {p['name']} was not finished"
+            for p in stage["phases"]
+            if p["state"] not in ("done", "not_applicable")
+        ]
+        out += [f"{name}: {t['text']}" for t in research._takeaways(made, kind)
+                if t.get("kind") == "open"]  # fmt: skip
+    if any(r.get("opened") is False for r in research._rows(made, "execution", "sealed")):
+        out.append(UNOPENED)
+    return out
+
+
+def _could_change(made: dict) -> list[str]:
+    out = [
+        f"{research.NAMES[kind]}: {t['text']}"
+        for kind in reversed(research.ORDER)
+        for t in research._takeaways(made, kind)
+        if t.get("kind") == "warning"
+    ]
+    out += [h["expected_caveat"] for h in research._rows(made, "question", "hypotheses")
+            if h.get("main") and h.get("expected_caveat")]  # fmt: skip
+    out += [
+        f"Asked of {research.NAMES.get(r['to'], r['to'])}: {r['what']} "
+        + (f"Answer: {r['answer']}" if r.get("answer") else "Not answered yet.")
+        for r in research._rows(made, "design", "requests")
+        if r.get("state") != "done"
+    ]
+    return list(dict.fromkeys(out))
+
+
+def _why(made: dict) -> str:
+    """Why there is no answer: the first thing the line lacks."""
+    if research._has(made, "execution"):
+        return "the planned test gave no answer that can be read"
+    lacking = next((k for k in research.ORDER if made.get(k) is None), "execution")
+    return _LEFT_OUT[lacking].split(": ", 1)[1]
+
+
+def build(run: dict[str, Any], made: dict[str, dict], own: list[StudyRecord]) -> dict[str, Any]:
+    """The page. ``run``: the Run as the API lists it; ``made``: each step's results; ``own``: the
+    records of the Workspace that stopped."""
+    main = next((h for h in research._rows(made, "question", "hypotheses") if h.get("main")), {})
+    found = _tested(made, main.get("sesoi_metric")) or _first_look(made)
+    numbers = [n for a in found for n in a["numbers"]]
+    looks = _other_looks(made, own, {n["source"].get("run") for n in numbers})
+    why = None if found else _why(made)
+    text = " ".join(a["text"] for a in found) or f"Not answered yet: {why}."
+    if looks:
+        text += f" {len(looks)} more looks at the data are listed apart and may say otherwise."
+    if looks and looks[-1]["output"] and not research._has(made, "execution"):
+        # which look reads the question best is not judged here: the latest one is said beside
+        gave = ", ".join(f"{k} {number(v) if isinstance(v, float) else v}"
+                         for k, v in looks[-1]["output"].items())  # fmt: skip
+        text += f' The latest ("{looks[-1]["what"]}", {looks[-1]["run"]}) gave {gave}.'
+    words: dict[Any, dict[str, Any]] = {}
+    for row in own:
+        if row.kind in (INITIAL, CONCLUSION):
+            words[row.payload["member"]] = {"what": "conclusion", "text": row.payload["text"]}
+    if run.get("reason"):
+        words["reason"] = {"what": "reason to stop", "text": run["reason"]}
+    levels = {a["level"] for a in found}
+    asked = (research._ov(made, "question").get("headline") or {}).get("question")
+    return {
+        "schema": SCHEMA,
+        "run": {k: run.get(k) for k in ("id", "number", "title", "status", "finished_at")},
+        "question": asked or run.get("purpose") or run.get("title"),
+        "answered": bool(found),
+        "answer": text,
+        "why_not_answered": why,
+        "level": None if not found else levels.pop() if len(levels) == 1 else EXPLORATION,
+        "numbers": numbers,
+        "person_says": list(words.values()),
+        "other_looks": looks,
+        "not_done": _not_done(made),
+        "could_change_it": _could_change(made),
+    }
+
+
+async def page(app_state, db: AsyncSession, workspace: Workspace, run: Run, actor: Actor,
+               wait: float | None = None) -> dict[str, Any]:  # fmt: skip
+    _, _, made = await research.collect(
+        app_state, db, workspace.project_id, actor, wait, ending=workspace
+    )
+    query = select(StudyRecord).where(
+        StudyRecord.workspace_id == workspace.id,
+        StudyRecord.kind.in_((COMPUTE, INITIAL, CONCLUSION, "object.committed")),
+    )
+    if run.end_seq is not None:
+        query = query.where(StudyRecord.seq < run.end_seq)
+    return build(run.item(), made, list(await db.scalars(query.order_by(StudyRecord.seq))))

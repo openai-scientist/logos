@@ -74,6 +74,9 @@ def test_a_bar_chart_is_honest_and_valid():
     spec, problems = _draw(result, {"chart_type": "bar"})
     assert problems == []
     assert spec["mark"] == "bar"
+    assert [(v["label"], v["value"]) for v in spec["data"]["values"]] == [
+        ("a", 1.0), ("b", 5.0), ("c", 3.0),
+    ]  # fmt: skip
 
 
 def test_a_line_over_dates_has_a_time_axis():
@@ -83,6 +86,8 @@ def test_a_line_over_dates_has_a_time_axis():
     spec, problems = _draw(result, {"chart_type": "line"})
     assert problems == []
     assert spec["encoding"]["x"]["type"] == "temporal"
+    height = spec["encoding"]["y"]["field"]
+    assert [v[height] for v in spec["data"]["values"]] == [1, 3, 2, 5, 4, 6.0]
     assert {t["field"]: t["type"] for t in spec["encoding"]["tooltip"]}["x"] == "temporal"
 
 
