@@ -555,3 +555,18 @@ def test_a_choice_the_platform_made_is_not_counted_as_a_persons():
     made = {"design": {"overview": {"analyses": [{"key": "choices", "rows": rows}],
                                     "takeaways": said}}}  # fmt: skip
     assert research._effort(made)["decided"] == {"platform": 3, "person": 1, "agent": 1}
+
+
+def test_a_confirmed_study_is_not_told_its_level_fell_because_it_was_rehearsed():
+    design = _made(headline={"level": "confirmation"})
+    answer = {"answer": "yes", "level": "confirmation"}
+
+    def level(*answers):
+        run = _made(use={"level": "exploration"}, headline={"answers": list(answers)})
+        rows = research._design_to_execution({"design": design, "execution": run})
+        return next(r for r in rows if r["what"] == "level of evidence")
+
+    assert level(answer)["state"] == "kept"
+    # nothing answered: the level of the stage's results is all there is
+    assert (level()["state"], level()["received"]) == ("changed", "exploration")
+    assert level({"answer": "no", "level": "exploration"})["state"] == "changed"

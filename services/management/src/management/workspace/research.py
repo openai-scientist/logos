@@ -1089,6 +1089,15 @@ def _promised(made: dict, r: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
     return None, _none("design", f"no cell of its results names the {r.get('kind')} {rid}")
 
 
+def _answer_level(answers: Any) -> str | None:
+    """The one level the answers themselves have, or None: a stage's own level is the weakest of
+    all its results, so a confirmed study would read as explored because it was rehearsed first."""
+    rows = answers if isinstance(answers, list) else [answers]
+    levels = {a.get("level") for a in rows
+              if isinstance(a, dict) and a.get("answer") != "not_answerable"}  # fmt: skip
+    return levels.pop() if len(levels) == 1 else None
+
+
 def _design_to_execution(made: dict) -> list[dict[str, Any]]:
     out = []
     e, de = _ov(made, "execution"), _ov(made, "design")
@@ -1191,12 +1200,14 @@ def _design_to_execution(made: dict) -> list[dict[str, Any]]:
                         "kept" if known else "changed" if readings else "unclear",
                         None if known else why))  # fmt: skip
     d_level = (de.get("headline") or {}).get("level")
-    e_level = (e.get("use") or {}).get("level")
+    answered = _answer_level((e.get("headline") or {}).get("answers"))
+    e_level = answered or (e.get("use") or {}).get("level")
     if d_level or e_level:
         out.append(_row("field", "level of evidence", d_level,
                         _cell("design", field="headline.level") if d_level
                         else _none("design", "it states no level"), e_level,
-                        _cell("execution", field="use.level") if e_level
+                        _cell("execution", field="headline.answers" if answered else "use.level")
+                        if e_level
                         else _none("execution", "it states no level"),
                         "kept" if d_level == e_level else "changed"))  # fmt: skip
     return out
@@ -1729,10 +1740,7 @@ def _md(page: dict[str, Any]) -> bytes:
     if fs.get("question"):
         out += [f"**Question.** {fs['question']}", ""]
     if fs.get("answered"):
-        # the level of the answers themselves: the stage's own is the weakest of all its results
-        levels = {a.get("level") for a in fs.get("answer") or []
-                  if a.get("answer") != "not_answerable"}  # fmt: skip
-        level = levels.pop() if len(levels) == 1 else fs.get("level")
+        level = _answer_level(fs.get("answer")) or fs.get("level")
         for w in fs.get("in_words") or []:
             out.append(f"**Answer.** {w} (level of evidence: {level or 'not set'})")
         out.append("")
