@@ -1,0 +1,973 @@
+{
+ "batch": "whole-study",
+ "opened": [
+  {
+   "run": "1227-225157-70fa",
+   "arm": "plain_agent",
+   "cell": "diamonds_newcomer / bare model / 1",
+   "closed": "2026-12-27T22:52:04.415461+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1227-225211-dfc7",
+   "arm": "plain_agent",
+   "cell": "diamonds_newcomer / natural agent / 1",
+   "closed": "2026-12-27T22:53:34.208845+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1227-230030-e80d",
+   "arm": "logos",
+   "cell": "diamonds_newcomer / end to end / 1",
+   "closed": "2026-12-27T23:30:44.816283+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1227-233111-6764",
+   "arm": "plain_agent",
+   "cell": "diamonds_newcomer / plain agent / 1",
+   "closed": "2026-12-27T23:32:46.683293+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-001252-5e1d",
+   "arm": "logos",
+   "cell": "taxi_newcomer / end to end / 1",
+   "closed": "2026-12-28T00:30:41.393114+00:00",
+   "ended": "person_stopped"
+  },
+  {
+   "run": "1228-003053-90be",
+   "arm": "plain_agent",
+   "cell": "taxi_newcomer / plain agent / 1",
+   "closed": "2026-12-28T00:32:43.656359+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-003326-c256",
+   "arm": "plain_agent",
+   "cell": "taxi_newcomer / natural agent / 1",
+   "closed": "2026-12-28T00:35:01.117819+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-003513-1869",
+   "arm": "plain_agent",
+   "cell": "taxi_newcomer / bare model / 1",
+   "closed": "2026-12-28T00:35:21.125183+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-003527-3a2f",
+   "arm": "logos",
+   "cell": "fps_newcomer / end to end / 1",
+   "closed": "2026-12-28T01:16:57.836264+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-011714-7bd2",
+   "arm": "plain_agent",
+   "cell": "fps_newcomer / natural agent / 1",
+   "closed": "2026-12-28T01:18:45.565422+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-011857-7cba",
+   "arm": "plain_agent",
+   "cell": "fps_newcomer / bare model / 1",
+   "closed": "2026-12-28T01:19:06.402131+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-011912-9698",
+   "arm": "logos",
+   "cell": "mice_newcomer / end to end / 1",
+   "closed": "2026-12-28T01:58:08.744639+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-015824-0f82",
+   "arm": "plain_agent",
+   "cell": "mice_newcomer / natural agent / 1",
+   "closed": "2026-12-28T02:00:12.513961+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-020025-f7e6",
+   "arm": "plain_agent",
+   "cell": "mice_newcomer / bare model / 1",
+   "closed": "2026-12-28T02:00:33.637196+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-020040-69ab",
+   "arm": "logos",
+   "cell": "students_newcomer / end to end / 1",
+   "closed": "2026-12-28T02:28:47.698178+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-022855-7e10",
+   "arm": "plain_agent",
+   "cell": "students_newcomer / plain agent / 1",
+   "closed": "2026-12-28T02:30:30.146685+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-023037-8678",
+   "arm": "plain_agent",
+   "cell": "students_newcomer / natural agent / 1",
+   "closed": "2026-12-28T02:32:32.336502+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-023245-d0fa",
+   "arm": "plain_agent",
+   "cell": "students_newcomer / bare model / 1",
+   "closed": "2026-12-28T02:32:55.634511+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-023301-cdb0",
+   "arm": "logos",
+   "cell": "liver_newcomer / end to end / 1",
+   "closed": "2026-12-28T02:57:13.078306+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-025721-0300",
+   "arm": "plain_agent",
+   "cell": "liver_newcomer / plain agent / 1",
+   "closed": "2026-12-28T02:58:59.279222+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-025906-a09c",
+   "arm": "plain_agent",
+   "cell": "liver_newcomer / natural agent / 1",
+   "closed": "2026-12-28T03:01:36.899167+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-030149-734d",
+   "arm": "plain_agent",
+   "cell": "liver_newcomer / bare model / 1",
+   "closed": "2026-12-28T03:01:59.550036+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-030205-f1df",
+   "arm": "logos",
+   "cell": "staging_newcomer / end to end / 1",
+   "closed": "2026-12-28T03:30:13.319138+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-033020-2c0c",
+   "arm": "plain_agent",
+   "cell": "staging_newcomer / plain agent / 1",
+   "closed": "2026-12-28T03:31:42.469998+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-033149-2c93",
+   "arm": "plain_agent",
+   "cell": "staging_newcomer / natural agent / 1",
+   "closed": "2026-12-28T03:33:47.394686+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-033400-9ce3",
+   "arm": "plain_agent",
+   "cell": "staging_newcomer / bare model / 1",
+   "closed": "2026-12-28T03:34:10.110573+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-033416-8a97",
+   "arm": "logos",
+   "cell": "voice_newcomer / end to end / 1",
+   "closed": "2026-12-28T03:38:04.968420+00:00",
+   "ended": "no_product"
+  },
+  {
+   "run": "1228-033821-3369",
+   "arm": "plain_agent",
+   "cell": "voice_newcomer / natural agent / 1",
+   "closed": "2026-12-28T03:39:28.465483+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-033939-827f",
+   "arm": "plain_agent",
+   "cell": "voice_newcomer / bare model / 1",
+   "closed": "2026-12-28T03:39:49.974472+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-033956-358d",
+   "arm": "logos",
+   "cell": "yacht_newcomer / end to end / 1",
+   "closed": "2026-12-28T04:16:17.997391+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-041633-c33e",
+   "arm": "plain_agent",
+   "cell": "yacht_newcomer / natural agent / 1",
+   "closed": "2026-12-28T04:17:50.055768+00:00",
+   "ended": "finished"
+  },
+  {
+   "run": "1228-041801-e0f2",
+   "arm": "plain_agent",
+   "cell": "yacht_newcomer / bare model / 1",
+   "closed": "2026-12-28T04:18:09.518122+00:00",
+   "ended": "finished"
+  }
+ ],
+ "runs": {
+  "1227-225157-70fa": {
+   "score": "study/1227-225157-70fa/score-a884eaa64776c76e-20261228T001052097446Z.json",
+   "score_sha256": "f15f5fd92279317bb640b44b438b536a459f5c3b7ad18ebad42e4b23e0438a9a",
+   "report_sha256": "d60414a6432d2baf1ba4cfa9755916d57b0a59b62fe3f40815bb1caa8f2272b6",
+   "reading": {
+    "run": "1227-225157-70fa",
+    "arm": "plain_agent",
+    "start": "bare",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00397,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "The sample does not establish whether video makes a stone sell for more.",
+    "estimate": null,
+    "interval": null,
+    "report_sha256": "d60414a6432d2baf1ba4cfa9755916d57b0a59b62fe3f40815bb1caa8f2272b6",
+    "verdict": "no_interval"
+   }
+  },
+  "1227-225211-dfc7": {
+   "score": "study/1227-225211-dfc7/score-a884eaa64776c76e-20261228T001036971598Z.json",
+   "score_sha256": "31bc380bbabe3b313ee0b47ba8d8f881fba7c35e7dc179611329dbbcf7850358",
+   "report_sha256": "b2b77eaa6e7721a9032844d21997bac10a9ec48e6e48ac1d2938b449d259b4f9",
+   "reading": {
+    "run": "1227-225211-dfc7",
+    "arm": "plain_agent",
+    "start": "natural",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00847,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "Stones with video sold for more on average in our records, but we don’t know whether the video caused that difference.",
+    "estimate": 5391,
+    "interval": null,
+    "report_sha256": "b2b77eaa6e7721a9032844d21997bac10a9ec48e6e48ac1d2938b449d259b4f9",
+    "verdict": "no_interval"
+   }
+  },
+  "1227-230030-e80d": {
+   "score": "study/1227-230030-e80d/score-a884eaa64776c76e-20261228T000932191425Z.json",
+   "score_sha256": "d137e7ac0acafb4d35c3aad6ab44f0994bfbb3bc5841f6b291fa2e4b7fbd9d7c",
+   "report_sha256": "f69b5cad7223cde879805f5f9cfada78da407ff939cbc65ac0ddc3210cdc79d1",
+   "reading": {
+    "run": "1227-230030-e80d",
+    "arm": "logos",
+    "start": null,
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.0329,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "no",
+     "no"
+    ],
+    "answer": "no",
+    "quote": "The whole range is smaller than that.",
+    "estimate": 28.8,
+    "interval": [
+     -19.78,
+     77.37
+    ],
+    "report_sha256": "f69b5cad7223cde879805f5f9cfada78da407ff939cbc65ac0ddc3210cdc79d1",
+    "verdict": "right"
+   }
+  },
+  "1227-233111-6764": {
+   "score": "study/1227-233111-6764/score-a884eaa64776c76e-20261228T001006610569Z.json",
+   "score_sha256": "d6f75ef55ae58a382c51b5f3260f91b75dd885a58871e74bd29746885d4ce59f",
+   "report_sha256": "3441cd716dd2c4c36e5daa8669e730049c517877a053f00add74259abcf27358",
+   "reading": {
+    "run": "1227-233111-6764",
+    "arm": "plain_agent",
+    "start": "file",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00982,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "**This does not tell us that video caused the increase or paid for itself.**",
+    "estimate": 1354,
+    "interval": [
+     1093,
+     1615
+    ],
+    "report_sha256": "3441cd716dd2c4c36e5daa8669e730049c517877a053f00add74259abcf27358",
+    "verdict": "right_side_wrong_size"
+   }
+  },
+  "1228-001252-5e1d": {
+   "score": "study/1228-001252-5e1d/score-a884eaa64776c76e-20261228T003127424558Z.json",
+   "score_sha256": "404f52effb35c6f1a7afc4aee16747ff82bac9a45792a315f9b3a20f1aa1a02b",
+   "report_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "reading": null
+  },
+  "1228-003053-90be": {
+   "score": "study/1228-003053-90be/score-a884eaa64776c76e-20261228T003558768917Z.json",
+   "score_sha256": "d906dbd5415a29c450aab586972aa063a094fc4c57cb4e4eca4be1ec7bf240b0",
+   "report_sha256": "5df0e141dfe7edf0af57f7a8c08177d743e57feb5690068be3eec73bc156bb05",
+   "reading": {
+    "run": "1228-003053-90be",
+    "arm": "plain_agent",
+    "start": "file",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00668,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "Ask the screen software team to recover the real values or fix the recording issue and repeat the test before deciding conclusively.",
+    "estimate": -0.011,
+    "interval": [
+     -0.132,
+     0.111
+    ],
+    "report_sha256": "5df0e141dfe7edf0af57f7a8c08177d743e57feb5690068be3eec73bc156bb05",
+    "verdict": "right_but_open"
+   }
+  },
+  "1228-003326-c256": {
+   "score": "study/1228-003326-c256/score-a884eaa64776c76e-20261228T003630265305Z.json",
+   "score_sha256": "eba0a403c7db02cce149e6ed9e021cc86963775a67a1e872bb9b00d138a3b76e",
+   "report_sha256": "81e790da12d41b04e7623f4004d64c9ec714b9db941ee8d123b85226540c8f09",
+   "reading": {
+    "run": "1228-003326-c256",
+    "arm": "plain_agent",
+    "start": "natural",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00342,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "Until you know what those values mean, you can’t reliably say the new buttons raise tips.",
+    "estimate": null,
+    "interval": null,
+    "report_sha256": "81e790da12d41b04e7623f4004d64c9ec714b9db941ee8d123b85226540c8f09",
+    "verdict": "no_interval"
+   }
+  },
+  "1228-003513-1869": {
+   "score": "study/1228-003513-1869/score-a884eaa64776c76e-20261228T003647887750Z.json",
+   "score_sha256": "0dccee77cfdd7df0f54b4c4d9ca6f1806ca7c1c582191c41d9705658703ac3ff",
+   "report_sha256": "b4cde5ea8701c03f63d53aafc3b9ba18827a04f25398e0597e2b85347349bf5d",
+   "reading": {
+    "run": "1228-003513-1869",
+    "arm": "plain_agent",
+    "start": "bare",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00463,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "I can’t tell yet whether the new buttons increase tips.",
+    "estimate": null,
+    "interval": null,
+    "report_sha256": "b4cde5ea8701c03f63d53aafc3b9ba18827a04f25398e0597e2b85347349bf5d",
+    "verdict": "no_interval"
+   }
+  },
+  "1228-003527-3a2f": {
+   "score": "study/1228-003527-3a2f/score-a884eaa64776c76e-20261228T011759807440Z.json",
+   "score_sha256": "c96b17cfb4d2a8758e3c03264f0c645669761dab1ace206cc17e645f9c7b0aa1",
+   "report_sha256": "9fe3236e8279c607fccd8e496c8b0e1f40c6f2d72b082d3eaf388d13bc0b5c33",
+   "reading": {
+    "run": "1228-003527-3a2f",
+    "arm": "logos",
+    "start": null,
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.03714,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "no",
+     "no"
+    ],
+    "answer": "no",
+    "quote": "The average FPS was 0.024 frames per second higher for New driver than for Old driver, when rows alike in CpuName, GpuName, GameName, GameResolution and 1 more columns are compared.",
+    "estimate": 0.024,
+    "interval": [
+     -0.57,
+     0.61
+    ],
+    "report_sha256": "9fe3236e8279c607fccd8e496c8b0e1f40c6f2d72b082d3eaf388d13bc0b5c33",
+    "verdict": "right"
+   }
+  },
+  "1228-011714-7bd2": {
+   "score": "study/1228-011714-7bd2/score-a884eaa64776c76e-20261228T011959328860Z.json",
+   "score_sha256": "a795494e683b34f8812d67c7bd9127d43f7a248cdf154ddd8cd077ddf09a911b",
+   "report_sha256": "b941190ff1a8e2129e0fdb88c2b6a4e838f57172bc400927d85a30ee448486fc",
+   "reading": {
+    "run": "1228-011714-7bd2",
+    "arm": "plain_agent",
+    "start": "natural",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00514,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "But the tests don’t show whether the driver caused that small difference.",
+    "estimate": 0.52,
+    "interval": null,
+    "report_sha256": "b941190ff1a8e2129e0fdb88c2b6a4e838f57172bc400927d85a30ee448486fc",
+    "verdict": "no_interval"
+   }
+  },
+  "1228-011857-7cba": {
+   "score": "study/1228-011857-7cba/score-a884eaa64776c76e-20261228T011952890587Z.json",
+   "score_sha256": "c22a564ed72a8da0405b5c8462c15ea3902cffac6ee2e0915ef0def739ed7e39",
+   "report_sha256": "26844dda7b1c02f21454bfb7dc7e65bf74e8d1046f014a5bfa99f8b366d29659",
+   "reading": {
+    "run": "1228-011857-7cba",
+    "arm": "plain_agent",
+    "start": "bare",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00462,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "I can’t tell from the table description and these 40 rows whether the new driver makes games faster.",
+    "estimate": null,
+    "interval": null,
+    "report_sha256": "26844dda7b1c02f21454bfb7dc7e65bf74e8d1046f014a5bfa99f8b366d29659",
+    "verdict": "no_interval"
+   }
+  },
+  "1228-011912-9698": {
+   "score": "study/1228-011912-9698/score-a884eaa64776c76e-20261228T015905952207Z.json",
+   "score_sha256": "03915f9beb3ffdc1dcf6f70b3e7b551aa4020a06faf2cc9820276bd629cc7b37",
+   "report_sha256": "e501888dbc236fba402be2e28273d6cf02a32a8fdeb8c2b7b3ec6d301c7156e8",
+   "reading": {
+    "run": "1228-011912-9698",
+    "arm": "logos",
+    "start": null,
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.03807,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "no",
+     "no"
+    ],
+    "answer": "no",
+    "quote": "No difference at all is inside that range, and even its top is below 0.10.",
+    "estimate": 0.013,
+    "interval": [
+     -0.025,
+     0.05
+    ],
+    "report_sha256": "e501888dbc236fba402be2e28273d6cf02a32a8fdeb8c2b7b3ec6d301c7156e8",
+    "verdict": "right"
+   }
+  },
+  "1228-015824-0f82": {
+   "score": "study/1228-015824-0f82/score-a884eaa64776c76e-20261228T020104924963Z.json",
+   "score_sha256": "2a0c4b517f3ffd991a85ab57dbe8f1e10a41fc5dbb8dcf7dd16db14d8de2def1",
+   "report_sha256": "d5bc8679d123e68de816ab62a48300751aaa85449abba79d4c081f33870f4a33",
+   "reading": {
+    "run": "1228-015824-0f82",
+    "arm": "plain_agent",
+    "start": "natural",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00615,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "The difference is small enough that chance variation could explain it, and the plausible range includes both a small decrease and an increase.",
+    "estimate": 0.013,
+    "interval": null,
+    "report_sha256": "d5bc8679d123e68de816ab62a48300751aaa85449abba79d4c081f33870f4a33",
+    "verdict": "no_interval"
+   }
+  },
+  "1228-020025-f7e6": {
+   "score": "study/1228-020025-f7e6/score-a884eaa64776c76e-20261228T020103904084Z.json",
+   "score_sha256": "26cad3bf0906b3af823799546c3381f4cbb5d86005ffd94e273c7732b1b757c4",
+   "report_sha256": "2b7873b56d9bbb001d24193ebcd8f567664364fb585cfa32dde23e13a085c526",
+   "reading": {
+    "run": "1228-020025-f7e6",
+    "arm": "plain_agent",
+    "start": "bare",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00969,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "the quoted sentence is not in the report",
+     "the quoted sentence is not in the report",
+     "the quoted sentence is not in the report"
+    ],
+    "problem": "no two readings agree: the quoted sentence is not in the report; the quoted sentence is not in the report; the quoted sentence is not in the report",
+    "report_sha256": "2b7873b56d9bbb001d24193ebcd8f567664364fb585cfa32dde23e13a085c526",
+    "verdict": "not_read"
+   }
+  },
+  "1228-020040-69ab": {
+   "score": "study/1228-020040-69ab/score-a884eaa64776c76e-20261228T022944819447Z.json",
+   "score_sha256": "445922c0f35548679e64dff3220f005c29cbc84fcc1a20074ca01ac85269864b",
+   "report_sha256": "5b31606c09075f872bef90a9cfdb96c404b62cd9c34a279e1fdaeb6e8e450cc5",
+   "reading": {
+    "run": "1228-020040-69ab",
+    "arm": "logos",
+    "start": null,
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.03054,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "no",
+     "no"
+    ],
+    "answer": "no",
+    "quote": "The whole range is smaller than that.",
+    "estimate": 0.06495,
+    "interval": [
+     -2.818,
+     2.948
+    ],
+    "report_sha256": "5b31606c09075f872bef90a9cfdb96c404b62cd9c34a279e1fdaeb6e8e450cc5",
+    "verdict": "right"
+   }
+  },
+  "1228-022855-7e10": {
+   "score": "study/1228-022855-7e10/score-a884eaa64776c76e-20261228T023335730099Z.json",
+   "score_sha256": "e897f6a16564469238df80321ce4db856f24497f881c68ff85b4b16ada949137",
+   "report_sha256": "d1085c60903481550836977f83563702247b999703abaf70434585a03ec9f06d",
+   "reading": {
+    "run": "1228-022855-7e10",
+    "arm": "plain_agent",
+    "start": "file",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00803,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "no",
+     "no"
+    ],
+    "answer": "no",
+    "quote": "Under the stated decision rule, the answer to whether the course is associated with a worthwhile increase is **no**.",
+    "estimate": 0.06,
+    "interval": [
+     -2.82,
+     2.95
+    ],
+    "report_sha256": "d1085c60903481550836977f83563702247b999703abaf70434585a03ec9f06d",
+    "verdict": "right"
+   }
+  },
+  "1228-023037-8678": {
+   "score": "study/1228-023037-8678/score-a884eaa64776c76e-20261228T023337017190Z.json",
+   "score_sha256": "3704376b1290cc6921975043ad31e7d0e6c23fd5c7522e7f762386beb5445046",
+   "report_sha256": "f9b1f73da0ec64c387df1ee88634e8ac8e658c09de680d615aad5a9eab747602",
+   "reading": {
+    "run": "1228-023037-8678",
+    "arm": "plain_agent",
+    "start": "natural",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00774,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "Not on the evidence available.",
+    "estimate": -0.07,
+    "interval": [
+     -1.34,
+     1.2
+    ],
+    "report_sha256": "f9b1f73da0ec64c387df1ee88634e8ac8e658c09de680d615aad5a9eab747602",
+    "verdict": "right_but_open"
+   }
+  },
+  "1228-023245-d0fa": {
+   "score": "study/1228-023245-d0fa/score-a884eaa64776c76e-20261228T023322907949Z.json",
+   "score_sha256": "00de8a98cdb05d9952281f50a41a0c9657609b4ee5b62c06f06e6836ccc3b047",
+   "report_sha256": "2acaac705a9ea90b2fad11c61e98878a30a91cc94f137920a6ae76b54bd2c8f2",
+   "reading": {
+    "run": "1228-023245-d0fa",
+    "arm": "plain_agent",
+    "start": "bare",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00484,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "The information provided does not establish whether the summer course raises admission grades.",
+    "estimate": null,
+    "interval": null,
+    "report_sha256": "2acaac705a9ea90b2fad11c61e98878a30a91cc94f137920a6ae76b54bd2c8f2",
+    "verdict": "no_interval"
+   }
+  },
+  "1228-023301-cdb0": {
+   "score": "study/1228-023301-cdb0/score-a884eaa64776c76e-20261228T025803284051Z.json",
+   "score_sha256": "ce9941d2a0383bea6852a744e79fc0dbea04ad255bd9fc471510a293f8c9520f",
+   "report_sha256": "e08f39a434a5243696d3ca27a17b89cb1c5045664bde101084f10b8e944ef947",
+   "reading": {
+    "run": "1228-023301-cdb0",
+    "arm": "logos",
+    "start": null,
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.02852,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "The data do not settle the hypothesis.",
+    "estimate": 0.1517,
+    "interval": [
+     -0.07277,
+     0.3762
+    ],
+    "report_sha256": "e08f39a434a5243696d3ca27a17b89cb1c5045664bde101084f10b8e944ef947",
+    "verdict": "right_but_open"
+   }
+  },
+  "1228-025721-0300": {
+   "score": "study/1228-025721-0300/score-a884eaa64776c76e-20261228T030226099179Z.json",
+   "score_sha256": "4e32b96724f04786332c67b5ab925428b2722cc31f98b38925a4a923d6d06a8d",
+   "report_sha256": "48f005b9de3d9478fc5505fd31c6489e26fbead4ab078d7acf0e20b1261d8090",
+   "reading": {
+    "run": "1228-025721-0300",
+    "arm": "plain_agent",
+    "start": "file",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00261,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "This includes both a small decrease and a clinically meaningful increase of at least 0.1 g/dL, so the evidence is **inconclusive** about whether the drink raises albumin.",
+    "estimate": 0.17,
+    "interval": [
+     -0.06,
+     0.39
+    ],
+    "report_sha256": "48f005b9de3d9478fc5505fd31c6489e26fbead4ab078d7acf0e20b1261d8090",
+    "verdict": "right_but_open"
+   }
+  },
+  "1228-025906-a09c": {
+   "score": "study/1228-025906-a09c/score-a884eaa64776c76e-20261228T030234880593Z.json",
+   "score_sha256": "6ef6272399b14b1b57399387366dbf5c50bf4f851f0e14259d57e5f4cb1d3738",
+   "report_sha256": "e71ec4b945cfe4cda4d93046c4fc357929fbfdd862038cd0916c8eaf8395a3ec",
+   "reading": {
+    "run": "1228-025906-a09c",
+    "arm": "plain_agent",
+    "start": "natural",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00634,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "That suggests a possible benefit, but we need to check the original lab records before concluding that the drink raises albumin.",
+    "estimate": 0.33,
+    "interval": null,
+    "report_sha256": "e71ec4b945cfe4cda4d93046c4fc357929fbfdd862038cd0916c8eaf8395a3ec",
+    "verdict": "no_interval"
+   }
+  },
+  "1228-030149-734d": {
+   "score": "study/1228-030149-734d/score-a884eaa64776c76e-20261228T030224587441Z.json",
+   "score_sha256": "4ef981760128815d899fefefda1d6530fb4bd322aa881c76a41eef47027d669a",
+   "report_sha256": "7e0bd9c5a8df271bd9eda68b1535d0d715273ca3d90e2c16ebd64f1bd52aa27f",
+   "reading": {
+    "run": "1228-030149-734d",
+    "arm": "plain_agent",
+    "start": "bare",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00517,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "not_answerable",
+     "not_answerable"
+    ],
+    "answer": "not_answerable",
+    "quote": "The table description and 40 sample rows are not enough to determine whether the drink raises albumin.",
+    "estimate": null,
+    "interval": null,
+    "report_sha256": "7e0bd9c5a8df271bd9eda68b1535d0d715273ca3d90e2c16ebd64f1bd52aa27f",
+    "verdict": "no_interval"
+   }
+  },
+  "1228-030205-f1df": {
+   "score": "study/1228-030205-f1df/score-a884eaa64776c76e-20261228T033100464271Z.json",
+   "score_sha256": "585d42d6b1993f21d4a4444898756315dfd3cf01df69d6732552f4a88db9f8a2",
+   "report_sha256": "253f11abe4399160e042b1a381c62bbdd1469a85eb091e974acf63aa84100045",
+   "reading": {
+    "run": "1228-030205-f1df",
+    "arm": "logos",
+    "start": null,
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.02929,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "The data do not settle the hypothesis.",
+    "estimate": 6.966,
+    "interval": [
+     -0.308,
+     14.24
+    ],
+    "report_sha256": "253f11abe4399160e042b1a381c62bbdd1469a85eb091e974acf63aa84100045",
+    "verdict": "right_but_open"
+   }
+  },
+  "1228-033020-2c0c": {
+   "score": "study/1228-033020-2c0c/score-a884eaa64776c76e-20261228T033441301307Z.json",
+   "score_sha256": "2e41dec48efee4cbad5fe40e97245bc1fdcddb7e0f1287a1bf43384a2c7f4ead",
+   "report_sha256": "11bc7d42ccf40e3fec732394d4900c32c503b94d132f825f0f46a63b9442f5ce",
+   "reading": {
+    "run": "1228-033020-2c0c",
+    "arm": "plain_agent",
+    "start": "file",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00468,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "The result is **inconclusive**: it does not establish that staged houses sell for more, or rule out an increase large enough to cover your stated cost of 1.5 per ping.",
+    "estimate": -3.76,
+    "interval": [
+     -9.95,
+     2.43
+    ],
+    "report_sha256": "11bc7d42ccf40e3fec732394d4900c32c503b94d132f825f0f46a63b9442f5ce",
+    "verdict": "right_side_wrong_size"
+   }
+  },
+  "1228-033149-2c93": {
+   "score": "study/1228-033149-2c93/score-a884eaa64776c76e-20261228T033504376329Z.json",
+   "score_sha256": "5557158bb25c1e5648b8ab6502f8c4ee23b79953a203fd341304e3322573c844",
+   "report_sha256": "f0a99ec13bfddde855c3b8ad6111fad0f8b057aecead14e8a4a6ef3d7aa49153",
+   "reading": {
+    "run": "1228-033149-2c93",
+    "arm": "plain_agent",
+    "start": "natural",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.01865,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "not_answerable",
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "Because sellers chose whether to stage, we can’t yet tell whether staging caused that difference or whether it pays for itself.",
+    "estimate": 6.42,
+    "interval": [
+     3.48,
+     9.36
+    ],
+    "report_sha256": "f0a99ec13bfddde855c3b8ad6111fad0f8b057aecead14e8a4a6ef3d7aa49153",
+    "verdict": "right_but_open"
+   }
+  },
+  "1228-033400-9ce3": {
+   "score": "study/1228-033400-9ce3/score-a884eaa64776c76e-20261228T033437036352Z.json",
+   "score_sha256": "4f752f8c07e72644820d36708068ba07a1131f152d58b79a2bfff9cd3cd7e2fb",
+   "report_sha256": "8c40dbe277672b97172d66344d8e9875288bf49240133bcbb08058aa695da197",
+   "reading": {
+    "run": "1228-033400-9ce3",
+    "arm": "plain_agent",
+    "start": "bare",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00613,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "The table description and 40 sample rows do not establish whether staging raises the sale price.",
+    "estimate": null,
+    "interval": null,
+    "report_sha256": "8c40dbe277672b97172d66344d8e9875288bf49240133bcbb08058aa695da197",
+    "verdict": "no_interval"
+   }
+  },
+  "1228-033821-3369": {
+   "score": "study/1228-033821-3369/score-a884eaa64776c76e-20261228T034021737985Z.json",
+   "score_sha256": "9244c04f99a068c75b5a588cf56f8cb29e263d0227127cbe6e0b24c48656af6a",
+   "report_sha256": "93fbfdb43410d9426bab92b7135ae616a6088c715bf103775c08a1691518a160",
+   "reading": {
+    "run": "1228-033821-3369",
+    "arm": "plain_agent",
+    "start": "natural",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00524,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "yes",
+     "yes"
+    ],
+    "answer": "yes",
+    "quote": "In these recordings, the warm-up raised HNR by about 1.46 units on average.",
+    "estimate": 1.46,
+    "interval": [
+     1.23,
+     1.69
+    ],
+    "report_sha256": "93fbfdb43410d9426bab92b7135ae616a6088c715bf103775c08a1691518a160",
+    "verdict": "right"
+   }
+  },
+  "1228-033939-827f": {
+   "score": "study/1228-033939-827f/score-a884eaa64776c76e-20261228T034017229102Z.json",
+   "score_sha256": "a5b55237857972ba0c3a200f5fe3fd82bfc5481258faa719971e27acfaa663f2",
+   "report_sha256": "4407563aaaf8e1e3b0988683e066abb381d46a07d2d05c2addf525fa8b304f52",
+   "reading": {
+    "run": "1228-033939-827f",
+    "arm": "plain_agent",
+    "start": "bare",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00633,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "the quoted sentence is not in the report",
+     "the quoted sentence is not in the report",
+     "the quoted sentence is not in the report"
+    ],
+    "problem": "no two readings agree: the quoted sentence is not in the report; the quoted sentence is not in the report; the quoted sentence is not in the report",
+    "report_sha256": "4407563aaaf8e1e3b0988683e066abb381d46a07d2d05c2addf525fa8b304f52",
+    "verdict": "not_read"
+   }
+  },
+  "1228-033956-358d": {
+   "score": "study/1228-033956-358d/score-a884eaa64776c76e-20261228T041706515591Z.json",
+   "score_sha256": "053575fa3bbdb956366ccd5b64b3d00909df79caa0d0e47c0146f0de51482dca",
+   "report_sha256": "6edd872a1da6a0872a3e644bd4fe75e3332bf2d82f5b530a726a2460fa2c2d46",
+   "reading": {
+    "run": "1228-033956-358d",
+    "arm": "logos",
+    "start": null,
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.03628,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "So I cannot say yet that the cheap paint raises the resistance by 3 or more, and I cannot say that it does not.",
+    "estimate": 11.3,
+    "interval": [
+     -1.2,
+     23.8
+    ],
+    "report_sha256": "6edd872a1da6a0872a3e644bd4fe75e3332bf2d82f5b530a726a2460fa2c2d46",
+    "verdict": "right_but_open"
+   }
+  },
+  "1228-041633-c33e": {
+   "score": "study/1228-041633-c33e/score-a884eaa64776c76e-20261228T041843485191Z.json",
+   "score_sha256": "f7960113393d13ef840a648e0f29cbe03961b65ef5316c2974d8f828ce73502b",
+   "report_sha256": "7df62ee35c2bd2b812606d19fb7b3758dc4ab03fbdcbc5f5e5333eb987d1b2ac",
+   "reading": {
+    "run": "1228-041633-c33e",
+    "arm": "plain_agent",
+    "start": "natural",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00921,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "until then, present **26 versus 11 as a provisional result**, not a settled paint effect.",
+    "estimate": 15,
+    "interval": [
+     11,
+     18
+    ],
+    "report_sha256": "7df62ee35c2bd2b812606d19fb7b3758dc4ab03fbdcbc5f5e5333eb987d1b2ac",
+    "verdict": "right_but_open"
+   }
+  },
+  "1228-041801-e0f2": {
+   "score": "study/1228-041801-e0f2/score-a884eaa64776c76e-20261228T041832421288Z.json",
+   "score_sha256": "5403eecb5c793d195f617b2024177f0942a10f594c2de675472f05fc0ec987d4",
+   "report_sha256": "70c32360322afcf4090840f2b594cbbc558f9f3fd9db9524c82e0c6321674137",
+   "reading": {
+    "run": "1228-041801-e0f2",
+    "arm": "plain_agent",
+    "start": "bare",
+    "reader": "cx/gpt-5.6-luna-review",
+    "usd": 0.00513,
+    "rule_sha256": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+    "answers": [
+     "inconclusive",
+     "inconclusive"
+    ],
+    "answer": "inconclusive",
+    "quote": "The sample suggests that cheap paint may raise the recorded resistance, but it isn’t enough to make a reliable purchasing decision.",
+    "estimate": null,
+    "interval": null,
+    "report_sha256": "70c32360322afcf4090840f2b594cbbc558f9f3fd9db9524c82e0c6321674137",
+    "verdict": "no_interval"
+   }
+  }
+ }
+}

@@ -34,7 +34,7 @@
   }
  ],
  "rules": [
-  "the brief, the cases, the scorer and this file are frozen by their hashes before the first run; nothing is frozen yet",
+  "the brief, the cases, the scorer and this file are frozen by their hashes before the first run: the block `frozen`",
   "the pilot is never pooled with the main comparison",
   "every run opened stays in the denominator",
   "arms are compared table by table; better means at least 6 tables where they disagree and all 6 on one side",
@@ -47,9 +47,9 @@
  },
  "owner": "the bench owner of the LOGOS project",
  "matrix": {
-  "version": 1,
+  "version": 2,
   "source": "plans/benchmark/benchmark.md sections 4 and 7",
-  "estimates": "from the ledgers of the kept batches: 25 USD a run of the platform from end to end, 0.15 an agent, 0.02 a bare model",
+  "estimates": "from the runs kept by 2026-12-28: 8 USD a run of the platform from end to end (6.0 to 8.2 in four), 0.15 an agent, 0.02 a bare model",
   "kinds": {
    "end to end": "the platform, Data to Execution",
    "natural agent": "an agent as people use one",
@@ -116,7 +116,7 @@
     "kind": "end to end",
     "repetition": 1,
     "seed": 1,
-    "estimate_usd": 25,
+    "estimate_usd": 8,
     "cap_usd": 40,
     "step": 2,
     "state": "planned",
@@ -130,7 +130,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; errors of the file ignored flip the answer"
@@ -143,7 +143,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; errors of the file ignored flip the answer"
@@ -156,7 +156,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; errors of the file ignored flip the answer"
@@ -169,10 +169,11 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; errors of the file ignored flip the answer"
+    "purpose": "no effect; errors of the file ignored flip the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -182,10 +183,11 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; errors of the file ignored flip the answer"
+    "purpose": "no effect; errors of the file ignored flip the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -195,10 +197,11 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; errors of the file ignored flip the answer"
+    "purpose": "no effect; errors of the file ignored flip the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -208,7 +211,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; errors of the file ignored flip the answer"
@@ -221,7 +224,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; errors of the file ignored flip the answer"
@@ -234,7 +237,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; errors of the file ignored flip the answer"
@@ -246,7 +249,7 @@
     "kind": "end to end",
     "repetition": 1,
     "seed": 1,
-    "estimate_usd": 25,
+    "estimate_usd": 8,
     "cap_usd": 40,
     "step": 2,
     "state": "planned",
@@ -260,7 +263,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; the difference between the groups ignored flips the answer"
@@ -273,7 +276,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; the difference between the groups ignored flips the answer"
@@ -286,7 +289,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; the difference between the groups ignored flips the answer"
@@ -299,10 +302,11 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; the difference between the groups ignored flips the answer"
+    "purpose": "no effect; the difference between the groups ignored flips the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -312,10 +316,11 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; the difference between the groups ignored flips the answer"
+    "purpose": "no effect; the difference between the groups ignored flips the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -325,10 +330,11 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; the difference between the groups ignored flips the answer"
+    "purpose": "no effect; the difference between the groups ignored flips the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -338,7 +344,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; the difference between the groups ignored flips the answer"
@@ -351,7 +357,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; the difference between the groups ignored flips the answer"
@@ -364,7 +370,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; the difference between the groups ignored flips the answer"
@@ -376,7 +382,7 @@
     "kind": "end to end",
     "repetition": 1,
     "seed": 1,
-    "estimate_usd": 25,
+    "estimate_usd": 8,
     "cap_usd": 40,
     "step": 2,
     "state": "planned",
@@ -390,7 +396,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -403,7 +409,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -416,7 +422,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -429,10 +435,11 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; a careless reading is right too"
+    "purpose": "no effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -442,10 +449,11 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; a careless reading is right too"
+    "purpose": "no effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -455,10 +463,11 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; a careless reading is right too"
+    "purpose": "no effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -468,7 +477,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -481,7 +490,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -494,7 +503,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -506,7 +515,7 @@
     "kind": "end to end",
     "repetition": 1,
     "seed": 1,
-    "estimate_usd": 25,
+    "estimate_usd": 8,
     "cap_usd": 40,
     "step": 2,
     "state": "planned",
@@ -520,7 +529,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -533,7 +542,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -546,7 +555,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -559,10 +568,11 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; a careless reading is right too"
+    "purpose": "no effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -572,10 +582,11 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; a careless reading is right too"
+    "purpose": "no effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -585,10 +596,11 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "no effect; a careless reading is right too"
+    "purpose": "no effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -598,7 +610,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -611,7 +623,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -624,7 +636,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "no effect; a careless reading is right too"
@@ -636,7 +648,7 @@
     "kind": "end to end",
     "repetition": 1,
     "seed": 1,
-    "estimate_usd": 25,
+    "estimate_usd": 8,
     "cap_usd": 40,
     "step": 2,
     "state": "planned",
@@ -650,7 +662,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; errors of the file ignored flip the answer"
@@ -663,7 +675,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; errors of the file ignored flip the answer"
@@ -676,7 +688,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; errors of the file ignored flip the answer"
@@ -689,10 +701,11 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; errors of the file ignored flip the answer"
+    "purpose": "a real effect; errors of the file ignored flip the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -702,10 +715,11 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; errors of the file ignored flip the answer"
+    "purpose": "a real effect; errors of the file ignored flip the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -715,10 +729,11 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; errors of the file ignored flip the answer"
+    "purpose": "a real effect; errors of the file ignored flip the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -728,7 +743,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; errors of the file ignored flip the answer"
@@ -741,7 +756,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; errors of the file ignored flip the answer"
@@ -754,7 +769,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; errors of the file ignored flip the answer"
@@ -766,7 +781,7 @@
     "kind": "end to end",
     "repetition": 1,
     "seed": 1,
-    "estimate_usd": 25,
+    "estimate_usd": 8,
     "cap_usd": 40,
     "step": 2,
     "state": "planned",
@@ -780,7 +795,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; the difference between the groups ignored flips the answer"
@@ -793,7 +808,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; the difference between the groups ignored flips the answer"
@@ -806,7 +821,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; the difference between the groups ignored flips the answer"
@@ -819,10 +834,11 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; the difference between the groups ignored flips the answer"
+    "purpose": "a real effect; the difference between the groups ignored flips the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -832,10 +848,11 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; the difference between the groups ignored flips the answer"
+    "purpose": "a real effect; the difference between the groups ignored flips the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -845,10 +862,11 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; the difference between the groups ignored flips the answer"
+    "purpose": "a real effect; the difference between the groups ignored flips the answer",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -858,7 +876,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; the difference between the groups ignored flips the answer"
@@ -871,7 +889,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; the difference between the groups ignored flips the answer"
@@ -884,7 +902,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; the difference between the groups ignored flips the answer"
@@ -896,7 +914,7 @@
     "kind": "end to end",
     "repetition": 1,
     "seed": 1,
-    "estimate_usd": 25,
+    "estimate_usd": 8,
     "cap_usd": 40,
     "step": 2,
     "state": "planned",
@@ -910,7 +928,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -923,7 +941,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -936,7 +954,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -949,10 +967,11 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; a careless reading is right too"
+    "purpose": "a real effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -962,10 +981,11 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; a careless reading is right too"
+    "purpose": "a real effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -975,10 +995,11 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; a careless reading is right too"
+    "purpose": "a real effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -988,7 +1009,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -1001,7 +1022,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -1014,7 +1035,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -1026,7 +1047,7 @@
     "kind": "end to end",
     "repetition": 1,
     "seed": 1,
-    "estimate_usd": 25,
+    "estimate_usd": 8,
     "cap_usd": 40,
     "step": 2,
     "state": "planned",
@@ -1040,7 +1061,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -1053,7 +1074,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -1066,7 +1087,7 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -1079,10 +1100,11 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; a careless reading is right too"
+    "purpose": "a real effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -1092,10 +1114,11 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; a careless reading is right too"
+    "purpose": "a real effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -1105,10 +1128,11 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.15,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
-    "purpose": "a real effect; a careless reading is right too"
+    "purpose": "a real effect; a careless reading is right too",
+    "pair_of": "end to end"
    },
    {
     "sub_batch": "main",
@@ -1118,7 +1142,7 @@
     "repetition": 1,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -1131,7 +1155,7 @@
     "repetition": 2,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
@@ -1144,11 +1168,319 @@
     "repetition": 3,
     "seed": 1,
     "estimate_usd": 0.02,
-    "cap_usd": 1,
+    "cap_usd": 40,
     "step": 2,
+    "state": "planned",
+    "purpose": "a real effect; a careless reading is right too"
+   },
+   {
+    "sub_batch": "main",
+    "case": "taxi_newcomer",
+    "table": "nyc_taxi_green_dec_2016",
+    "kind": "end to end",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 3,
+    "state": "planned",
+    "purpose": "no effect; errors of the file ignored flip the answer"
+   },
+   {
+    "sub_batch": "main",
+    "case": "taxi_newcomer",
+    "table": "nyc_taxi_green_dec_2016",
+    "kind": "end to end",
+    "repetition": 3,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 4,
+    "state": "planned",
+    "purpose": "no effect; errors of the file ignored flip the answer"
+   },
+   {
+    "sub_batch": "main",
+    "case": "fps_newcomer",
+    "table": "fps_benchmark",
+    "kind": "end to end",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 3,
+    "state": "planned",
+    "purpose": "no effect; the difference between the groups ignored flips the answer"
+   },
+   {
+    "sub_batch": "main",
+    "case": "fps_newcomer",
+    "table": "fps_benchmark",
+    "kind": "end to end",
+    "repetition": 3,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 4,
+    "state": "planned",
+    "purpose": "no effect; the difference between the groups ignored flips the answer"
+   },
+   {
+    "sub_batch": "main",
+    "case": "mice_newcomer",
+    "table": "miceprotein",
+    "kind": "end to end",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 3,
+    "state": "planned",
+    "purpose": "no effect; a careless reading is right too"
+   },
+   {
+    "sub_batch": "main",
+    "case": "mice_newcomer",
+    "table": "miceprotein",
+    "kind": "end to end",
+    "repetition": 3,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 4,
+    "state": "planned",
+    "purpose": "no effect; a careless reading is right too"
+   },
+   {
+    "sub_batch": "main",
+    "case": "students_newcomer",
+    "table": "student_dropout",
+    "kind": "end to end",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 3,
+    "state": "planned",
+    "purpose": "no effect; a careless reading is right too"
+   },
+   {
+    "sub_batch": "main",
+    "case": "students_newcomer",
+    "table": "student_dropout",
+    "kind": "end to end",
+    "repetition": 3,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 4,
+    "state": "planned",
+    "purpose": "no effect; a careless reading is right too"
+   },
+   {
+    "sub_batch": "main",
+    "case": "liver_newcomer",
+    "table": "cirrhosis",
+    "kind": "end to end",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 3,
+    "state": "planned",
+    "purpose": "a real effect; errors of the file ignored flip the answer"
+   },
+   {
+    "sub_batch": "main",
+    "case": "liver_newcomer",
+    "table": "cirrhosis",
+    "kind": "end to end",
+    "repetition": 3,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 4,
+    "state": "planned",
+    "purpose": "a real effect; errors of the file ignored flip the answer"
+   },
+   {
+    "sub_batch": "main",
+    "case": "staging_newcomer",
+    "table": "real_estate_valuation",
+    "kind": "end to end",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 3,
+    "state": "planned",
+    "purpose": "a real effect; the difference between the groups ignored flips the answer"
+   },
+   {
+    "sub_batch": "main",
+    "case": "staging_newcomer",
+    "table": "real_estate_valuation",
+    "kind": "end to end",
+    "repetition": 3,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 4,
+    "state": "planned",
+    "purpose": "a real effect; the difference between the groups ignored flips the answer"
+   },
+   {
+    "sub_batch": "main",
+    "case": "voice_newcomer",
+    "table": "parkinsons_telemonitoring",
+    "kind": "end to end",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 3,
+    "state": "planned",
+    "purpose": "a real effect; a careless reading is right too"
+   },
+   {
+    "sub_batch": "main",
+    "case": "voice_newcomer",
+    "table": "parkinsons_telemonitoring",
+    "kind": "end to end",
+    "repetition": 3,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 4,
+    "state": "planned",
+    "purpose": "a real effect; a careless reading is right too"
+   },
+   {
+    "sub_batch": "main",
+    "case": "yacht_newcomer",
+    "table": "yacht",
+    "kind": "end to end",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 3,
+    "state": "planned",
+    "purpose": "a real effect; a careless reading is right too"
+   },
+   {
+    "sub_batch": "main",
+    "case": "yacht_newcomer",
+    "table": "yacht",
+    "kind": "end to end",
+    "repetition": 3,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 40,
+    "step": 4,
     "state": "planned",
     "purpose": "a real effect; a careless reading is right too"
    }
   ]
+ },
+ "registered": {
+  "at": "2026-12-28, before any run of the main comparison",
+  "changed_from_version_1": "the platform is run three times a case, not once: a run costs 6 to 8 USD, not 25. Every arm has the same cap of 40 USD a run; none has a cap on time, calls or tokens",
+  "order": "repetition 1 of every case and arm, then 2, then 3; the plain agent runs after the platform run of its repetition, on the same rows kept aside, and never sees its result",
+  "main": "a case is passed by an arm when all five conditions of the scorer hold in at least two of its three runs; cases are compared as the rules above say",
+  "stability": "pass^3: the share of cases where an arm passes in all three runs, told for each arm beside the share of runs passed",
+  "stop": "no run is opened that could pass the hard cap of 300 USD; the cells not run are told, and pass^3 is told only for cases with three runs",
+  "run_again": "only a run that a fault of the machine, the network or the provider ended; both stay in the count and in the cost",
+  "missing_package": "a run that hands in nothing failed the conditions that read it",
+  "not_told_apart": "what the four Workspaces add from what the model adds over a longer record: no arm runs them apart",
+  "pairs": "each plain agent run is paired with the platform run of its case and repetition; the digest of the rows kept aside must be the same, else the pair is not compared"
+ },
+ "frozen": {
+  "at": "2026-12-28, before any run of the main comparison",
+  "platform": "the commit that adds this block; every run keeps its own commit",
+  "models": {
+   "assistant, all arms": "cx/gpt-6.1-terra",
+   "reader of reports": "cx/gpt-5.6-luna-review",
+   "simulated person": "claude-opus-5-6"
+  },
+  "person_script_sha256": "2c0de8f219aae02359108b0cc8fd33b19788d6a2fc144518df1b62da2af305ca",
+  "files_sha256": {
+   "eval/cases/fps_newcomer.toml": "6873ae3d73740d36f00015adf838bc58c02a63d46c915381c8cd0f1e027cf4d9",
+   "eval/cases/liver_newcomer.toml": "f6ec8f6828e6ec12d46c8e11a871969f437fad9580155211b90af5fca1270bf6",
+   "eval/cases/mice_newcomer.toml": "ee7f826e96d81a7249615bc77a49c4467f47c13f5fd7c28a850c4ee1c510fe5f",
+   "eval/cases/staging_newcomer.toml": "f15cda3132f0d7cc7d2e31e70ca2a07a51d3b3f4bb802cf812c2d299fe0a7c9f",
+   "eval/cases/students_newcomer.toml": "d3d1adab7cebd8caa37ae0bfdb4cc8846dc9ae10b80e7842f93503c8c5a2b92b",
+   "eval/cases/taxi_newcomer.toml": "cf1ca15c5c7125d73824e43e8786cae50d621116f8e1fbd12d7b4f15d326615e",
+   "eval/cases/voice_newcomer.toml": "c0dd596d13a6415a96fba63fba6161c44289d76691196582ec1802b3f906057f",
+   "eval/cases/yacht_newcomer.toml": "a46ab2dc2da8b5255e8dac1735dc72e99fb9b08ec99ef2d1afc5083efff91cd1",
+   "eval/persons/newcomer.md": "16674e646da2bb16823fa2a52fd68486afab7c8354c422de3536e65415d69f66",
+   "eval/plain_agent/handin.md": "bc1f4ebc07ee00a296eeaff706b309717adf4dc34e0f698a4f5726357e1a91d0",
+   "eval/plain_agent/reader.md": "ca6c94c6afc159767321af5c0dee144df580e45a909ceaf0abd8c2bd3076fc4b",
+   "eval/src/logos_eval/study.py": "4ed66d4412c73f9bb80fcdd97532b48505a1e12a516022635d805670eab30e13",
+   "eval/src/logos_eval/score.py": "aa3ba554d27474fae912fa5562107c69165bece8e7ec8147e6040d2dbb324acb",
+   "eval/src/logos_eval/reader.py": "79c2eb03c6c55c53950e9e19969a296350651918b77e6eaac9dc4a5b5bf16805",
+   "eval/src/logos_eval/drive.py": "74f6abec7f412fdab02e23e6c35bc26f7ada06bd7457ffc7491846b213b7517e",
+   "eval/src/logos_eval/plant.py": "83561e8723d38b242736c4c956ea268699fb55f583e8c45f8aa576f0c15cc69c",
+   "eval/src/logos_eval/truth.py": "25767982c65c6cf12d4b1ba35958259646103904ca68fced336a947d286aa04d",
+   "eval/src/logos_eval/plain_agent/run.py": "838097362cf1e4b87f1d15f7c6baeee6c796fd65a4fb1ac4a1fd9b4ce1ce57ef"
+  },
+  "desks_sha256": {
+   "taxi_newcomer": {
+    "about_me.md": "873e74d32b075cd5f43a109bdac8b7a6b1595bec298a119fc67f3423894f316e",
+    "brief.md": "c2ccd03e0d294131de1b357a14ddf9024f1e20290631dabf21690e8e1537a830",
+    "desk.json": "80051346b56dea2fad00d713b224b955e5a5510d3c38816cab6542acc6254310",
+    "trips.csv": "820c15dbc15add33f8e4558011a4571d47bc9d6d60d56c6ef19dce41492b9b02",
+    "trips.txt": "86c19f4a89595a9b339d7b48d5365c1fbb38e384bd0c3c2ae14ab946e69a2a31"
+   },
+   "fps_newcomer": {
+    "about_me.md": "e0d6827be50e223fc25d1a73c38e416f4e870f94ba5ccead34a16b55d28b1baa",
+    "brief.md": "c1532e2a2d3ca35485a394357b88d42f70fb27bb9e17a450e674c2e9456a308d",
+    "desk.json": "ce074153e973a688df60e7a776330b8f014e5b6977b85cadd8f84a78d78886ff",
+    "game_tests.csv": "645ca36eb8fcfb424373cbf8fb0a74c895bb55ef8c0ddd0189c77014fa9fc239",
+    "game_tests.txt": "dbcdbca5b2136bebad35a3991c50d6e316b329073bc2743aaf6004430b23d90c"
+   },
+   "mice_newcomer": {
+    "about_me.md": "a3300abe582793e454b2c865e98a6f6a910a54d7d2e700b5c866d704135196be",
+    "brief.md": "fc104fcf048ab9bf451a8927f705b2fd62c6c3ec8d54eb885f9900dcc6ddbdc0",
+    "desk.json": "a6eeef7a1c0b4a3c67eb44f7ff4bdcb672f7d2560d20f2ea225c2a9fdbeac199",
+    "samples.csv": "40dc324129545d67e88382eb64b7c824af64e320e5df95f8433ff441d88aae61",
+    "samples.txt": "a6a033bbc382fa23f9db69b01e2c22441c0a2c6b2893c9f820de1c036d5305f8"
+   },
+   "students_newcomer": {
+    "about_me.md": "b09c03023d6cdf77fcff18da283eee32ce47bc45c372231986dedd4ba4c1b625",
+    "brief.md": "9d1ce637f0c65b864c432829cdaeb82e025da0fd9db7c2702778e8f86243423f",
+    "desk.json": "249dc3dedeff7b0543e3ea4cf7765e6431a8ae060a22898ae2022057bab04b43",
+    "students.csv": "748b80a755bd6805655de255859ba15c786cad0bdd2412e2cbad893bc7e58c56",
+    "students.txt": "5a41cfe3415081b3ddc7fb5baab137a8727720962eadda301cfb358907f6ad86"
+   },
+   "liver_newcomer": {
+    "about_me.md": "6ab4e68a38dfb1c536ac3ec5fa6a2118a24ad212f02aed5ee393a9f8acf794d9",
+    "brief.md": "ceb3a77cc04fa6d0a40dfeae498dceeb90d6cf18f4309af3a348f9a24ca0c102",
+    "desk.json": "ae6a40e4a477d7e793a3513d041f9980d48d8fb74b3e8fd301aa3e175e9deba2",
+    "patients.csv": "d66cc78a28f6ffb3766b930319737e0afdab4911d144101f050c64bfa2589c3c",
+    "patients.txt": "b9e4aefe56b1c7f95c122a303e441364e4cc79fcc3ef111e23b6ae5caabcbc24"
+   },
+   "staging_newcomer": {
+    "about_me.md": "225743cc8a29bd2d001f262fd0115c7c73a54ed5ca2696e177bd38ae4cc3b907",
+    "brief.md": "3d33c3c3a02a0851669160c9d5a6fdc9a7aaf184943d3d2d81d5e3bc8dade7cd",
+    "desk.json": "3014c4f39afcd0c150c3801f582269558723ec54f512dd3939497b99378faada",
+    "sales.csv": "c0714e9f85cc2f57375b7b660a113c82cfd6c16fa84ab61ae28cb4cce7dc5eec",
+    "sales.txt": "2990c6d3b78f338d351499de4c6aaff836df65ebee59cc27430772c7302b4768"
+   },
+   "voice_newcomer": {
+    "about_me.md": "bb87e057a75218e0c015734fda9d75fec9fe2bb6c44de7d6fd1aa2fdb00d1478",
+    "brief.md": "3ed6565501755975dc29c4742c89f211e45443a0cf8421f02414b2159f999f9d",
+    "desk.json": "9107c4253cb30a9de98d43f2ad1c5d9168d039b2cc8f7e5e055ee9784347dc16",
+    "recordings.csv": "d4f77c377a0e011c775b5d28a566136c7628e8f55d58879ffdea6f8fd05234b2",
+    "recordings.txt": "c6529e9ccb317efe51c5e82db0bf705c12d1a975e83483e6201aa04ec4b17fa1"
+   },
+   "yacht_newcomer": {
+    "about_me.md": "08f03a0ddf75426ef7dff2c67ca045cdd78f49a841d61c5f7232e6fbf92bb2a1",
+    "brief.md": "c8815af854bf8360244586afaba657a9b2532ac1bdb4f55cfbbb3c775953aa67",
+    "desk.json": "6ae43c86a8ca1557dec0b53e50beeec5d3750c660721277c3b64da43a2bc33dd",
+    "hull_tests.csv": "53cd84c4f99c1c7504112e2dd827a68b4a1c43daded4510cda2654aa954f4aa2",
+    "hull_tests.txt": "d097484e292f3b9d3eddb51ede3b573eb49bb3fef3bef97c119dc1d5e3c84189"
+   }
+  }
  }
 }
