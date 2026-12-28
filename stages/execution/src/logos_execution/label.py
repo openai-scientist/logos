@@ -105,6 +105,10 @@ def label(
                 if basis == "sealed_part"
                 else "Confirmed on every row, the main relation hidden until the lock."
             )
+            if basis == "sealed_part" and protocol.question.looked == "after":
+                reasons.append(
+                    "Stated after looking at the open rows; tested on rows nobody had read."
+                )
     if early := sum(d.changes_test and not d.after_results for d in deviations):
         reasons.append(f"{early} deviation(s) decided before any result, reported.")
     return Label(

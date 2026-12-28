@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.workspace import kinds, objects, phases
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.record import Actor, append_record, study_writes
 
 logger = logging.getLogger("management.workspace")
 
@@ -113,7 +113,7 @@ async def keep(
     try:
         made = await gather(app_state, workspace, Actor("user", user_id))
         if run_id is not None and ended != "completed":
-            made["closing"] = await _closing(app_state, workspace, run_id, user_id)
+            made["closing"] = await _closing(app_state, workspace, run_id, user_id, ended)
         content = json.dumps(made, ensure_ascii=False, sort_keys=True, default=str).encode()
         sha256 = hashlib.sha256(content).hexdigest()
         key = f"projects/{workspace.project_id}/workspaces/{workspace.id}/results/{sha256}.json"
@@ -146,23 +146,27 @@ async def keep(
     return True
 
 
-async def _closing(app_state, workspace: Workspace, run_id: str, user_id: UUID) -> dict | None:
+async def _closing(
+    app_state, workspace: Workspace, run_id: str, user_id: UUID, ended: str
+) -> dict | None:
     """The page the Run ends with; without it the results are kept all the same."""
     from management.workspace import closing, runs
 
     try:
-        # not under the Workspace's lock: gathering its results takes it
-        async with study_reads(app_state) as db:
+        # under no lock: gathering what each stage holds takes its own, and Design the shared one
+        async with app_state.session_factory() as db:
             run = await runs.run_of(db, workspace.id, run_id)
-            return await closing.page(app_state, db, workspace, run, Actor("user", user_id))
+            page = await closing.page(app_state, db, workspace, run, Actor("user", user_id))
+            page["run"]["status"] = ended  # one about to be replaced is kept before it ends
+            return page
     except Exception:  # noqa: BLE001 - the page can still be read live
         logger.exception("the closing page of run %s was not kept", run_id)
         return None
 
 
 async def closing_of(app_state, db: AsyncSession, workspace_id: UUID, run_id: str) -> dict | None:
-    """The closing page kept when the Run ended; None when none was kept."""
-    row = next((r for r in await _versions(db, workspace_id)
+    """The closing page last kept for the Run; None when none was kept."""
+    row = next((r for r in reversed(await _versions(db, workspace_id))
                 if r.payload["data"].get("run_id") == run_id), None)  # fmt: skip
     if row is None:
         return None

@@ -1141,6 +1141,19 @@
           "default": null,
           "title": "Level"
         },
+        "ceiling": {
+          "anyOf": [
+            {
+              "const": "explore",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ceiling"
+        },
         "confirm_on": {
           "anyOf": [
             {

@@ -6,8 +6,9 @@ explains them in plain words; it analyses beside the plan, sets the results besi
 question rests on and drafts a conclusion; it proposes a deviation from a locked plan, which
 waits for the researcher's approval. The platform starts the runs, reads the family and keeps
 every account of what was done (``initiative``), so no tool here reports, ticks off or files
-anything. It never opens the sealed rows, writes a conclusion or assembles the package: those
-are the researcher's, each a step that cannot be taken back."""
+anything. It opens the sealed rows only as approved with the plan, and never
+writes a conclusion or assembles the package: those are the researcher's, each a step that cannot
+be taken back."""
 
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from logos_execution.plan import run_plan
 from pydantic import BaseModel
 
 from management.core.errors import APIError
-from management.workspace import objects, report
+from management.workspace import objects, report, requests
 from management.workspace import review as reviews
 from management.workspace.continuity import deliver
 from management.workspace.execution import results, service
@@ -31,7 +32,7 @@ from management.workspace.execution.analyse import analyse, sealed_looks
 from management.workspace.execution.service import DRAFTED, REQUEST
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
-from management.workspace.show import persons_words
+from management.workspace.show import latest_words, persons_words
 
 
 def _result(data: Any) -> Result:
@@ -89,14 +90,7 @@ def _next(state: service.State) -> str:
                 "number."
             ))  # fmt: skip
     if f.confirms and state.seal is None:
-        return (
-            "The researcher decides whether to open the sealed rows, once, with the reason. Until "
-            "then the study has no confirmed answer: say so, and what the sealed rows could change "
-            "in the answer, before they decide. If they stop here, their conclusion on this screen "
-            "is kept as an initial one, the rows stay closed, and they can still assemble the "
-            "package: a first answer, marked as not confirmed."
-            + (" Tell them first what seal_warnings says." if state.seal_warnings() else "")
-        )  # fmt: skip
+        return state.goes_on
     if state.reading is None:
         return "The platform reads the family once every result is in."
     if len(state.conclusions) < len({m["member"] for m in f.members}):
@@ -212,6 +206,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 "opened": True, "reason": state.seal.get("reason"),
                 "opened_before": state.seal.get("opened_before"),
             },
+            "sealed_rows_already_opened": state.rows_opened,
             "seal_warnings": warnings,
             "deviations": [d.model_dump(mode="json") for d in state.deviations],
             "analyses": [{k: a.get(k) for k in ("seq", "design", "part", "fork", "purpose",
@@ -223,6 +218,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
             "conclusions": sorted(state.conclusions),
             "initial_conclusions": sorted(state.initial),
             "package": None if state.package is None else {"stale": state.package.get("stale")},
+            "their_latest_words": await latest_words(context.app_state, context.workspace_id),
             "next": _next(state),
         })  # fmt: skip
 
@@ -348,7 +344,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
     )  # fmt: skip
     async def execution_run() -> Result:
         """Run again the designs whose run failed or was cut short (the platform started every
-        one by itself): on the development rows and, once the researcher opened them, on the
+        one by itself): on the development rows and, once they were opened, on the
         sealed rows. A result already frozen is never run again, and none is added once the family
         was read: the reading is corrected for the results it had."""
         workspace, state = await _state()
@@ -373,6 +369,26 @@ def execution_toolkit(context) -> list[ToolSpec]:
                             "result or is still running (execution_read)."})  # fmt: skip
         return _result({"started": started,
                         "note": "You are asked again when they end: do not wait."})  # fmt: skip
+
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, title="Start the final check",
+    )  # fmt: skip
+    async def execution_final_check() -> Result:
+        """Start the final check they approved with the plan: the answer is checked on the rows kept
+        aside, once and for all. Call it after the first look, when nothing you found changes what
+        the plan means and nobody asked, in whatever words, to stop or to wait
+        (``their_latest_words`` in execution_read). The rows open when your turn ends; a card that
+        waits, or a word from them before that, drops it. Where that approval does not cover the
+        check any more, it is refused and says why: they then start it on their screen."""
+        _, state = await _state()
+        if state.family is None or not state.family.confirms or state.seal is not None:
+            raise Refused("no final check is still to come: execution_read says where it stands")
+        if why := state.asks_first:
+            raise Refused(f"the researcher starts this check, because {why}. Tell them so, and "
+                          "what it would settle: the button is on their screen")  # fmt: skip
+        return _result({"final_check": "starts when this turn ends. A word of theirs before that, "
+                        "or a turn that is cut off, drops it: call it again then, unless they "
+                        "asked to stop or to wait."})  # fmt: skip
 
     def _deviation_refused(arguments: dict[str, Any]) -> str | None:
         if not str(arguments.get("reason") or "").strip():
@@ -571,13 +587,20 @@ def execution_toolkit(context) -> list[ToolSpec]:
         target_id = UUID(
             state.family.source_workspace_id if to == "design" else locked.data.workspace_id
         )
+        reads = sorted({str(p.data.clean_version_id) for p in state.family.protocols.values()})
+        before = await requests.asked_before(
+            context.app_state, context.workspace_id, to, what, reads
+        )
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             target = await db.get(Workspace, target_id)
             if target is None or target.project_id != workspace.project_id or target.kind != to:
                 raise Refused(f"the {to} Workspace of this family is unavailable: say in the draft "
                               "what is missing")  # fmt: skip
-            made = await objects.create_request(
+            request_id = before and before["requested"]
+            if before and request_id in {q.get("request_id") for q in state.requests}:
+                return _result(before)
+            made = None if before else await objects.create_request(
                 db, workspace, target, kind="data_request" if to == "data" else "scope_change",
                 message=what.strip(), based_on=[], actor_user_id=context.user_id,
                 extra={"why": why},
@@ -585,12 +608,15 @@ def execution_toolkit(context) -> list[ToolSpec]:
             )  # fmt: skip
             row = await append_record(
                 db, context.workspace_id, kind=REQUEST,
-                payload={"family": state.family.ref, "to": to, "request_id": made.object_id,
-                         "what": what.strip(), "why": why,
+                payload={"family": state.family.ref, "to": to,
+                         "request_id": request_id or made.object_id,
+                         "what": what.strip(), "why": why, "reads": reads,
                          "summary": f"A request to the {to} Workspace: {what[:80]}"},
                 actor_kind="agent", actor_user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",
             )  # fmt: skip
+        if before:  # asked for an earlier family, and listed for this one now
+            return _result(before)
         deliver(context.app_state, target_id)
         return _result({"requested": to, "request_id": made.object_id, "seq": row.seq})
 
@@ -600,6 +626,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
         execution_draft_conclusion,
         execution_request,
         execution_run,
+        execution_final_check,
         execution_propose_deviation,
         execution_analyse,
         reviews.answer_tool(context),

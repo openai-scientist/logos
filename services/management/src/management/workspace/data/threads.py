@@ -155,8 +155,9 @@ def keep(
     question: str,
     parent: WorkspaceExplorationStep | None,
     by: UUID,
+    table_columns: list[str] | None,
 ) -> WorkspaceExplorationStep:
-    """The step for the explorer's answer (an error is a step too)."""
+    """The step for the explorer's answer (an error is a step too) over ``table_columns``."""
     ok = answer.get("status") == "ok"
     return WorkspaceExplorationStep(
         thread_id=thread.id,
@@ -171,6 +172,7 @@ def keep(
         chart=answer.get("chart") if ok else None,
         refined_goal=answer.get("refined_goal") if ok else None,
         explanation=answer.get("explanation") if ok else None,
+        table_columns=table_columns,
         part=answer["part"],
         rows_read=answer["rows_read"],
         with_outcome=answer["with_outcome"],

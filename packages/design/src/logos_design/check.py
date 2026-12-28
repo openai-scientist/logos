@@ -22,7 +22,7 @@ from logos_design.model import ConfigRun, DryRun, Finding, LeakItem, Protocol
 from logos_design.parts import PREDICTIVE
 from logos_design.problems import Problem
 from logos_design.runfn import NO_PREPROCESSING, configs, returns, tuned
-from logos_design.standard import Standard, standard_of
+from logos_design.standard import ALPHA, Standard, standard_of
 
 SANDBOX_FILES = ("harness.py", "score.py")
 #: Modules a run function may not import: they reach the disk, the network, the process or the
@@ -163,7 +163,7 @@ def columns(protocol: Protocol) -> list[str]:
 
 def blanks(protocol: Protocol) -> dict[str, Any]:
     """What the harness does with a blank cell of a column held equal: nothing said, the rows with
-    every value are read. A plan locked before the full rows were counted keeps its own words."""
+    every value are read. A plan locked before the full rows were counted keeps its own method."""
     m = protocol.missing
     if not protocol.adjust_for or m is None or m.primary == "complete_case":
         return {}
@@ -804,8 +804,6 @@ def report(
     )
 
 
-#: how often an interval may miss, where the study set no other level (``meant`` in a rehearsal)
-MEANT = 0.05
 _OF = {"own": "the estimator written for this study", "platform": "the platform's own method"}
 
 
@@ -826,7 +824,7 @@ def too_sure(seen: dict[str, Any] | None) -> bool:
     z2 = 2.5758293035489004**2
     middle = share + z2 / (2 * n)
     half = math.sqrt(z2 * (share * (1 - share) / n + z2 / (4 * n * n)))
-    return (middle - half) / (1 + z2 / n) > (seen or {}).get("meant", MEANT)
+    return (middle - half) / (1 + z2 / n) > (seen or {}).get("meant", ALPHA)
 
 
 def worst(found: dict[str, Any]) -> dict[str, Any] | None:
@@ -903,7 +901,7 @@ def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
                     f"With {case}{size}, {name} "
                     f"{'left out the answer' if key == 'drawn_again' else 'still found one'} in "
                     f"{share:.0%} of the rehearsals "
-                    f"({100 * found[key].get('meant', MEANT):g}% is meant). "
+                    f"({100 * found[key].get('meant', ALPHA):g}% is meant). "
                     + ("The groups follow that column more finely than a curve can hold equal: "
                        "compare rows alike on it in narrow steps (design_own_method), or say that "
                        "the number may still carry what the column does."

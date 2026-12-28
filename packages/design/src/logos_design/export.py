@@ -18,7 +18,7 @@ from logos_design.check import sandbox_files, splits_total
 from logos_design.critique import points
 from logos_design.model import Protocol
 from logos_design.runfn import tuned
-from logos_design.standard import standard_of
+from logos_design.standard import exact, standard_of
 
 _TEX = {
     "\\": r"\textbackslash{}",
@@ -179,10 +179,10 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
                 _pairs(
                     [
                         ("Method", _plain(g.method)),
-                        ("Standard error", f"{g.se:.4g}" if g.se is not None else _DASH),
+                        ("Standard error", exact(g.se) if g.se is not None else _DASH),
                         (
-                            "Smallest effect found 80% of the time",
-                            f"{g.detectable:.4g}" if g.detectable is not None else _DASH,
+                            f"Smallest effect found {standard_of(p).power_target:.0%} of the time",
+                            exact(g.detectable) if g.detectable is not None else _DASH,
                         ),
                         (
                             "Power at the smallest difference",
@@ -199,7 +199,7 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
                         ["True difference", "Excludes zero", "Meaningful", "Equivalent"],
                         [
                             [
-                                f"{c.margin:.3g}",
+                                exact(c.margin),
                                 f"{c.power:.0%}",
                                 f"{c.meaningful:.0%}" if c.meaningful is not None else _DASH,
                                 f"{c.equivalent:.0%}" if c.equivalent is not None else _DASH,
@@ -289,7 +289,7 @@ def _science_sections(p: Protocol) -> list[dict[str, Any]]:
                 _grid(
                     ["Difference", "Risk ratio", "E-value"],
                     [
-                        [f"{c.effect:.3g}", f"{c.risk_ratio:.2f}", f"{c.e_value:.2f}"]
+                        [exact(c.effect), exact(c.risk_ratio), exact(c.e_value)]
                         for c in e.curve
                     ],
                     "lll",
@@ -494,7 +494,7 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
                         "Approved and locked by",
                         str(admin.get("approver") or "not yet")
                         + (
-                            " (its own designer: the project has no other Project Manager)"
+                            " (who also did the work: not an independent check)"
                             if admin.get("self_approved")
                             else ""
                         ),
@@ -1018,12 +1018,12 @@ def _counts_of(inputs: dict) -> list[tuple[str, str]]:
     if "n_a" in inputs and "n_b" in inputs:
         found.append(("Rows in the two groups", f"{inputs['n_a']} and {inputs['n_b']}"))
     if "sd" in inputs:
-        found.append(("Spread of the outcome (SD)", f"{inputs['sd']:.4g}"))
+        found.append(("Spread of the outcome (SD)", exact(inputs['sd'])))
     if "pooled_share" in inputs:
         share = inputs["pooled_share"]
         found.append(("Share with the outcome, both groups pooled", f"{share:.1%}"))
     if "design_effect" in inputs:
-        found.append(("Design effect", f"{inputs['design_effect']:.3g}"))
+        found.append(("Design effect", exact(inputs['design_effect'])))
     return found
 
 

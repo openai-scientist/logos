@@ -21,7 +21,7 @@ from logos_data.kinds import words as kind_words
 from logos_dataset import explain
 from logos_dataset import handoff as core
 from logos_dataset.steps import STEP_WORDS
-from logos_execution.words import exact
+from logos_design.standard import exact
 
 from management.workspace import guard, timeline
 from management.workspace.data import files, service

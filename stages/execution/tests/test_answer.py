@@ -16,11 +16,11 @@ from logos_execution.words import left_open
 from tests.test_family_run import _protocols
 
 
-def _protocol(direction: str = "increase", *, spent: bool = False, sets: bool = False):
+def _protocol(direction: str = "increase", *, sets: bool = False):
     p = _protocols()["D-H1"]
     question = p.question.model_copy(update={"hypothesis": {"id": "H1", "direction": direction}})
     data = p.data.model_copy(
-        update={"sealed": Sealed(id="s", method="tail_by_order", rows=50, spent=spent)}
+        update={"sealed": Sealed(id="s", method="tail_by_order", rows=50)}
     )
     matrix = p.matrix
     if sets:
@@ -49,9 +49,9 @@ def _read(
     )  # fmt: skip
 
 
-def _answer(p, *readings, evidence=None):
+def _answer(p, *readings, evidence=None, rows_opened=False):
     held = {r.key: _evidence(r) for r in readings} | (evidence or {})
-    (found,) = answers({"D": p}, {"D": "H1"}, list(readings), held)
+    (found,) = answers({"D": p}, {"D": "H1"}, list(readings), held, rows_opened=rows_opened)
     return found
 
 
@@ -178,12 +178,15 @@ def test_how_many_more_rows_is_read_under_the_t_the_result_was_read_with():
 
 
 def test_rows_already_opened_confirm_nothing_a_second_time():
-    p = _protocol(spent=True)
+    p = _protocol()  # they were closed when the plan was locked
     lead = _read(p, 0.05, 0.01)
     sealed = _read(p, 0.014, 0.03, part="sealed")
-    found = _answer(p, lead, sealed)
+    found = _answer(p, lead, sealed, rows_opened=True)
     assert found["part"] == "sealed" and found["answer"] == "inconclusive"
-    assert found["round_two"]["rows"] == "new_data_needed" and not found["round_two"]["may_confirm"]
+    # another Workspace opened them after the lock, and this one read its development rows alone
+    beside = _answer(p, _read(p, 0.014, 0.03), rows_opened=True)
+    for draft in (found["round_two"], beside["round_two"]):
+        assert draft["rows"] == "new_data_needed" and not draft["may_confirm"]
 
 
 def test_the_full_model_must_beat_every_rival_it_was_set_against():

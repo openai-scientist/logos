@@ -20,7 +20,7 @@ from logos_data.review import Point, counts
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.workspace import intake, kinds, objects
+from management.workspace import intake, kinds, objects, runs
 from management.workspace.evidence import (
     ANSWER_CHECKED,
     ANSWER_CONTRADICTION,
@@ -79,11 +79,21 @@ def step_line(step: Mapping[str, Any]) -> str:
     return line
 
 
+def _work(rows: Iterable[Any]) -> tuple[int, int]:
+    """Where the data version now read was given, and after what the rows count, for a Question
+    whose Runs have an intake (``runs.work_since``); from the first record on in any other."""
+    own = [r for r in rows if r.kind == RUN
+           and ((r.payload or {}).get("data") or {}).get("question_intake")]  # fmt: skip
+    return runs.work_since(own)[own[-1].seq] if own else (0, 0)
+
+
 def lines(rows: Iterable[Any], steps: Iterable[Mapping[str, Any]] = ()) -> list[str]:
     """What the records of one Workspace settled, one line each in the order of the records: the
     person's own messages, their answers (the latest to each question, with what the critic found
     of it), what they turned down and why, what the assistant chose for them; then the steps of
     the table handed on."""
+    rows = list(rows)
+    began, _ = _work(rows)
     held: dict[Any, str] = {}  # by question, or by place for what answers none
     refused: dict[int, str] = {}
     found: dict[str, str] = {}
@@ -91,7 +101,7 @@ def lines(rows: Iterable[Any], steps: Iterable[Mapping[str, Any]] = ()) -> list[
         p = row.payload or {}
         asked = _line(p.get("question"))
         key = asked.lower()
-        at = f"record {row.seq}: "
+        at = f"record {row.seq}: " + (f"({runs.EARLIER_DATA}) " if row.seq < began else "")
         if row.kind == TURN and p.get("role") == "assistant" and p.get("said"):
             held[n] = f'{at}the person wrote: "{_line(p["said"])}"'
         elif row.kind == DECIDED:
@@ -129,6 +139,8 @@ def said(rows: Iterable[Any]) -> list[dict[str, Any]]:
     """What the person said in one Workspace, word for word, each with the record that holds it:
     the message that opened the study, then their own answers, the latest to each question. An
     option they chose is in the assistant's words, and says so (``chosen``)."""
+    rows = list(rows)
+    began, _ = _work(rows)
     first: dict[str, Any] | None = None
     answers: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -143,7 +155,8 @@ def said(rows: Iterable[Any]) -> list[dict[str, Any]]:
                 "what": "answer", "question": asked, "text": p["answer"],
                 "chosen": p.get("response") == "choose", "record": row.seq,
             }  # fmt: skip
-    return [*([first] if first else []), *answers.values()]
+    out = [*([first] if first else []), *answers.values()]
+    return [x | {"note": runs.EARLIER_DATA} if x["record"] < began else x for x in out]
 
 
 async def _rows(db: AsyncSession, workspace_id: UUID, upto: int | None = None) -> list[StudyRecord]:
@@ -170,15 +183,9 @@ def pins_of(rows: Iterable[Any]) -> list[tuple[str, str, int]]:
 
 def of_its_run(rows: list[Any]) -> list[Any]:
     """The rows that count for what was handed on: a Run of Question opened on its own intake
-    begins the record again (``question.store.load``), so an earlier Run is another question."""
-    fresh = [
-        i
-        for i, r in enumerate(rows)
-        if r.kind == RUN and ((r.payload or {}).get("data") or {}).get("question_intake")
-    ]
-    if not fresh:
-        return rows
-    return [r for r in rows[: fresh[-1]] if r.kind in (PINNED, UNPINNED)] + rows[fresh[-1] :]
+    begins the record again, or carries the work before it on (``runs.work_since``)."""
+    since = _work(rows)[1]
+    return [r for r in rows if r.seq > since or r.kind in (PINNED, UNPINNED, RUN)]
 
 
 async def _upstream(

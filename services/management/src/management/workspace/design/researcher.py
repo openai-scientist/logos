@@ -78,6 +78,13 @@ async def settle_change(db, workspace, design, user_id, item, answer: str) -> No
     await service.change(db, workspace, design, "design.critique_answered", payload, user)
 
 
+def _reads(designs) -> list[str]:
+    """The versions of the data and of the question the drafts read."""
+    asked = [d.handoff["question"] for d in designs if d.handoff]
+    return sorted({*(str(d.data.clean_version_id) for d in designs),
+                   *(f"{q['id']}@{q['version']}" for q in asked)})  # fmt: skip
+
+
 async def pending_requests(db, workspace_id):
     """Design's outgoing requests whose missing evidence is still to come, to carry or to plan
     around: one that could not be done stays until it is carried as a limitation."""
@@ -96,12 +103,7 @@ def other_size(design) -> dict[str, str]:
             "it changed."}  # fmt: skip
 
 
-Reading = Literal["exploration", "confirmation", "amount", "wait"]
-#: how a stop is read: the values an answer to it can have
-READS = {
-    "level": ("exploration", "confirmation"),
-    "sesoi": ("amount",),
-}
+Reading = Literal["amount", "wait"]
 
 
 class Choice(Option):
@@ -111,18 +113,16 @@ class Choice(Option):
     amount: float | None = None
 
 
-def _read(stop: str, reads_as: str | None, amount: float | None, text: str) -> dict | None:
-    """The decision a reading of the researcher's words gives, their exact words kept beside it
-    as its source; None when it is no reading of this stop."""
-    if reads_as not in READS.get(stop, ()):
+def _read(reads_as: str | None, amount: float | None, text: str) -> dict | None:
+    """The size a reading of the researcher's words gives, their exact words kept beside it as its
+    source; None when it is no reading of it."""
+    if reads_as != "amount":
         return None
-    if stop == "level":
-        return {"level": reads_as}
     return size(amount, f"the researcher's own answer: {text.strip()}")
 
 
 def toolkit(context, load, may_change) -> list[ToolSpec]:
-    """Ask for a level or a SESOI and record approved requests upstream."""
+    """Ask for a SESOI and record approved requests upstream."""
     hooks = ask.AskPlan()
     label = f"{context.role}:{context.model}"
 
@@ -131,22 +131,22 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         stop, subject = arguments.get("stop"), arguments.get("subject")
         if not stop:
             return None  # an ordinary question: the shared contract alone reads it
-        if stop not in READS:
-            return f"stop is one of {', '.join(READS)}, or left out."
+        if stop != "sesoi":
+            return "stop is sesoi, or left out."
         given = [
             o if isinstance(o, dict) else o.model_dump() for o in arguments.get("options") or []
         ]
         unread = [
             str(o.get("label"))
             for o in given
-            if _read(stop, o.get("reads_as"), o.get("amount"), str(o.get("label"))) is None
+            if _read(o.get("reads_as"), o.get("amount"), str(o.get("label"))) is None
         ]
         if unread:
             return (
-                f"Say what choosing {'; '.join(unread)} means: reads_as {' or '.join(READS[stop])}"
-                + (", with amount in the outcome's own unit (a share as 0.05)." * (stop == "sesoi")
-                   or ".") + " The label stays in the researcher's language."
-            )  # fmt: skip
+                f"Say what choosing {'; '.join(unread)} means: reads_as amount, with "
+                "amount in the outcome's own unit (a share as 0.05). The label stays in the "
+                "researcher's language."
+            )
         async with study_reads(context.app_state, context.workspace_id) as db:
             try:
                 workspace, design = await load(db, subject)
@@ -164,9 +164,7 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         kind: Annotated[str, Field(json_schema_extra={"enum": ["value", "fact"]})],
         context: Context,
         options: list[Choice] | None = None,
-        stop: Annotated[
-            str | None, Field(json_schema_extra={"enum": ["level", "sesoi", None]})
-        ] = None,
+        stop: Annotated[str | None, Field(json_schema_extra={"enum": ["sesoi", None]})] = None,
         subject: str | None = None,
         detail: str | None = None,
         picture: Picture | None = None,
@@ -178,10 +176,9 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         for a choice of theirs. Their answer is recorded; act on it: how the groups came about goes
         in ``assignment``, what is known of a column's time in ``variables``.
 
-        Give ``stop`` with ``subject`` (a design ID) for the two answers the plan keeps by
-        themselves, with kind=value: level (options read as exploration or confirmation) and sesoi
-        (options read as amount, with ``amount`` in the outcome's own unit, a share as 0.05). For
-        sesoi recommend the amount you would take and say what speaks for it: the decision it
+        Give stop=sesoi with ``subject`` (a design ID) and kind=value for the size that matters
+        (options read as amount, with ``amount`` in the outcome's own unit, a share as 0.05).
+        Recommend the amount you would take and say what speaks for it: the decision it
         serves, what acting on it costs them, the error of the measurement; never the effect the
         data show. Where they settle none, yours stands as your choice (design_decide, field sesoi).
         One thing in one question, and only what would change the plan; what the brief leaves unsaid
@@ -201,12 +198,12 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             await _wait(subject, answer)
         if not stop or given.response not in ("choose", "answer"):
             return Result(given.data, words=given.words)
-        values = _read(stop, reads_as, chosen.amount, answer) if chosen is not None else None
+        values = _read(reads_as, chosen.amount, answer) if chosen is not None else None
         if values is None:  # their own words, in any language: the assistant reads them
             given.data["next"] = (
-                "Read their words in what you talked about. A level they hold is recorded with "
-                "design_record_answer. An amount is set with design_decide, its reason quoting "
-                "them: it stands as your reading until they pick it or approve it on a card."
+                "Read their words in what you talked about. An amount is set with "
+                "design_decide, its reason quoting them: it stands as your reading "
+                "until they pick it or approve it on a card."
             )
             return Result(given.data, words=[*given.words, given.data["next"]])
         given.data |= await _keep(subject, stop, answer, values, reads_as)
@@ -255,28 +252,23 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False, title="Record your answer",
-        words=["recorded", "next", "new_version"],
+        words=["recorded"],
     )  # fmt: skip
     async def design_record_answer(
         question: str,
-        reads_as: Literal["exploration", "confirmation", "wait"],
+        reads_as: Literal["wait"],
         subject: str | None = None,
     ) -> Result:  # fmt: skip
-        """Record what the researcher's own words mean, whatever their language, when they
-        answered your ``question`` (its text as you asked it): at stop level, exploration or
-        confirmation; at any question, wait when they have you stop until they come back. Their
-        exact words are kept beside your reading."""
+        """Record that the researcher, in their own words and whatever their language, answered your
+        ``question`` (its text as you asked it) by having you stop until they come back:
+        wait. Any other answer is not recorded here. Their exact words are kept beside your
+        reading."""
         given = await ask.own_words(context.app_state, context.workspace_id, question)
         if given is None:
             raise Refused("The researcher has not answered this question in their own words: give "
                           "its text exactly as you asked it, or ask it.")  # fmt: skip
-        words = given[0]
-        if reads_as == "wait":
-            await _wait(subject, words)
-            return Result({"recorded": reads_as}, words=[reads_as])
-        kept = await _keep(subject, "level", words, {"level": reads_as}, reads_as)
-        told = {"recorded": reads_as, **kept}
-        return Result(told, words=[*told.values()])
+        await _wait(subject, given[0])
+        return Result({"recorded": reads_as}, words=[reads_as])
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False, title="Ask the {to} step for more",
@@ -287,16 +279,27 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         why_text: str,
         refs: list[str],
     ) -> Result:
-        """Ask the pinned Question or Data Workspace for evidence the design needs. It is sent at
-        once and the researcher is told: a request changes nothing they chose. The answer reaches
-        you by itself, so go on meanwhile with what does not depend on it; a question already
-        sent needs no second request. What came back earlier is under "Your requests" in your
-        instructions: what it could not establish stays unknown. A note, or what the
-        researcher told you, belongs in the plan and its limitations, not in a request.
+        """Ask the pinned Question or Data Workspace for evidence the design needs. Ask what
+        a column means, how or when it was measured, for a column or a correction, or what the
+        question means. Neither builds a method. A missing one you write yourself
+        (design_own_method): an estimator for a comparison of groups or a description, a model or
+        step for a prediction or a comparison of models. For any other question it is a
+        limitation. It is sent at once and the researcher is told: a request changes
+        nothing they chose. The answer reaches you by itself, so go on meanwhile with what does not
+        depend on it; a question already sent needs no second request. What came back earlier is
+        under "Your requests" in your instructions: what it could not establish stays unknown. A
+        note, or what the researcher told you, belongs in the plan and its limitations, not in a
+        request.
         One still open when the plan is locked goes with it as a limitation: it holds nothing
         back."""
         if to not in ("question", "data") or not what.strip():
             raise Refused('to is "question" or "data", with what is asked')
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            reads = _reads(await service.designs_of(db, context.workspace_id))
+        if before := await requests.asked_before(
+            context.app_state, context.workspace_id, to, what, reads
+        ):
+            return Result(before, words=[*before, *before.values()])
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             designs = await service.designs_of(db, workspace.id)
@@ -319,8 +322,7 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             if to == "question" and not targets:
                 raise Refused(
                     "The question was typed in by hand: no Question Workspace stands behind it. "
-                    "Ask the researcher about the question itself. How the comparison is computed "
-                    "is set by this plan's decisions, and no other Workspace has to build it."
+                    "Ask the researcher about the question itself."
                 )
             if len(targets) != 1:
                 raise Refused(
@@ -341,7 +343,7 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             await append_record(
                 db, workspace.id, kind=REQUEST,
                 payload={"request_id": made.object_id, "to": to,
-                         "what": what.strip(),
+                         "what": what.strip(), "reads": reads,
                          "summary": f"Asked the {to} step for more."},
                 actor_kind="agent", actor_user_id=context.user_id, actor_label=label,
             )  # fmt: skip

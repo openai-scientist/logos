@@ -63,6 +63,17 @@ def latest(folder: Path) -> Json:
     return json.loads(path.read_text(encoding="utf-8")) if path else {}
 
 
+#: the verdict shown of a score that names no rule: it was judged by the one before 2026-12-26
+NOT_RESCORED = "not_rescored"
+
+
+def earlier(folder: Path) -> Json:
+    """The newest score of the run by the rule before 2026-12-26, which named no ``rule``, or
+    ``{}``: a report gives it beside today's."""
+    held = (json.loads(p.read_text(encoding="utf-8")) for p in reversed(history(folder)))
+    return next((s for s in held if "rule" not in s), {})
+
+
 def name_of(path: Path | None) -> str | None:
     """A score file named so the report can cite it: from the store or the run's folder."""
     if path is None:

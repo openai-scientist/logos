@@ -230,6 +230,8 @@ class WorkspaceExplorationStep(Base):
     rows: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     row_count: Mapped[int | None] = mapped_column(Integer)
     columns: Mapped[list[str] | None] = mapped_column(JSON)
+    #: The columns of the table it was asked over; None on a step kept before they were recorded.
+    table_columns: Mapped[list[str] | None] = mapped_column(JSON)
     chart: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     refined_goal: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     part: Mapped[str] = mapped_column(String(20), nullable=False)

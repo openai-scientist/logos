@@ -9,6 +9,7 @@ code (``fill.py``, ``decide.py``) and is not configurable."""
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from importlib import resources
@@ -18,9 +19,33 @@ from typing import Any
 CURRENT = "ed-1.2"
 
 
+#: how often an interval may miss where a study set no other level
+ALPHA = 0.05
+
+
+def alpha_of(held: Mapping[str, Any]) -> float:
+    """The level a stored plan or result was read at: a record says one only when it is another."""
+    return float(held.get("alpha") or ALPHA)
+
+
 def coverage(alpha: float) -> str:
     """The coverage of an interval read at ``alpha``, as a text: ``95%``, ``97.5%``."""
     return f"{100 * (1 - alpha):.4g}%"
+
+
+def number(x: float) -> str:
+    """A number as a person says it, on the first page: 1,491; 22.5; 0.034."""
+    size = abs(x)
+    if size >= 100 or x == 0:
+        return f"{x:,.0f}"
+    if size >= 1:
+        return f"{x:,.1f}".removesuffix(".0")
+    return f"{x:.2g}" if size >= 0.0001 else f"{x:.0e}"
+
+
+def exact(x: float) -> str:
+    """A number as the record holds it, in the appendix and on the screens: four figures."""
+    return f"{x:,.0f}" if abs(x) >= 1000 else f"{x:.4g}"
 
 
 @dataclass(frozen=True)
@@ -141,7 +166,7 @@ class Standard:
     @property
     def alpha(self) -> float:
         """The level each primary test is held to before a family shares it out."""
-        return float(self.data.get("diagnosis", {}).get("alpha", 0.05))
+        return float(self.data.get("diagnosis", {}).get("alpha", ALPHA))
 
     def at_level(self, alpha: float | None) -> Standard:
         """This standard with the study's own level, when the study set one: its interval, how
@@ -162,6 +187,11 @@ class Standard:
         z = NormalDist().inv_cdf(1 - float(alpha) / 2)
         data["defaults"] = {**data.get("defaults", {}), "z": z}
         return Standard(id=self.id, data=data)
+
+    @property
+    def power_target(self) -> float:
+        """The chance of seeing the size that matters a study is asked to have."""
+        return float(self.data["diagnosis"]["power_target"])
 
     @property
     def interval(self) -> str:

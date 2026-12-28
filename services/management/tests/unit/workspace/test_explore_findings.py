@@ -39,6 +39,11 @@ def test_a_finding_on_a_column_the_code_dropped_or_blanked_does_not_reach_it():
     assert findings_reaching(_cell(effects=[dropped]), [RARE]) == []
 
 
+def test_a_value_of_the_table_is_shown_as_the_table_holds_it():
+    """A year is no result: "2,019", and 1234.5 as "1,234", are other values."""
+    assert [catalog._shown(v) for v in (2019.0, 1234.5, 0.25)] == ["2019", "1234.5", "0.25"]
+
+
 def test_each_finding_reads_with_its_measure_and_readings():
     cell = {**_cell(), "findings_here": findings_reaching(_cell(), [FLOOR, RARE])}
     english = catalog.present(cell)["findings_here"]

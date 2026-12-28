@@ -28,8 +28,10 @@ from management.workspace.ask import OWN_WORDS_NEXT
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import NO_CODE_TEXT
+from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import Actor, append_record, study_writes
 from management.workspace.sandbox import image
+from management.workspace.turns import make_runtime
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -39,6 +41,7 @@ from tests.integration.workspace.helpers import (
     at_phase,
     intake_of,
     open_data,
+    read_names,
     records,
     settle,
     study,
@@ -155,6 +158,7 @@ async def ready(harness, client, steps, *, sandbox=None, seal=False, data=True, 
                 json={"level": level}, headers=s.headers,
             )  # fmt: skip
             assert raised.status_code in (200, 201), raised.text
+        await read_names(client, s, up.json()["data"]["id"])
         body = {"dataset_version_id": version, "outcome": "y", "positive": "yes"}
         await job(harness, client, base, await client.post(f"{base}/checks", json=body,
                                                            headers=s.headers))  # fmt: skip
@@ -261,6 +265,25 @@ async def test_a_confidential_dataset_keeps_results_behind_the_disclosure(harnes
     assert ledger["exposures"][0]["scope"] == "strict"
 
 
+@pytest.mark.parametrize("role", ["assistant", "tutor"])
+async def test_a_small_cell_is_judged_by_the_threshold_of_the_record(harness: Harness, role):
+    """The study asked for 20 rows: a cell of 12 passed, on a default of 5 nobody had chosen."""
+    async with harness.client() as client:
+        w = await ready(harness, client, [], level="confidential")
+        raised = await client.post(
+            f"{w.s.base}/{w.ws['id']}/data/params", headers=w.s.headers,
+            json={"field": "min_cell", "value": 20, "reason": "the ethics board asks for it"},
+        )  # fmt: skip
+        assert raised.status_code < 300, raised.text
+        async with harness.factory() as db:
+            workspace = await db.get(Workspace, UUID(w.ws["id"]))
+            session = await db.get(AgentSession, UUID(w.session["id"]))
+        session.role = role
+        runtime = await make_runtime(harness.app.state, workspace, session, session.created_by)
+    cell = {"n": 12, "mean": 3.5}
+    assert runtime.disclosure.check(cell) == {"n": 12}
+
+
 async def test_the_agent_reads_each_column_a_few_rows_and_what_the_eda_engine_found(
     harness: Harness,
 ):
@@ -309,10 +332,13 @@ async def test_a_confidential_workspace_gives_the_agent_its_decisions_and_counts
     assert {"data_version", "seal", "outcome", "researcher_answers", "phases"} <= set(record)
     refused = sent(w.s.model, "kind")
     assert "study_record" in refused and len(refused) < 600  # short: never trimmed
-    # the data are kept from the model: counts of each column, no level and no row
+    # the data are kept from the model: counts of each column and how far its furthest value lies,
+    # no level and no row
     columns = json.loads(sent(w.s.model, "columns"))
     assert set(columns) == {"columns"}
-    assert set(columns["columns"]["age"]) <= {"n", "missing", "distinct"}
+    assert set(columns["columns"]["age"]) <= {
+        "n", "missing", "distinct", "middle_halves_from_median",
+    }  # fmt: skip
     (line,) = [
         r.payload for r in rows if r.kind == "exposure" and r.payload["tool"] == "data_columns"
     ]

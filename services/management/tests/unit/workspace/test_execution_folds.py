@@ -307,6 +307,7 @@ async def run_analyse(
     monkeypatch.setattr(analyse, "study_reads", lambda *_: Db())
     monkeypatch.setattr(analyse, "min_cell_of", given(1))
     monkeypatch.setattr(service, "state_of", given(state))
+    monkeypatch.setattr(service, "concealed", given(frozenset()))
     rows = SimpleNamespace(columns=["x1"])
     monkeypatch.setattr(service, "_rows", given((rows, None)))
     monkeypatch.setattr(
@@ -494,6 +495,7 @@ class _Record:
         from datetime import UTC, datetime
 
         self.rows.append(SimpleNamespace(kind=kind, payload={"family": {}, **payload},
+                                         actor_kind="agent",
                                          seq=len(self.rows) + 1, object_kind=None,
                                          created_at=datetime.now(UTC)))  # fmt: skip
 
@@ -550,7 +552,8 @@ async def test_two_checks_at_once_write_one_and_a_replay_keeps_the_first(monkeyp
     """The run's end and the analysis may check at once: under the lock only one writes."""
     import asyncio
 
-    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1, members=[]))
+    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1,
+                                     data={}, members=[]))
     db = record.wire(monkeypatch)
     record.add(service.ANALYSIS, {**REPORTED, "findings": [],
                                   "independent_check": {"status": "pending"}})  # fmt: skip
@@ -566,10 +569,25 @@ async def test_two_checks_at_once_write_one_and_a_replay_keeps_the_first(monkeyp
     assert a["independent_check"]["status"] == "found" and len(a["findings"]) == 1
 
 
+async def test_a_start_made_on_an_earlier_plan_opens_nothing_on_the_next(monkeypatch):
+    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1,
+                                     data={}, members=[], main=()))  # fmt: skip
+    db = record.wire(monkeypatch)
+    turn = {"turn_id": "t", "role": "assistant"}
+    record.add("tool.finished", {**turn, "status": "ran"})
+    record.add("turn.finished", {**turn, "status": "done"})
+    held = await service.state_of(db, SimpleNamespace(id=uuid4()))
+    assert held.starts is held.called is record.rows[0]
+    record.add(service.DONE, {"design": "d", "part": "development", "job_id": "j"})
+    first_look = await service.state_of(db, SimpleNamespace(id=uuid4()))
+    assert first_look.starts is None and first_look.called is None
+
+
 async def test_a_found_analysis_is_where_the_results_were_seen(monkeypatch):
     """Integrity rule 2: what follows a found analysis has seen the results, a deviation of its
     design too (decided after results), and a review read before it no longer covers the work."""
-    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1, members=[]))
+    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1,
+                                     data={}, members=[]))
     db = record.wire(monkeypatch)
     record.add(service.ANALYSIS, {**REPORTED, "findings": [],
                                   "independent_check": {"status": "pending"}})  # fmt: skip

@@ -28,12 +28,16 @@ from typing import Any
 
 from .ports import Withheld
 
+#: how far a column's furthest value lies from its median, in widths of the middle half: that a
+#: value is far, never the value nor its row
+FURTHEST = "middle_halves_from_median"
 STATISTICS = frozenset(
     {
         "n", "count", "n_rows", "n_filled", "missing", "distinct", "positive", "negative",
         "share", "positive_share", "rate",
         "proportion", "mean", "sd", "se", "variance", "median", "min", "max", "q1", "q3", "iqr",
         "sum", "skew", "kurtosis", "estimate", "ci_low", "ci_high", "statistic", "df", "p_value",
+        FURTHEST,
     }
 )  # fmt: skip
 LABELS = frozenset({"level", "column", "group", "label"})
@@ -55,7 +59,7 @@ def is_cell(node: Any) -> bool:
 
 @dataclass(frozen=True)
 class CellDisclosure:
-    min_cell: int = 5
+    min_cell: int
 
     def check(self, payload: Any, *, allowed: frozenset[str] = frozenset()) -> Any:
         words = allowed | STATISTICS | LABELS
@@ -126,7 +130,7 @@ class OpenDisclosure:
 # --- the disclosure of the sandbox's code (exec): field by field ---------------------------------
 
 EXTREMES = frozenset({"min", "max"})  # one row's value each
-EXEC_STATISTICS = STATISTICS - EXTREMES
+EXEC_STATISTICS = STATISTICS - EXTREMES - {FURTHEST}
 WITHHELD_KEY = "withheld"  # a field that broke a rule comes back as {"withheld": reason_code}
 
 

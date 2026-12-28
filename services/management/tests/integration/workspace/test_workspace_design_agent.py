@@ -319,15 +319,16 @@ async def test_a_level_approved_on_its_card_is_settled_and_a_bad_question_says_w
         session = await agent_session(client, s, ws["id"])
         await _in_decision(harness, s, ws)
         await _say(harness, client, s, ws, session, function_call("ask_researcher", {
-            "stop": "level", "subject": design, "kind": "value", "question": "Which one?",
-            "context": {"seen": "The sealed rows cannot be used."},
+            "stop": "sesoi", "subject": design, "kind": "value", "question": "Which one?",
+            "context": {"seen": "Two groups are compared."},
             "options": [
-                {"label": "A first answer", "consequence": "A lead.", "recommended": True},
-                {"label": "Wait", "consequence": "Later.", "recommended": False},
+                {"label": "3 points", "consequence": "Act on it.", "recommended": True},
+                {"label": "5 points", "consequence": "Later.", "recommended": False},
             ],
         }, call_id="bad"))  # fmt: skip
         told = _finished(await records(harness, ws["id"]))["bad"]
-        assert "reads_as exploration or confirmation" in told["refusal"]
+        await design_jobs(harness.app.state).settle()  # the tests share one connection
+        assert "reads_as amount" in told["refusal"]
         async with study_writes(harness.app.state, UUID(ws["id"])) as db:
             made = await service.design_of(db, UUID(ws["id"]), design)
             decisions = made.decisions.model_dump(mode="json") | {"level": "confirmation"}
@@ -341,44 +342,6 @@ async def test_a_level_approved_on_its_card_is_settled_and_a_bad_question_says_w
             "why_text": "They want a first answer.", "refs": [],
         }, call_id="card"))  # fmt: skip
         await _approve(harness, client, s, ws, session, "card")
-        assert await _level_is_settled(harness, ws, design)
-
-
-async def test_the_level_a_researcher_chose_is_not_asked_of_them_again(harness):
-    """A live newcomer chose to explore, in the words of the option, and was asked twice more."""
-    async with harness.client() as client:
-        s = await study(harness, client)
-        harness.app.state.workspace_toolkits = None
-        ws = await workspace(client, s, kind="design")
-        asked = {"level": "confirmatory", "confirm_on": "unseen rows"}
-        design = await _draft(harness, s, ws, hypothesis={"asked": asked})
-        session = await agent_session(client, s, ws["id"])
-        await _in_decision(harness, s, ws)
-        label = "Exploration on the rows already read"
-        await _say(
-            harness, client, s, ws, session,
-            function_call("ask_researcher", {
-                "stop": "level", "subject": design, "kind": "value",
-                "question": "May this plan explore only?",
-                "context": {"seen": "The sealed rows cannot be used."},
-                "options": [
-                    {"label": label, "consequence": "A lead.", "recommended": True,
-                     "reads_as": "exploration"},
-                    {"label": "Keep the confirmation", "consequence": "Wait.",
-                     "recommended": False, "reads_as": "confirmation"},
-                ],
-            }, call_id="level"),
-        )  # fmt: skip
-        response = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{session['id']}/approvals",
-            json={"decisions": [{"call_id": "level", "approve": True, "response": "choose",
-                                "answer": label}]},
-            headers=s.headers,
-        )  # fmt: skip
-        assert response.status_code == 202, response.text
-        await settle(harness)
-        done = _finished(await records(harness, ws["id"]))["level"]
-        assert done["status"] == "ran", done
         assert await _level_is_settled(harness, ws, design)
 
 
@@ -476,7 +439,7 @@ async def test_a_card_for_a_confirmation_the_data_cannot_give_says_so_and_does_n
     card = asked.payload["preview"]["card"]
     assert card["recommended"] == "decline"
     (change,) = card["changes"]
-    assert change["to"].startswith("Explore") and "No unseen rows exist" in change["to"]
+    assert change["to"].startswith("A lead, not a proof") and "No unseen rows exist" in change["to"]
 
 
 async def test_an_amount_read_from_free_words_stays_the_assistants_reading(harness):
@@ -519,8 +482,7 @@ async def test_an_amount_read_from_free_words_stays_the_assistants_reading(harne
                 "fields": [{"field": "sesoi", "value_json": amount}],
             }, call_id=call_id)  # fmt: skip
 
-        old = {"question": question, "stop": "sesoi", "subject": design, "reads_as": "amount",
-               "amount": 0.1}  # fmt: skip
+        old = {"question": question, "stop": "sesoi", "subject": design, "amount": 0.1}
         await _say(
             harness, client, s, ws, session,
             function_call("design_record_answer", old, call_id="old"),
@@ -743,6 +705,47 @@ async def test_the_platform_rehearses_a_ready_plan_and_asks_to_go_on_only_when_s
         # the readings older studies hold are still read
         first = await moved("unknown")
         assert await moved("delegated") == first + 1
+
+
+async def test_what_a_person_says_while_the_platform_works_is_taken_up_after_a_stop(
+    harness, monkeypatch
+):
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("Read.")]] * 8)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws)
+        at, user = UUID(ws["id"]), UUID(s.session["user"]["id"])
+        await agent_session(client, s, ws["id"])
+        run = (await client.post(f"{s.base}/{ws['id']}/runs", json={"title": "R"},
+                                 headers=s.headers)).json()["data"]  # fmt: skip
+        begun, goes, real = asyncio.Event(), asyncio.Event(), initiative.follow
+
+        async def slow(*args):
+            begun.set()
+            await goes.wait()
+            return await real(*args)
+
+        monkeypatch.setattr(initiative, "follow", slow)
+        initiative.turn_ended(harness.app.state, at, user)
+        await begun.wait()
+        ended = await client.post(f"{s.base}/{ws['id']}/runs/{run['id']}/finish",
+                                  json={"status": "stopped", "reason": "enough"},
+                                  headers=s.headers)  # fmt: skip
+        assert ended.status_code == 200, ended.text
+        async with study_reads(harness.app.state) as db:
+            seq = (await service.design_of(db, at, design)).last_seq
+        said = await client.put(f"{s.base}/{ws['id']}/design/designs/{design}/statement",
+                                json={"statement": "Income in euro.", "base_seq": seq},
+                                headers=s.headers)  # fmt: skip
+        assert said.status_code == 200, said.text
+        goes.set()
+        await _quiet(harness)
+        await design_jobs(harness.app.state).settle()
+        await _quiet(harness)
+        rows = await records(harness, ws["id"])
+        assert [r.kind for r in rows if r.kind == "run.started"] == ["run.started"] * 2
+        assert [r for r in rows if r.kind == "turn.started"]
 
 
 async def test_a_question_to_the_tutor_does_not_take_back_a_no(harness):

@@ -158,7 +158,7 @@ async def test_a_request_back_goes_through_its_life_in_the_target_stream(harness
     status = "approved" if approve else "rejected"
     assert [r.kind for r in rows_a][-1] == f"object.{status}"
     rows_b = [r.kind for r in await records(harness, b["id"])]
-    assert [k for k in rows_b if k.startswith("request.") and k != "request.told"] == [
+    assert [k for k in rows_b if k.startswith("request.")] == [
         "request.sent", "request.decided",
     ]  # fmt: skip
     assert [(r["kind"], r["to_workspace_id"]) for r in open_graph["requests"]] == [

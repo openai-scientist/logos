@@ -302,6 +302,27 @@ def periods_now(
     return [*out, Limitation(kind=SEAL_MIXES_PERIODS, text=text, based_on=[version_id, seal.id])]
 
 
+def split_in_use(record: StudyRecord, tier1_sha256: str) -> Seal | None:
+    """The split another study of the project keeps of this very table, the first decided
+    (``record.in_use``, given by whoever holds the studies): kept here too, the rows stay unseen
+    until the first final check of either."""
+    others: list[Seal] = getattr(record, "in_use", [])
+    return next((s for s in others if s.tier1_sha256 == tier1_sha256), None)
+
+
+def seal_constraints(seal: Seal, based_on: list[str]) -> list[Constraint]:
+    """What a seal asks of the later stages."""
+    sealed = [*based_on, seal.id]
+    if seal.method == "none":
+        return [Constraint(kind="exploratory_only", based_on=sealed)]
+    out = [Constraint(kind="sealed_part", value=seal.id, based_on=sealed)]
+    if seal.method == "by_group":
+        out.insert(0, Constraint(kind="split_by_group", columns=seal.columns, based_on=sealed))
+    if seal.method in ORDER_CUTS:
+        out.insert(0, Constraint(kind="keep_row_order", columns=seal.columns, based_on=sealed))
+    return out
+
+
 def same_request(a: Seal, b: Seal) -> bool:
     """Two seals asked for in the same words, however the rows were read."""
     return all(
@@ -522,7 +543,19 @@ class SealGate:
         record: StudyRecord,
         *,
         allow_unsealed: bool = False,
+        read_already: bool = False,
     ) -> None:
+        """``read_already``: the rows were read before this gate, which only records it. Else a
+        look that needs no seal takes the ``split_in_use`` before it reads every row."""
+        if seal is None and allow_unsealed and not read_already and getattr(record, "in_use", []):
+            seal = split_in_use(record, frame_sha256(frame))
+            if seal is not None:
+                version = next(
+                    v for v in reversed(list(record.items(DatasetVersion)))
+                    if v.tier1_sha256 == seal.tier1_sha256  # type: ignore[attr-defined]
+                )  # fmt: skip
+                for item in (seal, *seal_constraints(seal, [version.id])):
+                    record.append(item)
         self.frame = frame
         self.seal = seal
         self.record = record

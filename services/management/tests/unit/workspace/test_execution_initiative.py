@@ -9,19 +9,21 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
+import pytest
 from logos_data.review import Point
 from logos_execution.contents import review_rounds
 
-from management.workspace.execution import initiative, service
+from management.workspace.execution import initiative, service, tools
 from management.workspace.execution.initiative import due, readable, review_due, standing
 from management.workspace.execution.service import State
+from management.workspace.opened import Opened
 
 
 def _state(**kw) -> State:
     family = SimpleNamespace(
-        object_id="f", version=1, protocols={"d": None}, confirms=["d"],
+        object_id="f", version=1, data={}, protocols={"d": None}, confirms=["d"],
         members=[{"design_id": "d", "member": "H1"}], main=("H1",),
-        parts=lambda d: ["development", "sealed"],
+        parts=lambda d: ["development", "sealed"], name=str,
     )  # fmt: skip
     state = State(family, **kw)
     state.forks_needed = lambda: []  # type: ignore[method-assign]
@@ -31,7 +33,7 @@ def _state(**kw) -> State:
 def _row(seq: int, kind: str, **payload) -> SimpleNamespace:
     return SimpleNamespace(
         seq=seq, kind=kind, payload=payload | {"family": "f"}, object_kind=None,
-        created_at=datetime.now(UTC),
+        actor_kind="agent", created_at=datetime.now(UTC),
     )  # fmt: skip
 
 
@@ -42,7 +44,7 @@ def _folded(rows: list) -> State:
         return value
 
     db = SimpleNamespace(scalars=lambda _query: given(rows))
-    family = SimpleNamespace(ref="f", main=("H1",))
+    family = SimpleNamespace(ref="f", main=("H1",), data={}, protocols={})
     with (
         patch.object(service, "family_of", lambda *_: given(family)),
         patch.object(service.requests, "sent_by", lambda *_: given({})),
@@ -59,7 +61,8 @@ def _asked(*moments: str) -> list[dict]:
     return [{"moment": m, "on": on.get(m, "10")} for m in moments]
 
 
-def test_each_moment_is_asked_once():
+def test_each_moment_is_asked_once(monkeypatch):
+    monkeypatch.setattr(State, "seal_warnings", lambda _: [])
     developed = {("d", "development"): FINISHED_RUN}
     assert due(_state()) is None  # nothing ran
     assert due(_state(done=developed)).key == "developed"
@@ -105,6 +108,7 @@ def test_numbers_that_do_not_agree_are_looked_into_first():
 
 def test_the_person_hears_what_the_final_check_can_show_before_it_is_opened(monkeypatch):
     """The plan page said 8%; the step that opens the rows, once and for all, said nothing."""
+    monkeypatch.setattr(State, "seal_warnings", lambda _: [])
     monkeypatch.setattr(initiative, "_results", lambda *_: True)
     state = _state(done={("d", "development"): FINISHED_RUN}, asked=_asked("developed"))
     monkeypatch.setattr(initiative, "review_due", lambda _: False)
@@ -121,6 +125,76 @@ def test_the_person_hears_what_the_final_check_can_show_before_it_is_opened(monk
     assert "a chance of about 95%" in said(0.95) and "chance" not in said(None)
 
 
+ITEM = {"key": "C2-C1", "kind": "comparison", "metric": "roc_auc", "label": "C2 minus C1",
+        "evidence": {"method": "spread", "estimate": 0.1, "n": 5}}  # fmt: skip
+RESULT = {"design": "d", "member": "H1", "part": "development", "question_type": "compare_methods",
+          "items": [ITEM], "rows": 100}  # fmt: skip
+
+
+def _agreed(result=None, final_check="Then it checks once more.", **kw) -> State:
+    """A plan approved with its final check, its first look in: ``result`` is what differs."""
+    run = {"job_id": "1", "check": {"status": "passed"}, "result": RESULT, "sealed_units": 500}
+    state = _state(done={("d", "development"): run | (result or {})}, asked=_asked("developed"),
+                   **kw)  # fmt: skip
+    state.family.members = [{"design_id": "d", "member": "H1", "final_check": final_check}]
+    state.family.protocols = {"d": SimpleNamespace(
+        level="confirmation", diagnosis=None, standard="ed-1.2", question_type="compare_methods",
+        analysis=SimpleNamespace(primary_metric="roc_auc", rule=SimpleNamespace(sesoi=0.02)),
+    )}  # fmt: skip
+    return state
+
+
+@pytest.mark.parametrize(("state", "why"), [
+    ({"final_check": None}, "does not show that you saw"),
+    ({"initial": {"H1": {}}}, "already concluded"),
+    ({"data": "withdrawn"}, "withdrawn"),
+    ({"data": "superseded"}, "newer data"),
+    ({"opened": Opened(None, same_split=True)}, "no longer unseen"),
+    ({"deviations": [SimpleNamespace(changes_test=True)]}, "changed after you approved"),
+    ({"requests": [{"request_id": "r"}], "asked_state": {"r": "waiting"}}, "no answer yet"),
+    ({"requests": [{"request_id": "r"}], "asked_state": {"r": "done"}}, "changed something"),
+    ({"result": {"check": {"status": "failed"}}}, "did not end as planned"),
+    ({"result": {"recount": {"state": "mismatch"}}}, "did not end as planned"),
+    ({"result": {"result": RESULT | {"not_computed": ["one fold"]}}}, "did not end as planned"),
+    ({"result": {"result": RESULT | {"items": []}}}, "did not end as planned"),
+    ({"result": {"sealed_units": 2}}, "unable to settle"),
+])  # fmt: skip
+def test_the_person_is_asked_where_their_approval_no_longer_covers_the_final_check(state, why):
+    covered = _agreed()
+    assert covered.asks_first is None and "execution_final_check" in tools._next(covered)
+    assert "the assistant did not start it" in standing(covered, False).what
+    # nobody was asked, for want of a model or of budget: the button and its reason still stand
+    waits = _agreed()
+    waits.asked = []
+    assert due(waits).key == "developed" and standing(waits, False).answer
+    waits.stopped = waits.halted = True
+    assert "you stopped the assistant" in standing(waits, False).what
+    waits.halted = False  # they did something here since
+    assert "did not start it" in standing(waits, False).what
+    assert "pressed Stop" in due(waits).text and "pressed Stop" in tools._next(waits)
+    made = _agreed(**state)
+    assert why in made.asks_first and why in standing(made, False).what
+    assert "The researcher decides" in tools._next(made)
+
+
+def test_rows_other_work_opened_are_not_said_to_be_closed(monkeypatch):
+    """After an opening elsewhere the study still said they were closed, and what they confirm."""
+    monkeypatch.setattr(initiative, "_results", lambda *_: True)
+    state = _state(done={("d", "development"): FINISHED_RUN}, opened=Opened(None, same_split=True))
+    monkeypatch.setattr(State, "seal_warnings", lambda _: [])
+    state.asked = _asked("developed")
+    state.family.protocols = {}
+    texts = [standing(state, False).next, tools._next(state)]
+    state.asked = []
+    for text in [*texts, due(state).text]:
+        assert "already opened in this project" in text and "are still closed" not in text
+    # some of them, under another split: said so, never that this study's own rows were all opened
+    state.opened = Opened(12, same_split=False)
+    assert "12 of these rows were opened under another split" in due(state).text
+    state.opened = None
+    assert "are still closed" in due(state).text
+
+
 def test_a_run_that_fails_again_does_not_ask_again():
     failed = {("d", "development"): {"failure": "The run stopped: timeout.", "job_id": "1"}}
     found = due(_state(done=failed))
@@ -129,6 +203,25 @@ def test_a_run_that_fails_again_does_not_ask_again():
     assert due(_state(done=again, asked=_asked("failed"))) is None
     nothing = {("d", "development"): {"failure": "No sandbox is available: start", "job_id": "3"}}
     assert due(_state(done=nothing)) is None
+
+
+def test_a_final_check_that_failed_asks_for_a_conclusion_whatever_was_said_first():
+    done = {("d", "development"): FINISHED_RUN, ("d", "sealed"): {"failure": "timeout"}}
+    state = _state(done=done, seal={}, initial={"H1": {}})
+    assert standing(state, False).answer[1]["part"] == "conclusions"
+
+
+def test_what_ends_after_its_run_is_said_to_wait_unread():
+    going = _state(running={("d", "sealed"): {}}, seal={})
+    assert "unread" in standing(going, False, over=True).next
+    done = {("d", "development"): FINISHED_RUN, ("d", "sealed"): FINISHED_RUN}
+    waits = standing(_state(done=done, seal={}), False, over=True)
+    assert "read the results" in waits.what and waits.answer == [{"by": "message"}]
+    # they concluded: nobody reviews it by itself any more, so the package is what is left
+    first = _state(done={("d", "development"): FINISHED_RUN}, initial={"H1": {}})
+    read = _state(done=done, seal={}, reading=READING, conclusions={"H1": {}})
+    for state in (first, read):
+        assert standing(state, False, over=True).answer == [{"by": "screen", "part": "package"}]
 
 
 def test_a_run_looked_into_once_and_still_without_a_number_does_not_keep_the_study_open():

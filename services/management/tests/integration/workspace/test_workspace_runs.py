@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -24,7 +25,7 @@ from logos_design.inputs import DesignInput, tightened
 from logos_design.model import DataFacts
 from logos_question import proposals
 from logos_question.handoff import document_hash
-from logos_question.objects import Appraisal, Critique, Decision
+from logos_question.objects import Appraisal, Critique, Decision, Purpose
 from sqlalchemy import select, update
 
 from management.core.errors import APIError
@@ -32,6 +33,7 @@ from management.datasets.models import DatasetVersion
 from management.workspace import context as source_context
 from management.workspace import kinds as workspace_kinds
 from management.workspace import objects, results, waiting
+from management.workspace import review as reviews
 from management.workspace.data import critic as data_critic
 from management.workspace.data import lifecycle
 from management.workspace.design import intake
@@ -350,6 +352,7 @@ async def test_an_accepted_question_intake_keeps_its_data_and_file_versions(harn
         assert target_run["question_intake"] == request["question_intake"]
         pinned = request["items"][0]
         await _publish_new_revision(harness, client, s, data)
+        await settle(harness)  # the Question hears of it: SQLite has no row lock on the audit chain
         await _upload(client, s, "new.txt", b"New unapproved document", "text/plain")
         now = await client.get(f"{s.base}/{question['id']}/question/progress")
         assert now.is_success, now.text
@@ -527,7 +530,7 @@ async def test_a_declined_or_rejected_or_withdrawn_link_starts_nothing(harness: 
                      if x["id"] == first["id"]]  # fmt: skip
         assert listed["decision"]["self_approved"] is True
         said = [r.payload.get("summary", "") for r in await records(harness, ws["id"])]
-        assert any("approved their own request" in t for t in said)
+        assert any("not an independent check" in t for t in said)
         declined = await _post(client, f"{projects}/links/{first['id']}/response",
                                {"accept": False, "note": "not needed yet"}, s.headers)  # fmt: skip
         assert declined.json()["data"]["status"] == "declined"
@@ -548,8 +551,8 @@ async def test_a_declined_or_rejected_or_withdrawn_link_starts_nothing(harness: 
                             third["id"]: "withdrawn"}  # fmt: skip
 
 
-async def test_a_later_run_hands_on_its_own_version_and_an_approval_overtaken_is_not_run(
-    harness: Harness,
+async def test_a_later_run_hands_on_its_own_version_and_replaces_the_run_open_there(
+    harness: Harness, monkeypatch
 ):
     async with harness.client() as client:
         s, ws, question, run1 = await _published_run(harness, client)
@@ -588,16 +591,47 @@ async def test_a_later_run_hands_on_its_own_version_and_an_approval_overtaken_is
         await _post(client, f"{projects}/links/{second['id']}/decision",
                     {"version": 1, "decision": "approve", "conditions": ["Use only y"]},
                     s.headers)  # fmt: skip
-        blocking = await _start(client, s, question, title="Separate work")
-        busy = await _post(client, f"{projects}/links/{second['id']}/response",
-                           {"accept": True}, s.headers)  # fmt: skip
-        assert busy.status_code == 409 and "TARGET_RUN_OPEN" in busy.text
-        await _finish(client, s, question, blocking["id"], "abandoned", "makes room")
+        # the person reads what accepting closes, then the open Run stops at work and gives way
+        old = await _start(client, s, question, title="Separate work")
+        app, target = harness.app.state, UUID(question["id"])
+        never, reached = asyncio.Event(), asyncio.Event()
+
+        async def silent(*args, **kwargs):
+            reached.set()
+            await never.wait()
+            yield
+
+        monkeypatch.setattr(s.model, "stream_response", silent)
+        sess = await agent_session(client, s, question["id"])
+        begun = await _post(client, f"{s.base}/{question['id']}/sessions/{sess['id']}/turns",
+                            {"text": "go"}, s.headers)  # fmt: skip
+        assert begun.status_code == 202, begun.text
+        await asyncio.wait_for(reached.wait(), 30)
+        assert reviews.background_of(app).start(target, never.wait)
+        (waits,) = (await client.get(f"{projects}/links?for_me=answer")).json()["data"]
+        assert "Run #001 (Separate work)" in waits["closes"] and "results stay" in waits["closes"]
+        # a page that showed nothing closing stops nothing: the person is told, and confirms
+        answer = {"accept": True, "start_assistant": False}
+        unseen = await _post(client, f"{projects}/links/{second['id']}/response", answer,
+                             s.headers)  # fmt: skip
+        assert unseen.status_code == 409 and "Run #001 (Separate work)" in unseen.text
+        assert reviews.background_of(app).running(target) and turns_of(app).running
+        assert waits["closes_run_id"] == old["id"]
         accepted = await _post(client, f"{projects}/links/{second['id']}/response",
-                               {"accept": True, "start_assistant": False}, s.headers)  # fmt: skip
+                               {**answer, "closes_run_id": old["id"]}, s.headers)  # fmt: skip
         assert accepted.status_code == 200, accepted.text
+        assert not reviews.background_of(app).running(target) and not turns_of(app).running
+        rows = await records(harness, question["id"])
+        (over,) = [r for r in rows if r.kind == "run.finished"]
+        assert (over.status, over.object_id) == ("stopped", old["id"])
+        assert "Replaced by a newer version" in over.payload["data"]["reason"]
+        (ended,) = [r for r in rows if r.kind == "turn.finished"]
+        assert ended.payload["status"] == "cancelled" and ended.seq < over.seq
+        kept = (await client.get(f"{_runs_base(s, question)}/{old['id']}/closing")).json()["data"]
+        assert kept["kept"] and kept["run"]["status"] == "stopped"
         runs = (await client.get(_runs_base(s, question))).json()["data"]
         linked = runs[0]
+        assert [r["status"] for r in runs] == ["running", "stopped"]
         assert linked["inputs"][0]["version"] == 2
         assert linked["inputs"][0]["source_run"]["number"] == 2
         # the manager's conditions bind the next Run too, while it reads what the link pinned
@@ -632,7 +666,44 @@ async def test_a_run_that_cannot_open_leaves_no_session_stuck(harness: Harness, 
         assert opened["trigger"] == "turn"
 
 
-async def test_only_the_requester_answers_and_a_manager_closes_with_a_reason(harness: Harness):
+@pytest.mark.parametrize("fails", ["not_kept", "withdrawn"])
+async def test_an_acceptance_that_falls_through_leaves_no_run_half_stopped(
+    harness: Harness, monkeypatch, fails
+):
+    async with harness.client() as client:
+        s, ws, question, run = await _published_run(harness, client)
+        links = f"{s.base[: -len('/workspaces')]}/links"
+        link = (await _post(client, links, {
+            "source_workspace_id": ws["id"], "target_workspace_id": question["id"],
+            "run_id": run["id"], "message": "x"}, s.headers)).json()["data"]  # fmt: skip
+        url = f"{links}/{link['id']}"
+        await _post(client, f"{url}/decision", {"version": 1, "decision": "approve"}, s.headers)
+        begun = await _start(client, s, question, title="Separate work")
+        keep = results.keep
+
+        async def falls(*args):
+            if fails == "not_kept":
+                return False
+            await _post(client, f"{url}/withdraw", {}, s.headers)
+            return await keep(*args)
+
+        monkeypatch.setattr(results, "keep", falls)
+        body = {"accept": True, "start_assistant": False, "closes_run_id": begun["id"]}
+        answer = await _post(client, f"{url}/response", body, s.headers)
+        (old,) = (await client.get(_runs_base(s, question))).json()["data"]
+        if fails == "not_kept":
+            assert answer.status_code == 503 and "RESULTS_NOT_KEPT" in answer.text
+            assert old["status"] == "running"
+            monkeypatch.setattr(results, "keep", keep)
+            assert (await _post(client, f"{url}/response", body, s.headers)).status_code == 200
+        else:
+            assert answer.status_code == 409 and "NOT_APPROVED" in answer.text
+            assert "Run #001 closed" in answer.text and old["status"] == "stopped"
+
+
+async def test_any_member_who_may_write_answers_and_a_manager_closes_one(
+    harness: Harness, monkeypatch
+):
     async with harness.client() as client:
         s, ws, question, run = await _published_run(harness, client)
         projects = s.base[: -len("/workspaces")]
@@ -640,16 +711,56 @@ async def test_only_the_requester_answers_and_a_manager_closes_with_a_reason(har
             signed = await login(harness, ana, uid="ana", email="ana@example.com")
             ana_headers = mutation_headers(signed["csrf_token"])
             await add_member(client, s.session, s.project["id"], "ana@example.com", "researcher")
-            link = (await _post(
-                ana, f"{projects}/links",
-                {"source_workspace_id": ws["id"], "target_workspace_id": question["id"],
-                 "run_id": run["id"], "message": "Form hypotheses"}, ana_headers,
-            )).json()["data"]  # fmt: skip
-            await _post(client, f"{projects}/links/{link['id']}/decision",
-                        {"version": 1, "decision": "approve"}, s.headers)  # fmt: skip
-            not_theirs = await _post(client, f"{projects}/links/{link['id']}/response",
-                                     {"accept": True}, s.headers)  # fmt: skip
-            assert not_theirs.status_code == 403 and "NOT_REQUESTER" in not_theirs.text
+
+            async def approved() -> dict:
+                link = (await _post(
+                    ana, f"{projects}/links",
+                    {"source_workspace_id": ws["id"], "target_workspace_id": question["id"],
+                     "run_id": run["id"], "message": "Form hypotheses"}, ana_headers,
+                )).json()["data"]  # fmt: skip
+                await _post(client, f"{projects}/links/{link['id']}/decision",
+                            {"version": 1, "decision": "approve"}, s.headers)  # fmt: skip
+                return link
+
+            link = await approved()
+            async with AsyncClient(transport=client._transport, base_url=ORIGIN) as ben:
+                reader = await login(harness, ben, uid="ben", email="ben@example.com")
+                await add_member(client, s.session, s.project["id"], "ben@example.com", "reviewer")
+                waiting_for = await ben.get(f"{projects}/links?for_me=answer")
+                assert waiting_for.json()["data"] == []
+                may_not = await _post(
+                    ben, f"{projects}/links/{link['id']}/response", {"accept": True},
+                    mutation_headers(reader["csrf_token"]),
+                )  # fmt: skip
+                assert may_not.status_code == 403
+            # declining is final: it stays with who asked and the managers
+            async with AsyncClient(transport=client._transport, base_url=ORIGIN) as cleo:
+                other = await login(harness, cleo, uid="cleo", email="cleo@example.com")
+                await add_member(client, s.session, s.project["id"], "cleo@example.com",
+                                 "researcher")  # fmt: skip
+                may_not = await _post(
+                    cleo, f"{projects}/links/{link['id']}/response", {"accept": False},
+                    mutation_headers(other["csrf_token"]),
+                )  # fmt: skip
+                assert may_not.status_code == 403 and "NOT_REQUESTER" in may_not.text
+            begun = []
+            told = replace(workspace_kinds.kind_of("question"),
+                           received=lambda *a: begun.append(a))  # fmt: skip
+            monkeypatch.setitem(workspace_kinds.registry(), "question", told)
+            # who asked is away: another member who may write there takes it
+            (waits,) = (await client.get(f"{projects}/links?for_me=answer")).json()["data"]
+            assert waits["id"] == link["id"] and waits["closes"] is None
+            theirs = await _post(client, f"{projects}/links/{link['id']}/response",
+                                 {"accept": True}, s.headers)  # fmt: skip
+            assert theirs.status_code == 200, theirs.text
+            again = await _post(ana, f"{projects}/links/{link['id']}/response", {"accept": True},
+                                ana_headers)  # fmt: skip
+            assert again.status_code == 200 and len(begun) == 1  # only the call that accepted
+            assert "link_answered" in await kinds(ana)  # who asked learns that another answered
+            made = theirs.json()["data"]
+            assert made["requested_by"] == signed["user"]["id"]
+            assert made["response"]["by"] == s.session["user"]["id"]
+            link = await approved()
             closed = await _post(client, f"{projects}/links/{link['id']}/withdraw", {},
                                  s.headers)  # fmt: skip
             assert closed.json()["data"]["status"] == "withdrawn"
@@ -750,7 +861,9 @@ async def test_the_project_by_module_the_brief_history_and_each_ones_link_inbox(
                         {"version": 1, "decision": "approve"}, s.headers)  # fmt: skip
             waiting = (await ana.get(inbox, params={"for_me": "answer"})).json()["data"]
             assert [x["id"] for x in waiting] == [link["id"]]
-            assert (await client.get(inbox, params={"for_me": "answer"})).json()["data"] == []
+            # any member who may write there may take it, whoever asked
+            theirs = (await client.get(inbox, params={"for_me": "answer"})).json()["data"]
+            assert [x["id"] for x in theirs] == [link["id"]]
             (decided,) = [n for n in (await ana.get("/api/v1/notifications")).json()["data"]
                           if n["kind"] == "link_decided"]  # fmt: skip
             assert decided["subject_id"] == link["id"]
@@ -1404,8 +1517,9 @@ async def _transfer(client, s, source, target, run, conditions=(), intake=None):
     )  # fmt: skip
     base = f"{project}/links/{link['id']}"
     decision = {"version": 1, "decision": "approve", "conditions": list(conditions)}
-    await send(f"{base}/decision", decision, 200)
-    return await send(f"{base}/response", {"accept": True}, 200)
+    decided = await send(f"{base}/decision", decision, 200)
+    answer = {"accept": True, "closes_run_id": decided["closes_run_id"]}
+    return await send(f"{base}/response", answer, 200)
 
 
 #: what the screen sends with a link from Data to Question
@@ -1871,16 +1985,13 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
                 "reason": "tighten the inclusion rule",
             },
         )
-        stale = await _post(client, endpoint, {"sha256": snapshot["sha256"], "fields": fields},
+        again = await _post(client, endpoint, {"sha256": snapshot["sha256"], "fields": fields},
                             s.headers)  # fmt: skip
-        assert stale.status_code == 409, stale.text
-        assert stale.json()["error"]["code"] == "HANDOFF_STALE"
-        design_response = await client.get(design_url)
-        assert design_response.status_code == 200
-        assert design_response.json()["data"]["stale"]["question"] is True
-        blocked_submit = await _post(client, f"{design_url}/submit", {}, s.headers)
-        assert blocked_submit.status_code == 409, blocked_submit.text
-        assert blocked_submit.json()["error"]["code"] == "HANDOFF_STALE"
+        # work that went on in the Question changes nothing of what was accepted
+        assert again.status_code == 200, again.text
+        assert (await client.get(design_url)).json()["data"]["stale"]["question"] is False
+        submitted = await _post(client, f"{design_url}/submit", {}, s.headers)
+        assert submitted.json()["error"]["code"] == "DESIGN_BLOCKED", submitted.text
 
 
 async def test_a_plan_made_from_a_handoff_runs_dry_and_leaves_the_sealed_rows_alone(
@@ -2300,3 +2411,76 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
     assert (row["subject"], row["choice"], row["assumed"]) == ("age", "after", True)
     # one that does not hold costs the others nothing
     assert "already settled" in made.data["not_saved"][0]["why"]
+
+
+async def test_a_word_in_a_finished_question_hides_nothing_of_the_study(harness: Harness):
+    """The turn opens a Run on the intake of the one before: the study, and what was approved of
+    it, are the same."""
+    async with harness.client() as client:
+        s, _, question, _, run_id, _ = await _ready_question(harness, client, SCREEN_INTAKE)
+        projects = s.base[: -len("/workspaces")]
+        design = await workspace(client, s, kind="design", name="Design")
+        critic = _critic(reviews=1)
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else s.model
+        )
+        await hand_on(harness, client, s, question["id"], run_id)
+
+        async def held():
+            async with study_reads(harness.app.state) as db:
+                of = await db.get(Workspace, UUID(question["id"]))
+                return [x.id for x in (await question_store.load(db, of)).items()]
+
+        before = await held()
+        asked = {"source_workspace_id": question["id"], "target_workspace_id": design["id"],
+                 "run_id": run_id, "message": "Plan it"}  # fmt: skip
+        link = (await _post(client, f"{projects}/links", asked, s.headers)).json()["data"]
+        await _post(client, f"{projects}/links/{link['id']}/decision",
+                    {"version": 1, "decision": "approve"}, s.headers)  # fmt: skip
+        s.model.extend([[assistant_message("You are welcome.")]])
+        session = await agent_session(client, s, question["id"])
+        await turn(harness, client, s, question["id"], session["id"], "Thank you!")
+        latest = (await client.get(_runs_base(s, question))).json()["data"][0]
+        assert (latest["number"], latest["trigger"]) == (2, "turn")
+        assert before and await held() == before
+        # handed on again with nothing changed: the link still carries the current handoff
+        again = await _finish(client, s, question, latest["id"])
+        assert again.status_code == 200, again.text
+        assert await held() == before
+        # and a link from the Run that found it unchanged hands on the same one
+        late = await _post(client, f"{projects}/links", asked | {"run_id": latest["id"]}, s.headers)
+        assert late.status_code == 201, late.text
+        accepted = await _post(
+            client, f"{projects}/links/{link['id']}/response", {"accept": True}, s.headers
+        )
+        assert accepted.status_code == 200, accepted.text
+
+
+async def test_a_word_after_a_new_start_goes_on_with_the_new_study(harness: Harness):
+    """A person started anew on the same intake: that study is the one a later turn continues."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        question = await workspace(client, s, kind="question")
+        intake = {"mode": "literature_only", "public_sources": "selected_only"}
+
+        async def studied(use, **given):
+            run = await _start(client, s, question, **given)
+            made = await _post(client, f"{s.base}/{question['id']}/question/purpose",
+                               {"use": use, "if_a": "One", "if_b": "Two"}, s.headers)  # fmt: skip
+            assert made.status_code == 201, made.text
+            assert (await _finish(client, s, question, run["id"], "abandoned", "Over")).is_success
+
+        async def uses():
+            async with study_reads(harness.app.state) as db:
+                of = await db.get(Workspace, UUID(question["id"]))
+                state = await question_store.load(db, of)
+            return [x.use for x in state.items(Purpose)]
+
+        await studied("The first study", question_intake=intake)
+        await studied("The second study")
+        s.model.extend([[assistant_message("You are welcome.")]])
+        session = await agent_session(client, s, question["id"])
+        await turn(harness, client, s, question["id"], session["id"], "Thanks")
+        latest = (await client.get(_runs_base(s, question))).json()["data"][0]
+        assert (latest["number"], latest["trigger"]) == (3, "turn")
+        assert await uses() == ["The second study"]

@@ -17,7 +17,7 @@ from logos_dataset.handoff import BEHIND_THE_GATE, CHECKS_BEHIND_THE_GATE, OF_TH
 from management.workspace.data.jobs import jobs_of
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import phases_url, records, study, workspace
+from tests.integration.workspace.helpers import phases_url, read_names, records, study, workspace
 from tests.integration.workspace.test_workspace_eda import table
 
 ROUTES = ("findings", "handoff/questions", "handoff", "progress")
@@ -50,6 +50,7 @@ async def _checked_and_sealed(harness, client):
         uploaded = await upload_dataset(
             client, s.session, s.project["id"], content=table(), filename="bank.csv"
         )
+        await read_names(client, s, uploaded.json()["data"]["id"])
         version_id = uploaded.json()["data"]["latest_version"]["id"]
         await _job(
             harness,

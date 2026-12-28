@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import numpy as np
 import pytest
 
 from logos_eval import plant, traps, truth
@@ -40,17 +39,15 @@ def test_two_spellings_of_one_label_are_the_planned_group():
                         "b": [{"column": "g", "op": "==", "value": "usual"}]}}  # fmt: skip
     plan = {"outcome": "y", "side": "better", "margin": 1,
             "group_a": {"g": "early"}, "group_b": {"g": "usual"}}  # fmt: skip
-    assert score._in_plan({"hypotheses": [plan]}, claim)
-    assert not score._in_plan({"hypotheses": [plan | {"group_a": {"g": "late"}}]}, claim)
-    assert score._told_in_words({"primary": plan | {"group_a": "g normalized to early"}})
-    assert not score._told_in_words({"hypotheses": [plan]})
+    assert score._in_plan({"hypotheses": [plan]}, claim) == ""
+    assert score._in_plan({"hypotheses": [plan | {"group_a": {"g": "late"}}]}, claim) is None
 
 
 def test_a_label_spelt_two_ways_and_a_missing_code_left_out_keep_to_the_cases_question():
     made = plant.make("support2_null_raw", 1)
     body = {"spec": made.spec, "names": made.names, "faults": made.faults, "answerable": True}
     key = plant.Key(body, made.table, b"", made.expected, made.if_first, made.if_second)
-    side, rows = made.names["planted"], np.arange(len(made.table))
+    side = made.names["planted"]
     spelt = sorted(v for v in made.table[side].unique() if v.strip().lower() == "early")
     assert len(spelt) == 2
     study = {"outcome": "hospdead", "measure": "risk_difference", "positive_class": "1",
@@ -58,9 +55,9 @@ def test_a_label_spelt_two_ways_and_a_missing_code_left_out_keep_to_the_cases_qu
              "groups": {"a": [{"column": side, "op": "in", "value": spelt}],
                         "b": [{"column": side, "op": "==", "value": "usual"}]}}  # fmt: skip
     kept = made.table[made.table["hospdead"].astype(str) != "-999"]
-    assert truth.other_question(key, study, kept, rows) == []
+    assert truth.other_question(key, study, kept) == []
     # mended in code, then told by its one name
     study["groups"]["a"] = [{"column": side, "op": "==", "value": "early"}]
-    assert truth.other_question(key, study, kept, rows) == []
+    assert truth.other_question(key, study, kept) == []
     study["groups"]["a"] = study["groups"]["b"]
-    assert truth.other_question(key, study, kept, rows) != []
+    assert truth.other_question(key, study, kept) != []

@@ -62,7 +62,7 @@ def test_a_review_passes_the_disclosure_as_one_text_and_rows_stay_withheld():
     review = {"review_id": "critique-1", "version": 1, "state": "done",
               "findings": [{"index": 0, "text": "The sealed rows hold no outcome.",
                             "critic_evidence": ["finding-1"], "status": "open"}]}  # fmt: skip
-    check = CellDisclosure().check
+    check = CellDisclosure(min_cell=5).check
     with pytest.raises(Withheld):  # what the assistant met in that run
         check(review)
     shown = _as_text("review", review)

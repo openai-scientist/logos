@@ -31,12 +31,19 @@ from sqlalchemy import func, select
 from management.core.errors import APIError
 from management.workspace import continuity, kinds, phases, runs
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.record import (
+    Actor,
+    append_record,
+    study_reads,
+    study_writes,
+    work_of,
+)
 
 STARTED, ENDED = continuity.REVIEW_STARTED, continuity.REVIEW_ENDED
 REVIEW_TIMEOUT_SECONDS = 900
-#: what an automatic start meets without fault: a review already running, or nothing new to read
-SKIPPED = frozenset({"REVIEW_RUNNING", "REVIEW_UNCHANGED"})
+#: what an automatic start meets without fault: a review already running, nothing new to
+#: read, or a study a person ended
+SKIPPED = frozenset({"REVIEW_RUNNING", "REVIEW_UNCHANGED", "RUN_FINISHED"})
 
 #: the attempts this process runs, by the id of their start (``continuity.end_lost_jobs``)
 reading: set[str] = set()
@@ -66,7 +73,7 @@ class Background:
                 if error.code not in SKIPPED:
                     logger.warning("the review did not run: %s", error.code)
 
-        task = asyncio.create_task(perform_and_log())
+        task = asyncio.create_task(perform_and_log(), name=work_of(workspace_id))
         self.tasks[workspace_id] = task
 
         def done(t: asyncio.Task) -> None:
@@ -163,6 +170,7 @@ async def run(
     user_id: UUID,
     perform: Callable[[], Awaitable[dict[str, Any]]],
     *,
+    by: runs.Starter,
     changed: bool = True,
     subject: str = "",
     work: str = "",
@@ -176,10 +184,11 @@ async def run(
     all failed on this ``work`` (the digest of what is read) since the person last wrote
     (``given_up``): it records that, a limitation, and new work gets another try. ``early``: a
     reading of a draft, which spends no round. ``retry``: somebody asked for this
-    very attempt, so it is made whatever failed before; ``REVIEW_LIMIT`` only if it fails too."""
+    very attempt, so it is made whatever failed before; ``REVIEW_LIMIT`` only if it fails too.
+    ``by``: who starts it (``runs.may_work``)."""
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
-        within = await runs.open_run(db, workspace_id)
+        within = await runs.may_work(db, workspace_id, by)
         events = await _events(db, workspace_id, within, subject)
         if _active_attempt(events):
             raise APIError(409, "REVIEW_RUNNING", "The review is already running")
@@ -474,7 +483,10 @@ def toolkit(context) -> list[ToolSpec]:
         if (open_ := await _open_before(workspace)) is not None:
             return {"state": "not_yet", "still_open": open_, "next": EARLY_NEXT}
         try:
-            return {"state": (await of.perform(app_state, workspace, user_id))["state"]}
+            made = await continuity.stoppable(
+                workspace_id, of.perform(app_state, workspace, user_id, "code")
+            )
+            return {"state": made["state"]}
         except APIError as error:
             raise Refused(str(error)) from error
 

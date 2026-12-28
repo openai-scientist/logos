@@ -16,7 +16,7 @@ from management.workspace.continuity import REVIEW_ENDED, REVIEW_STARTED
 
 #: something settled, by the assistant or the person: each can be changed later
 SETTLED = ("seal.decided", "order.settled", "unit.unknown", "metric.settled", "timing.settled",
-           "finding.classified")  # fmt: skip
+           "finding.classified", "personal.named")  # fmt: skip
 #: objects that are work done, and the kind of entry each is
 MADE = {
     "data.run": "code",

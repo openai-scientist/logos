@@ -1,6 +1,6 @@
 """The routes of the links between Workspaces (``links``): ask, decide, revise, withdraw,
 answer, and read them. Asking, revising, withdrawing and answering need a member who
-contributes (the last three: the requester); deciding needs the Project Manager."""
+contributes (revising and withdrawing: the requester); deciding needs the Project Manager."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import kinds, links
+from management.workspace import continuity, kinds, links, results, runs
 from management.workspace.access import workspace_in
 from management.workspace.intake import QuestionIntake
 from management.workspace.models import Workspace
-from management.workspace.record import hub_of, study_writes
+from management.workspace.record import hub_of, study_reads, study_writes
 
 router = APIRouter(tags=["workspace links"])
 
@@ -60,7 +60,11 @@ class LinkWithdrawal(BaseModel):
 
 
 class LinkResponse(BaseModel):
+    """``closes_run_id``: the field of the same name of the link as the person read it, none when
+    accepting closed nothing."""
+
     accept: bool
+    closes_run_id: str | None = None
     start_assistant: bool = True
     note: str | None = Field(default=None, max_length=4000)
 
@@ -83,9 +87,9 @@ async def _target_id(app_state, project_id: UUID, link_id: str) -> UUID:
         return links._target_id(await links.current(db, project_id, link_id))
 
 
-async def _manages(db, principal, project_id) -> bool:
+async def _may(db, principal, project_id, **right: bool) -> bool:
     try:
-        await require_project_access(db, principal, project_id, manage=True)
+        await require_project_access(db, principal, project_id, **right)
     except APIError:
         return False
     return True
@@ -130,7 +134,8 @@ async def list_links(
     for_me: Literal["decide", "answer"] | None = Query(
         default=None,
         description="`decide`: the requests a Project Manager has to decide (submitted). "
-        "`answer`: my approved requests waiting for me to accept or decline.",
+        "`answer`: the approved requests that wait for a member who may write in the target "
+        "to accept or decline.",
     ),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -139,11 +144,12 @@ async def list_links(
     found = await links.links_of(db, project_id)
     if for_me == "decide":
         found = [x for x in found if x["status"] == "submitted"]
-        if not await _manages(db, principal, project_id):
+        if not await _may(db, principal, project_id, manage=True):
             found = []
     elif for_me == "answer":
-        me = str(principal.user.id)
-        found = [x for x in found if x["status"] == "approved" and x.get("requested_by") == me]
+        found = [x for x in found if x["status"] == "approved"]
+        if not await _may(db, principal, project_id, contribute=True):
+            found = []
     return ok([x for x in found if status is None or x["status"] == status])
 
 
@@ -185,7 +191,7 @@ async def decide_link(
             approved=[i.model_dump() for i in body.approved], conditions=body.conditions,
             actor_user_id=principal.user.id,
         )  # fmt: skip
-        made = links.item(row)
+        made = await links.shown(writes, row)
     return ok(made, "Link decided")
 
 
@@ -228,7 +234,7 @@ async def withdraw_link(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     await _member(db, principal, project_id)
-    manager = await _manages(db, principal, project_id)
+    manager = await _may(db, principal, project_id, manage=True)
     source_id = await _source_id(request.app.state, project_id, link_id)
     async with study_writes(request.app.state, source_id) as writes:
         row = await links.withdraw(
@@ -242,7 +248,7 @@ async def withdraw_link(
 @router.post(
     "/{project_id}/links/{link_id}/response",
     response_model=ApiResponse[dict[str, Any]],
-    summary="The requester accepts an approved link (it runs) or declines it (nothing runs)",
+    summary="A member accepts an approved link (it runs) or declines it (nothing runs)",
 )
 async def respond_link(
     project_id: UUID,
@@ -252,27 +258,80 @@ async def respond_link(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Accepting pins the approved versions in the target and starts its next Run (409
-    ``TARGET_RUN_OPEN`` while one is open)."""
+    """Accepting pins the approved versions in the target and starts its next Run; one open there
+    ends first, its work stopped and its results kept. Only who asked, or a manager, declines."""
     await _member(db, principal, project_id)
-    source_id = await _source_id(request.app.state, project_id, link_id)
-    target_id = await _target_id(request.app.state, project_id, link_id)
-    # accepting writes in the target too: its lock is held, as a turn there holds it
-    async with (
-        hub_of(request.app.state).lock_of(target_id),
-        study_writes(request.app.state, source_id) as writes,
-    ):
-        row = await links.respond(
-            writes, request.app.state, project_id, link_id, accept=body.accept, note=body.note,
-            actor_user_id=principal.user.id,
-        )  # fmt: skip
-        made = links.item(row)
-        target = await writes.get(Workspace, target_id)
-    received = kinds.kind_of(target.kind).received
-    if (
-        body.accept
-        and received is not None
-        and (target.kind == "execution" or body.start_assistant)
-    ):
-        received(request.app.state, target_id, principal.user.id)
+    state = request.app.state
+    source_id = await _source_id(state, project_id, link_id)
+    target_id = await _target_id(state, project_id, link_id)
+    await db.commit()
+    # one acceptance at a time in a target: a second one finds what the first left
+    async with hub_of(state).lock_of(f"accept:{target_id}"):
+        made, kind = await _answer(
+            state, principal, project_id, link_id, body, source_id, target_id
+        )
+    received = kinds.kind_of(kind).received if kind else None
+    if received is not None and (kind == "execution" or body.start_assistant):
+        received(state, target_id, principal.user.id)
     return ok(made, "Link answered")
+
+
+async def _answer(
+    app_state, principal, project_id, link_id, body: LinkResponse, source_id, target_id
+) -> tuple[dict[str, Any], str | None]:
+    """The link answered, and the kind of its target when this call accepted it."""
+    agreed, stopped = body.closes_run_id, False
+    while True:
+        try:
+            # accepting writes in the target too: its lock is held, as a turn there holds it
+            async with (
+                hub_of(app_state).lock_of(target_id),
+                study_writes(app_state, source_id) as writes,
+            ):
+                await _member(writes, principal, project_id)  # still one, once the work stopped
+                before = await links.current(writes, project_id, link_id)
+                row = await links.respond(
+                    writes, app_state, project_id, link_id, accept=body.accept, note=body.note,
+                    actor_user_id=principal.user.id,
+                    manager=await _may(writes, principal, project_id, manage=True),
+                    kept=agreed if stopped else None,
+                )  # fmt: skip
+                accepted = body.accept and row.version != before.version
+                target = await writes.get(Workspace, target_id)
+                return links.item(row), target.kind if accepted else None
+        except links.Replaces as replaces:
+            if replaces.run.id != agreed:
+                raise APIError(
+                    409, "STALE", f"{links.closing(replaces.run, replaces.target)} Read the "
+                    "request again and accept if you agree",
+                ) from None  # fmt: skip
+            number = replaces.run.number
+            if not await continuity.halt(app_state, target_id, agreed):
+                continue
+            async with study_reads(app_state, target_id) as reads:
+                old = await reads.get(Workspace, target_id)
+            user_id = principal.user.id
+            if kinds.kind_of(old.kind).results is not None and not await results.keep(
+                app_state, old, agreed, user_id, "stopped"
+            ):
+                raise APIError(
+                    503, "RESULTS_NOT_KEPT", f"The results of Run #{number:03d} could not "
+                    "be kept, so it was not replaced. It is still open and its work stopped: "
+                    "accept again, or go on in it",
+                ) from None  # fmt: skip
+            stopped = True
+        except APIError as error:
+            if not stopped:
+                raise
+            # what was approved changed while the work stopped: the Run closes, as they agreed
+            async with study_writes(app_state, target_id) as writes:
+                if (now := await runs.open_run(writes, target_id)) and now.id == agreed:
+                    await runs.finish_run(
+                        app_state, writes, await writes.get(Workspace, target_id), now.id,
+                        status="stopped", actor_user_id=principal.user.id,
+                        reason="Stopped for a newer version that could then not be accepted.",
+                    )  # fmt: skip
+            raise APIError(
+                error.status_code, error.code, f"{error.message}. Run #{number:03d} closed "
+                "and its results stay: start a new Run to go on",
+            ) from error  # fmt: skip

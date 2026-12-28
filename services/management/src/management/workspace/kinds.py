@@ -51,7 +51,7 @@ class ReviewOf:
     whatever else the kind says of it;
     ``answer(context, actor, workspace, given, on)`` records the answer to one point
     (``review.answer_tool``) and gives what that adds to the result;
-    ``perform(app_state, workspace, user_id)`` runs one and gives its critique;
+    ``perform(app_state, workspace, user_id, by)`` runs one and gives its critique;
     ``current(db, workspace)`` says whether the review already reads this version, None for a kind
     that leaves it to its critic."""
 

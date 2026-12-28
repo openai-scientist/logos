@@ -14,18 +14,18 @@ from typing import Any
 from logos_design.critique import NOT_INDEPENDENT
 from logos_design.own import MIXED_UP
 from logos_design.parts import UNADJUSTED, drawn
+from logos_design.standard import ALPHA, alpha_of, exact, number
 
 from logos_execution.contents import earlier_studies
-from logos_execution.forks import agrees, apart, contradicts
+from logos_execution.forks import DISAGREE, agrees, contradicts, two_looks
 from logos_execution.measured import LEFT
 from logos_execution.report import _limit, _point
-from logos_execution.words import Scale, exact, left_open, number, range_of, verdict
+from logos_execution.words import Scale, actions, left_open, range_of, verdict
 
 TIMING = "Nobody said for sure when this was measured; it is taken as known before the outcome: {}"
 FIGURE = "figures/first-page{}.svg"
 #: how the plan words a check that changes one thing of the main analysis
 REPEATED = "Repeat the main analysis "
-MODELLED = ("comparison", "stability")
 
 def _sentence(text: str, most: int = 260) -> str:
     text = " ".join(str(text).split())
@@ -39,7 +39,7 @@ def _sentence(text: str, most: int = 260) -> str:
 def _waves(r: dict) -> bool:
     """A relation that is no straight line, and that two straight parts do not describe."""
     bend = r.get("bend") or {}
-    return not bend.get("clear") and (bend.get("curve_p") or 1) < r.get("alpha", 0.05)
+    return not bend.get("clear") and (bend.get("curve_p") or 1) < alpha_of(r)
 
 
 def _change(design: dict, r: dict, s: Scale) -> str:
@@ -91,8 +91,8 @@ def _finding(design: dict, r: dict, s: Scale) -> str:
     if groups is None:
         name = str(r.get("rule_label") or r.get("metric") or s.outcome).replace("_", " ")
         if r.get("compared") and r.get("reference"):
-            models = {c["id"]: c["model"].replace("_", " ") for c in design.get("configs") or []}
-            a, b = (models.get(r[k], r[k]) for k in ("compared", "reference"))
+            names = {c["id"]: c["model"].replace("_", " ") for c in design.get("configs") or []}
+            a, b = (names.get(r[k], r[k]) for k in ("compared", "reference"))
             better = "; lower is better" * s.lower_is_better
             name = f"the difference in {name} between {a} and {b} ({a} minus {b}{better})"
         return (
@@ -178,7 +178,9 @@ def _short(design: dict, n: tuple[float, float, float], s: Scale) -> str:
     if not design.get("groups"):
         return f"{s.say(n[0])} ({number(n[1])} to {number(n[2])})"
 
-    return f"{s.say(abs(n[0]))} {_side(n[0])} ({_ends(n[1], n[2])})"
+    low, high = sorted(map(abs, n[1:]))
+    ends = f"{number(low)} to {number(high)}" if n[1] * n[2] > 0 else _ends(n[1], n[2])
+    return f"{s.say(abs(n[0]))} {_side(n[0])} ({ends})"
 
 
 def _together(design: dict, r: dict, s: Scale) -> str:
@@ -189,23 +191,6 @@ def _together(design: dict, r: dict, s: Scale) -> str:
     low, high = wide["low"] * s.times, wide["high"] * s.times
     ends = _ends(low, high) if design.get("groups") else f"{number(low)} to {number(high)}"
     return f" The range wide enough for all of them ({range_of(wide)}) runs from {ends}."
-
-
-def _first_look(found: dict, design: dict, r: dict, s: Scale) -> str | None:
-    """Beside a final check: what the first look gave. Two looks whose ranges do not meet are said
-    by ``_odd``."""
-    first = next((x for x in found["results"] if x["design"] == r["design"]
-                  and x["part"] == "development" and x["result"] == r["result"]), None)  # fmt: skip
-    if r["part"] != "sealed" or r["kind"] in MODELLED or first is None or not s.of(first):
-        return None
-    (at, low, high), (was, a, b) = s.of(r), s.of(first)  # type: ignore[misc]
-    if apart((low, high), (a, b)):
-        return None
-    first, last = _at_rows(found, design, ", at {:,} rows,")
-    return (
-        f"The first look{first} gave {_short(design, (was, a, b), s)}; this final check{last} "
-        f"{_short(design, (at, low, high), s)}."
-    )
 
 
 REHEARSED = {
@@ -239,7 +224,7 @@ def _count(run: dict) -> str | None:
         f"{LEFT[s['step']]}"
         for s in steps if s["dropped"] != 0
     ]  # fmt: skip
-    out = f"The rows: {run['scope_rows']:,} in this look = {used:,} in the comparison"
+    out = f"The rows: {run['scope_rows']:,} read for this answer = {used:,} in the comparison"
     out += "".join(f" + {g}" for g in gone) + "."
     if drawn := run.get("rows_with_drawn_cells"):
         out += (
@@ -273,75 +258,75 @@ def _doubts(found: dict, run: dict, design: dict) -> list[str]:
             "**The range below is likely too narrow.** Tried before the result on "
             f"{REHEARSED[worst['case']]}, this method's range missed the truth in "
             f"{worst['missed']:.0%} of {worst['draws']} tries; "
-            f"{exact(100 * worst.get('meant', 0.05))}% is meant."
+            f"{exact(100 * worst.get('meant', ALPHA))}% is meant."
         )
     return out
 
 
-def _rows(found: dict, design: dict) -> dict[str, int | None]:
-    return {
-        c["part"]: c.get("scope_rows") for c in (found.get("coverage") or {}).get("runs") or []
-        if c["design"] == design["design"]
-    }  # fmt: skip
+def _rows(found: dict, design: dict, part: str) -> str:
+    """How many rows the look at this part analysed, in words; nothing when it is not known."""
+    run = _run(found, design | {"part": part})
+    n = steps[-1]["rows"] if (steps := _steps(run)) else run.get("scope_rows")
+    return f"{n:,} " if n else ""
 
 
-def _at_rows(found: dict, design: dict, said: str) -> list[str]:
-    """How many rows the first look and the final check each analysed, in words."""
-    runs = [_run(found, design | {"part": k}) for k in ("development", "sealed")]
-    rows = [steps[-1]["rows"] if (steps := _steps(r)) else r.get("scope_rows") for r in runs]
-    return [said.format(n) if n else "" for n in rows]
+#: how a look stands to the hypothesis, by its answer
+SIDES = {
+    "yes": "fits {}", "no": "goes against {}", "inconclusive": "does not settle {}",
+    "more_unclear_size": "is on the side it said, but the size is not settled",
+}  # fmt: skip
 
 
-def _odd(found: dict, design: dict, s: Scale) -> list[str]:
-    """Where the ranges of the first look and of the final check do not meet."""
+def _odd(found: dict, a: dict, design: dict, s: Scale) -> list[str]:
+    """Before the number: where the first look at other rows does not give the answer of the final
+    check (``two_looks``)."""
     parts = {
         (r["part"], r["result"]): r for r in found["results"]
-        if r["design"] == design["design"] and r["kind"] not in MODELLED and s.of(r)
+        if r["design"] == design["design"] and s.of(r)
     }  # fmt: skip
-    n, m = _at_rows(found, design, " at {:,} rows")
-    out = []
+    rows, out = _rows(found, design, "development"), []
     for (part, key), last in parts.items():
         first = parts.get(("development", key))
-        if part != "sealed" or first is None:
+        if part != "sealed" or a["part"] != part or first is None:
             continue
-        (at, low, high), (was, a, b) = s.of(last), s.of(first)  # type: ignore[misc]
-        if apart((low, high), (a, b)):
-            out.append(
-                f"**The two looks disagree.** The first look{n} gave a difference of {s.say(was)} "
-                f"({number(a)} to {number(b)}), the final check{m} {s.say(at)} "
-                f"({number(low)} to {number(high)}), and the ranges do not meet. "
-                "Find out why before you rely on either."
-            )
+        said = two_looks(s.of(first)[1:], first.get("answer"), s.of(last)[1:], last.get("answer"))  # type: ignore[index]
+        if said is None:
+            continue
+        says, reads = (SIDES.get(r.get("answer") or "") for r in (first, last))
+        out.append(
+            f"**{said}** An earlier look at {rows}other rows found "
+            f"{_short(design, s.of(first), s)}"  # type: ignore[arg-type]
+            + (f", which {says.format('the hypothesis')}. The answer below {reads.format('it')}. "
+               if says and reads and says != reads else ". ")
+            + ("Find out why before you rely on either." if said == DISAGREE
+               else "The ranges meet, so neither rules the other out.")
+        )  # fmt: skip
     return out
 
 
 def _sure(found: dict, a: dict, design: dict, s: Scale, results: list[dict]) -> list[str]:
-    rows = _rows(found, design)
-    kept = (found["data"].get("sealed") or {}).get("rows")
-    n = rows.get(a["part"])
+    n = _rows(found, design, a["part"])
     out = []
     if a.get("no_final_check"):
         out.append(f"**The final check gave no number.** {_sentence(a['no_final_check'])}")
     if a["level"] == "confirmation":
-        read = "the {:,} rows kept aside" if a["part"] == "sealed" else "all {:,} rows"
         out.append(
-            f"This is a final check{f' on {read.format(n)}' if n else ''}, made once, by a plan "
-            "fixed before the result."
-        )
+            (f"Checked once more on {n}rows not used to find the answer"
+             if a["part"] == "sealed" else f"Read once, on all {n}rows")
+            + ", by a plan fixed before the result."
+        )  # fmt: skip
     elif a["level"] == "not_usable":
         out.append("The result cannot be used: the run did not pass its checks.")
     elif a["part"] == "sealed":
         out.append(
-            f"This was read on the {f'{n:,} ' if n else ''}rows kept aside, by a plan fixed before "
-            f"the result. It is still a lead, not a confirmed result. {' '.join(a['reasons'])}"
+            f"Read once more, on {n}other rows, by a plan fixed before the "
+            f"result. It is still a lead, not a confirmed result. {' '.join(a['reasons'])}"
         )
     elif any("estimate" in r for r in a["results"]):
         out.append(
-            f"This is a first look{f' at {n:,} rows' if n else ''}. It is a lead, not a "
-            "confirmed result."
-            + (f" The {kept:,} rows kept aside were not opened."
-               if kept and found.get("seal") is None else "")
-        )  # fmt: skip
+            f"Not yet checked on data it has not seen{f': it rests on {n}rows' if n else ''}. "
+            "Part of it may be chance in these rows, so it is a lead, not a confirmed result."
+        )
     out += [x for r in results if (x := _few(design, r, s))]
     run = _run(found, a)
     second = run.get("recount") or {}
@@ -375,7 +360,6 @@ def _sure(found: dict, a: dict, design: dict, s: Scale, results: list[dict]) -> 
         x for r in found["results"] if (r["design"], r["part"]) == (a["design"], a["part"])
         for x in r.get("counted") or []
     )  # fmt: skip
-    out += _odd(found, design, s)
     beside = _checks(found, a["design"])
     held = [f for f in beside if agrees(f["analysis"], f.get("holds")) is not None]
     if not held and a["results"]:
@@ -638,7 +622,7 @@ def _next(answers: list[dict]) -> list[str]:
             state = "approved" if a.get("round_two_approved") else "a draft, not started"
             out.append(
                 f"- A second round ({state}) can confirm only on rows nobody has looked at: "
-                + (f"the {draft['sealed_rows']:,} rows kept aside are still closed."
+                + (f"{draft['sealed_rows']:,} rows of these data are still unread."
                    if draft.get("may_confirm") and draft.get("sealed_rows")
                    else "it needs new data.")
             )  # fmt: skip
@@ -649,22 +633,22 @@ def _actions(found: dict, answers: list[dict]) -> list[str]:
     """What the person said each answer would lead to: the one they tied to the answers given,
     or both, when they tied none of them to it."""
     told = (found.get("question") or {}).get("purpose") or {}
-    if not answers or told.get("if_a") == told.get("if_b"):  # no action that turns on the answer
-        return []
-    tied = [k for k in ("a", "b") if told.get(f"if_{k}")
-            and all(a["answer"] in (told.get(f"{k}_when") or []) for a in answers)]  # fmt: skip
+    said = actions(told)
+    if not answers or not said or told.get("if_a") == told.get("if_b"):
+        return []  # no action that turns on the answer
+    tied = [x["action"] for x in said if all(a["answer"] in x["when"] for a in answers)]
     if len(tied) == 1:
         agent = str(told.get("by") or "agent").startswith("agent")
         who = "as the assistant recorded" if agent else "as you said"
         return [f"**What the answer below leads to**, {who} before the result: "
-                f"{told[f'if_{tied[0]}']}"]  # fmt: skip
+                f"{tied[0]}"]  # fmt: skip
     why = (
         "None of the actions recorded before the result is tied to this answer alone"
-        if told.get("a_when") or told.get("b_when")
+        if any(x["when"] for x in said)
         else "Before the result, nobody said which answer leads to which"
     )
     return [f"**What the answer leads to.** {why}, so the choice is yours:", ""] + [
-        f"- {told[k]}" for k in ("if_a", "if_b") if told.get(k)
+        f"- {x['action']}" for x in said
     ]
 
 
@@ -700,7 +684,8 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
         s = Scale(design, found["data"])
         which = f" ({i} of {len(answers)})" if answers[1:] else ""
         out += [f"## What was found{which}", ""]
-        first = [*_doubts(found, _run(found, a), design), _against(found, a, design, s)]
+        first = [*_doubts(found, _run(found, a), design), *_odd(found, a, design, s),
+                 _against(found, a, design, s)]  # fmt: skip
         out += [x for d in first if d for x in (d, "")]
         read = [results[r["key"]] for r in a["results"] if r["key"] in results]
         read = [r for r in read if s.of(r)]
@@ -711,8 +696,6 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
                 bends.append(r["bend"])
                 against = f"As one line: {against[:1].lower()}{against[1:]}"
             out += [f"**{_finding(design, r, s)}** {against}", ""]
-            if first := _first_look(found, design, r, s):
-                out += [first, ""]
             if (r.get("read_with") or []) and r.get("rule_says"):
                 out += [f"Read together with {len(r['read_with'])} other results, the rule fixed "
                         f"before says: {r['rule_says']}.{_together(design, r, s)}", ""]  # fmt: skip
@@ -729,10 +712,10 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
         for line in _sure(found, a, design, s, read):
             tight = line.startswith("- ") and out[-1] == "" and out[-2].startswith("- ")
             out[-1:] = [line, ""] if tight else ["", line, ""]
-        if drawn := _figure(found, design, s):
+        if drawn := _figure(found, a, design, s):
             path = FIGURE.format("" if i == 1 else f"-{i}")
             files[path] = drawn.encode("utf-8")
-            out += [f"![The result, each look and each planned check on one scale]({path})", ""]
+            out += [f"![The answer and each planned check on one scale]({path})", ""]
     if table := (found.get("data") or {}).get("table"):
         out += ["## The data in this package", "", " ".join(_enclosed(table)), ""]
     out += ["## What was changed in the data", "", *_data(found), ""]
@@ -773,20 +756,20 @@ def _ticks(low: float, high: float) -> list[float]:
     return [k * step for k in range(first, math.floor(high / step) + 1)]
 
 
-def _figure(found: dict, design: dict, s: Scale) -> str | None:
-    """Each look and each planned check as a dot and its interval, on one scale with zero and
+def _figure(found: dict, answer: dict, design: dict, s: Scale) -> str | None:
+    """The answer and each planned check as a dot and its interval, on one scale with zero and
     the size that matters. Self-contained SVG."""
-    names = {"development": "First look", "sealed": "Final check"}
-    mine = [r for r in found["results"] if r["design"] == design["design"]]
+    mine = [r for r in found["results"]
+            if (r["design"], r["part"]) == (design["design"], answer["part"])]  # fmt: skip
     many = len({r["result"] for r in mine}) > 1
     rows = [
-        (names[r["part"]] + (f": {r['result']}" if many else ""), n, True)
+        (f"The answer: {r['result']}" if many else "The answer", n, True)
         for r in mine
         if (n := s.of(r))
     ]
     if not many:  # the checks of several results would each need their own strip
         rows += [(f["name"], n, False) for f in _checks(found, design["design"]) if (n := s.of(f))]
-    if not rows:
+    if not mine or not rows:
         return None
     size = (design.get("rule") or {}).get("smallest_difference")
     size = float(size) * s.times if size else None

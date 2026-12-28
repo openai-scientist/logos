@@ -38,7 +38,9 @@ from logos_dataset.seal import (
     order_limitation,
     same_decision,
     same_request,
+    seal_constraints,
     seal_of,
+    split_in_use,
     strata_limitation,
     unit_columns,
     unit_limitation,
@@ -94,17 +96,7 @@ def _constraints(
         out.append(
             Constraint(kind="positive_class", columns=[outcome], value=positive, based_on=based_on)
         )
-    if seal is not None:
-        sealed = [*based_on, seal.id]
-        if seal.method == "by_group":
-            out.append(Constraint(kind="split_by_group", columns=seal.columns, based_on=sealed))
-        if seal.method in ("tail_by_order", "by_time"):
-            out.append(Constraint(kind="keep_row_order", columns=seal.columns, based_on=sealed))
-        if seal.method == "none":
-            out.append(Constraint(kind="exploratory_only", based_on=sealed))
-        else:
-            out.append(Constraint(kind="sealed_part", value=seal.id, based_on=sealed))
-    return out
+    return out + (seal_constraints(seal, based_on) if seal is not None else [])
 
 
 def check(
@@ -182,6 +174,9 @@ def _checked(
             strata = None if number_outcome(prof.view.typed[outcome]) else outcome
         asked = decide(ingested.frame, version, method, fraction, columns, strata,
                        day_first=day_first.get(columns[0]) if columns else None)  # type: ignore[arg-type]  # fmt: skip
+        held = split_in_use(record, version.tier1_sha256)
+        if held and (held.method, held.fraction, held.columns) == (method, fraction, columns):
+            asked = held  # the same rows, whatever outcome its class shares were kept of
         if seal is None:
             seal = asked
             _append_new(record, [seal])
@@ -189,9 +184,13 @@ def _checked(
             # the strategy changes only while nothing has read the outcome on its rows
             looked = any(k.seal == seal.id for k in record.items(Look))  # type: ignore[attr-defined]
             if looked and not same_request(seal, asked):
+                whose = "this content is already sealed"
+                if held and held.id == seal.id:
+                    whose = ("another study of this project already keeps these rows aside; this "
+                             "one uses the same")  # fmt: skip
                 raise SealError(
-                    f"this content is already sealed ({seal.method}, {seal.id}) and the outcome "
-                    "was read on its rows: the seal is kept"
+                    f"{whose} ({seal.method}, {seal.id}) and the outcome was read on its rows: "
+                    "the seal is kept"
                 )
             if not looked:
                 seal = Seal(
@@ -206,20 +205,22 @@ def _checked(
         if unsure is not None:
             _append_new(record, [unsure])
         # another outcome of classes: the seal keeps its class shares only by chance
-        for other in protected[1:]:
+        for other in protected[seal.strata in (None, outcome) :]:
             aside = view_of(ingested, other, p.max_levels)
             if number_outcome(aside.typed[other]):
                 continue
             limited = aside_limitation(ingested.frame, seal, other, version)
             if limited is not None:
                 _append_new(record, [limited])
+    looks_before = record.count(Look)
+    gate = SealGate(ingested.frame, seal, record,
+                    allow_unsealed=allow_unsealed, read_already=not protected)  # fmt: skip
+    seal = gate.seal
     if seal is not None:
         split = units_split(ingested.frame, seal, unit_columns(prof.findings, roles))
         limited = unit_limitation(seal, split, version, roles)
         if limited is not None:
             _append_new(record, [limited])
-    looks_before = record.count(Look)
-    gate = SealGate(ingested.frame, seal, record, allow_unsealed=allow_unsealed)
     findings = suite.run(prof, version, gate, positive=positive, p=p)
     _append_new(record, findings)
     # one already declared stands: sealing later does not say it again

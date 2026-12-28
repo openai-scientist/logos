@@ -229,6 +229,22 @@ def test_a_confirmatory_question_on_the_same_rows_planned_as_an_exploration_is_a
     assert {x.kind: x.state for x in few.received}["rows"] == "limit"
 
 
+def test_a_plan_that_confirms_what_was_asked_as_a_lead_is_a_change():
+    for asked in ({"confirm_on": "new data or a replication"}, {"confirm_on": "the same rows"}):
+        lost = _lost(_plan({**asked, "level": "exploratory"}))
+        assert f"was to be read on {asked['confirm_on']}, the plan is a confirmation" in lost
+
+
+def test_a_size_in_another_metric_than_the_plan_measures_is_a_change():
+    """5 in mean absolute error is not 5 in root mean squared error."""
+    p = _plan({"sesoi": 0.01, "sesoi_unit": "mae"})
+    assert p.decisions.primary_metric != "mae"
+    assert "the size that matters was 0.01 mae, the plan uses 0.01 " in _lost(p)
+    assert "0.01 mae" not in str(brief(p)["sections"][0])
+    own = _plan({"sesoi": 0.01, "sesoi_unit": p.decisions.primary_metric})
+    assert "size that matters" not in _lost(own)
+
+
 def test_the_size_the_question_set_counts_even_when_the_input_suggests_another():
     """The agent filled sesoi_suggestion itself: the question's own size is still read."""
     assert "the size that matters was 0.05, the plan uses 0.01" in _lost(_plan({"sesoi": 0.05}))

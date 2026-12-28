@@ -19,14 +19,16 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from logos_design.diagnosis import detectable
 from logos_design.model import Protocol
 from logos_design.reading import predicts
+from logos_design.standard import ALPHA, standard_of
 
 from logos_execution.decide import Decision, Kind, answer_of
 from logos_execution.evidence import Evidence
 from logos_execution.family import Reading
 from logos_execution.label import size_unconfirmed
-from logos_execution.sensitivity import needed_se, spread_of
+from logos_execution.sensitivity import spread_of
 
 
 def kind_of(reading: Reading, p: Protocol) -> Kind:
@@ -49,7 +51,7 @@ def _numbers(reading: Reading, p: Protocol) -> dict[str, Any]:
     if d is None:
         return {}
     out = {"estimate": d.estimate, "low": d.interval[0], "high": d.interval[1]}
-    if d.alpha != 0.05:
+    if d.alpha != ALPHA:
         out["alpha"] = d.alpha
     if wide := widened(d):
         out["together"] = wide
@@ -85,7 +87,10 @@ def causes(reading: Reading, p: Protocol, evidence: Evidence | None) -> list[dic
         return []
     found: list[dict[str, Any]] = []
     se = evidence and spread_of(evidence)
-    if sesoi and se and se > (needed := needed_se(sesoi, evidence.df, d.alpha)):
+    # the largest standard error that still finds that size as often as the plan's standard asks
+    needed = sesoi and se and sesoi / detectable(
+        1.0, d.alpha, standard_of(p).power_target, evidence.df)  # fmt: skip
+    if needed and se > needed:
         found.append(
             {
                 "code": "too_imprecise",
@@ -102,12 +107,12 @@ def causes(reading: Reading, p: Protocol, evidence: Evidence | None) -> list[dic
     return found
 
 
-def round_two(reading: Reading, p: Protocol) -> dict[str, Any]:
+def round_two(reading: Reading, p: Protocol, rows_opened: bool) -> dict[str, Any]:
     """The draft of a second round for a result that settled nothing: what stays as locked, and on
     which rows it may conclude. What to change is the assistant's to propose, with its reasons. It
     starts nothing."""
     sealed = p.data.sealed
-    closed = reading.part != "sealed" and sealed is not None and not sealed.spent
+    closed = reading.part != "sealed" and sealed is not None and not rows_opened
     return {
         "keeps": ["question", "outcome", "metric", "size_that_matters"],
         "rows": "sealed_rows_still_closed" if closed else "new_data_needed",
@@ -131,12 +136,14 @@ def answers(
     readings: list[Reading],
     evidence: dict[str, Evidence],
     no_number: dict[tuple[str, str], str] | None = None,
+    *,
+    rows_opened: bool,
 ) -> list[dict[str, Any]]:
     """One answer per hypothesis (``members``: the hypothesis of each design): from the sealed
     rows when they were scored, else a lead from the development rows. ``evidence``: what each
     result was read from, by its key. ``no_number``: why a run gave none, by
     design and part: a final check that gave none is said beside the first look that answers in
-    its place."""
+    its place. ``rows_opened``: whether anybody in the project read the sealed rows by now."""
     out, no_number = [], no_number or {}
     for design, p in protocols.items():
         mine = [r for r in readings if r.design == design]
@@ -170,7 +177,7 @@ def answers(
                 )
                 if kind == "not_answerable"
                 else None,
-                "round_two": round_two(open_[0], p)
+                "round_two": round_two(open_[0], p, rows_opened)
                 if kind == "inconclusive" and open_
                 else None,
                 "no_final_check": None if sealed else no_number.get((design, "sealed")),

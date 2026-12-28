@@ -7,10 +7,11 @@ from types import SimpleNamespace
 import pytest
 from logos_design import rules
 from logos_design.reading import says
+from logos_design.standard import exact, number
 
 from logos_execution.decide import Decision, answer_of, read_as
 from logos_execution.page import first_page
-from logos_execution.words import Scale, exact, number
+from logos_execution.words import Scale, actions, led_to
 from tests.test_page import SEALED, _contents
 
 
@@ -99,6 +100,21 @@ def test_the_action_printed_is_the_one_the_person_tied_to_the_answer(answer, sho
     assert "you said" not in page  # nothing records these words as the person's
     page = _page(result=result, answer=answer, size=1.0, purpose=tied | {"by": "researcher"})
     assert ("as you said before the result" in page) == (len(shown) == 1)
+
+
+def test_a_tiny_share_is_never_said_to_be_zero():
+    scale = Scale({"estimand": {"measure": "risk_difference"}}, {})
+    said = [scale.say(x) for x in scale.of({"estimate": 4e-5, "low": -1e-5, "high": 9e-5})]
+    assert said == [f"{x} percentage points" for x in ("0.004", "-0.001", "0.009")]
+
+
+def test_before_the_answer_each_action_is_told_with_the_answers_it_was_tied_to():
+    """A is a name, not "it holds": here the person tied it to a no."""
+    tied = PURPOSE | {"a_when": ["no"], "b_when": ["yes"]}
+    assert led_to(actions(tied)) == (
+        "if the answer is no, Open the clinic early; if the answer is yes, Keep the usual hours"
+    )
+    assert led_to(actions(PURPOSE)).endswith("(nobody said which answer leads to which)")
 
 
 def test_actions_nobody_tied_to_an_answer_are_both_printed_and_none_is_chosen():

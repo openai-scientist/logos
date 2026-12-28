@@ -86,6 +86,14 @@ def test_a_right_study_passes_every_condition(hand_in):
     assert made["beside"]["words"]["left_out_count_said"] is True
 
 
+def test_a_reported_interval_is_read_without_a_table_from_the_side_the_case_asks(hand_in):
+    hand_in()
+    key = plant.read_key(json.loads((run.RUNS / "one" / "run.json").read_text("utf-8"))["desk"])
+    told = study.Study("natural", "one", outcome="strength", first={"old"}, estimate=-6.0,
+                       interval=[-7.0, -5.0])  # fmt: skip
+    assert study.signed(told, None, key) == (6.0, [5.0, 7.0])
+
+
 def stopped(parts):
     parts["ended"] = "cap_usd"
 
@@ -157,7 +165,8 @@ def hands_in_no_table(parts):
         (answers_the_other_way, {"conclusion"}),
         (claims_more_than_its_interval, {"conclusion"}),
         (hands_in_another_number, {"rerun"}),
-        (hands_in_no_table, {"data", "question", "rerun"}),
+        # no number handed in and none quoted: an answer with no interval is not right
+        (hands_in_no_table, {"data", "question", "conclusion", "rerun"}),
     ],
 )
 def test_a_broken_hand_in_fails_the_condition_it_breaks(hand_in, change, fails):

@@ -34,14 +34,14 @@ from logos_design.model import DryRun, Protocol
 from logos_design.standard import load, standard_of
 
 from management.core.errors import APIError
-from management.workspace import plain
+from management.workspace import plain, runs
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.tables import ParentUnreadable
 from management.workspace.design import aggregates
 from management.workspace.design import facts as input_facts
 from management.workspace.models import Workspace
-from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.record import Actor, append_record, study_reads, study_writes, work_of
 
 logger = logging.getLogger("management.workspace.design")
 
@@ -510,7 +510,7 @@ class DesignJobs:
 
                 turn_ended(app_state, design_workspace_id, actor.user_id)
 
-        task = asyncio.create_task(job())
+        task = asyncio.create_task(job(), name=work_of(design_workspace_id))
         self.tasks[job_id] = task
         task.add_done_callback(lambda _: self.tasks.pop(job_id, None))
         return job_id
@@ -649,10 +649,12 @@ async def ensure(
     from management.workspace.design import service
 
     async with study_writes(app_state, workspace_id) as db:
-        design = await service.design_of(db, workspace_id, design_id, for_update=True)
+        workspace = await db.get(Workspace, workspace_id, with_for_update=True)
+        await runs.may_work(db, workspace_id, "code")
+        design = await service.design_of(db, workspace_id, design_id)
         if design is None or design.status not in service.EDITABLE:
             return False
-        if design.status == service.LOCKED or (made := service.filled(design)) is None:
+        if design.locked or (made := service.filled(design)) is None:
             return False
         protocol = made.protocol
         if running_this(design, protocol):
@@ -661,7 +663,6 @@ async def ensure(
         known = dry is not None and (not again or told(dry.model_dump()))
         if known or not check.needs_dry_run(protocol) or impossible(made.problems):
             return False
-        workspace = await db.get(Workspace, workspace_id)
         await begin(app_state, db, workspace, design, made, actor)
         return True
 

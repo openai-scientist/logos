@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from logos_design import fill
-from logos_design.brief import brief
+from logos_design.brief import brief, final_check
 from logos_design.model import (
     Critique,
     CritiqueItem,
@@ -26,7 +26,7 @@ def _body(page, key):
     if not found:
         return []
     (block,) = found[0]["blocks"]
-    return block.get("rows") or block.get("items")
+    return block.get("rows") or block.get("items") or block.get("text")
 
 
 def test_what_nobody_was_asked_about_comes_first_with_its_reason():
@@ -55,7 +55,7 @@ def test_a_choice_is_read_by_its_title_and_a_column_by_its_own_name():
     assert "Only groups of stones alike" in shown and "shared_cells" not in shown
     assert "“Newer rows differ”: compare again with SSL_State held equal" in shown
     assert f"{p.forks[0].name}: It says" in shown and "page_media" in shown
-    assert "Explore: the result is a lead" in shown
+    assert "A lead, not a proof" in shown
 
 
 def test_a_changed_question_and_an_unknown_column_are_said_on_the_page():
@@ -99,12 +99,25 @@ def test_the_size_of_the_question_is_shown_in_its_unit():
 
 
 def test_a_level_the_data_cannot_reach_is_shown_once_as_the_plan_holds_it():
-    """The page said "Explore" above and "Confirm" in the list of choices, of one plan."""
+    """The page said one level above and another in the list of choices, of one plan."""
     p = _protocol()
     p = p.model_copy(update={"decisions": p.decisions.model_copy(update={"level": "confirmation"})})
     page = brief(p, whys={"level": "asked"}, alone=["level"])
-    (row,) = [r for r in _body(page, "chosen") if r[0] == "Explore or confirm"]
-    assert row[1] == dict(_body(page, "does"))["Kind of result"] and row[3] != "asked"
+    (row,) = [r for r in _body(page, "chosen") if r[0] == "How sure the answer can be"]
+    assert row[1] == dict(_body(page, "rows"))["How sure the answer can be"] and row[3] != "asked"
+
+
+def test_approving_the_plan_approves_its_final_check_in_one_sentence():
+    p = _protocol()
+    said = _body(brief(p), "lock")
+    assert final_check(p) is None and "not checked on data it has not seen" in said
+    p = p.model_copy(update={"strategy": p.strategy.model_copy(update={
+        "part": "sealed_part", "rows_used": 1821})})  # fmt: skip
+    page = brief(p)
+    assert final_check(p) in _body(page, "lock")
+    assert "checks the answer once more on 1,821 rows it has not used" in _body(page, "lock")
+    front = str([s for s in page["sections"] if not s.get("folded")])
+    assert "How sure the answer can be" not in front and _body(page, "rows")
 
 
 def test_a_number_not_settled_yet_is_said_with_what_it_is():

@@ -26,6 +26,18 @@ from management.workspace import plain
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 from management.workspace.record import MARK, append_record, core_id
 
+#: said wherever an approval is shown whose approver did the work
+OWN_APPROVAL = (
+    "Who approved this also did the work: the approval is not an independent check of it."
+)
+
+
+def own_approval(approver: UUID, *made_by: Any) -> bool:
+    """Whether ``approver`` did the work they approve. Only a Project Manager approves, and one
+    may always approve their own work: it is recorded and said, never refused."""
+    return str(approver) in {str(x) for x in made_by}
+
+
 #: The object a published version hands on: its research contract, committed in the Workspace's
 #: Study Record so another Workspace (a question Workspace) can pin it once a link is approved
 #: and accepted. One per dataset of the Workspace, a new version at each publication. The

@@ -35,7 +35,7 @@ def measured(name: str) -> dict[str, int]:
     workspace = Workspace(kind=name, name=name, **ids)
     session = AgentSession(id=uuid4(), workspace_id=workspace.id, role="assistant")
     runtime = turns.build_runtime(
-        state, workspace, session, uuid4(), model=None, in_run=True
+        state, workspace, session, uuid4(), model=None, in_run=True, min_cell=5
     )  # fmt: skip
     schemas = [function_schema(spec.fn, name_override=n) for n, spec in runtime.specs.items()]
     # as the model reads them: without pydantic's titles, with the ``why`` each call gives

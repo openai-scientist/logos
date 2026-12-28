@@ -17,17 +17,14 @@ from study to study, or a normal one where it has none (the bootstrap's spread o
 from __future__ import annotations
 
 import math
-from functools import lru_cache
 
 import numpy as np
-from logos_design.standard import load
+from logos_design.diagnosis import critical, power
+from logos_design.standard import ALPHA
 from pydantic import BaseModel, ConfigDict, Field
-from scipy import optimize, stats
+from scipy import stats
 
 from logos_execution.evidence import Evidence
-
-#: the chance of seeing the size that matters a study is asked to have
-POWER = float(load().data["diagnosis"]["power_target"])
 
 
 class Sensitivity(BaseModel):
@@ -49,27 +46,17 @@ class Sensitivity(BaseModel):
     )
 
 
-@lru_cache(maxsize=64)
-def _critical(df: float | None, alpha: float) -> np.ndarray:
-    """How many true standard errors an estimate must lie from zero to be significant, over the
-    spreads studies of ``df`` degrees of freedom measure, each as likely."""
-    if df is None:
-        return np.array([stats.norm.ppf(1 - alpha / 2)])
-    at = (np.arange(20_000) + 0.5) / 20_000
-    return stats.t.ppf(1 - alpha / 2, df) * np.sqrt(stats.chi2.ppf(at, df) / df)
-
-
 def retrodesign(
-    true_difference: float, se: float, alpha: float = 0.05, df: float | None = None
+    true_difference: float, se: float, alpha: float = ALPHA, df: float | None = None
 ) -> Sensitivity:
     """Power, type S and type M of a two-sided test at ``alpha`` of an estimate with standard
     error ``se`` (``df`` degrees of freedom) when the truth is ``true_difference``."""
     if se <= 0 or true_difference == 0:
         raise ValueError("a retrodesign needs a positive standard error and a nonzero truth")
-    d, c = abs(true_difference) / se, _critical(df, alpha)
+    d, c = abs(true_difference) / se, critical(alpha, df)
     upper = stats.norm.sf(c - d)  # significant with the right sign
     lower = stats.norm.cdf(-c - d)  # significant with the wrong sign
-    power = float(np.mean(upper + lower))
+    found = power(true_difference, se, alpha, df)
     # E[|X|; |X| > c] for X ~ N(d, 1): the two tails of a normal, in closed form
     size = d * (upper - lower) + stats.norm.pdf(c - d) + stats.norm.pdf(-c - d)
     return Sensitivity(
@@ -77,16 +64,10 @@ def retrodesign(
         se=se,
         alpha=alpha,
         df=df,
-        power=power,
-        type_s=float(np.mean(lower)) / power if power > 0 else 0.0,
-        exaggeration=float(np.mean(size)) / (d * power) if power > 0 else None,
+        power=found,
+        type_s=float(np.mean(lower)) / found if found > 0 else 0.0,
+        exaggeration=float(np.mean(size)) / (d * found) if found > 0 else None,
     )
-
-
-def needed_se(true_difference: float, df: float | None, alpha: float) -> float:
-    """The largest standard error that still gives ``POWER`` at ``true_difference``."""
-    short = lambda x: retrodesign(x, 1.0, alpha, df).power - POWER  # noqa: E731
-    return abs(true_difference) / float(optimize.brentq(short, 1e-6, 1e4))
 
 
 def spread_of(evidence: Evidence) -> float | None:

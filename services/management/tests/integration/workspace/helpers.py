@@ -286,8 +286,20 @@ async def open_stream(
 # ---- the Working Revision: the only store of steps -------------------------------------------
 
 
-async def intake_of(client: AsyncClient, s, dataset: dict) -> str:
-    """The id of the intake version an upload made."""
+async def read_names(client: AsyncClient, s, dataset_id: str, personal=()) -> None:
+    """Somebody read the column names: ``personal`` hold personal data and the others do not."""
+    url = f"{PROJECTS}/{s.project['id']}/datasets/{dataset_id}/personal-columns"
+    held = (await client.get(url)).json()["data"]["columns"]
+    changes = [{"column": c["column"], "personal": c["column"] in personal} for c in held]
+    answer = await client.put(url, json={"columns": changes}, headers=s.headers)
+    assert answer.status_code == 200, answer.text
+
+
+async def intake_of(client: AsyncClient, s, dataset: dict, *, personal=()) -> str:
+    """The id of the intake version an upload made. Its column names are read, ``personal`` named,
+    so its values may be shown; with None nobody has read them."""
+    if personal is not None:
+        await read_names(client, s, dataset["id"], personal)
     answer = await client.get(
         f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions", params={"kind": "intake"}
     )

@@ -28,7 +28,8 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi.concurrency import run_in_threadpool
-from logos_agent import Option, Refused, Result, ToolSpec, tool
+from logos_agent import Option, Refused, Result, Role, ToolSpec, tool
+from logos_agent.disclosure import FURTHEST
 from logos_agent.questions import EASY, Context, Pick, Picture
 from logos_data.objects import NO_REASON, Document, PhaseSummary
 from logos_data.params import SETTABLE, Params
@@ -55,6 +56,7 @@ from management.core.sessions import Principal
 from management.datasets.dataset_ingest import create_dataset_with_version, upload_target
 from management.datasets.intake import raw_bytes
 from management.datasets.models import DatasetVersion as PlatformVersion
+from management.datasets.personal_columns import columns_of, record_reading
 from management.datasets.service import receive_csv
 from management.identity.models import User
 from management.workspace import answer_check, objects, report
@@ -101,7 +103,15 @@ from management.workspace.data.reading import gathered
 from management.workspace.data.sandbox import STARTS_AGAIN
 from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.data.tools import range_source
-from management.workspace.exposure import OPEN
+from management.workspace.exposure import (
+    OPEN,
+    READ_THE_NAMES,
+    STRICT,
+    personal_now,
+    scope_of,
+    versions_now,
+    versions_published,
+)
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.phases import PhaseAccess, once_a_phase
 from management.workspace.record import (
@@ -109,6 +119,7 @@ from management.workspace.record import (
     core_id,
     object_id,
     study_reads,
+    study_writes,
 )
 from management.workspace.turns import STUDY_RECORD
 
@@ -381,17 +392,22 @@ def agent_toolkit(context) -> list[ToolSpec]:
         then a few rows; ``only``: of the columns named. No check flags a value for being far away,
         so a unit, a code or a 0 that is no amount shows here, and a text column says how many of
         its cells are numbers. The outcome shows its name, its meaning and any words among its
-        numbers, such as "?"."""
+        numbers, such as "?". Where you may not see the values, each column says how far its
+        furthest one lies (``middle_halves_from_median``: from the median, in widths of the middle
+        half): a large one asks for a look at the unit or a code."""
         if context.scope != OPEN:
             made = await run(lambda r: service.columns_view(r, 0, 0, only))
             counts = {
                 c["name"]: {
                     "n": made["n_rows"],
                     **{k: c[k] for k in ("missing", "distinct") if c.get(k) is not None},
+                    **({FURTHEST: far} if (far := service.furthest(c)) is not None else {}),
                 }
                 for c in made["columns"]
             }
-            return Result({"columns": counts}, words=list(counts))
+            unread = await run(lambda r: r.personal.unread)
+            first = {"first": READ_THE_NAMES} if unread and context.role == Role.ASSISTANT else {}
+            return Result({**first, "columns": counts}, words=["first", READ_THE_NAMES, *counts])
         made = await run(lambda r: service.columns_view(r, max(0, levels), max(0, rows), only))
         return Result(made, rows=len(made["sample"]))
 
@@ -430,7 +446,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         """The charts of the data, already made by code (structure, columns, quality, relations,
         multivariate, time and groups): each with what it shows, the numbers it draws and the
         findings it rests on. ``layer``: only one of them."""
-        story = await run(service.eda)
+        story, hidden = await run(lambda r: (service.eda(r), service.concealed(r)))
         charts = [*story["items"], *story["more"]]
         if layer:
             layers = sorted({c["layer"] for c in charts})
@@ -450,8 +466,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 "charts": [
                     {
                         **{k: c[k] for k in ("layer", "kind", "title", "columns", "n", "part",
-                                             "based_on", "explanation", "held_back")},
-                        "summary": ((c.get("spec") or {}).get("data") or {}).get("values"),
+                                             "based_on", "held_back")},
+                        **({
+                            "explanation": c["explanation"],
+                            "summary": ((c.get("spec") or {}).get("data") or {}).get("values"),
+                        } if hidden.isdisjoint(c["columns"]) else {}),
                     }
                     for c in charts
                 ],
@@ -604,23 +623,61 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 )
         return out, [ref("columnmeaning", m.id) for m in made]
 
+    async def name_personal(personal: list[str]) -> dict[str, Any]:
+        """The agent's reading of the column names, written down: from here on the scope is that
+        of the data's own permission, without the columns named."""
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            published = await versions_published(db, workspace.id)
+            versions = [*await versions_now(db, workspace.id), *published]
+            known = {c for v in versions for c in await columns_of(db, v)}
+            if unknown := [c for c in personal if c not in known]:
+                raise Refused(f"no column named {', '.join(unknown)} in the data as it was read")
+            await record_reading(db, versions, personal)
+            hidden = sorted((await personal_now(db, workspace)).hidden)
+            context.scope = await scope_of(db, workspace)
+        if published:  # what the steps made of these columns is told by the recipe, not by name
+            made = await run(service.concealed)
+            async with study_writes(context.app_state, context.workspace_id) as db:
+                await record_reading(db, published, made)
+        listed = ", ".join(hidden)
+        said = f"{listed} hold personal data" if hidden else "no column holds personal data"
+        await told("personal.named", f"{said}, read from the column names", columns=hidden)
+        return {"personal": hidden, "sandbox": STARTS_AGAIN}
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
         title="Write down what the columns mean",
     )
-    async def data_describe_columns(items: list[ColumnItem]) -> Result:
-        """Write down what the columns are: meaning, role, unit, codes, and whether each is known
-        before the outcome, as the table and its documents show it. Every stage after reads this
-        in place of guessing from the names. The structural roles set how rows are split and
-        checked, so the checks run again. The researcher reads the whole
-        table once and corrects it: do not ask them column by column. When two columns could each
-        name the case (a patient, a visit), which one must stay independent is their question. An
-        item that is wrong is refused alone."""
+    async def data_describe_columns(
+        items: list[ColumnItem] | None = None,
+        personal: Annotated[
+            list[str] | None,
+            Field(
+                description="The columns that hold personal data (they name, reach or identify a "
+                "person), read from the column names alone; empty when none does. The values "
+                "are shown to you once it is said, all but those of these columns. Name one you "
+                "find later the same way. The researcher confirms them at the handoff, and only "
+                "they can clear one."
+            ),
+        ] = None,
+    ) -> Result:
+        """Write down what the columns are: first ``personal`` alone, then, with the table and its
+        documents read, every column in one call: its meaning, role, unit and codes, and whether
+        it is known before the outcome. Every stage after reads this in place of guessing from
+        the names. The structural roles set how rows are split and
+        checked, so the checks run again. The researcher reads the whole table once and corrects
+        it: do not ask them column by column. When two columns could each name the case (a
+        patient, a visit), which one must stay independent is their question. An item that is
+        wrong is refused alone."""
         before = await run(lambda r: roles_of(r, service.cleaning(r).version.id))
         columns, refused, refs = {}, {}, []
-        for item in items:
+        named = {} if personal is None else await name_personal(personal)
+        if named and not items:
+            return open_result(context, named)
+        for item in items or []:
             try:
                 made, touched = await describe(item)
             except Refused as error:
@@ -637,7 +694,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 context.app_state, context.workspace_id, last, stale
             )
         return open_result(
-            context, {"columns": columns, **({"refused": refused} if refused else {})}, refs=refs
+            context,
+            {**named, "columns": columns, **({"refused": refused} if refused else {})},
+            refs=refs,
         )
 
     async def no_outcome_card() -> Result:
@@ -1122,6 +1181,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def handoff_card(summary: str, revision: int | None = None) -> Result:
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
+            now = await personal_now(db, workspace)
         # each opens with its number, which is for the assistant
         asked = await critic.still_asks(context.app_state, workspace)
         left = [text.partition(": ")[2] for text in asked]
@@ -1131,7 +1191,33 @@ def agent_toolkit(context) -> list[ToolSpec]:
             "is, and a corrected version can take its place later. If you do not agree, this "
             "version is not handed on and the work here stays open."
         )
-        return card(context, agreeing, asks=left, **({"not_settled": left} if left else {}))
+        # those a step made from one of them are hidden with it; untold while names are unread
+        made_of = [] if now.unread else sorted(await run(service.concealed) - now.hidden)
+        lists = {"personal": sorted([*now.hidden, *made_of]), "derived": made_of,
+                 "unread": sorted(now.unread)}  # fmt: skip
+        if lists["personal"]:
+            agreeing += (
+                " The columns listed as personal data stay hidden from the assistant, since they "
+                "name, reach or identify a person"
+                + (f"; {', '.join(made_of)}: made from one of them" if made_of else "")
+                + ". Whoever uploaded the data or manages the project can add one or take one off "
+                "the list here."
+            )
+        if now.unread:
+            agreeing += (
+                " Nobody has said yet whether these columns hold personal data: "
+                f"{', '.join(lists['unread'])}. If you uploaded the data or manage the project, "
+                "add those that do to the list: by agreeing you say that the others hold none. "
+                "Anybody else hands the data on by agreeing, and these columns stay hidden from "
+                "every assistant until one of those people has said it."
+            )
+        agreeing += (
+            " A column named later is left out from then on; what was made from it, recorded or "
+            "said before stays. What people write or attach is not searched for personal values."
+        )
+        made = card(context, agreeing, asks=left, **({"not_settled": left} if left else {}))
+        words = [*made.words, *lists, *(c for held in lists.values() for c in held)]
+        return dataclasses.replace(made, data={**made.data, **lists}, words=words)
 
     async def needs_the_researcher(arguments: dict[str, Any]) -> bool:
         """The first version waits for the researcher. A correction of it does not when they
@@ -1188,7 +1274,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
-        found = await gathered(context.app_state, workspace, actor)
+        found = await gathered(context.app_state, workspace, actor, withheld=True)
         if not found:
             raise Refused("no data version is read yet: there is nothing to report")
         return found["overview"]
@@ -1356,10 +1442,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
         version_id, data, filename = await _take_in(
             context, found, got, data, filename, chosen_table=table
         )
+        # nothing of the new table is shown before its own permission and column names are read
+        context.scope = STRICT
         page = await fetch.description_page(getter, found)
         checks = await run(
             lambda r: _checked(r, data, filename, str(version_id), found, description, page)
         )
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            context.scope = await scope_of(db, await db.get(Workspace, context.workspace_id))
         return open_result(
             context,
             {"version": str(version_id), "table": filename, "tables": tables, **checks},

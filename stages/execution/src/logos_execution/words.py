@@ -1,11 +1,11 @@
-"""The words of an answer, of a number and of its range: one place, read by the first page, the
+"""The words of an answer and of its range: one place, read by the first page, the
 appendix and the screens."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from logos_design.standard import coverage
+from logos_design.standard import alpha_of, coverage, exact, number
 
 #: the answer to what the hypothesis said, second to the finding itself
 SIDE_ONLY = "on the side it said, but the size is not settled"
@@ -27,24 +27,32 @@ OPEN = {
 }
 
 
-def number(x: float) -> str:
-    """A number as a person says it, on the first page: 1,491; 22.5; 0.034."""
-    size = abs(x)
-    if size >= 100 or x == 0:
-        return f"{x:,.0f}"
-    if size >= 1:
-        return f"{x:,.1f}".removesuffix(".0")
-    return f"{x:.2g}" if size >= 0.0001 else f"{x:.0e}"
+#: each answer of a study, as a person would say it after "if the answer is"
+_SAID = {"yes": "yes", "more_unclear_size": "yes, of a size not settled", "no": "no",
+         "inconclusive": "not settled", "not_answerable": "not answerable"}  # fmt: skip
 
 
-def exact(x: float) -> str:
-    """A number as the record holds it, in the appendix and on the screens: four figures."""
-    return f"{x:,.0f}" if abs(x) >= 1000 else f"{x:.4g}"
+def actions(purpose: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the person said the answer would lead to: each ``action`` with the answers they tied it
+    to (``when``), empty where nobody said. A and B are names: neither means the answer is yes."""
+    return [{"action": purpose[f"if_{k}"], "when": list(purpose.get(f"{k}_when") or [])}
+            for k in ("a", "b") if purpose.get(f"if_{k}")]  # fmt: skip
+
+
+def led_to(found: list[dict[str, Any]]) -> str:
+    """The ``actions`` in one sentence, before any answer is known."""
+    text = "; ".join(
+        (f"if the answer is {' or '.join(_SAID[w] for w in x['when'])}, " if x["when"] else "")
+        + x["action"].rstrip(".")
+        for x in found
+    )
+    untied = len(found) > 1 and not any(x["when"] for x in found)
+    return text + (" (nobody said which answer leads to which)" if untied else "")
 
 
 def range_of(r: dict[str, Any]) -> str:
     """What the range of a result is called: "95% range", at the level its plan locked."""
-    return f"{coverage(r.get('alpha', 0.05))} range"
+    return f"{coverage(alpha_of(r))} range"
 
 
 class Scale:
@@ -63,12 +71,17 @@ class Scale:
         self.times = 100.0 if self.share else 1.0
         self.lower_is_better = not (design.get("rule") or {}).get("higher_is_better", True)
 
+    @property
+    def raw_unit(self) -> str | None:
+        """The unit of the numbers as the record holds them, before a share is said in points."""
+        return "a share, 0 to 1" if self.share else self.unit.strip() or None
+
     def of(self, r: dict[str, Any]) -> tuple[float, float, float] | None:
         if any(r.get(k) is None for k in ("estimate", "low", "high")):
             return None
         found = [float(r[k]) * self.times for k in ("estimate", "low", "high")]
-        if self.share:  # a hundredth of a point is as fine as a person reads
-            found = [round(x, 2) + 0.0 for x in found]
+        if self.share:  # the noise of the multiplication, never a small share itself
+            found = [round(x, 9) + 0.0 for x in found]
         return found[0], min(found[1:]), max(found[1:])
 
     def say(self, x: float) -> str:

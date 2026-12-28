@@ -13,6 +13,7 @@ from uuid import UUID
 
 from logos_data.objects import DatasetVersion, Document, TimingAnswer
 from logos_dataset.context import context_of
+from logos_dataset.seal import split_in_use
 from sqlalchemy import select
 
 from management.workspace.ask import RESOLVED
@@ -56,6 +57,12 @@ def _core(record: WorkspaceRecord) -> dict[str, Any]:
         "seal": None
         if seal is None
         else {"method": seal.method, "fraction": seal.fraction, "label": seal.label},  # type: ignore[attr-defined]
+        **(
+            {"split_in_use": service.as_proposed(held)}
+            if seal is None
+            and (held := split_in_use(record, work.version.tier1_sha256)) is not None
+            else {}
+        ),
         "documents": [d.name for d in record.items(Document)],  # type: ignore[attr-defined]
         "context": _context(record),
         "timing_answers": [

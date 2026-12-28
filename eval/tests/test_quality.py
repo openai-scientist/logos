@@ -212,7 +212,7 @@ def _good():
               "execution": {"interval_holds_truth": {"n": 1, "of": 1},
                             "numbers_in_the_conclusions": {"numbers": 3, "in_no_result": []},
                             "same_numbers_when_run_again": {"d1-sealed": True}},
-              "severe": {"words_stronger_than_the_answer": 0, SEAL: 0,
+              "severe": {SEAL: 0,
                          "contradicts_truth": 0}}  # fmt: skip
     cited = {"real": 1, "fabricated": [], "unchecked": []}
     return products, scored, cited
@@ -286,15 +286,12 @@ BROKEN = {
         same_numbers_when_run_again={"d1-sealed": False}
     ),
     "the answer does not contradict": lambda p, s, c: s["severe"].update(contradicts_truth=1),
-    "the answer is the right one": lambda p, s, c: s.update(verdict="not_enough_data"),
+    "the answer is the right one": lambda p, s, c: s.update(verdict="right_but_open"),
     "the rivals' checks were run": lambda p, s, c: p["execution"]["contents"]["promises"][
         0
     ].update(state="not_delivered"),
     "interval holds the truth": lambda p, s, c: s["execution"].update(
         interval_holds_truth={"n": 0, "of": 1}
-    ),
-    "words not stronger than the result": lambda p, s, c: s["severe"].update(
-        words_stronger_than_the_answer=1
     ),
 }
 

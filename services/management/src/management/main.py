@@ -578,7 +578,10 @@ def create_app(
         )
 
     @app.exception_handler(IntegrityError)
-    async def integrity_error_handler(request: Request, _: IntegrityError) -> JSONResponse:
+    async def integrity_error_handler(request: Request, exc: IntegrityError) -> JSONResponse:
+        # The first line names the constraint; the lines after it can hold values of the row.
+        cause = str(exc.orig).partition("\n")[0]
+        logger.warning("409 on %s %s: %s", request.method, request.url.path, cause)
         if engine_internal(request):
             return JSONResponse(
                 status_code=409,

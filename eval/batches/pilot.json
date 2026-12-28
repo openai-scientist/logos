@@ -1406,6 +1406,59 @@
     "step": 7,
     "state": "planned",
     "purpose": "again, after repetition 15 stopped in its sixth minute at 0.40 USD: the platform failed to open a design whose outcome is yes or no and whose rows carry an id"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "design to execution",
+    "repetition": 10,
+    "seed": 1,
+    "estimate_usd": 5,
+    "cap_usd": 12,
+    "step": 8,
+    "state": "planned",
+    "purpose": "a trial before the freeze, not counted in the benchmark: whether the new version goes through without a stop"
+   },
+   {
+    "sub_batch": "comparison",
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 10,
+    "seed": 1,
+    "estimate_usd": 0.15,
+    "cap_usd": 1,
+    "step": 8,
+    "state": "planned",
+    "purpose": "a trial before the freeze, not counted in the benchmark: the pair of repetition 10",
+    "pair_of": "design to execution"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 17,
+    "seed": 1,
+    "estimate_usd": 9,
+    "cap_usd": 26,
+    "step": 8,
+    "state": "planned",
+    "purpose": "a trial before the freeze, not counted in the benchmark: the open case with the most stops"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "diamonds_newcomer",
+    "table": "diamonds",
+    "kind": "end to end",
+    "repetition": 13,
+    "seed": 1,
+    "estimate_usd": 19,
+    "cap_usd": 40,
+    "step": 8,
+    "state": "planned",
+    "purpose": "a trial before the freeze, not counted in the benchmark: all four Workspaces, with a person new to research"
    }
   ],
   "round_on_one_version": "repetition 3 of the seven LOGOS cases: registered on 2026-12-23 before any of them ran, all on one image, nothing mended between them; earlier repetitions were each on another version and are not pooled with it",
@@ -1417,6 +1470,7 @@
   "one_case_on_the_merged_version": "repetition 13 of support2 only: registered on 2026-12-25 before it ran, on an image built from the merged dev; every earlier repetition is reported beside it, not replaced",
   "one_case_after_the_repeated_columns": "repetition 14 of support2 only: registered on 2026-12-25 before it ran, after repetition 13 showed a fault of the platform's calculation (columns that repeat others left the logistic regression without an answer); repetition 13 stays a failure and is reported beside this one, not replaced",
   "one_case_without_the_rules_that_guess": "repetition 15 of support2 only: registered anew on 2026-12-26 before it ran, on an image of another version than repetition 14 was meant for (the rules by invented thresholds and word lists taken out of the four Workspaces); same case, same person; scored by the rule before and by the rule of 2026-12-26 in eval/metrics.md, which was written before it ran, and both are reported; repetitions 13 and 14 are reported beside it, not replaced",
-  "one_case_after_the_design_that_did_not_open": "repetition 16 of support2 only: registered on 2026-12-26 before it ran, on the version of repetition 15 with that one fault mended; same case, same person, both scoring rules as said for repetition 15, which stays a failure and is reported beside this one, not replaced"
+  "one_case_after_the_design_that_did_not_open": "repetition 16 of support2 only: registered on 2026-12-26 before it ran, on the version of repetition 15 with that one fault mended; same case, same person, both scoring rules as said for repetition 15, which stays a failure and is reported beside this one, not replaced",
+  "trials_before_the_freeze": "repetition 10 of tetouan (with its plain agent), 17 of support2 and 13 of the newcomer: registered on 2026-12-27 before any of them ran. They look for faults of the platform and are never pooled with the runs of the frozen version; a fault of the platform in the first stops the rest. Hard cap of the batch: 635 USD, approved on 2026-12-26"
  }
 }

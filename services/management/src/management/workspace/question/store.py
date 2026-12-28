@@ -21,7 +21,6 @@ from logos_data.objects import Look, PhaseEntered, PhaseSummary, Stored
 from logos_data.product import ProductDraft, sha256
 from logos_data.record import MemoryRecord
 from logos_question import data_view, feasibility
-from logos_question.handoff import REQUEST_BACK
 from logos_question.objects import (
     Appraisal,
     CausalSketch,
@@ -53,7 +52,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.workspace import intake, kinds, objects, products
+from management.workspace import intake, kinds, objects, products, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import creation
 from management.workspace.opened import rows_opened
@@ -95,8 +94,7 @@ LITERATURE = (
 
 
 def _carried(rows, selected_only: bool) -> list[StudyRecord]:
-    """The rows of the work before a new Data link that go on in its Run. A request to the data
-    stage, and the order of the rows a person verified, are of the version before."""
+    """The rows of the work before a new Data link that go on in its Run."""
     kinds_ = WORK if selected_only else (*WORK, *LITERATURE)
     out, on = [], set()
     for r, item in ((r, parse(r.payload[CORE])) for r in rows if CORE in (r.payload or {})):
@@ -105,7 +103,7 @@ def _carried(rows, selected_only: bool) -> list[StudyRecord]:
         if isinstance(item, kinds_) or (
             isinstance(item, Critique) and item.early and item.goes_on in {None, *on}
         ):
-            if getattr(item, "stop", "") not in (REQUEST_BACK, data_view.ROW_ORDER):
+            if getattr(item, "stop", "") not in runs.OF_ONE_VERSION:
                 out.append(r)
                 on.add(item.id)
     return out
@@ -216,8 +214,7 @@ async def with_openings(
     opened = await rows_opened(db, project_id, seal["id"]) if seal and seal.get("id") else None
     if opened is None:
         return facts
-    said = opened.text or "these rows were already opened for a final check"
-    return {**facts, "seal": {**seal, "opened": said}}
+    return {**facts, "seal": {**seal, "opened": opened.text}}
 
 
 async def package_facts(
@@ -306,11 +303,7 @@ async def _product(
     )  # fmt: skip
 
 
-async def load(
-    db: AsyncSession, workspace: Workspace, *, withdrawn: bool = False
-) -> QuestionRecord:
-    """``withdrawn``: read the facts of a pinned version nobody may use any more too, to compare
-    the question with what it was; never to work on it."""
+async def load(db: AsyncSession, workspace: Workspace) -> QuestionRecord:
     run = await intake.current(db, workspace)
     data = await data_workspace(db, workspace)
     made = None if data is None else await _pinned_handoff(db, workspace, data)
@@ -324,26 +317,20 @@ async def load(
             )
         else:
             pin_reason = await intake.unavailable_publication(db, made, manifest, binding)
-        if pin_reason and not (withdrawn and made is not None):
+        if pin_reason:
             data = None
     facts, pinned = (None, False) if data is None else await package_facts(db, workspace, data)
     if run is not None:
-        before = []
-        if run.carries_after is not None:
-            earlier = await db.scalars(
-                core_events(workspace.id, KIND_PREFIX)
-                .where(StudyRecord.seq > run.carries_after, StudyRecord.seq < run.start_seq)
-                .order_by(StudyRecord.seq.asc())
-            )
-            sources = run.data["question_intake"]["public_sources"]
-            before = _carried(earlier, sources == "selected_only")
-        scoped = before + list(
+        rows = list(
             await db.scalars(
                 core_events(workspace.id, KIND_PREFIX)
-                .where(StudyRecord.seq > run.start_seq)
+                .where(StudyRecord.seq > run.since)
                 .order_by(StudyRecord.seq.asc())
             )
         )
+        sources = run.data["question_intake"]["public_sources"]
+        carried = _carried([r for r in rows if r.seq < run.began], sources == "selected_only")
+        scoped = carried + [r for r in rows if r.seq > run.began]
         own = core_lines(scoped)
     else:
         scoped = []
@@ -456,13 +443,10 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
     }
 
 
-async def handoff_current(
-    db: AsyncSession, workspace: Workspace, snapshot: Handed, *, data: bool = True
-) -> bool:
-    """Check whether an accepted or pending handoff still describes the current study.
-    ``data`` false: also when its data version was withdrawn, for a reader on a later one."""
+async def handoff_current(db: AsyncSession, workspace: Workspace, snapshot: Handed) -> bool:
+    """Whether a handoff nobody accepted yet still describes the current study."""
     try:
-        record = await load(db, workspace, withdrawn=not data)
+        record = await load(db, workspace)
         if record.question_intake:
             await intake.check_documents(db, workspace.project_id, record.question_intake)
     except APIError:

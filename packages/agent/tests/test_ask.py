@@ -64,7 +64,7 @@ def runtime(model, tools, record) -> Runtime:
         tools=tools,
         instructions="ask",
         record=record,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
     )
 
 

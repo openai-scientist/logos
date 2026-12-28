@@ -35,7 +35,7 @@ from logos_design.model import (
     Validation,
     VariableRow,
 )
-from logos_design.standard import Standard
+from logos_design.standard import Standard, load
 
 PREDICTIVE = ("predict", "compare_methods", "ablation", "forecast")
 CLAIMS = {
@@ -846,6 +846,15 @@ def _comparison(h: dict[str, Any], d: Decisions) -> tuple[str, str, str | None]:
     return "kept" if sides is not None or (named and planned) else "stated", words, text
 
 
+def other_metric(asked: dict[str, Any], d: Decisions, s: Standard) -> bool:
+    """Whether the size the question set is in another metric than the one the plan measures. A
+    unit that is no metric of the plan's standard (minutes, a share of clients) has nothing here
+    to differ from."""
+    unit = asked.get("sesoi_unit")
+    known = s.data["metrics"]["higher_is_better"]
+    return unit in known and d.primary_metric not in (None, unit)
+
+
 def received(
     question: QuestionFacts,
     d: Decisions,
@@ -854,12 +863,14 @@ def received(
     *,
     level_asked: str | None = None,
     level_by: str = "researcher",
+    standard: Standard | None = None,
 ) -> list[Received]:
     """What the question stage asked for, each with what the plan does with it. ``found``: the
     rivals as the robustness step accounts for them; ``level``: the level the plan reaches. Empty
     for a question typed in by hand. What the question stage handed on itself (``asked``, copied
     by code) is read first: a design field filled in otherwise is a change of meaning. An input with
-    no such copy still asked for a level (``level_asked``): a confirmation not reached is said."""
+    no such copy still asked for a level (``level_asked``): a confirmation not reached is said.
+    ``standard``: the plan's; a draft is made on the current one."""
     h = question.hypothesis or {}
     asked = h.get("asked") or {}
     out: list[Received] = []
@@ -888,6 +899,8 @@ def received(
         source = f", {DRAWN}“{'”, “'.join(quotes)}”" if quotes else ""
         say("claim", f"{family} ({wanted}){source}", state,
             f"{question.question_type.replace('_', ' ')} ({claim})")  # fmt: skip
+    if asked.get("ceiling") == "explore" and (level or d.level) == "confirmation":
+        say("claim", "The question allows an exploration at most.", "limit")
     if (sign := asked.get("direction")) in _DIRECTIONS:
         plan = h.get("direction") or "none"
         state = "kept" if plan == _DIRECTIONS[sign] else "changed"
@@ -900,7 +913,10 @@ def received(
     confirm = rows == "unseen rows" or (
         asked.get("level") == "confirmatory" and rows != "new data or a replication"
     )
-    if confirm:
+    lead = not confirm and (rows or asked.get("level") == "exploratory")
+    if lead and (level or d.level) == "confirmation":
+        say("rows", rows or "an exploration", "changed", "a confirmation on the sealed rows")
+    elif confirm:
         rows = rows or "a confirmation"
         if d.level != "confirmation":
             say("rows", rows, "changed", "an exploration on the development rows")
@@ -949,9 +965,12 @@ def received(
     if size is None:
         size = (h.get("sesoi_suggestion") or {}).get("value")
     if size is not None:
-        state = "undecided" if d.sesoi is None else "kept" if d.sesoi == size else "changed"
+        other = bool(asked.get("sesoi")) and other_metric(asked, d, standard or load())
+        same = d.sesoi == size and not other
+        state = "undecided" if d.sesoi is None else "kept" if same else "changed"
         unit = f" {asked['sesoi_unit']}" if asked.get("sesoi") and asked.get("sesoi_unit") else ""
-        say("size", f"{size:g}{unit}", state, None if d.sesoi is None else f"{d.sesoi:g}")
+        say("size", f"{size:g}{unit}", state, None if d.sesoi is None
+            else f"{d.sesoi:g}" + (f" {d.primary_metric}" if other else ""))  # fmt: skip
     for r in found if h else []:
         say("rival", r.statement, "kept" if r.testable else "limit", r.how)
     # a rival handed on that the plan no longer names is told, never lost in silence

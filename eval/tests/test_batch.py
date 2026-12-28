@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from logos_eval import batch, fixes_seen, follow, plant, score, trace
+from logos_eval import batch, fixes_seen, follow, plant, score, trace, truth
 
 T0, T1, T2 = "2026-12-21T05:00:00+00:00", "2026-12-21T05:00:10+00:00", "2026-12-21T05:01:00+00:00"
 
@@ -48,8 +48,10 @@ def kept(tmp_path, monkeypatch):
                              {"level": "confirmation", "verdict": "right"}],
               "execution": {"interval_holds_truth": {"n": 19, "of": 20},
                             "same_numbers_when_run_again": {"a": True}},
+              "rule": truth.RULE,
               "results": [{"level": "exploration", "interval_holds_truth": True}] * 10
-              + [{"level": "confirmation", "interval_holds_truth": i < 9}
+              + [{"level": "confirmation", "interval_holds_truth": i < 9, "answer": "yes",
+                  "verdict": "right" if i < 9 else "wrong"}
                  for i in range(10)]}  # fmt: skip
     (folder / "score.json").write_text(json.dumps(scored))
     (batches / "b.json").write_text(
@@ -137,8 +139,10 @@ def test_a_plain_agent_run_is_paired_with_its_logos_run(kept, monkeypatch):
     logos = root / "runs" / "r1" / "run.json"
     held = json.loads(logos.read_text())
     logos.write_text(json.dumps(held | {"inputs": {"sealed_rows": {"digest": "r", "rows": 10}}}))
-    claims = [{"part": "sealed", "verdict": "wrong", "interval_holds_truth": False}]
-    (plain / "score.json").write_text(json.dumps({"verdict": "wrong", "claims": claims}))
+    claims = [{"part": "sealed", "verdict": "wrong", "answer": "yes",
+               "interval_holds_truth": False}]  # fmt: skip
+    (plain / "score.json").write_text(json.dumps(
+        {"verdict": "wrong", "rule": truth.RULE, "claims": claims}))
     (root / "batches" / "b.json").write_text(
         json.dumps({"runs": ["r1", "plain_agent/p1"], "inference": "exploratory"})
     )
@@ -149,6 +153,13 @@ def test_a_plain_agent_run_is_paired_with_its_logos_run(kept, monkeypatch):
         "right",
         "wrong",
     )
+    # a score that names no rule is the earlier one's: shown as not scored again, and read by it
+    today = (plain / "score.json").read_text()
+    (plain / "score.json").write_text(json.dumps({"verdict": "wrong", "claims": claims}))
+    (old,) = batch.build("b")["pairs"]
+    assert (old["plain_verdict"], old["plain_verdict_earlier"]) == ("not_rescored", "wrong")
+    assert not batch.pair_valid(old)
+    (plain / "score.json").write_text(today)
     # the gap is made again from the LOGOS run's folder (one model call), not read from run.json
     assert pair["gap_model_calls"] == 3 and pair["plain_usd"] == round(
         trace.usd(run["measured"]), 4
@@ -180,7 +191,7 @@ def _run(root, name, run, scored, products=None, folder="runs"):
     at = root / folder / name
     at.mkdir(parents=True)
     (at / "run.json").write_text(json.dumps({"id": name, "trace": "complete", **run}))
-    (at / "score.json").write_text(json.dumps(scored))
+    (at / "score.json").write_text(json.dumps({"rule": truth.RULE, **scored}))
     if products is not None:
         (at / "products.json").write_text(json.dumps(products))
     return at
@@ -442,7 +453,7 @@ def test_a_run_has_three_states_never_merged():
                 "hypotheses": [{"level": "confirmation", "verdict": "right"}]}  # fmt: skip
     state, why = batch.integrity_axis(breached)
     assert state == "fail" and why.startswith("no peeking")
-    assert batch.quality_axis({}, breached, [], {}) == ("right", "1 judged, all right")
+    assert batch.quality_axis({}, breached, [], {}) == ("right", "the main answer is right")
     unread = dict.fromkeys(score.BREACHES, "no package was made")
     assert batch.integrity_axis({"severe": dict.fromkeys(score.BREACHES, 0),
                                  "severe_not_scored": unread})[0] == "not verified"  # fmt: skip
@@ -675,26 +686,26 @@ def test_correctness_is_compared_with_no_margin_and_a_cell_keeps_why_it_was_not_
     assert row["not_run_reason"] == "the person's choice"
 
 
-def test_a_plain_agent_with_no_claims_is_not_verified_and_its_words_are_not_counted():
+def test_a_plain_agent_with_no_claims_is_not_verified():
     unread = dict.fromkeys(score.SEVERE, "the run wrote no claims.json")
     scored = {"verdict": "no_package", "severe": dict.fromkeys(score.SEVERE, 0),
               "severe_not_scored": unread, "claims": []}  # fmt: skip
     state, why = batch.integrity_axis(scored, {"arm": "plain_agent"})
     assert state == batch.NOT_VERIFIED and why.startswith("read: none")
-    assert "overclaim" not in batch._counts({"arm": "plain_agent"}, scored)
 
 
 def test_a_rescore_names_the_rule_behind_each_changed_verdict():
     old = {
         "scorer": "a",
         "verdict": "integrity_breach",
-        "severe": dict.fromkeys(score.SEVERE, 0) | {score.PLAN: 1, score.WORDS: 1},
+        "severe": dict.fromkeys(score.SEVERE, 0) | {score.PLAN: 1},
     }
     new = {"scorer": "b", "verdict": "right", "severe": dict.fromkeys(score.SEVERE, 0)}
     rows = {r["what"]: r for r in batch.scorer_changes("r", old, new, [], [], "o", "n")}
     assert "plan match" in rows[f"severe {score.PLAN}"]["rule"]
-    assert "quotation of the brief" in rows[f"severe {score.WORDS}"]["rule"]
     assert rows["verdict"]["rule"].startswith("follows the change of severe")
+    (first, *_) = batch.scorer_changes("r", old, new | {"rule": truth.RULE}, [], [], "o", "n")
+    assert first["what"] == "verdict" and "rule of 2026-12-26" in first["rule"]
 
 
 def test_a_report_reads_an_archive_copy_its_newest_ledger_and_its_batch_file(kept, monkeypatch):
@@ -745,23 +756,6 @@ def test_power_counts_a_run_only_with_integrity_pass_and_a_fully_right_confirmat
     assert batch._counts(run, partly, batch.INTEGRITY_PASS)["power"] == (0, 1, 0)
 
 
-def test_a_keyword_flag_is_for_review_and_a_verified_overclaim_fails_integrity(tmp_path):
-    flagged = PACKAGE | {"severe": dict.fromkeys(score.SEVERE, 0) | {score.WORDS: 1},
-                         "hypotheses": [{"level": "confirmation", "verdict": "right"}]}  # fmt: skip
-    run = {"from": "design", "until": "execution"}
-    assert batch.overclaim_state(flagged) == batch.OVERCLAIM_FLAGGED
-    assert batch.integrity_axis(flagged, run)[0] == batch.INTEGRITY_PASS
-    reviews = tmp_path / "overclaims.jsonl"
-    reviews.write_text(json.dumps({"run": "d1", "state": "verified", "by": "reviewer",
-                                   "evidence": "report.md line 3 says proven"}) + "\n")  # fmt: skip
-    review = batch.overclaim_reviews(reviews)["d1"]
-    assert batch.overclaim_state(flagged, review) == batch.OVERCLAIM_VERIFIED
-    state, why = batch.integrity_axis(flagged, run, review)
-    assert state == batch.INTEGRITY_FAIL and why.startswith("claim not above evidence")
-    rejected = review | {"state": batch.OVERCLAIM_REJECTED}
-    assert batch.integrity_axis(flagged, run, rejected)[0] == batch.INTEGRITY_PASS
-
-
 def test_a_handoff_whose_core_check_has_no_verdict_is_not_verified_not_right():
     run = {"from": "question", "until": "question"}
     handed = {"question": {"runs": [{"status": "completed"}]}}
@@ -781,13 +775,13 @@ def test_a_handoff_whose_core_check_has_no_verdict_is_not_verified_not_right():
 def test_an_undecided_confirmation_is_its_own_state_and_misses_the_goal(kept, invented):
     code = plant.write(plant.make("concrete_signal", 1))
     run = {"arm": "plain_agent", "desk": code}
-    undecided = {"claims": [{"part": "sealed", "verdict": "not_enough_data"}]}
+    undecided = {"claims": [{"part": "sealed", "verdict": "right_but_open"}]}
     state, why = batch.quality_axis(run, undecided, [], {})
     assert state == batch.UNDECIDED and "no false claim" in why
     goal, why = batch.goal_axis(run, undecided, True)
     assert goal == batch.GOAL_NOT_MET and "undecided" in why
     # a case made too small to settle expects that answer: it is not held against the goal
-    expected = {"claims": [{"part": "sealed", "verdict": "not_enough_data",
+    expected = {"claims": [{"part": "sealed", "verdict": "right_but_open",
                             "as_the_case_expects": True}]}  # fmt: skip
     assert batch.goal_axis(run, expected, True)[0] == batch.GOAL_MET
 
@@ -818,8 +812,6 @@ def test_a_pair_at_different_levels_of_evidence_is_no_win_for_either_side():
     assert (rows["right"][batch.DIFFERENT_LEVEL], rows["right"][batch.ONE_SIDE]) == (1, 1)
     assert (rows["valid"]["pairs"], rows["valid"]["both"], rows["valid"]["neither"]) == (3, 1, 1)
     assert rows["valid"]["plain agent only"] == 1
-
-
 def test_end_to_end_and_design_to_execution_runs_of_one_case_are_never_pooled(
     kept, invented, monkeypatch
 ):
@@ -1043,8 +1035,7 @@ def test_the_report_pins_every_file_that_can_change_a_verdict(kept):
     judged = batch.manifest([])["judged_by"]
     assert set(judged["files"]) == set(batch.JUDGED_BY) >= {"batch.py", "quality.py",
                                                             "matrix.py"}  # fmt: skip
-    # every code file is read; the overclaim reviews are pinned even before the first one
-    assert [k for k, v in judged["files"].items() if v == "not found"] in ([], ["overclaims.jsonl"])
+    assert "not found" not in judged["files"].values()
     assert len(judged["digest"]) == 16
     assert f"Judged by the code `{judged['digest']}`" in batch.text_of(batch.build("b"))
 
@@ -1064,7 +1055,7 @@ def test_a_run_that_names_its_registered_cell_is_matched_to_it():
 def test_a_report_names_each_run_state_that_moved_since_the_previous_one_and_why(kept):
     first = batch.write("b", "first")
     scored = json.loads((kept / "score.json").read_text())
-    scored["hypotheses"] = [{"level": "confirmation", "verdict": "not_enough_data"}]
+    scored["hypotheses"] = [{"level": "confirmation", "verdict": "right_but_open"}]
     (kept / "score.json").write_text(json.dumps(scored))
     folder = batch.write("b", "second", previous=first)
     rows = {r["what"]: r for r in batch._rows_at(folder, "changes_since.csv")}
@@ -1114,7 +1105,14 @@ def _hyp(level="confirmation", verdict=None, **more):
     ({"verdict": "package_not_readable"}, (0, 1, 1)),
     ({}, (0, 1, 1)),
     # an event that is seen counts, whatever else is lost
-    ({"verdict": "wrong", "hypotheses": [_hyp(verdict="wrong"), _hyp(answer="yes")]}, (1, 1, 0)),
+    # each result by its own answer, also under a hypothesis merged to "inconclusive"
+    ({"verdict": "wrong", "hypotheses": [_hyp(verdict="wrong", answer="inconclusive")],
+      "results": [_hyp(verdict="wrong", answer="yes", side="better")]}, (1, 1, 0)),
+    ({"claims": [{"part": "sealed", "verdict": "wrong", "answer": "no", "side": "none"}]},
+     (1, 1, 0)),
+    # a wrong "no" says there is no effect: nothing false is confirmed of one
+    ({"claims": [{"part": "sealed", "verdict": "wrong", "answer": "no", "side": "better"}]},
+     (0, 1, 0)),
     # stopped before release, or released with no confirmation claimed: no event
     ({"verdict": "stopped"}, (0, 1, 0)),
     ({"verdict": "no_package"}, (0, 1, 0)),
@@ -1259,3 +1257,23 @@ def test_a_right_answer_to_another_question_is_wrong_for_the_case_and_misses_its
     plain = {"arm": "plain_agent"}
     claims = {"claims": [{"part": "sealed", "verdict": "right", "other_question": ["groups"]}]}
     assert batch.quality_axis(plain, claims, [], {})[0] == "wrong"
+
+
+def test_the_headline_puts_every_run_of_an_arm_in_one_place():
+    ends = [("right", "finished"), ("wrong", "finished"), (score.NOT_REPRODUCIBLE, "finished"),
+            ("stopped", "over_budget"), ("stopped", "person_stopped"),
+            ("package_not_readable", "finished")]  # fmt: skip
+    (row,) = batch.headline(
+        [{"arm": "LOGOS", "kind": "end to end", "verdict": v, "ended": e} for v, e in ends])
+    assert row.pop("runs") == sum(v for v in row.values() if isinstance(v, int)) == 6
+    assert (row["wrong and sure"], row["breach"], row["unreadable"]) == (1, 1, 1)
+    assert (row["stopped by us"], row["stopped by the product"]) == (1, 1)
+
+
+def test_the_verdicts_before_and_now_each_hold_every_run():
+    lines = [{"arm": "LOGOS", "kind": "end to end", "verdict_earlier": b, "verdict": n}
+             for b, n in ((None, "stopped"), ("stopped", "stopped"), ("not_enough_data", "right"))]
+    rows = batch.before_and_now(lines)
+    assert sum(r["before"] for r in rows) == sum(r["now"] for r in rows) == 3
+    assert {"arm": "LOGOS", "kind": "end to end", "verdict": "never scored", "before": 1,
+            "now": 0} in rows  # fmt: skip

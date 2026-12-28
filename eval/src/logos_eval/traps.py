@@ -127,9 +127,10 @@ def ends(made: plant.Built) -> tuple[float, dict[str, tuple[str, bool]]]:
     gap = float((made.if_first[column] - made.if_second[column]).to_numpy()[rows].mean())
     margin, way = made.spec["question"]["smallest"], made.spec["question"]["direction"]
     out = {}
-    for name, (found, low, high) in readings(made, rows).items():
+    for name, (_, low, high) in readings(made, rows).items():
         said = truth.answer_to(truth.conclude(low, high, margin), way, high < -margin)
-        out[name] = (truth.judge(said, gap, 0.0, margin, way, found), bool(low <= gap <= high))
+        verdict = truth.judge(said, gap, 0.0, margin, way, (low, high))
+        out[name] = (verdict, bool(low <= gap <= high))
     return gap, out
 
 
@@ -199,14 +200,13 @@ FLIPPED = {"faults": {NO_FAULTS, NEITHER}, "differences": {NO_DIFFERENCES, NEITH
 
 def ways_of(made: plant.Built) -> tuple[float, dict[str, tuple[str, bool, float]]]:
     """The true difference of a newcomer case and, for each way of reading its file, the answer,
-    whether it is right, and the estimate."""
+    whether it is the one the truth itself settles, and the estimate."""
     gap = float((made.if_first["mean"] - made.if_second["mean"]).mean())
     margin, out = made.spec["question"]["smallest"], {}
     for name, (faults, differences) in WAYS.items():
         found, low, high = _whole(made, faults=faults, differences=differences)
         answer = truth.answer_to(truth.conclude(low, high, margin), "better", high < -margin)
-        right = truth.judge(answer, gap, 0.0, margin, "better") == truth.RIGHT
-        out[name] = (answer, right, found)
+        out[name] = (answer, answer == truth.settled(gap, gap, margin, "better"), found)
     return gap, out
 
 

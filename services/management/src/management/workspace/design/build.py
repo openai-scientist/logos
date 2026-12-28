@@ -18,6 +18,7 @@ from typing import Any
 from logos_design import DesignError
 from logos_design.explain import step_of
 from logos_design.model import Protocol
+from logos_design.standard import exact
 
 from management.workspace.design import service
 from management.workspace.record import append_record
@@ -81,7 +82,7 @@ def _summary(key: str, p: Protocol) -> str:
         return f"{feats} columns the models read, {out} left out"
     if key == "missing":
         m = p.missing
-        if m is None or m.primary == "pending":
+        if m is None or m.largest is None:
             return "Counting on the data host"
         if m.largest == 0:
             return "No value is missing in the columns read"
@@ -90,7 +91,7 @@ def _summary(key: str, p: Protocol) -> str:
         b = p.balance
         if b is None or b.largest is None:
             return "Reading the groups on the data host"
-        return f"Largest standardized difference {b.largest:.2f}"
+        return f"Largest standardized difference {exact(b.largest)}"
     if key == "rows":
         return p.strategy.split if p.strategy else p.validation.scheme.replace("_", " ")
     if key == "analysis":
@@ -109,11 +110,11 @@ def _summary(key: str, p: Protocol) -> str:
             low = g.power_at_sesoi_low
             band = f"{low:.0%}–" if low is not None and low != g.power_at_sesoi else ""
             return f"Power {band}{g.power_at_sesoi:.0%} at the margin"
-        return f"Detects {g.detectable:.3g}" if g.detectable is not None else "–"
+        return f"Detects {exact(g.detectable)}" if g.detectable is not None else "–"
     if key == "robustness":
         kept = len([f for f in p.forks if f.kept])
         subs = len(p.subgroups.subgroups) if p.subgroups else 0
-        e = f", E-value {p.e_value.at_sesoi:.2f}" if p.e_value and p.e_value.at_sesoi else ""
+        e = f", E-value {exact(p.e_value.at_sesoi)}" if p.e_value and p.e_value.at_sesoi else ""
         return f"{kept} other analyses, {len(p.rivals)} rivals, {subs} subgroups{e}"
     if key == "report":
         return f"{len(p.readings)} readings, {len(p.figures)} figures, {len(p.tables)} tables"

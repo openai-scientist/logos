@@ -12,7 +12,7 @@ from logos_execution.phases import rows
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.workspace.data_use import use_of
+from management.core.errors import APIError
 from management.workspace.execution import service
 from management.workspace.execution.initiative import ASKED
 from management.workspace.models import StudyRecord, Workspace
@@ -35,11 +35,10 @@ EXECUTION_INSTRUCTIONS = (
     "follow what is "
     "surprising, and correct your own code. Keep a curve or a table when it shows what a number "
     "cannot. Everything beside the plan is exploration: say so once.\n"
-    "The sealed rows are the researcher's to open, once. Never suggest it before every "
-    "confirmation ran on its development rows with its code check passed. Once the family is "
-    "read you may look at them too: choose on the development rows what is worth a look there.\n"
-    "Explain, with the numbers that matter: why a result is a lead and not a "
-    "confirmation, what the adjustment for the family did, what the interval leaves open. A "
+    "Once the family is read you may look at the sealed rows too: choose on the development rows "
+    "what is worth a look there.\n"
+    "Explain, with the numbers that matter: how sure the answer is and why, what the "
+    "adjustment for the family did, what the interval leaves open. A "
     "conclusion is the researcher's; you draft it. Start it with the answer the code gives "
     "(execution_read, reading, answers), in the terms of their decision: what the numbers say to "
     "do, how sure that is, and what would change it. When you do not believe that number, say so "
@@ -58,25 +57,15 @@ EXECUTION_INSTRUCTIONS = (
 )
 
 
-async def data_readable(db: AsyncSession, state: service.State) -> bool | None:
-    """Whether the data version the family was locked on can still be read as it was: the
-    publication is published, not withdrawn and has the same hash; a run that read it says so."""
-    f = state.family
-    if f is None:
+async def data_usable(db: AsyncSession, state: service.State) -> bool | None:
+    """Whether the data version the family was locked on may be used now (``data_use.usable``)."""
+    if state.family is None:
         return None
-    if any("result" in d for d in state.done.values()):
-        return True
-    publication = f.data.get("publication_id")
-    if publication is None:
-        return await db.get(Workspace, UUID(f.data["workspace_id"])) is not None
-    from management.datasets.models import DatasetVersion as PlatformVersion
-
-    version = await db.get(PlatformVersion, UUID(publication))
-    return (
-        use_of(version) != "withdrawn"
-        and version.kind == "published"
-        and version.sha256 == f.data["clean_sha256"]
-    )
+    try:
+        await service.ensure_data(db, state.family)
+    except APIError:
+        return False
+    return True
 
 
 async def _record(db: AsyncSession, workspace_id: UUID) -> MemoryRecord:
@@ -98,7 +87,7 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
                 await db.get(Workspace, workspace.id, with_for_update=True)
             state = await service.state_of(db, workspace)
             record = await _record(db, workspace.id)
-            progress = service.progress(state, data_readable=await data_readable(db, state))
+            progress = service.progress(state, data_usable=await data_usable(db, state))
             result = work(record, rows(progress))
             if write:
                 for line in record.lines[record.loaded :]:  # type: ignore[attr-defined]

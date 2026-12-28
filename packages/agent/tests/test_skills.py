@@ -48,7 +48,7 @@ def _runtime(model, skills, role=Role.ASSISTANT):
         tools=[],
         instructions="You are a research assistant.",
         record=MemoryRecord(),
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         role=role,
         skills=skills,
     )

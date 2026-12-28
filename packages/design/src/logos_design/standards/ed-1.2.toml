@@ -493,7 +493,8 @@ complete_rows_min = 0.95
 draws = 20
 
 [missing.primary]
-pending = "The share missing in each column is counted on the data host before the plan is complete."
+pending = "How many cells are blank in the columns the plan reads is not known."
+uncounted = "Blank cells of a column held equal, if any, are drawn many times (multiple imputation), never filled with one value."
 none = "No value is missing in the columns the plan reads, on the rows counted before the plan (the outcome on the exploration rows only); rows counted later are covered by the if-then rule for a missing outcome."
 complete_case = "The registered method reads the rows with every value present (complete cases). Below {cap} missing this loses little; above it, the result holds only if values are missing at random."
 fill_covariates = "Every row with its group and outcome is read. A missing value of a column held equal is filled without the outcome or the group: the median for a number, a level of its own for a category."

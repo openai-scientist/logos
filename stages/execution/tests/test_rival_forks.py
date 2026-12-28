@@ -61,6 +61,17 @@ def test_the_rows_that_miss_nothing_are_run_beside_the_filled_ones():
         "adjust_for": ["age"], "fork": "missing_handling_alternatives"}  # fmt: skip
 
 
+def test_a_plan_whose_blanks_nobody_counted_is_run_on_its_full_rows_too():
+    from logos_design.science import missing_plan
+    from logos_design.standard import load
+
+    p = _protocol(missing_handling_alternatives=None)
+    p.missing = missing_plan(p, None, {"age": "adjust"}, None, load())
+    (whole,) = variants(p)
+    assert whole.kind == "run"
+    assert "impute" not in plan_of(p, whole, {"adjust_for": ["age"], "impute": 20})
+
+
 def test_fewer_rows_that_settle_nothing_differ_and_only_their_interval_contradicts(monkeypatch):
     """Rows left out widen the interval: only one that excludes the main result speaks against."""
 

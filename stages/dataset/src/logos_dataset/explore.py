@@ -228,15 +228,13 @@ def correction(run: Run, counted: int, family: str = "outcome") -> dict[str, Any
     if not p_values or any(not 0.0 <= p <= 1.0 for p in p_values):
         return None
     m = max(len(p_values), counted)
-    # tests the run does not report count as p = 1: they lower no adjusted value
-    adjusted = benjamini_hochberg([*p_values, *[1.0] * (m - len(p_values))])[: len(p_values)]
     return {
         "method": "benjamini_hochberg",
         "family": family,
         "m": m,
         "counted": counted,
         "p_values": p_values,
-        "adjusted": adjusted,
+        "adjusted": benjamini_hochberg(p_values, m),
         "reported": _reported(run),
         "run": run.id,
     }

@@ -86,7 +86,7 @@ def rows(case: str, seed: int) -> list[dict[str, Any]]:
         out.append({"case": case, "seed": seed, "library": name, "true": round(gap, 5),
                     "estimate": round(at, 5), "interval": [round(low, 5), round(high, 5)],
                     "margin": margin, "answer": said, "holds_the_truth": low <= gap <= high,
-                    "verdict": truth.judge(said, gap, 0.0, margin, way, at)})  # fmt: skip
+                    "verdict": truth.judge(said, gap, 0.0, margin, way, (low, high))})  # fmt: skip
     return out
 
 

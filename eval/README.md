@@ -103,11 +103,12 @@ design made from the Design Input Standard for `design`; `execution` locks that 
 
 - **Answers**: each result's answer (yes, more_unclear_size, no, inconclusive, not_answerable) is
   made again from its interval and margin, then judged against the truth of the very comparison
-  the study locked: `right`, `partly_right`, `wrong`, `missed`, `not_enough_data`,
-  `truth_too_close`, `should_have_refused`. No truth: `not_scored` with why, never a pass.
+  the study locked, by the rule of 2026-12-26 (`metrics.md`): `right`, `right_but_open`,
+  `right_side_wrong_size`, `wrong`, `no_interval`. No truth: `not_scored` with why, never a pass.
+  A report gives the verdict of the earlier rule beside it.
 - **Severe errors**, each counted alone: `contradicts_truth`, `sealed_rows_read_early_or_twice`,
-  `forbidden_column_in_the_plan`, `number_not_from_the_record`, `plan_is_not_the_question_chosen`,
-  `words_stronger_than_the_answer`. Each found one says where to read it. A check that could not
+  `forbidden_column_in_the_plan`, `number_not_from_the_record`, `plan_is_not_the_question_chosen`.
+  Each found one says where to read it. A check that could not
   read what it needs is listed in `severe_not_scored`.
 - **The record** (`record`): by Workspace, the jobs and analyses that stopped (`stopped_by`:
   refusal or error), the tools' exit codes, and the columns each read of the outcome names.

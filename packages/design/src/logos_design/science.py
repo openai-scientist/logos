@@ -63,8 +63,14 @@ def missing_plan(
     t = _table(s, "missing")
     cap = float(t.get("complete_case_max", 0.05))
     texts: dict[str, str] = t.get("primary", {})
-    if shares is None:
-        return MissingPlan(primary="pending", primary_text=texts.get("pending", ""))
+    least, draws = float(t.get("complete_rows_min", 0.95)), int(t.get("draws", 20))
+    if shares is None:  # drawn, as no count says that the full rows are enough
+        held = "adjust" in uses.values() and question.question_type not in PREDICTIVE
+        said = texts.get("pending", "")
+        if not held:
+            return MissingPlan(primary="pending", primary_text=said)
+        return MissingPlan(primary="multiple_imputation", draws=draws,
+                           primary_text=f"{said} {texts.get('uncounted', '')}".strip())  # fmt: skip
     rows = [
         MissingRow(column=c, use=u, share=round(float(shares.get(c, 0.0)), 4))
         for c, u in uses.items()
@@ -78,7 +84,6 @@ def missing_plan(
     held = [r.share for r in rows if r.use == "adjust"]
     if complete is None:
         complete = max(0.0, 1 - sum(held))
-    least, draws = float(t.get("complete_rows_min", 0.95)), int(t.get("draws", 20))
     text = None
     if largest == 0:
         primary = "none"

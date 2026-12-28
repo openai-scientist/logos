@@ -266,6 +266,22 @@ def test_a_locked_family_is_run_confirmed_concluded_and_packed(tmp_path):
     assert kinds.count("execution.seal_opened") == 1
 
 
+def test_an_answer_its_writer_still_holds_is_not_there_yet(tmp_path, monkeypatch):
+    """Run 1221-133207-a559 ended on a PermissionError: Windows had the file open elsewhere."""
+    path, read, tries = tmp_path / "001.json", drive.read_json, []
+    path.write_text("{}", encoding="utf-8")
+
+    def held(which):
+        tries.append(which)
+        if len(tries) == 1:
+            raise PermissionError(13, "Permission denied")
+        return read(which)
+
+    monkeypatch.setattr(drive, "read_json", held)
+    given = drive.Person(tmp_path, patience_s=10)._given(path, drive.time.monotonic())
+    assert asyncio.run(given) == ({}, None) and len(tries) == 2
+
+
 def test_an_answer_without_its_source_is_asked_again(tmp_path):
     async def go():
         person = drive.Person(tmp_path, patience_s=10)

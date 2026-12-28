@@ -27,6 +27,7 @@ from __future__ import annotations
 import math
 from typing import Literal
 
+from logos_design.standard import ALPHA
 from pydantic import BaseModel, ConfigDict, Field
 from scipy import stats
 
@@ -88,7 +89,7 @@ class Evidence(BaseModel):
         """The one-sided p-value against ``difference >= c``."""
         return self.flipped().p_above(-c)
 
-    def interval(self, level: float = 0.95) -> tuple[float, float]:
+    def interval(self, level: float = 1 - ALPHA) -> tuple[float, float]:
         """The interval shown beside the conclusion; the conclusion follows the tests."""
         if self.method == "spread":
             return (min(self.values), max(self.values))
@@ -134,7 +135,7 @@ def bootstrap(estimate: float, draws: list[float], n: int) -> Evidence:
 
 def registered(
     estimate: float, low: float, high: float, n: int, df: float | None = None,
-    alpha: float = 0.05,
+    alpha: float = ALPHA,
 ) -> Evidence:  # fmt: skip
     """The evidence of a registered method's estimate and its interval at the plan's level
     (95% for 0.05), over ``n`` independent units (or rows, when each is one)."""

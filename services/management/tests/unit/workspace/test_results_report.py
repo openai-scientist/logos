@@ -3,7 +3,7 @@ nowhere else."""
 
 import random
 
-from management.workspace import report
+from management.workspace import report, result_files
 
 OVERVIEW = {
     "takeaways": [{"text": "month goes with y at 0.41", "rows_read": 320}],
@@ -133,3 +133,13 @@ def test_adding_or_counting_what_holds_no_value_of_its_own_is_named():
     # an object counted as a whole is one object, not its fields
     assert not _derived("1 finding.", {"object": "f1", "count": True})
     assert _derived("2 findings.", {"object": "f1", "count": True})
+
+
+def test_the_report_names_the_answer_each_action_was_tied_to():
+    """It said "if it holds, stay closed" whatever the person had tied the action to."""
+    decides = {"actions": [{"action": "Stay closed.", "when": ["no"]},
+                           {"action": "Open early.", "when": ["yes"]}]}  # fmt: skip
+    page = result_files.report_md(
+        {"workspace": {"name": "Q"}, "first_screen": {"decides": decides}, "overview": {}}
+    ).decode()
+    assert "if the answer is no, Stay closed; if the answer is yes, Open early." in page

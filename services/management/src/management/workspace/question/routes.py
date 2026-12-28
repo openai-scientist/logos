@@ -54,7 +54,7 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import evidence, intake, runs
+from management.workspace import continuity, evidence, intake, runs
 from management.workspace import review as reviews
 from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
@@ -810,7 +810,8 @@ async def run_critique(
     """The independent critique of the questions and hypotheses, by the critic's own
     model; without one it is recorded as not independent. It changes nothing."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
-    return ok(await critic.critique(request.app.state, workspace, principal.user.id))
+    asked = critic.critique(request.app.state, workspace, principal.user.id, "person")
+    return ok(await continuity.stoppable(workspace.id, asked))
 
 
 async def prepare_completion(
@@ -822,10 +823,11 @@ async def prepare_completion(
 
     async def publish(writes, held, run, cleanup):
         record = await store.load(writes, held)
-        # approved on its card in this Run and nothing changed since: the review it was published
-        # on stands. A live one was told "not ready" 19 seconds after approving
+        # handed on before and nothing changed since: it stands, with the review it was published
+        # on. A live one was told "not ready" 19 seconds after approving
         found = phases.handed_of(record)
-        if found is None or found.run_id != run.id:
+        stands = found is not None and found.data_handoff == record.data_handoff
+        if not stands:
             await reviews.require_ended(writes, held, run)
         if record.question_intake:
             await intake.check_documents(writes, held.project_id, record.question_intake)
@@ -836,6 +838,7 @@ async def prepare_completion(
             await store.flush(writes, held, record, _actor(principal))
         except RecordMoved as error:
             raise APIError(409, "RECORD_MOVED", str(error)) from error
+        return stands
 
     return runs.PreparedCompletion(publish)
 
@@ -864,12 +867,8 @@ def publish_handoff(
         raise APIError(409, "REVIEW_REQUIRED", _review_required_message(record))
     try:
         previous = phases.handed_of(record)
-        if (
-            previous is not None
-            and previous.run_id == run_id
-            and previous.data_handoff == record.data_handoff
-        ):
-            return previous
+        if previous is not None and previous.data_handoff == record.data_handoff:
+            return previous  # unchanged, it is the one a link carries, whichever Run made it
         data = data_view.read(record, readiness, record.facts)
         return handoff.publish(
             record,

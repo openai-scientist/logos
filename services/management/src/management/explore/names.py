@@ -22,7 +22,7 @@ from management.datasets.holdings import Holding, holdings
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.package import package_resources
 from management.datasets.personal_columns import stored_overrides
-from management.datasets.preview import guess_personal_column, is_masked_value
+from management.datasets.preview import is_masked_value
 from management.datasets.service import _get_dataset, require_dataset_reader
 from management.db.session import get_db
 from management.explore import paper_answers
@@ -155,8 +155,7 @@ async def suggest_dataset(state, db, dataset, version, refresh=False):
         columns = [
             column
             for column in columns
-            if not decisions.get(column, guess_personal_column(column))
-            and not is_masked_value("", column, {})
+            if not decisions.get(column) and not is_masked_value("", column, {})
         ][:100]
         sources = [{"source_id": column, "text": column} for column in columns]
         version.name_suggestion = await generate(

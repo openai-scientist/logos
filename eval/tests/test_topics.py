@@ -32,12 +32,6 @@ def test_counts_a_code_the_counts_of_a_column_and_its_values():
     }
 
 
-def test_feature_ranges_leave_out_a_column_that_names_the_row():
-    by, found = topics._count(FRAME, _item({"largest_range": 998.0, "smallest_range": 10.0},
-                                           "Feature ranges differ widely"))  # fmt: skip
-    assert found == {"largest_range": 998.0, "smallest_range": 10.0}  # not the id's 4
-
-
 def test_a_key_that_differs_from_its_table_is_not_the_same():
     _, found = topics._count(FRAME, _item({"yes": 3, "no": 2}))
     assert not topics._same(found, {"yes": 3, "no": 2}, None)

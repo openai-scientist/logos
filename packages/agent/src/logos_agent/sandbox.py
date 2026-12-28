@@ -255,7 +255,7 @@ def _parsed_arguments(arguments: str | None) -> dict[str, Any]:
 
 
 def shell_guardrail(
-    disclosure: ExecDisclosure,
+    now: ExecDisclosure | Callable[[], ExecDisclosure],
     on_run: OnRun,
     words: Callable[[], Iterable[str]] = frozenset,
 ) -> ToolOutputGuardrail[Any]:
@@ -265,6 +265,7 @@ def shell_guardrail(
 
     async def disclose(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
         command = _command(data)
+        disclosure = now() if callable(now) else now  # what may be shown can change in a turn
         try:
             run = judge(data.output, command, disclosure, frozenset(words()))
         except Exception as exc:  # a check that failed shows nothing

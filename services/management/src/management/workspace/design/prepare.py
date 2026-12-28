@@ -214,8 +214,8 @@ def toolkit(context) -> list[ToolSpec]:
             note = (
                 "a draft of this hypothesis already exists and is unchanged: use design_decide"
                 if kept.status in service.EDITABLE
-                else "the plan of this hypothesis is locked and stays as it is; another plan "
-                "starts when the researcher accepts a new link from the Question"
+                else "the plan of this hypothesis waits for the Project Manager; it goes on with "
+                "the question the researcher accepted last once they answer"
             )
             return Result({"already_exists": object_id, "next": note},
                           words=["already_exists", object_id, note])  # fmt: skip

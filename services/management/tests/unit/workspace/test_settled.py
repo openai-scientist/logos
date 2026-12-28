@@ -2,11 +2,11 @@
 
 from types import SimpleNamespace as N
 
-from management.workspace import settled
+from management.workspace import runs, settled
 
 
-def _row(kind, **payload):
-    return N(kind=kind, payload=payload, refs=[], seq=7)
+def _row(kind, seq=7, **payload):
+    return N(kind=kind, payload=payload, refs=[], seq=seq)
 
 
 def test_the_persons_words_travel_and_an_approval_does_not_verify():
@@ -90,9 +90,25 @@ def test_an_input_taken_back_and_an_earlier_run_do_not_travel():
 
     rows = [pin("1", "a"), _row("input.unpinned", input_id="1"), pin("2", "b")]
     assert settled.pins_of(rows) == [("b", "of-b", 1)]
-    other = _row("ask.resolved", question="Another study?", answer="Yes")
-    run = _row("run.started", data={"question_intake": {"mode": "dsw"}})
-    assert settled.of_its_run([rows[2], other, run]) == [rows[2], run]
+    other = _row("ask.resolved", 8, question="Another study?", answer="Yes")
+    run = _row("run.started", 9, data={"question_intake": {"mode": "dsw"}})
+    own = _row("ask.resolved", 10, question="This one?", answer="Yes")
+    assert settled.of_its_run([rows[2], other, run, own]) == [rows[2], run, own]
+
+
+def test_what_was_said_before_a_new_data_version_still_travels():
+    """The new Run carries the work on (``question.store.load``): so do the words behind it."""
+    first = _row("run.started", 1, data={"question_intake": {"mode": "dsw"}})
+    said = _row("ask.resolved", 2, question="Which size matters?", answer="250 dollars")
+    lineage = {"carries_after": 1}
+    second = _row("run.started", 3, data={"question_intake": {"mode": "dsw"}, "lineage": lineage})
+    rows = settled.of_its_run([first, said, second, _row("ask.resolved", 4, question="Unit?",
+                                                         answer="dollars")])  # fmt: skip
+    assert said in rows
+    # said before the version now read: it stands, but for what is of one version alone
+    old, new = settled.lines(rows)
+    assert "250 dollars" in old and runs.EARLIER_DATA in old and runs.EARLIER_DATA not in new
+    assert [x.get("note") for x in settled.said(rows)] == [runs.EARLIER_DATA, None]
 
 
 def test_a_critic_is_not_given_the_assistants_reasons():

@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from logos_data.numeric_anomalies import suspect_codes
-from logos_data.objects import DataContext, NumberWarning, ParamsChange
+from logos_data.objects import NO_REASON, DataContext, NumberWarning, ParamsChange
 from logos_data.params import INTEGRITY, Params, ParamsRefused, change_params, params_of
 from logos_data.record import MemoryRecord
 from logos_data.scales import read_scale
@@ -211,11 +211,11 @@ def test_a_context_needs_evidence_of_the_record(worked):
         certainty="settled", by="agent:a",
     )  # fmt: skip
     assert [(w.about, w.numbers) for w in record.items(NumberWarning)] == [(dated.id, ["1987"])]
-    with pytest.raises(ContextRefused, match="why it was set aside"):
-        settle_context(
-            record, domain="bank clients", evidence=[{"ref": "column:age"}],
-            certainty="settled", by="agent:a", alternatives=[{"reading": "insurance"}],
-        )  # fmt: skip
+    weighed = settle_context(
+        record, domain="bank clients", evidence=[{"ref": "column:age"}],
+        certainty="settled", by="agent:a", alternatives=[{"reading": "insurance"}],
+    )  # fmt: skip
+    assert weighed.alternatives == [{"reading": "insurance", "why_not": NO_REASON}]
 
 
 def test_the_agent_settles_without_an_answer_and_a_correction_is_a_new_version(worked):

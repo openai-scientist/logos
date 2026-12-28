@@ -236,7 +236,7 @@ async def _sessions(app_state, db, workspace_id: UUID) -> list[Any]:
         .order_by(AgentSession.created_at.desc())
     )
     turns = turns_of(app_state)
-    return [_Session(s.id, s.turn_id, turns.status_of(s)) for s in found]
+    return [_Session(s.id, s.turn_id, turns.status_of(s), continuity.decided(s)) for s in found]
 
 
 @dataclass
@@ -244,6 +244,7 @@ class _Session:
     id: Any
     turn_id: str | None
     status: str
+    decided: bool = False
 
 
 async def _rows(db, workspace_id: UUID) -> list[StudyRecord]:
@@ -285,6 +286,11 @@ async def stands(
         sessions = await _sessions(app_state, db, workspace.id)
         rows = await _rows(db, workspace.id)
         found = on_cards(rows, sessions, then)
+        if found is None and any(s.decided and s.status == "waiting_approval" for s in sessions):
+            found = Stand(
+                "you", "raise the project's budget: your answer is kept, and I go on with it by "
+                "myself once the budget allows", next=then,
+            )  # fmt: skip
         if found is None and kind.stands is not None:
             found = await kind.stands(app_state, db, workspace)
         found = on_turn(rows, sessions, then) or found
@@ -298,10 +304,15 @@ async def stands(
                               why="it reads the whole table")  # fmt: skip
             elif background_of(app_state).running(workspace.id):
                 found = Stand("me", "The independent review reads the work", next=then)
+        if found is None and (count := await continuity.unread(db, workspace)):
+            found = Stand(
+                "you", f"write to me: {count} message{'s' if count > 1 else ''} from another step "
+                f"wait{'' if count > 1 else 's'} for me to read", next=then,
+                answer=_message(sessions),
+            )  # fmt: skip
         if found is None:
-            of_it = await runs.runs_of(db, workspace.id)
-            if of_it and of_it[-1].finished is not None:
-                found = on_ended(of_it[-1].finished.payload["data"])
+            if over := await runs.ended_run(db, workspace.id):
+                found = on_ended(over.finished.payload["data"])
         if found is None:
             found = (
                 on_cut(

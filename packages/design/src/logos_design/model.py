@@ -12,6 +12,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from logos_design.standard import ALPHA
+
 QuestionType = Literal[
     "describe",
     "compare_groups",
@@ -795,7 +797,7 @@ class Diagnosis(_Strict):
     method: Literal[
         "analytic", "simulated", "sealed_rehearsal", "twin_folds", "pending", "not_applicable"
     ]
-    alpha: float = 0.05
+    alpha: float = ALPHA
     se: float | None = None
     detectable: float | None = None
     power_at_sesoi: float | None = None
@@ -868,6 +870,7 @@ class MissingPlan(_Strict):
     the plan uses, why, how the main analysis handles it and what is run the other way."""
 
     rows: list[MissingRow] = []
+    #: None: nobody counted the blank cells
     largest: float | None = None
     mechanism: MissingMechanism | None = None
     reason: str | None = None

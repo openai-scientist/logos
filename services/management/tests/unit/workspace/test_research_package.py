@@ -416,7 +416,7 @@ def _study():
             table("rivals", {"design": "d", "rival": "season", "named_in": "hypothesis",
                              "tested": False}),
             table("question_and_design", {"design": "d", "hypothesis": "H1", "field": "outcome",
-                                          "design_holds": "y"}),
+                                          "question": "y", "design_holds": "y"}),
             table("forks", {"id": "seeds", "name": "other seeds", "change": "seeds"},
                   {"id": "never", "name": "no run", "change": "a cut"}),
             table("planned_outputs", {"id": "fig1", "title": "the effect"}),
@@ -427,7 +427,7 @@ def _study():
                   {"column": "y", "use": "outcome"}),
         ],
     )  # fmt: skip
-    promises = [{"kind": k, "id": i, "name": i, "state": "done"}
+    promises = [{"kind": k, "id": i, "name": i, "state": "delivered"}
                 for k, i in (("fork", "seeds"), ("figure", "fig1"), ("metric", "auc"))]  # fmt: skip
     effect = [{"design": "d", "member": "H1", "part": part, "result": f"d/{part}",
                "conclusion": said, "estimate": n}
@@ -442,10 +442,11 @@ def _study():
                      "main_and_forks": [{"analysis": "seeds", "status": "ran"}]},
         analyses=[
             table("promises", *promises), table("effect", *effect),
-            table("coverage", *({"design": "d", "member": "H1", "part": part, "status": "done",
+            table("coverage", *({"design": "d", "member": "H1", "part": part, "status": "finished",
                                  "record_seq": n, "version_rows": 100}
                                 for n, part in enumerate(("development", "sealed")))),
-            table("sealed", {"design": "d", "opened": True, "development_rows": 80}),
+            table("sealed", {"design": "d", "opened": True, "read_here": True,
+                             "development_rows": 80}),
             table("forks", {"analysis": "seeds", "status": "ran"}),
             table("deviations", {"design": "d", "what": "another seed", "why": "a restart"}),
         ],
@@ -521,40 +522,28 @@ def test_each_line_is_read_against_its_own_hypothesis():
     assert rows["outcome/h2"]["given"] == "z"
 
 
-def test_a_design_above_the_question_ceiling_is_a_change_and_a_break():
-    """The question can claim no more than an exploration; the design locks a confirmation."""
-    hyps = [{"id": "h1", "main": True, "level": "exploratory"}]
-    lines = [{"design": "d1", "hypothesis": "h1", "field": "level", "question": "confirmatory",
-              "design_holds": "confirmation", "state": "kept"}]  # fmt: skip
-    row = _q_and_d(hyps, lines)["level/h1"]
-    assert row["state"] == "changed" and "'exploratory'" in row["why"]
-
-
-@pytest.mark.parametrize(
-    ("named", "received", "state"),
-    [
-        (["A rival"], ["a rival."], "kept"),
-        (["a", "b"], ["a", "c"], "unclear"),
-        (["a"], [], "dropped"),
-        ([], [], "not given"),
-        ([], ["c"], "added"),
-    ],
-)
-def test_rivals_are_matched_by_their_words_not_their_count(named, received, state):
-    hyps = [{"id": "h1", "main": True, "rivals": named}]
-    lines = [
-        {
-            "design": "d1",
-            "hypothesis": "h1",
-            "field": "rivals",
-            "question": len(received) or None,
-            "design_holds": None,
-            "state": "kept",
-        }
-    ]
-    rivals = [{"design": "d1", "rival": r, "named_in": "question"} for r in received]
-    rivals.append({"design": "d1", "rival": "confounder: age", "named_in": "hypothesis"})
-    assert _q_and_d(hyps, lines, rivals)["rivals/h1"]["state"] == state
+def test_a_hypothesis_is_in_the_plan_by_its_id_and_a_column_entered_by_the_run_that_read_it():
+    """Two that open alike were one, and a plan's feature counted before its own run."""
+    alike = "Grades fall with the hours of paid work a student does each week, in the "
+    hyps = [{"id": i, "main": True, "statement": alike + end}
+            for i, end in (("h1", "first year"), ("h2", "last year"))]  # fmt: skip
+    lines = [{"design": "d", "hypothesis": "h2", "field": "outcome", "state": "kept"}]
+    made = {
+        "data": {"overview": {"columns": [{"name": "hours"}, {"name": "age"}]}},
+        "question": _made(analyses=[{"key": "hypotheses", "rows": hyps}]),
+        "design": _made(headline={"question": alike + "first year"},
+                        comparisons={"question_and_design": lines},
+                        analyses=[{"key": "variables", "rows": [
+                            {"column": c, "use": "feature"} for c in ("hours", "age")]}]),
+        "execution": _made(analyses=[{"key": "coverage", "rows": [
+            {"status": "finished", "columns": ["hours"]}]}]),
+    }  # fmt: skip
+    planned = {h["id"]: h["in_design"]["stated"] for h in research._hypotheses(made)}
+    assert planned == {"h1": False, "h2": True}
+    states = {r["what"]: r["state"] for r in research._question_to_design(made)}
+    assert (states["hypothesis h1"], states["hypothesis h2"]) == ("unclear", "kept")
+    entered = {r["column"]: r["entered_the_model"] for r in research._columns(made)["rows"]}
+    assert entered == {"hours": True, "age": False}
 
 
 def test_one_designs_power_joins_only_that_designs_result():

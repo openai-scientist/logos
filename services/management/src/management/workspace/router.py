@@ -25,6 +25,7 @@ from management.core.sessions import (
     require_active_principal,
     require_origin,
 )
+from management.datasets import personal_columns
 from management.db.session import get_db
 from management.workspace import (
     continuity,
@@ -45,6 +46,7 @@ from management.workspace.data.threads_routes import router as threads_router
 from management.workspace.design.routes import router as design_router
 from management.workspace.execution.routes import router as execution_router
 from management.workspace.explore.routes import router as explore_router
+from management.workspace.exposure import versions_now
 from management.workspace.kinds import Kind
 from management.workspace.links_routes import router as links_router
 from management.workspace.models import (
@@ -160,6 +162,9 @@ class Decision(BaseModel):
     answer: str | None = Field(default=None, min_length=1, max_length=4000)
     # with approve, on a card of several steps: those the researcher leaves out
     without: list[str] = Field(default_factory=list)
+    # with approve, on the card that hands the data on: its columns of personal data as the
+    # researcher leaves them, one added or taken off; left out, they agree to those it lists
+    personal: list[str] | None = Field(default=None, max_length=500)
     # why the call is not approved, or why steps are left out (``without``), in the researcher's
     # words: the agent reads it and acts on it
     reason: str | None = Field(default=None, min_length=1, max_length=4000)
@@ -703,7 +708,8 @@ async def decide_approvals(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[TurnStarted]:
-    """Approve or reject the waiting calls; the turn goes on in the background."""
+    """Approve or reject the waiting calls; the turn goes on in the background, once the budget
+    allows it: a decision is recorded whatever is left to spend."""
     await _writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
@@ -717,7 +723,6 @@ async def decide_approvals(
         "answers": {d.call_id: d.given() for d in body.decisions if d.responded()},
         "reasons": {d.call_id: d.reason for d in body.decisions if d.reason and not d.approve},
     }
-    await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     await _check_answers(runtime, session.run_state, decisions["answers"])
     declined = await _waiting(runtime, session.run_state, decisions["reject"])
@@ -736,11 +741,54 @@ async def decide_approvals(
                 422, "NOT_ON_THE_CARD", "Leave out steps of this card, and not all: decline it"
             )
         left_out += [("data_decide", {"approve": [step], "said": d.reason}) for step in d.without]
-    session = await set_running(request.app.state, workspace_id, session.id, waiting=True)
+    handed = {
+        d.call_id: d.personal
+        for d in body.decisions
+        if d.approve
+        and any(
+            name == "data_request_handoff"
+            for name, _ in await _waiting(runtime, session.run_state, [d.call_id])
+        )
+    }
+    if any(d.personal is not None and d.call_id not in handed for d in body.decisions):
+        raise APIError(422, "NOT_ON_THE_CARD", "Only the card that hands the data on lists them")
+
+    async def classify(writes: AsyncSession) -> None:
+        """The answer to the personal columns, on what the card itself listed."""
+        for call_id, personal in handed.items():
+            card = await writes.scalar(
+                select(StudyRecord.payload)
+                .where(
+                    StudyRecord.workspace_id == workspace_id,
+                    StudyRecord.kind == "approval.requested",
+                    StudyRecord.payload["call_id"].as_string() == call_id,
+                )
+                .order_by(StudyRecord.seq.desc())
+                .limit(1)
+            )
+            told = (card or {}).get("preview") or {}
+            await personal_columns.answered(
+                writes, principal, project_id, await versions_now(writes, workspace_id),
+                frozenset(told.get("personal") or []), frozenset(told.get("unread") or []),
+                personal,
+            )  # fmt: skip
+
+    session = await set_running(
+        request.app.state, workspace_id, session.id, waiting=True, also=classify
+    )
     try:
         await close_declined(
             request.app.state, workspace_id, principal.user.id, declined + left_out
         )
+        try:
+            await ensure_turn_allowed(request.app.state, db, project_id)
+        except APIError:
+            kept = await runtime.decide(session.run_state, **decisions)
+            async with study_writes(request.app.state, workspace_id) as writes:
+                row = await writes.get(AgentSession, session.id)
+                row.run_state, row.status = kept, "waiting_approval"
+            continuity.once_allowed(request.app.state, workspace_id, session.id, principal.user.id)
+            return ok(TurnStarted(turn_id=session.turn_id or ""))
         turns_of(request.app.state).start(
             request.app.state,
             session.id,
@@ -791,6 +839,7 @@ async def send_message(
                 "summary": "Your message waits for the next model call.",
                 "session_id": str(session.id),
                 "turn_id": session.turn_id,
+                "role": session.role,
                 "text": body.text,
             },
             actor_kind="user",

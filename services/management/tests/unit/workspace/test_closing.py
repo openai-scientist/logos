@@ -28,6 +28,17 @@ def test_the_first_look_is_told_as_one_with_the_run_it_came_from():
     assert page["numbers"][0]["source"]["run"] == "run-1"
 
 
+def test_a_tested_number_has_the_unit_of_its_own_plan():
+    """The size was said in the unit of the question's main hypothesis, whatever the plan read."""
+    key = {"result": "d/development", "metric": "rmse", "unit": "minutes"}
+    said = {"hypothesis": "It helps", "level": "exploration", "size_that_matters": 5.0,
+            "results": [{"key": key["result"], "estimate": 7.0}]}  # fmt: skip
+    made = _question() | {"execution": {"phases": [], "overview": {
+        "first_screen": {"answer": [said]}, "analyses": [{"key": "effect", "rows": [key]}]}}}
+    page = closing.build(RUN, made, [])
+    assert page["numbers"][0]["unit"] == "minutes" and "USD" not in page["answer"]
+
+
 def test_a_number_no_run_made_is_no_answer():
     page = closing.build(RUN, _question(expected_run=None), [])
     assert not page["answered"] and page["numbers"] == [] and "18.7" not in page["answer"]

@@ -14,8 +14,6 @@ import logging
 from typing import Any
 
 from logos_agent import (
-    CellDisclosure,
-    OpenDisclosure,
     Refused,
     Result,
     Role,
@@ -33,7 +31,6 @@ from management.workspace import review as reviews
 from management.workspace import runs
 from management.workspace.configuration import agent_model
 from management.workspace.context import search_tool
-from management.workspace.exposure import OPEN
 from management.workspace.models import Workspace
 from management.workspace.question import store
 from management.workspace.question.agent import Stream, question_toolkit
@@ -103,7 +100,7 @@ def toolkit(context) -> list[ToolSpec]:
                 ],
                 instructions=told,
                 record=StudyRecordPort(mine),
-                disclosure=OpenDisclosure() if mine.scope == OPEN else CellDisclosure(),
+                disclosure=mine.disclosure,
                 role=Role.READER,
                 name="reader",
                 model_settings=chosen.settings,

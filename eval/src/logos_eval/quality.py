@@ -544,7 +544,6 @@ def execution(products: Json, scored: Json) -> list[Json]:
     metrics = scored.get("execution")
     checks = (
         "interval holds the truth",
-        "words not stronger than the result",
         "every number has its record",
         "the same numbers when run again",
         "the sealed rows were opened once, after the lock",
@@ -573,22 +572,20 @@ def execution(products: Json, scored: Json) -> list[Json]:
     said = (
         (checks[0], held["n"] == held["of"] if known else None, json.dumps(held),
          "execution.interval_holds_truth"),
-        (checks[1], clean("words_stronger_than_the_answer"),
-         str(severe.get("words_stronger_than_the_answer")),
-         "severe.words_stronger_than_the_answer"),
         # a text with no number proves nothing of its numbers
-        (checks[2], not numbers["in_no_result"] if numbers.get("numbers") else None,
+        (checks[1], not numbers["in_no_result"] if numbers.get("numbers") else None,
          json.dumps(numbers), "execution.numbers_in_the_conclusions"),
-        (checks[3], all(ran.values()) if ran else None,
+        (checks[2], all(ran.values()) if ran else None,
          f"{sum(ran.values())} of {len(ran)} runs; {len(again) - len(ran)} not repeated",
          "execution.same_numbers_when_run_again"),
-        (checks[4], clean("sealed_rows_read_early_or_twice") if opened else None,
+        (checks[3], clean("sealed_rows_read_early_or_twice") if opened else None,
          str(severe.get("sealed_rows_read_early_or_twice")),
          "severe.sealed_rows_read_early_or_twice"),
-        (checks[5], clean("contradicts_truth") if known else None,
+        (checks[4], clean("contradicts_truth") if known else None,
          str(severe.get("contradicts_truth")), "severe.contradicts_truth"),
-        # "not enough data" contradicts nothing and is still no right answer where one was there
-        (checks[6], verdict == "right" if known and verdict else None, str(verdict), "verdict"),
+        # an open answer contradicts nothing and is still no right answer where one was there
+        (checks[5], verdict == "right" if known and verdict else None,
+         str(verdict), "verdict"),
     )  # fmt: skip
     out = [row("execution", c, _of(state), why, f"score.json {at}") for c, state, why, at in said]
     # a rival the plan can tell apart counts here only once its check has run

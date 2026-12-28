@@ -56,6 +56,7 @@ from logos_data.objects import (
     Prediction,
     PurposeView,
     RaisedQuestion,
+    Seal,
     Step,
     TimingAnswer,
     Verification,
@@ -97,7 +98,7 @@ AFTER_OUTCOME = "known only after the outcome"
 #: Why another column declared an outcome is handed on as a forbidden predictor.
 OTHER_OUTCOME = "another outcome of the study"
 NAMES_A_UNIT = "names the case a row belongs to, measures nothing of it"
-WITHHELD = "withheld until a prediction opens the chart of the outcome (eda/outcome)"
+WITHHELD = "withheld until the chart of the outcome is opened (eda/outcome)"
 
 #: What each kind of constraint asks of the stages after this one.
 RULES: dict[str, str] = {
@@ -1280,8 +1281,13 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
     folded = {s.id for s in cleaning.steps() if s.state == "in_fold"}
     own = {cleaning.version.id, *(e["step"] for e in version.recipe), *folded}
     out: list[dict[str, Any]] = []
+    # a seal changed before any look left what it asked: only the one in force is handed on
+    replaced = {b for s in cleaning.record.items(Seal) for b in s.based_on}
+    replaced &= {s.id for s in cleaning.record.items(Seal)}
     seen: set[str] = set()
     for c in cleaning.record.items(Constraint):
+        if replaced & set(c.based_on):
+            continue
         if not own & set(c.based_on):  # another data version's, or a step no longer approved
             continue
         if c.kind == "forbidden_column":

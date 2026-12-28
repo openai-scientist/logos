@@ -166,13 +166,19 @@ async def filed(
         return None
     if name in MAKERS:
         return await asyncio.to_thread(_made, name, made)
-    found, _, _, state = await _contents(app_state, workspace)
+    # the package these results name: a later Run in the same Workspace makes its own
+    at = made["overview"]["use"]["package"]
+    async with study_reads(app_state, workspace.id) as db:
+        package = at and await service.package_of(
+            db, workspace, lambda r: (r.object_id, r.version) == (at["object_id"], at["version"])
+        )
     if name == "research-package.zip":
-        # the assembled package as it was kept: none before it is assembled (``take_away``
-        # says how to assemble it)
-        if state.package is None:
-            return None
-        return await service.zipped(app_state.file_store, state.package)
+        # none before it is assembled (``take_away`` says how to assemble it)
+        return package and await service.zipped(app_state.file_store, package)
+    found, _, _, state = await _contents(app_state, workspace)
+    plan = made["overview"]["headline"].get("plan")
+    if plan and state.family is not None and plan != state.family.ref:
+        found = package and json.loads(package["files"]["contents.json"])
     if found is None:
         return None
     contents = result_files.json_bytes(found)

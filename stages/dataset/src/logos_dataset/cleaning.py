@@ -32,7 +32,7 @@ import copy
 import json
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -992,9 +992,11 @@ class Cleaning:
             "rows_moved": moved,
         }
 
-    def code_rows(self, step_id: str) -> dict[str, dict[str, Any]]:
-        """Where the cells a step empties sit (``impact.code_rows``), without running the checks."""
+    def code_rows(self, step_id: str, without: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
+        """Where the cells a step empties sit (``impact.code_rows``), without running the checks,
+        nor reading the columns of ``without``."""
         before, after = self._frames(self.step(step_id))
+        before = before.drop(columns=[c for c in without if c in before.columns])
         return code_rows(before, after, self.protected, self.p)
 
     def _blind(self) -> dict[str, Any]:
@@ -1109,7 +1111,9 @@ class Cleaning:
         if not columns and not lost and before.index.equals(after.index):
             # said with why: a live agent read the bare fact as "the table cannot be sorted", asked
             # the researcher about it and handed on a sorted table as unsorted
-            done = [f"{s.id} ({s.reason})" for s in self._steps if s.state == "approved"]
+            # (the reason of a step of the catalogue may hold cells of its column)
+            done = [f"{s.id} ({s.reason if s.kind == CODE else s.kind})"
+                    for s in self._steps if s.state == "approved"]  # fmt: skip
             raise StepRefused(
                 "code_changes_nothing",
                 "the code changes no cell, drops no row and moves none: the table already is as "

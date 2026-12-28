@@ -5,11 +5,10 @@ What the detector finds, and nothing more is promised:
 - a cell holding an email address (`email` detector);
 - a cell holding a phone number: 9 to 15 digits, optionally starting with +, written with
   spaces, dots, dashes or brackets (`phone` detector);
-- every cell of a column whose header names a person (`name`, `full_name`, `first_name`,
-  `last_name`, `ho_ten`, ...) or a personal identifier (`ssn`, `passport`, `cccd`, `cmnd`,
-  `national_id`, `student_id`, `patient_id`, `user_id`, ...) (`name_column`, `id_column`).
+- every cell of a column named personal (`personal_columns`): the assistant reads the column names
+  and says which, and a person confirms or changes it.
 
-Names and identifiers written in a column with some other header are not detected.
+Names and identifiers in a column nobody has named are not detected.
 """
 
 import asyncio
@@ -43,12 +42,6 @@ _EMAIL = re.compile(r"[^\s@,;<>]+@[^\s@,;<>]+\.[A-Za-z]{2,}")
 _PHONE = re.compile(r"\+?[\d\s().-]{9,24}")
 #: a measurement written with its decimals (23.7185714285714) has as many digits as a phone number
 _DECIMAL = re.compile(r"[+-]?(?:0|[1-9]\d*)\.\d+")
-_NAME_TOKENS = frozenset({"name", "fullname", "firstname", "lastname", "surname", "hoten"})
-_ID_TOKENS = frozenset({"ssn", "passport", "cccd", "cmnd", "nationalid", "taxid"})
-# `<who>_id` names a person; a bare `id` or `run_id` does not.
-_PERSON_TOKENS = frozenset(
-    {"student", "patient", "user", "customer", "employee", "person", "member", "citizen"}
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,20 +49,6 @@ class Preview:
     columns: list[str]
     rows: list[list[str]]
     masked_cells: int
-
-
-def _tokens(header: str) -> list[str]:
-    return [t for t in re.split(r"[^a-z0-9]+", header.lower()) if t]
-
-
-def guess_personal_column(header: str) -> bool:
-    tokens = _tokens(header)
-    joined = "".join(tokens)
-    if joined in _NAME_TOKENS or "name" in tokens or joined in _ID_TOKENS:
-        return True
-    if set(tokens) & _ID_TOKENS:
-        return True
-    return len(tokens) >= 2 and tokens[-1] == "id" and tokens[-2] in _PERSON_TOKENS
 
 
 def _personal_value(value: str) -> bool:
@@ -95,17 +74,17 @@ def personal_values(columns: list[str], rows: list[list[str]]) -> list[str]:
 
 
 def is_masked_value(name: str, value: str, decided: dict[str, bool]) -> bool:
-    """Use the same explicit decisions and detectors for previews and aggregates."""
-    personal = decided.get(name, guess_personal_column(name))
-    cleared = name in decided and not decided[name]
-    return bool(value) and (personal or (not cleared and _personal_value(value)))
+    """Whether the preview hides ``value``: its column was named personal, or nobody cleared the
+    column and the value reads as personal."""
+    named = decided.get(name)
+    return bool(value) and (_personal_value(value) if named is None else named)
 
 
 def mask(
     columns: list[str], rows: list[list[str]], decided: dict[str, bool] | None = None
 ) -> Preview:
     """Hide personal data. A column somebody decided on follows that decision for every cell;
-    any other column is judged from its header and its cells."""
+    any other column is judged from its cells."""
     decided = decided or {}
     masked = 0
     out: list[list[str]] = []

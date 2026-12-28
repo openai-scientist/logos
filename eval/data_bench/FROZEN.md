@@ -7,7 +7,7 @@ artifact after any system ran on it starts a new series and is recorded under "C
 - answers.mvp.json: sha256 `1a6b71b658713f4c3c1ba41d7cbd22b717a136fdeffb6be86e9f9127bda37147`
 - planted/answers.json: sha256 `66a3f2f952112989c05959935778d8b4641c9434386cfb03a4ef1c54f3934eb7`
 - clean twins: sha256 `0e0ba9105f59f3dcb3ba7ac43bcf383307d018a55058b132c31f8161fcfa1eae`
-- mapping: sha256 `fe661bdb8968ddb407a23032fbc1d2f83374ae1b748729f655b909ddc38bba7b`
+- mapping: sha256 `f5091294a304751284d181022d7a77ed334fcc8e4ad427ebba78da72b97c2ef5`
 - ydata floor: sha256 `7869a3c9c5a76144c25c44fd3d05f3aa184c512ad689ea8159dc529c1d74c10b`
 
 ## What each artifact is
@@ -67,3 +67,6 @@ artifact after any system ran on it starts a new series and is recorded under "C
 - 2026-12-26: `wine/scale_spread` left the key with its rule. The platform gives no verdict on
   how far apart the ranges of columns lie since it shows them as numbers, and no stored result
   names the item. 30 items remain.
+- 2026-12-26: `range_spread` left the topics of `eval/topics.json` for the same reason: a must_find
+  of wine, wine_quality, bcw_diag and airfoil, a should_find of german. `mapping.py` lost its rule;
+  no stored result was scored on it (`quality.py` never had a rule to read it).

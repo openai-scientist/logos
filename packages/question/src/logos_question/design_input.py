@@ -9,6 +9,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from logos_data.objects import TOO_LATE
 from logos_question.families import EXPOSURE_ROLES, OUTCOME_ROLES, compared
 from logos_question.feasibility import NEW_DATA
 from logos_question.handoff import KNOWN_AFTER, read_snapshot
@@ -176,8 +177,7 @@ def _adjust(model: dict[str, Any], columns: list[str], fields: dict[str, Any]) -
     said |= {*(model.get("mediators") or []), *(model.get("colliders") or [])}
     known = {c.get("name"): c.get("measured")
              for c in (fields.get("data") or {}).get("dictionary") or []}  # fmt: skip
-    late = ("after_time_zero", "at_outcome")
-    added = [c for c in columns if c not in said and c in known and known[c] not in late]
+    added = [c for c in columns if c not in said and c in known and known[c] not in TOO_LATE]
     if added:
         model["confounders"] = [
             *(model.get("confounders") or []),
@@ -216,6 +216,7 @@ def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
         "level": "exploratory"
         if h.get("look") == "after" or h.get("confirm_on") == NEW_DATA
         else "confirmatory",
+        "ceiling": "explore" if q.get("ceiling") == "explore" else None,
         "confirm_on": h.get("confirm_on") or None,
         "outcome": ", ".join(outcome) or None,
         "population": q.get("population") or None,

@@ -34,7 +34,7 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import ORIGIN, Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS
-from tests.integration.workspace.helpers import RAW_VALUE, records, study, workspace
+from tests.integration.workspace.helpers import RAW_VALUE, read_names, records, study, workspace
 
 SCORES = (
     b"id,score,city\n"
@@ -504,6 +504,7 @@ async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_old
     async with harness.client() as client:
         s = await study(harness, client)
         dataset = await _upload(client, s, SCORES, "Scores")
+        await read_names(client, s, dataset["id"])
         intake = await _intake(client, s, dataset)
         first_ws = await _opened(client, s, intake["id"], "prepare_for_others", name="First")
         revision = await _step(
@@ -932,6 +933,7 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
             "parent_withdrawn",
             "verify_critique",  # no independent model is set here
             "level_held_back",  # the conditions the version does not meet for the next level
+            "personal_columns_unread",
         }
         assert label["claim_level"] == "exploratory"
 

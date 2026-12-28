@@ -164,17 +164,28 @@ async def _shown(app_state, workspace_id, ref: str) -> list[tuple[list[Any], Any
     ]  # fmt: skip
 
 
+#: the records that hold a person's own words
+WORDS = ("turn.started", "user.message.queued", "ask.resolved", "approval.decided")
+
+
 async def persons_words(app_state, workspace_id) -> list[str]:
     """The researcher's own words in the whole study: what they wrote, answered and refused."""
     async with study_reads(app_state, workspace_id) as db:
         study = select(Workspace.project_id).where(Workspace.id == workspace_id)
         rows = await db.scalars(
-            select(StudyRecord.payload).where(
+            select(StudyRecord.payload)
+            .where(
                 StudyRecord.study_id == study.scalar_subquery(),
-                StudyRecord.kind.in_(("turn.started", "ask.resolved", "approval.decided")),
+                StudyRecord.kind.in_(WORDS),
             )
+            .order_by(StudyRecord.created_at)
         )
-        return [str(p[k]) for p in rows for k in ("said", "answer", "reason") if p.get(k)]
+        return [str(p[k]) for p in rows for k in ("said", "text", "answer", "reason") if p.get(k)]
+
+
+async def latest_words(app_state, workspace_id) -> list[str]:
+    """The last of them, oldest first, for the assistant to see what they asked for elsewhere."""
+    return [x[:500] for x in (await persons_words(app_state, workspace_id))[-20:]]
 
 
 def numbers_not_given(says: str, *found: Any) -> list[str]:

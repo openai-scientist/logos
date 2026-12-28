@@ -15,11 +15,11 @@ Which column charts are shown follows the findings that name each column; the ot
 ``more``. Every chart but those of the outcome reads the columns other than the outcome on every
 row, and never the outcome.
 
-A chart of the outcome opens only through the seal's gate: there is a seal decision, the
-researcher has stated a prediction first (recorded as a ``Prediction``), and the read is a
-``Look`` based on both. The chart then shows each column's relation with the outcome against the
-noise bar of shuffles and is labelled exploratory, not tested. A lineup hides the real chart among
-copies drawn with the outcome shuffled; the researcher's pick is recorded."""
+A chart of the outcome opens only through the seal's gate: there is a seal decision, and the
+read is a ``Look`` based on it and on what was predicted (a ``Prediction``, which says when none
+was stated: nobody is asked for one). The chart then shows each column's relation with the outcome
+against the noise bar of shuffles and is labelled exploratory, not tested. A lineup hides the real
+chart among copies drawn with the outcome shuffled; the pick of the researcher is recorded."""
 
 from __future__ import annotations
 
@@ -1044,17 +1044,14 @@ def _time_and_groups(
 
 def _gated(view: View) -> Item:
     title = f"How each column relates to {view.outcome}"
-    see = (
-        f"Hidden until a prediction is stated: say first which columns you expect to relate to "
-        f"{view.outcome}."
-    )
+    see = f"Not opened yet: opening it is a recorded look at {view.outcome}."
     why = (
-        "A chart of the outcome seen before a prediction turns every pattern into a finding; "
-        "stating the prediction first keeps what was expected apart from what was found."
+        "A pattern seen here is a lead, not a finding. Which columns were expected to relate can "
+        "be said first; the chart says when nobody did."
     )
     detail = (
         "Opens only after the seal decision, on the exploration part, as a look recorded in the "
-        "study record together with the prediction; drawn with the noise bar of shuffles."
+        "study record; drawn with the noise bar of shuffles."
     )
     return Item(
         "outcome",
@@ -1116,7 +1113,7 @@ def story(
         items += got
         if layer == "outcome":
             state = "gated" if got else "not_applicable"
-            reason = "a prediction is asked before the chart" if got else "no outcome is named"
+            reason = "opening it is a recorded look" if got else "no outcome is named"
         elif got:
             state, reason = "shown", f"{len(got)} chart{'' if len(got) == 1 else 's'}"
         elif held.get(layer):

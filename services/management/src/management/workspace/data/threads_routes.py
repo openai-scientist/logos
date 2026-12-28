@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.personal_columns import NOT_SENT_AGAIN, read_with
 from management.db.session import get_db
 from management.workspace.data import formulator, threads
 from management.workspace.data.lifecycle import opening
@@ -145,12 +146,18 @@ async def ask_in_thread(
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
     model = await formulator.model(db, request.app.state)
-    read = await _run(
-        request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed)
-    )
-    before = None if parent is None else (parent.dialog, parent.rows or [])
+    read, personal = await _run(
+        request, workspace, principal,
+        lambda r: (formulator.table(r, allow_unsealed=unsealed, without=r.personal), r.personal),
+    )  # fmt: skip
+    again = parent is not None and personal.may_go_again(parent.table_columns)
+    before = (parent.dialog, parent.rows or []) if again else None
     answer = await formulator.ask(request.app.state, model, read, body.question, before)
-    step = threads.keep(thread, answer, body.question, parent, principal.user.id)
+    if parent is not None and not again:
+        said = (NOT_SENT_AGAIN, answer.get("message"))
+        answer["message"] = " ".join(m for m in said if m)
+    columns = read_with(read.columns, parent.table_columns) if again else read.columns
+    step = threads.keep(thread, answer, body.question, parent, principal.user.id, columns)
     db.add(step)
     await db.commit()
     return ok(threads.step_item(step))

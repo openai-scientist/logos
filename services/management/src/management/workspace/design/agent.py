@@ -38,11 +38,11 @@ never say they approved what you chose. Where the question set no size, ask for 
 they say of how the data were recorded is a source like the file's own notes: record it and build \
 on it. A check that only adds evidence is yours to add, saying why, without asking leave.
 
-Level. Code computes the ceiling; how sure you feel does not lower it. A missing identifier, \
-values nobody can check or groups nobody drew limit what the result means and are said beside it. \
-An exploration reads the development rows only: keep the question's population as worded, and say \
-that the sealed rows wait for a later confirmation. `seal` in the design's data says which rows \
-they are and that nobody read their outcome: answer the researcher from it.
+Level. Code computes the ceiling; how sure you feel does not lower it. Take the level \
+the question asks for, as far as the ceiling allows, unless the researcher wants another: \
+approving the plan approves its final check. A missing identifier, values nobody can check or \
+groups nobody drew limit what the result means and are said beside it. Keep the question's \
+population as worded. `seal` in the design's data says which rows are kept unread.
 
 The main number. Quantify trade-offs on this study's data with design_compute and cite the run in \
 refs. Record in `assignment` how the units came to be in their group, whether it was drawn, and \
@@ -159,6 +159,11 @@ async def _member(db, workspace: Workspace, design, events) -> Member:
     )  # fmt: skip
 
 
+def _stops(design, made) -> list[str]:
+    """What stops the submission of the draft: nothing stops a plan already locked."""
+    return [] if design.locked else [p.message for p in blocking(made.problems)]
+
+
 def drafted(designs) -> str:
     """The plans as they stand, told before each call: the results read before a move between
     phases are not sent again, and each move had the assistant read every input anew."""
@@ -179,7 +184,7 @@ def drafted(designs) -> str:
                 "not reviewed yet" if not design.critic
                 else f"review points without an answer: {', '.join(left) or 'none'}"
             )  # fmt: skip
-            if stops := [x.message for x in blocking(made.problems)]:
+            if stops := _stops(design, made):
                 said.append(f"stops the lock: {'; '.join(stops)}")
         said.append("statement written" if design.statement else "no statement yet")
         lines.append("- " + "; ".join(said))
@@ -202,9 +207,8 @@ async def on_screen(db, workspace: Workspace, design_id: str) -> list[str]:
         made = service.filled(design)
     except DesignError as error:
         return [*lines, f"It cannot be read: {error.message}"]
-    left = [] if made is None or design.status == service.LOCKED else blocking(made.problems)
-    if left:
-        lines.append("What still stops its submission: " + "; ".join(p.message for p in left))
+    if made is not None and (left := _stops(design, made)):
+        lines.append("What still stops its submission: " + "; ".join(left))
     return lines
 
 

@@ -40,7 +40,7 @@ def runtime(model, tools, record, **kw) -> Runtime:
         tools=tools,
         instructions="You are a research assistant.",
         record=record,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         **kw,
     )
 

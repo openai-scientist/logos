@@ -8,28 +8,31 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_dataset.combine import CombineRefused, Part, combine
 from logos_dataset.facts import FACTS, Facts
 from logos_dataset.layers import frame_sha256
 from logos_dataset.rebuild import table_bytes, table_from_bytes
+from logos_dataset.seal import NotSealed, PartGate, SealBroken
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.intake import INTAKE_TABLE, IntakeBroken, load_intake
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore
+from management.workspace.exposure import RECIPE
 from management.workspace.models import StudyRecord
+from management.workspace.opened import may_be_read, sealed_by
 
 #: The file name a table is handed to the data core under: its extension picks the reader.
 TABLE_NAME = "table.parquet"
 TABLE_FACT = "dataset_table"
-#: The object a data Workspace's recipe is, one version per revision (``lifecycle``).
-RECIPE = "recipe"
 #: The roles of the files that make a research line's table with its primary one.
 COMBINED = ("stack", "lookup")
 
@@ -91,6 +94,48 @@ async def parent_table(db: AsyncSession, store: FileStore, version: DatasetVersi
             )
         return table
     raise ParentUnreadable("parent_unreadable", "a raw file is no parent of a revision")
+
+
+async def exploration_rows(
+    store: FileStore, version: DatasetVersion, contract: Mapping[str, Any], frame: pd.DataFrame
+) -> pd.DataFrame:
+    """The rows of a published version its seal leaves open, every row without one. A seal whose
+    part cannot be told is a refusal, never every row."""
+    if sealed_by(version, contract) is None:
+        return frame
+    part = (version.source_details or {}).get("seal_part")
+    try:
+        raw = await _file(store, part["storage_key"]) if part else b""
+    except FileNotFoundError:
+        raw = b""
+    except Exception as error:  # noqa: BLE001 - each store fails its own way
+        raise ParentUnreadable(
+            "publication_store", "The file that says which rows are kept aside cannot be read now: "
+            "try again",
+        ) from error  # fmt: skip
+    if part and hashlib.sha256(raw).hexdigest() == part["sha256"]:
+        try:
+            mask = (await run_in_threadpool(table_from_bytes, raw))["confirmation"].to_numpy()
+            return PartGate(frame, mask, part).exploration()
+        except (NotSealed, SealBroken, ValueError, KeyError):
+            pass
+    raise ParentUnreadable(
+        "publication_seal",
+        "Which rows of this version are kept aside cannot be told: publish the data again, or seal "
+        "its intake in a new Data Workspace",
+    )
+
+
+async def rows_now(
+    db: AsyncSession, store: FileStore, project_id: UUID, version: DatasetVersion,
+    contract: Mapping[str, Any], frame: pd.DataFrame,
+) -> pd.DataFrame:  # fmt: skip
+    """The rows of a published version anybody may read now: ``frame`` itself without a seal, or
+    once the rows kept aside ``may_be_read``."""
+    part = (version.source_details or {}).get("seal_part")
+    if part and await may_be_read(db, project_id, str(part["seal_id"])):
+        return frame
+    return await exploration_rows(store, version, contract, frame)
 
 
 async def cached_parent(app_state, db: AsyncSession, version: DatasetVersion | None) -> bytes:

@@ -1044,7 +1044,8 @@ def fill(
         question, data, decisions, features, adjust_for, all_forks, sci["subgroups"], s
     )
     received = parts.received(
-        question, decisions, rivals_found, level, level_asked=level_asked, level_by=level_by
+        question, decisions, rivals_found, level, level_asked=level_asked, level_by=level_by,
+        standard=s,
     )
     protocol = Protocol(
         standard=s.id,
@@ -1210,7 +1211,7 @@ def _power_rules(analysis: Analysis, family: FamilyPlan | None, s: Standard) -> 
     rules = s.data["diagnosis"]
     return {
         "alpha": float(s.alpha if family is None or family.alpha is None else family.alpha),
-        "target": float(rules["power_target"]),
+        "target": s.power_target,
         "margins": [float(m) for m in rules["margins"]],
         "comparisons": analysis.comparisons,
         "multiplicity": analysis.multiplicity,

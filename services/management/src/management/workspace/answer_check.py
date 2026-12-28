@@ -22,8 +22,6 @@ from typing import Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
 from logos_agent import (
-    CellDisclosure,
-    OpenDisclosure,
     Refused,
     Result,
     Role,
@@ -50,6 +48,7 @@ from management.workspace.record import (
     caused_by,
     study_reads,
     study_writes,
+    work_of,
 )
 
 logger = logging.getLogger(__name__)
@@ -109,7 +108,6 @@ async def check(
     None with no independent critic: the record says the answer was not checked."""
     from management.workspace.configuration import critic_of
     from management.workspace.turns import (
-        OPEN,
         StudyRecordPort,
         WorkspaceContext,
         budget_of,
@@ -131,6 +129,7 @@ async def check(
         app_state=context.app_state, workspace_id=context.workspace_id,
         study_id=context.study_id, kind=context.kind, user_id=context.user_id,
         role=str(Role.CRITIC), model=name, scope=context.scope,
+        min_cell=context.min_cell,
     )  # fmt: skip
     actor = Actor("agent", context.user_id, f"critic:{name}")
     concluded: dict[str, Any] = {}
@@ -178,7 +177,7 @@ async def check(
         tools=[*checker.tools(mine, actor), critic_conclude],
         instructions=checker.instructions(),
         record=port,
-        disclosure=OpenDisclosure() if context.scope == OPEN else CellDisclosure(),
+        disclosure=mine.disclosure,
         role=Role.CRITIC,
         name="critic",
         model_settings=critic.settings,
@@ -237,7 +236,7 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
             found = await check(
                 context, checker, question=question, answer=answer, seen=seen, check_id=check_id
             )
-        except Exception as error:  # the message may quote data: only its type is kept
+        except (Exception, asyncio.CancelledError) as error:  # its message may quote data
             logger.warning("answer check failed: %s", type(error).__name__)
             await _note(
                 context, ANSWER_CHECK_FAILED,
@@ -252,7 +251,7 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
         with caused_by(found.pop("finished", None)):
             await _ended(context, question, check_id, found)
 
-    task = asyncio.create_task(work())
+    task = asyncio.create_task(work(), name=work_of(context.workspace_id))
     tasks = checks_of(context.app_state)
     tasks.add(task)
     task.add_done_callback(tasks.discard)

@@ -940,10 +940,8 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
             min_cell = kinds.kind_of(source.kind).min_cell
             if min_cell is None:
                 raise Refused(NOT_DATA)
-            policy = sandbox.disclosure(
-                await min_cell(context.app_state, db, source.id),
-                open_=await scope_of(db, source) == OPEN,
-            )
+            least = await min_cell(context.app_state, db, source.id)
+            open_ = await scope_of(db, source) == OPEN
         rows = kinds.kind_of(source.kind).rows
         if rows is None:
             raise Refused(NOT_DATA)
@@ -969,12 +967,14 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
             read = [c for c in dict.fromkeys([*looked, *read]) if c not in outcomes]
         whole = f"{earlier}\n{code}" if earlier else code
         given = await rows(context.app_state, source.id, clean, read, comparisons, actor)
+        open_ = open_ and not given["limited"]
+        policy = sandbox.disclosure(least, open_=open_)
         tables = {"exploration.parquet": hashlib.sha256(given["table"]).hexdigest()}
         before = next(
             (r for r in held.items(Run) if r.command == whole and r.tables == tables
              and r.execution_status == "succeeded"), None,
         )  # fmt: skip
-        if before is not None:
+        if before is not None and not given["limited"]:
             return Result({"run_id": before.id, "output": before.output,
                            "note": "already ran: this is the result of the same code"})  # fmt: skip
         started = time.monotonic()

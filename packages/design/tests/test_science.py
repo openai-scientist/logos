@@ -13,7 +13,7 @@ from logos_design import check, fill
 from logos_design import diagnosis as diagnose
 from logos_design.fill import Aggregates
 from logos_design.inputs import DesignInput, prefilled, question_of, tightened
-from logos_design.model import Decisions
+from logos_design.model import Decisions, MissingPlan
 from logos_design.science import e_value
 
 
@@ -80,6 +80,39 @@ def test_a_comparison_of_models_fills_missing_values_inside_the_folds():
 def test_without_the_counts_the_missing_plan_waits():
     found = fill(bank_question(), bank_data(), bank_decisions())
     assert found.protocol.missing.primary == "pending"
+
+
+def test_blank_cells_nobody_counted_are_drawn_and_said_on_the_page_of_the_plan():
+    """Filled with the median, a column with 20% blank left a false effect in 95% of studies."""
+    from logos_design.brief import brief
+    from logos_design.critique import accepted_limits, critique
+
+    said = "Blank cells were not counted."
+    plan = _gpa(None).protocol
+    assert plan.adjust_for and check.blanks(plan) == {"impute": 20}
+    assert plan.missing.primary == "multiple_imputation"  # the one field recount reads too
+    found = critique(plan, "0" * 64, critic_items=[], answers={}, independent=False,
+                     model=None, ran=False)  # fmt: skip
+    assert next(i.verdict for i in found.items if i.id == "code:missing") == "limit"
+    limits = accepted_limits(found)
+    assert any(x.startswith(said) for x in limits)
+    page = brief(plan.model_copy(update={"critique": found, "limits": limits}))
+    assert said in str(page)
+
+
+def test_a_plan_locked_before_the_blanks_were_counted_keeps_the_median():
+    plan = _gpa(None).protocol
+    before = plan.model_copy(update={"missing": MissingPlan(primary="pending", primary_text="")})
+    assert check.blanks(before) == {"fill_covariates": True}
+
+
+def test_an_uncounted_prediction_still_says_its_blanks_are_filled_inside_the_folds():
+    from logos_design.critique import checklist
+
+    plan = fill(bank_question(), bank_data(), bank_decisions()).protocol
+    said = next(i for i in checklist(plan) if i.id == "code:missing")
+    assert said.verdict == "limit" and "imputed inside the folds" in said.text
+    assert "held equal" not in said.text
 
 
 # --- balance --------------------------------------------------------------------------------------

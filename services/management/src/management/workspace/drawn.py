@@ -49,3 +49,8 @@ def rows(made: dict[str, Any], key: str) -> list[dict[str, Any]]:
 def part(made: dict[str, Any], phase: str, key: str) -> Any:
     parts = next((p["parts"] for p in made["phases"] if p["key"] == phase), [])
     return next((x["data"] for x in parts if x["key"] == key), None)
+
+
+def one_level(answers: list[dict[str, Any]]) -> str | None:
+    """Each answer has its own level: one is said of the study only when it gives one answer."""
+    return answers[0]["level"] if len(answers) == 1 else None

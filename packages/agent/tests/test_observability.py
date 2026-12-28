@@ -38,7 +38,7 @@ def make(model, tools, record) -> Runtime:
         tools=tools,
         instructions="You are a research assistant.",
         record=record,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
     )
 
 

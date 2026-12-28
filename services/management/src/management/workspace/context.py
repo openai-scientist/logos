@@ -27,7 +27,7 @@ from logos_agent.context import ContextItem, ContextManifest, index_text
 from sqlalchemy import select
 
 from management.projects.models import ProjectFile
-from management.workspace import intake, objects
+from management.workspace import intake, objects, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import INPUT, append_record, study_reads, study_writes
 
@@ -191,16 +191,18 @@ async def _decided(db, workspace: Workspace) -> list[ContextItem]:
         StudyRecord.kind.in_(DECIDED),
     )
     if run is not None:
-        query = query.where(StudyRecord.seq > run.start_seq)
+        query = query.where(StudyRecord.seq > run.since)
     rows = list(await db.scalars(query.order_by(StudyRecord.seq.asc())))
     if not rows:
         return []
+    began = run.began if run is not None else 0
     return [
         ContextItem(
             id=f"{RECORD}{r.seq}",
             source="limitation" if r.kind == "claim.lowered" else "decision",
             title=str((r.payload or {}).get("summary") or r.kind),
             status="provided",
+            reason=runs.EARLIER_DATA if r.seq < began else "",
             how="read_input",
             provenance={"seq": str(r.seq), "kind": r.kind},
         )
@@ -313,13 +315,16 @@ async def _decision(context, item_id: str) -> Result:
             select(StudyRecord).where(
                 StudyRecord.workspace_id == context.workspace_id, StudyRecord.seq == seq,
                 StudyRecord.kind.in_(DECIDED),
-                StudyRecord.seq > (run.start_seq if run is not None else 0),
+                StudyRecord.seq > (run.since if run is not None else 0),
             )
         )  # fmt: skip
     if row is None:
         raise Refused(f"no decision {item_id!r}: read_input with no id lists them")
     payload = {k: v for k, v in (row.payload or {}).items() if v not in (None, "", [], {})}
-    return Result({"record": item_id, "kind": row.kind, "by": row.actor_label or row.actor_kind,
+    earlier = run is not None and row.seq < run.began
+    return Result({"record": item_id, "kind": row.kind,
+                   **({"said": runs.EARLIER_DATA} if earlier else {}),
+                   "by": row.actor_label or row.actor_kind,
                    "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
                    **payload})  # fmt: skip
 

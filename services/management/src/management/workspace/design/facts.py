@@ -29,7 +29,6 @@ from fastapi.concurrency import run_in_threadpool
 from logos_data.cells import is_class
 from logos_data.objects import Look
 from logos_dataset.dictionary import confirmed_roles
-from logos_dataset.seal import NotSealed, PartGate, SealBroken
 from logos_design import ceiling, inputs
 from logos_design.model import (
     ColumnFact,
@@ -45,18 +44,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.datasets.governance import ensure_publication_use
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace import objects, products
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.lifecycle import published_from_recipe, recipe_id, replacement
-from management.workspace.data.tables import ParentUnreadable, parent_table
-from management.workspace.data_use import IN_USE, require_usable, use_of
+from management.workspace.data.tables import ParentUnreadable, exploration_rows, parent_table
+from management.workspace.data_use import IN_USE, require_usable, usable, use_of
 from management.workspace.design.service import UNIT_DOUBT
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.opened import rows_opened
+from management.workspace.opened import Reads, rows_opened
 from management.workspace.record import Actor
 
 COMPUTE_LOOK = "design.look"
@@ -432,16 +430,14 @@ async def published_input(
         version_id = UUID(spec.clean_version_id)
     except ValueError as error:
         raise _input_mismatch("Give the version_id design_inputs shows") from error
-    version = require_usable(await db.get(PlatformVersion, version_id), "design")
+    version = await usable(db, project_id, version_id, "design")
     details = version.source_details or {}
     if (
-        version.kind != "published"
-        or details.get("workspace_id") != str(workspace_id)
+        details.get("workspace_id") != str(workspace_id)
         or version.sha256 != spec.sha256
         or version.row_count != spec.rows
     ):
         raise _input_mismatch("Take the version, its hash and its rows from design_inputs")
-    await ensure_publication_use(db, project_id, version)
     row = await db.scalar(
         select(StudyRecord)
         .where(
@@ -532,51 +528,39 @@ async def published_input(
 
 
 async def _publication_rows(app_state, db, version, document):
-    """Read a verified publication and its exploration part. An untraceable seal blocks reading."""
+    """Read a verified publication and its exploration part."""
     table = await parent_table(db, app_state.file_store, version)
     if hashlib.sha256(table).hexdigest() != version.sha256:
         raise ParentUnreadable("publication_hash", "The published file changed: publish it again")
     frame = await run_in_threadpool(pd.read_parquet, io.BytesIO(table))
-    part = (version.source_details or {}).get("seal_part")
-    if part is None and not any(c["kind"] == "sealed_part" for c in document["constraints"]):
-        return frame, frame
-    if part and await app_state.file_store.exists(part["storage_key"]):
-        raw = b"".join([chunk async for chunk in app_state.file_store.open(part["storage_key"])])
-        if hashlib.sha256(raw).hexdigest() == part["sha256"]:
-            try:
-                mask = await run_in_threadpool(pd.read_parquet, io.BytesIO(raw))
-                explore = PartGate(frame, mask["confirmation"].to_numpy(), part).exploration()
-                return frame, explore
-            except (NotSealed, SealBroken, ValueError, KeyError):
-                pass
-    raise ParentUnreadable("publication_seal", "The seal cannot be checked: publish the data again")
+    return frame, await exploration_rows(app_state.file_store, version, document, frame)
 
 
 async def publication_rows(app_state, db, data: DataFacts):
     """Read the same bytes and split as the design input, after rechecking current data-use
     rights."""
-    version = await db.get(PlatformVersion, UUID(data.publication_id))
-    details = version.source_details or {} if version is not None else {}
-    if (
-        version is None
-        or version.kind != "published"
-        or use_of(version) == "withdrawn"
-        or version.sha256 != data.clean_sha256
-        or details.get("workspace_id") != data.workspace_id
-    ):
-        raise ParentUnreadable(
-            "publication_unavailable", "This data was withdrawn or replaced: choose the newest"
-        )
     source = await db.get(Workspace, UUID(data.workspace_id))
     if source is None:
         raise ParentUnreadable(
             "publication_unavailable", "Its Data Workspace is gone: choose other data"
         )
-    await ensure_publication_use(db, source.project_id, version)
+    try:
+        version = await usable(
+            db, source.project_id, data.publication_id, "design", data.clean_sha256
+        )
+    except APIError as error:
+        if error.code == "DATA_USE_DENIED":
+            raise
+        raise ParentUnreadable("publication_unavailable", error.message) from error
+    details = version.source_details or {}
+    if details.get("workspace_id") != data.workspace_id:
+        raise ParentUnreadable("publication_unavailable", "The pinned publication cannot be read")
     return await _publication_rows(app_state, db, version, details["research_contract"])
 
 
-async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFacts) -> DataFacts:
+async def with_current_exposure(
+    db: AsyncSession, project_id: UUID, data: DataFacts, reads: Reads | None = None
+) -> DataFacts:
     """Read downstream exploration looks and the current seal state for the pinned data."""
     if data.sealed is not None and not data.sealed.spent and _seen(data.looks):
         # pinned before the Workspace path counted a look that read every row
@@ -604,7 +588,7 @@ async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFa
     if data.sealed.spent and any(x.part == "sealed" and not x.columns for x in data.looks):
         return data
     # by an Explore confirmation or an Execution family, under this split or another one
-    opened = await rows_opened(db, project_id, data.sealed.id)
+    opened = await rows_opened(db, project_id, data.sealed.id, data.outcome, reads)
     if opened is None:
         return data
     return data.model_copy(
@@ -612,7 +596,9 @@ async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFa
             "sealed": data.sealed.model_copy(update={"spent": True}),
             "looks": [
                 *data.looks,
-                LookFact(columns=[], part="sealed", check=opened.text or None),
+                LookFact(
+                    columns=[], part="sealed", check=None if opened.same_split else opened.text
+                ),  # fmt: skip
             ],
         }
     )
@@ -622,24 +608,21 @@ async def lock_publication(db: AsyncSession, project_id: UUID, data: DataFacts) 
     """Serialize a plan decision with withdrawal, replacement and unsealing of its publication."""
     if data.publication_id is None:
         return
-    version = await db.get(
-        PlatformVersion, UUID(data.publication_id), with_for_update=True, populate_existing=True
-    )
-    if require_usable(version, "design").sha256 != data.clean_sha256:
-        raise APIError(
-            409, "PRODUCT_INTEGRITY",
-            "The data this plan reads no longer matches its hash: use the newest data for the plan",
-        )  # fmt: skip
-    await ensure_publication_use(db, project_id, version)
+    await usable(db, project_id, data.publication_id, "design", data.clean_sha256, lock=True)
 
 
-def _same_split(before: PlatformVersion, after: PlatformVersion) -> bool:
+def ensure_same_split(before: PlatformVersion, after: PlatformVersion) -> None:
     """Whether both versions split their rows by one seal of the same source rows. The part of a
     row is followed from its source row, so no row looked at becomes a sealed one, whatever values
     were corrected and whichever rows were left out."""
     keys = ("seal_id", "source_exploration_digest", "source_confirmation_digest")
     old, new = ((v.source_details or {}).get("seal_part") or {} for v in (before, after))
-    return [old.get(k) for k in keys] == [new.get(k) for k in keys]
+    if [old.get(k) for k in keys] != [new.get(k) for k in keys]:
+        raise APIError(
+            409, "INPUT_DATA_STALE",
+            "The new version keeps other rows sealed, so this plan cannot move to it: go on with "
+            "the version it reads, or create a design on the new one.",
+        )  # fmt: skip
 
 
 def _moved(old: pd.Series, new: pd.Series) -> pd.Series:
@@ -725,6 +708,20 @@ async def _event(app_state, db, old: DataFacts, new: DataFacts) -> tuple[Any, An
     return old.outcome_kind, old.positive_class
 
 
+def seen_before(old: DataFacts, data: DataFacts) -> DataFacts:
+    """``data`` with what goes with the plan that read ``old``: what its question was handed on
+    with, and what was read. A look taken stays taken, and rows opened stay opened, whichever
+    version or question the plan goes on with."""
+    looks = [*data.looks, *(look for look in old.looks if look not in data.looks)]
+    opened = data.sealed is not None and old.sealed is not None and old.sealed.spent
+    return data.model_copy(update={
+        "looks": looks,
+        "limitations": [*(x for x in old.limitations if x.kind == "handoff_condition"),
+                        *data.limitations],
+        **({"sealed": data.sealed.model_copy(update={"spent": True})} if opened else {}),
+    })  # fmt: skip
+
+
 async def newer_publication(
     app_state: Any, db: AsyncSession, project_id: UUID, design
 ) -> DataFacts:
@@ -736,28 +733,22 @@ async def newer_publication(
     version = await db.get(PlatformVersion, UUID(old.publication_id))
     newer = await replacement(db, version) if version is not None else None
     if newer is None:
+        require_usable(version, "design")  # withdrawn: says so, and how to go on
         raise APIError(409, "INPUT_DATA_STALE", "Data published no version in place of this one.")
     spec = SimpleNamespace(
         clean_version_id=str(newer.id), sha256=newer.sha256, rows=newer.row_count, dictionary=[]
     )
     data = await published_input(db, app_state, project_id, UUID(old.workspace_id), spec)
-    if not _same_split(version, newer):
-        raise APIError(
-            409, "INPUT_DATA_STALE",
-            "The new version keeps other rows sealed, so this plan cannot move to it: go on with "
-            "the version it reads, or create a design on the new one.",
-        )  # fmt: skip
+    ensure_same_split(version, newer)
     if old.outcome is not None and data.column(old.outcome) is None:
         raise APIError(
             409, "INPUT_DATA_STALE",
             f"The new version has no column {old.outcome}, the outcome of this plan: go on with "
             "the version it reads.",
         )  # fmt: skip
-    made = await objects.creation(db, project_id, design.object_id, 1)
-    if made is not None and (doc := made.payload["data"].get("input")):
-        data = inputs.tightened(data, inputs.DesignInput.model_validate(doc))
+    if design.input:
+        data = inputs.tightened(data, inputs.DesignInput.model_validate(design.input))
     kind, event = await _event(app_state, db, old, data)
-    looks = [*data.looks, *(look for look in old.looks if look not in data.looks)]
     # the outcome Data declared stays out of a plan that is on another one (``with_outcome``)
     columns = [
         c.model_copy(update={"forbidden": True})
@@ -765,17 +756,14 @@ async def newer_publication(
         else c
         for c in data.columns
     ]
-    return data.model_copy(
+    return seen_before(old, data).model_copy(
         update={
             "columns": columns,
             "outcome": old.outcome,
             "outcome_kind": kind,
             "positive_class": event,
-            "looks": looks,
-            **({"sealed": data.sealed.model_copy(update={"spent": True})}
-               if data.sealed and old.sealed.spent else {}),
         }
-    )  # fmt: skip
+    )
 
 
 def with_outcome(data: DataFacts, outcome, *, declared_binary: bool = False) -> DataFacts:

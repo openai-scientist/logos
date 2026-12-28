@@ -51,6 +51,7 @@ def payload(model, names, reads, question, max_steps):
         "tables": [
             {"name": name, "table": base64.b64encode(read.parquet).decode()}
             for name, read in zip(names, reads, strict=True)
+            if read.columns
         ],
         "question": question,
         "max_steps": max_steps,
@@ -60,7 +61,7 @@ def payload(model, names, reads, question, max_steps):
     }
 
 
-async def run(state, step_id, request, frames, constraints, question):
+async def run(state, step_id, request, frames, constraints, question, note=None):
     charts, progress, report = [], [], None
     status, message = "error", "Report generation failed."
     error_stage = None
@@ -222,7 +223,7 @@ async def run(state, step_id, request, frames, constraints, question):
                 state.session_factory,
                 step_id,
                 status=status,
-                message=message,
+                message=note if status == "ok" else message,
                 report=report,
                 progress=progress,
             )

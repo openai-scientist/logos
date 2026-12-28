@@ -636,3 +636,14 @@ def test_a_column_that_only_marks_when_a_row_came_does_not_separate_within_a_blo
     real = _within_order(score, True, y, "binary", "yes", 20)
     assert marks["blocks"] == 5 and marks["median"] < 0.56
     assert real["median"] > 0.7
+
+
+def test_a_seal_changed_before_any_look_is_not_handed_on(tmp_path):
+    path = tmp_path / "table.csv"
+    _table().to_csv(path, index=False)
+    record = MemoryRecord()
+    for asked in ("by_group:0.2:age", "random:0.2", "random:0.3"):
+        seal = check(path, record, seal_text=asked, p=FAST).seal
+    handed = handoff.constraints(Cleaning(record, next(record.items(DatasetVersion)), p=FAST))
+    (kept,) = [c for c in handed if c["kind"] in ("sealed_part", "split_by_group")]
+    assert kept["value"] == seal.id and seal.fraction == 0.3

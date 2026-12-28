@@ -21,12 +21,13 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
+from logos_design.standard import ALPHA, CURRENT, alpha_of, exact, load
 from logos_execution.contents import earlier_studies
 from logos_execution.evidence import Evidence
-from logos_execution.forks import SAME_MODELS, agrees
+from logos_execution.forks import DISAGREE, SAME_MODELS, agrees, two_looks
 from logos_execution.measured import LEFT
 from logos_execution.sensitivity import Sensitivity
-from logos_execution.words import Scale, exact, verdict
+from logos_execution.words import Scale, verdict
 
 from management.workspace import drawn, guard, report, result_files, timeline
 from management.workspace.drawn import count as _count
@@ -91,8 +92,7 @@ NOT_FROM_RESULTS = frozenset({
     "exploration_results", "exploration_tables", "reviews",
 })  # fmt: skip
 PLURAL = {"holds": "hold", "does not hold": "do not hold"}
-#: the metrics where lower is better, and the ideal value of others
-LOWER = {"brier", "log_loss", "rmse", "mae", "mse", "mape"}
+#: the ideal value of the metrics that have one
 IDEAL = {"calibration_slope": 1.0, "calibration_intercept": 0.0}
 #: why rows leave the analysis, by step of the flow
 DROPPED = LEFT | {
@@ -291,10 +291,10 @@ def _effect(h: Held) -> dict[str, Any]:
             "design": r.get("design"), "part": r.get("part"), "metric": r.get("metric"),
             "compared": r.get("compared"), "reference": r.get("reference"),
             "estimate": r.get("estimate"), "low": low, "high": high,
-            "interval_level": 1 - r.get("alpha", 0.05) if both else None,
+            "interval_level": 1 - alpha_of(r) if both else None,
             "in_words": scale.result(r, sesoi)
             if both and r.get("estimate") is not None else None,
-            "size_that_matters": sesoi,
+            "size_that_matters": sesoi, "unit": scale.raw_unit,
             "better_side": "lower" if scale.lower_is_better else "higher",
             "margin_on_the_better_side": -sesoi if sesoi and scale.lower_is_better else sesoi,
             "conclusion": r.get("conclusion"), "rule_says": r.get("rule_says"),
@@ -810,9 +810,9 @@ def _explorations(h: Held) -> dict[str, Any]:
 
 def _exploration_results(h: Held) -> dict[str, Any]:
     rows = []
-    levels = {r.get("design"): r.get("alpha", 0.05) for r in h.results}
+    levels = {r.get("design"): alpha_of(r) for r in h.results}
     for a in h.explored.get("analyses") or []:
-        alpha = levels.get(a.get("design"), 0.05)
+        alpha = levels.get(a.get("design"), ALPHA)
         for item in a.get("items") or []:
             ev = item.get("evidence") or {}
             low, high = Evidence.model_validate(ev).interval(1 - alpha) if ev.get("se") \
@@ -870,7 +870,8 @@ def _sealed(h: Held) -> dict[str, Any]:
             "confirms_on_sealed_rows": sealed_run is not None,
             "sealed_rows": next((c.get("sealed_rows") for c in ran), held.get("rows")),
             "development_rows": next((c.get("development_rows") for c in ran), None),
-            "how_sealed": held.get("method"), "opened": seal is not None,
+            "how_sealed": held.get("method"), "opened": bool(h.found.get("how_opened")),
+            "read_here": seal is not None,
             "opened_at": (seal or {}).get("at"), "why_opened": (seal or {}).get("reason"),
             "opened_before": (seal or {}).get("opened_before"),
             "sealed_run": None if sealed_run is None else sealed_run.get("status"),
@@ -878,7 +879,7 @@ def _sealed(h: Held) -> dict[str, Any]:
                          if w.get("design") == d.get("design")],
         })  # fmt: skip
     return _analysis(
-        "sealed", "Were the sealed rows opened, when, by whom and why?", rows, {"kind": "table"},
+        "sealed", "Were the sealed rows opened, when and why?", rows, {"kind": "table"},
         "no locked design was handed on yet",
     )  # fmt: skip
 
@@ -894,6 +895,7 @@ def _development_and_sealed(h: Held) -> dict[str, Any]:
             f"{part}_low": r.get("low"),
             f"{part}_high": r.get("high"),
             f"{part}_conclusion": r.get("conclusion"),
+            f"{part}_answer": r.get("answer"),
         }
     rows = [x for x in by.values() if "sealed_estimate" in x]
     return _analysis(
@@ -1040,7 +1042,11 @@ def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]
                    _basis("answers", "level", member=a["member"])],
             figure=_shown("answers", member=a["member"]), ids=[a["member"], a["design"]],
         ))  # fmt: skip
+    checked = {f"{r['design']}/development/{r['result']}"
+               for r in made["development_and_sealed"]["rows"]}  # fmt: skip
     for r in made["effect"]["rows"]:
+        if r["result"] in checked:
+            continue  # one number leads: the final check's, where it ran
         where = {"result": r["result"]}
         fields = ["in_words", "estimate", "low", "high", "interval_level", "size_that_matters",
                   "margin_on_the_better_side"]  # fmt: skip
@@ -1051,7 +1057,7 @@ def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]
             f"{r['conclusion'] or 'no conclusion'} ({_level(r['level'])}).",
             hypothesis=r["hypothesis"], compared=r["compared"], reference=r["reference"],
             why=" ".join(x for x in (r.get("plan_says") or r.get("rule_says"),
-                                     "Read on the development rows only."
+                                     "Not yet checked on data it has not seen."
                                      if r["part"] == "development" else None) if x),
             level=r["level"], stands="a lead" if r["level"] != "confirmation" else "confirmed",
             basis=[_basis("effect", f, **where) for f in fields],
@@ -1129,25 +1135,34 @@ def _t_sensitivity(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, A
 def _t_sealed(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for r in made["sealed"]["rows"]:
-        if r["opened"] or not r["sealed_rows"]:
+        if r["read_here"] or not r["sealed_rows"]:
             continue
-        used = r["development_rows"]
+        used, how = r["development_rows"], h.found.get("how_opened")
         out.append(_takeaway(
             5 if r["level"] == "confirmation" else 4, "warning", "confirm", "limits",
-            f"The {r['sealed_rows']:,} sealed rows were never opened: every number here comes from "
-            + (f"the {used:,} development rows." if used else "the development rows."),
-            why="A result on rows already seen is a lead; only the sealed rows could confirm it.",
+            "Not yet checked on data it has not seen: every number here comes from "
+            + (f"the {used:,} rows used to find it." if used else "the rows used to find it.")
+            + (f" The rows kept aside are no longer all unseen{f' ({how})' if how else ''}."
+               if r["opened"] else ""),
+            why="Part of it may be chance in these rows, so it is a lead, not a confirmed result.",
             basis=[_basis("sealed", f, design=r["design"])
-                   for f in ("sealed_rows", "development_rows", "opened")],
+                   for f in ("development_rows", "opened", "read_here")],
             figure=_shown("sealed", design=r["design"]), ids=[r["design"]],
         ))  # fmt: skip
     for r in made["development_and_sealed"]["rows"]:
+        first, last = (tuple(r.get(f"{p}_{k}") for k in ("low", "high"))
+                       for p in ("development", "sealed"))  # fmt: skip
+        odd = None if None in (*first, *last) else two_looks(
+            first, r.get("development_answer"), last, r.get("sealed_answer"))  # fmt: skip
         out.append(_takeaway(
-            4, "finding", "confirm", "results",
-            f"On the sealed rows the result is {h.said(r['design'], r.get('sealed_estimate'))} "
+            5 if odd == DISAGREE else 4 if odd else 2, "warning" if odd else "finding",
+            "confirm", "results",
+            (f"{odd} " if odd else "")
+            + "On rows not used to find it the result is "
+            f"{h.said(r['design'], r.get('sealed_estimate'))} "
             f"({h.said(r['design'], r.get('sealed_low'))} to "
             f"{h.said(r['design'], r.get('sealed_high'))}, "
-            f"{r.get('sealed_conclusion')}); on the development rows it was "
+            f"{r.get('sealed_conclusion')}); the first look gave "
             f"{h.said(r['design'], r.get('development_estimate'))} "
             f"({r.get('development_conclusion')}).",
             basis=[_basis("development_and_sealed", f, design=r["design"], result=r["result"])
@@ -1166,6 +1181,8 @@ def _t_secondary(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any
     for design, part in sorted({(r["design"], r["part"]) for r in rows}, key=str):
         mine = [r for r in rows if r["design"] == design and r["part"] == part]
         base = {r["metric"]: r for r in mine if r.get("role") == "baseline"}
+        # a package written before it named the standard was made on the first one that ran
+        standard = load(h.by_design.get(design, {}).get("standard") or CURRENT)
         for role in ("compared", "rival"):
             for config in sorted({r["config"] for r in mine if r.get("role") == role}):
                 said, basis = [], []
@@ -1175,7 +1192,9 @@ def _t_secondary(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any
                     b = base.get(r["metric"])
                     at = {"design": design, "part": part, "metric": r["metric"], "analysis": "main"}
                     ideal = f", ideal {exact(r['ideal'])}" if r.get("ideal") is not None else ""
-                    name = r["metric"] + " (lower is better)" * (r["metric"] in LOWER)
+                    name = r["metric"] + " (lower is better)" * (
+                        not standard.higher_is_better(r["metric"])
+                    )
                     basis += [_basis("scores", f, config=config, **at)
                               for f in ("score", "ideal") if f == "score" or ideal]  # fmt: skip
                     if b is None or b["score"] is None:
@@ -1451,18 +1470,19 @@ def overview(h: Held) -> dict[str, Any]:
                  "in_words": a["in_words"], "level": a["level"], "results": a["results"],
                  "size_that_matters": a["size_that_matters"]}
                 for a in made["answers"]["rows"]]  # fmt: skip
-    # each answer has its own level: one is said of the study only when it gives one answer
-    level = answered[0]["level"] if len(answered) == 1 else None
+    level = drawn.one_level(answered)
     versions = (h.found.get("trace") or {}).get("data_versions") or []
     body = {
         "headline": {
             # one version for the whole family, or none can be named for a number
+            "plan": (h.found.get("trace") or {}).get("family"),
             "data_version": versions[0]["dataset_sha256"] if len(versions) == 1 else None,
             "data_versions_read": versions,
             "questions": [d.get("question") for d in h.designs],
             "answers": answered,
             "level": level,
-            "sealed_opened": h.found.get("seal") is not None,
+            "sealed_opened": bool(h.found.get("how_opened")),
+            "sealed_read_here": h.found.get("seal") is not None,
             "work": work,
         },
         "takeaways": takeaways,

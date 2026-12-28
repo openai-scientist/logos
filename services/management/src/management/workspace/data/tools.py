@@ -453,8 +453,11 @@ def data_toolkit(context) -> list[ToolSpec]:
             )  # fmt: skip
         asked = list(dict.fromkeys(finding_ids))
         options = await run(lambda r: service.treatment_options(r, asked))
+        hidden = await run(service.concealed)
         held = {f["id"]: f for f in shown}
-        keys = ("kind", "columns", "status", "reason", "counts")
+        # on a column of personal data: no reason, number or step, which may hold a cell
+        apart = {i for i in asked if hidden & set(held.get(core_id(i), {}).get("columns") or [])}
+        keys = ("kind", "columns", "status", "counts", "reason")
         if context.scope == OPEN:
             keys += ("statistics", "documented")
         return open_result(
@@ -462,12 +465,17 @@ def data_toolkit(context) -> list[ToolSpec]:
             {
                 "findings": {
                     i: {
-                        **{k: v for k in keys if (v := held.get(core_id(i), {}).get(k))},
+                        **{k: v for k in (keys[:4] if i in apart else keys)
+                           if (v := held.get(core_id(i), {}).get(k))},
                         "options": [
                             {
-                                "option": o["option"], "step": as_change(o["step"]),
+                                "option": o["option"],
+                                **({"step": as_change(o["step"])} if i not in apart else {}),
                                 "change": o["change"],
-                                **({"columns": o["columns"]} if context.scope == OPEN else {}),
+                                **(
+                                    {"columns": o["columns"]}
+                                    if context.scope == OPEN and i not in apart else {}
+                                ),
                             }
                             for o in options[i]
                         ],
@@ -499,27 +507,25 @@ def data_toolkit(context) -> list[ToolSpec]:
                 "state": "waits" if theirs or caller_of() == "critic" else "applied",
             }  # fmt: skip
         cited = {"findings": item.answers, "evidence": item.evidence}
-        if isinstance(change, Structure):
-            made = await run(
-                lambda r: service.propose_text_structure(
+        columns = [change.column] if isinstance(change, Structure) else []
+        columns = getattr(change, "columns", columns)
+
+        def propose(r) -> dict[str, Any]:
+            if isinstance(change, Structure):
+                return service.propose_text_structure(
                     r, who, column=change.column, kind=change.holds, spec=change.spec(),
                     evidence="; ".join(item.evidence), reason=item.reason,
-                )
-            )  # fmt: skip
-        elif isinstance(change, CodeStep):
-            made = await run(
-                lambda r: service.propose_code(
-                    r, who, code=change.code, reason=item.reason, outcome_free_evidence=True,
-                    **cited,
-                )
-            )  # fmt: skip
-        else:
-            made = await run(
-                lambda r: service.propose(
-                    r, who, kind=change.kind, columns=change.columns, params=_params(change),
-                    reason=item.reason, outcome_free_evidence=True, **cited,
-                )
-            )  # fmt: skip
+                )  # fmt: skip
+            asked = {"reason": item.reason, "outcome_free_evidence": True, **cited}
+            if isinstance(change, CodeStep):
+                return service.propose_code(r, who, code=change.code, **asked)
+            return service.propose(
+                r, who, kind=change.kind, columns=columns, params=_params(change), **asked
+            )
+
+        made = await run(
+            lambda r: service.by_an_assistant(r, change.kind, columns, lambda: propose(r))
+        )
         step_id = made["id"]
         out: dict[str, Any] = {"id": step_id, "kind": change.kind, "columns": made["columns"]}
         if effect := {k: n for k, n in (made.get("effect") or {}).items() if n}:
@@ -742,12 +748,16 @@ def data_toolkit(context) -> list[ToolSpec]:
         reason: str = "",
     ) -> Result:
         """Keep rows aside to confirm on, before anything reads the outcome: a pattern found and
-        confirmed on the same rows is confirmed by nothing. by_group with the group columns when
-        rows repeat a unit; tail_by_order (order column, or none for the file's order) or by_time
-        (time column) when a source says the rows follow time, since a random draw mixes the
-        periods (columns that change along the file may only be a sort); none
-        keeps no row aside, and every claim stays exploratory. ``fraction``: the share kept aside,
-        by default the Workspace's. It can be changed until the outcome is first read."""
+        confirmed on the same rows is confirmed by nothing. Whether and how many is your choice,
+        from the question and the size of the data, with ``reason``; never a question to the
+        researcher, and one who says they want it otherwise is followed. When study_record gives a
+        ``split_in_use``, take that one unless the question needs another: other rows would be
+        ones another study already read. by_group
+        with the group columns when rows repeat a unit; tail_by_order (order column, or none for
+        the file's order) or by_time (time column) when a source says the rows follow time, since
+        a random draw mixes the periods (columns that change along the file may only be a sort);
+        none keeps no row aside, and every claim stays exploratory. ``fraction``: the share kept
+        aside, by default the Workspace's. It can be changed until the outcome is first read."""
 
         def sealing(r):
             done = service.seal(r, method, fraction, list(columns or []))
@@ -794,7 +804,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         if await run(PLAN.current) == "verify":  # the report reads the analyses next: made now
             async with study_reads(context.app_state, context.workspace_id) as db:
                 workspace = await db.get(Workspace, context.workspace_id)
-            await reading.gathered(context.app_state, workspace, actor, wait=0)
+            await reading.gathered(context.app_state, workspace, actor, wait=0, withheld=True)
         return open_result(
             context,
             {
@@ -986,6 +996,12 @@ def data_toolkit(context) -> list[ToolSpec]:
 
     # ---- the outcome ---------------------------------------------------------------------------
 
+    async def outcome_shows() -> bool:
+        """Whether the values of the outcome may reach the model."""
+        if context.scope != OPEN:
+            return False
+        return await run(lambda r: service.cleaning(r).outcome not in service.concealed(r))
+
     async def chart_of(look: OutcomeChart) -> Result:
         if look.prediction.strip() and not await answered(
             context.app_state, context.workspace_id, look.prediction
@@ -1002,13 +1018,13 @@ def data_toolkit(context) -> list[ToolSpec]:
                   "prediction": view["prediction"]["id"]},
         )  # fmt: skip
         out: dict[str, Any] = {"above_noise": view["above_noise"]}
-        if context.scope == OPEN:
+        if await outcome_shows():
             out["columns"] = view["item"]["spec"].get("data", {}).get("values")
         return open_result(context, out, refs=[chart, ref("look", view["look"])])
 
     async def range_of(look: OutcomeRange) -> Result:
         out = await run(lambda r: service.outcome_range(r, look.low, look.high)) or {}
-        if context.scope != OPEN:
+        if not await outcome_shows():
             out = {k: v for k, v in out.items() if k == "column"}
         refs = []
         if look.low is not None or look.high is not None:
@@ -1045,7 +1061,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         if isinstance(look, LabelIssues):
             found, rows = await run(service.label_issues)
             out = {"finding": found["id"], **found["counts"]}
-            if context.scope == OPEN:
+            if await outcome_shows():
                 out |= {"rows": rows[:LABELS_SHOWN], **found["statistics"]}
             return open_result(context, out, refs=[ref("finding", found["id"])])
         return await range_of(look)
@@ -1060,7 +1076,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         """How far the main numbers move when each finding left open is treated the other reasonable
         way (no outcome read): what moves much is a limitation of every
         result on that column, whichever way you clean it."""
-        made = await run(service.multiverse)
+        made, hidden = await run(lambda r: (service.multiverse(r), service.concealed(r)))
         return open_result(
             context,
             {
@@ -1070,7 +1086,7 @@ def data_toolkit(context) -> list[ToolSpec]:
                     {"finding": c["finding"], "options": list(c["options"])}
                     for c in made["choices"]
                 ],
-                "moves": made["limitations"],
+                "moves": [x for x in made["limitations"] if x.get("column") not in hidden],
             },
             refs=[ref("multiverse", made["id"])],
         )

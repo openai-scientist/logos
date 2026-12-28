@@ -60,7 +60,7 @@ def make(model, record, **kw) -> Runtime:
         tools=[count_rows, retype, interrupt, drop],
         instructions="You are a research assistant.",
         record=record,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         **kw,
     )
     holder[:] = [rt]

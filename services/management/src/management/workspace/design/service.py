@@ -27,7 +27,14 @@ from logos_design import Decisions, Deviation, fill, reviewed
 from logos_design import check as dry_check
 from logos_design import critique as review
 from logos_design.fill import Aggregates, Filled
-from logos_design.model import CritiqueItem, DataFacts, DryRun, Protocol, QuestionFacts
+from logos_design.model import (
+    CritiqueItem,
+    DataFacts,
+    DryRun,
+    LookFact,
+    Protocol,
+    QuestionFacts,
+)
 from logos_design.problems import Problem
 from logos_design.runfn import source as platform_source
 from sqlalchemy import select
@@ -36,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core import ablation
 from management.core.roles import ProjectRole
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.opened import outcome_read
 from management.workspace.record import Actor, append_record
 
 KIND = "design.protocol"
@@ -53,6 +61,8 @@ DRY_RUN_STARTED = "design.dry_run_started"
 #: a rehearsal a restart of the server cut off: no try is spent (``continuity.JOBS``)
 DRY_RUN_LOST = "design.dry_run_lost"
 AGGREGATES = "design.aggregates"
+#: why a plan does not read the version Data published in place of its own (``follow``)
+DATA_KEPT = "design.data_kept"
 ASSIGNED = "design.assigned"
 #: How the hypotheses of one input document are read together, as the researcher set it: an event
 #: of the family (``object_kind`` ``design.family``, ``object_id`` the family's key).
@@ -125,11 +135,28 @@ class Design:
     aggregates: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: The other design whose locked version holds the same sealed rows, when it was loaded.
     sealed_held_by: str | None = None
+    #: The project locks a plan only after an independent review, when it was loaded.
+    review_first: bool = False
     #: Asked for the size here, they did not know it or left it to the assistant: whatever it
     #: then takes is its own choice, the size of the question too.
     size_left: bool = False
-    #: The answers an older assistant drafted to the critique, by item id: kept to be read, and
-    #: nothing is decided by them.
+    #: Why it stays on its ``data`` or its ``question`` (``DATA_KEPT``): a limit until it moves.
+    kept: dict[str, str] = field(default_factory=dict)
+    #: The document the plan was made from, as it stands for the question it answers now.
+    input: dict[str, Any] | None = None
+    #: Every question it answered, by its key: it is one plan through all of them.
+    asked_as: list[str] = field(default_factory=list)
+    #: A finished run read its outcome on every row, none being kept aside (``with_exposure``).
+    outcome_read: bool = False
+    #: The fields nobody chose yet: code filled them in from the question.
+    given: list[str] = field(default_factory=list)
+    #: No version of the question asks for it any more: it stays to be read (``kept`` says why).
+    closed: bool = False
+    #: Who drafted its statement: the actor kind.
+    statement_by: str = "user"
+    #: The choices made for the question before, until confirmed: what each ``was``, and ``by``
+    #: whom (``PERSON``, the assistant alone, or the platform).
+    opened_again: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: How the hypotheses of the design's family are read together (``FAMILY``), when set.
     family_choice: dict[str, Any] | None = None
     #: What a change of the locked plan opened, for whoever made it (``change``).
@@ -178,7 +205,15 @@ class Design:
         return self.latest["status"]
 
     @property
+    def locked(self) -> bool:
+        """The plan as it stands is the locked one: nothing changed it since. One with a change
+        under way is a draft again, and ``committed`` still names the version Execution runs."""
+        held = self.committed
+        return held is not None and self.status == LOCKED and self.last_seq <= held["seq"]
+
+    @property
     def committed(self) -> dict[str, Any] | None:
+        """The last version that was locked, whatever became of the plan since."""
         found = [v for v in self.versions if v["status"] == "committed"]
         return found[-1] if found else None
 
@@ -222,8 +257,9 @@ def _decided(design: Design, row: StudyRecord) -> None:
         accepted = [f for f in accepted if f not in named]
     elif row.actor_kind == "agent":
         accepted += named
+    design.given = [f for f in design.given if left(f) and f not in accepted]
     if body.get("prefilled"):
-        design.level_asked = body.get("level_asked")
+        design.level_asked, design.given = body.get("level_asked"), list(Decisions.model_fields)
     if not left("level") or ("level" in accepted and "level" not in design.accepted):
         design.level_by = "researcher" if by_person or "level" in accepted else "platform"
     kept = [f for f in design.accepted if f in Decisions.model_fields and left(f)]
@@ -231,9 +267,62 @@ def _decided(design: Design, row: StudyRecord) -> None:
     alone = [f for f in design.alone if left(f)] + (named if by_agent_alone(row) else [])
     design.alone = list(dict.fromkeys(f for f in alone if f not in design.accepted))
     design.whys = {f: why for f, why in design.whys.items() if left(f)}
+    chosen = [f for f in Decisions.model_fields if not left(f)]
+    _confirmed(design, [*chosen, *(body.get("confirmed") or ())], row)
     if row.actor_kind == "agent" and body.get("why"):
         design.whys |= dict.fromkeys(named, str(body["why"]))
     design.decisions = now
+
+
+def key_of(question: QuestionFacts) -> str:
+    return f"{question.object_id}:{question.version}"
+
+
+def _confirmed(design: Design, fields: list[str], row: StudyRecord) -> None:
+    """Close the choices ``fields``: one the person had made waits for their word."""
+    alone = row.actor_kind == "agent" and not row.payload.get("approved_by")
+    design.opened_again = {f: x for f, x in design.opened_again.items()
+                           if f not in fields or alone and x["by"] == PERSON}  # fmt: skip
+
+
+def choices_of(design: Design) -> dict[str, dict[str, Any]]:
+    """Every choice of the plan, with what it is and who made it; one still open from an earlier
+    move as it was then."""
+    held = design.decisions.model_dump(mode="json", exclude_defaults=True) | {
+        "deviation": [d.model_dump(mode="json") for d in design.deviations],
+        "statement": design.statement,
+        "run_function": design.run_source and "code of its own",
+        "family": (design.family_choice or {}).get("combine"),
+    }  # fmt: skip
+    alone = {*design.alone}
+    alone |= {"run_function"} if design.run_by == "agent" else set()
+    alone |= {"statement"} if design.statement_by == "agent" else set()
+    given = {*design.given, *(["level"] if design.level_by == "platform" else [])}
+
+    def by(f: str) -> str:
+        return "the assistant" if f in alone else "the platform" if f in given else PERSON
+
+    return {
+        f: {"was": was, "by": by(f)}
+        for f, was in held.items() if was not in (None, [], "", False)
+    } | design.opened_again  # fmt: skip
+
+
+def _asked_anew(design: Design, body: dict[str, Any]) -> None:
+    """The plan goes on with a newer version of its question: no choice has an author until
+    somebody makes it."""
+    design.question = QuestionFacts.model_validate(body["question"])
+    design.asked_as.append(key_of(design.question))
+    design.kept.pop("question", None)
+    design.handoff, design.input = body["handoff"], body["input"]
+    design.decisions = Decisions.model_validate(body["decisions"])
+    design.opened_again = body["opened"]
+    design.accepted, design.alone, design.whys = [], [], {}
+    design.given = list(Decisions.model_fields)
+    design.level_asked, design.level_by = body["level_asked"], "platform"
+    design.size_doubt, design.size_left = None, False
+    design.deviations, design.statement = [], None
+    design.run_source, design.run_by = None, "platform"
 
 
 def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
@@ -252,22 +341,30 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
         data_workspace_id=data["data_workspace_id"],
         handoff=data.get("handoff"),
         alpha=data.get("alpha"),
+        input=data.get("input"),
     )
+    design.asked_as = [key_of(design.question)]
     statuses: dict[int, str] = {}
+    # whoever created, decided, edited or submitted the plan, or approved what the assistant did
+    made_by = {design.created_by}
     for row in mine:
         if row.kind.startswith("object.") and row.version is not None and row.status:
             if row.status == "proposed" and row.version not in statuses:
                 design.critic_runs = 0  # the critique runs once per version to submit
             if row.version not in statuses:
+                who, at_lock = row.actor_user_id, row.payload.get("data") or {}
+                if who is not None and row.status == "proposed":
+                    made_by.add(str(who))
                 design.versions.append(
                     {
                         "version": row.version,
                         "status": row.status,
                         "seq": row.seq,
                         "created_at": row.created_at.isoformat(),
-                        "by": None if row.actor_user_id is None else str(row.actor_user_id),
-                        "hash": (row.payload.get("data") or {}).get("lock_hash"),
-                        "self_approved": bool((row.payload.get("data") or {}).get("self_approved")),
+                        "by": None if who is None else str(who),
+                        "hash": at_lock.get("lock_hash"),
+                        "self_approved": row.status == "committed"
+                        and (bool(at_lock.get("self_approved")) or str(who) in made_by),
                         "labels": list(row.labels or []),
                     }
                 )
@@ -277,17 +374,28 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
                     v["status"] = row.status
                     if row.payload.get("reason"):
                         v["reason"] = row.payload["reason"]
+                    if row.payload.get("taken_back"):
+                        v["taken_back"] = True
         elif row.kind in EVENTS:
             design.last_seq = row.seq
             body = row.payload
+            _confirmed(design, [row.kind.removeprefix("design.")], row)
+            theirs = row.actor_kind == "user" or (
+                row.kind == "design.decided" and "approved_by" not in body
+            )  # a decision made before that key was always approved
+            if who := row.actor_user_id if theirs else body.get("approved_by"):
+                made_by.add(str(who))
             if row.kind == "design.decided":
                 _decided(design, row)
             elif row.kind == "design.deviation":
                 design.deviations = [Deviation.model_validate(d) for d in body["deviations"]]
             elif row.kind == "design.statement":
-                design.statement = body["statement"]
+                design.statement, design.statement_by = body["statement"], row.actor_kind
             elif row.kind == "design.refreshed":
                 design.data = DataFacts.model_validate(body["data"])
+                design.kept.pop("data", None)
+                if "question" in body:
+                    _asked_anew(design, body)
                 if UNIT_DOUBT in (body.get("outcome_change") or ""):
                     design.size_doubt = body["outcome_change"]
             elif row.kind == "design.run_function":
@@ -322,6 +430,9 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
             design.critic_runs += bool(row.payload.get("independent"))  # a review that ran
             if row.payload.get("independent"):
                 design.read = design.critic
+        elif row.kind == DATA_KEPT:
+            design.kept[row.payload.get("of", "data")] = row.payload["summary"]
+            design.closed |= bool(row.payload.get("closed"))
         elif row.kind == AGGREGATES:
             design.aggregates[row.payload["key"]] = row.payload["aggregates"]
         elif row.kind == VERIFIED:
@@ -390,23 +501,33 @@ async def design_of(
     if design is not None:
         await _with_asked(db, workspace_id, design)
         if design.family_key is not None:
-            design.family_choice = await family_choice(db, workspace_id, design.family_key)
+            _choose(design, await family_choice(db, workspace_id, design.family_key))
         await with_exposure(db, workspace_id, [design])
     return design
 
 
 async def with_exposure(db: AsyncSession, workspace_id: UUID, designs: list[Design]) -> None:
-    """Read again what else in the project saw or holds the sealed rows of ``designs``, so that
-    every reader fills the same plan (``filled``)."""
+    """Read again what the project asks of a lock and what else in it saw or holds the sealed rows
+    of ``designs``, so that every reader fills the same plan (``filled``)."""
+    from management.projects.settings_service import effective_section
     from management.workspace.design.facts import with_current_exposure
+    from management.workspace.opened import reads_of
 
+    project_id = await db.scalar(select(Workspace.project_id).where(Workspace.id == workspace_id))
+    review_first = (await effective_section(db, project_id, "review"))["before_lock"]
+    for design in designs:
+        design.review_first = review_first
+        if design.data.sealed is None:
+            outcome = (design.decisions and design.decisions.outcome) or design.data.outcome
+            design.outcome_read = await outcome_read(
+                db, project_id, design.data.model_dump(mode="json"), outcome
+            )
     sealed = [d for d in designs if d.data.sealed is not None]
     if not sealed:
         return
-    project_id = await db.scalar(select(Workspace.project_id).where(Workspace.id == workspace_id))
-    locked = await _locked(db, project_id)
+    locked, reads = await _locked(db, project_id), await reads_of(db, project_id)
     for design in sealed:
-        design.data = await with_current_exposure(db, project_id, design.data)
+        design.data = await with_current_exposure(db, project_id, design.data, reads)
         design.sealed_held_by = _sealed_holder(locked, design)
 
 
@@ -456,12 +577,12 @@ async def designs_of(db: AsyncSession, workspace_id: UUID) -> list[Design]:
     choices: dict[str, dict[str, Any]] = {}
     for r in rows:
         if r.kind == FAMILY and r.object_id:
-            choices[r.object_id] = {**r.payload, "seq": r.seq}
+            choices[r.object_id] = _choice(r)
     designs = [d for d in found if d is not None]
     for d in designs:
         await _with_asked(db, workspace_id, d)
         if d.family_key is not None:
-            d.family_choice = choices.get(d.family_key)
+            _choose(d, choices.get(d.family_key))
     await with_exposure(db, workspace_id, designs)
     return designs
 
@@ -486,7 +607,7 @@ def replaced(designs: list[Design]) -> dict[str, str]:
 
 def live(designs: list[Design]) -> list[Design]:
     gone = replaced(designs)
-    return [d for d in designs if d.object_id not in gone]
+    return [d for d in designs if d.object_id not in gone and not d.closed]
 
 
 async def family_choice(db: AsyncSession, workspace_id: UUID, key: str) -> dict[str, Any] | None:
@@ -502,7 +623,21 @@ async def family_choice(db: AsyncSession, workspace_id: UUID, key: str) -> dict[
         .order_by(StudyRecord.seq.desc())
         .limit(1)
     )
-    return None if row is None else {**row.payload, "seq": row.seq}
+    return None if row is None else _choice(row)
+
+
+def _choice(row: StudyRecord) -> dict[str, Any]:
+    return {**row.payload, "seq": row.seq, "by": str(row.actor_user_id)}
+
+
+def _choose(design: Design, choice: dict[str, Any] | None) -> None:
+    """How the family is read together is a decision of each of its plans."""
+    design.family_choice = choice
+    if choice:
+        design.opened_again.pop("family", None)
+    for v in design.versions if choice else ():
+        if v["status"] == "committed" and v["seq"] > choice["seq"]:
+            v["self_approved"] |= v["by"] == choice["by"]
 
 
 def family_of(designs: list[Design], key: str) -> list[Design]:
@@ -591,9 +726,9 @@ def _sealed_holder(locked: list[tuple[str, dict[str, Any]]], design: Design) -> 
     for object_id, protocol in locked:
         if object_id == design.object_id:
             continue
-        asked, mine = protocol.get("question") or {}, design.question
+        asked = protocol.get("question") or {}
         # one snapshot, one family, though a plan locked long ago may not name it
-        together = (asked.get("object_id"), asked.get("version")) == (mine.object_id, mine.version)
+        together = f"{asked.get('object_id')}:{asked.get('version')}" in design.asked_as
         if design.family_key is not None and (
             together or design.family_key == locked_family(protocol)
         ):
@@ -638,9 +773,8 @@ async def may_edit(db, workspace, design: Design, role: str | None, user_id: Any
     Manager."""
     if role == ProjectRole.MANAGER or design.created_by == str(user_id):
         return True
-    key = f"{design.question.object_id}:{design.question.version}"
     return any(
-        x["question_key"] == key and x["assignee_user_id"] == str(user_id)
+        x["question_key"] in design.asked_as and x["assignee_user_id"] == str(user_id)
         for x in await assignments_of(db, workspace.id)
     )
 
@@ -679,6 +813,46 @@ def size_from(design: Design) -> str | None:
     return "your own amount" if design.size_given else "from the question you handed on"
 
 
+def lock_stops(design: Design, protocol: Protocol) -> list[Problem]:
+    """What the project refuses to lock ``protocol`` for as things stand now: read into the
+    problems of the draft (``filled``), and again of the submitted version when it is approved."""
+    out = []
+    sealed = protocol.data.sealed
+    confirms = protocol.level == "confirmation"
+    if confirms and sealed is not None and not sealed.spent and design.data.sealed is not None:
+        if design.data.sealed.spent:
+            out.append(Problem(
+                code="SEALED_OPENED", field="sealed",
+                message="The sealed rows were opened. Revise the design.",
+            ))  # fmt: skip
+    if design.review_first and not (protocol.critique and protocol.critique.independent):
+        out.append(Problem(
+            code="REVIEW_REQUIRED", field="critique",
+            message="This project locks a plan only after an independent review: run the critique "
+            "on a reviewer model other than the assistant's, or have a Project Manager turn this "
+            "off in the project's settings (review before lock).",
+        ))  # fmt: skip
+    if confirms and protocol.validation.sealed and design.sealed_held_by is not None:
+        out.append(Problem(
+            code="SEALED_HELD", field="sealed",
+            message="Another locked design already holds these sealed rows for its confirmation: "
+            "return this one, or lock it as an exploration",
+        ))  # fmt: skip
+    return out
+
+
+def as_it_locks(design: Design, sent: Protocol) -> Protocol:
+    """The submitted plan as it is locked. One that was to confirm on every row, and whose outcome
+    a run read there since, locks as an exploration, which says why."""
+    if not (design.outcome_read and sent.level == "confirmation"):
+        return sent
+    now = filled(design).protocol
+    return now.model_copy(update={
+        "dry_run": sent.dry_run, "critique": sent.critique,
+        "limits": list(dict.fromkeys([*sent.limits, *now.limits])),
+    })  # fmt: skip
+
+
 def filled(design: Design) -> Filled | None:
     """The Protocol the draft gives now, with its problems; none before any decision. The dry run
     and the critique valid for it are attached, and what they still stop is a problem: a design
@@ -687,10 +861,15 @@ def filled(design: Design) -> Filled | None:
         return None
     from management.workspace.design.aggregates import key_of
 
+    data = design.data
+    if design.outcome_read:
+        look = LookFact(columns=[], part="all")
+        data = data.model_copy(update={"looks": [*data.looks, look]})
+
     def filled_with(agg: Aggregates | None, dry: DryRun | None = None) -> Filled:
         return fill(
             design.question,
-            design.data,
+            data,
             design.decisions,  # type: ignore[arg-type]
             deviations=design.deviations,
             sealed_held_by_other=design.sealed_held_by is not None,
@@ -812,7 +991,7 @@ def filled(design: Design) -> Filled | None:
         )
     limits = list(dict.fromkeys(limits))
     protocol = protocol.model_copy(update={"critique": found, "limits": limits})
-    return Filled(protocol=protocol, problems=problems)
+    return Filled(protocol=protocol, problems=problems + lock_stops(design, protocol))
 
 
 def review_stands(design: Design, protocol: Protocol, now: dict[str, Any]) -> bool:
@@ -821,11 +1000,17 @@ def review_stands(design: Design, protocol: Protocol, now: dict[str, Any]) -> bo
     return _read(design.critic, protocol, now) or read_independently(design, protocol, now)
 
 
+def content_of(report: dict[str, Any]) -> str | None:
+    """The plan a review read (``check.content_hash``). An older record held it as ``plan_hash``,
+    which now names what a rehearsal ran."""
+    return report.get("content_hash") or report.get("plan_hash")
+
+
 def _read(report: dict[str, Any] | None, protocol: Protocol, now: dict[str, Any]) -> bool:
     if report is None:
         return False
     if report.get("main_sha256") is None:
-        return report.get("plan_hash") == dry_check.content_hash(protocol)
+        return content_of(report) == dry_check.content_hash(protocol)
     return report["main_sha256"] == now["main_sha256"]
 
 
@@ -879,34 +1064,13 @@ def new_version(design: Design) -> dict[str, str]:
     return {"new_version": f"{design.opened} Tell the researcher so."} if design.opened else {}
 
 
-async def refreshed(
-    writes: AsyncSession, workspace: Workspace, design: Design, data: DataFacts, actor: Actor,
-    changed: str = "",
-) -> None:  # fmt: skip
-    """Record that a design goes on with another version of its data (``changed``: what that did
-    to its outcome)."""
-    said = (
-        "Data published a corrected table: the plan reads it now.",
-        changed,
-        "Its choices stay; its trial runs are to be made again.",
-    )
-    payload = {
-        "summary": " ".join(filter(None, said)),
-        "data": data.model_dump(mode="json"),
-        "from_clean_version": design.data.clean_version_id,
-        **({"outcome_change": changed} if changed else {}),
-    }
-    await change(writes, workspace, design, "design.refreshed", payload, actor)
-
-
 async def locked_protocol(db: AsyncSession, project_id: UUID, design: Design):
-    """The Protocol a committed design was locked with, word for word, while nothing of the draft
-    changed after the lock: Execution runs this one, so the screens show this one. None when the
-    design is not committed, or a change of plan has started since."""
+    """The Protocol a design that stands locked (``Design.locked``) was locked with, word for word:
+    Execution runs this one, so the screens show this one. None when it does not."""
     from management.workspace import objects
 
     committed = design.committed
-    if committed is None or design.status != "committed" or design.last_seq > committed["seq"]:
+    if committed is None or not design.locked:
         return None
     row = await objects.creation(db, project_id, design.object_id, committed["version"])
     if row is None:

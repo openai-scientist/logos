@@ -68,7 +68,7 @@ from management.datasets.package import (
     upload_package,
     workbook_rows,
 )
-from management.datasets.personal_columns import stored_overrides
+from management.datasets.personal_columns import masks, stored_overrides
 from management.datasets.preview import mask, read_rows
 from management.datasets.progress import registry_of
 from management.datasets.relations import (
@@ -1411,9 +1411,8 @@ async def patch_dataset_package(
         "Up to `limit` rows (at most 500) from the start of the file, read from no more than "
         "1 MiB of it. Cells are strings in file order. When `data.pii` and `data.mask` are both "
         "on, personal data is replaced by `[REDACTED]` before it leaves the server: cells "
-        "holding an email address or a phone number, and every cell of a column whose header "
-        "names a person (`name`, `full_name`, ...) or a personal identifier (`ssn`, "
-        "`passport`, `cccd`, `student_id`, ...). Other names or identifiers are not detected. "
+        "holding an email address or a phone number, and every cell of a column named personal "
+        "(see `personal-columns`). Other names or identifiers are not detected. "
         "Masking applies to previews only; a download is the file as uploaded, for those "
         "allowed to read raw data. Same access as a download. `reveal=true` skips the masking "
         "for this preview: whoever may download the file may see its values here, and the "
@@ -1454,10 +1453,9 @@ async def preview_dataset_version(
         )
         result.data.resource = primary.name
         return result
-    data = await effective_section(db, project_id, "data")
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-    available = bool(data["pii"] and data["mask"])
+    available = await masks(db, project_id)
     # A reveal changes nothing when the project does not mask: the preview is raw anyway.
     masking = available and not reveal
     record_audit(
@@ -1516,8 +1514,7 @@ async def preview_package_resource(
         raise APIError(404, "NOT_FOUND", "Table resource was not found")
     if not await store.exists(resource.storage_key):
         raise APIError(409, "DATASET_FILE_MISSING", "The package resource is no longer in storage.")
-    data = await effective_section(db, project_id, "data")
-    available = bool(data["pii"] and data["mask"])
+    available = await masks(db, project_id)
     masking = available and not reveal
     record_audit(
         db,

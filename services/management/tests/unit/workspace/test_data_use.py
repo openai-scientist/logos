@@ -13,9 +13,10 @@ from logos_data.product import ProductDraft, seal_product, sha256
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.projects.models import ProjectFile
-from management.workspace import intake, products, results
+from management.workspace import data_use, intake, products, results
 from management.workspace.data_use import MOVE, require_usable, use_of
 from management.workspace.design import facts
+from management.workspace.execution import agent
 
 
 def test_a_replaced_version_is_still_usable_and_a_withdrawn_one_says_how_to_move():
@@ -71,8 +72,8 @@ async def test_a_plan_is_not_decided_on_data_that_no_longer_match_its_hash(monke
     async def use(_db, _project, version):
         allowed.append(version)
 
-    monkeypatch.setattr(facts, "ensure_publication_use", use)
-    version = DatasetVersion(status="active", sha256="a" * 64)
+    monkeypatch.setattr(data_use, "ensure_publication_use", use)
+    version = DatasetVersion(status="active", kind="published", sha256="a" * 64)
 
     class Db:
         async def get(self, *_args, **_kwargs):
@@ -109,3 +110,22 @@ async def test_a_document_is_read_only_in_the_version_that_was_chosen():
         with pytest.raises(APIError) as refused:
             await read()
         assert refused.value.code == "DOCUMENT_CHANGED"
+
+
+async def test_data_withdrawn_after_a_run_are_no_longer_usable(monkeypatch):
+    async def use(*_args):
+        return None
+
+    monkeypatch.setattr(data_use, "ensure_publication_use", use)
+    version = DatasetVersion(status="active", kind="published", sha256="a" * 64)
+
+    class Db:
+        async def get(self, model, *_args, **_kwargs):
+            return version if model is DatasetVersion else SimpleNamespace(project_id=uuid4())
+
+    ids = {k: str(uuid4()) for k in ("workspace_id", "publication_id")}
+    family = SimpleNamespace(data={**ids, "clean_sha256": "a" * 64})
+    state = SimpleNamespace(family=family, done={("d", "development"): {"result": {}}})
+    assert await agent.data_usable(Db(), state) is True
+    version.status = "withdrawn"
+    assert await agent.data_usable(Db(), state) is False

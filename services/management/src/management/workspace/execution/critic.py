@@ -22,7 +22,7 @@ from logos_execution.forks import variants
 
 from management.core.errors import APIError
 from management.workspace import review as reviews
-from management.workspace import settled
+from management.workspace import runs, settled
 from management.workspace.configuration import critic_of
 from management.workspace.execution import service
 from management.workspace.models import Workspace
@@ -81,12 +81,16 @@ HELPERS = {
 }
 
 
-async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str, Any]:
+async def review(
+    app_state, workspace: Workspace, *, user_id: UUID, by_code: bool = False
+) -> dict[str, Any]:
     """Run the review of the work as it is now and record it; returns it."""
     reviewer = await critic_of(app_state, workspace.id)
     name, why = reviewer.name, reviewer.why
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
+    by: runs.Starter = "code" if by_code else "person"
     async with study_reads(app_state, workspace.id) as db:
+        await runs.may_work(db, workspace.id, by)
         state = await service.state_of(db, workspace)
     concluded = state.conclusions if state.reading else state.initial
     # what it reads, as it is now: a conclusion written again meanwhile is another one
@@ -101,7 +105,7 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         return await reviews.run(
             app_state, workspace.id, user_id,
             lambda: _read(app_state, workspace, actor, reviewer, state, kept),
-            work=str(state.main),
+            work=str(state.main), by=by,
         )  # fmt: skip
     except APIError as error:
         ended = {"REVIEW_LIMIT": "unavailable", "REVIEW_TIMED_OUT": "failed"}.get(error.code)

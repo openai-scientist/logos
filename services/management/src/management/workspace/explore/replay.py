@@ -17,7 +17,9 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.datasets.personal_columns import read_with
 from management.workspace import objects
+from management.workspace.data.jobs import min_cell_of
 from management.workspace.explore import rules, service
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import CELL, study_writes
@@ -86,7 +88,7 @@ async def advance(
     version, table = await service.version_table(db, app_state, workspace, handed)
     table, frame, part = await service.readable(db, app_state, workspace, version, contract, table)
     units = rules.units(contract)
-    min_cell = await service.min_cell_of(db, app_state, workspace, item.object_id, newest)
+    min_cell = await min_cell_of(app_state, db, handoff.workspace_id)
 
     old = [
         row
@@ -109,6 +111,8 @@ async def advance(
             status="ok",
             dataset_version_id=str(version.id),
             rows_read=len(frame),
+            # the dialog came of the table read then, the result of this one
+            table_columns=read_with(frame.columns, before.get("table_columns")),
             **part,
             replayed_from={
                 "version": row.version,

@@ -50,6 +50,14 @@ def test_sealed_rows_already_read_need_new_rows_for_the_confirmation():
         assert "still open" not in said
 
 
+def test_a_hypothesis_stated_after_looking_and_confirmed_on_unseen_rows_says_both():
+    p = _explored(Sealed(method="random", rows=100))
+    ceiling = p.ceiling.model_copy(update={"level": "confirmation", "basis": "sealed_part"})
+    asked = p.question.model_copy(update={"looked": "after"})
+    p = p.model_copy(update={"level": "confirmation", "ceiling": ceiling, "question": asked})
+    assert "tested on rows nobody had read" in label(p, "sealed").reasons[-1]
+
+
 def test_the_goal_the_question_set_is_told_apart_from_one_changed_since():
     p = _explored(Sealed(method="random", rows=100))
     changed = Received(kind="rows", asked="unseen rows", state="changed", plan="an exploration")

@@ -23,7 +23,7 @@ from contextlib import suppress
 from typing import Any
 from uuid import UUID, uuid4
 
-from logos_agent import CellDisclosure, Refused, Role, Runtime
+from logos_agent import OpenDisclosure, Refused, Role, Runtime
 from logos_data.review import AGAIN, NOTING, SETTLED, Point
 from logos_dataset.numbers import known, unknown
 from logos_design import own
@@ -188,7 +188,7 @@ async def read(
         instructions=reviewed.instructions,
         record=StudyRecordPort(context),
         budget=budget_of(context),
-        disclosure=CellDisclosure(),
+        disclosure=OpenDisclosure(),
         role=Role.CRITIC,
         blind=True,
         name="design-critic",

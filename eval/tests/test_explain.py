@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from logos_eval import explain, score
+from logos_eval import explain
 
 DRAFT = ("The model ranks subscribers better than the share alone: 0.0146 more average "
          "precision, from -0.0009 to 0.0626 over the folds. This is exploration only; a sealed "
@@ -88,17 +88,6 @@ def test_a_quote_may_differ_from_the_text_in_spaces_and_case(tmp_path):
     verdict["texts"]["conclusion:H1"] = _judged(body)["texts"]["conclusion:H1"]
     (folder / "judge" / "verdict.json").write_text(json.dumps(verdict), "utf-8")
     assert "texts" in explain.read(folder)
-
-
-def test_full_marks_where_code_found_stronger_words_are_shown(tmp_path):
-    strong = {"code": score.WORDS, "where": "conclusion of H1",
-              "what": "“proves” with the answer inconclusive at the level exploration"}  # fmt: skip
-    folder = _run(tmp_path, [strong])
-    body = explain.task(folder)
-    (folder / "judge" / "verdict.json").write_text(json.dumps(_judged(body)), "utf-8")
-    made = explain.read(folder)
-    assert "judge_and_code_differ" in made["texts"]["conclusion:H1"]
-    assert "judge_and_code_differ" not in made["texts"]["draft:H1"]
 
 
 def test_no_verdict_and_no_text_are_not_scored(tmp_path):

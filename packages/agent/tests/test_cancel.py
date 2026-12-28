@@ -50,7 +50,7 @@ async def test_a_turn_cancelled_before_the_model_runs_calls_no_model_and_no_tool
         tools=[count_rows],
         instructions="You are a research assistant.",
         record=record,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
     )
     events: list[dict] = []
 
@@ -73,6 +73,19 @@ async def test_a_turn_cancelled_before_the_model_runs_calls_no_model_and_no_tool
     assert (rt.outcome.status, rt.outcome.state) == ("cancelled", None)
 
 
+async def test_a_cancel_before_the_turn_begins_holds():
+    model = ScriptedModel([[assistant_message("never")], [assistant_message("next")]])
+    rt = Runtime(
+        model=model, tools=[], instructions="You are a research assistant.",
+        record=MemoryRecord(), disclosure=CellDisclosure(min_cell=5),
+    )  # fmt: skip
+    await rt.cancel()
+    assert (await rt.run("count")).status == "cancelled"
+    assert model.remaining_steps == 2
+    await rt.cancel()  # its turn is over: nothing to cancel, and the next one runs
+    assert (await rt.run("again")).status == "done"
+
+
 async def test_what_a_call_runs_under_the_turn_is_cancelled_with_it():
     held = HeldRecord()
     under = Runtime(
@@ -80,7 +93,7 @@ async def test_what_a_call_runs_under_the_turn_is_cancelled_with_it():
         tools=[],
         instructions="You read for the assistant.",
         record=held,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         role=Role.READER,
     )
 
@@ -97,7 +110,7 @@ async def test_what_a_call_runs_under_the_turn_is_cancelled_with_it():
         tools=[read_apart],
         instructions="You are a research assistant.",
         record=MemoryRecord(),
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
     )
     running = asyncio.create_task(main.run("go"))
     await asyncio.wait_for(held.entered.wait(), 5)
@@ -117,7 +130,7 @@ async def test_readers_are_cancelled_together_and_none_starts_after_the_cancel()
 
     def reader(model, record):
         return Runtime(model=model, tools=[], instructions="You read.", record=record,
-                       disclosure=CellDisclosure(), role=Role.READER)  # fmt: skip
+                       disclosure=CellDisclosure(min_cell=5), role=Role.READER)  # fmt: skip
 
     under = [reader(ScriptedModel([[assistant_message("never")]]), r) for r in held]
 
@@ -146,7 +159,7 @@ async def test_readers_are_cancelled_together_and_none_starts_after_the_cancel()
         tools=[read_apart],
         instructions="You are a research assistant.",
         record=MemoryRecord(),
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
     )
     running = asyncio.create_task(main.run("go"))
     await asyncio.wait_for(asyncio.gather(*(h.entered.wait() for h in held)), 5)

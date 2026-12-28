@@ -18,15 +18,13 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
 from agents.extensions.memory import SQLAlchemySession
 from logos_agent import (
-    CellDisclosure,
-    OpenDisclosure,
     Refused,
     Result,
     Role,
@@ -49,10 +47,12 @@ from logos_agent.events import (
 from logos_agent.events import VERSION as EVENTS_VERSION
 from logos_agent.framing import RULE as OUTSIDE_TEXT
 from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.core.responses import request_id_context
 from management.core.telemetry import emit
+from management.datasets.personal_columns import NOT_SENT_AGAIN, shown
 from management.workspace import (
     configuration_proposal,
     continuity,
@@ -70,11 +70,13 @@ from management.workspace.ask import blocked_of
 from management.workspace.configuration import EXPLAIN, agent_model, in_use
 from management.workspace.exposure import (
     EXPOSURE,
-    OPEN,
+    READ_THE_NAMES,
     STRICT,
+    ScopedDisclosure,
     columns_read,
     exposure,
-    scope_of,
+    may_see,
+    personal_now,
     study_columns,
 )
 from management.workspace.models import AgentSession, StudyRecord, Workspace
@@ -92,7 +94,15 @@ from management.workspace.record import (
 from management.workspace.record import (
     object_id as record_object_id,
 )
-from management.workspace.runs import ensure_open, instructions_for, open_run, runs_of, turn_key
+from management.workspace.runs import (
+    Starter,
+    ensure_open,
+    instructions_for,
+    may_work,
+    open_run,
+    runs_of,
+    turn_key,
+)
 from management.workspace.settled import for_a_critic
 from management.workspace.skill_context import skill_source
 
@@ -319,11 +329,18 @@ class WorkspaceContext:
     model: str
     #: what the model may see (``exposure.scope_of``): ``open`` or ``strict``
     scope: str = STRICT
+    #: the fewest rows a cell it sees may rest on, unless ``open`` (``exposure.may_see``)
+    min_cell: int | None = None
     #: how its question Run reads the literature (``Settings.question_reading``)
     reading: str | None = None
     #: the plan an independent critic reads: its records are kept apart by it
     design_id: str | None = None
     session_id: UUID | None = None
+
+    @property
+    def disclosure(self) -> ScopedDisclosure:
+        """The check of what its tools return to the model."""
+        return ScopedDisclosure(self)
 
     async def create_object(
         self,
@@ -527,11 +544,8 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
             workspace = await db.get(Workspace, context.workspace_id)
             run = await intake.current(db, workspace)
             if run is not None and core_id(object_id) == object_id:
-                since = run.carries_after
-                own = [
-                    UUID(r.id) for r in reversed(await runs_of(db, workspace.id))
-                    if r.id == run.id or (since is not None and r.start_seq >= since)
-                ]  # fmt: skip
+                own = [UUID(r.id) for r in reversed(await runs_of(db, workspace.id))
+                       if r.start_seq >= run.since]  # fmt: skip
                 for scope in (*own, workspace.id):
                     candidate = record_object_id(object_id, scope)
                     if version := await objects.latest_version(db, context.study_id, candidate):
@@ -593,12 +607,22 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
         if context.kind == "question" and row.workspace_id == context.workspace_id:
             workspace = await db.get(Workspace, context.workspace_id)
             run = await intake.current(db, workspace)
-            since = run.carries_after if run is not None else None
-            carried = since is not None and row.seq > since
-            if run is not None and not run.holds(row.seq) and not carried:
+            if run is not None and row.seq <= run.since:
                 raise Refused("This object was produced outside the current Research Run: read "
                               "what this Run made or was given.")  # fmt: skip
         data = row.payload.get("data", {})
+        if context.kind == "data":  # an item on a column of personal data: what it is, no more
+            workspace = await db.get(Workspace, context.workspace_id)
+            personal = await personal_now(db, workspace)
+            hidden = personal.withheld
+            on = data.get("columns") if isinstance(data.get("columns"), list) else []
+            if not shown([{"columns": on}], hidden):
+                data = {k: data.get(k) for k in ("id", "kind", "columns", "status")}
+            if row.object_kind == "data.run" and not personal.may_go_again(data.get("columns")):
+                kept = ("id", "columns", "execution_status", "output_status")
+                data = {**{k: data.get(k) for k in kept}, "output": NOT_SENT_AGAIN}
+            data = {k: shown(v, hidden) if k in ("recipe", "steps") and isinstance(v, list) else v
+                    for k, v in data.items()}  # fmt: skip
         try:
             manifest = products.verified(row)
             read_pinned = kinds.kind_of(context.kind).read_pinned
@@ -722,10 +746,12 @@ async def set_running(
     session_id: UUID,
     *,
     waiting: bool,
+    also: Callable[[AsyncSession], Awaitable[None]] | None = None,
 ) -> AgentSession:
     """Check the session's status and set it ``running`` in one transaction, its row locked (and
     the Study Record's lock held in this process): of two requests at once, one goes on and the
-    other is refused. ``waiting``: the session must wait for a decision, else be idle."""
+    other is refused. ``waiting``: the session must wait for a decision, else be idle.
+    ``also``: what is written with it, or not at all."""
     async with study_writes(app_state, workspace_id) as writes:
         row = await writes.scalar(
             select(AgentSession).where(AgentSession.id == session_id).with_for_update()
@@ -741,6 +767,8 @@ async def set_running(
             raise APIError(409, "SESSION_BUSY", f"The session is {status}")
         else:
             row.turn_id = str(uuid4())
+        if also is not None:
+            await also(writes)
         row.status = "running"
         turns.starting[session_id] = asyncio.current_task()
     return row
@@ -763,7 +791,10 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         run_note = None if own else instructions_for(active_run)
         in_run = active_run is not None
         until = (active_run.data.get("plan") or {}).get("until") if in_run and not own else None
-        scope = await scope_of(db, workspace)
+        if session.role == Role.ASSISTANT and workspace.kind == "data":
+            if (await personal_now(db, workspace)).unread:  # whatever the level
+                run_note = "\n\n".join(x for x in (run_note, READ_THE_NAMES) if x)
+        sees = await may_see(app_state, db, workspace)
         environment = (active_run.data.get("environment") or {}) if in_run else {}
         used = await in_use(db, workspace)
         explanation = used["agent.explanation"]
@@ -771,7 +802,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     kind = kinds.kind_of(workspace.kind)
     chosen = await agent_model(app_state, workspace.id, role)
     model, settings = chosen.model, chosen.settings
-    context = _context(app_state, workspace, session, user_id, model, scope)
+    context = _context(app_state, workspace, session, user_id, model, **sees)
     # every kind's agent reads the Skills of its stage, the platform's shared ones among them
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
     skills = await skill_source(app_state, workspace, actor)
@@ -780,7 +811,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     if tutor or kind.sandbox is None or _toolkit_of(app_state, workspace) is not kind.toolkit:
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
-            run_note=run_note, scope=scope, context_index=shown,
+            run_note=run_note, **sees, context_index=shown,
             in_run=in_run, model_settings=settings, explanation=explanation, until=until,
             reading=environment.get("question_reading"),
         )  # fmt: skip
@@ -795,7 +826,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         skills=skills,
         plan=plan,
         run_note=run_note,
-        scope=scope,
+        **sees,
         in_run=in_run,
         until=until,
         model_settings=settings,
@@ -811,6 +842,7 @@ def _context(
     model,
     scope=STRICT,
     reading: str | None = None,
+    min_cell: int | None = None,
 ):
     return WorkspaceContext(
         app_state=app_state,
@@ -821,6 +853,7 @@ def _context(
         role=str(Role(session.role)),
         model=getattr(model, "model", None) or type(model).__name__,
         scope=scope,
+        min_cell=min_cell,
         reading=reading,
         session_id=session.id,
     )
@@ -846,6 +879,7 @@ def build_runtime(
     run_note: str | None = None,
     context_index: str | None = None,
     scope: str = STRICT,
+    min_cell: int | None = None,
     in_run: bool = False,
     until: str | None = None,
     model_settings=None,
@@ -858,7 +892,7 @@ def build_runtime(
     ``explanation``: how much it explains to the researcher (``configuration.EXPLAIN``).
     ``reading``: as ``WorkspaceContext`` holds it."""
     role = Role(session.role)
-    context = _context(app_state, workspace, session, user_id, model, scope, reading)
+    context = _context(app_state, workspace, session, user_id, model, scope, reading, min_cell)
     kit = _toolkit_of(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     if role == Role.TUTOR:
@@ -917,7 +951,7 @@ def build_runtime(
         elif phased is not None and not by_code:
             settle = phase_service.going_on(phase, phased.keys[-1])
 
-    if workspace.kind in ("data", "question") and settle is not None:
+    if settle is not None:
         settle = continuity.once_answered(app_state, workspace.id, settle)
     holder: list[Runtime] = []
     if sandbox is not None:
@@ -926,7 +960,7 @@ def build_runtime(
         sandbox.context = context
         tools += sandbox.tools()
         told = kind.sandbox
-        shown = told.open_instructions if scope == OPEN else told.instructions
+        shown = told.instructions if scope == STRICT else told.open_instructions
         instructions = f"{instructions}\n\n{shown}"
     if kinds.kind_of(workspace.kind).context:
         tools += [context_engine.search_tool(context)]
@@ -940,7 +974,7 @@ def build_runtime(
         instructions=instructions,
         sandbox=sandbox.sandbox() if sandbox is not None and sandbox.available else None,
         record=StudyRecordPort(context),
-        disclosure=OpenDisclosure() if scope == OPEN else CellDisclosure(),
+        disclosure=context.disclosure,
         reasons=reasons_of(context),
         role=role,
         skills=skills,
@@ -983,7 +1017,7 @@ def _tutor_runtime(
         tools=tutor.tools_of(workspace.kind, tools),
         instructions=instructions,
         record=StudyRecordPort(context),
-        disclosure=OpenDisclosure() if scope == OPEN else CellDisclosure(),
+        disclosure=context.disclosure,
         reasons=reasons_of(context),
         role=Role.TUTOR,
         skills=skills,
@@ -1040,10 +1074,12 @@ class Turns:
         own: bool = False,
         said: str | None = None,
         waited_on: bool = False,
+        given: Sequence[str] = (),
     ) -> str:
         """Start a turn on ``text`` (or resume one from ``state``). ``said``: the researcher's own
         words in ``text``, the only words of the turn the agent may quote as theirs; None when
-        the platform wrote ``text``. ``waited_on``: as ``Runtime.stream`` reads it."""
+        the platform wrote ``text``. ``waited_on``, ``given``: as ``Runtime.stream`` reads
+        them."""
         if self.busy(session_id):
             raise APIError(409, "SESSION_BUSY", "A turn of this session is already running")
         turn_id = turn_id or str(uuid.uuid4())
@@ -1059,6 +1095,7 @@ class Turns:
                 own_session_id=session_id if own else None,
                 said=said,
                 waited_on=waited_on,
+                given=given,
             )
         else:
             events = runtime.resume_stream(state, **(decisions or {}))
@@ -1077,13 +1114,12 @@ class Turns:
         live,
         *,
         own_session_id: UUID | None = None,
-        said: str | None = None,
-        waited_on: bool = False,
+        **stream: Any,
     ):
         brief = await continuation(
             app_state, workspace_id, text, live, own_session_id=own_session_id
         )
-        async for event in runtime.stream(brief, turn_id=turn_id, said=said, waited_on=waited_on):
+        async for event in runtime.stream(brief, turn_id=turn_id, **stream):
             yield event
 
     async def _run(self, app_state, session_id, runtime: Runtime, workspace_id, events) -> None:
@@ -1131,8 +1167,8 @@ class Turns:
                         and (workspace.kind == "execution" or not (cut or stopped))
                     ):
                         ended(app_state, workspace_id, session.created_by)
-                    if main and not stopped:
-                        continuity.deliver(app_state, workspace_id)
+                    if main:
+                        continuity.deliver(app_state, workspace_id, starts=not stopped)
 
     @staticmethod
     async def _ended(app_state, session_id, runtime: Runtime, workspace_id, error):
@@ -1237,6 +1273,14 @@ async def free_session(
     return found
 
 
+async def ensure_startable(app_state, workspace: Workspace, role: Role, by: Starter) -> None:
+    """Refuse a turn that cannot start now: no budget, no model, or a study a person ended."""
+    async with study_reads(app_state, workspace.id) as db:
+        await ensure_turn_allowed(app_state, db, workspace.project_id)
+        await may_work(db, workspace.id, by)
+    await agent_model(app_state, workspace.id, role)
+
+
 async def start(
     app_state,
     workspace: Workspace,
@@ -1247,16 +1291,17 @@ async def start(
     title: str = "Design assistant",
     said: str | None = None,
     waited_on: bool = False,
+    by: Starter = "person",
+    given: Sequence[str] = (),
 ) -> str:
     """Start a turn of the session on ``text`` in the background, as the workspace's own route
     does: within the project's budget, inside a Run. ``said``: the
     researcher's own words in ``text`` (None: the platform wrote it). ``waited_on``: it goes on
-    with a turn of theirs that was cut off."""
-    async with study_reads(app_state, workspace.id) as db:
-        await ensure_turn_allowed(app_state, db, workspace.project_id)
+    with a turn of theirs that was cut off. ``by``: who starts it
+    (``runs.may_work``). ``given``: the records of other Workspaces ``text`` brings."""
+    await ensure_startable(app_state, workspace, Role(session.role), by)
     session = await set_running(app_state, workspace.id, session.id, waiting=False)
     try:
-        await agent_model(app_state, workspace.id, Role(session.role))
         async with study_writes(app_state, workspace.id) as writes:
             await ensure_open(
                 writes,
@@ -1264,6 +1309,7 @@ async def start(
                 await writes.get(Workspace, workspace.id, with_for_update=True),
                 actor_user_id=user_id,
                 title=title,
+                by=by,
             )
         runtime = await make_runtime(app_state, workspace, session, user_id)
     except BaseException:
@@ -1280,5 +1326,6 @@ async def start(
         turn_id=session.turn_id,
         said=said,
         waited_on=waited_on,
+        given=given,
     )
     return str(session.turn_id)

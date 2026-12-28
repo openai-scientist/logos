@@ -3824,6 +3824,32 @@
         "title": "ApprovalPerson",
         "type": "object"
       },
+      "ApproveBody": {
+        "description": "``final_check``: the sentence of the same name of the plan, sent back as the person saw it\nbeside the button. Without it the plan is locked and its final check asks them again.\n``version``: the submitted version they read, so an approval never lands on another one.",
+        "properties": {
+          "final_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Check"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "ApproveBody",
+        "type": "object"
+      },
       "Arrow": {
         "properties": {
           "cause": {
@@ -8786,10 +8812,22 @@
         "type": "object"
       },
       "LinkResponse": {
+        "description": "``closes_run_id``: the field of the same name of the link as the person read it, none when\naccepting closed nothing.",
         "properties": {
           "accept": {
             "title": "Accept",
             "type": "boolean"
+          },
+          "closes_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closes Run Id"
           },
           "note": {
             "anyOf": [
@@ -10678,7 +10716,7 @@
         "type": "object"
       },
       "OutcomeAsk": {
-        "description": "The prediction stated before the chart of the outcome: the columns expected to beat the\nnoise bar and a note. One of them is required.",
+        "description": "The prediction stated before the chart of the outcome: the columns expected to beat the\nnoise bar and a note. With neither, the record says that none was stated.",
         "properties": {
           "expected": {
             "items": {
@@ -11034,8 +11072,9 @@
             "type": "boolean"
           },
           "source": {
-            "description": "`detected`: nobody decided, this is the guess from the header. `confirmed`: a person decided.",
+            "description": "`unread`: nobody has read the column yet. `detected`: the assistant read it from the column's name and waits for a person. `confirmed`: a person decided.",
             "enum": [
+              "unread",
               "detected",
               "confirmed"
             ],
@@ -11079,7 +11118,7 @@
             "type": "boolean"
           },
           "columns": {
-            "description": "The columns of the latest version, in file order.",
+            "description": "The columns of every version, those of the newest first, in file order.",
             "items": {
               "$ref": "#/components/schemas/PersonalColumn"
             },
@@ -13793,10 +13832,16 @@
             "minLength": 1,
             "title": "Reason",
             "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
           }
         },
         "required": [
-          "reason"
+          "reason",
+          "version"
         ],
         "title": "ReturnBody",
         "type": "object"
@@ -17773,6 +17818,21 @@
             "minLength": 1,
             "title": "Call Id",
             "type": "string"
+          },
+          "personal": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Personal"
           },
           "reason": {
             "anyOf": [
@@ -27306,7 +27366,7 @@
     },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/personal-columns": {
       "get": {
-        "description": "Every column of the latest version with the decision in force: the stored one, or the guess from the header when nobody decided. Same access as a preview.",
+        "description": "Every column of every version, the newest first: what a person decided, else what the assistant read from its name, else `unread`. Same access as a preview.",
         "operationId": "read_personal_columns_api_v1_projects__project_id__datasets__dataset_id__personal_columns_get",
         "parameters": [
           {
@@ -27378,7 +27438,7 @@
         ]
       },
       "put": {
-        "description": "Only the member who uploaded the dataset or a Project Manager. Each column named is stored as a decision; columns not named keep what they had. Previews follow the stored decisions from then on.",
+        "description": "Only the member who uploaded the dataset or a Project Manager. Each column named is stored as a decision; columns not named keep what they had. Previews and what the models are sent follow the stored decisions from then on.",
         "operationId": "update_personal_columns_api_v1_projects__project_id__datasets__dataset_id__personal_columns_put",
         "parameters": [
           {
@@ -28327,7 +28387,7 @@
     },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/preview": {
       "get": {
-        "description": "Up to `limit` rows (at most 500) from the start of the file, read from no more than 1 MiB of it. Cells are strings in file order. When `data.pii` and `data.mask` are both on, personal data is replaced by `[REDACTED]` before it leaves the server: cells holding an email address or a phone number, and every cell of a column whose header names a person (`name`, `full_name`, ...) or a personal identifier (`ssn`, `passport`, `cccd`, `student_id`, ...). Other names or identifiers are not detected. Masking applies to previews only; a download is the file as uploaded, for those allowed to read raw data. Same access as a download. `reveal=true` skips the masking for this preview: whoever may download the file may see its values here, and the audit event says the preview was unmasked.",
+        "description": "Up to `limit` rows (at most 500) from the start of the file, read from no more than 1 MiB of it. Cells are strings in file order. When `data.pii` and `data.mask` are both on, personal data is replaced by `[REDACTED]` before it leaves the server: cells holding an email address or a phone number, and every cell of a column named personal (see `personal-columns`). Other names or identifiers are not detected. Masking applies to previews only; a download is the file as uploaded, for those allowed to read raw data. Same access as a download. `reveal=true` skips the masking for this preview: whoever may download the file may see its values here, and the audit event says the preview was unmasked.",
         "operationId": "preview_dataset_version_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__preview_get",
         "parameters": [
           {
@@ -30868,7 +30928,7 @@
             }
           },
           {
-            "description": "`decide`: the requests a Project Manager has to decide (submitted). `answer`: my approved requests waiting for me to accept or decline.",
+            "description": "`decide`: the requests a Project Manager has to decide (submitted). `answer`: the approved requests that wait for a member who may write in the target to accept or decline.",
             "in": "query",
             "name": "for_me",
             "required": false,
@@ -30885,7 +30945,7 @@
                   "type": "null"
                 }
               ],
-              "description": "`decide`: the requests a Project Manager has to decide (submitted). `answer`: my approved requests waiting for me to accept or decline.",
+              "description": "`decide`: the requests a Project Manager has to decide (submitted). `answer`: the approved requests that wait for a member who may write in the target to accept or decline.",
               "title": "For Me"
             }
           }
@@ -31090,7 +31150,7 @@
     },
     "/api/v1/projects/{project_id}/links/{link_id}/response": {
       "post": {
-        "description": "Accepting pins the approved versions in the target and starts its next Run (409\n``TARGET_RUN_OPEN`` while one is open).",
+        "description": "Accepting pins the approved versions in the target and starts its next Run; one open there\nends first, its work stopped and its results kept. Only who asked, or a manager, declines.",
         "operationId": "respond_link_api_v1_projects__project_id__links__link_id__response_post",
         "parameters": [
           {
@@ -31145,7 +31205,7 @@
             "description": "Request validation failed"
           }
         },
-        "summary": "The requester accepts an approved link (it runs) or declines it (nothing runs)",
+        "summary": "A member accepts an approved link (it runs) or declines it (nothing runs)",
         "tags": [
           "workspaces",
           "workspace links"
@@ -38491,7 +38551,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/approve": {
       "post": {
-        "description": "The Project Manager approves the submitted version; it is locked at once as a new\n``committed`` version with the hash of its Protocol. A confirmation on sealed\nrows another locked design holds is refused.",
+        "description": "The Project Manager approves the submitted version; it is locked at once as a new\n``committed`` version with the hash of its Protocol. What stops it (``lock_stops``) is shown\nwith the plan before it is submitted. A manager may approve their own plan: the lock says so.",
         "operationId": "approve_design_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__approve_post",
         "parameters": [
           {
@@ -38524,6 +38584,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveBody"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -39183,7 +39253,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/return": {
       "post": {
-        "description": "The Project Manager returns the submitted version with a reason; the designer\ngoes on from the draft and submits again.",
+        "description": "The Project Manager returns the submitted version with a reason, or who works on the plan\ntakes it back; the designer goes on from the draft and submits again.",
         "operationId": "return_design_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__return_post",
         "parameters": [
           {
@@ -40497,7 +40567,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package.zip": {
       "get": {
-        "description": "The assembled package, its cleaned table with it, for whoever may read the project.",
+        "description": "The assembled package, its cleaned table with it, for whoever may read the project.\n``run_id``: the one assembled in that Run, whatever replaced it since.",
         "operationId": "download_package_api_v1_projects__project_id__workspaces__workspace_id__execution_package_zip_get",
         "parameters": [
           {
@@ -40518,6 +40588,22 @@
               "format": "uuid",
               "title": "Workspace Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
             }
           }
         ],
@@ -40550,7 +40636,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package/contents": {
       "get": {
-        "description": "The contents of the research package, as data: the assembled package's when there is one\n(``assembled: true``), otherwise what the Workspaces hold so far.",
+        "description": "The contents of the research package, as data: the assembled package's when there is one\n(``assembled: true``), otherwise what the Workspaces hold so far. ``run_id``: the package\nassembled in that Run, whatever replaced it since.",
         "operationId": "package_contents_api_v1_projects__project_id__workspaces__workspace_id__execution_package_contents_get",
         "parameters": [
           {
@@ -40571,6 +40657,22 @@
               "format": "uuid",
               "title": "Workspace Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
             }
           }
         ],
@@ -41603,7 +41705,7 @@
         ]
       },
       "post": {
-        "description": "Move the Workspace to another phase with a summary of the phase left; going back needs a\nreason. Refused (409) when its record moved on since this state was read.",
+        "description": "Move the Workspace to another phase with a summary of the phase left.\nRefused (409) when its record moved on since this state was read.",
         "operationId": "move_phase_api_v1_projects__project_id__workspaces__workspace_id__phases_post",
         "parameters": [
           {

@@ -19,8 +19,9 @@ name, not a screen:
 No tool belongs to one phase: a run that gave no result can be run again wherever that shows, and
 the service holds what an integrity rule needs (a frozen result, the sealed rows, a family read).
 
-Code runs, scores, adjusts and labels; the researcher decides to open the seal, records each
-deviation with its reason, and writes the conclusions."""
+Code runs, scores, adjusts and labels, and opens the seal as approved with the plan; the researcher
+decides it where that approval no longer covers it, records each deviation with its reason, and
+writes the conclusions."""
 
 from __future__ import annotations
 
@@ -161,8 +162,8 @@ PLAN = PhasePlan(
             roles=Roles(
                 code="Opens the sealed rows once for the whole family, scores each design that "
                 "confirms on them, and records the opening for every Workspace of the project.",
-                agent="Says what opening the seal spends, and what is left if it is opened.",
-                researcher="Decides to open the seal, with the reason.",
+                agent="Starts it as approved with the plan, or says why the researcher is asked.",
+                researcher="Approved it with the plan; decides it where something changed since.",
             ),
             outputs=(Output("confirmation", "The confirmation", "One result on the sealed rows"),),
             exits=(
@@ -177,8 +178,8 @@ PLAN = PhasePlan(
                     "confirmed",
                     "confirmation",
                     "every design that confirms was scored on the sealed rows",
-                    "The researcher opens the sealed rows; the platform then runs the "
-                    "confirmation itself.",
+                    "Start the final check with execution_final_check, or the researcher does "
+                    "where the approval of the plan does not cover it.",
                     minimum=True,
                 ),
             ),  # fmt: skip
@@ -311,10 +312,10 @@ def _rows(p: Progress) -> dict[str, Row]:
             criteria={
                 "opened_once": (
                     unknown("the seal is still closed")
-                    if not p.seal_opened
+                    if not p.seal_opened and not p.seal_opened_before
                     else check(
                         not p.seal_opened_before,
-                        "the researcher has opened them, once, for this family",
+                        "they were opened, once, for this family",
                         "the sealed rows had been opened before",
                     )
                 ),
@@ -322,7 +323,7 @@ def _rows(p: Progress) -> dict[str, Row]:
                     not missing_seal and p.seal_opened,
                     "every design confirmed",
                     ("the sealed rows are open and the platform runs the confirmation; "
-                     if p.seal_opened else "the sealed rows are still closed; ")
+                     if p.seal_opened else "the final check has not run; ")
                     + f"not confirmed yet: {', '.join(missing_seal)}",
                 ),
             },  # fmt: skip

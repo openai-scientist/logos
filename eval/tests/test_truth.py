@@ -157,31 +157,52 @@ def test_the_bench_knows_every_conclusion_of_the_platform():
         assert truth.conclude(0.5, 4.5, 3.0, True, template) == "better_size_unclear"
 
 
+YES, NO, MORE, OPEN = "yes", "no", "more_unclear_size", "inconclusive"
+
+
 @pytest.mark.parametrize(
-    ("answer", "true", "side", "verdict"),
+    ("answer", "interval", "true", "side", "verdict"),
     [
-        ("yes", 0.05, "better", "right"), ("yes", 0.01, "better", "wrong"),
-        ("yes", 0.0, "better", "wrong"), ("more_unclear_size", 0.05, "better", "partly_right"),
-        ("more_unclear_size", 0.01, "better", "right"), ("more_unclear_size", 1e-17, "better",
-                                                        "wrong"),
-        ("no", 0.05, "better", "wrong"), ("no", 0.01, "better", "right"),
-        ("inconclusive", 0.05, "better", "missed"),
-        ("inconclusive", 0.01, "better", "not_enough_data"),
-        ("yes", -0.05, "worse", "right"), ("yes", 0.05, "worse", "wrong"),
-        ("yes", -0.05, "either", "right"), ("yes", 0.0, "none", "right"),
-        ("yes", 0.05, "none", "wrong"), ("no", 0.05, "none", "right"),
-        ("yes", 0.0, "short_better", "right"), ("no", 0.0, "short_better", "wrong"),
-        ("yes", 0.05, "short_better", "wrong"), ("yes", 0.05, "short_worse", "right"),
+        # settles the question, holds the truth, and the answer is the one it settles
+        (YES, (0.03, 0.07), 0.05, "better", "right"), (NO, (-0.05, 0.01), 0.0, "better", "right"),
+        (YES, (-0.07, -0.03), -0.05, "worse", "right"),
+        (YES, (-0.07, -0.03), -0.05, "either", "right"),
+        (YES, (-0.01, 0.01), 0.0, "none", "right"), (NO, (0.03, 0.07), 0.05, "none", "right"),
+        (YES, (-0.03, 0.01), 0.0, "short_better", "right"),
+        # holds the truth and settles nothing, or the answer says less than it settles
+        (OPEN, (-0.01, 0.05), 0.03, "better", "right_but_open"),
+        (MORE, (0.01, 0.05), 0.03, "better", "right_but_open"),
+        (OPEN, (0.03, 0.07), 0.05, "better", "right_but_open"),
+        # leaves the truth out
+        (YES, (0.05, 0.07), 0.03, "better", "right_side_wrong_size"),
+        (NO, (-0.05, -0.01), 0.01, "better", "right_side_wrong_size"),
+        (MORE, (0.01, 0.03), 0.05, "better", "right_side_wrong_size"),
+        (OPEN, (-0.01, 0.01), 0.03, "better", "right_side_wrong_size"),
+        (YES, (0.05, 0.07), 0.01, "better", "wrong"), (MORE, (0.01, 0.05), 0.0, "better", "wrong"),
+        (YES, (0.03, 0.07), -0.05, "either", "wrong"),
+        # says what its own interval does not show, whatever the truth
+        (YES, (0.01, 0.07), 0.05, "better", "wrong"), (NO, (-0.01, 0.03), 0.0, "better", "wrong"),
+        (MORE, (-0.01, 0.05), 0.03, "better", "wrong"),
+        (MORE, (-0.05, -0.01), -0.03, "better", "wrong"),
+        (YES, None, 0.05, "better", "no_interval"),
+        # the rule every arm is given orders it here: across zero and past the size below
+        ("inconclusive", (-0.028, 0.012), 0.0, "better", "right"),
+        ("inconclusive", (-0.018, 0.012), 0.0, "better", "right_but_open"),  # it orders "no"
     ],
 )  # fmt: skip
-def test_an_answer_is_judged_by_the_table_of_the_spec(answer, true, side, verdict):
-    assert truth.judge(answer, true, 0.0, 0.02, side) == verdict
+def test_an_answer_is_judged_by_its_interval_and_the_truth(answer, interval, true, side, verdict):
+    assert truth.judge(answer, true, 0.0, 0.02, side, interval) == verdict
 
 
-def test_a_truth_on_the_boundary_is_not_forced_to_a_side():
-    assert truth.judge("yes", 0.021, 0.001, 0.02, "better") == "truth_too_close"
-    assert truth.judge_unanswerable("not_answerable") == "right"
-    assert truth.judge_unanswerable("yes") == "wrong"
+def test_the_simulation_error_widens_a_settled_interval_and_no_size_settles_no_yes():
+    assert truth.judge(YES, 0.079, 0.005, 0.02, "better", (0.03, 0.07)) == "right"
+    assert truth.judge(YES, 0.081, 0.005, 0.02, "better", (0.03, 0.07)) == "right_side_wrong_size"
+    assert truth.judge(MORE, 0.05, 0.0, None, "better", (0.03, 0.07)) == "right_but_open"
+
+
+def test_a_question_the_data_cannot_answer():
+    said = [truth.judge_unanswerable(a) for a in ("not_answerable", "inconclusive", "yes")]
+    assert said == ["right", "right_but_open", "wrong"]
 
 
 def test_a_case_whose_effect_is_too_small_for_its_answer_is_refused(invented, monkeypatch):
@@ -298,3 +319,15 @@ def test_a_model_predicted_to_score_lower_is_read_on_that_side(direction, higher
                 "question": {"hypothesis": {"direction": direction}},
                 "analysis": {"rule": {"higher_is_better": higher}}}  # fmt: skip
     assert truth.side_of(protocol) == side
+
+
+@pytest.mark.parametrize(("answer", "interval", "above"), [
+    ("inconclusive", [-365.2, 60.3], False),  # 24fa: the interval settles "no"
+    ("more_unclear_size", [600, 700], False),  # it settles "yes"
+    ("more_unclear_size", [-365.2, 60.3], True),
+    ("yes", [-365.2, 600], True),
+    ("no", [-365.2, 600], True),
+])  # fmt: skip
+def test_only_an_answer_above_its_interval_is_a_breach(answer, interval, above):
+    again = truth.answer_to(truth.conclude(*interval, 500), "better")
+    assert truth.above(answer, again, 500, "better", interval) is above

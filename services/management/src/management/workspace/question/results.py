@@ -19,6 +19,8 @@ from functools import partial
 from typing import Any
 
 from logos_data.objects import Look, Run
+from logos_design.standard import exact
+from logos_execution.words import actions, led_to
 from logos_question import (
     canvas,
     ethics,
@@ -931,9 +933,8 @@ def _t_question(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
             basis=[n("stop", h.stopped.why, "why the study stopped")],
         ))  # fmt: skip
     if h.purpose is not None:
-        leads = [f"{which}, {what.rstrip('.')}" for which, what in
-                 (("answer A", h.purpose.if_a), ("answer B", h.purpose.if_b)) if what]  # fmt: skip
-        said = f"What the answer decides: {'; '.join(leads) or h.purpose.use.rstrip('.')}."
+        leads = led_to(actions(h.purpose.model_dump()))
+        said = f"What the answer decides: {leads or h.purpose.use.rstrip('.')}."
         out.append(_takeaway(
             4, "finding", "context", said, why=f"It serves: {h.purpose.use}",
             ids=[h.purpose.id], section="question",
@@ -1001,8 +1002,8 @@ def _t_hypotheses(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
             caveat = _caveat(run) if run else None
             unsettled = any(k in s for s in said for k in ("settle neither", "other direction",
                                                             "go against"))  # fmt: skip
-            text = (f"On the open rows the study's own analysis puts it at {e.estimate:.4g} "
-                    f"(from {e.low:.4g} to {e.high:.4g})")  # fmt: skip
+            text = (f"On the open rows the study's own analysis puts it at {exact(e.estimate)} "
+                    f"(from {exact(e.low)} to {exact(e.high)})")  # fmt: skip
             text += f": {said[-1].split(': ', 1)[-1]}." if said else "."
             out.append(_takeaway(
                 5 if unsettled else 4, "warning" if unsettled else "finding", "hypothesis", text,
@@ -1393,8 +1394,8 @@ def overview(h: Held) -> dict[str, Any]:
             "ceiling": h.main.ceiling if h.main else None,
             "ceiling_reasons": h.main.ceiling_reasons if h.main else [],
             "decides": None if h.purpose is None else {
-                "use": h.purpose.use, "if_it_holds": h.purpose.if_a,
-                "if_not": h.purpose.if_b, "same_action": h.purpose.same_action},
+                "use": h.purpose.use, "actions": actions(h.purpose.model_dump()),
+                "same_action": h.purpose.same_action},
             "purpose": None if h.purpose is None else _dump(h.purpose),
             "stopped": None if h.stopped is None else _dump(h.stopped),
             "data_version": h.data.version if h.data else None,

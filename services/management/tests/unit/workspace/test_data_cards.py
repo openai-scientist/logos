@@ -16,13 +16,13 @@ def test_a_card_passes_the_disclosure_and_still_says_what_agreeing_does():
     seen = card(SimpleNamespace(scope=OPEN), *given, **SHOWN)
     assert seen.data["examples"] and seen.data["card"] == {"title": "Make these changes"}
     kept = card(SimpleNamespace(scope="strict"), *given, **SHOWN)
-    said = CellDisclosure().check(kept.data, allowed=frozenset(kept.words))
+    said = CellDisclosure(min_cell=5).check(kept.data, allowed=frozenset(kept.words))
     assert said == {"asks": ["Make these changes", "values renamed: sex"], "agreeing": given[0]}
 
 
 def test_ids_and_counts_pass_the_disclosure_as_one_text():
     made = open_result(SimpleNamespace(scope="strict"), {"steps": [{"id": "s1", "rows": 3}]})
-    said = CellDisclosure().check(made.data, allowed=frozenset(made.words))
+    said = CellDisclosure(min_cell=5).check(made.data, allowed=frozenset(made.words))
     assert "s1" in said["result"]
 
 

@@ -39,7 +39,7 @@ from tests.integration.workspace.helpers import (
 from tests.integration.workspace.test_workspace_data import _job, table
 
 
-async def _prepared(harness, client, *, sealed=True, critic=False, content=None):
+async def _prepared(harness, client, *, sealed=True, critic=False, content=None, personal=()):
     s = await study(harness, client)
     harness.app.state.workspace_toolkits = None  # the platform's own tools
     if not critic:
@@ -51,7 +51,7 @@ async def _prepared(harness, client, *, sealed=True, critic=False, content=None)
         uploaded = await upload_dataset(
             client, s.session, s.project["id"], content=content or table(), filename="bank.csv"
         )
-        version_id = await intake_of(client, s, uploaded.json()["data"])
+        version_id = await intake_of(client, s, uploaded.json()["data"], personal=personal)
         await open_data(client, s, ws, version_id, outcome="y")
         await _job(
             harness,
@@ -76,7 +76,7 @@ async def _prepared(harness, client, *, sealed=True, critic=False, content=None)
             )
         return ws, base
 
-    ws, base = await harness.remembered(client, ("prepared_data", sealed, content), build)
+    ws, base = await harness.remembered(client, ("prepared_data", sealed, content, personal), build)
     return s, ws, base
 
 

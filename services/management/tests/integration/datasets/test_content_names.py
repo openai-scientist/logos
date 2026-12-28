@@ -75,7 +75,6 @@ async def test_schema_names_persist_without_rows_filenames_or_lost_human_edits(
                 "meaningless123",
                 "upload_123",
                 '"70"',
-                "student_id",
             )
         )
         assert result.headers["cache-control"] == "no-store"

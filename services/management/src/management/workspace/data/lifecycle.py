@@ -30,6 +30,7 @@ recipes, never a byte of data.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import logging
 from collections.abc import Sequence
@@ -40,7 +41,7 @@ from uuid import UUID, uuid4
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.objects import Finding, Limitation, Look, PurposeView, Step, Stored
+from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Step, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.product import ProductDraft, sha256
 from logos_data.reads import Sealing, lineage, sealing
@@ -79,6 +80,7 @@ from management.core.errors import APIError
 from management.core.heavy import PARQUET, run_heavy
 from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import SEALED_POSITIONS, Dataset, DatasetVersion
+from management.datasets.personal_columns import record_reading, shown
 from management.infra.file_store import FileStore, discard
 from management.workspace import objects, runs, settled
 from management.workspace.data.store import KIND_PREFIX, facts_of
@@ -91,7 +93,7 @@ from management.workspace.data.tables import (
 from management.workspace.data_use import IN_USE, use_of
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import DATA_HANDOFF
-from management.workspace.opened import line_root, positions
+from management.workspace.opened import line_root, positions, sealed_by
 from management.workspace.record import CORE, Actor, append_record, parse
 
 logger = logging.getLogger("management.workspace.data")
@@ -411,6 +413,8 @@ class Assessment:
     child: pd.DataFrame | None = None
     #: Every outcome the table was built without (``outcomes_of``).
     outcomes: list[str] = field(default_factory=list)
+    #: Its columns of personal data (``service.concealed``); None while nobody read the names.
+    personal: frozenset[str] | None = None
 
     def label(self, dataset: Dataset, number: int, parent: DatasetVersion, steps: int) -> str:
         head = (
@@ -891,7 +895,7 @@ async def publish(
         if earlier_part:
             # the same rows: the part each had when it was published, not today's seal
             sealed = await _copied_part(store, earlier_part, key)
-        elif not same:
+        if sealed is None and (not same or _kept_by(again, assessment.seal.seal)):
             sealed = await _sealed_part(store, assessment, recipe, key)
         if sealed is None and assessment.seal.held_out:
             assessment.limitations.append(SEAL_NOT_FOLLOWED)
@@ -945,6 +949,8 @@ async def publish(
             }
         db.add(version)
         await db.flush()
+        if assessment.personal is not None:  # the columns the steps added are read with the rest
+            await record_reading(db, [version], assessment.personal)
         record_audit(
             db,
             actor_user_id=user_id,
@@ -1024,19 +1030,23 @@ async def publish(
                 earlier = None
             facts = await facts_of(db, workspace)
             facts["columns"] = version.column_names
+            hidden = assessment.personal  # with the names unread, every column
+            hidden = frozenset(version.column_names) if hidden is None else hidden
+            approved = [s for s in revision.steps if s["state"] == "approved"]
             facts["transformations"] = [
                 {"step": i, "kind": s.get("kind"), "columns": s.get("columns", []),
-                 "params": {k: v for k, v in (s.get("params") or {}).items() if k != "code"}}
+                 "params": {k: v for k, v in (s.get("params") or {}).items() if k != "code"}
+                 if shown([s], hidden) else {}}
                 for i, s in enumerate(recipe_of(revision.steps), start=1)
             ]  # fmt: skip
             # why, by whom and on what ground: for the assistants after this one (``settled``)
             facts[settled.STEPS] = [
-                {**done, **{k: s.get(k) for k in ("reason", "approved_by", "basis")}}
-                for done, s in zip(
-                    facts["transformations"],
-                    (s for s in revision.steps if s["state"] == "approved"),
-                    strict=True,
-                )
+                {
+                    **done,
+                    **{k: s.get(k) for k in ("approved_by", "basis")},
+                    "reason": s.get("reason") if shown([s], hidden) else None,
+                }
+                for done, s in zip(facts["transformations"], approved, strict=True)
             ]
             # how much of each column is empty in the published table, the outcome left out
             known = {str(o) for o in assessment.outcomes}
@@ -1229,10 +1239,21 @@ def compared(before: DatasetVersion, after: DatasetVersion) -> dict[str, Any]:
     }
 
 
-async def _copied_part(store: FileStore, part: dict[str, Any], key: str) -> dict[str, Any]:
+def _kept_by(version: DatasetVersion, seal: Seal | None) -> bool:
+    """Whether ``seal`` is the one that keeps rows of ``version`` aside: their part can then be
+    made again. A version published with no seal never gets one from a later seal."""
+    return seal is not None and sealed_by(version) == seal.id
+
+
+async def _copied_part(store: FileStore, part: dict[str, Any], key: str) -> dict[str, Any] | None:
     """The seal part of an earlier version, copied beside a version published again from the
-    same table: its rows keep the part they had."""
-    data = b"".join([chunk async for chunk in store.open(part["storage_key"])])
+    same table: its rows keep the part they had. None when its file is gone or changed."""
+    try:
+        data = b"".join([chunk async for chunk in store.open(part["storage_key"])])
+    except FileNotFoundError:
+        return None
+    if hashlib.sha256(data).hexdigest() != part["sha256"]:
+        return None
 
     async def chunks():
         yield data

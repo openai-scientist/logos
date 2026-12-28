@@ -15,7 +15,8 @@ from logos_agent import Refused
 from logos_agent.runtime import SETTLE_NUDGES, UNSAID
 from logos_question.objects import Critique, Question, Resolution
 
-from management.workspace import continuity, objects, runs, settled
+from management.core.errors import APIError
+from management.workspace import continuity, objects, requests, runs, settled
 from management.workspace import review as reviews
 from management.workspace.data.jobs import jobs_of
 from management.workspace.design import initiative, researcher
@@ -306,7 +307,8 @@ async def _asked(harness, s, source, target):
             kind="design.request",
             actor_kind="agent",
             actor_user_id=None,
-            payload={"request_id": made.object_id, "to": "data", "what": "the case"},
+            payload={"request_id": made.object_id, "to": "data", "what": "the case",
+                     "reads": ["v1"]},
         )
     continuity.deliver(harness.app.state, UUID(target["id"]))
     return made.object_id
@@ -346,7 +348,7 @@ async def test_a_request_reaches_the_other_assistant_and_its_answer_comes_back(
         harness.app.state.workspace_models = lambda role: model
         # SQLite has no row lock on the audit chain: one Workspace works at a time here
         due: list[UUID] = []
-        monkeypatch.setattr(continuity, "deliver", lambda _app, target: due.append(target))
+        monkeypatch.setattr(continuity, "deliver", lambda _app, target, **_: due.append(target))
         request_id = await _asked(harness, s, design, data)
         while due:
             await continuity._deliver(harness.app.state, due.pop(0))
@@ -355,6 +357,10 @@ async def test_a_request_reaches_the_other_assistant_and_its_answer_comes_back(
         async with study_reads(harness.app.state) as db:
             pending = await pending_requests(db, UUID(design["id"]))
             status = await objects.status_of(db, UUID(s.project["id"]), request_id, 1)
+        again = harness.app.state, UUID(design["id"]), "data", "the  case"
+        before = await requests.asked_before(*again, ["v1"])
+        assert await requests.asked_before(*again, ["v2"]) is None  # it reads other data now
+    assert (before["requested"], before["answer"]) == (request_id, "It is a monthly index.")
     assert "The dry run waits." in asked[0]
     assert status == ("approved" if done else "rejected")
     (answer,) = [r.payload for r in told if r.kind == "request.answered"]
@@ -362,7 +368,8 @@ async def test_a_request_reaches_the_other_assistant_and_its_answer_comes_back(
     # what was not done stays open: Design plans around it or carries it as a limitation
     assert list(pending) == ([] if done else [request_id])
     assert sum("It is a monthly index." in text for text in asked) >= 1
-    assert len([r for r in told if r.kind == "request.told"]) == 1
+    # only a corrected table comes by itself: a corrected question waits for the researcher
+    assert any("once the researcher hands it on" in text for text in asked) is done
 
 
 async def test_a_request_waits_for_the_turn_that_runs(harness):
@@ -375,13 +382,13 @@ async def test_a_request_waits_for_the_turn_that_runs(harness):
             (await db.get(AgentSession, UUID(session["id"]))).status = "waiting_approval"
         await _asked(harness, s, design, data)
         await settle(harness)
-        assert not [r for r in await records(harness, data["id"]) if r.kind == "request.told"]
+        assert not await _starts(harness, data)
         async with study_writes(harness.app.state, UUID(data["id"])) as db:
             (await db.get(AgentSession, UUID(session["id"]))).status = "idle"
         await turn(harness, client, s, data["id"], session["id"])
-        found = await records(harness, data["id"])
-    assert len([r for r in found if r.kind == "request.told"]) == 1
-    assert "names a case" in str(s.model.last_call.input)
+        await settle(harness)
+        given = [t for t in await _starts(harness, data) if "names a case" in t["text"]]
+    assert len(given) == 1
 
 
 async def test_a_session_a_failure_left_running_holds_nothing(harness):
@@ -402,7 +409,8 @@ async def test_a_session_a_failure_left_running_holds_nothing(harness):
         await settle(harness)
         assert await phase_hooks._start(app, UUID(left["question"]["id"]), user_id, "go on")
         await settle(harness)
-        await initiative._start(app, UUID(left["design"]["id"]), user_id, received=True)
+        await initiative._start(app, UUID(left["design"]["id"]), user_id, received=True,
+                                by="person")  # fmt: skip
         await settle(harness)
         for kind, ws in left.items():
             starts = await _starts(harness, ws)
@@ -430,16 +438,12 @@ async def test_a_request_a_person_decides_before_the_assistant_hears_of_it(harne
             (await db.get(AgentSession, UUID(session["id"]))).status = "idle"
         await turn(harness, client, s, data["id"], session["id"])
         await settle(harness)
-        found = await records(harness, data["id"])
-        asker = await records(harness, design["id"])
-        async with study_reads(harness.app.state) as db:
-            pending = await pending_requests(db, UUID(design["id"]))
-    assert len([r for r in found if r.kind == "request.told"]) == (1 if approve else 0)
-    # the one who asked hears of a no, once, and does not wait for an answer that never comes
-    heard = [r.payload["text"] for r in asker if r.kind == "turn.started"]
-    assert len([x for x in heard if f"Your request {request_id}" in x]) == (0 if approve else 1)
-    assert len([r for r in asker if r.kind == "request.told"]) == (0 if approve else 1)
-    assert list(pending) == ([request_id] if approve else [])
+        given = [t for t in await _starts(harness, data) if "names a case" in t["text"]]
+        heard = [t["text"] for t in await _starts(harness, design)]
+    assert len(given) == (1 if approve else 0)
+    # the one who asked hears once that it is not done, and waits for no answer that never comes
+    (said,) = [x for x in heard if f"Your request {request_id}" in x]
+    assert ("without answering" if approve else "said no to it") in said
 
 
 async def test_an_answer_told_late_comes_with_what_the_researcher_said_since(harness):
@@ -459,7 +463,8 @@ async def test_an_answer_told_late_comes_with_what_the_researcher_said_since(har
                     db, design, kind=kind, actor_kind="agent", actor_user_id=user, payload=payload
                 )
         async with study_reads(harness.app.state) as db:
-            ((_, text, _),) = await continuity._untold(db, await db.get(Workspace, design))
+            items, _, _ = await continuity._waits_here(db, await db.get(Workspace, design))
+    ((_, text, _),) = items
     assert text.index("No hour.") < text.index("The hour? At entry.")
     assert "Six points." not in text
 
@@ -483,7 +488,8 @@ async def test_design_reads_what_came_back_and_who_is_waited_for(harness, monkey
             )  # fmt: skip
 
         async def designs(_db, _id):
-            return [N(data_workspace_id=data["id"], handoff=None)]
+            reads = N(clean_version_id="v1")
+            return [N(data_workspace_id=data["id"], handoff=None, data=reads)]
 
         monkeypatch.setattr(researcher.service, "designs_of", designs)
         context = N(app_state=harness.app.state, workspace_id=here, role="assistant", model="m",
@@ -491,6 +497,7 @@ async def test_design_reads_what_came_back_and_who_is_waited_for(harness, monkey
         tools = researcher.toolkit(context, None, None)
         ask = next(t for t in tools if t.name == "design_request")
         said = (await ask.fn(to="data", what="The unit?", why_text="To say it.", refs=[])).data
+        assert "design_own_method" in ask.fn.__doc__  # no Workspace builds a missing method
         with pytest.raises(Refused, match="typed in by hand"):
             await ask.fn(to="question", what="The level?", why_text="To say it.", refs=[])
         async with study_reads(harness.app.state) as db:
@@ -587,3 +594,170 @@ def test_the_preview_and_the_hand_on_read_the_same_repairs():
                              why="The population is named.", evidence=[question.id]))  # fmt: skip
     assert _handoff_terms(record, None, None)["repair_note"] == "#0: The population is named."
     assert _handoff_terms(record, None, "I named it.")["repair_note"] == "I named it."
+
+
+@pytest.mark.parametrize("fault", ["restart", "budget", "stopped"])
+async def test_no_request_waits_for_ever(harness, monkeypatch, fault):
+    """Sent during a turn the server cut off it is given at the next start; what nobody can
+    work on is closed with the reason. Asked again it gives that same answer until the
+    cause is gone."""
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("ok")]] * 20)
+        data = await workspace(client, s)
+        design = await workspace(client, s, kind="design", name="Design")
+        if fault == "stopped":
+            run = (await client.post(f"{s.base}/{data['id']}/runs", json={"title": "R"},
+                                     headers=s.headers)).json()["data"]  # fmt: skip
+            await client.post(f"{s.base}/{data['id']}/runs/{run['id']}/finish", headers=s.headers,
+                              json={"status": "stopped", "reason": "enough of it"})  # fmt: skip
+        if fault == "budget":
+
+            async def spent(*_args):
+                if fault:
+                    raise APIError(409, "PROJECT_BUDGET_EXCEEDED", "The budget is spent")
+
+            monkeypatch.setattr("management.workspace.turns.ensure_turn_allowed", spent)
+        with monkeypatch.context() as died:
+            died.setattr(continuity, "deliver", lambda *_args, **_kw: None)
+            if fault == "restart":  # under a turn there
+                session = await agent_session(client, s, data["id"])
+                async with study_writes(harness.app.state, UUID(data["id"])) as db:
+                    row = await db.get(AgentSession, UUID(session["id"]))
+                    row.status, row.turn_id = "running", "cut"
+            request_id = await _asked(harness, s, design, data)
+        if fault == "restart":
+            await continuity.recover(harness.app.state)
+        else:
+            continuity.deliver(harness.app.state, UUID(data["id"]))
+        await settle(harness)
+        async with study_reads(harness.app.state) as db:
+            found = (await requests.sent_by(db, UUID(design["id"])))[request_id]
+        again = harness.app.state, UUID(design["id"]), "data", "the case", ["v1"]
+        assert (await requests.asked_before(*again))["answer"] == found.last.payload["text"]
+        assert len(await _starts(harness, data)) == (2 if fault == "restart" else 0)
+        assert len((await client.get(f"{s.base}/{data['id']}/runs")).json()["data"]) == (
+            0 if fault == "budget" else 1
+        )
+        cause, fault = fault, None
+        if cause != "budget":  # a person works there again
+            if cause == "stopped":
+                session = await agent_session(client, s, data["id"])
+            await turn(harness, client, s, data["id"], session["id"], "Go on")
+        assert await requests.asked_before(*again) is None
+    why = {"restart": "without answering", "budget": "The budget is spent",
+           "stopped": "enough of it"}[cause]  # fmt: skip
+    assert found.state == "not_done" and why in found.last.payload["text"]
+
+
+async def test_requests_to_an_assistant_cut_off_each_time_are_given_once_and_closed(harness):
+    """The turn after a cut one opens with what that one did, before the request itself."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        model = DownFor(99, [[assistant_message("ok")]] * 40)
+        harness.app.state.workspace_models = lambda role: model
+        data = await workspace(client, s)
+        design = await workspace(client, s, kind="design", name="Design")
+        for _ in range(2):
+            await _asked(harness, s, design, data)
+            await settle(harness)
+        async with study_reads(harness.app.state) as db:
+            found = await requests.sent_by(db, UUID(design["id"]))
+        given = [p["given"] for p in await _starts(harness, data)]
+    assert [x.state for x in found.values()] == ["not_done"] * 2
+    assert len(given) == 14 and len({tuple(g) for g in given}) == 2
+
+
+async def test_a_request_stays_open_while_who_works_on_it_waits_for_another(harness, monkeypatch):
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("I wait.")]] * 30)
+        first = await workspace(client, s, kind="design", name="First")
+        middle = await workspace(client, s, kind="design", name="Middle")
+        last = await workspace(client, s)
+        monkeypatch.setattr(continuity, "deliver", lambda *_args, **_kw: None)
+
+        async def states():
+            for _ in range(2):  # given, then ended without an answer
+                await continuity._deliver(harness.app.state, UUID(middle["id"]))
+                await settle(harness)
+            async with study_reads(harness.app.state) as db:
+                sent = [await requests.sent_by(db, UUID(w["id"])) for w in (first, last)]
+            return [x.state for found in sent for x in found.values()]
+
+        await _asked(harness, s, first, middle)
+        deeper = await _asked(harness, s, middle, last)
+        assert await states() == ["waiting"]
+        async with study_writes(harness.app.state, UUID(last["id"])) as db:
+            row = await objects.creation(db, UUID(s.project["id"]), deeper, 1)
+            await continuity._answer(db, row, True, "It is.", actor_kind="agent",
+                                     actor_user_id=row.actor_user_id)  # fmt: skip
+        assert await states() == ["not_done"]  # only once it read that answer, and left the first
+        read = (await _starts(harness, middle))[-1]
+        assert "It is." in read["text"] and len(read["given"]) == 2
+
+        await _asked(harness, s, first, middle)
+        await _asked(harness, s, middle, last)
+        await _asked(harness, s, last, middle)  # now the two wait for each other
+        assert await states() == ["not_done"] * 3
+
+
+async def test_a_restart_wakes_no_old_study_and_says_what_waits_there(harness, monkeypatch):
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("ok")]] * 9)
+        data = await workspace(client, s)
+        design = await workspace(client, s, kind="design", name="Design")
+        with monkeypatch.context() as died:
+            died.setattr(continuity, "deliver", lambda *_args, **_kw: None)
+            await _asked(harness, s, design, data)
+        await continuity.recover(harness.app.state)
+        await settle(harness)
+        assert await _starts(harness, data) == []
+        phases = await client.get(f"{s.base}/{data['id']}/phases")
+        assert "1 message from another step" in phases.json()["data"]["waiting"]["line"]
+        session = await agent_session(client, s, data["id"])
+        await turn(harness, client, s, data["id"], session["id"], "Go on")
+        await settle(harness)
+        assert "asks this Workspace" in (await _starts(harness, data))[-1]["text"]
+
+
+async def test_a_restart_closes_what_a_turn_was_given_and_left(harness, monkeypatch):
+    """The server died between the end of the turn and the word to who asked."""
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("ok")]] * 9)
+        data = await workspace(client, s)
+        design = await workspace(client, s, kind="design", name="Design")
+        with monkeypatch.context() as died:
+            died.setattr(continuity, "deliver", lambda *_args, **_kw: None)
+            request_id = await _asked(harness, s, design, data)
+            await continuity._deliver(harness.app.state, UUID(data["id"]))
+            await settle(harness)
+        assert len(await _starts(harness, data)) == 1
+        await continuity.recover(harness.app.state)
+        await settle(harness)
+        async with study_reads(harness.app.state) as db:
+            found = (await requests.sent_by(db, UUID(design["id"])))[request_id]
+        assert found.state == "not_done" and "without answering" in found.last.payload["text"]
+        assert len(await _starts(harness, data)) == 1
+        assert request_id in (await _starts(harness, design))[-1]["text"]
+
+
+async def test_no_review_the_platform_starts_follows_a_persons_stop(harness):
+    from management.workspace.data import critic as data_critic
+    from management.workspace.question import critic as question_critic
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        for kind, critic in (("data", data_critic), ("question", question_critic)):
+            ws = await workspace(client, s, kind=kind, name=kind)
+            at, user = UUID(ws["id"]), UUID(s.session["user"]["id"])
+            async with study_writes(harness.app.state, at) as db:
+                held = await db.get(Workspace, at)
+                run = await runs.start_run(db, harness.app.state, held, actor_user_id=user,
+                                           title="R")  # fmt: skip
+                await runs.finish_run(harness.app.state, db, held, run.id, actor_user_id=user,
+                                      status="stopped", reason="enough")  # fmt: skip
+            with pytest.raises(APIError, match="ended \\(enough\\)"):
+                await critic.critique(
+                    harness.app.state, at if kind == "data" else held, user, by="code"
+                )
+            assert not [r for r in await records(harness, ws["id"])
+                        if "critique" in r.kind or "critique" in str(r.object_kind)]  # fmt: skip

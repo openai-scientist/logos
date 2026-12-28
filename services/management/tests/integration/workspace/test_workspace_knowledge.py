@@ -13,7 +13,7 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 import pytest
-from logos_agent import READ_SKILL
+from logos_agent import READ_SKILL, OpenDisclosure
 from logos_agent.events import Role
 
 from management.workspace import exposure, objects
@@ -86,7 +86,8 @@ async def test_the_assistant_and_the_critic_read_the_index_of_the_skills(harness
         assert READ_SKILL in runtime.specs
 
         context = SimpleNamespace(
-            app_state=harness.app.state, workspace_id=ws_row.id, scope=exposure.STRICT
+            app_state=harness.app.state, workspace_id=ws_row.id, scope=exposure.STRICT,
+            disclosure=OpenDisclosure(),
         )
         box = SimpleNamespace(available=False)
         platform = await critic._platform_skills(

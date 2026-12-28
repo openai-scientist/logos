@@ -18,7 +18,7 @@ from management.workspace.data.jobs import jobs_of
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
-from tests.integration.workspace.helpers import at_phase, records, turn
+from tests.integration.workspace.helpers import at_phase, read_names, records, turn
 from tests.integration.workspace.test_workspace_data_agent import (
     csv_bytes,
     job,
@@ -53,6 +53,7 @@ async def checked(harness, client, frame):
     up = await upload_dataset(
         client, w.s.session, w.s.project["id"], content=csv_bytes(frame), filename="bank.csv"
     )
+    await read_names(client, w.s, up.json()["data"]["id"])
     body = {
         "dataset_version_id": up.json()["data"]["latest_version"]["id"],
         "outcome": "y",

@@ -12,7 +12,7 @@ from logos_question import phases
 from management.workspace import review as reviews
 from management.workspace.models import Workspace
 from management.workspace.question import store
-from management.workspace.record import study_reads, study_writes
+from management.workspace.record import study_reads, study_writes, work_of
 from management.workspace.turns import free_session, start
 
 logger = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ def go_on(app_state, workspace_id: UUID, user_id: UUID, text: str) -> None:
         except Exception as error:  # noqa: BLE001 - the researcher can still begin by hand
             logger.warning("the question assistant did not start: %s", type(error).__name__)
 
-    task = asyncio.create_task(begin())
+    task = asyncio.create_task(begin(), name=work_of(workspace_id))
     _starting.add(task)
     task.add_done_callback(_starting.discard)
 
@@ -147,4 +147,4 @@ async def _review(app_state, workspace_id: UUID, user_id: UUID) -> None:
     found = phases.critique_of(record)
     if phases.critique_state(record) in COMPLETE or (found and found.state == "done"):
         return
-    await critique(app_state, workspace, user_id)
+    await critique(app_state, workspace, user_id, "code")

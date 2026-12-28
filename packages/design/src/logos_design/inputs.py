@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from logos_data.objects import TOO_LATE
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logos_design.model import (
@@ -231,6 +232,8 @@ class QuestionAsked(_Doc):
 
     claim_kind: str | None = None
     level: Literal["confirmatory", "exploratory"] | None = None
+    #: the question can claim no more than this, whatever the data allow
+    ceiling: Literal["explore"] | None = Field(default=None, exclude_if=lambda value: value is None)
     confirm_on: str | None = None
     outcome: str | None = None
     population: str | None = None
@@ -399,9 +402,6 @@ def required_gaps(doc: DesignInput, hid: str) -> list[InputGap]:
 
 # --- from the input to what a design reads ------------------------------------------------------
 
-_LATE = ("after_time_zero", "at_outcome")
-
-
 def family_key(doc: DesignInput) -> str:
     """The key of the hypotheses one document hands on together: the same document, the same key
     (a short digest of its content; never shown)."""
@@ -471,7 +471,7 @@ def tightened(data: Any, doc: DesignInput) -> Any:
             c.model_copy(
                 update={
                     "measured_after_outcome": c.measured_after_outcome
-                    or (spec.measured in _LATE and spec.role != "outcome"),
+                    or (spec.measured in TOO_LATE and spec.role != "outcome"),
                     "forbidden": c.forbidden or spec.forbidden_reason is not None,
                     "timing_open": c.timing_open
                     or (spec.measured == "unknown" and spec.role not in ("id", "other")),

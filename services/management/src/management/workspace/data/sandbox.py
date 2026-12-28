@@ -125,11 +125,18 @@ def _csv(frame) -> bytes:
     return buffer.getvalue()
 
 
-def clean_rows(cleaning, version, rows) -> bytes:
+def without_personal(record: WorkspaceRecord, frame, recipe=None):
+    """``frame`` without the columns no model is sent a value of (``service.concealed``)."""
+    hidden = service.concealed(record, recipe)
+    return frame.drop(columns=[c for c in frame.columns if str(c) in hidden])
+
+
+def clean_rows(record: WorkspaceRecord, version, rows) -> bytes:
     """The exploration rows ``rows`` (read through the seal's gate) as ``version``'s steps leave
     them, with the outcome."""
-    table = cleaning.tier2(version)
-    return _csv(table.loc[table.index.isin(rows.index)])
+    table = service.cleaning(record).tier2(version)
+    table = table.loc[table.index.isin(rows.index)]
+    return _csv(without_personal(record, table, version.recipe))
 
 
 def _sha(data: bytes) -> str:
@@ -150,17 +157,18 @@ def levels(frame, min_cell: int) -> list[str]:
     return sorted(out)
 
 
-def _features(frame: pd.DataFrame, protected: list[str], min_cell: int) -> tuple[bytes, list[str]]:
-    """The table without any column declared an outcome as parquet, and its levels a result may
-    name: written once per layer 1 and set of outcomes (``FACTS``)."""
-    frame = frame.drop(columns=protected)
+def _features(frame: pd.DataFrame, left_out: set[str], min_cell: int) -> tuple[bytes, list[str]]:
+    """The table without any column declared an outcome or holding personal data as parquet, and
+    its levels a result may name: written once per layer 1 and set of columns (``FACTS``)."""
+    frame = frame.drop(columns=[c for c in frame.columns if str(c) in left_out])
     return table_bytes(frame), levels(frame, min_cell)
 
 
-def _clean(cleaning) -> tuple[bytes, list[str]] | None:
+def _clean(record: WorkspaceRecord) -> tuple[bytes, list[str]] | None:
     """The table after the approved steps of the recipe, without any column declared an outcome,
     and its columns and levels a result may name; None with no step, or when the recipe cannot be
     applied here (a step written as code runs only in its own sandbox)."""
+    cleaning = service.cleaning(record)
     recipe = cleaning.recipe()
     if not recipe:
         return None
@@ -173,25 +181,30 @@ def _clean(cleaning) -> tuple[bytes, list[str]] | None:
             logger.info("no clean table for the sandbox: %s", type(exc).__name__)
             return None
         frame = frame.drop(columns=[c for c in protected if c in frame.columns])
+        frame = without_personal(record, frame)
         return table_bytes(frame), [
             *(str(c) for c in frame.columns),
             *levels(frame, cleaning.p.min_cell),
         ]
 
     key = (cleaning.version.tier1_sha256, recipe_sha256(recipe), tuple(sorted(protected)))
-    return FACTS.of("sandbox_clean", (*key, cleaning.p.min_cell), made)
+    key = (*key, record.personal, cleaning.p.min_cell)
+    return FACTS.of("sandbox_clean", key, made)
 
 
 def standing(record: WorkspaceRecord) -> dict[str, Any]:
     """What decides which cells of the outcome a container may hold: the data version, the columns
-    declared an outcome and the seal. A container opened under another is not used again."""
+    declared an outcome and the seal; and what may be shown of the personal data. A container
+    opened under another is not used again."""
+    personal = [sorted(record.personal.withheld), sorted(record.personal.cleared)]
     if not list(record.items(DatasetVersion)):
-        return {"version": None, "protected": [], "seal": None}
+        return {"version": None, "protected": [], "seal": None, "personal": personal}
     cleaning = service.cleaning(record)
     return {
         "version": cleaning.version.id,
         "protected": sorted(cleaning.protected),
         "seal": None if cleaning.seal is None else cleaning.seal.id,
+        "personal": personal,
     }
 
 
@@ -209,13 +222,14 @@ def features(record: WorkspaceRecord, clean: bool = True) -> dict[str, Any]:
             "min_cell": params_of(record).min_cell,
         }
     cleaning = service.cleaning(record)
+    left_out = {*map(str, cleaning.protected), *record.personal.withheld}
     table, words = FACTS.of(
         "sandbox_features",
-        (cleaning.version.tier1_sha256, tuple(sorted(cleaning.protected)), cleaning.p.min_cell),
-        lambda: _features(cleaning.frame, list(cleaning.protected), cleaning.p.min_cell),
+        (cleaning.version.tier1_sha256, tuple(sorted(left_out)), cleaning.p.min_cell),
+        lambda: _features(cleaning.frame, left_out, cleaning.p.min_cell),
     )
     files = {FEATURES: table}
-    after = _clean(cleaning) if clean else None
+    after = _clean(record) if clean else None
     if after is not None:
         files[CLEAN], more = after
         words = sorted({*words, *more})
@@ -285,6 +299,7 @@ class DataSandbox:
             reads = EXPLORATION in self.tables or (
                 before is not None and before != standing(r)["protected"]
             )
+            hidden = (self.opened["under"] or standing(r))["personal"][0]
             made = add_run(
                 r,
                 command=run.command,
@@ -298,10 +313,12 @@ class DataSandbox:
                 output=run.output,
                 reads_outcome=reads,
                 call_id=run.call_id,
+                columns=service.columns_read(r, hidden) if self.version else None,
             )
             if reads:
                 cleaning = service.cleaning(r)
-                gate = SealGate(cleaning.frame, cleaning.seal, r, allow_unsealed=self.unsealed)
+                gate = SealGate(cleaning.frame, cleaning.seal, r, allow_unsealed=self.unsealed,
+                                read_already=True)  # fmt: skip
                 gate.exploration(RUN_LOOK, cleaning.protected, based_on=[made.id])
             return made
 
@@ -333,7 +350,10 @@ class DataSandbox:
     def sandbox(self) -> Sandbox:
         assert self.found is not None
         client, options = self.found
-        policy = disclosure(self.min_cell, open_=getattr(self.context, "scope", None) == OPEN)
+
+        def policy():
+            return disclosure(self.min_cell, open_=getattr(self.context, "scope", None) == OPEN)
+
         guard = shell_guardrail(
             policy,
             self.on_run,
@@ -345,7 +365,7 @@ class DataSandbox:
                 shell_capability(
                     guard,
                     self.bind,
-                    description=policy.policy(),
+                    description=policy().policy(),
                     needs_approval=self.budget,
                     around=self.current,
                 )  # fmt: skip
@@ -379,10 +399,15 @@ class DataSandbox:
                 gate = SealGate(cleaning.frame, cleaning.seal, record, allow_unsealed=self.unsealed)
                 rows = gate.exploration("agent_sandbox", cleaning.protected)
                 clean = (
-                    clean_rows(cleaning, cleaning.head(), rows)
+                    clean_rows(record, cleaning.head(), rows)
                     if self.clean and cleaning.recipe() else None
                 )  # fmt: skip
-                return _csv(rows), clean, len(rows), len(cleaning.frame) - len(rows)
+                return (
+                    _csv(without_personal(record, rows, [])),
+                    clean,
+                    len(rows),
+                    len(cleaning.frame) - len(rows),
+                )
 
             async with self.current():
                 data, clean, count, aside = await self._work(read)

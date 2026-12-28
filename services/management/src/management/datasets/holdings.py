@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.datasets.models import DatasetVersion
 from management.workspace.models import StudyRecord, Workspace
 
 SOURCE_PREFIX = "platform:"
@@ -19,6 +20,8 @@ class Holding:
     """How the data Workspaces of the project hold one dataset version."""
 
     sealed: dict[UUID, str] = field(default_factory=dict)  # workspace id -> its name
+    #: by those Workspaces: the version id each reads it as, and the seals that keep its rows
+    seals: dict[UUID, tuple[str, set[str]]] = field(default_factory=dict)
     #: outcome columns declared (not yet behind a seal) in Workspaces that hold the version
     outcomes: set[str] = field(default_factory=set)
 
@@ -61,15 +64,30 @@ async def holdings(db: AsyncSession, project_id: UUID) -> dict[str, Holding]:
             if not source.startswith(SOURCE_PREFIX):
                 continue
             entry = held.setdefault(source.removeprefix(SOURCE_PREFIX).partition("#")[0], Holding())
-            sealed = any(
-                s.get("raw_sha256") == version["raw_sha256"]
+            mine = seals.get(workspace_id, [])
+            replaced = {b for s in mine for b in s.get("based_on") or []}
+            unsealing = {s["id"] for s in mine if s.get("method") == "none"}
+            sealed = {
+                s["id"]
+                for s in mine
+                if s.get("raw_sha256") == version["raw_sha256"]
                 or s.get("tier1_sha256") == version["tier1_sha256"]
-                for s in seals.get(workspace_id, [])
-            )
+            }
             if sealed:
                 entry.sealed[workspace_id] = names[workspace_id]
+                read_as = source.removeprefix(SOURCE_PREFIX).partition("#")[0]
+                entry.seals[workspace_id] = (read_as, sealed - replaced - unsealing)
                 continue
             for o in outcomes.get(workspace_id, []):
                 if version["id"] in (o.get("based_on") or []) and o.get("columns"):
                     entry.outcomes.add(o["columns"][0])
+    # a raw file holds the rows of its intake: sealed there, it is read as the intake is
+    intakes = [UUID(i) for i, entry in held.items() if entry.sealed]
+    for intake, raw in await db.execute(
+        select(DatasetVersion.id, DatasetVersion.parent_version_id)
+        .where(DatasetVersion.id.in_(intakes), DatasetVersion.kind == "intake")
+    ):  # fmt: skip
+        entry = held.setdefault(str(raw), Holding())
+        entry.sealed |= held[str(intake)].sealed
+        entry.seals |= held[str(intake)].seals
     return held

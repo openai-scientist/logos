@@ -180,6 +180,12 @@ FAST = [
 ]
 
 
+async def _vote(client, url: str, headers):
+    """The vote on the version last submitted, as the person read it."""
+    version = (await client.get(url)).json()["data"]["versions"][-1]["version"]
+    return await client.post(f"{url}/approve", json={"version": version}, headers=headers)
+
+
 async def test_a_confirmation_rehearses_its_scoring_and_keeps_only_the_noise(harness: Harness):
     """The power of a design that opens the sealed rows: its own scoring run once inside the
     development rows. The size of the difference never reaches the record."""
@@ -226,7 +232,7 @@ async def _waits_for(harness, ws) -> str:
     return found.what
 
 
-async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness):
+async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness, monkeypatch):
     async with harness.client() as client:
         s = await study(harness, client)
         data_ws = await _published_data(harness, client, s)
@@ -436,28 +442,40 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         assert frozen.status_code == 409 and frozen.json()["error"]["code"] == "DESIGN_SUBMITTED"
 
         # the Project Manager returns it with a reason, then approves the next submission
+        unnamed = await client.post(f"{url}/approve", json={}, headers=s.headers)
+        assert unnamed.status_code == 422  # a vote names the version that was read
         returned = await client.post(
-            f"{url}/return", json={"reason": "State the calibration check too."}, headers=s.headers
-        )
+            f"{url}/return", json={"reason": "State the calibration check too.", "version": 2},
+            headers=s.headers,
+        )  # fmt: skip
         assert returned.status_code == 200, returned.text
         assert returned.json()["data"]["status"] == "rejected"
         again = await client.post(f"{url}/submit", headers=s.headers)
         assert again.status_code == 200, again.text
-        # four eyes: with another Project Manager in the project, the designer does not approve
-        from tests.helpers.identity import login, mutation_headers
+        # a manager approves their own plan, with another manager in the project too: it is said
+        from tests.helpers.identity import login
         from tests.helpers.projects import add_member
 
         async with harness.client() as other:
-            pm = await login(harness, other, uid="pm2", email="pm2@example.com")
+            await login(harness, other, uid="pm2", email="pm2@example.com")
             await add_member(
                 client, s.session, s.project["id"], "pm2@example.com", "project_manager"
             )
-            approved = await other.post(
-                f"{url}/approve", headers=mutation_headers(pm["csrf_token"])
-            )
+        # Data publishes between the submission and the approval: who approves reads it, and so
+        # does the locked plan
+        async def moved_on(*_):
+            return True
+
+        monkeypatch.setattr("management.workspace.design.facts.data_stale", moved_on)
+        waiting = (await client.get(url)).json()["data"]
+        assert "after the plan was submitted" in str(waiting["brief"])
+        approved = await _vote(client, url, s.headers)
         assert approved.status_code == 200, approved.text
         locked = approved.json()["data"]
-        assert locked["versions"][-1]["self_approved"] is False
+        said = [x for x in locked["protocol"]["limits"] if "after the plan was submitted" in x]
+        assert len(said) == 1
+        assert locked["versions"][-1]["self_approved"] is True
+        assert any("not an independent check" in x for x in locked["limits"])
         assert locked["status"] == "committed"
         assert locked["steps"][-1]["state"] == "done"
         statuses = [(v["version"], v["status"]) for v in locked["versions"]]
@@ -879,38 +897,49 @@ async def test_a_confirmation_on_sealed_rows_held_or_opened_is_not_approved(harn
         s = await study(harness, client)
         data_ws = await _published_data(harness, client, s)
         design_ws = await workspace(client, s, kind="design", name="Design")
-        design = (await _design(client, s, design_ws, data_ws)).json()["data"]
-        url, workspace_id = f"{_base(s, design_ws)}/{design['id']}", UUID(design_ws["id"])
-        put = await client.put(
-            f"{url}/decisions",
-            json={"decisions": {**DECISIONS, "level": "confirmation"},
-                  "base_seq": design["base_seq"]},
-            headers=s.headers,
+        workspace_id, me = UUID(design_ws["id"]), UUID(s.session["user"]["id"])
+        urls = []
+        for _ in range(2):
+            design = (await _design(client, s, design_ws, data_ws)).json()["data"]
+            urls.append(f"{_base(s, design_ws)}/{design['id']}")
+            put = await client.put(
+                f"{urls[-1]}/decisions",
+                json={"decisions": {**DECISIONS, "level": "confirmation"},
+                      "base_seq": design["base_seq"]},
+                headers=s.headers,
+            )  # fmt: skip
+            plan = put.json()["data"]["protocol"]
+            assert plan["level"] == "confirmation" and plan["data"]["sealed"]["spent"] is False
+            async with study_writes(harness.app.state, workspace_id) as db:
+                await objects.create_object(
+                    db, await db.get(Workspace, workspace_id), object_kind="design.protocol",
+                    object_id=design["id"], status="proposed", actor_kind="user", actor_user_id=me,
+                    data={"protocol": plan, "warnings": [], "after_lock": False},
+                )  # fmt: skip
+        first, url = urls
+        # the approval of the plan covers its final check, as its page said it
+        page = (await client.get(first)).json()["data"]
+        shown = page["final_check"]
+        locked = await client.post(
+            f"{first}/approve", headers=s.headers,
+            json={"final_check": shown, "version": page["versions"][-1]["version"]},
         )  # fmt: skip
-        plan, me = put.json()["data"]["protocol"], UUID(s.session["user"]["id"])
-        assert plan["level"] == "confirmation" and plan["data"]["sealed"]["spent"] is False
-        async with study_writes(harness.app.state, workspace_id) as db:
-            held = await db.get(Workspace, workspace_id)
-            await objects.create_object(
-                db, held, object_kind="design.protocol", object_id=design["id"],
-                data={"protocol": plan, "warnings": [], "after_lock": False}, status="proposed",
-                actor_kind="user", actor_user_id=me,
-            )  # fmt: skip
-            await objects.create_object(
-                db, held, object_kind="design.protocol", status="committed", actor_kind="user",
-                actor_user_id=me,
-                data={"title": "First", "question": plan["question"], "data": plan["data"],
-                      "data_workspace_id": data_ws["id"], "protocol": plan},
-            )  # fmt: skip
-        taken = await client.post(f"{url}/approve", headers=s.headers)
+        assert locked.status_code == 200, locked.text
+        (kept,) = [r.payload["data"]["final_check"]
+                   for r in await records(harness, design_ws["id"])
+                   if "final_check" in (r.payload.get("data") or {})]  # fmt: skip
+        assert kept["said"] == shown and kept["by"] == str(me)
+        taken = await _vote(client, url, s.headers)
         assert taken.status_code == 409, taken.text
         assert taken.json()["error"]["code"] == "SEALED_HELD"
+        shown = (await client.get(url)).json()["data"]["submit_blockers"]
+        assert [p["code"] for p in shown] == ["SEALED_HELD"]
         async with study_writes(harness.app.state, workspace_id) as db:
             await append_record(
                 db, workspace_id, kind="execution.seal_opened", actor_kind="user",
                 actor_user_id=me, payload={"seal_id": plan["data"]["sealed"]["id"]},
             )  # fmt: skip
-        opened = await client.post(f"{url}/approve", headers=s.headers)
+        opened = await _vote(client, url, s.headers)
         assert opened.status_code == 409, opened.text
         assert opened.json()["error"]["code"] == "SEALED_OPENED"
         assert (await client.get(url)).json()["data"]["status"] == "proposed"
@@ -968,10 +997,11 @@ async def test_only_the_designer_the_assignee_or_the_manager_change_a_design(har
         error = refused.json()["error"]
         assert error["code"] == "DESIGN_NOT_YOURS" and error["reason"] == "NOT_YOUR_DESIGN"
         for action in ("approve", "return"):
-            body = {"reason": "Not the member's call to make here."} if action == "return" else None
+            body = {"reason": "Not the member's call to make here.", "version": 1}
             denied = await other.post(f"{url}/{action}", json=body, headers=headers)
             assert denied.status_code == 403, denied.text
-            assert denied.json()["error"]["code"] == "ROLE_REQUIRED"
+            why = {"approve": "ROLE_REQUIRED", "return": "DESIGN_NOT_YOURS"}[action]
+            assert denied.json()["error"]["code"] == why
         denied = await other.post(
             f"{s.base}/{design_ws['id']}/design/assignments",
             json={"question_key": "q-1:1", "assignee_user_id": member["user"]["id"]},
@@ -998,6 +1028,35 @@ async def test_only_the_designer_the_assignee_or_the_manager_change_a_design(har
         )
         assert allowed.status_code == 200, allowed.text
         assert allowed.json()["data"]["protocol"]["level"] == "exploration"
+
+        # who works on the plan takes a submission back: a vote on it then changes nothing
+        async def submitted() -> int:
+            view = (await client.get(url)).json()["data"]
+            async with study_writes(harness.app.state, UUID(design_ws["id"])) as db:
+                held = await db.get(Workspace, UUID(design_ws["id"]), with_for_update=True)
+                row = await objects.create_object(
+                    db, held, object_kind=design_service.KIND, object_id=design["id"],
+                    status="proposed", actor_kind="user", actor_user_id=UUID(member["user"]["id"]),
+                    data={"protocol": view["protocol"]},
+                )  # fmt: skip
+                return row.version
+
+        first = await submitted()
+        back = await other.post(
+            f"{url}/return", json={"reason": "One more look.", "version": first}, headers=headers
+        )
+        assert back.status_code == 200, back.text
+        assert back.json()["data"]["versions"][-1]["taken_back"] is True
+        assert back.json()["data"]["status"] == "rejected"
+        voted = await client.post(f"{url}/approve", json={"version": first}, headers=s.headers)
+        assert voted.status_code == 409 and "NOT_SUBMITTED" in voted.text
+        await submitted()
+        for action in ("approve", "return"):  # read before it was taken back and sent again
+            late = await client.post(
+                f"{url}/{action}", json={"version": first, "reason": "late"}, headers=s.headers
+            )
+            assert late.status_code == 409 and late.json()["error"]["code"] == "STALE", late.text
+        assert (await client.get(url)).json()["data"]["status"] == "proposed"
 
 
 async def _decided(harness, client, s, **decisions):
@@ -1323,6 +1382,30 @@ async def test_a_newer_publication_of_the_data_marks_the_design_stale(harness: H
         refreshed = await client.post(f"{url}/refresh", headers=s.headers)
         assert refreshed.status_code == 200, refreshed.text
         assert refreshed.json()["data"]["stale"]["data"] is False
+
+
+async def test_a_plan_that_cannot_follow_new_data_says_why_as_its_limit(harness, monkeypatch):
+    from management.workspace.design import follow, service
+
+    async def refused(*_):
+        raise follow.APIError(409, "INPUT_DATA_STALE", "The new version keeps other rows sealed.")
+
+    monkeypatch.setitem(follow.SOURCES, "data", (refused, follow.STAYS))
+    async with harness.client() as client:
+        s = await study(harness, client)
+        _, design_ws, url, before = await _decided(harness, client, s)
+        for _ in range(2):  # it is asked at the end of every turn, and said once
+            here, user = UUID(design_ws["id"]), UUID(s.session["user"]["id"])
+            assert await follow.follow(harness.app.state, here, user) == []
+        view = (await client.get(url)).json()["data"]
+        assert [x for x in view["limits"] if x not in before["limits"]] == [
+            "This plan stays on the data version it was made on. "
+            "The new version keeps other rows sealed."
+        ]
+        assert "stays on the data version" in str(view["brief"])  # the page they lock from
+        assert view["base_seq"] == before["base_seq"]  # nobody's open edit is lost
+        said = [r for r in await records(harness, design_ws["id"]) if r.kind == service.DATA_KEPT]
+        assert len(said) == 1
 
 
 async def _say(harness, client, s, ws, sess, *steps) -> None:
@@ -1800,6 +1883,9 @@ async def test_a_project_asking_for_review_before_lock_refuses_an_unreviewed_pla
             json={"version": 0, "values": {"before_lock": True}}, headers=s.headers,
         )  # fmt: skip
         assert asked.status_code == 200, asked.text
+        # known before it is submitted, by the same rule that refuses the lock
+        now = (await client.get(url)).json()["data"]
+        assert "REVIEW_REQUIRED" in [p["code"] for p in now["submit_blockers"]]
         # submitted with the critique of the assistant's own model: not independent
         async with study_writes(harness.app.state, UUID(design_ws["id"])) as db:
             held = await db.get(Workspace, UUID(design_ws["id"]), with_for_update=True)
@@ -1809,7 +1895,7 @@ async def test_a_project_asking_for_review_before_lock_refuses_an_unreviewed_pla
                 actor_kind="user", actor_user_id=UUID(s.session["user"]["id"]),
                 data={"protocol": protocol, "warnings": [], "after_lock": False},
             )  # fmt: skip
-        refused = await client.post(f"{url}/approve", headers=s.headers)
+        refused = await _vote(client, url, s.headers)
         assert refused.status_code == 409, refused.text
         assert refused.json()["error"]["code"] == "REVIEW_REQUIRED"
         relaxed = await client.patch(
@@ -1817,5 +1903,5 @@ async def test_a_project_asking_for_review_before_lock_refuses_an_unreviewed_pla
             json={"version": 1, "values": {"before_lock": False}}, headers=s.headers,
         )  # fmt: skip
         assert relaxed.status_code == 200, relaxed.text
-        approved = await client.post(f"{url}/approve", headers=s.headers)
+        approved = await _vote(client, url, s.headers)
         assert approved.status_code == 200, approved.text

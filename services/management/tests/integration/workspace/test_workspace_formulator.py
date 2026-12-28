@@ -12,7 +12,7 @@ import pytest
 
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import records, study, workspace
+from tests.integration.workspace.helpers import read_names, records, study, workspace
 from tests.integration.workspace.test_workspace_eda import table
 from tests.integration.workspace.test_workspace_eda_gate import _checked_and_sealed, _job
 
@@ -66,6 +66,7 @@ async def test_before_the_seal_every_row_without_the_outcome(harness: Harness):
             client, s.session, s.project["id"], content=table(), filename="bank.csv"
         )
         version_id = uploaded.json()["data"]["latest_version"]["id"]
+        await read_names(client, s, uploaded.json()["data"]["id"])
         await _job(
             harness,
             client,

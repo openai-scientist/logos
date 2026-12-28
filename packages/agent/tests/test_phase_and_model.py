@@ -49,7 +49,7 @@ def make(model, tools, record, **more) -> Runtime:
         tools=tools,
         instructions="You are a research assistant.",
         record=record,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         **more,
     )
 

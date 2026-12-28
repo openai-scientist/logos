@@ -20,7 +20,7 @@ def _appointments() -> pd.DataFrame:
 def test_a_unit_grain_has_no_small_groups_and_says_so():
     result = _appointments()
     effects = {"grain": {"keys": ["patient_ref"]}}
-    got = answer.read_answer(result, {}, 1000, effects, {"patient_ref"})
+    got = answer.read_answer(result, {}, 1000, effects, {"patient_ref"}, 5)
     assert got["small"] == []
     assert "per_unit" in got["flags"]
     assert "small" not in got["flags"]
@@ -28,7 +28,7 @@ def test_a_unit_grain_has_no_small_groups_and_says_so():
 
 def test_a_distribution_of_counts_marks_only_the_groups_under_the_floor():
     result = _appointments()[["appointments", "n"]]
-    got = answer.read_answer(result, {}, 1000, {}, set())
+    got = answer.read_answer(result, {}, 1000, {}, set(), 5)
     assert got["n_column"] == "n"
     assert got["small"] == ["4", "7", "12"]
     assert "small" in got["flags"]
@@ -36,26 +36,26 @@ def test_a_distribution_of_counts_marks_only_the_groups_under_the_floor():
 
 def test_a_count_that_is_the_measure_flags_nothing_small():
     result = pd.DataFrame({"group": ["a", "b", "c"], "n": [30, 2, 1]})
-    got = answer.read_answer(result, {"encodings": {"x": "group", "y": "n"}}, 100, {}, set())
+    got = answer.read_answer(result, {"encodings": {"x": "group", "y": "n"}}, 100, {}, set(), 5)
     assert got["small"] == []
 
 
 def test_the_summary_is_a_key_with_params():
     groups = pd.DataFrame({"g": ["a", "b", "c"], "m": [1.0, 5.0, 3.0], "n": [50, 3, 20]})
-    got = answer.read_answer(groups, {}, 100, {}, set())["summary"]
+    got = answer.read_answer(groups, {}, 100, {}, set(), 5)["summary"]
     assert got["key"] == "answer.extremes"
     assert got["params"]["top"] == {"label": "b", "value": 5.0, "n": 3, "small": True}
     assert got["params"]["low"]["label"] == "a"
-    single = answer.read_answer(pd.DataFrame({"m": [2.5]}), {}, 100, {}, set())["summary"]
+    single = answer.read_answer(pd.DataFrame({"m": [2.5]}), {}, 100, {}, set(), 5)["summary"]
     assert single == {"key": "answer.single", "params": {"y": "m", "value": 2.5}}
     hist = answer.read_answer(
         pd.DataFrame({"w": [1, 2, 3, 4]}), {"chart_type": "histogram", "encodings": {"x": "w"}},
-        100, {}, set(),
+        100, {}, set(), 5,
     )["summary"]  # fmt: skip
     assert hist["key"] == "answer.distribution"
     assert hist["params"]["median"] == 2.5
     wide = pd.DataFrame(np.zeros((100, 3)), columns=list("abc"))
-    shape = answer.read_answer(wide, {}, 1000, {}, set())["summary"]
+    shape = answer.read_answer(wide, {}, 1000, {}, set(), 5)["summary"]
     assert shape == {"key": "answer.shape", "params": {"rows": 100, "columns": 3}}
     for item in (got, single, hist, shape):
         assert set(item) == {"key", "params"}
@@ -65,7 +65,7 @@ def test_the_summary_is_a_key_with_params():
 
 
 def _draw(result, intent):
-    reading = answer.read_answer(result, intent, len(result), {}, set())
+    reading = answer.read_answer(result, intent, len(result), {}, set(), 5)
     return answer.answer_chart(result, reading, intent, "title", len(result), "all")
 
 

@@ -6,6 +6,7 @@
 - ``recover``: at the start of the server, every job and turn its process took with it is ended on
   the record, so nothing reads as running that no process runs, and what the platform had started
   by itself starts again.
+- ``halt``: before a newer version takes the place of the open Run, all that works in it stops.
 - ``deliver``: a request between Workspaces, and its answer, reach the assistant that can act on
   them. What a person decides (approvals, the link to the next Workspace) is not touched."""
 
@@ -14,7 +15,6 @@ import inspect
 import itertools
 import json
 import logging
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -34,7 +34,7 @@ from sqlalchemy import or_, select
 from management.core.errors import APIError
 from management.workspace import kinds, objects, requests, runs
 from management.workspace.models import AgentSession, StudyRecord, Workspace
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.record import append_record, study_reads, study_writes, work_of
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +55,8 @@ RESTARTED = "server_restarted"
 ANSWERED = requests.ANSWERED
 #: The Data step published a version after the one this Workspace pinned (``question.follow``).
 NEWER_DATA = "data.newer"
-#: A request, or its answer, that an assistant was given.
-TOLD = "request.told"
+#: how older studies hold what a turn was given; read, never written
+OLD_TOLD = "request.told"
 
 ASKED_TEXT = (
     "[platform] Workspace {name} asks this Workspace (request {id}): {what}\nWhy: {why}\n"
@@ -64,10 +64,10 @@ ASKED_TEXT = (
     "the new version as usual. Then answer with answer_request, also when it cannot be done, "
     "and end the turn there: the rest of this Workspace's own work is not part of the request."
 )
-REQUEST_ID = re.compile(r"asks this Workspace \(request ([^)\s]+)\)")
 DONE_TEXT = (
-    "[platform] Your request {id} was answered, done: {text}\nA new version made for it "
-    "reaches you by itself. Go on with what does not depend on it."
+    "[platform] Your request {id} was answered, done: {text}\nA corrected table reaches an open "
+    "plan by itself; a corrected question or plan reaches you once the researcher hands it on. "
+    "Go on with what does not depend on it."
 )
 NOT_DONE_TEXT = (
     "[platform] Your request {id} was answered, not done: {text}\nGo on without it: change the "
@@ -82,10 +82,10 @@ NOT_DONE_LOCKED_TEXT = (
     "other words does not bring what the sources do not say."
 )
 
-#: added where an answer comes after the researcher opened the rows kept aside
+#: added where an answer comes after the rows kept aside were opened
 OPENED = (
-    "\n\nThe researcher has opened the sealed rows meanwhile, and the platform runs the "
-    "confirmation: do not ask to keep them closed, nor say that they are."
+    "\n\nThe sealed rows are open meanwhile, and the platform runs the final check: "
+    "do not ask to keep them closed, nor say that they are."
 )
 
 #: What the researcher said after an answer was written: it waited for the turn to end, so without
@@ -105,7 +105,7 @@ _tasks: set[asyncio.Task] = set()
 _telling: dict[UUID, asyncio.Lock] = {}
 
 
-def _spawn(work, what: str) -> None:
+def _spawn(work, what: str, name: str | None = None) -> None:
     async def run() -> None:
         try:
             await work
@@ -115,7 +115,7 @@ def _spawn(work, what: str) -> None:
         except Exception as error:  # noqa: BLE001 - its message may quote data: its type only
             logger.warning("%s failed: %s", what, type(error).__name__)
 
-    task = asyncio.create_task(run())
+    task = asyncio.create_task(run(), name=name)
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 
@@ -179,8 +179,7 @@ async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID
 
     async with study_reads(app_state, workspace_id) as db:
         ends = await _ends(db, workspace_id)
-        if await runs.open_run(db, workspace_id) is None:
-            return
+        await runs.may_work(db, workspace_id, "code")  # else nothing is waited for
     at = ends[0].payload.get("resume_at") if ends else None
     if at is None:
         return
@@ -191,15 +190,16 @@ async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID
         session = await db.get(AgentSession, session_id)
         workspace = await db.get(Workspace, workspace_id)
         waited_on = await _waited_on(db, workspace_id, latest)
-        # the researcher may have gone on, or closed the Run, meanwhile
+        given = await _given(db, workspace_id)
+        # the researcher may have gone on meanwhile
         if (
             latest[0].id != ends[0].id
             or session is None
             or turns_of(app_state).status_of(session) != "idle"
-            or await runs.open_run(db, workspace_id) is None
         ):
             return
-    await start(app_state, workspace, session, user_id, RESUME, waited_on=waited_on)
+    await start(app_state, workspace, session, user_id, RESUME, waited_on=waited_on, given=given,
+                by="code")  # fmt: skip
 
 
 def resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> None:
@@ -213,10 +213,43 @@ def resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> No
             raise
         finally:
             going_on.discard(workspace_id)
+            if not asyncio.current_task().cancelling():
+                deliver(app_state, workspace_id)  # one that did not go on answers nothing
 
     stopped_by.pop(workspace_id, None)
     going_on.add(workspace_id)
-    _spawn(work(), "a turn cut off")
+    _spawn(work(), "a turn cut off", work_of(workspace_id))
+
+
+async def _once_allowed(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> None:
+    from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
+
+    while True:
+        await asyncio.sleep(LIMIT_WAIT)
+        async with study_reads(app_state, workspace_id) as db:
+            session = await db.get(AgentSession, session_id)
+            workspace = await db.get(Workspace, workspace_id)
+            if session is None or not decided(session):
+                return  # it went on, or the Run ended
+            try:
+                await ensure_turn_allowed(app_state, db, workspace.project_id)
+            except APIError:
+                continue
+        runtime = await make_runtime(app_state, workspace, session, user_id)
+        session = await set_running(app_state, workspace_id, session_id, waiting=True)
+        turns_of(app_state).start(app_state, session_id, runtime, workspace_id,
+                                  state=session.run_state, turn_id=session.turn_id)  # fmt: skip
+        return
+
+
+def decided(session: AgentSession) -> bool:
+    """Whether the turn holds a decision of the person and waits for the budget to go on."""
+    return bool(session.run_state and json.loads(session.run_state).get("decided"))
+
+
+def once_allowed(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> None:
+    """Go on with the turn whose card the person decided while the budget was spent."""
+    _spawn(_once_allowed(app_state, workspace_id, session_id, user_id), "a turn decided")
 
 
 def wait_with(row: AgentSession, texts: list[str]) -> None:
@@ -282,10 +315,14 @@ def held_jobs(app_state) -> set[str]:
     return {job for jobs in of for job in jobs(app_state)}
 
 
-async def end_lost_jobs(app_state) -> list[StudyRecord]:
-    """End on the record every job that started, has no end and is not held by this process: the
-    starts of those ended. One rule for every kind of job, so none is waited for that nobody
-    does."""
+async def end_lost_jobs(
+    app_state,
+    workspace_id: UUID | None = None,
+    by: tuple[str, str] = (RESTARTED, "The server restarted"),
+) -> list[StudyRecord]:
+    """End on the record every job (of ``workspace_id``, when given) that started, has no end and
+    is not held by this process: the starts of those ended. One rule for every kind of job, so
+    none is waited for that nobody does. ``by``: what cut them off, as a code and in words."""
     from management.workspace.review import reading
 
     held = held_jobs(app_state) | reading
@@ -295,7 +332,10 @@ async def end_lost_jobs(app_state) -> list[StudyRecord]:
             starts = list(
                 await db.scalars(
                     select(StudyRecord)
-                    .where(StudyRecord.kind == job.started)
+                    .where(
+                        StudyRecord.kind == job.started,
+                        workspace_id is None or StudyRecord.workspace_id == workspace_id,
+                    )
                     .order_by(StudyRecord.seq)
                 )
             )
@@ -317,12 +357,73 @@ async def end_lost_jobs(app_state) -> list[StudyRecord]:
                     actor_user_id=row.actor_user_id, object_id=row.object_id,
                     object_kind=row.object_kind,
                     payload={**row.payload, job.names: name, "state": "interrupted",
-                             "reason": RESTARTED, "stopped_by": "restart",
-                             "error": "the server restarted before it ended",
-                             "summary": f"The server restarted and cut off {job.what}."},
+                             "reason": by[0], "stopped_by": "restart",
+                             "error": f"{by[1]} before it ended",
+                             "summary": f"{by[1]} and cut off {job.what}."},
                 )  # fmt: skip
             lost.append(row)
     return lost
+
+
+# ---- a newer version takes the place of the open Run -------------------------------------------
+
+
+async def _at_work(app_state, db, workspace_id: UUID) -> tuple[list[asyncio.Task], list[UUID]]:
+    """What works in the Workspace now: the tasks beside its turns, and the sessions in a turn. A
+    question to the tutor is no work of the Run."""
+    from management.workspace.turns import turns_of
+
+    sessions = await db.scalars(
+        select(AgentSession).where(
+            AgentSession.workspace_id == workspace_id, AgentSession.role != Role.TUTOR
+        )
+    )
+    return (
+        [t for t in asyncio.all_tasks() if t.get_name() == work_of(workspace_id) and not t.done()],
+        [s.id for s in sessions if turns_of(app_state).status_of(s) == "running"],
+    )
+
+
+async def at_work(app_state, db, workspace_id: UUID) -> bool:
+    return any(await _at_work(app_state, db, workspace_id))
+
+
+async def halt(app_state, workspace_id: UUID, run_id: str) -> bool:
+    """Stop all that works in the open Run ``run_id`` and wait until it stopped: the assistant's
+    turn, the runs in the sandbox, the reviews, and what would go on by itself. False when that
+    Run ended meanwhile: nothing of another one is stopped. Call it without the Workspace's lock:
+    what ends still writes how it ended."""
+    from management.workspace.turns import turns_of
+
+    while True:
+        async with study_reads(app_state, workspace_id) as db:
+            now = await runs.open_run(db, workspace_id)
+            if now is None or now.id != run_id:
+                return False
+            tasks, sessions = await _at_work(app_state, db, workspace_id)
+        if not tasks and not sessions:
+            break
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for session_id in sessions:
+            if not await turns_of(app_state).cancel(session_id):
+                await asyncio.sleep(0.05)  # it is about to start
+    await end_lost_jobs(app_state, workspace_id, ("replaced", "A newer version was accepted"))
+    deliver(app_state, workspace_id, starts=False)  # what a turn stopped here leaves unanswered
+    return True
+
+
+async def stoppable(workspace_id: UUID, work):
+    """``work`` a person's own request waits for, stopped like any other by ``halt``."""
+    task = asyncio.create_task(work, name=work_of(workspace_id))
+    try:
+        return await task
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            raise
+        raise APIError(409, "RUN_REPLACED", "A newer version was accepted here, which stopped "
+                       "this: ask for it again in the new Run") from None  # fmt: skip
 
 
 async def _start_again(app_state, lost: list[StudyRecord]) -> None:
@@ -363,12 +464,19 @@ async def recover(app_state) -> int:
     """End the jobs and the turns an earlier process of the server left running and go on with
     them; the count of the turns. One process serves the Workspaces, so none of its work runs yet
     when this is called."""
+    async with app_state.session_factory() as db:
+        cut = set(await db.scalars(
+            select(AgentSession.workspace_id).where(
+                AgentSession.status == "running", AgentSession.role == Role.ASSISTANT.value
+            )
+        ))  # fmt: skip
     jobs = await end_lost_jobs(app_state)
     if jobs:
         logger.info("ended %s jobs an earlier start left running", len(jobs))
     await _end_turns_under(app_state)
     turns = await _recover_turns(app_state)
     await _start_again(app_state, jobs)
+    await _deliver_left(app_state, cut)
     return turns
 
 
@@ -431,6 +539,11 @@ async def _recover_turns(app_state) -> int:
         # leaves it when more came since
         waiting = {row.workspace_id: row.payload.get("session_id") for row in ends}
         found = [await db.get(AgentSession, UUID(i)) for i in waiting.values() if i]
+        for kept in await db.scalars(
+            select(AgentSession).where(AgentSession.status == "waiting_approval")
+        ):
+            if decided(kept):
+                once_allowed(app_state, kept.workspace_id, kept.id, kept.created_by)
     busy = {session.workspace_id for session in lost}
     for session in found:
         if (
@@ -486,8 +599,43 @@ async def _waiting(db, data: dict, request_id: str) -> bool:
     return request_id in asked and asked[request_id].state == "waiting"
 
 
-async def _untold(db, workspace: Workspace) -> list[tuple[str, str, UUID | None]]:
-    """What the assistant was not told yet, oldest first: (the record, its text, who acts)."""
+async def _given(db, workspace_id: UUID) -> list[str]:
+    """The records of other Workspaces the assistant's last turn was given."""
+    payload = await db.scalar(
+        select(StudyRecord.payload)
+        .where(
+            StudyRecord.workspace_id == workspace_id, StudyRecord.kind == TURN_STARTED,
+            StudyRecord.payload["role"].as_string() == Role.ASSISTANT.value,
+        )
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )  # fmt: skip
+    return list((payload or {}).get("given") or [])
+
+
+async def _hears_back(db, workspace_id: UUID) -> bool:
+    """Whether the Workspace waits for an answer that can still come: not when who it waits for,
+    however far on, waits for it in turn."""
+    seen: set[UUID] = set()
+    ahead = [workspace_id]
+    while ahead:
+        for it in (await requests.sent_by(db, ahead.pop())).values():
+            at = UUID(it.workspace_id) if it.state == "waiting" and it.workspace_id else None
+            if at == workspace_id:
+                return False
+            if at and at not in seen and await db.get(Workspace, at) is not None:
+                seen.add(at)
+                ahead.append(at)
+    return bool(seen)
+
+
+async def _waits_here(
+    db, workspace: Workspace
+) -> tuple[list[tuple[str, str, UUID | None]], list, list]:
+    """What other Workspaces sent and this assistant was not given yet, oldest first, each as its
+    record, its text and who acts; the requests among it, as (record, item); and, the same way,
+    those a turn that ended was given and left unanswered. The start of a turn names the
+    records it was given."""
     rows = list(
         await db.scalars(
             select(StudyRecord)
@@ -498,8 +646,9 @@ async def _untold(db, workspace: Workspace) -> list[tuple[str, str, UUID | None]
                         "object.proposed",
                         ANSWERED,
                         requests.DECIDED,
-                        TOLD,
                         NEWER_DATA,
+                        TURN_STARTED,
+                        OLD_TOLD,
                         "ask.resolved",
                     )
                 ),
@@ -509,16 +658,18 @@ async def _untold(db, workspace: Workspace) -> list[tuple[str, str, UUID | None]
             .order_by(StudyRecord.seq)
         )
     )
-    told = {str(x) for r in rows if r.kind == TOLD for x in r.payload["records"]}
-    out = []
+    given = {str(x) for r in rows if r.kind in (TURN_STARTED, OLD_TOLD)
+             for x in r.payload.get("given") or r.payload.get("records") or ()}  # fmt: skip
+    out, asks, left = [], [], []
     since: list[str] = []
     for row in rows:
+        if row.kind in (TURN_STARTED, OLD_TOLD):
+            continue
         if row.kind == "ask.resolved":
             if any(kind == ANSWERED for kind, _ in out) and row.payload.get("answer"):
                 since.append(f"- {row.payload['question']} {row.payload['answer']}")
             continue
-        if row.kind == TOLD or str(row.id) in told:
-            continue
+        asked = False
         if row.kind == ANSWERED:
             shape = (
                 DONE_TEXT if row.payload["done"]
@@ -530,48 +681,115 @@ async def _untold(db, workspace: Workspace) -> list[tuple[str, str, UUID | None]
             if row.payload.get("status") != "rejected":
                 continue  # an approved one still waits for its answer
             shape = NOT_DONE_LOCKED_TEXT if workspace.kind == "execution" else NOT_DONE_TEXT
-            asked = next(r["id"] for r in row.refs if r["kind"] != "workspace")
-            text = shape.format(id=asked, text="a person of that Workspace said no to it.")
+            request_id = next(r["id"] for r in row.refs if r["kind"] != "workspace")
+            text = shape.format(id=request_id, text="a person of that Workspace said no to it.")
         elif row.kind == NEWER_DATA:
             text = row.payload["text"]
         else:
             data = row.payload["data"]
             if not await _waiting(db, data, row.object_id):
                 continue
+            asked = True
             source = await db.get(Workspace, UUID(data["from_workspace_id"]))
             text = ASKED_TEXT.format(
                 name=source.name if source else "(removed)", id=row.object_id,
                 what=data["message"], why=data.get("why") or "not said",
             )  # fmt: skip
-        out.append((row.kind, (str(row.id), text, row.actor_user_id)))
+        item = str(row.id), text, row.actor_user_id
+        if str(row.id) in given:
+            if asked:
+                left.append((row, item))
+            continue
+        if asked:
+            asks.append((row, item))
+        out.append((row.kind, item))
     items = [item for _, item in out]
     if since:
         record, text, user_id = items[-1]
         items[-1] = (record, f"{text}\n\n{SINCE_TEXT.format(said=chr(10).join(since))}", user_id)
-    return items
+    return items, asks, left
 
 
-async def _deliver(app_state, workspace_id: UUID) -> None:
+async def unread(db, workspace: Workspace) -> int:
+    """How many things other Workspaces sent wait for the assistant here."""
+    return len((await _waits_here(db, workspace))[0])
+
+
+async def _answer(
+    db, row: StudyRecord, done: bool, text: str, *, tried: bool = False, **who
+) -> UUID:
+    """The answer to the request ``row``, on the record of the Workspace that asked: its id.
+    ``tried``: the platform's word on a turn that was given it and left it."""
+    # decided before (by a person, or "not done" and done since): the asker still gets the answer
+    if await objects.status_of(db, row.study_id, row.object_id, 1) == "proposed":
+        await objects.transition(
+            db, row.study_id, row.object_id, 1, "approved" if done else "rejected", **who
+        )
+    source_id = UUID(row.payload["data"]["from_workspace_id"])
+    await append_record(
+        db, source_id, kind=ANSWERED, **who,
+        payload={"request_id": row.object_id, "done": done, "text": text,
+                 **({"tried": True} if tried else {}),
+                 "summary": f"A request was answered{'' if done else ', not done'}: {text[:200]}"},
+        refs=[objects.ref(row.object_kind, row.object_id, 1)],
+    )  # fmt: skip
+    return source_id
+
+
+async def _not_done(
+    app_state, workspace_id: UUID, asked: list, why: str, *, tried: bool = False
+) -> None:
+    """Close requests nobody works on, so who asked goes on without them."""
+    sources = set()
+    async with study_writes(app_state, workspace_id) as db:
+        for row, _ in asked:
+            if await _waiting(db, row.payload["data"], row.object_id):
+                sources.add(await _answer(db, row, False, why, tried=tried, actor_kind="platform",
+                                          actor_user_id=row.actor_user_id))  # fmt: skip
+    for source_id in sources:
+        deliver(app_state, source_id)
+
+
+async def _deliver(app_state, workspace_id: UUID, starts: bool = True) -> None:
     # one at a time: a turn that ends at once must not be told the same again
     async with _telling.setdefault(workspace_id, asyncio.Lock()):
-        await _tell(app_state, workspace_id)
+        await _tell(app_state, workspace_id, starts)
 
 
-async def _tell(app_state, workspace_id: UUID) -> None:
+async def _tell(app_state, workspace_id: UUID, starts: bool) -> None:
     from management.workspace.turns import free_session, start
 
+    if workspace_id in going_on:
+        return  # the turn cut off goes on by itself: told when that one ends
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
         if workspace is None or workspace.kind not in ("data", "question", "design", "execution"):
             return
-        waiting = await _untold(db, workspace)
-        user_id = next((u for _, _, u in waiting if u is not None), None)
+        items, asks, left = await _waits_here(db, workspace)
+        user_id = next((u for *_, u in (*items, *(item for _, item in left)) if u is not None),
+                       None)  # fmt: skip
         if user_id is None:
             return
         session = await free_session(db, app_state, workspace_id, user_id)
         if session is None:
             return  # told when that turn ends
-    text = "\n\n".join(t for _, t, _ in waiting)
+        ends = await _ends(db, workspace_id)
+        # who asked another in turn still owes its answer: until it hears back, and has read that
+        news = len(items) > len(asks)
+        owes = news or await _hears_back(db, workspace_id)
+    if left and not owes:
+        status = ends[0].payload.get("status") if ends else None
+        why = stopped_by.get(workspace_id) or {
+            "done": "its assistant ended its turn without answering",
+            "cancelled": "a person stopped its assistant",
+        }.get(status, "its assistant was cut off and did not finish")
+        await _not_done(app_state, workspace_id, left, why, tried=True)
+        left = []
+    if not starts or not items:
+        return
+    if news:  # what it owes is given again beside what it waited for
+        items, asks = [*items, *(item for _, item in left)], [*asks, *left]
+    text = "\n\n".join(t for _, t, _ in items)
     if workspace.kind == "execution":
         async with study_reads(app_state, workspace_id) as db:
             opened = await db.scalar(
@@ -582,18 +800,38 @@ async def _tell(app_state, workspace_id: UUID) -> None:
             )  # fmt: skip
         if opened is not None:
             text += OPENED
-    await start(app_state, workspace, session, user_id, text, title="Request")
-    async with study_writes(app_state, workspace_id) as db:
-        await append_record(
-            db, workspace_id, kind=TOLD, actor_kind="platform", actor_user_id=user_id,
-            payload={"records": [i for i, _, _ in waiting],
-                     "summary": "The assistant was given what another Workspace sent."},
-        )  # fmt: skip
+    try:
+        await start(app_state, workspace, session, user_id, text, title="Request",
+                    by="request" if asks else "code", given=[i for i, *_ in items])  # fmt: skip
+    except APIError as error:
+        if error.code == "SESSION_BUSY":
+            return  # the researcher went first: told when that turn ends
+        await _not_done(app_state, workspace_id, asks, error.message)
 
 
-def deliver(app_state, workspace_id: UUID) -> None:
-    """Give the assistant of the Workspace what other Workspaces sent it, once it is free."""
-    _spawn(_deliver(app_state, workspace_id), "a request between Workspaces")
+def deliver(app_state, workspace_id: UUID, *, starts: bool = True) -> None:
+    """Give the assistant of the Workspace what other Workspaces sent it, once it is free, and
+    close the requests it was given and left. ``starts`` false: a person stopped its turn, so no
+    other starts."""
+    _spawn(_deliver(app_state, workspace_id, starts), "a request between Workspaces")
+
+
+async def _deliver_left(app_state, cut: set[UUID]) -> None:
+    """What an earlier process had still to tell: where a turn was ``cut`` off, as at its end;
+    anywhere else only that a request given to a turn that ended was left (``_tell``). What waits
+    for a turn there waits for a person to start one (``waiting``)."""
+    asked = select(StudyRecord.payload["request_id"].as_string()).where(
+        StudyRecord.kind == ANSWERED)  # fmt: skip
+    async with app_state.session_factory() as db:
+        found = set(await db.scalars(
+            select(StudyRecord.workspace_id).where(
+                StudyRecord.kind == "object.proposed",
+                StudyRecord.object_kind.in_(objects.REQUEST_KINDS),
+                StudyRecord.object_id.not_in(asked),
+            )
+        ))  # fmt: skip
+    for workspace_id in found | cut:
+        deliver(app_state, workspace_id, starts=workspace_id in cut)
 
 
 def once_answered(app_state, workspace_id: UUID, settle):
@@ -602,22 +840,11 @@ def once_answered(app_state, workspace_id: UUID, settle):
 
     async def check() -> str | None:
         async with study_reads(app_state, workspace_id) as db:
-            turn = await db.scalar(
-                select(StudyRecord)
-                .where(
-                    StudyRecord.workspace_id == workspace_id, StudyRecord.kind == "turn.started",
-                    StudyRecord.payload["role"].as_string() == Role.ASSISTANT.value,
-                )
-                .order_by(StudyRecord.seq.desc())
-                .limit(1)
-            )  # fmt: skip
-            text = str((turn.payload if turn else {}).get("text") or "")
-            asked = REQUEST_ID.findall(text) if text.startswith("[platform]") else []
-            made = [await objects.creation(db, turn.study_id, i, 1) for i in asked]
-            left = [
-                r for r in made
-                if r is not None and await _waiting(db, r.payload["data"], r.object_id)
-            ]  # fmt: skip
+            asked = list(await db.scalars(select(StudyRecord).where(
+                StudyRecord.id.in_([UUID(i) for i in await _given(db, workspace_id)]),
+                StudyRecord.kind == "object.proposed",
+            )))  # fmt: skip
+            left = [r for r in asked if await _waiting(db, r.payload["data"], r.object_id)]
         if asked and not left:
             return None
         told = None if settle is None else settle()
@@ -647,25 +874,13 @@ def toolkit(context) -> list[ToolSpec]:
             ):
                 raise Refused("no request with that id came to this Workspace: its id stands in "
                               "the message that brought it")  # fmt: skip
-            before = await objects.status_of(db, context.study_id, request_id, 1)
             try:
-                # decided before (by a person, or "not done" and done since): the asker still
-                # gets the answer
-                if before == "proposed":
-                    await objects.transition(
-                        db, context.study_id, request_id, 1, "approved" if done else "rejected",
-                        actor_kind="agent", actor_user_id=context.user_id, actor_label=label,
-                    )  # fmt: skip
+                source_id = await _answer(
+                    db, row, done, text,
+                    actor_kind="agent", actor_user_id=context.user_id, actor_label=label,
+                )  # fmt: skip
             except APIError as error:
                 raise Refused(error.message) from error
-            source_id = UUID(row.payload["data"]["from_workspace_id"])
-            await append_record(
-                db, source_id, kind=ANSWERED, actor_kind="agent",
-                actor_user_id=context.user_id, actor_label=label,
-                payload={"request_id": request_id, "done": done, "text": text,
-                         "summary": f"A request was answered: {text[:200]}"},
-                refs=[objects.ref(row.object_kind, request_id, 1)],
-            )  # fmt: skip
         deliver(context.app_state, source_id)
         return Result({"answered": request_id, "done": done}, words=["answered", request_id])
 

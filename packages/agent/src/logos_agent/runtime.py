@@ -1228,6 +1228,7 @@ class Runtime:
         # the plan the agent showed (``set_plan``): its steps
         self.plan: list[dict[str, Any]] = [dict(step) for step in plan or []]
         self._closed = False  # its turn is over: no message reaches a model call any more
+        self._stopped_early = False  # cancelled before its turn began
         self._inbox: list[str] = []  # the researcher's messages sent while the turn runs
         # why a tool may not run now (a question it depends on was left for later), or None
         self.blocked = blocked
@@ -1306,12 +1307,14 @@ class Runtime:
         turn_id: str | None = None,
         said: str | None = None,
         waited_on: bool = False,
+        given: Sequence[str] = (),
     ) -> AsyncIterator[AgentEvent]:
         """Run one turn on the researcher's ``text`` and yield its events as they happen.
         ``max_turns``: the SDK's safety net (``SAFETY_NET_TURNS`` when None). ``said``: the
         researcher's own words in ``text``, recorded apart (None: the turn holds none of them,
         as when the platform writes ``text``). ``waited_on``: the researcher waits for its reply
-        all the same: it goes on with a turn of theirs that was cut off.
+        all the same: it goes on with a turn of theirs that was cut off. ``given``: the ids of the
+        records ``text`` brings, kept with the start of the turn.
         A turn does not carry the ones before it: ``incomplete`` or ``interrupted``, the next turn
         is told by a summary of the Study Record (the caller builds it)."""
         turn = self._begin(turn_id or str(uuid.uuid4()))
@@ -1325,6 +1328,7 @@ class Runtime:
                     "summary": "A new turn started.",
                     "text": text,
                     "said": said,
+                    **({"given": list(given)} if given else {}),
                     "input_sha256": digest(text),
                     "instructions_sha256": digest(self.instructions),
                     "tools": sorted(self.specs),
@@ -1349,12 +1353,40 @@ class Runtime:
         (``answers[call_id]``: ``{"response", "text"}``, see ``response_of``) approves it; it must
         be one the question takes. ``reasons[call_id]``: why a call was rejected, in the
         researcher's words, which the model reads."""
+        turn, run_state, opening, _ = await self._reopened(state, approve, reject, answers, reasons)
+        async for event in self._drive(turn, opening, run_state, max_turns):
+            yield event
+
+    async def decide(
+        self,
+        state: str,
+        *,
+        approve: Iterable[str] = (),
+        reject: Iterable[str] = (),
+        answers: Mapping[str, Any] | None = None,
+        reasons: Mapping[str, str] | None = None,
+    ) -> str:
+        """Record the researcher's decisions now, for a turn that goes on later: the state that
+        holds them (``decided``), to give ``resume_stream`` then."""
+        turn, run_state, opening, saved = await self._reopened(
+            state, approve, reject, answers, reasons
+        )
+        await opening()
+        self._turn = None
+        decided = {*saved.get("decided", ()), *approve, *reject, *(answers or {})}
+        kept = {"sdk": run_state.to_string(), "answers": turn.answers, "decided": sorted(decided)}
+        return json.dumps({**saved, **kept})
+
+    async def _reopened(self, state: str, approve, reject, answers, reasons):
+        """The waiting turn of ``state``, its run, what records the decisions, and what was
+        saved."""
         given, reasons = dict(answers or {}), dict(reasons or {})
         approve, reject = set(approve) | set(given), set(reject) - set(given)
         saved = json.loads(state)
         run_state = await RunState.from_string(self.agent, saved["sdk"])
-        items = run_state.get_interruptions()
-        wrong, answers = [], {}
+        items = [i for i in run_state.get_interruptions()
+                 if i.call_id not in saved.get("decided", ())]  # fmt: skip
+        wrong, answers = [], dict(saved.get("answers") or {})
         for i in items:
             if i.call_id not in given:
                 continue
@@ -1392,8 +1424,7 @@ class Runtime:
                     continue
                 await self._decided(turn, item, decision, now, saved["asked"], answers, reasons)
 
-        async for event in self._drive(turn, opening, run_state, max_turns):
-            yield event
+        return turn, run_state, opening, saved
 
     async def run(
         self, text: str, *, max_turns: int | None = None, turn_id: str | None = None
@@ -1449,8 +1480,11 @@ class Runtime:
 
     async def cancel(self) -> None:
         """Cancel the running turn: a tool already running finishes and its result is dropped,
-        then the turn ends ``cancelled``. Nothing runs on after it."""
+        then the turn ends ``cancelled``. Nothing runs on after it. A turn about to begin is
+        cancelled as it begins: no model is called."""
         turn = self._turn
+        if turn is None:
+            self._stopped_early = not self._closed
         if turn is None or turn.cancelled:
             return
         turn.cancelled = True
@@ -1473,6 +1507,7 @@ class Runtime:
         self._closed = False
         self._ran.clear()  # the researcher may have changed the study between two turns
         turn = _Turn(id=turn_id, channel=None)  # type: ignore[arg-type]
+        turn.cancelled, self._stopped_early = self._stopped_early, False
         turn.channel = _Channel(self.record, self.delta_window, lambda t: self._base(turn, t))
         self._turn = turn
         return turn

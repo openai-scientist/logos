@@ -16,7 +16,7 @@ from typing import Any
 
 from logos_design.check import ahead
 from logos_design.model import MODEL_COMPARISONS, Protocol
-from logos_design.standard import standard_of
+from logos_design.standard import exact, standard_of
 from pydantic import BaseModel, ConfigDict
 
 from logos_execution.decide import COMPARISON, Adjustment, Claimed, Decision, decide
@@ -25,7 +25,6 @@ from logos_execution.forks import ForkReading, agrees
 from logos_execution.label import Deviation, Label
 from logos_execution.results import Item, Result
 from logos_execution.sensitivity import Sensitivity, retrodesign, spread_of
-from logos_execution.words import exact
 
 ADJUSTMENTS: dict[str, Adjustment] = {
     "holm": "holm",

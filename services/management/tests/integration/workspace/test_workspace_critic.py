@@ -646,6 +646,24 @@ async def test_a_replayed_command_starts_again_only_when_it_did_not_run():
     assert len(box.created) == 1 and box.deleted == box.created
 
 
+async def test_a_run_whose_table_changed_since_is_not_said_not_to_repeat(harness: Harness):
+    async with harness.client() as client:
+        _, ws, _ = await _ready(harness, client, sealed=False)
+        harness.app.state.workspace_sandbox = lambda: (object(), object())
+        context = critic_module.WorkspaceContext(
+            app_state=harness.app.state, workspace_id=UUID(ws["id"]), study_id=UUID(ws["id"]),
+            kind="data", user_id=None, role="critic", model="critic-model", scope=OPEN,
+        )  # fmt: skip
+        run = {
+            "execution_status": "succeeded", "command": "python3 a.py",
+            "tables": {"features.parquet": "of another day"},
+        }  # fmt: skip
+        actor = Actor("agent", None, CRITIC)
+        ended = await critic_module.replay(harness.app.state, context, actor, run)
+    said = critic_module._not_repeated("assistant", {ended})
+    assert ended == "table_changed" and "has changed since" in said and "not repeat" not in said
+
+
 async def _critic_review_row(harness, ws):
     rows = await records(harness, ws["id"])
     return next(r for r in rows if r.object_kind == critic_module.CRITIQUE)

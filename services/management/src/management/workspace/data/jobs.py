@@ -116,7 +116,7 @@ class DataJobs:
             latest = await lifecycle.latest_revision(db, workspace)
             if revision is not None:
                 lifecycle.ensure_latest(latest, revision)
-            record = await load(db, app_state, workspace)
+            record = await load(db, app_state, workspace, locked=True)
             await at_revision(app_state, db, record, latest)
         before = self._outcomes(record, latest)
         run_code = code.runner(app_state, asyncio.get_running_loop())

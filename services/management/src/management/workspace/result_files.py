@@ -14,6 +14,7 @@ from typing import IO, Any
 
 from fastapi import Response
 from fastapi.responses import StreamingResponse
+from logos_execution.words import led_to
 from starlette.background import BackgroundTask
 
 from management.audit.service import record_audit
@@ -153,9 +154,8 @@ def report_md(
     out += [str(first[k]) for k in ("what_it_is", "about", "what_was_done") if first.get(k)]
     if first.get("why_it_matters"):
         out += ["", f"Why it matters: {first['why_it_matters']}"]
-    if decides := first.get("decides"):
-        held, other = (str(decides.get(k) or "").rstrip(".") for k in ("if_it_holds", "if_not"))
-        out += ["", f"What the answer decides: if it holds, {held}; if not, {other}."]
+    if leads := led_to((first.get("decides") or {}).get("actions") or []):
+        out += ["", f"What the answer decides: {leads}."]
     for title, lines in lead:
         out += ["", f"## {title}", "", *lines]
     written = o.get("report")

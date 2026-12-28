@@ -132,7 +132,7 @@ class WorkspaceHub:
         self.locks: dict[UUID | None, asyncio.Lock] = {}
         self.queues: dict[UUID, set[asyncio.Queue]] = {}
 
-    def lock_of(self, key: UUID | None) -> asyncio.Lock:
+    def lock_of(self, key: UUID | str | None) -> asyncio.Lock:
         """The lock of one Workspace; ``None`` for writes that belong to no Workspace."""
         return self.locks.setdefault(key, asyncio.Lock())
 
@@ -157,6 +157,12 @@ def hub_of(app_state) -> WorkspaceHub:
     if hub is None:
         hub = app_state.workspace_hub = WorkspaceHub()
     return hub
+
+
+def work_of(workspace_id: UUID) -> str:
+    """The name of every task that works in the Workspace beside its turns, by which they are
+    found and stopped (``continuity.halt``)."""
+    return f"work in {workspace_id}"
 
 
 @asynccontextmanager

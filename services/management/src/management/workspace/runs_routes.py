@@ -19,7 +19,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.models import Dataset
 from management.db.session import get_db
-from management.workspace import closing, kinds, results, runs
+from management.workspace import closing, continuity, kinds, results, runs
 from management.workspace import intake as question_intake
 from management.workspace.access import workspace_in
 from management.workspace.intake import QuestionIntake
@@ -319,6 +319,7 @@ async def finish_run(
         )  # fmt: skip
         item = done.item()
     await results.keep_later(request.app.state, workspace, run_id, principal.user.id, body.status)
+    continuity.deliver(request.app.state, workspace_id)  # what waits here is answered: it ended
     return ok(item, "Run finished")
 
 

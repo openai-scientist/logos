@@ -46,6 +46,7 @@ from fastapi.concurrency import run_in_threadpool
 from logos_data.cells import is_class, main_unit, together, unit_codes
 from logos_design import check
 from logos_design.runfn import NO_PREPROCESSING
+from logos_design.standard import alpha_of
 from logos_execution.forks import variants
 from logos_execution.independent import compare, platform_numbers, reported_numbers
 from logos_execution.plan import run_plan
@@ -210,7 +211,8 @@ units = (
 _intervals = []
 
 
-def interval(statistic, rows=None, draws=1000, level=0.95):
+def interval(statistic, rows=None, draws=1000, level=None):
+    level = 1 - plan["alpha"] if level is None else level
     rows = table if rows is None else rows
     positions = list(pd.Series(np.arange(len(rows))).groupby(units.loc[rows.index].to_numpy())
                      .indices.values())
@@ -225,7 +227,8 @@ def interval(statistic, rows=None, draws=1000, level=0.95):
     drawn = np.array([d for d in drawn if np.isfinite(d)])
     if len(positions) < 2 or len(drawn) < draws / 2:
         raise ValueError("too few units, or the statistic failed on most draws: no interval")
-    _intervals.append({"draws": len(drawn), "units": len(positions), "rows": len(rows)})
+    _intervals.append({"draws": len(drawn), "units": len(positions), "rows": len(rows),
+                       "level": level})
     return tuple(float(q) for q in np.quantile(drawn, [(1 - level) / 2, (1 + level) / 2]))
 
 
@@ -397,14 +400,15 @@ def _checked(
 
 def _drawn(raw: Any) -> list[str]:
     """What each call of ``interval()`` drew, in words: a reader of the code sees only its name."""
-    keys = ("draws", "units", "rows")
+    keys = ("draws", "units", "rows", "level")
     if not isinstance(raw, list):
         return []
     calls = [tuple(x.get(k) for k in keys) for x in raw if isinstance(x, dict)]
     return [
-        f"interval(): {draws} bootstrap draws of {units} whole units, over {rows} rows"
-        for draws, units, rows in dict.fromkeys(calls)
-        if all(type(v) is int for v in (draws, units, rows))
+        f"interval(): {draws} bootstrap draws of {units} whole units, over {rows} rows, "
+        f"for a {level:.4g} interval"
+        for draws, units, rows, level in dict.fromkeys(calls)
+        if all(type(v) is int for v in (draws, units, rows)) and type(level) is float
     ][:MAX_ITEMS]
 
 
@@ -592,7 +596,7 @@ def independent_check(analysis: dict[str, Any], frozen: dict[str, Any] | None) -
         if c.get("model") in NO_PREPROCESSING
     }  # fmt: skip
     folds = (frozen.get("shown") or {}).get("folds") or {}
-    alpha = (frozen.get("plan") or {}).get("alpha", 0.05)
+    alpha = alpha_of(frozen.get("plan") or {})
     found = compare(reported, platform_numbers(frozen["result"], folds, skip, alpha))
     return {**base, **found, "status": "found" if found["found"] else "not_found",
             "unmarked": bool(found["found"] and not marked)}  # fmt: skip
@@ -720,10 +724,15 @@ async def analyse(
     plan = run_plan(protocol, part, train_rows=train_rows)  # type: ignore[arg-type]
     # the run's predictions and the check against it are held by the run's own table; the
     # assistant looks at these rows with every column the plan could have read beside it
+    hidden = await service.concealed(
+        app_state, protocol, UUID(member["data_workspace_id"]), Actor("user", user_id, "execution")
+    )
     beside = [
         c.name
         for c in protocol.data.columns
-        if not (c.forbidden or c.measured_after_outcome) and c.name in whole.columns
+        if not (c.forbidden or c.measured_after_outcome)
+        and c.name in whole.columns
+        and c.name not in hidden
     ]
     seen, _, wide = await run_in_threadpool(
         service._table, protocol, part, whole, development, beside
@@ -743,6 +752,8 @@ async def analyse(
     async with study_reads(app_state, UUID(member["data_workspace_id"])) as db:
         source = await db.get(Workspace, UUID(member["data_workspace_id"]))
         scope = STRICT if source is None else await scope_of(db, source)
+        if hidden.intersection(wide["columns"]):  # the plan itself reads one: aggregates only
+            scope = STRICT
         min_cell = await min_cell_of(app_state, db, UUID(member["data_workspace_id"]))
     columns = [str(c) for c in read.get("columns") or []]
     first, printed, marked, exit_code = await _run_once(app_state, files, min_cell, scope, columns)
@@ -809,7 +820,7 @@ async def analyse(
         "code": code,
         "code_sha256": check.sha256(code),
         "table_sha256": check.sha256(seen),
-        "plan_sha256": check.sha256(json.dumps(plan, sort_keys=True)),
+        "plan_sha256": service.plan_sha256(plan),
         "data": read,
         "result": result,
         "failure": failure,

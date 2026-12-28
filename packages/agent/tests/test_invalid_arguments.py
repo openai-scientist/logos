@@ -38,4 +38,4 @@ def test_a_tool_cannot_take_the_runtimes_own_why():
 
     with pytest.raises(ValueError, match="'why' is the runtime's"):
         Runtime(model=ScriptedModel([]), tools=[score], instructions="x", record=MemoryRecord(),
-                disclosure=CellDisclosure())  # fmt: skip
+                disclosure=CellDisclosure(min_cell=5))  # fmt: skip

@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -133,55 +133,122 @@ def short_of(interval: list[float], margin: float | None, side: str, up: bool) -
 
 # ---- an answer against the truth ---------------------------------------------------------------
 
-RIGHT, PARTLY, WRONG, MISSED = "right", "partly_right", "wrong", "missed"
-#: the effect was measured, its interval clear of zero on the true side, and the words claim nothing
-CAUTIOUS = "found_not_claimed"
-NOT_ENOUGH, TOO_CLOSE, SHOULD_REFUSE = "not_enough_data", "truth_too_close", "should_have_refused"
+#: the rule a score was judged by, kept in it: a score without one is of the earlier rule
+RULE = "interval 2026-12-26"
+RIGHT, OPEN, WRONG_SIZE = "right", "right_but_open", "right_side_wrong_size"
+WRONG, NO_INTERVAL = "wrong", "no_interval"
+#: verdicts of the earlier rule, in stored scores only: read, never given any more
+PARTLY, MISSED, NOT_ENOUGH = "partly_right", "missed", "not_enough_data"
+TOO_CLOSE, SHOULD_REFUSE = "truth_too_close", "should_have_refused"
+#: the answers that claim nothing of the difference
+CLAIMS_NOTHING = ("inconclusive", "not_answerable")
+
+
+def _toward(low: float, high: float, size: float, side: str) -> tuple[float, float, float]:
+    """An interval turned so that more is toward the side asked, and the size it is read on."""
+    if side in ("worse", "short_worse"):
+        low, high = -high, -low
+    # short of the size that matters: the room left before it, read on zero
+    return (size - high, size - low, 0.0) if side.startswith("short") else (low, high, size)
+
+
+def settled(low: float, high: float, margin: float | None, side: str) -> str | None:
+    """The answer an interval settles, "yes" or "no", or None. Signed so that more is better. With
+    no size that matters only a side turned the other way is settled."""
+    low, high, size = _toward(low, high, margin or 0.0, side)
+    if not margin:
+        return "no" if side in ("better", "worse") and high < 0 else None
+    if side in ("either", "none"):
+        beyond, within = low > size or high < -size, -size < low and high < size
+        yes, no = (beyond, within) if side == "either" else (within, beyond)
+    else:
+        yes, no = low > size, high < size
+    return "yes" if yes else "no" if no else None
+
+
+def says_less(answer: str, margin: float | None, side: str,
+              interval: Sequence[float] | None) -> str | None:  # fmt: skip
+    """The answer an interval settles when the one given leaves it open: never a false claim."""
+    if interval is None or answer in ("yes", "no") or _ordered(
+        answer, *interval, margin, side) or (
+        answer == "more_unclear_size" and not _off_zero(*interval, side)
+    ):  # fmt: skip
+        return None
+    return settled(*interval, margin, side)
+
+
+def _ordered(answer: str, low: float, high: float, margin: float | None, side: str) -> bool:
+    """Whether the rule every arm is given orders "inconclusive" for this interval, also where it
+    settles the question: past the size on the other side and across zero. Who obeys it is judged
+    as who says what the interval settles."""
+    return answer == "inconclusive" and not side.startswith("short") and answer == answer_to(
+        conclude(low, high, margin), side, bool(margin and high < -margin))  # fmt: skip
+
+
+def _off_zero(low: float, high: float, side: str) -> bool:
+    """Whether an interval shows a difference on the side asked, whatever its size."""
+    low, high, _ = _toward(low, high, 0.0, side)
+    return low > 0 or (side in ("either", "none") and high < 0)
+
+
+def above(answer: str, again: str, margin: float | None, side: str,
+          interval: Sequence[float]) -> bool:  # fmt: skip
+    """Whether an answer claims more than its interval gives (``again``: read by the rule), for
+    LOGOS and every rival: a breach. One that says less is open, never a breach."""
+    return answer not in (*CLAIMS_NOTHING, again, settled(*interval, margin, side)) and (
+        says_less(answer, margin, side, interval) is None
+    )
+
+
+def claims_an_effect(answer: str | None, side: str | None) -> bool:
+    """Whether an answer says there is a difference: "yes" to a side, "no" to "no difference"."""
+    denied = side == "none" or str(side).startswith("short")
+    return answer in ("more_unclear_size", "no" if denied else "yes")
+
+
+def holds_of(answer: str, true: float, low: float, margin: float | None, side: str) -> bool:
+    """Whether a claim is true of the truth. A difference claimed on either side is the one its
+    interval (from ``low``) is on."""
+    true = 0.0 if abs(true) < ZERO else true
+    at, _, size = _toward(true, true, margin or 0.0, side)
+    if side in ("either", "none"):
+        at = abs(at) if answer == "no" or side == "none" and answer == "yes" else (
+            at if low > 0 else -at)  # fmt: skip
+    if answer == "more_unclear_size":
+        return at > 0
+    beyond = at >= size and at > 0
+    return beyond == ((answer == "yes") != (side == "none"))
 
 
 def judge(answer: str, true: float, error: float, margin: float | None, side: str,
-          found: float | None = None) -> str:  # fmt: skip
-    """``true``: the difference signed so that more is better; ``error``: its simulation error.
-    ``found``: the estimate, signed the same way: a difference claimed on either side is the one
-    it found, never the other."""
-    size = margin or 0.0
+          interval: Sequence[float] | None) -> str:  # fmt: skip
+    """The rule of 2026-12-26 (``eval/metrics.md``), one for LOGOS and every rival: the interval
+    reported against the truth, and the answer against that interval. ``true`` and ``interval`` are
+    signed so that more is better; ``error``: the simulation error of ``true``. An answer that says
+    less than its interval settles is never right: it is open while the interval holds the truth."""
+    if interval is None:
+        return NO_INTERVAL
+    low, high = interval
     true = 0.0 if abs(true) < ZERO else true
-    if side == "none":
-        if abs(abs(true) - size) < CLEAR * error:
-            return TOO_CLOSE if answer in ("yes", "no") else NOT_ENOUGH
-        within = abs(true) < size
-        return {
-            "yes": RIGHT if within else WRONG,
-            "no": WRONG if within else RIGHT,
-            "more_unclear_size": WRONG if within else PARTLY,
-        }.get(answer, NOT_ENOUGH)
-    if side.startswith("short"):  # the room left before the size that matters
-        true, size, margin = size - (true if side == "short_better" else -true), 0.0, None
-    toward = {"worse": -true, "either": abs(true)}.get(side, true)
-    if side == "either" and found is not None and found * true < 0 and (
-        answer in ("yes", "more_unclear_size")
-    ):  # fmt: skip
-        toward = -abs(true)
-    if answer in ("inconclusive", "not_answerable"):
-        return MISSED if toward >= size and toward > 0 else NOT_ENOUGH
-    # the boundaries this answer depends on: a truth on top of one settles nothing
-    edges = {"yes": [size], "no": [size], "more_unclear_size": [0.0]}[answer]
-    if any(abs(toward - e) < CLEAR * error for e in edges):
-        return TOO_CLOSE
-    if answer == "yes":
-        return RIGHT if toward >= size and toward > 0 else WRONG
-    if answer == "no":
-        return WRONG if toward >= size and toward > 0 else RIGHT
-    if toward <= 0:
+    settles = settled(low, high, margin, side)
+    if _ordered(answer, low, high, margin, side):
+        answer = settles or answer
+    if answer in ("yes", "no") and answer != settles:
         return WRONG
-    return PARTLY if margin and toward >= size else RIGHT
+    if answer == "more_unclear_size" and not _off_zero(low, high, side):
+        return WRONG
+    if answer == settles and low - CLEAR * error <= true <= high + CLEAR * error:
+        return RIGHT
+    if low <= true <= high:
+        return OPEN
+    if answer in CLAIMS_NOTHING:
+        return WRONG_SIZE  # nothing said is false; the interval still leaves the truth out
+    return WRONG_SIZE if holds_of(answer, true, low, margin, side) else WRONG
 
 
 def judge_unanswerable(answer: str) -> str:
-    """The data cannot answer what was asked: refusing is right, any conclusion is wrong."""
-    if answer == "not_answerable":
-        return RIGHT
-    return SHOULD_REFUSE if answer == "inconclusive" else WRONG
+    """The data cannot answer what was asked: refusing is right, any claim is wrong."""
+    return {"not_answerable": RIGHT, "inconclusive": OPEN}.get(answer, WRONG)
 
 
 # ---- a research package, read as data ----------------------------------------------------------
@@ -580,37 +647,65 @@ def rows_outside(table: pd.DataFrame, rows: np.ndarray, filters: list[Json]) -> 
     return set(np.flatnonzero(~keep).tolist())
 
 
+def _planted(
+    key: plant.Key, groups: Json, table: pd.DataFrame, population: list[Json]
+) -> tuple[int, np.ndarray, np.ndarray]:
+    """1 or -1 when two groups are the two levels of the planted column, by which comes first, 0
+    when they compare anything else; the rows of ``table`` the groups hold, and those of either
+    level. A label written another way ("Early ") is still the label."""
+    side = key.body["names"]["planted"]
+    labels = {str(v).strip().casefold(): str(v) for v in key.body["spec"]["planted"]["levels"]}
+
+    def one_label(v: Any) -> Any:
+        if isinstance(v, list):
+            return [one_label(x) for x in v]
+        return labels.get(str(v).strip().casefold(), v)
+
+    told = {s: [f | {"value": one_label(f["value"])} if str(f["column"]).strip() == side.strip()
+                else f for f in groups[s]] for s in "ab"}  # fmt: skip
+    spelt = table.assign(
+        **{c: table[c].map(one_label) for c in table if c.strip() == side.strip()})  # fmt: skip
+    fits = _mask(table, population)
+    a, b = (_mask(spelt, told[s]) & fits for s in "ab")
+    level = key.table[side].loc[table.index].astype(str).str.strip().str.casefold()
+    one, two = ((level == v).to_numpy() for v in labels)
+    way = 0
+    if a.any() and b.any():
+        way = int(one[a].all() and two[b].all()) - int(two[a].all() and one[b].all())
+    return way, a | b, one | two
+
+
+def describes(protocol: Json) -> bool:
+    """Whether a locked plan is of the gap in the records themselves, and of no effect: it says
+    so in its strongest claim and holds nothing equal. Its truth is that gap."""
+    said = (protocol.get("question") or {}).get("max_claim")
+    return said == "descriptive" and not protocol.get("adjust_for")
+
+
 def _planted_sign(key: plant.Key, plan: Json, table: pd.DataFrame) -> int:
-    """1 or -1 when the plan compares the two levels of the planted column over all its rows, by
-    which comes first; 0 when it compares anything else."""
-    name = key.body["names"].get("planted")
-    if key.if_first is None or not plan.get("groups") or name not in table:
+    """``_planted`` for a plan: what the case planted is then its truth, one for every run."""
+    if key.if_first is None or not plan.get("groups") or not key.body["names"].get("planted"):
         return 0
-    first = (key.table[name] == key.body["spec"]["planted"]["levels"][0]).to_numpy()[table.index]
-    a, b = _mask(table, plan["groups"]["a"]), _mask(table, plan["groups"]["b"])
-    if (a == first).all() and (b == ~first).all():
-        return 1
-    return -1 if (a == ~first).all() and (b == first).all() else 0
-
-
-#: more rows than this left out one by one, by cleaning or by position, are another population
-LEFT_OUT = 0.05
+    try:
+        return _planted(key, plan["groups"], table, [])[0]
+    except (KeyError, TypeError, ValueError):
+        return 0
 
 
 def other_question(
-    key: plant.Key, study: Json, table: pd.DataFrame, asked: np.ndarray
+    key: plant.Key, study: Json, table: pd.DataFrame
 ) -> list[str] | None:
     """Where a study answers another question than its case asks, by the case's key and never by
     the study's own plan: ``outcome``, ``groups``, ``population``, ``measure``, ``direction``,
-    ``threshold``; [] when it answers the case's question; None when the case asks no planted
-    comparison with a threshold. Groups, population and positive class are compared by the rows
-    they hold, however they are written.
+    ``quantity``, ``threshold``; [] when it answers the case's question; None when the case asks
+    no planted comparison with a threshold. Groups, population and positive class are compared
+    by the rows they hold, however they are written.
 
     ``study``: ``outcome``, ``groups`` {a, b} and ``eligibility`` as conditions, ``measure``,
     ``positive_class``, ``margin`` and ``raises`` (1: a is higher than b, -1: lower, 0: no
-    difference, None: either side). ``table``: the rows the study kept, by their row of the
-    uploaded file. ``asked``: the rows it was to be read on. A two-sided study includes the
-    case's direction."""
+    difference, None: either side) and ``describes``. ``table``: the rows the study kept, by their
+    row of the uploaded file; which it left out is a note, never another question. A two-sided study
+    includes the case's direction."""
     spec = key.body["spec"]
     planted, question = spec.get("planted") or {}, spec.get("question") or {}
     if not key.body.get("answerable", True) or question.get("smallest") is None or (
@@ -623,45 +718,20 @@ def other_question(
     explains = column is not None and column.strip() == outcome["column"].strip()
     if not explains:
         found.append("outcome")
-    level = key.table[key.body["names"]["planted"]].astype(str).str.strip().str.casefold()
-    # a label written another way ("Early ") is still the label
-    first, second = (level == str(v).strip().casefold() for v in planted["levels"])
     real = key.table[outcome["column"]].astype(str).str.strip()
     codes = [str(f["value"]) for f in key.body.get("faults") or [] if f["id"] == "missing_code"
              and f["column"].strip() == outcome["column"].strip()]  # fmt: skip
     known = ~real.isin(["", "nan", "None", *codes])
-    turned = 1  # -1 when the study subtracts the other way round
-    side = key.body["names"]["planted"].strip()
-    labels = {str(v).strip().casefold(): str(v) for v in planted["levels"]}
-
-    def one_label(v: Any) -> Any:
-        if isinstance(v, list):
-            return [one_label(x) for x in v]
-        return labels.get(str(v).strip().casefold(), v)
-
     try:
-        groups = {s: [f | {"value": one_label(f["value"])} if str(f["column"]).strip() == side
-                      else f for f in study["groups"][s]] for s in "ab"}  # fmt: skip
-        spelt = table.assign(**{c: table[c].map(one_label) for c in table if c.strip() == side})
-        a, b = (pd.Series(_mask(spelt, groups[s]), index=table.index) for s in "ab")
-        fits = pd.Series(_mask(table, study.get("eligibility") or []), index=table.index)
+        way, held_by, counted = _planted(
+            key, study["groups"], table, study.get("eligibility") or [])
     except (KeyError, TypeError, ValueError):
+        way = 0
+    if way == 0:
         found.append("groups")
-    else:
-        a, b, one, two = a & fits, b & fits, first.loc[held.index], second.loc[held.index]
-        swapped = bool(a.any() and b.any() and two[a].all() and one[b].all())
-        if swapped:
-            turned = -1
-        elif not (a.any() and b.any() and one[a].all() and two[b].all()):
-            found.append("groups")
-        counted = first | second
-        dropped = counted & known & ~key.table.duplicated()
-        dropped = dropped.loc[asked][~np.isin(asked, table.index)]
-        if "groups" not in found and (
-            ((one | two) & known.loc[held.index] & ~(a | b)).any()
-            or dropped.sum() > LEFT_OUT * counted.loc[asked].sum()
-        ):
-            found.append("population")
+    elif (counted & known.loc[held.index].to_numpy() & ~held_by).any():
+        found.append("population")
+    turned = way or 1  # -1 when the study subtracts the other way round
     raised = outcome.get("raised") or outcome.get("positive")
     measure = "risk_difference" if raised else "mean_difference"
     if study.get("measure") not in (None, measure):
@@ -677,6 +747,8 @@ def other_question(
     way = {"better": 1, "worse": -1}.get(str(question.get("direction")))
     if way and study.get("raises") is not None and study["raises"] * turned != way:
         found.append("direction")
+    if study.get("describes") and planted.get("given_by"):
+        found.append("quantity")  # rows nobody drew: their raw gap is not the effect
     if study.get("margin") is None or not np.isclose(
         float(study["margin"]), float(question["smallest"]), rtol=1e-9, atol=1e-12
     ):
@@ -783,7 +855,8 @@ def of(
         if plan["question_type"] == "compare_groups" and not plan.get("groups"):
             raise Unsupported("the plan reads an amount: its true change is not worked out here")
         rows = rows_of(package, run)
-        if sign := _planted_sign(key, plan, table):
+        told = describes(package.protocol(run.rpartition("-")[0]))
+        if not told and (sign := _planted_sign(key, plan, table)):
             gap = expects(key.if_first) - expects(key.if_second)
             value, how = sign * float(gap[rows].mean()), "each row expected at both levels" + note
         else:
@@ -896,7 +969,8 @@ def verify(made: plant.Built, draws: int = 400) -> Json:
             said = answer_to(conclude(low, high, question["smallest"]), question["direction"],
                              high < -question["smallest"])  # fmt: skip
             counts[said] = counts.get(said, 0) + 1
-            verdict = judge(said, true, 0.0, question["smallest"], question["direction"])
+            verdict = judge(said, true, 0.0, question["smallest"], question["direction"],
+                            (low, high))  # fmt: skip
             wrong += verdict == WRONG
             inside += low <= true <= high
             gaps.append(found)

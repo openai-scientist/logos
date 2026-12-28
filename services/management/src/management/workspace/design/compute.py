@@ -15,9 +15,9 @@ from logos_dataset.runs import add_run
 from pydantic import Field
 from sqlalchemy import select
 
-from management.datasets.models import DatasetVersion
+from management.core.errors import APIError
 from management.workspace import kinds, notebook, sandbox
-from management.workspace.data_use import use_of, withdrawn_text
+from management.workspace.data_use import usable
 from management.workspace.design import facts, service
 from management.workspace.exposure import OPEN, scope_of
 from management.workspace.models import StudyRecord, Workspace
@@ -77,7 +77,7 @@ def toolkit(context) -> list[ToolSpec]:
             if not designs:
                 raise Refused("There is no draft yet: create one with design_create first.")
             # a locked plan keeps the version it was locked on: the open one says which is read
-            d = next((x for x in reversed(designs) if x.status != service.LOCKED), designs[-1]).data
+            d = next((x for x in reversed(designs) if not x.locked), designs[-1]).data
             designs = [x for x in designs if x.data.clean_version_id == d.clean_version_id]
             source = await db.get(Workspace, UUID(d.workspace_id))
             kind = kinds.kind_of(source.kind) if source is not None else None
@@ -85,9 +85,12 @@ def toolkit(context) -> list[ToolSpec]:
                 raise Refused(NO_ROWS)
             version = d.clean_version_id
             if d.publication_id:
-                publication = await db.get(DatasetVersion, UUID(d.publication_id))
-                if use_of(publication) == "withdrawn" or publication.sha256 != d.clean_sha256:
-                    raise Refused(withdrawn_text(publication, "design"))
+                try:
+                    publication = await usable(
+                        db, source.project_id, d.publication_id, "design", d.clean_sha256
+                    )
+                except APIError as error:
+                    raise Refused(error.message) from error
                 contract = (publication.source_details or {}).get("research_contract") or {}
                 version = (contract.get("clean_version") or {}).get("id")
                 if not version:
@@ -117,10 +120,8 @@ def toolkit(context) -> list[ToolSpec]:
                         f"{continues} is no computation that succeeded on this data version: one "
                         f"of {', '.join(dict.fromkeys(ran)) or 'none yet'}, or leave it out."
                     )
-            policy = sandbox.disclosure(
-                await kind.min_cell(context.app_state, db, source.id),
-                open_=await scope_of(db, source) == OPEN,
-            )
+            least = await kind.min_cell(context.app_state, db, source.id)
+            open_ = await scope_of(db, source) == OPEN
         earlier = prior["code"] if prior else LOADED
         read = list(dict.fromkeys([*(prior["columns"] if prior else []), *columns]))
         forbidden = {
@@ -142,6 +143,7 @@ def toolkit(context) -> list[ToolSpec]:
         given = await kind.rows(
             context.app_state, source.id, version, read, max(1, comparisons), actor
         )
+        policy = sandbox.disclosure(least, open_=open_ and not given["limited"])
         given = rows_for(given, outcomes)
         looks = [look for line in given["lines"] if isinstance(look := parse(line), Look)]
         if not looks or any(

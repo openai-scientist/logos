@@ -663,7 +663,8 @@ def summary(cell: Cell, rows: list[Json], studies: int) -> Json:
         gaps = estimates - np.array(trues)
         implied = np.array([(r["high"] - r["low"]) / (2 * truth.Z) for r in of])
         side = "better" if cell.groups or not cell.nested else "either"
-        judged = Counter(truth.judge(r["answer"], sign * t, 0.0, cell.margin, side)
+        judged = Counter(truth.judge(r["answer"], sign * t, 0.0, cell.margin, side,
+                                     sorted((sign * r["low"], sign * r["high"])))
                          if r["answer"] in ANSWERS else f"answer {r['answer']}"
                          for r, t in zip(of, trues, strict=True))  # fmt: skip
         # the same fitted models or not: what another training set would have given on average

@@ -4,15 +4,19 @@ suite and starts the agent on the phases up to the one chosen. Nothing is typed 
 
 from __future__ import annotations
 
+import asyncio
+from threading import Event
 from uuid import UUID
 
 from agents.testing import assistant_message
 from logos_agent import Role
+from logos_data.objects import DatasetVersion as CoreVersion
 
 from management.core.errors import APIError
-from management.workspace import continuity
+from management.skills.service import seed_on_start
+from management.workspace import continuity, turns
 from management.workspace.data import routes as data_routes
-from management.workspace.data import run_files
+from management.workspace.data import run_files, service, store
 from management.workspace.data.jobs import DataJobs, jobs_of
 from management.workspace.record import study_reads
 from tests.helpers.datasets import upload_dataset
@@ -31,6 +35,8 @@ from tests.integration.workspace.test_workspace_multi_outcome import two_outcome
 
 async def _fresh(harness: Harness, client):
     """A researcher, a data Workspace not yet opened, and the intake of an uploaded table."""
+    # as the server does at its start: the tests' one connection cannot seed beside a job
+    await seed_on_start(harness.factory, harness.app.state)
     s = await study(harness, client)
     harness.app.state.workspace_toolkits = None  # the platform's own tools
     harness.app.state.workspace_models = lambda role: None if role == Role.CRITIC else s.model
@@ -51,6 +57,47 @@ async def _done(harness: Harness) -> None:
     await settle(harness)
     await jobs_of(harness.app.state).settle()
     await settle(harness)
+
+
+async def test_a_turn_that_starts_while_the_checks_run_does_not_touch_their_record(
+    harness: Harness, monkeypatch
+):
+    """A reader of the kept record cleared it under the job: a new Run lost its checks."""
+    async with harness.client() as client:
+        s, ws, _, version_id = await _fresh(harness, client)
+        s.model.extend([[assistant_message("The survey is done.")]])
+        begun, read, seen = Event(), Event(), []
+        checks, may_see = service.run_checks, turns.may_see
+
+        def held(record, *args, **kwargs):
+            found = checks(record, *args, **kwargs)
+            begun.set()
+            assert read.wait(30)
+            seen.append((record.opened_from, len(record.new_lines()) > 0))
+            return found
+
+        async def beside(app_state, db, workspace):
+            assert await asyncio.to_thread(begun.wait, 30)
+            sees = await may_see(app_state, db, workspace)
+            record = await store.load(db, app_state, workspace)
+            seen.append(len(record.new_lines()) + record.count(CoreVersion))
+            read.set()
+            return sees
+
+        monkeypatch.setattr(service, "run_checks", held)
+        monkeypatch.setattr(turns, "may_see", beside)
+        made = await client.post(
+            _runs(s, ws), headers=s.headers,
+            json={"title": "Prepare", "purpose": "predict y", "aim": "explore", "outcome": "y",
+                  "inputs": [{"dataset_version_id": version_id, "role": "primary"}],
+                  "until": "survey"},
+        )  # fmt: skip
+        assert made.status_code == 201, made.text
+        await _done(harness)
+        rows = await records(harness, ws["id"])
+    # the reader sees nothing the job has not written, and the job keeps its own
+    assert seen == [0, (version_id, True)]
+    assert any(r.kind == "job.finished" and r.payload.get("job") == "checks" for r in rows)
 
 
 async def test_the_researcher_chooses_the_data_and_the_core_works_up_to_the_phase(

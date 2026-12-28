@@ -183,7 +183,7 @@ async def test_a_feature_approval_and_a_role_confirmation_name_the_person(harnes
 async def _unchecked_outcome(harness, client):
     """A data Workspace whose version was checked with no outcome declared."""
     from tests.helpers.datasets import upload_dataset
-    from tests.integration.workspace.helpers import study, workspace
+    from tests.integration.workspace.helpers import read_names, study, workspace
     from tests.integration.workspace.test_workspace_data import _job, table
 
     s = await study(harness, client)
@@ -192,6 +192,7 @@ async def _unchecked_outcome(harness, client):
     ws = await workspace(client, s)
     base = f"{s.base}/{ws['id']}/data"
     up = await upload_dataset(client, s.session, s.project["id"], content=table(), filename="b.csv")
+    await read_names(client, s, up.json()["data"]["id"])
     body = {"dataset_version_id": up.json()["data"]["latest_version"]["id"]}
     await _job(harness, client, base, await client.post(f"{base}/checks", json=body,
                                                          headers=s.headers))  # fmt: skip

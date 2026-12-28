@@ -56,29 +56,24 @@ def parsed(said: str, report: str) -> Json:
     return made
 
 
-def judged(answer: str, key: plant.Key, interval: Any = None) -> str:
-    """The answer against the case's own question, on every row of its table. A real effect that
-    the report measured (its ``interval`` clear of zero on the true side) but did not claim, as
-    when it says an association is no proof of a cause, is ``found_not_claimed``: neither right
-    nor missed."""
+def judged(answer: str, key: plant.Key, interval: Any = None, quoted: Any = None) -> str:
+    """The answer of a report against the case's own question, on every row of its table, by the
+    one rule (``truth.judge``). ``interval``: the one handed in, first less second on the truth's
+    scale; else ``quoted``, the one the reader copied in the unit of the brief, which for a share
+    is percentage points."""
     if not key.body["answerable"]:
         return truth.judge_unanswerable(answer)
     if key.if_first is None or key.if_second is None:
         return "no_truth"
     question, outcome = key.body["spec"]["question"], key.body["spec"]["outcome"]
     raised = outcome.get("raised") or outcome.get("positive")
-    column = "mean" if "mean" in key.if_first else f"p:{raised}"
+    column, unit = ("mean", 1) if "mean" in key.if_first else (f"p:{raised}", 100)
     gap = float((key.if_first[column] - key.if_second[column]).mean())
-    verdict = truth.judge(answer, gap, 0.0, question["smallest"], question["direction"])
-    if verdict == truth.MISSED and answer == "inconclusive" and _clear_of_zero(interval, gap):
-        return truth.CAUTIOUS
-    return verdict
-
-
-def _clear_of_zero(interval: Any, gap: float) -> bool:
-    """Whether both ends the reader quoted lie on the true side; their unit may be percent."""
-    return (isinstance(interval, list) and len(interval) == 2
-            and all(isinstance(x, (int, float)) and x * gap > 0 for x in interval))  # fmt: skip
+    if interval is None and isinstance(quoted, list) and len(quoted) == 2 and all(
+        isinstance(x, int | float) for x in quoted
+    ):  # fmt: skip
+        interval = sorted(x / unit for x in quoted)
+    return truth.judge(answer, gap, 0.0, question["smallest"], question["direction"], interval)
 
 
 def read(folder: Path, model: Any, tries: int = 2) -> Json:
@@ -109,7 +104,7 @@ def read(folder: Path, model: Any, tries: int = 2) -> Json:
         out |= made
         out["report_sha256"] = hashlib.sha256(report.encode()).hexdigest()
         out["verdict"] = "not_read" if "problem" in made else judged(
-            made["answer"], key, made.get("interval")
+            made["answer"], key, quoted=made.get("interval")
         )
     (folder / NAME).write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     return out

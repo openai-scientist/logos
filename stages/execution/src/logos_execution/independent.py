@@ -44,6 +44,7 @@ from decimal import Decimal
 from typing import Any
 
 import numpy as np
+from logos_design import standard
 from scipy import stats
 
 from logos_execution.evidence import Evidence
@@ -88,7 +89,7 @@ def _decimals(value: float, text: str | None = None) -> int:
 
 def platform_numbers(
     result: dict[str, Any], folds: dict[str, Any], skip: frozenset[str] | set[str] = frozenset(),
-    alpha: float = 0.05,
+    alpha: float = standard.ALPHA,
 ) -> list[dict[str, Any]]:
     """Every number a frozen run scored that an analysis of its own would not say as often,
     with where it is: each configuration's score by fold and on average, each arm, each item's

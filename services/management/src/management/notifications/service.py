@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.roles import ProjectRole
@@ -100,12 +100,14 @@ async def notify_project_members(
     roles: Iterable[ProjectRole] | None = None,
     exclude_user_id: UUID | None = None,
     only_user_id: UUID | None = None,
+    also_user_id: UUID | None = None,
     dataset_id: UUID | None = None,
     note: str | None = None,
     workspace_id: UUID | None = None,
     subject_id: str | None = None,
 ) -> None:
-    """Notify the project's active members, in the caller's transaction.
+    """Notify the project's active members (those of ``roles``, and ``also_user_id`` whatever
+    their role), in the caller's transaction.
 
     ``workspace_id`` and ``subject_id`` name what a Workspace notice is about (a link between
     Workspaces: the source Workspace and the link's id), so the client opens it.
@@ -127,7 +129,12 @@ async def notify_project_members(
         )
     )
     if roles is not None:
-        query = query.where(ProjectMembership.role_code.in_(list(roles)))
+        query = query.where(
+            or_(
+                ProjectMembership.role_code.in_(list(roles)),
+                ProjectMembership.user_id == also_user_id,
+            )
+        )
     if exclude_user_id is not None:
         query = query.where(ProjectMembership.user_id != exclude_user_id)
     if only_user_id is not None:

@@ -72,14 +72,14 @@ from logos_question.objects import (
 from management.core.errors import APIError
 from management.workspace import context as context_engine
 from management.workspace import review as reviews
-from management.workspace import settled
+from management.workspace import runs, settled
 from management.workspace.configuration import critic_of
 from management.workspace.context import search_tool
 from management.workspace.models import Workspace
 from management.workspace.question import store
 from management.workspace.question.agent import READ_CHARS
 from management.workspace.question.literature import literature_of
-from management.workspace.record import Actor, study_reads, study_writes
+from management.workspace.record import Actor, study_reads, study_writes, work_of
 from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
@@ -312,7 +312,9 @@ def _findings_on(record, on: list[str]) -> list[str]:
     )
 
 
-async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
+async def critique(
+    app_state, workspace: Workspace, user_id: UUID, by: runs.Starter
+) -> dict[str, Any]:
     """The review, under the Run's round policy (``review``); returns the critique. With no
     round left to read what changed, that is the critique: ``unavailable``, a limitation."""
     async with study_reads(app_state, workspace.id) as db:
@@ -328,6 +330,7 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
             lambda: _critique(app_state, workspace, user_id),
             changed=changed,
             work=phases.review_basis(record, include_stop=True),
+            by=by,
         )
     except Exception as error:
         code = getattr(error, "code", None)
@@ -430,6 +433,8 @@ def blind_ahead(app_state, workspace_id: UUID, user_id: UUID) -> None:
 
     async def review_when_ready() -> None:
         try:
+            async with study_reads(app_state, workspace_id) as db:
+                await runs.may_work(db, workspace_id, "code")
             reviewer = await critic_of(app_state, workspace_id)
         except APIError:
             return
@@ -442,7 +447,7 @@ def blind_ahead(app_state, workspace_id: UUID, user_id: UUID) -> None:
         context = _critic_context(app_state, workspace, user_id, reviewer.name)
         await _blind(app_state, workspace, record, reviewer, context, actor)
 
-    task = asyncio.create_task(review_when_ready())
+    task = asyncio.create_task(review_when_ready(), name=work_of(workspace_id))
     tasks[workspace_id] = task
 
     def done(t: asyncio.Task) -> None:
@@ -564,7 +569,9 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         found = Critique(state=state, early=True, model=name, on=on, **made)
         return await store.add(app_state, workspace, actor, found)
 
-    return await reviews.run(app_state, workspace.id, user_id, read, work=digest(on), early=True)
+    return await reviews.run(
+        app_state, workspace.id, user_id, read, by="code", work=digest(on), early=True
+    )
 
 
 def _last(record) -> str | None:

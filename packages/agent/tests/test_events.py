@@ -36,7 +36,7 @@ def make(model, tools, *, record=None, **kw) -> Runtime:
         tools=tools,
         instructions="You are a research assistant.",
         record=record if record is not None else MemoryRecord(),
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         **kw,
     )
 

@@ -8,6 +8,7 @@ import asyncio
 import copy
 import re
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -29,7 +30,15 @@ from logos_design.model import (
 
 from management.core.errors import APIError
 from management.workspace import report
-from management.workspace.design import hand_on, initiative, intake, reading, results, routes
+from management.workspace.design import (
+    hand_on,
+    initiative,
+    intake,
+    reading,
+    results,
+    routes,
+    service,
+)
 
 
 def _protocol() -> dict[str, Any]:
@@ -72,14 +81,17 @@ def _protocol() -> dict[str, Any]:
 
 
 def _view(p: dict[str, Any], id_: str = "d1", status: str = "committed") -> dict[str, Any]:
-    return {"id": id_, "title": id_, "status": status, "protocol": p,
+    return {"id": id_, "title": id_, "status": status, "locked": status == "committed",
+            "protocol": p,
             "versions": [{"version": 1, "status": status, "hash": "h" * 8}],
             "data": {"rows": 400, "sealed_rows": 100}, "limits": []}  # fmt: skip
 
 
 MEASURED = [
-    {"result": "d1/sealed/C2-C1", "measured_se": 0.0917, "measured_power": 0.2},
-    {"result": "d1/development/C2-C1", "measured_se": 0.06, "measured_power": 0.4},
+    {"result": "d1/sealed/C2-C1", "expected_se": 0.03, "measured_se": 0.0917, "se_ratio": 3.06,
+     "measured_power": 0.2},
+    {"result": "d1/development/C2-C1", "expected_se": 0.03, "measured_se": 0.06, "se_ratio": 2.0,
+     "measured_power": 0.4},
 ]
 
 
@@ -100,6 +112,8 @@ def test_expected_and_measured_has_a_row_per_result_in_order_and_names_a_failed_
     o = _made()
     rows = next(a for a in o["analyses"] if a["key"] == "expected_and_measured")["rows"]
     assert [r["result"] for r in rows] == ["d1/development/C2-C1", "d1/sealed/C2-C1"]
+    # the plan Execution ran, not a draft changed since
+    assert [(r["expected_se"], r["se_ratio"]) for r in rows] == [(0.03, 2.0), (0.03, 3.06)]
     failed = [*MEASURED, {"target": "exec-2", "failed": "TimeoutError: slow"}]
     made = results.results([_view(_protocol())], [], [], {}, failed)["overview"]
     rows = made["comparisons"]["expected_and_measured"]
@@ -230,6 +244,14 @@ def test_one_execution_that_fails_leaves_the_others(monkeypatch):
     assert rows[1]["result"] == "d1/kept" and len(rows) == 2
 
 
+def test_a_change_of_a_locked_plan_is_not_locked_and_names_the_one_that_is():
+    view = _view(_protocol(), status="draft")
+    view["versions"] = [{"version": 2, "status": "committed"}, {"version": 3, "status": "draft"}]
+    o = results.results([view], [], [], {}, None)["overview"]
+    assert o["headline"]["locked"] is False
+    assert any("Version 2 stays the locked plan" in t["text"] for t in o["takeaways"])
+
+
 def test_power_without_a_smallest_difference_is_not_assessed():
     p = _protocol()
     p["decisions"]["sesoi"] = None
@@ -239,13 +261,85 @@ def test_power_without_a_smallest_difference_is_not_assessed():
     assert "Power not assessed: no smallest difference" in texts
 
 
-def test_a_number_in_the_prediction_is_not_read_as_the_size_that_matters():
-    said = {"prediction": "The gap is 0.3 points", "falsification": "", "statement": "A gap"}
-    assert results._sesoi_asked(SimpleNamespace(asked={}, hyp=said))[0] is None
-    # a question handed on without a size: the amount the assistant suggests is not the question's
-    said["sesoi_suggestion"] = {"value": 0.2}
-    handed = SimpleNamespace(asked={"hypothesis": {"id": "H1", "sesoi": None}}, hyp=said)
-    assert results._sesoi_asked(handed)[0] is None
+def test_what_the_question_asked_reads_as_the_plan_holds_it():
+    """Judged now by the one owner: the lines a plan was locked with may be an older rule's."""
+    p = _protocol()
+    p["question"]["hypothesis"] = {"id": "H1", "asked": {"level": "exploratory"}}
+    p["level"] = p["decisions"]["level"] = "confirmation"
+    p["received"] = [{"kind": "rows", "asked": "an exploration", "state": "kept",
+                      "plan": "a confirmation on the sealed rows"}]  # fmt: skip
+
+    def read():
+        o = results.results([_view(p)], [], [], {}, None)["overview"]
+        return {r["field"]: r["state"] for r in o["comparisons"]["question_and_design"]}
+
+    assert read()[results.ASKED["rows"]] == "changed"
+    # one stated after looking that asks for unseen rows is confirmed by them
+    p["question"]["hypothesis"]["asked"]["confirm_on"] = "unseen rows"
+    assert read()[results.ASKED["rows"]] == "kept"
+    p["question"]["hypothesis"]["asked"]["ceiling"] = "explore"
+    assert read()[results.ASKED["claim"]] == "limit"
+
+
+def test_the_rivals_of_a_plan_that_held_them_as_other_analyses_are_read():
+    p = _protocol()
+    p["rivals"] = []
+    p["question"]["hypothesis"] = {"id": "H1", "asked": {"rivals": ["Age."]}, "rivals": [
+        {"statement": "Age.", "check": {"kind": "adjust_for", "column": "age"}}]}  # fmt: skip
+    one = results.One(_view(p), [], {}, None)
+    (row,) = results._rival_rows(one)
+    assert row["rival"] == "Age." and row["tested"]
+    # and it is not said to be missing beside that
+    states = {r["question"]: r["state"] for r in results.question_and_design(one)}
+    assert states["Age."] == "kept"
+
+
+def test_a_standard_not_held_here_is_said():
+    p = _protocol() | {"standard": "design-standard-v0-lost"}
+    assert "are not held here" in results.One(_view(p), [], {}, None).limits[-1]
+
+
+def test_a_plan_locked_before_it_held_what_was_asked_is_read_against_the_question():
+    p = _protocol()
+    asked = {"confirm_on": "unseen rows", "level": "confirmatory"}
+    p["question"]["hypothesis"] = {"id": "H1", "asked": asked}
+    p["decisions"]["level"] = "exploration"
+    p.pop("received", None)
+    o = results.results([_view(p)], [], [], {}, None)["overview"]
+    rows = {r["field"]: r["state"] for r in o["comparisons"]["question_and_design"]}
+    assert rows.get(results.ASKED["rows"]) == "changed"
+    assert any(t["importance"] == 5 and "nobody has seen" in t["text"] for t in o["takeaways"])
+
+
+def test_who_decided_the_plan_is_no_independent_approver_of_it():
+    p, day = _protocol(), datetime(2026, 1, 1)
+    first = {"title": "Plan", "created_by": "maker", "question": p["question"], "data": p["data"],
+             "data_workspace_id": "ws"}  # fmt: skip
+
+    def row(seq, kind, by, who="user", **more):
+        return SimpleNamespace(**{
+            "object_id": "d", "workspace_id": "w", "object_kind": service.KIND, "seq": seq,
+            "kind": kind, "actor_user_id": by, "actor_kind": who, "version": None, "status": None,
+            "created_at": day, "labels": [], "payload": {}} | more)  # fmt: skip
+
+    def self_approved(approver):
+        rows = [
+            row(1, "object.created", "maker", version=1, status="draft", payload={"data": first}),
+            row(2, "design.decided", "decider",
+                payload={"decisions": p["decisions"], "accepted": []}),
+            row(3, "design.decided", "asker", "agent",
+                payload={"decisions": p["decisions"], "accepted": [], "approved_by": None}),
+            row(4, "object.created", "sender", version=2, status="proposed"),
+            row(5, "object.created", approver, version=3, status="committed"),
+        ]  # fmt: skip
+        found = service._fold(rows, "d")
+        service._choose(found, {"combine": "holm", "seq": 3, "by": "reader"})
+        return found.versions[-1]["self_approved"]
+
+    # the assistant alone decided at 3: whoever's turn it was made nothing
+    made = {x: self_approved(x) for x in ("maker", "decider", "sender", "reader", "asker", "other")}
+    assert made == dict.fromkeys(("maker", "decider", "sender", "reader"), True) | {
+        "asker": False, "other": False}  # fmt: skip
 
 
 async def test_a_locked_plan_that_no_longer_has_its_hash_is_not_handed_on(monkeypatch):
@@ -277,7 +371,8 @@ def _committed(monkeypatch, plans: dict[str, dict[str, Any]]) -> list[Any]:
 
     monkeypatch.setattr(hand_on.objects, "creation", creation)
     return [
-        SimpleNamespace(object_id=k, title=k, status="committed", run_source=None, run_sources=[],
+        SimpleNamespace(object_id=k, title=k, status="committed", locked=True, run_source=None,
+                        run_sources=[],
                         committed={"version": 2}, data_workspace_id="ws",
                         question=SimpleNamespace(family=None))
         for k in plans
@@ -315,10 +410,11 @@ async def test_a_family_is_handed_on_only_on_one_data_version(monkeypatch):
     plans["d2"]["family"]["this"] = "H2"
     members = _committed(monkeypatch, plans)
     draft = SimpleNamespace(object_id="d3", title="d3", status="draft", committed=None,
-                            question=SimpleNamespace(family=family))  # fmt: skip
+                            locked=False, question=SimpleNamespace(family=family))  # fmt: skip
     members.append(draft)
     for m in members:
         m.question.family, m.question.hypothesis, m.family_choice = family, {}, None
+        m.closed = False
 
     async def of_family(*_args):
         return members
@@ -342,6 +438,11 @@ async def test_a_family_is_handed_on_only_on_one_data_version(monkeypatch):
     with pytest.raises(APIError) as refused:
         await hand_on.hand_on(db, None, workspace, "f", actor_user_id=UUID(int=2))
     assert refused.value.code == "FAMILY_DATA_DIFFERS"
+    # nor one member on the newer question beside the old lock of another
+    plans["d2"]["data"]["clean_sha256"] = "a" * 64
+    plans["d2"]["question"]["family"] = family.model_copy(update={"key": "g"}).model_dump()
+    with pytest.raises(APIError, match="versions of their data or their question"):
+        await hand_on.hand_on(db, None, workspace, "f", actor_user_id=UUID(int=2))
     # and the screen asks the same gate: it said "hand the locked plan on" all the same
     members.remove(draft)
     for m in members:
@@ -358,7 +459,7 @@ def test_the_draft_of_each_hypothesis_is_carried_on():
                                  question_type="describe", text=f"{snapshot} {hypothesis}",
                                  hypothesis={"id": hypothesis})  # fmt: skip
         return SimpleNamespace(object_id=id_, question=question, status="draft", committed=None,
-                               handoff={"link_id": "l"})  # fmt: skip
+                               handoff={"link_id": "l"}, closed=False)  # fmt: skip
 
     designs = [draft("d1", "H1"), draft("d2", "H2"), draft("d3", "H2")]
     assert [d.object_id for d in initiative._current(designs)] == ["d1", "d3"]

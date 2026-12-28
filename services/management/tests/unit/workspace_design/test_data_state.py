@@ -14,6 +14,7 @@ import pytest
 from logos_agent import Refused
 from logos_design.model import DataFacts, LookFact, Sealed, Unmet
 
+from management.workspace import data_use
 from management.workspace.design import facts, follow, toolkit
 from management.workspace.design.decision import changed
 from management.workspace.design.facts import _unmet, data_state
@@ -133,7 +134,7 @@ async def _from_publication(monkeypatch, look: dict, *, split: bool = True) -> D
     row = SimpleNamespace(payload={"data": {"research_contract": _document(), "facts": frozen}})
 
     class Db:
-        async def get(self, *a):
+        async def get(self, *a, **k):
             return version
 
         async def scalar(self, *a):
@@ -146,7 +147,7 @@ async def _from_publication(monkeypatch, look: dict, *, split: bool = True) -> D
         return FRAME, FRAME.iloc[:8]
 
     monkeypatch.setattr(facts, "data_workspace", done)
-    monkeypatch.setattr(facts, "ensure_publication_use", done)
+    monkeypatch.setattr(data_use, "ensure_publication_use", done)
     monkeypatch.setattr(facts, "_publication_rows", rows)
     monkeypatch.setattr(facts.products, "verified", lambda row: None)
     spec = SimpleNamespace(clean_version_id=str(version_id), sha256="p", rows=10, dictionary=[])
@@ -179,7 +180,7 @@ async def test_a_design_with_no_decision_yet_reads_the_data_state(monkeypatch):
     @asynccontextmanager
     async def reads(*a):
         class Db:
-            async def get(self, *a):
+            async def get(self, *a, **k):
                 return SimpleNamespace(project_id="p")
 
         yield Db()
@@ -239,28 +240,53 @@ def test_a_plan_follows_corrected_values_but_never_another_split():
         part = {"seal_id": "s", "source_exploration_digest": "e", "rows": 10, **changed}
         return SimpleNamespace(source_details={"seal_part": part})
 
-    assert facts._same_split(version(), version(rows=9))
-    assert not facts._same_split(version(), version(source_exploration_digest="other"))
-    assert not facts._same_split(version(), SimpleNamespace(source_details={}))
+    facts.ensure_same_split(version(), version(rows=9))
+    for other in (version(source_exploration_digest="x"), SimpleNamespace(source_details={})):
+        with pytest.raises(facts.APIError, match="other rows sealed"):
+            facts.ensure_same_split(version(), other)
+
+
+async def test_data_withdrawn_with_nothing_in_its_place_says_what_to_do(monkeypatch):
+    version = SimpleNamespace(status="withdrawn", status_reason="A column was swapped")
+
+    async def same(_db, _project, data):
+        return data
+
+    async def held(*_):
+        return version
+
+    async def none(*_):
+        return None
+
+    monkeypatch.setattr(facts, "with_current_exposure", same)
+    monkeypatch.setattr(facts, "replacement", none)
+    plan = SimpleNamespace(data=SimpleNamespace(publication_id=str(uuid4())))
+    with pytest.raises(facts.APIError) as said:
+        await facts.newer_publication(None, SimpleNamespace(get=held), uuid4(), plan)
+    assert "was withdrawn (A column was swapped)" in said.value.message
+    assert "publish a version there first" in said.value.message
 
 
 async def test_a_locked_plan_stays_on_its_data(monkeypatch):
     """A plan fixed before the correction is the one its sealed rows are opened for."""
 
-    def plan(name, status="draft"):
-        return SimpleNamespace(object_id=name, status=status,
-                               data=SimpleNamespace(publication_id="old"))  # fmt: skip
-
-    async def designs(_db, _id):
-        return [plan("open"), plan("locked", "approved")]
-
     async def stale(_db, _design):
         return True
 
-    monkeypatch.setattr(follow.service, "designs_of", designs)
+    async def newer(*_):
+        raise LookupError("it goes on")
+
     monkeypatch.setattr(follow.facts, "data_stale", stale)
-    behind = await follow._behind(None, SimpleNamespace(id=uuid4()))
-    assert [d.object_id for d in behind] == ["open"]
+    monkeypatch.setattr(follow.facts, "newer_publication", newer)
+    here = SimpleNamespace(id=uuid4(), project_id=uuid4())
+
+    async def moves(locked, kind="platform"):
+        plan = SimpleNamespace(locked=locked, data=SimpleNamespace(publication_id="old"))
+        return await follow._data(None, None, here, plan, follow.Actor(kind, None))
+
+    assert await moves(locked=True) is None
+    with pytest.raises(LookupError):
+        await moves(locked=False)
 
 
 def _versions(monkeypatch, **tables):
@@ -332,3 +358,20 @@ async def test_the_event_is_the_one_the_newer_version_declares(monkeypatch):
         assert asked.value.code == "INPUT_INCOMPLETE" and "which one is the event" in str(
             asked.value.message
         )
+
+
+async def test_whether_the_question_came_after_a_look_is_what_the_newer_one_says(monkeypatch):
+    from management.workspace.design import intake
+
+    async def pinned(*_):
+        return {}
+
+    monkeypatch.setattr(intake, "pinned_data", pinned)
+    given = {}
+    for was, look in (("theory", "before"), ("theory", "after"), ("exploration", "before")):
+        spec = {"origin": {"kind": was}, "contrast": {"kind": "none"}}
+        found = intake.Newer(None, SimpleNamespace(document={}), {"id": "h", "look": look}, [])
+        fields = await intake.moved_fields(None, None, found, {"data": {}}, spec)
+        given[was, look] = (fields["hypotheses"][0].get("origin") or {}).get("kind")
+    assert given == {("theory", "before"): "theory", ("theory", "after"): None,
+                     ("exploration", "before"): "exploration"}  # fmt: skip

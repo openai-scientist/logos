@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from functools import partial
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -560,7 +561,10 @@ def design_toolkit(context) -> list[ToolSpec]:
 
     def _set(design, choices):
         values = {k: v for given, _ in choices.values() for k, v in given.items()}
-        return decision.changed(design, values) if values else design
+        after = decision.changed(design, values) if values else design
+        if "statement" in choices:  # shown on the card beside the one before
+            after = replace(after, statement=choices["statement"][1])
+        return after
 
     def _reasons(choices) -> str:
         return "; ".join(f"{field_label(f)}: {why or NO_REASON}" for f, (_, why) in choices.items()
@@ -647,19 +651,23 @@ def design_toolkit(context) -> list[ToolSpec]:
             after = _set(design, choices)
             by = await decision.approver(db, context, design, after)  # refused when declined
             words = choices.pop("statement", None)
-            if words is not None and await _their_statement(db, design.object_id):
+            if (
+                words is not None
+                and not (by and design.opened_again)
+                and await _their_statement(db, design.object_id)
+            ):
                 wrong["statement"] = "the researcher wrote it: suggest a change to them"
                 words = None
-            if design.status == service.LOCKED and after.decisions == design.decisions:
+            if design.locked and after.decisions == design.decisions:
                 choices = {}  # the locked plan already says this
-            if not choices and words is None:
+            if not choices and words is None and not (by and design.opened_again):
                 same = {"unchanged": "the plan already says this"}
                 return _result(same | ({"not_set": wrong} if wrong else {}))
             impact = decision.compare(design, after)
             # the card shows what changes the question: they approved that, nothing beside it
             shown = {
-                name for name in choices if by and name in decision.MEANING
-                and decision.meant(after.decisions, name) != decision.meant(design.decisions, name)
+                name for name in choices if by and (design.opened_again or name in decision.MEANING
+                and decision.meant(after.decisions, name) != decision.meant(design.decisions, name))
             }  # fmt: skip
             accepted_fields, step = list(design.accepted), design
             for name, (values, why_one) in choices.items():
@@ -684,6 +692,17 @@ def design_toolkit(context) -> list[ToolSpec]:
                 await service.change(
                     db, workspace, design, "design.statement",
                     {"summary": "Drafted what the study will conclude.", "statement": words[1]},
+                    actor,
+                )  # fmt: skip
+            if by and design.opened_again:  # the card held them all
+                await service.change(
+                    db, workspace, design, DECIDED,
+                    {
+                        "decisions": after.decisions.model_dump(mode="json"),
+                        "accepted": accepted_fields, "confirmed": list(design.opened_again),
+                        "summary": "You confirmed the choices of the plan on the newer question.",
+                        "set_by": "agent", "approved_by": by,
+                    },
                     actor,
                 )  # fmt: skip
             opened = service.new_version(design)
@@ -764,7 +783,7 @@ def design_toolkit(context) -> list[ToolSpec]:
             workspace = await db.get(Workspace, context.workspace_id)
         try:
             found = await critique_design(
-                context.app_state, workspace, design, made, context.user_id
+                context.app_state, workspace, design, made, context.user_id, "code"
             )
         except APIError as error:
             raise Refused(error.message) from error

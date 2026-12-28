@@ -266,14 +266,15 @@ class Person:
         return answer
 
     async def _given(self, path: Path, began: float) -> tuple[Any, str | None]:
-        while not path.is_file():
-            if time.monotonic() - began > self.patience_s:
-                raise Stopped("no_answer", f"the person never answered {path.name}")
+        while True:
+            try:
+                return read_json(path), None
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                return None, f"The file is not JSON: {error}"
+            except (FileNotFoundError, PermissionError):  # not there yet, or held by its writer
+                if time.monotonic() - began > self.patience_s:
+                    raise Stopped("no_answer", f"the person never answered {path.name}") from None
             await asyncio.sleep(0.2)
-        try:
-            return read_json(path), None
-        except (json.JSONDecodeError, UnicodeDecodeError) as error:
-            return None, f"The file is not JSON: {error}"
 
 
 def waiting(desk: Path) -> Json | None:
@@ -913,8 +914,12 @@ class Run:
             message=message,
         )  # fmt: skip
         one = f"{links}/{link['id']}"
-        await self.platform.post(f"{one}/decision", version=link["version"], decision="approve")
-        await self.platform.post(f"{one}/response", accept=True)
+        decided = await self.platform.post(
+            f"{one}/decision", version=link["version"], decision="approve"
+        )
+        await self.platform.post(
+            f"{one}/response", accept=True, closes_run_id=decided.get("closes_run_id")
+        )
         self.links.append(await self.platform.get(one))
         await self.refresh(source)
         self.sent[source.id] = _handed(source)
@@ -1292,8 +1297,13 @@ class Run:
                 body = {"statement": got["statement"], "base_seq": view["base_seq"]}
                 await self.platform.send("PUT", f"{url}/statement", json=body)
             else:
-                await self.platform.post(f"{url}/submit")
-                await self.platform.post(f"{url}/approve")  # the project manager locks it
+                sent = await self.platform.post(f"{url}/submit")
+                # the project manager locks it, having read the sentence of its final check
+                await self.platform.post(
+                    f"{url}/approve",
+                    version=sent["versions"][-1]["version"],
+                    final_check=view.get("final_check"),
+                )
                 key = (view.get("family") or {}).get("key") or view["id"]
                 said = await self._try(self.platform.post(f"{base}/families/{key}/hand-on"))
                 if said is None:

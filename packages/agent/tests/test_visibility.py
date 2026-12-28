@@ -58,7 +58,7 @@ def make(model, tools=(count_rows,), **kw) -> Runtime:
         tools=list(tools),
         instructions="You are a research assistant.",
         record=kw.pop("record", MemoryRecord()),
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         **kw,
     )
 

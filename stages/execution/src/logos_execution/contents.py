@@ -33,10 +33,10 @@ from logos_design.check import worst
 from logos_design.model import FigurePlan, Protocol, TablePlan
 from logos_design.own import estimator as own_estimator
 from logos_design.reading import left_out, says
-from logos_design.standard import standard_of
+from logos_design.standard import ALPHA, standard_of
 
 from logos_execution.answer import answers, widened
-from logos_execution.decide import COMPARISON, read_as
+from logos_execution.decide import COMPARISON, answer_of, read_as
 from logos_execution.family import Reading
 from logos_execution.forks import ForkReading, name_of, variants
 from logos_execution.ids import Reader
@@ -121,8 +121,15 @@ class Work:
     #: reading, or earlier a figure, table, estimate or prediction shown to it): an analysis after
     #: it is not blind. Not ``trace.read_at``, which is when the family was read.
     seen_at: int | None = None
+    #: this family's opening of the sealed rows
     seal: dict[str, Any] | None = None
+    #: what happened to them, whoever in the project read them; None while nobody did
+    how_opened: str | None = None
+    #: the limitations the platform knows of how the plans were approved
+    limits: list[dict[str, Any]] = field(default_factory=list)
     run_coverage: list[dict[str, Any]] = field(default_factory=list)
+    #: every run and analysis made here for another version of the plan (``service.earlier_work``)
+    earlier: list[dict[str, Any]] = field(default_factory=list)
 
 
 class NotDelivered(Exception):  # noqa: N818 - a reason, not an error
@@ -444,6 +451,7 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         "member": member,
         "question": r.text(p.question.text),
         "question_type": p.question_type,
+        "standard": p.standard,
         "level": p.level,
         "ceiling": {
             "level": p.ceiling.level,
@@ -586,9 +594,10 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "estimate": _num(d.estimate) if d else None,
                 "low": _num(d.interval[0]) if d else None,
                 "high": _num(d.interval[1]) if d else None,
-                **({"alpha": d.alpha} if d and d.alpha != 0.05 else {}),
+                **({"alpha": d.alpha} if d and d.alpha != ALPHA else {}),
                 **({"together": wide} if d and (wide := widened(d)) else {}),
                 "conclusion": d.conclusion if d else None,
+                "answer": answer_of(d, p),
                 "rule_says": d.text if d else None,
                 "plan_says": said.say if said else None,
                 "for_the_hypothesis": says(p.question, p.analysis.rule, row) if row and tested
@@ -635,7 +644,8 @@ def answers_section(work: Work) -> list[dict[str, Any]]:
         for (design, part), run in work.runs.items()
         for i in run.result.items
     }
-    found = answers(work.protocols, work.members, work.readings, evidence, no_number)
+    found = answers(work.protocols, work.members, work.readings, evidence, no_number,
+                    rows_opened=work.how_opened is not None)  # fmt: skip
     bends = {
         f"{design}/{part}/{i.key}": i.bend
         for (design, part), run in work.runs.items()
@@ -1289,6 +1299,7 @@ def explorations(work: Work) -> dict[str, Any]:
 def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]:
     left = left_out(work.protocols.values())
     out: list[dict[str, Any]] = [{"source": "plan", "text": r.text(left)}] if left else []
+    out += work.limits
     for design, p in work.protocols.items():
         member = work.members[design]
         out += [{"source": "plan", "member": member, "text": r.text(x)} for x in p.limits]
@@ -1401,7 +1412,10 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         "answers": answers_section(work),
         "results": results_section(work),
         "beside": {d: _beside(work, d, p) for d, p in work.protocols.items()},
-        "coverage": {"runs": [_counted(work, c) for c in work.run_coverage]},
+        "coverage": {
+            "runs": [_counted(work, c) for c in work.run_coverage],
+            "earlier": work.earlier,
+        },
         "not_computed": list(work.not_computed),
         "figures": figures,
         "tables": tables,
@@ -1410,7 +1424,9 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         "deviations": [x.model_dump(mode="json") for x in work.deviations],
         "seal": None
         if work.seal is None
-        else {k: work.seal.get(k) for k in ("reason", "opened_before", "designs", "at")},
+        else {k: work.seal.get(k) for k in
+              ("reason", "approved", "opened_before", "designs", "at")},  # fmt: skip
+        "how_opened": work.how_opened,
         "reviews": review_rounds(work),
         "review_counts": counts(work.points.values()),
         "literature": literature(work, papers_of(sources)),

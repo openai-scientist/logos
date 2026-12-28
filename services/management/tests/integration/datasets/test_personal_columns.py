@@ -27,13 +27,11 @@ async def test_stored_decisions_drive_the_preview_masking(harness: Harness) -> N
         url = f"{base}/personal-columns"
         preview = f"{base}/versions/{dataset['latest_version']['id']}/preview"
 
-        # Nobody decided yet: the header is the guess.
+        # Nobody has read the names yet: no column is guessed from its name.
         before = (await manager_client.get(url)).json()["data"]
         assert before["can_edit"] is True
         guess = {c["column"]: (c["personal"], c["source"]) for c in before["columns"]}
-        assert guess["full_name"] == (True, "detected")
-        assert guess["student_id"] == (True, "detected")
-        assert guess["city"] == (False, "detected")
+        assert set(guess.values()) == {(False, "unread")}
         first = (await manager_client.get(preview)).json()["data"]
         assert first["classification_stored"] is False
         assert first["rows"][0][2] == "Hanoi"
@@ -71,11 +69,11 @@ async def test_stored_decisions_drive_the_preview_masking(harness: Harness) -> N
         after = {c["column"]: (c["personal"], c["source"]) for c in saved.json()["data"]["columns"]}
         assert after["city"] == (True, "confirmed")
         assert after["student_id"] == (False, "confirmed")
-        assert after["full_name"] == (True, "detected")
+        assert after["full_name"] == (False, "unread")
 
         # The preview follows the decisions: city is hidden, student_id is shown, and a column
-        # nobody decided (contact) is still guessed from its cells.
+        # nobody decided (contact) is still judged by its cells.
         data = (await manager_client.get(preview)).json()["data"]
         assert data["classification_stored"] is True
-        assert data["rows"][0] == ["[REDACTED]", "[REDACTED]", "[REDACTED]", "S001", "7"]
-        assert data["masked_cells"] == 6
+        assert data["rows"][0] == ["Ann Lee", "[REDACTED]", "[REDACTED]", "S001", "7"]
+        assert data["masked_cells"] == 4

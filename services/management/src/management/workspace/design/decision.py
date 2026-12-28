@@ -95,6 +95,8 @@ def asks_another(before, after) -> bool:
     did: a new difference from what the question stage asked, or a field of ``MEANING`` moved off
     a value it held. Going back to what was asked is no such change. With no copy of what was
     asked there is nothing to compare with, so any change of those fields counts."""
+    if before.opened_again:
+        return True  # made for the question before: the person confirms them all on one card
     question = before.question
 
     def read(design):
@@ -140,11 +142,13 @@ def card(before, after, why: str) -> dict:
             found = received(before.question, d, [], level_asked=after.level_asked) if d else []
         return [r for r in found if r.state == "changed"]
 
+    anew = before.opened_again if before is not after else {}
     had = [] if before is after else [(r.kind, r.asked, r.plan) for r in read(before)]
-    changes = [
+    changes = _again(anew, after) if anew else []
+    changes += [
         {"what": label(_FIELD.get(r.kind, r.kind)), "from": r.asked, "to": r.plan or "nothing"}
         for r in read(after)
-        if (r.kind, r.asked, r.plan) not in had
+        if (r.kind, r.asked, r.plan) not in had and _FIELD.get(r.kind) not in anew
     ]
     said = {c["what"] for c in changes}
     for field in MEANING:
@@ -168,18 +172,51 @@ def card(before, after, why: str) -> dict:
                 else ". These data cannot confirm it: " + " ".join(held.protocol.ceiling.reasons)
             )
     return {
-        "title": "Change what the plan answers: " + ", ".join(c["what"] for c in changes),
+        "title": "The question changed: confirm the choices of the plan"
+        if anew
+        else "Change what the plan answers: " + ", ".join(c["what"] for c in changes),
         "changes": changes,
         "why": why.strip(),
         "recommended": "decline" if out_of_reach else "approve",
         "approve": "The plan records that you want a confirmation and stays a first answer until "
         "there are unseen rows."
         if out_of_reach
+        else "The plan goes on with these choices, as yours."
+        if anew
         else "The plan goes on with this change, and the report says it was made and why.",
-        "decline": "The plan keeps what you asked. The assistant does not ask this again unless "
+        "decline": "They stay open: say which you want another way."
+        if anew
+        else "The plan keeps what you asked. The assistant does not ask this again unless "
         "you bring it up.",
         "key": int(text_hash(json.dumps([before.object_id, changes], default=str))[:12], 16),
     }
+
+
+def _was(protocol, opened: dict) -> dict[str, str]:
+    """Each choice of ``opened`` in words."""
+    fields = {f: x["was"] for f, x in opened.items() if f in Decisions.model_fields}
+    old = Decisions.model_validate({"level": "exploration", **fields})
+    told = {f: shown(protocol, f, getattr(old, f)) for f in fields}
+    if "deviation" in opened:
+        told["deviation"] = "; ".join(str(d.get("reason")) for d in opened["deviation"]["was"])
+    return {f: told.get(f) or str(x["was"]) for f, x in opened.items()}
+
+
+def said_again(protocol, opened: dict) -> str:
+    """The choices made for the question before, each as it was and who had made it."""
+    told = _was(protocol, opened).items()
+    return "; ".join(f"{label(f)}: {was} ({opened[f]['by']})" for f, was in told)
+
+
+def _again(opened: dict, after) -> list[dict]:
+    protocol = service.filled(after).protocol
+    now = _was(protocol, service.choices_of(replace(after, opened_again={})))
+    if protocol.family:  # read together by the standard until the person says otherwise
+        now.setdefault("family", protocol.family.combine)
+    return [
+        {"what": label(f), "from": f"{was} ({opened[f]['by']})", "to": now.get(f, "none")}
+        for f, was in _was(protocol, opened).items()
+    ]
 
 
 def card_words(made: dict) -> list[str]:
@@ -188,7 +225,12 @@ def card_words(made: dict) -> list[str]:
     return [*made, *told, *(x for c in made["changes"] for x in (*c, *map(str, c.values())))]
 
 
-def declined_text(made: dict) -> str:
+def declined_text(made: dict, opened: bool = False) -> str:
+    if opened:
+        return (
+            "The researcher did not confirm these choices: ask which they want another way, then "
+            "propose them all again."
+        )
     kept = "; ".join(f"{c['what']}: {c['from']}" for c in made["changes"])
     return (
         f"The researcher declined this change: put back what they asked ({kept}). It is asked "
@@ -250,7 +292,7 @@ async def approver(db, context, before, after, why: str = "") -> str | None:
         return str(context.user_id)
     if asks_another(before, after):
         if await declined(db, context.workspace_id, made := card(before, after, why)):
-            raise Refused(declined_text(made))
+            raise Refused(declined_text(made, bool(before.opened_again)))
         raise Refused(
             "The design changed since the card: call the tool again, its new card shows the plan "
             "as it is now."

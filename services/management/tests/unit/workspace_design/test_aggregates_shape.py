@@ -94,3 +94,19 @@ def test_rows_in_an_order_nobody_declared_are_found_and_a_file_sorted_by_group_i
         path[i] = 0.9 * path[i - 1] + steps[i]
     assert _neighbours(pd.Series(path)) > 0.5
     assert _neighbours(pd.Series(steps + 2 * (np.arange(1000) < 500))) == 0
+
+
+async def test_a_count_that_breaks_leaves_the_plan_uncounted(monkeypatch):
+    """Run 1226-080154-a793: a plan was recorded, then its count broke and the request failed."""
+    from types import SimpleNamespace as N
+
+    from management.workspace.design import service
+
+    async def rows(*_):
+        raise UnboundLocalError("numbers")
+
+    monkeypatch.setattr(service, "filled", lambda _: N(protocol=None))
+    monkeypatch.setattr(aggregates, "key_of", lambda _: "key")
+    monkeypatch.setattr(aggregates.facts, "publication_rows", rows)
+    design = N(aggregates={}, data=N(publication_id="p"))
+    await aggregates.ensure(None, None, None, design, None)

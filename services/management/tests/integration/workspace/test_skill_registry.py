@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 from agents.testing import assistant_message, function_call
-from logos_agent import PROJECT_LABEL, READ_SKILL
+from logos_agent import PROJECT_LABEL, READ_SKILL, OpenDisclosure
 from sqlalchemy import func, select
 
 from management.identity.models import User, UserPlatformRole
@@ -318,7 +318,8 @@ async def test_the_critic_sees_no_project_skill_and_a_project_skill_is_labelled(
         assert "our-codebook" not in {x.name for x in platform.index()}
         assert await platform.read("our-codebook", turn_id=None) is None
         context = SimpleNamespace(
-            app_state=harness.app.state, workspace_id=ws_row.id, scope=exposure.STRICT
+            app_state=harness.app.state, workspace_id=ws_row.id, scope=exposure.STRICT,
+            disclosure=OpenDisclosure(),
         )
         box = SimpleNamespace(available=False)
         judge = critic._runtime(

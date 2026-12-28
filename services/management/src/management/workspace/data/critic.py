@@ -45,8 +45,6 @@ from uuid import UUID
 
 from agents.sandbox.errors import ExecTransportError
 from logos_agent import (
-    CellDisclosure,
-    OpenDisclosure,
     Refused,
     Result,
     Role,
@@ -95,7 +93,8 @@ from logos_dataset.steps import StepRefused
 from sqlalchemy import func, or_, select
 
 from management.core.errors import APIError
-from management.workspace import answer_check, exposure, objects, settled
+from management.datasets.personal_columns import NOT_SENT_AGAIN, Personal
+from management.workspace import answer_check, exposure, objects, runs, settled
 from management.workspace import review as reviews
 from management.workspace import sandbox as shared_sandbox
 from management.workspace.configuration import critic_of
@@ -196,7 +195,8 @@ def start(
             await asyncio.gather(after, return_exceptions=True)
             if await _is_current(app_state, workspace_id):
                 return
-        await critique(app_state, workspace_id, user_id, asked=asked)
+        by = "person" if asked or after is not None else "code"
+        await critique(app_state, workspace_id, user_id, by=by, asked=asked)
 
     return reviews.background_of(app_state).start(workspace_id, when_due)
 
@@ -537,7 +537,7 @@ def _why(error: BaseException | None) -> str:
 
 
 async def critique(
-    app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = False
+    app_state, workspace_id: UUID, user_id: UUID, *, by: runs.Starter, asked: bool = False
 ) -> dict[str, Any]:
     """Run the critique now; one that ends in an error, or that was given up, is one on the record
     too."""
@@ -546,7 +546,7 @@ async def critique(
             read = await _read(db, await db.get(Workspace, workspace_id))
         return await reviews.run(
             app_state, workspace_id, user_id, lambda: _critique(app_state, workspace_id, user_id),
-            work=digest(read), retry=asked,
+            work=digest(read), retry=asked, by=by,
         )  # fmt: skip
     except Exception as error:
         if (code := getattr(error, "code", None)) not in reviews.SKIPPED:
@@ -587,7 +587,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         study_id = workspace.project_id
         # what the data's own permission lets the assistant see, the critic sees too: with counts
         # hidden from it alone, it objected to what it could not read
-        scope = await exposure.scope_of(db, workspace)
+        sees = await exposure.may_see(app_state, db, workspace)
         read = await _read(db, workspace)
         found = await latest(db, workspace) or {}
         before, goes_on = found.get("critique") or {}, found.get("object_id")
@@ -607,7 +607,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         user_id=user_id,
         role=str(Role.CRITIC),
         model=name or "none",
-        scope=scope,
+        **sees,
     )
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
     version = await jobs_of(app_state).run(app_state, workspace_id, _version_id, actor)
@@ -743,10 +743,6 @@ async def _pass_on(context, actor, judged) -> None:
                 await told.show(db, context.workspace_id, card, context.user_id)
 
 
-def _disclosure(context) -> OpenDisclosure | CellDisclosure:
-    return OpenDisclosure() if context.scope == exposure.OPEN else CellDisclosure()
-
-
 #: what opens the assistant's work, as the comparison reads it
 ASSISTANT_WORK = (
     "The assistant's work: its findings (added or rejected); its steps (their state, columns, "
@@ -767,7 +763,7 @@ async def _shown(context, specs: list[ToolSpec]) -> str:
     for spec in specs:
         try:
             found = await spec.fn()
-            parts |= _disclosure(context).check(found.data, allowed=frozenset(found.words))
+            parts |= context.disclosure.check(found.data, allowed=frozenset(found.words))
         except (Refused, Withheld) as error:
             parts[spec.name] = f"not given: {error}"
     return json.dumps(parts, ensure_ascii=False)
@@ -777,12 +773,14 @@ async def _given(context, actor) -> str:
     """The columns, the library's findings and the documents, given to both runs: each asked for
     them again."""
     read = await _shown(context, _reading_tools(context, actor)[:-1])
-    docs = await _work_on(context, actor, lambda r: list(r.items(Document)))
+    docs = await _work_on(context, actor, lambda r: [
+        (d, service.read_document(r, d.sha256, 0, DOCUMENT_GIVEN)) for d in r.items(Document)
+    ])  # fmt: skip
     texts = "".join(
-        f"\n\nDocument {d.name} (sha256 {d.sha256}):\n{d.text[:DOCUMENT_GIVEN]}"
-        + (f"\n[{more} characters more: critic_read_document]"
-           if (more := len(d.text) - DOCUMENT_GIVEN) > 0 else "")
-        for d in docs
+        f"\n\nDocument {d.name} (sha256 {d.sha256}):\n{got['text']}"
+        + (f"\n[{more} characters more: critic_read_document from {got['end']}]"
+           if (more := got["total"] - got["end"]) > 0 else "")
+        for d, got in docs
     )  # fmt: skip
     return f"What the library read of the data:\n{read}{texts}"
 
@@ -797,7 +795,8 @@ def _runtime(
     """The critic's run. ``skills``: the platform's Skills only (``_platform_skills``)."""
     if box.available:
         box_of = data_sandbox_module
-        shown = box_of.OPEN_INSTRUCTIONS if context.scope == exposure.OPEN else box_of.INSTRUCTIONS
+        strict = context.scope == exposure.STRICT
+        shown = box_of.INSTRUCTIONS if strict else box_of.OPEN_INSTRUCTIONS
         instructions = f"{instructions}\n\n{shown}"
     return Runtime(
         model=model,
@@ -805,7 +804,7 @@ def _runtime(
         instructions=instructions,
         sandbox=box.sandbox() if box.available else None,
         record=StudyRecordPort(context),
-        disclosure=_disclosure(context),
+        disclosure=context.disclosure,
         role=Role.CRITIC,
         blind=blind,
         skills=skills,
@@ -986,14 +985,18 @@ def _read_tool(context, actor) -> ToolSpec:
     before it is called an open question."""
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read a document")
-    async def critic_read_document(sha256: str) -> Result:
-        """The whole text of one source document, by its sha256 or its name."""
+    async def critic_read_document(sha256: str, start: int = 0) -> Result:
+        """The text of one source document from ``start`` on, by its sha256 or its name. A line
+        that holds a row of the data is withheld."""
         docs = await _work_on(context, actor, lambda r: list(r.items(Document)))
         doc = next((d for d in docs if sha256 in (d.sha256, d.name)), None)
         if doc is None:  # one character copied wrong, and the review went on without the source
             held = "; ".join(f"{d.name}: {d.sha256}" for d in docs)
             raise Refused(f"no document has this sha256 or name. The documents are: {held}")
-        return Result({"text": doc.text}, words=["text", doc.text])
+        got = await _work_on(
+            context, actor, lambda r: service.read_document(r, doc.sha256, start, 0)
+        )
+        return Result(got, words=[*got, got["text"]])
 
     return critic_read_document
 
@@ -1123,7 +1126,7 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
 RUN_SHOWN = 3000
 
 
-def _measured(work, step, runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _measured(work, step, runs: dict[str, dict[str, Any]], personal: Personal) -> dict[str, Any]:
     """What a step does, what it changed and the measurements it rests on. Shown a bare "price:
     convert_units", five critics of five called a right repair unproven: the measurement that
     proved it was in a run none of them was pointed to."""
@@ -1136,6 +1139,9 @@ def _measured(work, step, runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
         run = runs.get(core_id(str(ref)))
         if run is None:
             evidence.append({"id": ref})
+            continue
+        if not personal.may_go_again(run.get("columns")):
+            evidence.append({"id": ref, "gave": NOT_SENT_AGAIN})
             continue
         text = json.dumps(run.get("output"), ensure_ascii=False, default=str)
         cut = len(text) - RUN_SHOWN
@@ -1159,6 +1165,7 @@ def _assistant_tool(context, actor) -> ToolSpec:
 
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             work = service.cleaning(record)
+            hidden = service.concealed(record)
             findings = {
                 object_id(f.id, context.workspace_id): {"n": 1, "label": f.check,
                                                         "group": f"{f.kind}: {f.status}",
@@ -1170,7 +1177,8 @@ def _assistant_tool(context, actor) -> ToolSpec:
             steps = {
                 s.id: {"n": 1, "label": s.kind, "group": s.state, "column": ", ".join(s.columns),
                        **({"approved_by": s.approved_by} if s.approved_by else {}),
-                       **(_measured(work, s, given) if shown_whole else {})}
+                       **(_measured(work, s, given, record.personal)
+                          if shown_whole and hidden.isdisjoint(s.columns) else {})}
                 for s in work.steps()
             }  # fmt: skip
             constraints = {
@@ -1335,12 +1343,25 @@ async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]
         if unreproduced:
             judged.update(
                 unreproduced=unreproduced,
-                reason="; ".join(f"the {side}'s run did not repeat" for side in unreproduced),
+                reason="; ".join(
+                    _not_repeated(side, {replays.get(x["id"]) for x in found if x["kind"] == "run"})
+                    for side, found in (("critic", critic), ("assistant", assistant))
+                    if side in unreproduced
+                ),
             )
         if lost:
             judged["reason"] += f"; no longer on the record: {', '.join(lost)}"
         out.append(judged)
     return out
+
+
+def _not_repeated(side: str, ended: set[str | None]) -> str:
+    """Why a side's runs do not count as reproduced, from how each ended (``replay``)."""
+    if "differs" in ended:
+        return f"the {side}'s run did not repeat"
+    if "table_changed" in ended:
+        return f"the {side}'s run was not compared: the table it read has changed since"
+    return f"the {side}'s run could not be run again"
 
 
 async def _settled(value: Any) -> Any:
@@ -1349,7 +1370,8 @@ async def _settled(value: Any) -> Any:
 
 async def replay(app_state, context, actor, run: dict[str, Any]) -> str:
     """Run a recorded run again on the same tables: ``reproduced`` when it ends ok with the same
-    disclosed output, ``differs`` when not, ``unavailable`` with no sandbox."""
+    disclosed output, ``differs`` when not, ``table_changed`` when its tables are not there any
+    more as it read them, ``unavailable`` with no sandbox."""
     if run.get("execution_status") != "succeeded" or run.get("output_status") == "withheld":
         return "differs"
     hook = getattr(app_state, "workspace_replay", None)
@@ -1357,8 +1379,8 @@ async def replay(app_state, context, actor, run: dict[str, Any]) -> str:
         output = await _settled(hook(run))
     else:
         output = await _replay_in_sandbox(app_state, context, actor, run)
-        if output == "unavailable":
-            return "unavailable"
+        if output in ("unavailable", "table_changed"):
+            return output
     if output is None:
         return "differs"
     return "reproduced" if digest(output) == run.get("output_sha256") else "differs"
@@ -1380,12 +1402,12 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
             gate = SealGate(work.frame, work.seal, record)
             buffer = io.BytesIO()
             rows = gate.exploration("critic_replay", work.protected)
-            rows.to_csv(buffer, index=False)
+            data_sandbox_module.without_personal(record, rows, []).to_csv(buffer, index=False)
             files[data_sandbox_module.EXPLORATION] = buffer.getvalue()
             wanted = tables.get(data_sandbox_module.CLEAN_EXPLORATION)
             # the clean version the run read: the recipe may have moved on since
             for version in reversed(list(record.items(CleanVersion)) if wanted else []):
-                made = data_sandbox_module.clean_rows(work, version, rows)
+                made = data_sandbox_module.clean_rows(record, version, rows)
                 if digest_bytes(made) == wanted:
                     files[data_sandbox_module.CLEAN_EXPLORATION] = made
                     break
@@ -1393,7 +1415,7 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
 
     files = await _work_on(context, actor, read)
     if any(digest_bytes(files.get(n, b"")) != sha for n, sha in tables.items()):
-        return None  # the tables are not the ones it ran on
+        return "table_changed"
     done = await _run_again(found, files, run["command"])
     # the two streams joined as the sandbox's own tool joins them, a warning included
     out, err = (x.decode("utf-8", "replace") for x in (done.stdout, done.stderr))

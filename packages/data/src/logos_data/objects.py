@@ -226,6 +226,8 @@ class Run(Stored):
     #: the agent's tool call that ran it, so the registry is matched to the calls by id (left
     #: out when unknown, so a run recorded before keeps its id)
     call_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: the columns of the data it could read (left out when unknown, as ``call_id``)
+    columns: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
@@ -568,6 +570,10 @@ class Multiverse(Stored):
     universes: list[dict[str, Any]]
     columns: list[str]
     limitations: list[dict[str, Any]]
+
+
+#: how a design input says a column's value is written too late to predict or adjust with
+TOO_LATE = ("after_time_zero", "at_outcome")
 
 
 class TimingAnswer(Stored):

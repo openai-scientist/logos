@@ -13,13 +13,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from logos_execution.words import number
+from logos_design.standard import number
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.workspace import research
+from management.workspace.drawn import one_level
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.opened import UNOPENED
+from management.workspace.opened import NOT_READ_HERE
 from management.workspace.record import CELL, COMPUTE, CONCLUSION, INITIAL, Actor
 from management.workspace.runs import Run
 
@@ -48,7 +49,7 @@ def _numbers_text(x: dict[str, Any]) -> str:
     return text
 
 
-def _tested(made: dict, unit: str | None) -> list[dict[str, Any]]:
+def _tested(made: dict) -> list[dict[str, Any]]:
     """What Execution answers, each hypothesis with the estimates its answer was read from."""
     said = research._fs(made, "execution").get("answer") or []
     effects = {r.get("result"): r for r in research._rows(made, "execution", "effect")}
@@ -62,7 +63,7 @@ def _tested(made: dict, unit: str | None) -> list[dict[str, Any]]:
             numbers.append({
                 "what": effect.get("metric") or "estimate", "estimate": r["estimate"],
                 "low": r.get("low"), "high": r.get("high"),
-                "interval_level": effect.get("interval_level"), "unit": unit,
+                "interval_level": effect.get("interval_level"), "unit": effect.get("unit"),
                 "in_words": effect.get("in_words"),
                 "size_that_matters": a.get("size_that_matters"),
                 "source": {"stage": "execution", "analysis": "effect",
@@ -167,8 +168,8 @@ def _not_done(made: dict, lacking: list[str]) -> list[str]:
         ]
         out += [f"{name}: {t['text']}" for t in research._takeaways(made, kind)
                 if t.get("kind") == "open"]  # fmt: skip
-    if any(r.get("opened") is False for r in research._rows(made, "execution", "sealed")):
-        out.append(UNOPENED)
+    if any(r.get("read_here") is False for r in research._rows(made, "execution", "sealed")):
+        out.append(NOT_READ_HERE)
     return out
 
 
@@ -204,9 +205,7 @@ def _why(run: dict, made: dict, lacking: list[str]) -> str:
 def build(run: dict[str, Any], made: dict[str, dict], own: list[StudyRecord]) -> dict[str, Any]:
     """The page. ``run``: the Run as the API lists it; ``made``: each step's results; ``own``: the
     records of the Workspace that stopped."""
-    main = next((h for h in research._rows(made, "question", "hypotheses") if h.get("main")), {})
-    found = (_tested(made, main.get("sesoi_metric")) or _first_look(made)
-             or _from_studies(run, made))  # fmt: skip
+    found = _tested(made) or _first_look(made) or _from_studies(run, made)
     numbers = [n for a in found for n in a["numbers"]]
     looks = _other_looks(made, own, {n["source"].get("run") for n in numbers})
     lacking = _lacking(run, made)
@@ -228,7 +227,7 @@ def build(run: dict[str, Any], made: dict[str, dict], own: list[StudyRecord]) ->
         "answered": bool(found),
         "answer": text,
         "why_not_answered": why,
-        "level": found[0]["level"] if len(found) == 1 else None,
+        "level": one_level(found),
         "numbers": numbers,
         "person_says": list(words.values()),
         "other_looks": looks,

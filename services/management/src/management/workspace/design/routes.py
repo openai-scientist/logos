@@ -10,7 +10,7 @@ names, counts and states."""
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -28,10 +28,10 @@ from logos_design import (
 )
 from logos_design import check as dry_check
 from logos_design import critique as review
-from logos_design.brief import brief
+from logos_design.brief import brief, final_check
 from logos_design.brief import label as field_label
 from logos_design.ceiling import check_pinnable
-from logos_design.critique import WAITING
+from logos_design.critique import NEWER, OPEN_AGAIN, STAYS, WAITING
 from logos_design.fill import Filled
 from logos_design.model import Protocol
 from logos_design.problems import Problem, blocking
@@ -45,8 +45,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.projects.settings_service import effective_section
-from management.workspace import links, objects
+from management.workspace import objects, runs
 from management.workspace import review as reviews
 from management.workspace.access import workspace_in
 from management.workspace.configuration import in_use
@@ -65,7 +64,7 @@ from management.workspace.design import (
     service,
     toolkit,
 )
-from management.workspace.design.follow import follow
+from management.workspace.design.follow import follow, move
 from management.workspace.design.service import KIND, Design
 from management.workspace.models import Workspace
 from management.workspace.record import append_record, study_reads, study_writes
@@ -128,6 +127,8 @@ class DecisionsPut(BaseModel):
     #: The fields whose value the researcher took from the assistant's proposal (set_by
     #: ``agent_accepted`` in the record of choices).
     accepted: list[str] = Field(default_factory=list, max_length=20)
+    #: The choices opened again by a newer question that the researcher takes as they now stand.
+    confirmed: list[str] = Field(default_factory=list, max_length=40)
 
 
 class DeviationsPut(BaseModel):
@@ -140,8 +141,18 @@ class StatementPut(BaseModel):
     base_seq: int = Field(ge=0)
 
 
+class ApproveBody(BaseModel):
+    """``final_check``: the sentence of the same name of the plan, sent back as the person saw it
+    beside the button. Without it the plan is locked and its final check asks them again.
+    ``version``: the submitted version they read, so an approval never lands on another one."""
+
+    version: int = Field(ge=1)
+    final_check: str | None = None
+
+
 class ReturnBody(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
+    version: int = Field(ge=1)
 
 
 class RunFunctionPut(BaseModel):
@@ -210,11 +221,13 @@ async def _view_now(db, workspace: Workspace, design_id: str, principal, members
     return await _view(db, workspace, design, principal.user.id, membership)
 
 
-async def _submitted(db, workspace: Workspace, design_id: str) -> Design:
+async def _submitted(db, workspace: Workspace, design_id: str, version: int) -> Design:
     design = await _design(db, workspace, design_id)
     if design.status != "proposed":
         said = f"This design is {design.status}, not submitted"
         raise APIError(409, "NOT_SUBMITTED", said, reason="NOT_SUBMITTED")
+    if version != design.latest["version"]:
+        raise APIError(409, "STALE", "Another version was submitted since: read it, then decide")
     return design
 
 
@@ -235,10 +248,6 @@ async def _ensure_editor(db, workspace: Workspace, design: Design, membership, u
         "changes this design",
         reason="NOT_YOUR_DESIGN",
     )
-
-
-def _question_key(design: Design) -> str:
-    return f"{design.question.object_id}:{design.question.version}"
 
 
 def _ensure_editable(design: Design) -> None:
@@ -283,16 +292,36 @@ async def _plan(db: AsyncSession, project_id: UUID, design: Design) -> tuple[boo
         return False, None
     if design.status == "proposed":
         row = await objects.creation(db, project_id, design.object_id, design.latest["version"])
-        return False, replace(
-            made, protocol=Protocol.model_validate(row.payload["data"]["protocol"])
-        )
+        sent = Protocol.model_validate(row.payload["data"]["protocol"])
+        noted = [p for p in made.problems if not p.blocking]
+        sent = await _with_newer(db, design, sent)
+        return False, Filled(protocol=sent, problems=noted + service.lock_stops(design, sent))
     return False, await _with_waiting(db, design, made)
 
 
+async def _with_newer(db: AsyncSession, design: Design, sent: Protocol) -> Protocol:
+    """A submitted plan with a limit when its question or its data moved on since: who approves it
+    reads that."""
+    limits = [x for x in sent.limits if not x.startswith(NEWER)]
+    limits += filter(None, [await intake.newer_note(db, design.question)])
+    if not any(x.startswith(STAYS) for x in limits) and await facts.data_stale(db, design):
+        limits.append(
+            f"{STAYS} Data published another one, or withdrew this one, after the plan was "
+            "submitted: a plan reads the new version only once it is returned."
+        )
+    return sent.model_copy(update={"limits": limits})
+
+
 async def _with_waiting(db: AsyncSession, design: Design, made: Filled) -> Filled:
-    """What was asked of another Workspace and is not answered goes with the plan as a limit."""
+    """What another Workspace did not answer, or published and the plan cannot take, is a limit."""
     asked = await researcher.pending_requests(db, UUID(design.workspace_id))
-    limits = [*made.protocol.limits, *(f"{WAITING} {what}" for what in asked.values())]
+    newer = await intake.newer_note(db, design.question)
+    opened = design.opened_again
+    limits = [*made.protocol.limits,
+              *filter(None, [newer and f"{newer} {design.kept.get('question', '')}".strip(),
+                             design.kept.get("data")]),
+              *([f"{OPEN_AGAIN} {', '.join(map(field_label, opened))}."] if opened else []),
+              *(f"{WAITING} {what}" for what in asked.values())]  # fmt: skip
     return replace(made, protocol=made.protocol.model_copy(update={"limits": limits}))
 
 
@@ -309,20 +338,21 @@ async def _view(
         and current is not None
         and current.get("version", design.question.version) > design.question.version
     )
-    if design.handoff is not None:
-        stale_question = not await intake.still_current(
-            db, workspace, design.handoff, reads=design.data.publication_id
-        )
+    newer = "" if design.handoff is None else await intake.newer_note(db, design.question)
     limits = list(protocol.limits) if protocol else []
+    limits += [newer] if newer and not any(x.startswith(NEWER) for x in limits) else []
     spent = facts.sealed_spent(design.data)
     if design.data.sealed is not None and spent is None:
         limits.append(facts.SPENT_UNKNOWN)
+    if locked and design.committed.get("self_approved"):
+        limits.append(objects.OWN_APPROVAL)
     running = run.running(design)
     stale = any(p.code == "REVIEW_STALE" for p in problems)
     return {
         "id": design.object_id,
         "title": design.title,
         "status": design.status,
+        "locked": locked,
         "versions": design.versions,
         "created_by": design.created_by,
         "question": design.question.model_dump(mode="json"),
@@ -344,6 +374,7 @@ async def _view(
         "statement": design.statement,
         "base_seq": design.last_seq,
         "protocol": None if protocol is None else protocol.model_dump(mode="json"),
+        "final_check": None if protocol is None else final_check(protocol),
         # the plan on one page, for the person who locks it
         "brief": None
         if protocol is None
@@ -357,7 +388,14 @@ async def _view(
         "problems": [p.model_dump() for p in problems],
         "submit_blockers": [p.model_dump() for p in blockers],
         "limits": list(dict.fromkeys(limits)),
-        "stale": {"question": stale_question, "data": await facts.data_stale(db, design)},
+        "stale": {
+            "question": stale_question or bool(newer),
+            "data": await facts.data_stale(db, design),
+        },
+        # the choices newer data or a newer question opened, until somebody makes them again
+        "opened_again": [
+            {"field": f, "label": field_label(f), **x} for f, x in design.opened_again.items()
+        ],
         "sealed_held_by": design.sealed_held_by,
         "run_function": {
             "by": design.run_by if design.run_source else "platform",
@@ -788,20 +826,23 @@ async def _create_from_input(
     data = facts.with_outcome(
         data, outcome, declared_binary=bool(declared and declared.kind == "binary")
     )
-    standard = load()
-    offered = list(
-        standard.metrics(data.outcome_kind).get("offered", [])
-        + standard.metrics("compare_groups").get(data.outcome_kind, [])
-        + standard.metrics("describe").get(data.outcome_kind, [])
-    )
     async with study_writes(app_state, workspace.id) as writes:
         if agent and approved is not None:
             await writes.get(Workspace, workspace.id, with_for_update=True)
             for existing in await service.designs_of(writes, workspace.id):
-                if (
-                    existing.handoff == approved.provenance
-                    and (existing.question.hypothesis or {}).get("id") == hid
-                ):
+                asked = existing.question
+                same = existing.handoff == approved.provenance or (
+                    not existing.kept  # handed on again as it was: the plan takes its data
+                    and (existing.handoff or {}).get("document_sha256")
+                    == approved.provenance["document_sha256"]
+                )
+                if same and (asked.hypothesis or {}).get("id") == hid:
+                    return existing.object_id
+                # it moves to this question by itself, unless it said why it cannot
+                moves = not existing.kept.get("question") and await intake.followed(
+                    writes, workspace, asked
+                )
+                if moves and (moves[0].target or {}).get("id") == hid:
                     return existing.object_id
         await facts.lock_publication(writes, workspace.project_id, data)
         data = await facts.with_current_exposure(writes, workspace.project_id, data)
@@ -821,14 +862,9 @@ async def _create_from_input(
             question = inputs.question_of(doc, hid, pinned.object_id, pinned.version)
             refs = [objects.ref("question", question.object_id, question.version)]
         else:
-            if not await intake.still_current(
-                writes, workspace, approved.provenance, lock_source=True
-            ):
-                raise APIError(409, "HANDOFF_STALE", links.STUDY_CHANGED)
             refs = approved.refs
-            source = approved.provenance["question"]
-            question = inputs.question_of(doc, hid, source["id"], source["version"])
-            question = question.model_copy(update={"external": False, "family": approved.family})
+            question = intake.question_of(approved, doc, hid)
+            await intake.ensure_stands(writes, question, approved.provenance)
         try:
             check_pinnable(question, data)
         except DesignError as error:
@@ -853,28 +889,9 @@ async def _create_from_input(
             based_on=refs,
             summary=f"New plan from the input document: {title}.",
         )
-        decisions, proposals = inputs.prefilled(doc, hid, offered)
-        if agent:
-            decisions = decisions.model_copy(
-                update={
-                    "sesoi": None,
-                    "sesoi_basis": None,
-                    "sesoi_source": None,
-                    "sesoi_unknown": False,
-                }
-            )
-        # the level starts where the data allow it: confirmation only under the ceiling. The level
-        # asked for is kept, and the lowered one is the platform's, not a decision of the person
-        level_asked = decisions.level
-        if decisions.level == "confirmation":
-            from logos_design import fill as fill_design
-
-            try:
-                ceiling = fill_design(question, data, decisions).protocol.ceiling
-            except DesignError:
-                ceiling = None
-            if ceiling is not None and ceiling.level == "exploration":
-                decisions = decisions.model_copy(update={"level": "exploration"})
+        decisions, proposals, level_asked = intake.first_choices(
+            question, data, doc, hid, agent=agent
+        )
         await service.change(
             writes,
             workspace,
@@ -913,7 +930,7 @@ async def _create_from_input(
     # the question may stand on a version Data corrected since: the plan reads the corrected one
     await follow(app_state, workspace.id, user_id)
     if not agent:  # a plan a person made from an input: the assistant takes it up
-        initiative.made(app_state, workspace.id, user_id)
+        initiative.said(app_state, workspace.id, user_id)
     return made.object_id
 
 
@@ -942,9 +959,10 @@ async def list_designs(
                 "status": design.status,
                 # an open draft a later package of its question took the place of: not the plan
                 "replaced_by": gone.get(design.object_id),
+                "closed": design.closed,
                 "version": design.latest["version"],
                 "created_by": design.created_by,
-                "question": {"key": _question_key(design), "text": design.question.text},
+                "question": {"key": service.key_of(design.question), "text": design.question.text},
                 "level": None if made is None else made.protocol.level,
                 "runs": None if made is None else len(made.protocol.matrix),
                 "locked_hash": None if design.committed is None else design.committed.get("hash"),
@@ -1046,6 +1064,7 @@ async def put_decisions(
                 "summary": "The researcher's choices.",
                 "decisions": decisions.model_dump(mode="json"),
                 "accepted": [f for f in body.accepted if f in toolkit.SUGGESTIBLE],
+                **({"confirmed": body.confirmed} if body.confirmed else {}),
             },
             base_seq=body.base_seq,
         )
@@ -1113,7 +1132,7 @@ async def put_statement(
         },
         base_seq=body.base_seq,
     )
-    initiative.turn_ended(request.app.state, workspace_id, principal.user.id)
+    initiative.said(request.app.state, workspace_id, principal.user.id)
     return ok(made)
 
 
@@ -1130,27 +1149,12 @@ async def refresh_data(
     the design is filled on it; the same one changes nothing."""
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     design = await _design(db, workspace, design_id)
-    if design.data.publication_id is not None:
-        await _ensure_editor(db, workspace, design, membership, principal.user.id)
-        _ensure_editable(design)
-        if not await facts.data_stale(db, design):
-            return ok(await _view(db, workspace, design, principal.user.id, membership))
-        data = await facts.newer_publication(request.app.state, db, project_id, design)
-        changed = await facts.outcome_change(request.app.state, db, design.data, data)
-        await db.commit()
-    else:
-        data = await facts.data_facts(
-            request.app.state, db, project_id, UUID(design.data_workspace_id), principal.user.id
-        )
-        data = await facts.with_current_exposure(db, project_id, data)
-        changed = ""
-    async with study_writes(request.app.state, workspace.id) as writes:
-        design = await _to_change(writes, workspace, design_id, membership, principal, lock=True)
-        if data.model_dump(mode="json") != design.data.model_dump(mode="json"):
-            mine = Actor("user", principal.user.id)
-            await service.refreshed(writes, workspace, design, data, mine, changed)
-    # the counts are read once the move is saved, as when a design is made
-    await _count(request.app.state, workspace, design_id, principal)
+    await _ensure_editor(db, workspace, design, membership, principal.user.id)
+    _ensure_editable(design)
+    await db.commit()
+    await move(
+        request.app.state, workspace.id, [design_id], Actor("user", principal.user.id), "data"
+    )
     async with study_writes(request.app.state, workspace.id) as writes:
         return ok(await _view_now(writes, workspace, design_id, principal, membership))
 
@@ -1164,10 +1168,8 @@ async def _configured(db: AsyncSession, workspace: Workspace) -> dict[str, Any]:
 
 async def _ensure_current_handoff(db: AsyncSession, workspace: Workspace, design: Design) -> None:
     await facts.lock_publication(db, workspace.project_id, design.data)
-    if design.handoff is not None and not await intake.still_current(
-        db, workspace, design.handoff, reads=design.data.publication_id, lock_source=True
-    ):
-        raise APIError(409, "HANDOFF_STALE", links.STUDY_CHANGED)
+    if design.handoff is not None:
+        await intake.ensure_stands(db, design.question, design.handoff)
     await service.with_exposure(db, workspace.id, [design])  # as it stands under the lock
 
 
@@ -1220,77 +1222,30 @@ async def approve_design(
     project_id: UUID,
     workspace_id: UUID,
     design_id: str,
+    body: ApproveBody,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The Project Manager approves the submitted version; it is locked at once as a new
-    ``committed`` version with the hash of its Protocol. A confirmation on sealed
-    rows another locked design holds is refused."""
+    ``committed`` version with the hash of its Protocol. What stops it (``lock_stops``) is shown
+    with the plan before it is submitted. A manager may approve their own plan: the lock says so."""
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, manage=True)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
-        design = await _submitted(writes, workspace, design_id)
+        design = await _submitted(writes, workspace, design_id, body.version)
         await _ensure_current_handoff(writes, workspace, design)
         version = design.latest["version"]
-        # the designer does not approve their own plan when another Project Manager can (four
-        # eyes); in a project with no other, the lock says it was approved by its designer
-        me = str(principal.user.id)
-        own = me in (design.created_by, design.latest.get("by"))
-        self_approved = False
-        if own:
-            from sqlalchemy import func, select
-
-            from management.projects.models import ProjectMembership
-
-            others = await db.scalar(
-                select(func.count())
-                .select_from(ProjectMembership)
-                .where(
-                    ProjectMembership.project_id == project_id,
-                    ProjectMembership.role_code == ProjectRole.MANAGER,
-                    ProjectMembership.status == "active",
-                    ProjectMembership.user_id != principal.user.id,
-                )
-            )
-            if others:
-                raise APIError(
-                    403,
-                    "SELF_APPROVAL",
-                    "You designed or submitted this plan: another Project Manager approves it.",
-                    reason="LOCK_REFUSED",
-                )
-            self_approved = True
         row = await objects.creation(writes, project_id, design_id, version)
         assert row is not None
         protocol = Protocol.model_validate(row.payload["data"]["protocol"])
-        if (
-            protocol.level == "confirmation"
-            and protocol.data.sealed is not None
-            and design.data.sealed is not None
-            and design.data.sealed.spent
-            and not protocol.data.sealed.spent
-        ):
-            raise APIError(409, "SEALED_OPENED", "The sealed rows were opened. Revise the design.")
-        if (await effective_section(writes, project_id, "review"))["before_lock"] and not (
-            protocol.critique and protocol.critique.independent
-        ):
-            raise APIError(
-                409,
-                "REVIEW_REQUIRED",
-                "This project locks a plan only after an independent review: run the critique "
-                "on a reviewer model other than the assistant's, then submit again.",
-                reason="review.before_lock",
-            )
-        confirms = protocol.level == "confirmation" and protocol.validation.sealed
-        if design.sealed_held_by is not None and confirms:
-            raise APIError(
-                409,
-                "SEALED_HELD",
-                "Another locked design already holds these sealed rows for its confirmation: "
-                "return this one, or lock it as an exploration",
-                reason="SEALED_ROWS_HELD",
-            )
+        protocol = service.as_it_locks(design, await _with_newer(writes, design, protocol))
+        if stops := service.lock_stops(design, protocol):
+            raise APIError(409, stops[0].code, stops[0].message, reason=stops[0].field)
+        shown = body.final_check
+        who = principal.user
+        agreed = {"said": shown, "by": str(who.id), "name": who.display_name,
+                  "at": datetime.now(UTC).isoformat()}  # fmt: skip
         await objects.transition(
             writes,
             project_id,
@@ -1309,7 +1264,8 @@ async def approve_design(
                 "protocol": protocol.model_dump(mode="json"),
                 "lock_hash": lock_hash(protocol),
                 "approved_version": version,
-                **({"self_approved": True} if self_approved else {}),
+                # what they saw is what this plan says: Execution runs it without asking again
+                **({"final_check": agreed} if shown and shown == final_check(protocol) else {}),
             },
             status="committed",
             actor_kind="user",
@@ -1318,6 +1274,8 @@ async def approve_design(
             labels=list(row.labels or []),
             summary=f"Locked: {design.title} (version {version}, approved).",
         )
+    await follow(request.app.state, workspace.id, principal.user.id)
+    async with study_writes(request.app.state, workspace.id) as writes:
         return ok(await _view_now(writes, workspace, design_id, principal, membership))
 
 
@@ -1331,12 +1289,15 @@ async def return_design(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """The Project Manager returns the submitted version with a reason; the designer
-    goes on from the draft and submits again."""
-    workspace, membership = await _workspace(db, principal, project_id, workspace_id, manage=True)
+    """The Project Manager returns the submitted version with a reason, or who works on the plan
+    takes it back; the designer goes on from the draft and submits again."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
-        design = await _submitted(writes, workspace, design_id)
+        design = await _design(writes, workspace, design_id)
+        await _ensure_editor(writes, workspace, design, membership, principal.user.id)
+        design = await _submitted(writes, workspace, design_id, body.version)
+        back = membership.role_code != ProjectRole.MANAGER
         await objects.transition(
             writes,
             project_id,
@@ -1345,8 +1306,13 @@ async def return_design(
             "rejected",
             actor_kind="user",
             actor_user_id=principal.user.id,
-            payload={"reason": body.reason},
+            payload={
+                "reason": body.reason,
+                **({"summary": f"Taken back: {design.title}.", "taken_back": True} if back else {}),
+            },
         )
+    await follow(request.app.state, workspace.id, principal.user.id)
+    async with study_writes(request.app.state, workspace.id) as writes:
         return ok(await _view_now(writes, workspace, design_id, principal, membership))
 
 
@@ -1566,12 +1532,12 @@ async def run_critique(
         design = await _to_change(reads, workspace, design_id, membership, principal)
         await ensure_turn_allowed(request.app.state, reads, project_id)
         made = _filled_or_refused(design)
-    await critique_design(request.app.state, workspace, design, made, principal.user.id)
+    await critique_design(request.app.state, workspace, design, made, principal.user.id, "person")
     async with study_reads(request.app.state, workspace.id) as reads:
         return ok(await _view_now(reads, workspace, design_id, principal, membership))
 
 
-async def critique_design(app_state, workspace, design, made, user_id):
+async def critique_design(app_state, workspace, design, made, user_id, by: runs.Starter):
     """Have the reviewer read the plan: whole the first time, then what changed in the main part,
     the points still standing and the answers it has not read. With none of these, its last reading
     is the answer. Returns the reading, or why none was made (``independent`` false)."""
@@ -1589,7 +1555,7 @@ async def critique_design(app_state, workspace, design, made, user_id):
             app_state, workspace.id, user_id,
             lambda: critic.read(app_state, workspace, design.object_id, made.protocol, user_id,
                                 standing, change),
-            subject=design.object_id, work=now["main_sha256"], retry=True,
+            subject=design.object_id, work=now["main_sha256"], retry=True, by=by,
         )  # fmt: skip
     except APIError as error:
         if error.code != "REVIEW_LIMIT":

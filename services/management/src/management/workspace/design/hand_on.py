@@ -68,6 +68,8 @@ async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) ->
         "primary": True if me is None else me.primary,
         "level": protocol.level,
         "lock_hash": stored["lock_hash"],
+        "self_approved": bool(committed.get("self_approved")),
+        **({"final_check": stored["final_check"]} if stored.get("final_check") else {}),
         "protocol": stored["protocol"],
         "run_source": code,
         "run_sha256": sha256(code),
@@ -92,15 +94,17 @@ async def ready(
 ) -> tuple[list[dict[str, Any]], list[Protocol]]:
     """The locked members of a family, which are handed on, each with its plan."""
     members = await family_members(db, workspace, key)
+    members = [d for d in members if not d.closed] or members
     # with none locked, the first says so
     chosen = [d for d in members if d.committed is not None] or members[:1]
     locked = [await _locked(db, workspace.project_id, d) for d in chosen]
     protocols = [Protocol.model_validate(m["protocol"]) for m in locked]
-    if len({p.data.clean_sha256 for p in protocols}) != 1:
+    asked = {p.question.family and p.question.family.key for p in protocols}
+    if len({p.data.clean_sha256 for p in protocols}) != 1 or len(asked) != 1:
         raise APIError(
             409, "FAMILY_DATA_DIFFERS",
-            "The designs of the family read different data versions: refresh them on one "
-            "version and lock them again",
+            "The designs of the family were locked on different versions of their data or their "
+            "question: lock them all again on the newest",
         )  # fmt: skip
     return locked, protocols
 
@@ -160,6 +164,7 @@ def preview(data: dict[str, Any]) -> dict[str, Any]:
                 "level": m.get("level"),
                 "primary": m.get("primary"),
                 "lock_hash": m.get("lock_hash"),
+                **({"note": objects.OWN_APPROVAL} if m.get("self_approved") else {}),
             }
             for m in data.get("members") or []
         ],

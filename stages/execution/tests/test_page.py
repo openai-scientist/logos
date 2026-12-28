@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from logos_design.own import MIXED_UP
 
 from logos_execution.page import first_page
@@ -72,12 +73,51 @@ def test_groups_assigned_at_random_are_not_said_to_have_no_draw():
 def test_a_final_check_that_does_not_meet_the_first_look_says_so():
     first = {"part": "development", "estimate": -0.017, "low": -0.038, "high": 0.004}
     text, _ = first_page(_contents(first, SEALED))
-    assert "The two looks disagree" in text
+    assert text.index("Two looks at the data disagree") < text.index("**The share of rows")
+    assert "earlier look at 7,284 other rows found 1.7 percentage points lower" in text
     near = {"part": "development", "estimate": 0.06, "low": 0.055, "high": 0.065}
-    text, _ = first_page(_contents(near, SEALED))
+    text, files = first_page(_contents(near, SEALED))
     assert "disagree" not in text and "contradict" not in text
-    assert "The first look, at 7,284 rows, gave 6 percentage points higher" in text
-    assert "this final check, at 1,821 rows, 6.4 percentage points higher" in text
+    # one main number: the first look's is in the appendix, on the page and in its figure
+    assert "7,284" not in text and "0.06" not in text and "6 percentage points higher" not in text
+    assert b"The answer" in files["figures/first-page.svg"] and b"look" not in next(
+        iter(files.values())
+    )
+
+
+@pytest.mark.parametrize(("first", "last", "says"), [
+    # of a hypothesis of no difference, neither settles it: one answer
+    (("inconclusive", 0.02, -0.03, 0.07), ("inconclusive", 0.04, 0.01, 0.07), None),
+    (("yes", 0.1, 0.07, 0.13), ("more_unclear_size", 0.08, 0.02, 0.14), "not give the same answer"),
+    (("more_unclear_size", 0.1, 0.01, 0.19), ("inconclusive", -0.001, -0.2, 0.198),
+     "not give the same answer"),
+    (("yes", 0.1, 0.07, 0.13), ("no", 0.05, 0.02, 0.08), "disagree"),
+    (("yes", 0.1, 0.07, 0.13), ("yes", 0.3, 0.2, 0.4), "disagree"),
+])  # fmt: skip
+def test_two_looks_are_compared_by_the_answer_the_plan_gives_each(first, last, says):
+    keys = ("answer", "estimate", "low", "high")
+    rows = (SEALED | {"part": p} | dict(zip(keys, x, strict=True))
+            for p, x in (("development", first), ("sealed", last)))  # fmt: skip
+    text, _ = first_page(_contents(*rows, answer={"answer": last[0]}))
+    if says is None:
+        assert "earlier look" not in text
+    else:
+        assert f"Two looks at the data {'do ' if 'not' in says else ''}{says}" in text
+
+
+def test_two_methods_that_change_places_between_the_looks_are_said_before_the_number():
+    of = {"kind": "comparison", "result": "C2-C1", "compared": "C2", "reference": "C1",
+          "metric": "roc_auc"}  # fmt: skip
+    ahead = of | {"part": "development", "estimate": 0.03, "low": 0.01, "high": 0.05,
+                  "answer": "more_unclear_size"}  # fmt: skip
+    behind = SEALED | of | {"estimate": -0.01, "low": -0.04, "high": 0.02,
+                            "answer": "inconclusive"}  # fmt: skip
+    found = _contents(ahead, behind)
+    found["designs"][0] |= {"groups": None, "configs": [
+        {"id": "C1", "model": "logistic"}, {"id": "C2", "model": "forest"}]}  # fmt: skip
+    text, _ = first_page(found)
+    assert text.index("Two looks at the data do not") < text.index("The difference in roc auc")
+    assert "found 3 percentage points (1 to 5)" in text
 
 
 def test_a_unit_is_printed_only_when_it_was_recorded():
@@ -118,7 +158,7 @@ def test_the_count_adds_up_and_what_stands_against_the_number_comes_before_it():
     found["designs"][0]["rehearsed"] = {"case": "rows_alike", "missed": 0.77, "draws": 200}
     text, _ = first_page(found)
     assert (
-        "1,821 in this look = 1,690 in the comparison + 121 left out because the group was "
+        "1,821 read for this answer = 1,690 in the comparison + 121 left out because the group was "
         "blank + 10 left out because the outcome was blank."
     ) in text
     first = text.index("6.4 percentage points higher")
@@ -185,14 +225,13 @@ def test_what_an_own_model_scored_on_mixed_up_outcomes_stands_before_the_number(
     assert text.count("mixed up") == 1
 
 
-def test_a_final_check_that_settles_nothing_gives_the_first_look_and_is_not_no_difference():
+def test_a_final_check_that_settles_nothing_is_not_no_difference():
     first = {"part": "development", "estimate": 0.169, "low": 0.079, "high": 0.259}
     last = SEALED | {"estimate": 0.129, "low": -0.05, "high": 0.309}
     found = _contents(first, last, answer={"answer": "inconclusive"})
     found["designs"][0] |= {"level": "confirmation", "ceiling": {"basis": "sealed_part"},
                             "diagnosis": {"power_at_sesoi": 0.08}}  # fmt: skip
     text, _ = first_page(found)
-    assert "The first look, at 7,284 rows, gave 16.9 percentage points higher (7.9 higher" in text
     assert "Not settled does not mean there is no difference" in text
 
 
@@ -237,12 +276,12 @@ def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_pr
 
 
 def test_each_look_is_said_at_the_rows_it_analysed():
-    first = {"part": "development", "estimate": 0.06, "low": 0.02, "high": 0.10}
+    first = {"part": "development", "estimate": -0.06, "low": -0.10, "high": -0.02}
     found = _contents(first, SEALED)
     for run, used in zip(found["coverage"]["runs"], (4_000, 1_690), strict=True):
         run["flow"] = [{"step": "outcome_missing", "rows": used, "dropped": 131}]
     text, _ = first_page(found)
-    assert "at 4,000 rows" in text and "at 1,690 rows" in text
+    assert "at 4,000 other rows" in text and "once more on 1,690 rows" in text
 
 
 def test_a_number_computed_twice_one_way_is_not_said_to_be_checked_another_way():
@@ -340,7 +379,7 @@ def test_a_final_check_brought_down_says_why_and_is_not_called_a_first_look():
     confirmed = first_page(all_against)[0]
     opening = confirmed.split("## What was found")[1].strip()
     assert opening.startswith("**A planned check gives another answer.**")
-    assert "This is a final check" in confirmed
+    assert "Checked once more on 1,821 rows" in confirmed
     same = {"d": [{**check, "analysis": "f1", "name": "By category", "holds": True}]}
     assert "another answer" not in first_page(_contents(main, beside=same))[0]
     sure = text.split("## How sure")[1]
@@ -390,10 +429,14 @@ def test_a_conclusion_stands_beside_what_the_results_say():
 
 def test_a_final_check_says_the_rows_it_read():
     """A plan blind to every row until the lock keeps none aside."""
-    assert "on the 1,821 rows kept aside, made once" in first_page(_contents(SEALED))[0]
+    text, _ = first_page(_contents(SEALED))
+    assert "Checked once more on 1,821 rows not used to find the answer" in text
     every = {**SEALED, "part": "development"}
     text, _ = first_page(_contents(every, answer={"part": "development"}))
-    assert "final check on all 7,284 rows, made once" in text and "kept aside" not in text
+    assert "Read once, on all 7,284 rows, by a plan fixed" in text and "once more" not in text
+    lead = {"part": "development", "level": "exploration"}
+    text, _ = first_page(_contents(every, answer=lead))
+    assert "Not yet checked on data it has not seen: it rests on 7,284 rows." in text
 
 
 def test_a_result_nobody_computed_again_says_so():

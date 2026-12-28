@@ -11,9 +11,11 @@ from agents.usage import Usage
 from sqlalchemy import func, select
 
 from management.core import telemetry
+from management.core.errors import APIError
 from management.projects.models import Notification
 from management.projects.settings_service import patch_section
 from management.research.models import BudgetAccount, CostEntry, CostLedgerStart
+from management.workspace import continuity
 from management.workspace.record import study_writes
 from management.workspace.turns import WorkspaceContext, book_usage
 from tests.helpers.harness import Harness
@@ -178,3 +180,40 @@ async def test_a_frozen_budget_account_gets_no_new_turn(harness: Harness):
 
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"]["code"] == "ACCOUNT_FROZEN"
+
+
+async def test_a_card_decided_with_the_budget_spent_is_kept_and_its_turn_goes_on_later(
+    harness: Harness, monkeypatch
+):
+    refuses = [True]
+
+    async def allowed(*_args):
+        if refuses[0]:
+            raise APIError(409, "PROJECT_BUDGET_EXCEEDED", "The budget is spent")
+
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[
+            [function_call("drop_rows", {"dataset": "d1", "rule": "x"}, call_id="c1")],
+            *[[assistant_message("done")]] * 3,
+        ])  # fmt: skip
+        ws = await workspace(client, s)
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        for module in ("router", "turns"):
+            monkeypatch.setattr(f"management.workspace.{module}.ensure_turn_allowed", allowed)
+        kept = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals", headers=s.headers,
+            json={"decisions": [{"call_id": "c1", "approve": True}]},
+        )  # fmt: skip
+        assert kept.status_code == 202, kept.text
+        waiting = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]["waiting"]
+        assert "your answer is kept" in waiting["line"]
+        refuses[0] = False
+        monkeypatch.setattr(continuity, "LIMIT_WAIT", 0.0)
+        for task in list(continuity._tasks):  # the server stops, and starts again
+            task.cancel()
+        await continuity.recover(harness.app.state)
+        await settle(harness)
+        rows = await records(harness, ws["id"])
+    assert [r.payload["decision"] for r in rows if r.kind == "approval.decided"] == ["approved"]
+    assert [r.payload["status"] for r in rows if r.kind == "turn.finished"][-1] == "done"

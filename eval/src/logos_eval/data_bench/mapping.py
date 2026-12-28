@@ -430,7 +430,6 @@ def _public() -> tuple[Rule, ...]:
         "zero_is_real": (absent, {}),
         "impossible_zero": (("zero_as_missing",), {"@column": ("n_rows",)}),
         "duplicate_rows": (("exact_duplicates",), _same("n_duplicates")),
-        "range_spread": (("scale_spread",), _same("largest_range", "smallest_range", "ratio")),
         "few_rows": (("small_sample",), one),
         "id_column": (("key_candidate",), one),
         "capital_cap": (("end_code",), _same("value", "n_rows")),
@@ -487,10 +486,8 @@ def _public() -> tuple[Rule, ...]:
     }
     #: table -> {item: the column its finding names}
     found: dict[str, dict[str, str | None]] = {
-        "bcw_diag": {"id_column": "ID", "claims_missing": None, "class_counts": "Diagnosis",
-                     "range_spread": None},
-        "wine": {"class_counts": "class", "claims_missing": None, "few_rows": None,
-                 "range_spread": None},
+        "bcw_diag": {"id_column": "ID", "claims_missing": None, "class_counts": "Diagnosis"},
+        "wine": {"class_counts": "class", "claims_missing": None, "few_rows": None},
         "adult": {"coded_blank": None, "capital_cap": "capital-gain",
                   "zero_is_real": "capital-.*", "class_counts": "income",
                   "duplicate_rows": None, "race_counts": "race", "sex_counts": "sex"},
@@ -498,11 +495,10 @@ def _public() -> tuple[Rule, ...]:
                      "duplicate_rows": None, "keep_after_call": "duration",
                      "class_counts": "y", "rare_level": "default", "no_contact_code": "pdays",
                      "date_order": None},
-        "german": {"claims_missing": None, "range_spread": None, "few_rows": None,
+        "german": {"claims_missing": None, "few_rows": None,
                    "class_counts": "class"},
         "wine_quality": {"duplicate_rows": None, "claims_missing": None,
-                         "grade_counts": "quality", "range_spread": None,
-                         "colour_counts": "wine_type"},
+                         "grade_counts": "quality", "colour_counts": "wine_type"},
         "points_a": {"claims_missing": None, "class_counts": "y"},
         "points_b": {"claims_missing": None, "class_counts": "y"},
         "points_c": {"claims_missing": None, "uneven_noise": None},
@@ -515,7 +511,7 @@ def _public() -> tuple[Rule, ...]:
                    "two_outcomes": "Y[12]", "shape_groups": None},
         "auto_mpg": {"few_rows": None, "coded_blank": None},
         "yacht": {"hull_groups": None, "claims_missing": None, "few_rows": None},
-        "airfoil": {"claims_missing": None, "range_spread": None, "setting_groups": None},
+        "airfoil": {"claims_missing": None, "setting_groups": None},
         "diamonds": {"duplicate_rows": None, "impossible_zero": "[xyz]"},
         "creditcard": {"class_counts": "Class", "duplicate_rows": None, "claims_missing": None},
     }  # fmt: skip

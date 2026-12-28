@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from typing import Any
 from uuid import UUID
 
@@ -25,10 +26,10 @@ from fastapi.concurrency import run_in_threadpool
 from logos_data.cells import is_class, keeps, main_unit, unit_codes
 from logos_design.model import Protocol
 
-from management.core.errors import APIError
 from management.workspace.data import service as data_service
-from management.workspace.data.tables import ParentUnreadable
 from management.workspace.design import facts
+
+logger = logging.getLogger(__name__)
 
 NEEDS = (
     "compare_groups",
@@ -288,11 +289,11 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome) -> dict[str, Any
 
 async def ensure(app_state, writes, workspace, design, actor) -> None:
     """Compute the aggregates of the draft's Protocol once for what they depend on, and keep
-    them in ``writes``'s transaction. A data host that cannot read the version leaves them out:
-    the power step then waits."""
+    them in ``writes``'s transaction. A count that fails in any way is left out: the power step
+    then waits, and the plan goes on."""
     from logos_design import DesignError
 
-    from management.workspace.data.jobs import KNOWN, jobs_of
+    from management.workspace.data.jobs import jobs_of
     from management.workspace.design import service
     from management.workspace.record import append_record
 
@@ -316,7 +317,8 @@ async def ensure(app_state, writes, workspace, design, actor) -> None:
                 lambda record: compute(record, made.protocol),
                 actor,
             )
-    except (*KNOWN, ParentUnreadable, APIError):
+    except Exception as error:  # noqa: BLE001 - an optional count; the log quotes no study data
+        logger.warning("The groups of a plan are not counted: %s", type(error).__name__)
         return
     await append_record(
         writes,

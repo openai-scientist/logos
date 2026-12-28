@@ -35,7 +35,7 @@ from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
 from management.infra.file_store import discard
-from management.workspace import kinds, objects, results, runs
+from management.workspace import exposure, kinds, objects, results, runs
 from management.workspace import phases as phase_service
 from management.workspace import review as reviews
 from management.workspace.data import code, critic, dossier, lifecycle, service, store
@@ -43,6 +43,7 @@ from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, min_cell
 from management.workspace.data.routes import _data_workspace, _run, _user
 from management.workspace.data_use import use_of
 from management.workspace.models import Workspace
+from management.workspace.opened import refuse_kept
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
@@ -316,6 +317,8 @@ async def open_version(
         )
     if await lifecycle.recipe_id(db, workspace.id) is not None:
         raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
+    others = [await db.get(DatasetVersion, UUID(str(x["version_id"]))) for x in inputs or []]
+    await refuse_kept(db, workspace.project_id, [version, *others])
     warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
     outcomes = await lifecycle.outcomes(db, workspace.id, version.id, outcome)
     output = await lifecycle.revision_output(app_state, db, version.id, [], outcomes, inputs)
@@ -633,6 +636,12 @@ async def _assessed(
         run_code=code.runner(app_state, asyncio.get_running_loop()),
     )
     await _verified(app_state, workspace, principal, assessment, publishing=rebuild)
+    if unread := (await exposure.personal_now(db, workspace)).unread:
+        assessment.limitations.append({
+            "code": "personal_columns_unread",
+            "text": "nobody has said whether these columns hold personal data, so no assistant "
+                    f"reads them: {', '.join(sorted(unread))}",
+        })  # fmt: skip
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     dataset = await db.get(Dataset, parent.dataset_id)
     newest = await db.scalar(
@@ -745,6 +754,13 @@ async def _publishable(
     await db.commit()
     if assessment.errors:
         raise PublishBlocked(assessment.errors)
+    # what the steps made of the personal columns is kept from the models as they are
+    personal, made = await jobs_of(app_state).run(
+        app_state, workspace_id, lambda r: (r.personal, service.concealed(r)),
+        Actor("user", principal.user.id, None),
+    )  # fmt: skip
+    if not personal.unread:
+        assessment.personal = made
     return workspace, revision, assessment, dataset_id
 
 

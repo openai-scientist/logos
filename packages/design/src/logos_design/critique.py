@@ -20,6 +20,7 @@ from logos_data.review import Point
 from logos_design.model import Critique, CritiqueItem, Protocol
 from logos_design.parts import SENSITIVITY, received
 from logos_design.problems import Problem
+from logos_design.standard import standard_of
 
 #: the same whether no reviewer was set or the review failed: the record of the review says which
 NOT_INDEPENDENT = "Not reviewed independently"
@@ -99,6 +100,16 @@ REVIEWER = "The reviewer's opinion:"
 CHANGED_AFTER = "Changed after the review:"
 #: the first words of a limit: what was asked of another Workspace and is still to come
 WAITING = "Asked for and not answered before the plan was submitted:"
+#: the first words of a limit: the plan reads a version Data replaced or withdrew, and why
+STAYS = "This plan stays on the data version it was made on."
+#: the first words of a limit: the question was handed on again since, and what changed in it
+NEWER = "A newer version of the question exists."
+#: the first words of a limit: the choices made for the question before
+OPEN_AGAIN = "Not confirmed since the question changed:"
+#: the first words of a limit: how many cells are blank was not counted
+UNCOUNTED = "Blank cells were not counted."
+#: the limits the page a plan is approved from shows; the first is how one locked before said it
+SHOWN = ("Known weakness:", REVIEWER, CHANGED_AFTER, WAITING, NEWER, OPEN_AGAIN, STAYS, UNCOUNTED)
 PROMISE = "code:promise"
 #: what a confirmation too imprecise for its size must say before it is locked
 SEALED_ONCE = (
@@ -123,7 +134,8 @@ _LOST = {
 def promise(protocol: Protocol) -> list[str]:
     """What the approved hypothesis asked for and the plan no longer does. The plan may differ,
     but then it answers another question, which only the researcher can decide."""
-    found = received(protocol.question, protocol.decisions, protocol.rivals, protocol.level)
+    found = received(protocol.question, protocol.decisions, protocol.rivals, protocol.level,
+                     standard=standard_of(protocol))  # fmt: skip
     return [_LOST[x.kind].format(asked=x.asked, plan=x.plan) for x in found if x.state == "changed"]
 
 
@@ -268,16 +280,20 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
                 "pass" if p.analysis.sensitivity else "fix",
             )
         )
+    uncounted = p.missing is not None and p.missing.largest is None and qtype != "explore"
     items.append(
         _item(
             "missing",
             "SAP 28",
-            "Rows without the outcome are left out of the analysis. "
-            + (p.missing.primary_text if p.missing is not None else "")
-            if p.question_type == "compare_groups"
-            else "Rows without the outcome are left out of the analysis; missing values of the "
-            "variables are imputed inside the folds; other ways run as sensitivity analyses.",
-            "pass",
+            (f"{UNCOUNTED} " if uncounted else "")
+            + (
+                "Rows without the outcome are left out of the analysis. "
+                + (p.missing.primary_text if p.missing is not None else "")
+                if p.question_type == "compare_groups"
+                else "Rows without the outcome are left out of the analysis; missing values of the "
+                "variables are imputed inside the folds; other ways run as sensitivity analyses."
+            ),
+            "limit" if uncounted else "pass",
         )
     )
     if p.question.external:

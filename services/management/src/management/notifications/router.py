@@ -56,7 +56,7 @@ NotificationKind = Literal[
     "dataset_approved",
     "dataset_rejected",
     # A link between Workspaces: asked of the managers, decided for its requester (with `note`),
-    # and the requester's answer told to the managers.
+    # and the answer told to the managers and its requester.
     "link_requested",
     "link_decided",
     "link_answered",

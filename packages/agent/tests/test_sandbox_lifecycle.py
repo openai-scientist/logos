@@ -80,7 +80,7 @@ def _runtime(model, client: Client, live: LiveSandboxes) -> Runtime:
         tools=[change],
         instructions="You are a research assistant.",
         record=MemoryRecord(),
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         sandbox=sandbox,
         sandboxes=live,
     )

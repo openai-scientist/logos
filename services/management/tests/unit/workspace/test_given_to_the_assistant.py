@@ -37,7 +37,8 @@ def test_every_tool_the_texts_name_is_handed_over(kind, monkeypatch):
     state = SimpleNamespace(
         workspace_toolkits=None, session_factory=MagicMock(), settings=MagicMock()
     )
-    runtime = turns.build_runtime(state, workspace, session, uuid4(), model=_Model(), in_run=True)
+    runtime = turns.build_runtime(state, workspace, session, uuid4(), model=_Model(), in_run=True,
+                                  min_cell=5)  # fmt: skip
     given = {t.name for t in runtime.agent.tools}
     texts = [runtime._own, *(t.description or "" for t in runtime.agent.tools)]
     named = {n for text in texts for n in NAMED.findall(text) if n.startswith(f"{kind}_")}

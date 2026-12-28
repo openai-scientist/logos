@@ -1,7 +1,7 @@
 """How well a run's written explanations explain, judged by Claude on a fixed scale and reported
 apart from the code's score.
 
-Code scores what code can see (``score.check_words``, ``score.loose_numbers``). Whether a text
+Code scores what code can see (``score.loose_numbers``). Whether a text
 says what the result says in words a person can act on needs a reader. The bench writes a task
 for one: the scale, each text, and the results it explains (``task``). A Claude session opened on
 the run's ``judge`` folder writes ``verdict.json``; that call is part of a paid run, never of a
@@ -111,8 +111,6 @@ def task(folder: Path) -> Json:
         mine = f"{text['kind']} of {member}"
         text["code_found"] = [s["what"] for s in made["severe_found"]
                               if s["where"] == mine or s["code"] == score.PLAN]  # fmt: skip
-        text["words_stronger"] = [s["what"] for s in made["severe_found"]
-                                  if s["where"] == mine and s["code"] == score.WORDS]  # fmt: skip
     body = {"run": made["id"], "case": made["case"], "scale_version": VERSION,
             "scale": {k: dict(zip(("asks", "0", "1", "2"), v, strict=True))
                       for k, v in SCALE.items()},
@@ -186,12 +184,6 @@ def read(folder: Path) -> Json:
                 line: Json = {"by": text["by"], "member": text["member"], "scores": scores,
                               "total": sum(scores.values()), "of": 2 * len(SCALE),
                               "judged": given}  # fmt: skip
-                strong = text["words_stronger"]
-                if strong and scores["says_what_the_result_says"] == 2:
-                    line["judge_and_code_differ"] = (
-                        f"code found {strong[0]}; the judge gave full marks for saying what the "
-                        "result says"
-                    )
                 out["texts"][text_id] = line
     (folder / "explanation.json").write_text(
         json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8"

@@ -30,14 +30,16 @@ import os
 import platform
 import uuid as uuid_module
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import metadata
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from logos_agent.events import TURN_FINISHED, VERSION
+from logos_question.data_view import ROW_ORDER
+from logos_question.handoff import REQUEST_BACK
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,6 +86,34 @@ PACKAGES = (
 PAGE = 200
 
 
+def work_since(starts: Iterable[Any]) -> dict[int, tuple[int, int]]:
+    """For the Run each of ``starts`` (in order) opened, by its sequence: where the data version
+    it reads was given, and after which sequence the records of the Workspace count for it. A Run
+    a turn opened goes on with the work of the one before; one a new Data link opened carries the
+    work before it on; one a person started begins at its own start."""
+    out: dict[int, tuple[int, int]] = {}
+    last = None
+    for row in starts:
+        data = (row.payload or {}).get("data") or {}
+        carried = (data.get("lineage") or {}).get("carries_after")
+        if carried is not None:
+            out[row.seq] = row.seq, out.get(carried, (0, carried))[1]
+        else:
+            goes_on = last is not None and data.get("trigger") == "turn"
+            out[row.seq] = out[last] if goes_on else (row.seq, row.seq)
+        last = row.seq
+    return out
+
+
+#: The decisions that do not go on to a new version of the data: they are about the one before.
+#: Every other goes on, and ``EARLIER_DATA`` is said beside the words of all of them.
+OF_ONE_VERSION = (REQUEST_BACK, ROW_ORDER)
+EARLIER_DATA = (
+    "Said before this version of the data; it stands, except the order of the rows and what was "
+    "asked of the Data stage."
+)
+
+
 @dataclass
 class Run:
     """A Run as its two records tell it."""
@@ -94,16 +124,13 @@ class Run:
     started: StudyRecord
     finished: StudyRecord | None = None
     data: dict[str, Any] = field(default_factory=dict)
+    #: where its data version was given, and after what its work counts (``work_since``)
+    began: int = 0
+    since: int = 0
 
     @property
     def status(self) -> str:
         return "running" if self.finished is None else str(self.finished.status)
-
-    @property
-    def carries_after(self) -> int | None:
-        """The sequence after which the Workspace's earlier work goes on in this Run, for one a
-        new Data link started; None for a Run that starts afresh."""
-        return (self.data.get("lineage") or {}).get("carries_after")
 
     @property
     def start_seq(self) -> int:
@@ -160,12 +187,14 @@ class Run:
 def _runs_of(rows: list[StudyRecord]) -> list[Run]:
     """The Runs the records of ``workspace.run`` objects tell, in their order."""
     runs: dict[str, Run] = {}
+    work = work_since(r for r in rows if r.kind == STARTED)
     for row in rows:
         if row.kind == STARTED:
             data = row.payload.get("data") or {}
             runs[str(row.object_id)] = Run(
-                str(row.object_id), row.workspace_id, int(data["number"]), row, data=data
-            )
+                str(row.object_id), row.workspace_id, int(data["number"]), row, None, data,
+                *work[row.seq],
+            )  # fmt: skip
         elif row.kind == FINISHED and str(row.object_id) in runs:
             runs[str(row.object_id)].finished = row
     return sorted(runs.values(), key=lambda r: r.number)
@@ -189,6 +218,12 @@ async def run_of(db: AsyncSession, workspace_id: UUID, run_id: str) -> Run:
 
 async def open_run(db: AsyncSession, workspace_id: UUID) -> Run | None:
     return next((r for r in await runs_of(db, workspace_id) if r.finished is None), None)
+
+
+async def ended_run(db: AsyncSession, workspace_id: UUID) -> Run | None:
+    """The last Run, when it is over and none is open."""
+    last = (await runs_of(db, workspace_id) or [None])[-1]
+    return last if last is not None and last.finished is not None else None
 
 
 async def run_holding(db: AsyncSession, workspace_id: UUID, seq: int) -> Run | None:
@@ -370,14 +405,18 @@ async def start_run(
     if workspace.kind == "question" and question_intake is None and runs:
         previous = runs[-1].data
         if "question_intake" in previous:
-            if trigger == "link":
-                raise APIError(422, "QUESTION_INTAKE_REQUIRED", "Select the sources for this Link")
             question_intake = previous["question_intake"]
             question_data = previous.get("question_data")
     title = " ".join(str(title).split())[:120] or "Run"
     inputs, sources = await _inputs(db, workspace)
     if question_intake is not None:
-        inputs = [i for i in inputs if question_data and i["input_id"] == question_data["input_id"]]
+        # the intake selects the data; a finding of Explore came through its own approved link
+        inputs = [
+            i
+            for i in inputs
+            if i["input_id"] == (question_data or {}).get("input_id")
+            or i.get("object_kind") == "explore.nomination"
+        ]
         sources = [
             s
             for s in sources
@@ -415,7 +454,7 @@ async def start_run(
         ),
     }
     run_id = str(uuid4())
-    row = await append_record(
+    await append_record(
         db,
         workspace.id,
         kind=STARTED,
@@ -442,14 +481,36 @@ async def start_run(
         # the Run before; None for the first, or one opened before Runs kept their configuration
         before = ((runs[-1].data.get("configuration") or {}).get("values") or {}) if runs else None
         await opened(db, app_state, workspace, before, settings["values"], run_id)
-    return Run(run_id, workspace.id, number, row, data=data)
+    return await run_of(db, workspace.id, run_id)
+
+
+#: Who starts work: a person; the platform by itself; the platform for another Workspace's request.
+Starter = Literal["person", "code", "request"]
+
+
+async def may_work(db: AsyncSession, workspace_id: UUID, by: Starter) -> Run | None:
+    """The one gate of work: the open Run, or None when ``by`` may open the next. Once a Run is
+    over a person opens the next, and a request does where it was completed; anything else is
+    refused (409 ``RUN_FINISHED``). Asked under the Workspace's lock, in the transaction of the
+    act, so nothing starts beside a person's stop."""
+    last = (await runs_of(db, workspace_id) or [None])[-1]
+    if last is None or last.finished is None:
+        return last
+    if by == "code" or (by == "request" and last.status != "completed"):
+        reason = str(last.item()["reason"] or last.status).rstrip(".")
+        raise APIError(
+            409, "RUN_FINISHED", f"The work here was ended ({reason}): a person starts it again"
+        )
+    return None
 
 
 async def ensure_open(
-    db: AsyncSession, app_state, workspace: Workspace, *, actor_user_id: UUID | None, title: str
-) -> Run:
-    """The open Run, or a new one a turn of the agent opens: no work goes outside a Run."""
-    found = await open_run(db, workspace.id)
+    db: AsyncSession, app_state, workspace: Workspace, *, actor_user_id: UUID | None, title: str,
+    by: Starter = "person",
+) -> Run:  # fmt: skip
+    """The open Run, or a new one a turn of the agent opens (``may_work``): no work goes outside
+    a Run."""
+    found = await may_work(db, workspace.id, by)
     if found is not None:
         return found
     return await start_run(

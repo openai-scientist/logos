@@ -19,10 +19,10 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import result_files
+from management.workspace import result_files, runs
 from management.workspace.access import open_workspace
 from management.workspace.execution import initiative, service
-from management.workspace.execution.agent import data_readable
+from management.workspace.execution.agent import data_usable
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
@@ -71,7 +71,7 @@ async def _workspace(
     return row
 
 
-def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
+def _view(state: service.State, usable: bool | None) -> dict[str, Any]:
     f = state.family
     work = service.work(state) if f is not None else None
     if f is None:
@@ -125,7 +125,7 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
             "confirms": f.confirms,
             "parts": {d: f.parts(d) for d in f.protocols},
         },
-        "data_readable": readable,
+        "data_readable": usable,
         "runs": runs,
         "seal": state.seal,
         # what the sealed rows cannot show, known before they are opened (they open once)
@@ -173,7 +173,7 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
 async def _state(request: Request, workspace: Workspace) -> dict[str, Any]:
     async with study_reads(request.app.state, workspace.id) as db:
         state = await service.state_of(db, workspace)
-        return _view(state, await data_readable(db, state))
+        return _view(state, await data_usable(db, state))
 
 
 @router.get("", response_model=ApiResponse[dict[str, Any]])
@@ -316,22 +316,32 @@ async def assemble(
                "sha256": data["sha256"], "files": service.package_names(data)})  # fmt: skip
 
 
+async def _package_in(db: AsyncSession, workspace: Workspace, run_id: str) -> dict[str, Any]:
+    run = await runs.run_of(db, workspace.id, run_id)
+    if (package := await service.package_of(db, workspace, lambda r: run.holds(r.seq))) is None:
+        raise APIError(404, "NOT_FOUND", "No package was assembled in this Run")
+    return package
+
+
 @router.get("/package/contents", response_model=ApiResponse[dict[str, Any]])
 async def package_contents(
     project_id: UUID,
     workspace_id: UUID,
     request: Request,
+    run_id: str | None = None,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The contents of the research package, as data: the assembled package's when there is one
-    (``assembled: true``), otherwise what the Workspaces hold so far."""
+    (``assembled: true``), otherwise what the Workspaces hold so far. ``run_id``: the package
+    assembled in that Run, whatever replaced it since."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=False)
     async with study_reads(request.app.state, workspace.id) as reads:
         state = await service.state_of(reads, workspace)
         if state.family is None:
             raise APIError(404, "NOT_FOUND", "No family is pinned yet")
-        stored = (state.package or {}).get("files", {}).get("contents.json")
+        package = await _package_in(reads, workspace, run_id) if run_id else state.package
+        stored = (package or {}).get("files", {}).get("contents.json")
         if stored is not None:
             return ok({"assembled": True, **json.loads(stored)})
         found = await service.contents_of(reads, workspace, state, "Research package (draft)")
@@ -343,21 +353,27 @@ async def download_package(
     project_id: UUID,
     workspace_id: UUID,
     request: Request,
+    run_id: str | None = None,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Response:
-    """The assembled package, its cleaned table with it, for whoever may read the project."""
+    """The assembled package, its cleaned table with it, for whoever may read the project.
+    ``run_id``: the one assembled in that Run, whatever replaced it since."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=False)
     async with study_reads(request.app.state, workspace.id) as reads:
-        state = await service.state_of(reads, workspace)
-    if state.package is None:
+        package = (
+            await _package_in(reads, workspace, run_id)
+            if run_id
+            else (await service.state_of(reads, workspace)).package
+        )
+    if package is None:
         raise APIError(404, "NOT_FOUND", "No package was assembled yet")
-    if state.package.get("table"):
+    if package.get("table"):
         await result_files.delivered(
             db, principal, project_id, "workspace", workspace.id, "research-package.zip"
         )
     return result_files.sent(
-        await service.zipped(request.app.state.file_store, state.package),
+        await service.zipped(request.app.state.file_store, package),
         "application/zip",
         {"Content-Disposition": 'attachment; filename="research-package.zip"'},
     )

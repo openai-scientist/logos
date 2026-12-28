@@ -27,9 +27,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Literal
 
+from logos_data.fdr import benjamini_hochberg
 from logos_design.model import Protocol, Rule, _none
 from logos_design.reading import predicts, says
 from logos_design.rules import Conclusion, apply, text_of
+from logos_design.standard import ALPHA
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_execution.evidence import Evidence
@@ -178,12 +180,7 @@ def adjust(p: dict[str, float], method: Adjustment) -> dict[str, float]:
             running = max(running, min(1.0, (m - i) * p[k]))
             out[k] = running
         return out
-    running = 1.0
-    for i in range(m - 1, -1, -1):
-        k = keys[i]
-        running = min(running, p[k] * m / (i + 1))
-        out[k] = min(1.0, running)
-    return out
+    return dict(zip(keys, benjamini_hochberg([p[k] for k in keys]), strict=True))
 
 
 def _sets(
@@ -217,7 +214,7 @@ def decide(
     within: dict[str, Adjustment],
     family: Literal["holm", "all", "separate"] | None,
     level: str,
-    alpha: float = 0.05,
+    alpha: float = ALPHA,
     absent: Sequence[str] = (),
 ) -> list[Decision]:
     """The conclusion of every result, each kind of test adjusted within its group. ``absent``: the

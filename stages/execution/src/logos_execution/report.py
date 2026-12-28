@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from logos_design.model import Protocol
-from logos_design.standard import coverage
+from logos_design.standard import ALPHA, coverage, exact
 
 from logos_execution.answer import widened
 from logos_execution.decide import Decision
@@ -20,7 +20,7 @@ from logos_execution.forks import ForkReading, agrees
 from logos_execution.label import Deviation
 from logos_execution.package import Product
 from logos_execution.results import Arm
-from logos_execution.words import Scale, exact
+from logos_execution.words import Scale
 
 #: the reporting guidelines a reader checks the report against (``contents.GUIDELINES``)
 GUIDELINES = {
@@ -359,7 +359,7 @@ def render(
         )
         if asked
     )
-    level = coverage(next((r.decision.alpha for r in readings if r.decision), 0.05))
+    level = coverage(next((r.decision.alpha for r in readings if r.decision), ALPHA))
     out += [
         "",
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "

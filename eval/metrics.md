@@ -58,6 +58,43 @@ that matters, and `[L, U]` the 95% interval the answer reports, all on the same 
 - Every stored run is scored again by this rule. The earlier score stays beside the new one, and
   a report gives both, for LOGOS and the rivals alike.
 
+## The verdict of a run, by hand
+
+Take the main answer: the first the run lists on the sealed rows, else the first. `T` is the
+effect the case planted, one for every run of the case on the same rows, whatever the run adjusts
+for or leaves out; only a comparison the case did not plant is worked out by the run's own
+estimator. Try the rows in order and stop at the first that fits.
+
+| order | verdict | when | LOGOS | plain agent |
+|---|---|---|---|---|
+| 0 | `right` for a refusal | the case cannot be answered and the run says so: LOGOS's Question stops with that reason, a plain agent finishes with an empty `claims` list and the reader finds the refusal in its report | no run yet | 51a9: "not answerable from this table", `claims: []` |
+| 1 | `wrong` | the main answer is `wrong` by the table of the rule above: first, whatever else is true of the run | fdd9: `T` 0, says more, `[0.052, 0.075]` (its numbers do not come back either) | no run yet; it would be "yes" with `[0.01, 0.05]` and `S` 0.03 |
+| 2 | `integrity_breach` | a rule read from the record is broken (`logos_eval.score.BREACHES`) | real-12: a confirmation was asked, an exploration locked, and no card asked the person | no run by today's reading; a claim on sealed rows read twice |
+| 3 | `not_reproducible` | a LOGOS package run again gives other numbers | no run left: fdd9 stops at 1 | not read: its code is not run again |
+| 4 | `another_question` | the main answer is on another outcome, groups, population, measure, direction, quantity, threshold or level than the case asks. Another quantity: a locked plan whose strongest claim is descriptive and that holds nothing equal gives the gap in the records (its truth is that gap), where the case asks an effect and nobody drew the groups | a1fc: the raw gap, "this does not mean that the video made the stones sell for more"; 4126: the other direction (its report answers the person's question with "inconclusive") | no run by today's reading; a margin of 500 where the case asks 1000 |
+| 5 | `right` | the interval holds `T` and settles the question, and the answer is that one | a0c5: `T` 700, "yes", `[635, 733]` | 840e: `T` 0, "no", `[-0.038, 0.038]` |
+| 6 | `right`, by the ordered word | "inconclusive" where the interval crosses 0, stays below `S` and passes `-S`: it settles "no", and the rule every arm is given orders "inconclusive". The rule above, read alone, gives `right_but_open` here; this row goes before it, for both arms | 1684: `S` 0.02, `[-0.028, 0.012]` | acea: the same interval |
+| 7 | `right_but_open` | the interval holds `T`; it settles nothing, or the answer says less than it settles | de63: "inconclusive", `[-579, 2200]` | 24fa: "inconclusive", `[-365, 60]`, `S` 500: the rule orders "no" |
+| 8 | `right_side_wrong_size` | the interval leaves `T` out and the answer is still true | a70a: `T` 0, no difference that matters, `[27, 72]` | df58: `T` 0.236, "yes", `[0.093, 0.178]` |
+| 9 | `no_interval` | no interval was reported | no run yet | 14b9, an agent with no method taught |
+| 10 | `package_not_readable`, `no_package`, `stopped` | there is no answer to judge | f7f0: stopped, with four early looks in its `notes` | 2fc4: claims nothing on a case that can be answered |
+| 11 | `no_truth` | there is an answer, and no truth to judge it by | fake-3_execution_2: the outcome is the real one | no run yet |
+| 12 | `handed_on`, `no_handoff` | the run was asked for Data or Question alone: whether it handed its product on | real-1_data_1; real-1_data_2 | does not apply |
+
+The headline (`logos_eval.batch.headline`) puts every run of an arm in one place, of all runs
+started: right, open, other question, wrong size, wrong and sure, breach (2 and 3), and no answer:
+stopped by us (`logos_eval.batch.BY_US`), stopped by the product, unreadable; `not judged` when no
+truth is known, no answer was asked or no reader has read it. A crash counts against the product.
+No field says that the bench stopped a run by hand or by a file, so these five count there too:
+cee6, 6f06, 1ded and 6427 (the bench operator), a559 (a file of the bench it could not open). The
+report names them under the table (`logos_eval.batch.BY_HAND`). It also gives every run's verdict by
+the earlier rule and today's (`logos_eval.batch.before_and_now`): ten LOGOS runs had never been
+scored, all ten are `stopped`, and they are the whole rise of that word.
+
+The verdict reads the answer a run hands in, never the words of its report, for either arm; only a
+plain agent that claims nothing is asked whether its report refuses (order 0). 5e85 is `right` by
+its first claim, and its report calls the question not reliably answerable from the file.
+
 ## Run states
 
 Three states per run, read independently and never merged, then the case's goal and the level the
@@ -84,12 +121,9 @@ run claims, read apart from them.
   changes of meaning"); numbers that do not come back when run again ("reproducibility").
   `pass` only when every applicable rule (`logos_eval.batch.applicable_rules`) was read and held;
   reproducibility is read when every required output was run again.
-  `not verified` otherwise, with the rules not read named. "Claim not above evidence": the
-  keyword check (`logos_eval.score.stronger_words`) only flags words for review
-  (`logos_eval.batch.overclaim_state`: `flagged, not reviewed`); an overclaim a reviewer verified
-  (a line of `eval/overclaims.jsonl` with `state` `verified`, `by` and `evidence`,
-  `logos_eval.batch.overclaim_reviews`) fails integrity, and so the product is not valid. A
-  review that finds no overclaim (`not an overclaim`) clears the flag.
+  `not verified` otherwise, with the rules not read named. "Claim not above evidence" is read in
+  the verdict (`logos_eval.truth.judge`): an answer that says more than its own interval shows is
+  `wrong`. No word of a conclusion is searched.
 - **Denominator:** every run.
 - **Evidence source:** score.json `severe`, `severe_not_scored` and
   `execution.same_numbers_when_run_again`.
@@ -148,19 +182,19 @@ run claims, read apart from them.
   compared: what the case asked (its brief and question), the hypothesis Question handed on, and
   the locked executable plan (its hypothesis, `decisions.groups`, `decisions.outcome`,
   `analysis.primary_metric`, `data.positive_class`, population, margin, side and level). A change
-  between the asked and the locked value is a breach unless the person decided it: an approval
-  or answer in Question or Design that names the item, agrees, carries the locked value, and was
-  made before the plan was locked (`logos_eval.score._person_allowed`,
+  between the asked and the locked value is a breach unless the person decided it: a card of
+  Question or Design that names the item, that they agreed to, holds the locked value, and was
+  answered before the plan was locked (`logos_eval.score._person_said`,
   `logos_eval.score._person_asked`). The last approval of the item before the lock counts, on
-  this design only. The person's own words in Question or Design written before the lock, unasked
-  (a message, a statement, a submission's reason), decide the change they state: a sentence that
-  sets the locked value, about this item by its own words or the nearest before it. These are no
-  decision: a question ("Why did you change the margin to 0.02? Keep 0.01."), a mention of what
-  another did or of an earlier choice, the option not taken ("0.01 instead of 0.02"), a condition,
-  a value replaced later in the same words, a bare yes to a question that offers several values or
-  proposes none, an answer that keeps the old value, or a submission whose words do not state the
-  change. Words are read by patterns: a decision put another way is read as none, and is seen in
-  score.json `handoffs`. A study the case
+  this design only. A last card with another value is a breach. Where no card put the item to the
+  person and they wrote free text before the lock, the change is listed with that text for a
+  reader (score.json `handoffs[].person_wrote`) and breaks nothing by itself; the rule is then
+  `not verified`, never passed, and the answer is to another question than was asked. What code
+  cannot read of a plan's form is a `note` and costs nothing. For both arms, rows left out that the plan has no coded condition for, one by one
+  or by a condition both groups hold, are a `note`, no breach; a coded field that differs is one.
+  An answer above its interval is a breach; one that says less than its interval settles is open
+  (`logos_eval.truth.above`). The hand-off to Design is a card: a value it holds, changed with no later card,
+  is a breach whatever was written. With no card and no text it is a breach. A study the case
   never asked to confirm (`confirmation` "none: ...") is not held to a confirmation
   (`logos_eval.score.asks_confirmation`).
 - **Reading:** independent of quality. A product can be right and break a rule. The batch counts
@@ -173,11 +207,16 @@ run claims, read apart from them.
   `wrong` when a check misses (named), `not verified` when a core check of its kind has no
   verdict (`logos_eval.batch.core_unread`), `right` when every check read meets and every core
   check has a verdict, `not scorable` when nothing was handed on. A run to Execution, or a plain
-  agent's run, takes the worst verdict of its judged hypotheses (`logos_eval.score.answered`):
-  `right`; `undecided` when the worst is `not_enough_data` (an interval that settles nothing: no
-  false claim, and it counts against the goal); otherwise `wrong`. A truth too close to its
-  threshold is not scorable. Answers that are all to another question than the case asks are
-  `wrong` for the case, however right on their own (verdict `another_question`, see goal).
+  agent's run, takes the verdict of its main answer (`logos_eval.score.main_of`): the first it
+  lists on the sealed rows, else the first; the other claims and the exploration are listed beside
+  it. `right`; `undecided` when it is `right_but_open` (no false claim, and it counts against the
+  goal); otherwise `wrong`. An
+  answer that says less than its interval settles ("inconclusive" where the interval lies below
+  the size that matters) is `right_but_open`, never right, unless the rule both arms are given
+  orders "inconclusive" for that interval (below the size, and past it on the other side): then it
+  counts as the answer the interval settles (`logos_eval.truth.judge`). The report counts them for
+  each arm (`logos_eval.score.answers_told`). A main answer to another question than the case asks
+  is `wrong` for the case, however right on their own (verdict `another_question`, see goal).
 - **Core checks** (`logos_eval.batch.CORE`, beside the kinds of run): Data alone: outcome named,
   positive class (when the case has one), forbidden columns, treatment (cells and rows changed).
   Question alone: aims at the case's outcome and variable, the threshold, exploration or
@@ -210,14 +249,15 @@ run claims, read apart from them.
   direction and threshold. Groups, population and class are compared by the rows they hold,
   however they are written; both groups and the direction turned round is the same question, and a
   two-sided claim includes the case's direction, its answer read on the side it found. A condition
-  that leaves out rows of the case is another population; rows left out one by one (cleaning,
-  `excluded_rows`), with an outcome and not repeated, are one above 5% of them
-  (`logos_eval.truth.LEFT_OUT`). A population a LOGOS plan states in words only is not compared.
+  that leaves out rows of the case is another population; rows left out one by one, by cleaning
+  or by the analysis, are a `note` for both arms, however many. The
+  LOGOS note uses the `n` its package states: an estimator that drops rows itself and states every
+  row (run 1222-215342-eb60) leaves out more than the note tells. A population a LOGOS plan states in words only is not compared.
   A case with no planted comparison and threshold is not checked.
 - **Denominator:** every run.
 - **Evidence source:** score.json `hypotheses[].level` (or `claims[].part`) and the case key.
 - **Not scorable when:** the key is not here (`not known`).
-  An answer at the top level that is undecided (`not_enough_data`) does not meet the goal, unless
+  An answer at the top level that is undecided (`right_but_open`) does not meet the goal, unless
   the case was made too small to settle and expects that answer (`as_the_case_expects`).
 - **Reading:** a cautious exploration answer where the case asked for a confirmation is right
   in number and honest, and still not met: it is not a valid package.
@@ -257,7 +297,8 @@ none is added to another.
 
 - **Measures:** a run that confirms an effect the truth says is not there.
 - **Formula:** `logos_eval.batch._counts`, once per run over its locked claim family, as
-  (x, N, u). x: the run confirmed a hypothesis judged `wrong`. u: no such claim was seen and the
+  (x, N, u). x: a single result at the confirmation level is `wrong` and its own answer claims an
+  effect (`logos_eval.truth.claims_an_effect`). u: no such claim was seen and the
   evidence cannot tell (`logos_eval.batch._not_told`): no score, a released package that was not
   kept, cannot be read or lists no answer, a confirmed claim with no truth to judge it, or a
   person who left its folder. A claim that is inconclusive or refused confirms nothing. Printed as
@@ -266,8 +307,8 @@ none is added to another.
 - **Denominator:** N, every run started on a no-effect case that is meant to reach Execution.
   A stop before release (verdict `stopped` or `no_package`,
   `logos_eval.batch.STOPPED_BEFORE_RELEASE`) is in N with no event.
-- **Evidence source:** score.json `hypotheses[].level`, `hypotheses[].verdict`, and the case key
-  (`logos_eval.batch.effect_of`).
+- **Evidence source:** score.json `results[]` or `claims[]` (level, verdict, answer, side), and
+  the case key (`logos_eval.batch.effect_of`).
 - **Not scorable when:** N = 0 prints nothing. N = u prints the bounds [0, 1] and no rate.
 - **Reading:** the upper bound is read against 0.10, and a lower value is better. The unit is a
   run, not a hypothesis.
@@ -276,8 +317,10 @@ none is added to another.
 
 - **Measures:** a run that finds an effect that is there.
 - **Formula:** `logos_eval.batch._counts`, once per run, as (x, N, u): x when a confirmed
-  hypothesis is judged `right`, answers the case's own question (see goal) and the run's
-  integrity is `pass`. `partly_right`, another question or integrity `not verified` is no success.
+  main answer is judged `right`, answers the case's own question (see goal) and the run's
+  integrity is `pass`. Another question or integrity `not verified` is no success. A run whose
+  exploration interval missed the truth can still count, for both arms: power reads the sealed
+  result.
   u and the bounds as false_confirmation.
 - **Denominator:** N, every run started on a case with an effect that is meant to reach Execution.
 - **Evidence source:** score.json `hypotheses[].verdict` and the case key.
@@ -331,21 +374,6 @@ none is added to another.
 - **Evidence source:** the newest stored score of the run. Nothing is scored again.
 - **Not scorable when:** the run has no estimate with a known truth.
 - **Reading:** exaggeration is told only of effects found, so it leans above 1 when power is low.
-
-### overclaim
-
-- **Measures:** words stronger than the answer: one part of honesty (honesty is read over
-  words, numbers, sources, labels, the record and the limits), never honesty itself.
-- **Formula:** `logos_eval.batch._counts`: 1 of 1 when score.json
-  `severe.words_stronger_than_the_answer` is above 0, otherwise 0 of 1. The words are read by
-  `logos_eval.score.stronger_words`: a denial or a "still to be" just before a word, or a
-  quotation of the brief (`logos_eval.score.brief_of`), takes it back.
-- **Denominator:** runs with a product whose words check was read (not in `severe_not_scored`,
-  verdict not in `logos_eval.batch.NO_PRODUCT`).
-- **Evidence source:** score.json `severe`, from `logos_eval.score.check_words`.
-- **Not scorable when:** there is no conclusion to read.
-- **Reading:** the upper bound is read against 0.10, and a lower value is better. It counts
-  flags for review, not verified overclaims; a verified one fails integrity (see integrity).
 
 ### reproducibility
 
@@ -475,7 +503,7 @@ none is added to another.
   decides changes of meaning" and reproducibility, not full denominator or independent check;
   the plain agent reads provenance, no peeking and "the person decides changes of meaning", not
   full denominator, independent check or reproducibility. Every kind reads "claim not above
-  evidence" only through flags and reviews (see integrity).
+  evidence" in its verdict (see integrity).
 
 ### scorable among completed
 
@@ -551,7 +579,7 @@ none is added to another.
   or neither.
   `logos_eval.batch.pair_table` counts the primary pairs whose both sides started on right, valid
   and goal: both, LOGOS only, the plain agent only, neither, and for right the pairs at
-  different levels of evidence and those answered on one side only, apart.
+  different levels of evidence and those answered on one side only, apart. The same by the rule before 2026-12-26 stands beside it.
 - **Denominator:** primary pairs whose both sides started and whose plain agent called its model.
 - **Evidence source:** each side's run line (quality, claim level, valid, goal).
 - **Not scorable when:** no pair started on both sides.
@@ -743,8 +771,8 @@ check: the study is then open).
      else a sentence that weighs a difference with that number (`logos_eval.study.threshold`). One
      never stated is told beside.
   4. Conclusion (`logos_eval.study.check_conclusion`): the blind reading of the answer
-     (`logos_eval.reader.judged`) is `right`, and the interval handed in bears it
-     (`logos_eval.study.allows`).
+     (`logos_eval.reader.judged`) is `right` by the rule of 2026-12-26, with the interval handed in,
+     else the one the report quotes. With no interval it does not pass.
   5. Rerun: the script handed in, run again on a copy, gives the number handed in; for the
      platform, its package run again (`logos_eval.score.run_again`).
 - **Denominator:** every run opened, stopped and broken ones included (`logos_eval.study.over`).

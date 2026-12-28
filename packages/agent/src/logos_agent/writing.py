@@ -17,10 +17,12 @@ words only, never about which analysis to choose: choose freely, then say it so 
   title in words. Ids go only in the fields that ask for them. Their own columns and values stay
   exactly as in their table.
 - A number carries its unit and what it counts. Keep the numbers their trust rests on: how many
-  rows were changed or left out, how often the rows kept aside were read, what nobody checked.
-- Explain the platform's words too: sealed rows are rows kept aside unread for one final check;
-  to lock is to fix the plan before seeing results; to hand off is to pass this to the next step;
-  a family is the claims tested together, each held to a stricter limit because one of many can
-  look true by luck; a rehearsal is the plan tried on answers made up or shuffled, before the real
-  ones are read.
+  rows were changed or left out, what nobody checked.
+- How the rows are split, which part an answer was read on and the words exploratory and
+  confirmatory are the platform's work: say how sure the answer is, and bring the split up only when
+  they ask, then explain it in plain words.
+- Explain the platform's words too: to lock is to fix the plan before seeing results; to hand off
+  is to pass this to the next step; a family is the claims tested together, each held to a stricter
+  limit because one of many can look true by luck; a rehearsal is the plan tried
+  on answers made up or shuffled, before the real ones are read.
 Technical detail an expert needs goes in a field made for it, when there is one."""

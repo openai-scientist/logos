@@ -95,7 +95,9 @@ def _blanks_held(protocol: Protocol) -> bool:
     m = protocol.missing
     if m is None or m.primary not in ("fill_covariates", "complete_case", "multiple_imputation"):
         return False
-    return m.primary == "fill_covariates" or any(r.use == "adjust" and r.share for r in m.rows)
+    if m.primary == "fill_covariates" or m.largest is None:  # not counted: there may be some
+        return True
+    return any(r.use == "adjust" and r.share for r in m.rows)
 
 
 def name_of(fork: Fork) -> str:
@@ -319,6 +321,19 @@ def apart(a: tuple[float, float], b: tuple[float, float]) -> bool:
     return a[0] > b[1] or a[1] < b[0]
 
 
+DISAGREE = "Two looks at the data disagree."
+
+
+def two_looks(
+    a: tuple[float, float], said_a: str | None, b: tuple[float, float], said_b: str | None
+) -> str | None:
+    """What two looks at one result say of each other, by their ranges and by the answer the plan
+    gives each (``decide.answer_of``); None when they give one answer."""
+    if apart(a, b) or {said_a, said_b} == {"yes", "no"}:
+        return DISAGREE
+    return None if said_a == said_b else "Two looks at the data do not give the same answer."
+
+
 def agrees(fork: str, holds: bool | None) -> bool | None:
     """Whether an analysis beside the main one gives its answer; None when it says nothing of it.
     The comparison before adjustment and the one without weights never do: columns are held equal
@@ -335,11 +350,10 @@ def contradicts(
     (``agrees``), concludes on another side, and its interval leaves the main estimate out. One that
     only settles less (the size, or nothing, with the main estimate still possible) differs in what
     it can show, not in what it says. The first page warns by it; the level never moves by it."""
-    side = {"better_size_unclear": "better", "better_meaningful": "better"}
     if agrees(fork, holds) is not False or conclusion is None:
         return False
-    if side.get(conclusion, conclusion) == side.get(main or "", main):
-        return False
+    if conclusion.split("_")[0] == (main or "").split("_")[0]:
+        return False  # better by how much is not another answer
     return apart(interval, (estimate, estimate))
 
 

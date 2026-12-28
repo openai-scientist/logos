@@ -44,6 +44,7 @@ from management.workspace.data.tables import (
     workspace_table,
 )
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.opened import refuse_kept
 from management.workspace.record import Actor, study_reads
 from management.workspace.review import background_of
 
@@ -124,7 +125,7 @@ class VerifyRun(BaseModel):
 
 class OutcomeAsk(BaseModel):
     """The prediction stated before the chart of the outcome: the columns expected to beat the
-    noise bar and a note. One of them is required."""
+    noise bar and a note. With neither, the record says that none was stated."""
 
     expected: list[str] = Field(default_factory=list, max_length=200)
     note: str | None = Field(default=None, max_length=4000)
@@ -223,6 +224,7 @@ async def submit_checks(
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != workspace.project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    await refuse_kept(db, workspace.project_id, [version])
     store = app_state.file_store
     if version.layout == "package":
         if not resource_name:
@@ -1034,8 +1036,9 @@ async def ask_formulator(
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
     model = await formulator.model(db, request.app.state)
     read = await _run(
-        request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed)
-    )
+        request, workspace, principal,
+        lambda r: formulator.table(r, allow_unsealed=unsealed, without=r.personal),
+    )  # fmt: skip
     answer = await formulator.ask(request.app.state, model, read, body.question)
     answer.pop("dialog", None)  # Data Formulator's conversation never leaves the server
     return ok(answer)

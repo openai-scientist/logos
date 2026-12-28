@@ -15,10 +15,11 @@ from sqlalchemy import select
 from management.datasets.models import DatasetVersion
 from management.explore import explanations
 from management.explore.models import ProjectExploreStep
+from management.workspace.record import append_record, study_writes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
-from tests.integration.workspace.helpers import records, study, workspace
+from tests.integration.workspace.helpers import read_names, records, study, workspace
 from tests.integration.workspace.test_workspace_eda import table
 from tests.integration.workspace.test_workspace_eda_gate import _job
 from tests.integration.workspace.test_workspace_formulator import (
@@ -43,12 +44,14 @@ DIALOG = [
 REPLY = {**ANSWER, "dialog": DIALOG, "explanation": "Admin jobs lead."}
 
 
-async def _upload(client, s, name="Bank", content=None, project=None):
+async def _upload(client, s, name="Bank", content=None, project=None, read=True):
     project = project or s.project
     done = await upload_dataset(
         client, s.session, project["id"], name=name, content=content or table(), filename="b.csv"
     )
     assert done.status_code in (200, 201), done.text
+    if read and project is s.project:
+        await read_names(client, s, done.json()["data"]["id"])
     return done.json()["data"]["latest_version"]["id"]
 
 
@@ -381,6 +384,46 @@ async def test_a_version_sealed_in_one_workspace_gives_its_exploration_rows_and_
     assert json.loads(looks[-1].payload["core"])["object"]["check"] == "explore_project"
 
 
+async def test_the_raw_file_of_a_sealed_intake_is_read_as_the_intake_is(harness):
+    """Its exploration rows until the rows kept aside may be read, then every row; an answer made
+    from every row before the seal is not sent again meanwhile."""
+    sent: list[dict] = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        raw = await _upload(client, s)
+        async with harness.factory() as db:
+            intake = str(await db.scalar(
+                select(DatasetVersion.id).where(DatasetVersion.parent_version_id == UUID(raw))
+            ))  # fmt: skip
+        sessions = [await _session(client, s, [v]) for v in (raw, intake)]
+        early = [(await _ask(client, s, x)).json()["data"] for x in sessions]
+        ws = await _seal(harness, client, s, intake)
+        insights = [
+            await client.post(
+                _url(s, f"/sessions/{x['id']}/steps/{step['id']}/insight"), json={},
+                headers=s.headers,
+            )
+            for x, step in zip(sessions, early, strict=True)
+        ]  # fmt: skip
+        sealed = [(await _ask(client, s, x)).json()["data"]["tables"][0] for x in sessions]
+        (seal,) = [r for r in await records(harness, ws["id"]) if r.object_kind == "data.seal"]
+        seal_id = json.loads(seal.payload["core"])["object"]["id"]
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            await append_record(
+                db, UUID(ws["id"]), kind="explore.confirmation_opened", actor_kind="system",
+                actor_user_id=None, payload={"summary": "", "seal_id": seal_id},
+            )  # fmt: skip
+        whole = [(await _ask(client, s, x)).json()["data"]["tables"][0] for x in sessions]
+    assert [x["tables"][0]["part"] for x in early] == ["all", "all"]
+    for answer in insights:
+        assert answer.status_code == 422 and "kept aside" in answer.json()["message"]
+    assert [(x["part"], x["rows_read"] < 1200) for x in sealed] == [("exploration", True)] * 2
+    assert [(x["part"], x["rows_read"], x["with_outcome"]) for x in whole] == [
+        ("all", 1200, True)
+    ] * 2
+
+
 async def test_an_unsealed_outcome_is_left_out_of_the_table(harness):
     sent: list[dict] = []
     _explorer(harness, sent, REPLY)
@@ -567,6 +610,7 @@ async def test_package_sources_preview_ask_missing_and_seal(harness, monkeypatch
         )
         assert uploaded.status_code == 201, uploaded.text
         package = uploaded.json()["data"]["id"]
+        await read_names(client, s, str(dataset_id))
         ws = await workspace(client, s)
         data_base = f"{s.base}/{ws['id']}/data"
         schema = await client.get(f"{data_base}/schema", params={"dataset_version_id": package})
@@ -695,6 +739,7 @@ async def test_collection_selection_is_persisted_and_only_selected_table_is_sent
         )
         assert package.status_code == 201, package.text
         version = package.json()["data"]["id"]
+        await read_names(client, s, dataset)
         harness.app.state.settings.explore_data_project_ids += f",{s.project['id']}"
         session = await client.post(
             _url(s, "/sessions"),

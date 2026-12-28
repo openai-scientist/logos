@@ -2,8 +2,10 @@
 
 The plan is locked, so most of the way needs nobody's judgement: code starts the runs, reads the
 family by its locked rules and moves from phase to phase, and calls the assistant where there is
-something to find out. The researcher keeps what is theirs: accepting the family, opening the
-sealed rows (once, with a reason), approving a deviation, writing the conclusions.
+something to find out. The researcher keeps what is theirs: accepting the family, approving a
+deviation, writing the conclusions, and opening the sealed rows where the approval of the plan does
+not cover it (``State.asks_first``). Where it does, they open once the assistant's turn that called
+``execution_final_check`` ended (``service.open_seal``), and on no other end.
 
 ``go_on`` is called after anything changes (a link accepted, a run ended, a conclusion written, a
 turn ended). It reads the record and does what is due, so it can be called twice and after a
@@ -22,19 +24,20 @@ Approvals are the researcher's."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
 from uuid import UUID
 
 from logos_data import review
 from logos_execution.forks import apart
-from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import phases
+from management.workspace import phases, plain, runs
 from management.workspace.execution import service
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.record import append_record, study_reads, study_writes, work_of
+from management.workspace.show import latest_words
 from management.workspace.turns import free_session, main_sessions, start, turns_of
 from management.workspace.waiting import Stand
 
@@ -44,6 +47,10 @@ logger = logging.getLogger("management.workspace.execution")
 ASKED = "[platform]"
 #: every step running in this process
 tasks: set[asyncio.Task] = set()
+
+
+#: the moments before the final check
+FIRST = ("developed", "held")
 
 
 @dataclass(frozen=True)
@@ -57,14 +64,11 @@ class Moment:
 
 
 DEVELOPED = (
-    "Every design ran on its development rows; the sealed rows are still closed. Look into these "
+    "Every design ran on its development rows. Look into these "
     "results beside the plan, on the development rows: where the models fail, what drives the "
     "result, which locked assumption the data strain. Choose what is worth knowing for this "
     "question; a few analyses that could change how the result is understood are worth more "
-    "than many. Then tell the researcher, shortly, what you found, what it means for the "
-    "confirmation, and what opening the sealed rows would and would not settle. Say too that "
-    "nothing is confirmed while they stay closed, that they may stop at this first answer, and "
-    "what you advise."
+    "than many. Then tell the researcher, shortly, what you found. "
 )
 READ = (
     "The family was read by its locked rules. Read the result, then do the research that gives "
@@ -168,7 +172,10 @@ def due(state: service.State) -> Moment | None:
             "reason the rest gave no number.",
         )  # fmt: skip
     elif f.confirms and state.seal is None and _results(state, "development"):
-        found = Moment("developed", f.object_id + f":{f.version}", DEVELOPED)
+        # what they wrote in another Workspace held the check back: the assistant reads it, once
+        held = state.starts and not state.asks_first
+        found = Moment("held" if held else "developed", f.object_id + f":{f.version}",
+                       ("" if held else DEVELOPED) + state.goes_on)  # fmt: skip
     if found is None or any(a["moment"] == found.key and a["on"] == found.on for a in state.asked):
         return None
     return found
@@ -197,9 +204,12 @@ async def _ask(app_state, workspace: Workspace, user_id: UUID, moment: Moment, f
         session = await free_session(db, app_state, workspace.id, user_id)
     if session is None:
         return
-    turn_id = await start(
-        app_state, workspace, session, user_id, f"{ASKED} {moment.text}", title="Execution"
-    )
+    text = f"{ASKED} {moment.text}"
+    if moment.key in FIRST:  # said in another conversation, a stop still counts
+        said = await latest_words(app_state, workspace.id)
+        text += f"\nTheir latest words in the study: {json.dumps(said, ensure_ascii=False)}"
+    turn_id = await start(app_state, workspace, session, user_id, text, title="Execution",
+                          by="code")  # fmt: skip
     async with study_writes(app_state, workspace.id) as db:
         await append_record(
             db, workspace.id, kind=service.TURN_ASKED, actor_kind="platform",
@@ -218,50 +228,28 @@ async def _turn(app_state, workspace_id: UUID) -> bool:
     return any(turns_of(app_state).status_of(x) != "idle" for x in rows)
 
 
-async def _stopped(app_state, workspace_id: UUID) -> bool:
-    """Whether a person stopped the assistant's last turn and has done nothing here since: what
-    code does goes on, no turn of a model starts."""
-    async with study_reads(app_state, workspace_id) as db:
-        last = await db.scalar(
-            select(StudyRecord)
-            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind == "turn.finished",
-                   StudyRecord.payload["role"].as_string() == "assistant")
-            .order_by(StudyRecord.seq.desc()).limit(1)
-        )  # fmt: skip
-        if last is None or last.payload.get("status") != "cancelled":
-            return False
-        since = await db.scalar(
-            select(StudyRecord.seq)
-            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq > last.seq,
-                   StudyRecord.actor_kind == "user").limit(1)
-        )  # fmt: skip
-    return since is None
-
-
 # ---- the steps ---------------------------------------------------------------------------------
 
 
-async def _state(app_state, workspace_id: UUID) -> tuple[Workspace, service.State, bool | None]:
-    from management.workspace.execution.agent import data_readable
-
+async def _state(app_state, workspace_id: UUID) -> tuple[Workspace, service.State]:
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
-        state = await service.state_of(db, workspace)
-        return workspace, state, await data_readable(db, state)
+        return workspace, await service.state_of(db, workspace)
 
 
 async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
-    """Do the step that is due."""
+    """Do the step that is due. Each act passes ``runs.may_work``: none follows a stop."""
     from management.workspace.execution import critic
 
-    workspace, state, data = await _state(app_state, workspace_id)
+    workspace, state = await _state(app_state, workspace_id)
     f = state.family
     if f is None:
         return
     await phases.advance(app_state, workspace)
-    if service.progress(state).broken_locks or data is False:
+    if service.progress(state).broken_locks:
         return
-    for part in ("development", "sealed") if state.seal is not None else ("development",):
+    parts = ("development", "sealed") if state.seal is not None else ("development",)
+    for part in parts if state.reading is None else ():  # once read, no run changes it
         waits = [
             d for d, p in state.needed()
             if p == part and (d, p) not in state.done and (d, p) not in state.running
@@ -271,7 +259,7 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
             if p == part and d not in waits
             and (state.forks.get((d, p, fork)) or {}).get("status") == "interrupted"
         ]  # fmt: skip
-        if waits:
+        if waits:  # on data withdrawn since, the run says so: then what did run is read
             await service.start_runs(
                 app_state, workspace, part, waits, user_id=user_id, by_code=True
             )
@@ -281,8 +269,12 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
     if readable(state) and not (failed and await _turn(app_state, workspace_id)):
         await service.read_results(app_state, workspace, user_id=user_id, by_code=True)
         await phases.advance(app_state, workspace)
-        workspace, state, _ = await _state(app_state, workspace_id)
-    if await _turn(app_state, workspace_id) or await _stopped(app_state, workspace_id):
+        workspace, state = await _state(app_state, workspace_id)
+    if await _turn(app_state, workspace_id) or state.halted:
+        return  # a person who stopped it has done nothing here since: no turn of a model starts
+    if state.starts and state.seal is None and await service.open_seal(
+        app_state, workspace, "Approved with the plan.", user_id=user_id, by_agent=True
+    ):  # fmt: skip
         return
     moment = due(state)
     if moment is not None:
@@ -295,7 +287,7 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
             return
     if review_due(state):
         try:
-            await critic.review(app_state, workspace, user_id=user_id)
+            await critic.review(app_state, workspace, user_id=user_id, by_code=True)
         except APIError as error:
             logger.info("the review did not run: %s", error.code)
         else:
@@ -319,13 +311,16 @@ def go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
             while by is not None:
                 try:
                     await _step(app_state, workspace_id, by)
+                except APIError as error:
+                    logger.info("execution did not go on by itself: %s", error.code)
                 except Exception:  # noqa: BLE001 - the Workspace still goes on by hand
                     logger.warning("execution did not go on by itself", exc_info=True)
                 by = _again.pop(workspace_id, None)
         finally:
             _running.pop(workspace_id, None)
+            _again.pop(workspace_id, None)
 
-    task = _running[workspace_id] = asyncio.create_task(steps())
+    task = _running[workspace_id] = asyncio.create_task(steps(), name=work_of(workspace_id))
     tasks.add(task)
     task.add_done_callback(tasks.discard)
 
@@ -347,7 +342,12 @@ async def quiet(app_state, workspace_id: UUID) -> None:
 
 async def stands(app_state, db, workspace: Workspace) -> Stand | None:
     """What only Execution knows of who is waited for; None: the conversation says."""
-    return standing(await service.state_of(db, workspace), workspace.id in _running)
+    from management.workspace.continuity import going_on
+
+    state = await service.state_of(db, workspace)
+    wrote = state.called is not None and await service.heard(db, state.called)
+    over = await runs.ended_run(db, workspace.id) is not None
+    return standing(state, workspace.id in _running, workspace.id in going_on, wrote, over)
 
 
 def _chance(family: service.Family) -> str:
@@ -370,7 +370,13 @@ def _chance(family: service.Family) -> str:
     )
 
 
-def standing(state: service.State, working: bool) -> Stand | None:
+def standing(
+    state: service.State, working: bool, resumes: bool = False, wrote: bool = False,
+    over: bool = False,
+) -> Stand | None:  # fmt: skip
+    """``resumes``: a cut turn goes on by itself, and may still start the final check. ``wrote``:
+    the person wrote or decided something after the assistant started it. ``over``: its Run ended,
+    so what a run still gives is read when a person asks."""
     if state.family is None:
         return Stand(
             "you", "hand a locked plan on from Experimental Design and accept it here",
@@ -382,16 +388,45 @@ def standing(state: service.State, working: bool) -> Stand | None:
         count = len(state.running)
         return Stand(
             "me", f"{count} run{'s' if count > 1 else ''} of the locked plan",
-            next="I read what they gave",
+            next="their results wait unread, as this Run has ended: write to me to read them"
+            if over else "I read what they gave",
             since=min((x["since"] for x in state.running.values() if x.get("since")), default=None),
             why="each method is fitted on every split of the rows, as the plan says",
         )  # fmt: skip
     if working:
         return Stand("me", "The next step of the locked plan", next="I tell you what it gave")
-    if due(state) is not None or review_due(state):
-        return None  # the assistant or the reviewer is about to be called
-    if state.reading is not None:
-        part = "package" if concluded(state) else "conclusions"
+    # with the rows kept aside open, a first conclusion no longer stands for the answer
+    known = (
+        state.reading is None and state.seal is None
+        and set(state.family.main) <= set(state.initial)
+    )  # fmt: skip
+    failed = {
+        f"{state.family.name(d)} on {plain.PART[p]}": b["failure"].rstrip(".")
+        for (d, p), b in state.done.items() if "failure" in b
+    }  # fmt: skip
+    if failed and state.reading is None:
+        return Stand(
+            "you",
+            "run again what failed, or " + ("ask for the package" if known
+                                            else "conclude on what is known now"),
+            why="; ".join(f"{run} gave no result: {why}" for run, why in failed.items()),
+            next="the study ends with what did run, and the reason the rest gave no number",
+            answer=[{"by": "message"}, {"by": "screen", "part": "package" if known
+                                        else "conclusions"}],
+        )  # fmt: skip
+    unread = state.reading is None and all(k in state.done for k in state.needed())
+    if over and unread and not known:
+        return Stand(
+            "you", "write to me to read the results: they came after this Run ended",
+            next="they are read by the rules locked before, in a new Run",
+            answer=[{"by": "message"}],
+        )  # fmt: skip
+    # the assistant or the reviewer is about to be called, while a Run is open; the final check
+    # never waits for that
+    if not over and ((moment := due(state)) and moment.key not in FIRST or review_due(state)):
+        return None
+    if state.reading is not None or (over and known):
+        part = "package" if known or concluded(state) else "conclusions"
         return Stand(
             "you",
             "read the result, then ask for the package" if part == "package"
@@ -399,12 +434,23 @@ def standing(state: service.State, working: bool) -> Stand | None:
             next="the research package is assembled",
             answer=[{"by": "screen", "part": part}],
         )  # fmt: skip
-    if state.family.confirms and state.seal is None and _results(state, "development"):
+    ready = state.family.confirms and state.seal is None and _results(state, "development")
+    if ready and not resumes:
+        why = state.asks_first or (
+            "you stopped the assistant"
+            if state.halted
+            else "you wrote or decided something after the assistant started it"
+            if wrote
+            else "the assistant started it, but was cut off before it began"
+            if state.called
+            else "the assistant did not start it"
+        )
         return Stand(
-            "you", "open the rows kept aside for the final check, or stop at this first answer"
-            + _chance(state.family),
-            next="opened, the final check runs once and is read by the rule fixed before; left "
-            "closed, the first answer stands as a lead, not a confirmed result",
+            "you", "start the final check on rows not used yet, or stop at this first answer. You "
+            f"are asked because {why}" + _chance(state.family),
+            next="the check runs once and is read by the rule fixed before; without it the first "
+            "answer stands as a lead, not a confirmed result"
+            + (f". The rows for it {state.rows_said}" if state.opened_before else ""),
             answer=[{"by": "screen", "part": "seal"}],
         )  # fmt: skip
     return None

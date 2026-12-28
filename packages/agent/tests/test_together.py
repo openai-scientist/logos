@@ -39,7 +39,7 @@ def _calls(*calls):
 
 def _runtime(model, record, **more) -> Runtime:
     return Runtime(model=model, tools=[count_rows, lock_plan, broken], instructions="Work.",
-                   record=record, disclosure=CellDisclosure(), **more)  # fmt: skip
+                   record=record, disclosure=CellDisclosure(min_cell=5), **more)  # fmt: skip
 
 
 async def _run(calls, **more):

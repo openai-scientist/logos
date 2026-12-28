@@ -31,6 +31,7 @@ from management.workspace.models import Workspace
 from management.workspace.record import Actor, study_writes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
+from tests.helpers.projects import PROJECTS
 from tests.helpers.python_here import run_script
 from tests.integration.workspace.helpers import (
     intake_of,
@@ -384,6 +385,27 @@ async def test_a_follow_up_sends_the_parent_dialog_and_its_first_rows(harness: H
     assert second["dialog"] == DIALOG
     assert second["sample"] == parent["result"]["rows"][:10]
     assert missing.status_code == 404
+
+
+async def test_a_follow_up_leaves_out_a_cell_made_from_a_column_named_personal_since(
+    harness: Harness, agent_env
+):
+    sent: list[dict] = []
+    async with harness.client() as client:
+        s, ws, _ = await _explore(harness, client)
+        _explorer(harness, sent)
+        parent = (await _ask(client, s, ws)).json()["data"]
+        datasets = f"{PROJECTS}/{s.project['id']}/datasets"
+        (dataset,) = (await client.get(datasets)).json()["data"]
+        named = await client.put(
+            f"{datasets}/{dataset['id']}/personal-columns",
+            json={"columns": [{"column": "clinic", "personal": True}]}, headers=s.headers,
+        )  # fmt: skip
+        assert named.status_code == 200, named.text
+        child = (await _ask(client, s, ws, question="q?", parent_cell_id=parent["id"])).json()
+    assert "dialog" not in sent[1] and "sample" not in sent[1]
+    assert child["data"]["parent_left_out"] is True
+    assert "not sent to the model again" in child["data"]["part_text"]
 
 
 def _raises_timeout(request: httpx.Request) -> httpx.Response:

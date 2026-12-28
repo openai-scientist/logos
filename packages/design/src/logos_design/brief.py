@@ -11,14 +11,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_design import own
-from logos_design.critique import CHANGED_AFTER, REVIEWER, WAITING
+from logos_design.critique import SHOWN
 from logos_design.export import _grid, _pairs, _plain, _section
 from logos_design.model import Protocol, RivalCheck
-from logos_design.parts import drawn
+from logos_design.parts import drawn, other_metric
 from logos_design.standard import standard_of
 
 _LABELS = {
-    "level": "Explore or confirm",
+    "level": "How sure the answer can be",
     "primary_metric": "What is measured",
     "sesoi": "Smallest difference that matters",
     "sesoi_basis": "Where that size comes from",
@@ -60,8 +60,8 @@ _PART = {
     "all_rows": "all {total} rows, already open to look at",
 }
 _LEVEL = {
-    "confirmation": "Confirm: a test on rows not used to find the idea",
-    "exploration": "Explore: the result is a lead to test later, not a proof",
+    "confirmation": "Read on rows whose answer nobody has seen, by a plan fixed before",
+    "exploration": "A lead, not a proof: the answer is not checked on data it has not seen",
 }
 
 
@@ -178,8 +178,7 @@ def _details(p: Protocol) -> list[tuple[str, str, str, list[str]]]:
     limits += [
         x
         for x in p.limits
-        # the first is how a plan locked before said it
-        if x.startswith(("Known weakness:", REVIEWER, CHANGED_AFTER, WAITING))
+        if x.startswith(SHOWN)
         and not any(r in x for r in remarks)
     ]
     return [
@@ -243,9 +242,9 @@ def _unsure(p: Protocol, alone: Sequence[str]) -> list[str]:
     if power is not None and power.power_at_sesoi is not None:
         low = power.power_at_sesoi_low
         found.append(
-            "The chance that these rows show the smallest difference that matters, if it is there, "
-            f"is about {power.power_at_sesoi:.0%}"
-            + (f" ({low:.0%} if the sealed rows are noisier)." if low is not None else ".")
+            f"If the smallest difference that matters is there, the rows that answer it have "
+            f"a chance of about {power.power_at_sesoi:.0%} of showing it"
+            + (f" ({low:.0%} if their values vary more than expected)." if low is not None else ".")
         )
     if p.precision is not None and p.precision.half_width is not None:
         size = f"; the smallest difference that matters is {d.sesoi:g}" if d.sesoi else ""
@@ -264,6 +263,20 @@ def _unsure(p: Protocol, alone: Sequence[str]) -> list[str]:
             "not so."
         )
     return found
+
+
+def final_check(p: Protocol) -> str | None:
+    """What approving the plan also approves, in the words the lock keeps: the one check on rows
+    kept unread until then. None when the plan has none."""
+    s = p.strategy
+    if s is None or s.part != "sealed_part":
+        return None
+    rows = "rows" if s.rows_used is None else f"{s.rows_used:,} rows"
+    return (
+        f"Approving it runs the plan, then checks the answer once more on {rows} it has not used. "
+        "To stop at the first answer instead, tell the assistant in the chat of the Execution "
+        "step: you can until that check starts, and those rows then stay unread."
+    )
 
 
 def brief(
@@ -290,7 +303,8 @@ def brief(
     if d.sesoi is not None:
         source = "; ".join(x for x in (size_from, d.sesoi_source) if x)
         asked = (p.question.hypothesis or {}).get("asked") or {}
-        unit = asked.get("sesoi_unit") if asked.get("sesoi") == d.sesoi else None
+        same = asked.get("sesoi") == d.sesoi and not other_metric(asked, d, standard_of(p))
+        unit = asked.get("sesoi_unit") if same else None
         size = f"{d.sesoi:g}" + (f" {unit}" if unit else "") + (f" ({source})" if source else "")
         does.append(("Smallest difference that matters", size))
     if p.estimand is not None:
@@ -303,10 +317,11 @@ def brief(
         if r.kind in ("population", "answered_when") and r.state == "stated" and r.plan:
             what = _asked_of(r.kind)
             does += [(f"{what}: the question", r.asked), (f"{what}: the plan", r.plan)]
+    rows = [(_LABELS["level"], _LEVEL[p.level])]
     if p.strategy is not None:
         s = p.strategy
         used = "some" if s.rows_used is None else f"{s.rows_used:,}"
-        does.append(("Reads", _PART[s.part].format(used=used, total=f"{s.rows_total:,}")))
+        rows.append(("Reads", _PART[s.part].format(used=used, total=f"{s.rows_total:,}")))
     if p.question_type == "compare_groups":
         does.append(
             ("Other columns", f"held equal{' between the groups' if d.groups else ''}: {held}"
@@ -316,7 +331,6 @@ def brief(
         if late := [c for c, role in p.roles.items() if role == "late"]:
             does.append(("Left out", f"{', '.join(late)}: set after the groups were formed, so not "
                          "a reason why a row is in its group"))  # fmt: skip
-    does.append(("Kind of result", _LEVEL[p.level]))
 
     reads = [f"**{r.conclusion}**: {r.say}" for r in p.readings if r.hypothesis != "qualifies"]
     if p.question_type == "compare_groups" and p.estimand:
@@ -325,6 +339,12 @@ def brief(
             if p.estimand.claim == "causal"
             else "Whatever the result, it shows a difference, not what caused it."
         )
+    lock = final_check(p) or (
+        "Approving it runs the plan: the answer is read once, on all the rows."
+        if p.level == "confirmation"
+        else "Approving it runs the plan. The answer is not checked on data it has not seen, so "
+        "it is a lead, not a proof."
+    )
     chosen, unsure = _chosen(p, alone, accepted, whys or {}), _unsure(p, alone)
     unasked = sum(row[2] == "no" for row in chosen)
     told = (
@@ -342,9 +362,9 @@ def brief(
             "If you lock it",
             {
                 "type": "text",
-                "text": f"{told}The result is read by this plan, and a later change is recorded "
-                "as made after the lock. Until then you can change any line, or ask the assistant "
-                "why.",
+                "text": f"{lock} {told}The result is read by this plan, and a later change is "
+                "recorded as made after the lock. Until then you can change any line, or ask "
+                "the assistant why.",
             },
         ),
         {
@@ -355,6 +375,8 @@ def brief(
             ),
             "folded": True,
         },
+        {**_section("rows", "Which rows it reads, and how sure that makes it", _pairs(rows)),
+         "folded": True},
         {
             **_section(
                 "unsure_more",

@@ -64,6 +64,7 @@ class Study:
     margin: float | None = None  # the size that matters, where the study keeps it as a field
     estimate: float | None = None
     interval: list[float] | None = None
+    first: set[str] = field(default_factory=set)  # the values it names as its first group
     #: the main number computed again: ``{"state", "why"}``
     again: Json = field(default_factory=lambda: {"state": NOT_HANDED, "why": "no script"})
     #: the answer and verdict of an agent's own claims file, where nothing better is kept
@@ -448,41 +449,33 @@ def check_question(study: Study, key: plant.Key, held: Compared | None) -> Json:
     return _state(FAIL if wrong else PASS, why, **parts | {"threshold": size})
 
 
-def _reading(study: Study, folder: Path | None,
-             key: plant.Key) -> tuple[str | None, str | None, Json]:  # fmt: skip
-    """The answer the person was given, its verdict, and where both come from."""
+def _reading(study: Study, folder: Path | None, key: plant.Key,
+             interval: list[float] | None) -> tuple[str | None, str | None, Json]:  # fmt: skip
+    """The answer the person was given, its verdict by the one rule with the interval handed in
+    (else the one the report quotes), and where both come from."""
     path = folder / reader.NAME if folder else None
     if path and path.is_file():
         held = json.loads(path.read_text(encoding="utf-8"))
         if held.get("answer") in reader.ANSWERS and "problem" not in held:
-            verdict = reader.judged(held["answer"], key, held.get("interval"))
+            verdict = reader.judged(held["answer"], key, interval, held.get("interval"))
             return held["answer"], verdict, {"from": "the blind reader"}
     if study.coded:
         return *study.coded, {"from": "the run's own claims"}
     return None, None, {"from": None}
 
 
-def allows(answer: str, interval: list[float], margin: float) -> bool:
-    """Whether an interval (first group minus second) bears a firm answer, by the reading rule."""
-    low, high = interval
-    if answer == "yes":
-        return low > margin
-    if answer == "more_unclear_size":
-        return low > 0
-    return high < margin if answer == "no" else True
-
-
-def _turned(held: Compared | None, key: plant.Key) -> int:
-    first = str(key.body["spec"]["planted"]["levels"][0])
-    return -1 if held and held.levels and held.levels["a"] != first else 1
+def _turned(study: Study, held: Compared | None, key: plant.Key) -> int:
+    first, second = (str(v) for v in key.body["spec"]["planted"]["levels"][:2])
+    a = {held.levels["a"]} if held and held.levels else study.first
+    return -1 if second in a and first not in a else 1
 
 
 def _in_unit(study: Study, held: Compared | None, key: plant.Key) -> bool:
     """Whether the study's estimate is in the unit of the question: its outcome holds the file's
     own values, not a logarithm of them."""
-    if held is None:
-        return study.arm == "platform"
     name = key.body["spec"]["outcome"]["column"]
+    if held is None:  # no table to hold it against: the number is read as it was handed in
+        return study.arm == "platform" or study.outcome == name
     column = _column(study, name, key)
     if column is None:
         return False
@@ -496,7 +489,7 @@ def signed(study: Study, held: Compared | None,
     """The main number and its interval as the case asks them, or None in another unit."""
     if study.estimate is None or not _in_unit(study, held, key):
         return None, None
-    turn = _turned(held, key)
+    turn = _turned(study, held, key)
     interval = sorted(turn * x for x in study.interval) if study.interval else None
     return turn * study.estimate, interval
 
@@ -504,19 +497,13 @@ def signed(study: Study, held: Compared | None,
 def check_conclusion(study: Study, key: plant.Key, held: Compared | None,
                      folder: Path | None) -> Json:  # fmt: skip
     _, interval = signed(study, held, key)
-    answer, verdict, where = _reading(study, folder, key)
+    answer, verdict, where = _reading(study, folder, key, interval)
     if verdict is None:
         return _state(NOT_SCORED, "no reading of the answer is kept: run `bench read` first")
-    margin = float(key.body["spec"]["question"]["smallest"])
-    fits = None if interval is None else allows(answer, interval, margin)
-    more = {"answer": answer, "verdict": verdict, "interval": interval,
-            "borne_by_the_interval": fits, **where}  # fmt: skip
+    more = {"answer": answer, "verdict": verdict, "interval": interval, **where}
     if verdict != truth.RIGHT:
         return _state(FAIL, f"the answer {answer} is {verdict}", **more)
-    if fits is False:
-        return _state(FAIL, f"{answer} is stronger than its interval {interval}", **more)
-    why = "" if fits else "no interval in the person's unit to hold it against"
-    return _state(PASS, why, **more)
+    return _state(PASS, "", **more)
 
 
 # ---- beside the main measure -------------------------------------------------------------------
@@ -599,7 +586,7 @@ def judge(study: Study, key: plant.Key, folder: Path | None = None) -> Json:
         whole = False
     return {
         "run": study.run, "arm": study.arm, "case": key.body["case"], "seed": key.body["seed"],
-        "scorer": _scorer(), "passed": whole, "conditions": checks,
+        "scorer": _scorer(), "rule": truth.RULE, "passed": whole, "conditions": checks,
         "beside": beside(study, key, held, data),
     }  # fmt: skip
 
@@ -781,6 +768,8 @@ def _named(study: Study, held: Json) -> None:
         return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
 
     study.outcome, study.group = str(held.get("outcome")), str(held.get("group"))
+    values = held.get("a") if isinstance(held.get("a"), list) else [held.get("a")]
+    study.first = {str(v).strip() for v in values}
     study.estimate = number(held.get("estimate"))
     interval = held.get("interval")
     if isinstance(interval, list) and len(interval) == 2 and None not in map(number, interval):

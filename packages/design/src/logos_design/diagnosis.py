@@ -15,8 +15,9 @@ Two sources, neither shows the relation the design tests:
 ``twin_folds`` (the outcome shuffled) marks a comparison read on the development rows: it gives no
 power, since without a signal the folds differ far less than they will.
 
-Power uses the normal approximation, two-sided, at the alpha the multiplicity leaves for one
-comparison (Bonferroni bound, the worst case of Holm)."""
+A plan's power uses the normal approximation where no degrees of freedom are known yet, two-sided,
+at the alpha the multiplicity leaves for one comparison (Bonferroni bound, the worst case of
+Holm)."""
 
 from __future__ import annotations
 
@@ -37,13 +38,34 @@ def _alpha(alpha: float, comparisons: int, multiplicity: str) -> float:
     return alpha
 
 
-def power(margin: float, se: float, alpha: float) -> float:
-    """Two-sided power to find a true difference of ``margin`` with this standard error."""
+@lru_cache(maxsize=64)
+def critical(alpha: float, df: float | None = None):
+    """How many true standard errors an estimate must lie from zero to be significant, two-sided,
+    over the spreads studies of ``df`` degrees of freedom measure, each as likely; one value, the
+    normal's, with no ``df``."""
+    import numpy as np
+    from scipy import stats
+
+    if df is None:
+        return np.array([stats.norm.ppf(1 - alpha / 2)])
+    at = (np.arange(20_000) + 0.5) / 20_000
+    return stats.t.ppf(1 - alpha / 2, df) * np.sqrt(stats.chi2.ppf(at, df) / df)
+
+
+def power(margin: float, se: float, alpha: float, df: float | None = None) -> float:
+    """Two-sided power to find a true difference of ``margin`` with this standard error, under a
+    t test on ``df`` degrees of freedom or, without, a normal one: the one the plan promises and
+    the one a result is read with."""
     if se <= 0:
         return 1.0 if margin != 0 else alpha
-    z = _STANDARD_NORMAL.inv_cdf(1 - alpha / 2)
     shift = abs(margin) / se
-    return _STANDARD_NORMAL.cdf(shift - z) + _STANDARD_NORMAL.cdf(-shift - z)
+    if df is None:
+        z = _STANDARD_NORMAL.inv_cdf(1 - alpha / 2)
+        return _STANDARD_NORMAL.cdf(shift - z) + _STANDARD_NORMAL.cdf(-shift - z)
+    from scipy import stats
+
+    c = critical(alpha, df)
+    return float((stats.norm.sf(c - shift) + stats.norm.cdf(-c - shift)).mean())
 
 
 def meaningful(margin: float, se: float, alpha: float, sesoi: float) -> float:
@@ -66,8 +88,12 @@ def equivalent(margin: float, se: float, alpha: float, sesoi: float) -> float:
     )
 
 
-def detectable(se: float, alpha: float, target: float) -> float:
-    """The smallest true difference found with power ``target``."""
+def detectable(se: float, alpha: float, target: float, df: float | None = None) -> float:
+    """The smallest true difference found with power ``target``, under the test of ``power``."""
+    if df is not None:
+        from scipy import optimize
+
+        return se * float(optimize.brentq(lambda x: power(x, 1, alpha, df) - target, 1e-6, 1e4))
     return (_STANDARD_NORMAL.inv_cdf(1 - alpha / 2) + _STANDARD_NORMAL.inv_cdf(target)) * se
 
 

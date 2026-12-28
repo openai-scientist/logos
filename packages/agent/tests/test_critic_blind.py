@@ -54,7 +54,7 @@ def critic_runtime(model, record, *, blind=True) -> Runtime:
         tools=[library_findings, misconfigured, assistant_steps],
         instructions="You are the independent analyst.",
         record=record,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         role=Role.CRITIC,
         blind=blind,
     )
@@ -117,7 +117,7 @@ async def test_the_same_call_again_after_a_blind_refusal_is_refused_again():
     record = MemoryRecord()
     runtime = Runtime(
         model=model, tools=[agent_notes], instructions="You are the independent analyst.",
-        record=record, disclosure=CellDisclosure(), role=Role.CRITIC, blind=True,
+        record=record, disclosure=CellDisclosure(min_cell=5), role=Role.CRITIC, blind=True,
     )  # fmt: skip
     await runtime.run("analyse")
     assert sent(model, "n1") == sent(model, "n2") == BLIND_REFUSED

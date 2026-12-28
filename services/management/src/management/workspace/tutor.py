@@ -40,8 +40,7 @@ INSTRUCTIONS = (
     "a card and answer none for "
     "them. When they ask you to choose, say which option you lean to and why, and leave the choice "
     "to them. When they want the work done, tell them in one line what to ask the agent at work. "
-    "Before you read the outcome, tell them that looking at it is logged and makes later findings "
-    "exploratory."
+    "Before you read the outcome, tell them that looking at it is logged."
 )
 
 #: How much the tutor explains, by what the researcher set (``agent.explanation``).

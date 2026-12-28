@@ -190,6 +190,9 @@ FROZEN_BODY = """
 - 2026-12-26: `wine/scale_spread` left the key with its rule. The platform gives no verdict on
   how far apart the ranges of columns lie since it shows them as numbers, and no stored result
   names the item. 30 items remain.
+- 2026-12-26: `range_spread` left the topics of `eval/topics.json` for the same reason: a must_find
+  of wine, wine_quality, bcw_diag and airfoil, a should_find of german. `mapping.py` lost its rule;
+  no stored result was scored on it (`quality.py` never had a rule to read it).
 """
 
 
