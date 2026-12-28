@@ -49,9 +49,30 @@ def _read(
     )  # fmt: skip
 
 
-def _answer(p, *readings, values=None):
-    (found,) = answers({"D": p}, {"D": "H1"}, list(readings), values or {})
+def _answer(p, *readings, evidence=None):
+    held = {r.key: _evidence(r) for r in readings} | (evidence or {})
+    (found,) = answers({"D": p}, {"D": "H1"}, list(readings), held)
     return found
+
+
+def _evidence(r: Reading, df=None, values=()) -> Evidence:
+    """What ``_read`` read a result from."""
+    half = (r.decision.interval[1] - r.decision.interval[0]) / 2
+    return Evidence(method="registered_interval", estimate=r.decision.estimate, n=100, df=df,
+                    values=list(values), se=half / stats.norm.ppf(1 - r.decision.alpha / 2))
+
+
+def test_an_answer_says_when_the_size_it_rests_on_is_the_assistants():
+    p = _protocol()
+
+    def said(who):
+        own = [c.model_copy(update={"set_by": who}) for c in p.choices if c.field == "sesoi"]
+        assert own
+        return _answer(p.model_copy(update={"choices": own}), _read(p, 0.05, 0.01))
+
+    assert "assistant's own choice" in said("agent")["size_unconfirmed"]
+    assert said("agent_accepted")["size_unconfirmed"] is None
+    assert said("agent")["answer"] == said("researcher")["answer"]
 
 
 def test_each_of_the_five_answers():
@@ -130,51 +151,30 @@ def test_a_result_wholly_on_the_side_not_predicted_says_so(direction, estimate, 
     assert _numbers(_read(p, estimate, 0.001), p).get("opposite", False) is opposite
 
 
-def test_a_result_whose_estimate_settles_nothing_either_leans_nowhere():
-    from logos_design.rules import comparison
-
-    p = _protocol("no_difference")
-    rule = comparison(sesoi=None, higher_is_better=True, compared="a", reference="b")
-    p = p.model_copy(update={"analysis": p.analysis.model_copy(update={"rule": rule})})
-    found = _answer(p, _read(p, 5.0, 3.0))
-    assert found["answer"] == "inconclusive" and "leans" not in found["results"][0]
-
-
 def test_an_open_answer_says_why_and_drafts_a_second_round_on_the_sealed_rows():
     p = _protocol()
-    found = _answer(p, _read(p, 0.014, 0.03), values={"D/development/C2-C1": [0.01, 0.02, 0.012]})
+    found = _answer(p, _read(p, 0.014, 0.03))
     (why,) = found["causes"]
-    assert why["code"] == "too_imprecise" and why["times_more_data"] > 50
-    # three folds: a t interval with two degrees of freedom, sized under the same t
-    assert why["df"] == 2
-    assert why["se"] == pytest.approx(why["half_width"] / stats.t.ppf(0.975, 2))
-    needed = why["size_that_matters"] / (stats.t.ppf(0.975, 2) + stats.t.ppf(0.8, 2))
-    assert why["times_more_data"] == math.ceil((why["se"] / needed) ** 2)
-    # what to go by until more is known: the numbers, and the side the estimate alone is on
-    (numbers,) = found["results"]
-    assert numbers["low"] < numbers["estimate"] == 0.014 < numbers["high"]
-    assert numbers["leans"] == "yes"  # 0.014 is beyond the 0.01 that matters
-    assert left_open(found) == (
-        " The range is too wide for the size that matters. The estimate alone leans to yes: a lead "
-        "to go by, not a conclusion."
-    )
-    draft = found["round_two"]
-    assert draft["changes"][0] == "confirm_on_sealed" and draft["may_confirm"]
+    assert why["code"] == "too_imprecise"
+    # by hand: 80% power needs 1.96 + 0.8416 = 2.8016 standard errors; (0.03 x 2.8016 / 0.01)^2
+    assert why["df"] is None and why["times_more_data"] == math.ceil(70.64)
+    assert left_open(found) == " The range is too wide for the size that matters."
+    draft = found["round_two"]  # what to change is the assistant's to propose
+    assert "changes" not in draft and draft["may_confirm"]
     assert draft["rows"] == "sealed_rows_still_closed" and draft["needs_approval"]
     assert found["conditions"] == ["rows may repeat one client"]
 
 
-def test_a_result_that_flips_between_periods_is_not_cured_by_more_of_the_same_rows():
+def test_how_many_more_rows_is_read_under_the_t_the_result_was_read_with():
+    """Five folds of five repeats are read on 4 degrees of freedom; the folds were counted, 24."""
     p = _protocol()
-    values = {"D/development/C2-C1": [0.06, 0.05, -0.04, 0.03]}
-    found = _answer(p, _read(p, 0.014, 0.03), values=values)
-    assert [c["code"] for c in found["causes"]] == ["changes_across_folds", "too_imprecise"]
-    assert found["causes"][0]["opposite"] == 1
-    assert found["round_two"]["changes"][0] == "ask_when_it_holds"
-    # one period carries it, the one on the other side is a hair below zero
-    values = {"D/development/C2-C1": [0.001, 0.01, 0.002, -0.003, 0.062]}
-    (first, *_) = _answer(p, _read(p, 0.014, 0.03), values=values)["causes"]
-    assert first["code"] == "one_fold_carries_it" and first["fold"] == 5
+    read = _read(p, 0.0, 0.01)
+    held = {read.key: _evidence(read, df=4, values=[0.001] * 25)}
+    [why] = _answer(p, read, evidence=held)["causes"]
+    # n times the rows put the size n^0.5 standard errors away: n is the first to see it 80%
+    chance = stats.nct.sf(stats.t.ppf(0.975, 4), 4, math.sqrt(why["times_more_data"]))
+    before = stats.nct.sf(stats.t.ppf(0.975, 4), 4, math.sqrt(why["times_more_data"] - 1))
+    assert why["df"] == 4 and before < 0.8 <= chance
 
 
 def test_rows_already_opened_confirm_nothing_a_second_time():

@@ -548,18 +548,23 @@ def compute(table: pd.DataFrame, plan: dict[str, Any], method: str) -> dict[str,
 def shares(table: pd.DataFrame, plan: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     """Of a model's scores, what can be counted: the share of the class they are read on."""
     out: dict[str, Any] = {"state": "unproven", "why": "a model's scores are not computed again"}
-    said = next((a["value"] for a in result.get("arms") or [] if a["metric"] == "prevalence"), None)
-    # folds of whole units differ in size, and a mean over them is not the share of the rows
-    folds = plan["validation"]
-    whole = result["part"] == "sealed" or (
-        folds["scheme"] == "repeated_kfold" and not folds.get("group_by")
-    )
-    if said is None or not whole or plan["question_type"] == "forecast":
+    said = next((a for a in result.get("arms") or [] if a["metric"] == "prevalence"), None)
+    folds, sealed = plan["validation"], result["part"] == "sealed"
+    k = 1 if sealed else int(folds.get("folds") or 0)
+    # folds of whole units or in time hold shares only the split itself could give again
+    dealt_out = folds["scheme"] == "repeated_kfold" and not folds.get("group_by")
+    if said is None or plan["question_type"] == "forecast" or not (sealed or dealt_out):
         return out
+    if not sealed and said["folds"] != k * int(folds.get("repeats") or 1):
+        return out | {"why": "some folds gave no share"}
     y = outcome(table, plan)
-    y = y[~np.isnan(y)]
-    out |= {"rows": len(y), "share": float(y.mean()), "share_said": said}
-    if abs(out["share"] - said) > 0.01:
+    # stratified folds deal the rows out one by one in the order of their class, the class met
+    # first in the table first: what each holds does not turn on the seed
+    dealt = y[np.argsort(pd.factorize(np.nan_to_num(y, nan=-1))[0], kind="stable")]
+    n = int((~np.isnan(y)).sum())
+    share = float(np.mean([np.nanmean(dealt[i::k]) for i in range(k)]))
+    out |= {"rows": n, "share": share, "share_said": said["value"]}
+    if abs(share - said["value"]) * n > CLOSE:  # in rows of the class
         out |= {"state": "mismatch", "why": "another share of rows holds the class counted"}
     return out
 

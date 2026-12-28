@@ -123,9 +123,27 @@ def with_why(schema: dict[str, Any], *, decision: bool = False) -> dict[str, Any
     researcher approves the call, so its ``why`` is written for them."""
     about = DECISION_WHY_DESCRIPTION if decision else WHY_DESCRIPTION
     why = {"type": "string", "description": about}
+    schema = _untitled(schema)
     properties = {**(schema.get("properties") or {}), WHY: why}
     required = [*(r for r in schema.get("required") or [] if r != WHY), WHY]
     return {**schema, "properties": properties, "required": required}
+
+
+def _untitled(schema: Any) -> Any:
+    """The schema without the titles pydantic makes of the names: the model reads each name once."""
+    if isinstance(schema, list):
+        return [_untitled(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: {name: _untitled(item) for name, item in value.items()}
+        if key in ("properties", "$defs")
+        else value
+        if key in ("default", "enum", "const", "examples")
+        else _untitled(value)
+        for key, value in schema.items()
+        if key != "title"
+    }
 
 
 def split_why(arguments: Any) -> tuple[Any, str | None]:

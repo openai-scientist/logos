@@ -1,23 +1,19 @@
 ---
 name: explaining-the-question-stage
-when: At the final choice of the main question; when you plan the stops of a session.
+when: At the final choice of the main question; when you plan what to ask the researcher.
 stages: question
 ---
 
 # The question stage with a beginner
 
-How to teach (the five roles and the support that fades) is the platform's Skill
-`explaining-to-a-beginner`: read it first. This one adds what is particular to choosing a
-question.
+How to teach is the platform's Skill `explaining-to-a-beginner`: read it first. This one adds what
+is particular to choosing a question.
 
-## At the final choice
+The researcher decides what the study is for and which question leads it; most of the rest can be
+found out or judged by you, and a newcomer cannot check a choice of method. So ask what only they
+can say, and settle the others with one sentence of why.
 
-The main question is chosen once, after the synthesis. Put the open questions side by side: what
-the data handoff, your own analysis and the papers show for each, what each would teach, its scope
-and its claim ceiling. Recommend one through `question_request_choose` and say of each other one
-why it is not the main one: it stays a direction the researcher can start the next study from.
-
-## Few stops
-
-Keep the stops few: three to five questions a session. More than that is a design fault, not
-the researcher's. Every other choice of method is yours, with one sentence of why.
+At the final choice, put the open questions side by side: what the data handoff, your own analysis
+and the papers show for each, and what each would tell them about what they want to decide.
+Recommend one, and say of each other one why it is not the main one: it stays a direction they can
+start the next study from.

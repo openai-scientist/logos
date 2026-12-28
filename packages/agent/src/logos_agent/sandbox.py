@@ -21,8 +21,10 @@ import contextvars
 import hashlib
 import inspect
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -30,11 +32,13 @@ from agents import ToolGuardrailFunctionOutput, ToolOutputGuardrail, ToolOutputG
 from agents.sandbox import Manifest, SandboxRunConfig
 from agents.sandbox.capabilities import Capability, Shell, ShellToolSet
 from agents.sandbox.capabilities.tools import ExecCommandTool
+from agents.sandbox.entries import File
 from pydantic import Field
 
 from .disclosure import NO_JSON, WITHHELD_KEY, ExecDisclosure
 from .events import with_why
 
+logger = logging.getLogger(__name__)
 SUCCEEDED = "succeeded"
 WITHHELD = "withheld"
 TIMEOUT = "timeout"
@@ -324,9 +328,14 @@ class _Once(ExecCommandTool):
     stdout and stderr apart and its exit code (``streams_of``), until the record takes it."""
 
     guardrail: Any = None
+    around: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
     streams: dict[str, dict[str, Any]] | None = None
 
     async def _invoke(self, ctx: object, raw_input: str) -> str:
+        async with self.around():
+            return await self._command(ctx, raw_input)
+
+    async def _command(self, ctx: object, raw_input: str) -> str:
         key = call_key(raw_input, self.guardrail.state(), self.guardrail.before)
         self.guardrail.asked[str(getattr(ctx, "tool_call_id", None))] = key
         if key in self.guardrail.ran:
@@ -361,16 +370,39 @@ class _GuardedShell(Shell):
             self.on_bind(session)
 
 
+async def renew(found: tuple[Any, Any], session: Any, files: Mapping[str, bytes]) -> None:
+    """``session`` goes on in a fresh container of the client and options ``found`` that holds only
+    ``files``: nothing written in the old one is left. The object stays the one the run, its tools
+    and ``LiveSandboxes`` hold, so what is inside it is exchanged."""
+    client, options = found
+    manifest = session.state.manifest.model_copy(
+        update={"entries": {name: File(content=data) for name, data in files.items()}}
+    )
+    fresh = await client.create(manifest=manifest, options=options)
+    try:
+        await fresh.start()
+    except BaseException:
+        await client.delete(fresh)
+        raise
+    session._inner, fresh._inner = fresh._inner, session._inner
+    try:
+        await client.delete(fresh)
+    except Exception as exc:  # out of the agent's reach already
+        logger.warning("old sandbox not deleted: %s", type(exc).__name__)
+
+
 def shell(
     guardrail: ToolOutputGuardrail[Any],
     on_bind: Callable[[Any], None] | None = None,
     description: str | None = None,
     needs_approval: Callable[..., Any] | bool = False,
+    around: Callable[[], AbstractAsyncContextManager[None]] = nullcontext,
 ) -> Shell:
     """The SDK's ``Shell`` capability, one-shot, with ``guardrail`` on its output and ``why`` among
     its arguments. ``on_bind`` gets the live session (for tools that write files into it);
     ``description`` replaces the SDK's (the disclosure policy goes there). ``needs_approval`` is
-    the SDK's: the runtime's budget check goes here."""
+    the SDK's: the runtime's budget check goes here. ``around`` is entered for each command:
+    it makes the session ready before the command and holds it so until the command ends."""
 
     def configure(toolset: ShellToolSet) -> None:
         old = toolset.exec_command
@@ -381,6 +413,7 @@ def shell(
             needs_approval=needs_approval,
         )
         tool.guardrail = guardrail
+        tool.around = around
         schema = dict(tool.params_json_schema)
         schema["properties"] = {
             k: v for k, v in schema.get("properties", {}).items() if k != "yield_time_ms"

@@ -29,8 +29,7 @@ from management.identity.models import User
 from management.projects.models import Project
 from management.workspace import objects
 from management.workspace.design.service import Design, locked_source, run_source
-
-TIMEOUT = 300
+from management.workspace.notebook import CODE_SECONDS
 
 
 @dataclass
@@ -53,11 +52,11 @@ def compile_pdf(source: str) -> tuple[bytes | None, list[str]]:
                 cwd=root,
                 capture_output=True,
                 text=True,
-                timeout=TIMEOUT,
+                timeout=CODE_SECONDS,
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return None, [f"tectonic took longer than {TIMEOUT} s"]
+            return None, [f"tectonic took longer than {CODE_SECONDS} s"]
         pdf = root / "plan.pdf"
         if done.returncode != 0 or not pdf.exists():
             log = done.stdout + done.stderr

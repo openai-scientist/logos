@@ -32,6 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core import ablation
+from management.core.roles import ProjectRole
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record
 
@@ -105,6 +106,8 @@ class Design:
     read: dict[str, Any] | None = None
     answers: dict[str, dict[str, Any]] = field(default_factory=dict)
     started: dict[str, Any] = field(default_factory=dict)
+    #: the plan each rehearsal was started on, by job
+    runs_plan: dict[str, str | None] = field(default_factory=dict)
     accepted: list[str] = field(default_factory=list)
     #: The fields the assistant set by itself, with nobody asked.
     alone: list[str] = field(default_factory=list)
@@ -300,6 +303,7 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
             design.size_left = row.payload.get("reads_as") in ("unknown", "delegated")
         elif row.kind == DRY_RUN_STARTED:
             design.started[row.payload["job_id"]] = row.created_at
+            design.runs_plan[row.payload["job_id"]] = row.payload.get("plan_hash")
         elif row.kind == DRY_RUN:
             design.dry_runs.append({**row.payload["dry_run"], "seq": row.seq, "at": row.created_at})
             design.started.pop(row.payload.get("job_id"), None)
@@ -341,10 +345,10 @@ async def design_of(
         # The Study Record serializes writes on this row. Lock it before checking the revision.
         await db.get(Workspace, workspace_id, with_for_update=True)
     design = _fold(await _rows(db, workspace_id, object_id), object_id)
-    if design is not None and design.family_key is not None:
-        design.family_choice = await family_choice(db, workspace_id, design.family_key)
     if design is not None:
         await _with_asked(db, workspace_id, design)
+        if design.family_key is not None:
+            design.family_choice = await family_choice(db, workspace_id, design.family_key)
         await with_exposure(db, workspace_id, [design])
     return design
 
@@ -365,11 +369,14 @@ async def with_exposure(db: AsyncSession, workspace_id: UUID, designs: list[Desi
 
 
 async def _with_asked(db: AsyncSession, workspace_id: UUID, design: Design) -> None:
-    """A design made before its input carried what the question asked (``asked``): the copy is
-    made again from the question snapshot it pinned, so the plan is still read against it. When
-    the snapshot cannot be read, the plan says it was not read against the question."""
-    h = design.question.hypothesis
-    if not h or "asked" in h or not design.handoff or not h.get("id"):
+    """A design made before its input carried what the question asked (``asked``), or with a
+    family of its own (none, or one that kept its claim): both are made again from the question
+    snapshot it pinned. When the snapshot cannot be read, the plan says it was not read against
+    the question."""
+    h, family = design.question.hypothesis, design.question.family
+    if not h or not design.handoff or not h.get("id"):
+        return
+    if "asked" in h and family is not None and all(m.claim is None for m in family.members):
         return
     from logos_design.inputs import QuestionAsked
     from logos_question import design_input
@@ -388,7 +395,9 @@ async def _with_asked(db: AsyncSession, workspace_id: UUID, design: Design) -> N
             continue
         document = read_snapshot(snapshot)
         original = design_input.targets(document).get(h["id"])
-        if original is not None:
+        family = intake.family_of(document, snapshot.document_sha256)
+        design.question = design.question.model_copy(update={"family": family})
+        if original is not None and "asked" not in h:
             made = design_input.asked_of(document, original)
             # as a design made from the input holds it
             asked = QuestionAsked.model_validate(made).model_dump(mode="json")
@@ -408,9 +417,9 @@ async def designs_of(db: AsyncSession, workspace_id: UUID) -> list[Design]:
             choices[r.object_id] = {**r.payload, "seq": r.seq}
     designs = [d for d in found if d is not None]
     for d in designs:
+        await _with_asked(db, workspace_id, d)
         if d.family_key is not None:
             d.family_choice = choices.get(d.family_key)
-        await _with_asked(db, workspace_id, d)
     await with_exposure(db, workspace_id, designs)
     return designs
 
@@ -517,7 +526,12 @@ def _sealed_holder(locked: list[tuple[str, dict[str, Any]]], design: Design) -> 
     for object_id, protocol in locked:
         if object_id == design.object_id:
             continue
-        if design.family_key is not None and design.family_key == locked_family(protocol):
+        asked, mine = protocol.get("question") or {}, design.question
+        # one snapshot, one family, though a plan locked long ago may not name it
+        together = (asked.get("object_id"), asked.get("version")) == (mine.object_id, mine.version)
+        if design.family_key is not None and (
+            together or design.family_key == locked_family(protocol)
+        ):
             continue
         data = protocol.get("data") or {}
         validation = protocol.get("validation") or {}
@@ -552,6 +566,18 @@ def locked_source(design: Design, protocol: Protocol) -> str | None:
         if candidate is not None and (wanted is None or dry_check.sha256(candidate) == wanted):
             return candidate
     return None
+
+
+async def may_edit(db, workspace, design: Design, role: str | None, user_id: Any) -> bool:
+    """The creator of the design, the member its question is assigned to, or the Project
+    Manager."""
+    if role == ProjectRole.MANAGER or design.created_by == str(user_id):
+        return True
+    key = f"{design.question.object_id}:{design.question.version}"
+    return any(
+        x["question_key"] == key and x["assignee_user_id"] == str(user_id)
+        for x in await assignments_of(db, workspace.id)
+    )
 
 
 def dry_runs_for(design: Design, plan_hash: str) -> list[dict[str, Any]]:
@@ -704,6 +730,12 @@ def filled(design: Design) -> Filled | None:
             )
         )
     problems += review.critique_problems(found, required=critic is None, checks=checks)
+    if not (design.statement or "").strip():
+        problems.append(Problem(
+            code="SUBMISSION_NOT_READY", field="statement", blocking=False,
+            message="The plan does not say in one plain statement what it will conclude, from "
+            "which number.",
+        ))  # fmt: skip
     limits = protocol.limits + review.accepted_limits(found, checks)
     if stands and (later := changed_after(design, now)):
         limits.append(reviewed.told(later))

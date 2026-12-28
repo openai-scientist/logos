@@ -282,8 +282,7 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         assert codes == [
             "DRY_RUN_REQUIRED",
             "SUBMISSION_NOT_READY",
-            "SUBMISSION_NOT_READY",
-        ]  # dry run, critique, statement
+        ]  # dry run, critique
 
         # a deviation from the standard, with its reason (the tests run faster without tuning)
         dev = await client.put(
@@ -858,7 +857,9 @@ async def test_every_reader_sees_the_plan_submit_will_see_once_the_sealed_rows_a
         design_service.filled(same).protocol.level,
     ]
     assert levels == ["exploration"] * 3
-    assert "LEVEL_ABOVE_CEILING" in json.dumps(told)
+    # lowered, with why, and nothing for the assistant to clear
+    assert told["level"] == "exploration" and told["ceiling"]["reasons"]
+    assert "LEVEL_ABOVE_CEILING" not in json.dumps(told["blocking"])
 
 
 async def test_a_confirmation_on_sealed_rows_held_or_opened_is_not_approved(harness: Harness):
@@ -1025,15 +1026,15 @@ async def test_a_dry_run_without_a_sandbox_fails_and_is_not_counted(harness: Har
 BROKEN = "def build(config_id, seed):\n    raise ValueError('no model')\n"
 
 
-async def test_a_run_function_is_checked_and_its_fixes_are_bounded(harness: Harness):
+async def test_a_run_function_is_checked_and_each_failed_run_counted(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
         _, _, url, view = await _decided(harness, client, s)
         _local_sandbox(harness)
         harness.app.state.design_auto_fix = False  # the researcher fixes it here, by hand
 
-        # text that reads the table or scores by itself is refused before it runs
-        sneaky = "import os\nfrom sklearn.metrics import roc_auc_score\n\n" + BROKEN
+        # text that reaches the files or a pickle is refused before it runs
+        sneaky = "import os\nimport pickle\n\n" + BROKEN
         refused = await client.put(
             f"{url}/run-function",
             json={"source": sneaky, "base_seq": view["base_seq"]},
@@ -1050,14 +1051,11 @@ async def test_a_run_function_is_checked_and_its_fixes_are_bounded(harness: Harn
         )
         assert put.status_code == 200, put.text
         assert put.json()["data"]["run_function"]["by"] == "user"
-        for attempt in (1, 2, 3):  # the first run and the budget's two fixes
+        for attempt in (1, 2):
             view = await _dry_run(harness, client, s, url)
             dry = view["protocol"]["dry_run"]
             assert dry["status"] == "failed" and dry["attempt"] == attempt
             assert all(c["error"] == "ValueError" and c["line"] == 2 for c in dry["configs"])
-        more = await client.post(f"{url}/dry-run", headers=s.headers)
-        assert more.status_code == 202 and "already failed 3 times" in more.json()["data"]["note"]
-        await design_jobs(harness.app.state).settle()
         assert any(p["code"] == "DRY_RUN_FAILED" for p in view["submit_blockers"])
 
         # back to the platform's run function: a new plan, a new budget
@@ -1105,7 +1103,8 @@ async def test_a_review_that_fails_twice_is_a_stated_limit_and_a_later_one_count
         assert not any("Not reviewed independently" in x for x in view["limits"])
 
 
-async def test_a_blocking_critique_item_is_fixed_never_accepted(harness: Harness):
+async def test_a_blocking_critique_item_is_fixed_never_accepted(harness: Harness, monkeypatch):
+    monkeypatch.setattr("management.workspace.design.critic.fails", lambda *_: True)
     async with harness.client() as client:
         s = await study(harness, client)
         _, design_ws, url, view = await _decided(harness, client, s)
@@ -1192,10 +1191,11 @@ async def test_a_blocking_critique_item_is_fixed_never_accepted(harness: Harness
         assert not any(p["field"] == "critic:1" for p in again.json()["data"]["submit_blockers"])
 
 
-async def test_a_repair_no_reviewer_could_read_is_a_named_limit(harness: Harness):
+async def test_a_repair_no_reviewer_could_read_is_a_named_limit(harness: Harness, monkeypatch):
     """The reviewer confirmed or never read a repair, then its model did not answer: nobody could
     settle the point, and the plan could not be locked."""
     unread = "Nobody independent checked this repair"
+    monkeypatch.setattr("management.workspace.design.critic.fails", lambda *_: True)
     async with harness.client() as client:
         s = await study(harness, client)
         _, _, url, _ = await _decided(harness, client, s)
@@ -1250,7 +1250,10 @@ async def test_a_repair_no_reviewer_could_read_is_a_named_limit(harness: Harness
         assert any(x.startswith(f"{unread}, and the reviewer had found") for x in view["limits"])
 
 
-async def test_a_change_of_the_main_number_is_read_again_and_no_other(harness: Harness):
+async def test_a_change_of_the_main_number_is_read_again_and_no_other(
+    harness: Harness, monkeypatch
+):
+    monkeypatch.setattr("management.workspace.design.critic.fails", lambda *_: True)
     async with harness.client() as client:
         s = await study(harness, client)
         _, design_ws, url, _ = await _decided(harness, client, s)
@@ -1364,7 +1367,8 @@ async def test_a_change_of_the_main_number_is_read_again_and_no_other(harness: H
         told = str(critic.calls[2].input)
         assert "The difference in the main part" in told and "columns read" in told
         view = latest.json()["data"]
-        items = {i["text"]: i for i in view["protocol"]["critique"]["items"]}
+        # each note says beside it what code's own check found
+        items = {i["text"].split(" (Code's")[0]: i for i in view["protocol"]["critique"]["items"]}
         assert not any(p["code"] == "REVIEW_STALE" for p in view["submit_blockers"])
         assert items[blocker["text"]]["blocking"]  # the check never drops an earlier one
         leak = items["City is filled in after the call."]
@@ -1433,7 +1437,7 @@ async def test_the_assistant_explains_and_dry_runs_and_an_accepted_value_says_wh
         sess = await agent_session(client, s, design_ws["id"])
         await _say(
             harness, client, s, design_ws, sess,
-            function_call("design_explain", {"design_id": design_id, "field": "validation.scheme"},
+            function_call("design_read", {"part": "validation.scheme"},
                           call_id="w1"),
             function_call("design_dry_run", {"design_id": design_id}, call_id="w4"),
         )  # fmt: skip
@@ -1518,11 +1522,14 @@ async def test_the_assistant_answers_a_note_of_the_critique_in_its_own_name(
         assert answered.payload["set_by"] == "agent" and answered.actor_kind == "agent"
 
 
-async def test_the_reviewer_reads_the_assistants_fix_of_a_note_that_blocks(harness: Harness):
+async def test_the_reviewer_reads_the_assistants_fix_of_a_note_that_blocks(
+    harness: Harness, monkeypatch
+):
     """The assistant says where the plan settles a blocking note; only the reviewer lifts it. No
     route of the researcher's stands between the two."""
     from management.workspace.design.toolkit import design_toolkit
 
+    monkeypatch.setattr("management.workspace.design.critic.fails", lambda *_: True)
     async with harness.client() as client:
         s = await study(harness, client)
         _, design_ws, url, _ = await _decided(harness, client, s)
@@ -1553,7 +1560,8 @@ async def test_the_reviewer_reads_the_assistants_fix_of_a_note_that_blocks(harne
                 "design_draft_answer", {"design_id": design_id, "answers": [
                     {"item_id": "critic:1", "resolution": "fixed",
                      "answer_text": "The plan reads income as recorded before the call."},
-                ]}, call_id=f"d{at}"))  # fmt: skip
+                ]}, call_id=f"d{at}"),
+                function_call("design_critique", {}, call_id=f"c{at}"))  # fmt: skip
             assert await blocked() is not resolved
 
 
@@ -1621,7 +1629,7 @@ async def test_the_tutor_hears_the_open_plan_and_an_older_conversation_is_only_r
         base = f"{s.base}/{design_ws['id']}"
         s.model.extend([
             [function_call("design_read", {"design_id": design_id}, call_id="read"),
-             function_call("design_explain", {"design_id": design_id, "field": "analysis.rule"},
+             function_call("design_read", {"design_id": design_id, "part": "analysis.rule"},
                            call_id="why")],
             [assistant_message("It is the power curve.")],
         ])  # fmt: skip
@@ -1712,7 +1720,7 @@ async def test_a_failed_rehearsal_of_a_person_goes_to_the_main_assistant(harness
         assert put.status_code == 200, put.text
         s.model.extend(
             [
-                [function_call("design_dry_run_wait", {"design_id": design_id}, call_id="f1")],
+                [function_call("design_dry_run", {}, call_id="f1")],
                 [assistant_message("build() raises on line 2: it builds no model.")],
             ]
         )
@@ -1723,7 +1731,7 @@ async def test_a_failed_rehearsal_of_a_person_goes_to_the_main_assistant(harness
         text = started.payload["text"]
         assert text.startswith("[platform]") and f'"H1·a" (id {design_id})' in text
         assert started.payload["role"] == "assistant" and "design_id" not in started.payload
-        assert "line 2" in text and "try 1 of 3" in text
+        assert "line 2" in text
         waited = _finished(rows)["f1"]
         assert waited["status"] == "ran", waited
 

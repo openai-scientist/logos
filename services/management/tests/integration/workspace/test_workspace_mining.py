@@ -45,8 +45,8 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness, 
                            call_id="rules")],
             [function_call("data_mine", {"method": "clusters", "columns": ["y", "spend"]},
                            call_id="outcome")],
-            [function_call("data_mine_subgroups", {"columns": ["region", "plan"]},
-                           call_id="early")],
+            [function_call("data_look_at_outcome", {"look": {
+                "look": "subgroups", "columns": ["region", "plan"]}}, call_id="early")],
             [assistant_message("mined")],
         ]  # fmt: skip
         script(harness, w, first)
@@ -80,8 +80,8 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness, 
         )
         await job(harness, client, w.base, sealed)
         script(harness, w, [
-            [function_call("data_mine_subgroups", {"columns": ["region", "plan"]},
-                           call_id="subgroups")],
+            [function_call("data_look_at_outcome", {"look": {
+                "look": "subgroups", "columns": ["region", "plan"]}}, call_id="subgroups")],
             [assistant_message("mined")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
@@ -101,10 +101,14 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness, 
             assert len(x["tables"]["exploration_rows"]) == 64
 
         script(harness, w, [
-            [function_call("data_add_pattern", {
+            [function_call("data_pattern", {"record": {
                 "description": "three groups of customers by spend and visits", "run_id": run_id,
                 "columns": ["spend", "visits"], "size": found["rows"]["n"],
-                "question": "Do the three groups differ in what they buy?"}, call_id="pattern")],
+                "question": "Do the three groups differ in what they buy?"},
+                "p_values_run": "run-none"}, call_id="pattern")],
+            [function_call("data_pattern", {"pattern_id": "pattern-1", "record": {
+                "description": "a second one", "run_id": run_id, "columns": ["visits"],
+                "size": found["rows"]["n"]}}, call_id="both")],
             [assistant_message("recorded")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
@@ -114,8 +118,10 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness, 
         rows = await records(harness, w.ws["id"])
         held = [r.payload["data"] for r in rows if r.object_kind == "data.pattern"
                 and "data" in r.payload][-1]  # fmt: skip
-        assert said["recorded"] == {"n": 1, "label": held["id"]}
-        assert ("checked" in said) == (held["claim"] == "corrected")
+        assert said["id"] == held["id"] and said["claim"]
+        assert "run-none" in said["refused"]["correction"]  # beside what was saved
+        # record beside pattern_id is refused before anything is written
+        assert "not both" in sent(w.s.model, "both") and held["columns"] == ["spend", "visits"]
         handoff = (await client.get(f"{w.base}/handoff")).json()["data"]
         (question,) = handoff["candidate_questions"]
         assert question["text"] == "Do the three groups differ in what they buy?"
@@ -134,35 +140,34 @@ async def test_the_options_of_several_findings_come_side_by_side_in_one_call(har
         outliers = [f["id"] for f in found if f["kind"] == "multivariate_outlier"]
         script(harness, w, [
             [function_call("data_findings", {}, call_id="list")],
-            [function_call("data_treatment_options", {"finding_ids": [code["id"], dup["id"]]},
+            [function_call("data_findings", {"finding_ids": [code["id"], dup["id"]]},
                            call_id="opt")],
-            [function_call("data_classify_finding", {"items": [
-                {"finding_id": code["id"], "status": "error", "reason": "999 is a code",
-                 "evidence_json": json.dumps([{"ref": "column:pdays"}])},
-                {"finding_id": code["id"], "status": "signal", "reason": "no evidence",
-                 "evidence_json": "[]"},
+            [function_call("data_classify_findings", {"items": [
+                {"finding_ids": [code["id"]], "status": "error", "reason": "999 is a code",
+                 "evidence": [{"ref": "column:pdays"}]},
+                {"finding_ids": ["finding-none"], "status": "signal", "reason": "no such one"},
                 # one reason and one evidence decide two findings of one kind alike
-                {"finding_id": outliers[0], "status": "error", "reason": "apart from the rest",
-                 "evidence_json": json.dumps([{"ref": "column:age"}]), "also": outliers[1:]},
+                {"finding_ids": outliers, "status": "error", "reason": "apart from the rest",
+                 "evidence": [{"ref": "column:age"}]},
             ]}, call_id="classify")],
             [assistant_message("weighed")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         listed = json.loads(sent(w.s.model, "list"))
-        assert listed["findings"][code["id"]]["label"] == "end_code"
-        options = json.loads(sent(w.s.model, "opt"))
-        keep, missing = f"{code['id']}:keep", f"{code['id']}:to_missing"
-        # two findings weighed in one call, each with its own options
-        assert set(options["options"]) == {keep, missing, f"{dup['id']}:keep",
-                                           f"{dup['id']}:drop_duplicates"}  # fmt: skip
-        assert options["change"][keep]["count"] == 0
-        assert options["change"][f"{dup['id']}:drop_duplicates"]["statistic"] > 0
+        assert (code["id"], "end_code") in [(f["id"], f["kind"]) for f in listed["findings"]]
+        weighed = json.loads(sent(w.s.model, "opt"))["findings"]
+        by = {i: {o["option"]: o for o in f["options"]} for i, f in weighed.items()}
+        # two findings weighed in one call, each with its own options, the step ready to propose
+        assert set(by) == {code["id"], dup["id"]}
+        assert set(by[code["id"]]) == {"keep", "to_missing"}
+        assert set(by[dup["id"]]) == {"keep", "drop_duplicates"}
+        assert by[code["id"]]["to_missing"]["step"] == {
+            "kind": "to_missing", "columns": ["pdays"], "values": [999],
+            "means": by[code["id"]]["to_missing"]["step"]["means"],
+        }  # fmt: skip
         classified = json.loads(sent(w.s.model, "classify"))
-        assert len(outliers) == 2
-        assert classified["classified"] == {"n": 3} and classified["error"] == {"n": 3}
-        assert classified["refused"] == {"n": 1} and "evidence" in classified["why_refused"][0]
-        made_missing = options["columns"][missing]["pdays"]["missing"]
-        assert made_missing == options["change"][missing]["missing"] > 0
+        assert len(outliers) == 2 and set(classified["classified"]) == {code["id"], *outliers}
+        assert list(classified["refused"]) == ["finding-none"]
 
 
 class HereRunner:
@@ -195,7 +200,7 @@ async def test_any_mining_code_of_the_agent_is_checked_and_a_pattern_rests_on_it
     async with harness.client() as client:
         w = await checked(harness, client, planted())
         script(harness, w, [
-            [function_call("data_check_pattern", {"code": CORRELATION, "null": "shuffle_columns"},
+            [function_call("data_mine", {"method": "code", "code": CORRELATION},
                            call_id="check")],
             [assistant_message("checked")],
         ])  # fmt: skip
@@ -214,18 +219,18 @@ async def test_any_mining_code_of_the_agent_is_checked_and_a_pattern_rests_on_it
         # a pattern on that run is corrected by code and can be placed at once; code that reads
         # the outcome is told it is not there and what to run instead
         script(harness, w, [
-            [function_call("data_add_pattern", {
+            [function_call("data_pattern", {"record": {
                 "description": "spend and visits move apart",
                 "run_id": checked_now["run"]["label"], "columns": ["spend", "visits"],
-                "size": checked_now["run"]["n"]}, call_id="pattern"),
-             function_call("data_check_pattern", {
-                "code": "def mine(df):\n    return {'n': float((df['y'] == 'yes').sum())}\n",
-                "null": "shuffle_columns"}, call_id="blind")],
+                "size": checked_now["run"]["n"]}}, call_id="pattern"),
+             function_call("data_mine", {"method": "code",
+                "code": "def mine(df):\n    return {'n': float((df['y'] == 'yes').sum())}\n"},
+                call_id="blind")],
             [assistant_message("recorded")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         await jobs_of(harness.app.state).settle()
         said = json.loads(sent(w.s.model, "pattern"))
-        assert said["checked"] == {"n": 1} and said["recorded"]["label"].startswith("pattern-")
+        assert said["claim"] == "corrected" and said["id"].startswith("pattern-")
         assert "df holds no y" in sent(w.s.model, "blind")
         assert "data_load_outcome" in sent(w.s.model, "blind")

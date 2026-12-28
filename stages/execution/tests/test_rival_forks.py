@@ -6,7 +6,7 @@ from types import SimpleNamespace as N
 
 from logos_execution import forks
 from logos_execution.decide import Decision
-from logos_execution.forks import TOO_FEW, plan_of, variants
+from logos_execution.forks import contradicts, plan_of, variants
 
 GROUPS = {"a": [{"column": "arm", "op": "==", "value": "a"}],
           "b": [{"column": "arm", "op": "==", "value": "b"}], "a_label": "A"}  # fmt: skip
@@ -61,7 +61,7 @@ def test_the_rows_that_miss_nothing_are_run_beside_the_filled_ones():
         "adjust_for": ["age"], "fork": "missing_handling_alternatives"}  # fmt: skip
 
 
-def test_fewer_rows_that_settle_nothing_are_no_word_against_the_result(monkeypatch):
+def test_fewer_rows_that_settle_nothing_differ_and_only_their_interval_contradicts(monkeypatch):
     """Rows left out widen the interval: only one that excludes the main result speaks against."""
 
     def read(low, high, check):
@@ -81,21 +81,20 @@ def test_fewer_rows_that_settle_nothing_are_no_word_against_the_result(monkeypat
             p, design="d", member="H1", part="sealed", main=result(2.0), alpha=0.05,
             main_conclusions={"k": "better_meaningful"}, runs={"r1": result(got.estimate)},
         )  # fmt: skip
-        return one.holds, one.why
+        assert one.holds is False and one.why is None
+        return contradicts(one.fork, one.holds, "inconclusive", (low, high), one.main, 2.0)
 
     only = {"restrict": {"column": "town", "op": "==", "value": "big"}}
-    assert read(-1, 4, only) == (None, TOO_FEW)
-    assert read(-3, 1, only) == (False, None)
-    assert read(-1, 4, {"adjust_for": "income"}) == (False, None)
+    assert not read(-1, 4, only) and read(-3, 1, only)
+    assert not read(-1, 4, {"adjust_for": "income"})
 
 
 def test_a_limit_and_the_unclear_columns_are_run_by_code_in_a_comparison():
-    known = N(column="age", before="yes", changed_by_exposure="no", changed_by_outcome="no")
-    unknown = N(column="dose", before="unknown", changed_by_exposure="no", changed_by_outcome="no")
     p = _protocol(**{"limit:one": None, "limit:all": None, "with_unclear_variables": None})
     p.adjust_for = ["age", "site"]
     p.data.limitations = [N(id="one", columns=["site"]), N(id="all", columns=["age", "site"])]
-    p.decisions = N(variables=[known, unknown])
+    p.decisions = N(variables=[], compared=[])
+    p.roles = {"age": "confounder", "dose": "unclear"}  # as locked, never worked out again
     one, every, unclear = variants(p)
     plan = {"adjust_for": ["age", "site"], "features": []}
     assert one.kind == "run" and plan_of(p, one, plan)["adjust_for"] == ["age"]

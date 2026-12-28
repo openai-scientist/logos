@@ -33,17 +33,22 @@ from logos_data.objects import (
     Verification,
 )
 from logos_data.params import INTEGRITY, Params, ParamsRefused, change_params, params_of
+from logos_data.reads import lineage
 from logos_dataset import charts, structured_text, worklist
 from logos_dataset import eda as eda_core
 from logos_dataset import handoff as handoff_core
 from logos_dataset import phases as data_phases
-from logos_dataset.cleaning import Cleaning, CleaningError
-from logos_dataset.context import UNKNOWN, context_of, correct_context, settle_context
+from logos_dataset.cleaning import OUTCOME_FREE, Cleaning, CleaningError
+from logos_dataset.context import (
+    UNKNOWN,
+    add_range_check,
+    context_of,
+    correct_context,
+    settle_context,
+)
 from logos_dataset.coverage import CATALOGUE
-from logos_dataset.decisions import drifting
 from logos_dataset.decisions import settle_metric as decide_metric
 from logos_dataset.dictionary import (
-    SEAL_MIXES_PERIODS,
     add_document,
     add_extract,
     confirm_role,
@@ -512,16 +517,8 @@ def _fill_context(record: WorkspaceRecord, by: str) -> dict[str, Any] | None:
     sheet, _ = _from_documents(record, before.datasheet, [])
     if sheet == before.datasheet:
         return None
-    return settle_data_context(
-        record,
-        by,
-        domain=before.domain,
-        certainty=before.certainty,
-        evidence=list(before.evidence),
-        alternatives=list(before.alternatives),
-        datasheet=dict(before.datasheet),
-        reason="a source document says how the rows were sampled or collected",
-    )
+    why = "a source document says how the rows were sampled or collected"
+    return settle_data_context(record, by, reason=why)
 
 
 def confirm(record: WorkspaceRecord, column: str, role: str, by: str) -> dict[str, Any]:
@@ -573,6 +570,47 @@ def run_of(record: WorkspaceRecord, run_id: str) -> dict[str, Any] | None:
     return None
 
 
+def add_finding(record: WorkspaceRecord, evidence_id: list[str], **asked: Any) -> dict[str, Any]:
+    made = cleaning(record).add_finding(evidence_id=[core_id(e) for e in evidence_id], **asked)
+    return dump(made)  # type: ignore[return-value]
+
+
+def judge(
+    record: WorkspaceRecord,
+    finding_id: str,
+    status: str,
+    reason: str,
+    evidence: list[dict[str, Any]],
+    by: str,
+) -> dict[str, Any]:
+    """What the agent says a finding is, from ``evidence`` it cites (``cite``). A run cited ended
+    ok on this data version without reading the outcome: such a one is no evidence for cleaning."""
+    work, finding = cleaning(record), core_id(finding_id)
+    refs = [str(e["ref"]) for e in evidence]
+    if read := [i for i in refs if work.reads_outcome(i)]:
+        raise CleaningError(
+            f"{', '.join(read)} read the outcome: it is no evidence for cleaning. {OUTCOME_FREE}"
+        )
+    if status == "false_alarm":
+        if not set(refs) - lineage(work.finding(finding), list(record.items(Finding))):
+            raise CleaningError(
+                "a finding does not show that it is itself mistaken: cite the run, or another "
+                "finding, that shows it"
+            )
+        return dump(work.reject_finding(finding, refs, reason, by, check_numbers=True))  # type: ignore[return-value]
+    if status == "kept":
+        work.keep_as_is(finding, reason, by)
+        return dump(work.finding(finding))  # type: ignore[return-value]
+    for run_id in [i for i in refs if i.startswith("run-")]:
+        work.check_evidence(run_id)
+    if status == "error":
+        sourced = any(e.get("quote") for e in evidence)
+        reason = f"{'sourced' if sourced else 'measured'}: {reason}"
+    elif refs == [finding]:
+        reason += " (judged from the finding alone)"
+    return dump(work.classify(finding, status, reason, by))  # type: ignore[arg-type,return-value]
+
+
 def classify(
     record: WorkspaceRecord, finding_id: str, status: str, reason: str, by: str
 ) -> dict[str, Any]:
@@ -612,6 +650,16 @@ def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
     made = work.propose_code(by=by, **asked)
     _revised(record, work, "added a step written as code")
     return {**_step(made), "effect": work.effect(made.id)}
+
+
+def not_counted(
+    record: WorkspaceRecord, step_id: str, findings: list[str], evidence: list[str]
+) -> list[str]:
+    """What was cited for the step and read the outcome, so it is no evidence for cleaning."""
+    work = cleaning(record)
+    kept = {*(made := work.step(step_id)).findings, *made.evidence}
+    return [i for i in [*findings, *evidence]
+            if core_id(i) not in kept and work.reads_outcome(core_id(i))]  # fmt: skip
 
 
 def code_rows(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
@@ -670,6 +718,22 @@ def reject(record: WorkspaceRecord, step_id: str, reviewer: str, reason: str) ->
     made = work.reject(step_id, reviewer, reason)
     _revised(record, work, f"rejected step {made.kind}")
     return _step(made)
+
+
+def refuse(record: WorkspaceRecord, any_id: str, reviewer: str, reason: str) -> None:
+    """A proposed step or new column refused by its id."""
+    if any(f["id"] == core_id(any_id) for f in features(record)):
+        reject_feature(record, any_id, reviewer, reason)
+    else:
+        reject(record, core_id(any_id), reviewer, reason)
+
+
+def undecided(record: WorkspaceRecord) -> list[str]:
+    """The steps and new columns that are proposed and wait for a decision."""
+    made = steps(record)
+    if _work_or_none(record) is not None:  # with no table read yet nothing can be proposed
+        made = [*made, *features(record)]
+    return [x["id"] for x in made if x.get("state") == "proposed"]
 
 
 def remove(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
@@ -916,7 +980,7 @@ async def _stale_in(
                 "summary": f"{plain.capital(plain.name(row.object_kind))} is out of date: {why}.",
                 "by": cause,
             },
-            actor_kind="user",
+            actor_kind="platform",
             actor_user_id=None,
             refs=[objects.ref(row.object_kind, row.object_id, row.version), cause],
             object_id=row.object_id,
@@ -929,6 +993,11 @@ async def _stale_in(
 
 # ---- the context of the data -------------------------------------------------------------
 
+CONTEXT_PARTS = (
+    "domain", "evidence", "certainty", "alternatives", "datasheet", "unknowns", "history",
+    "history_evidence", "prior_processing", "understanding", "compares",
+)  # fmt: skip
+
 
 def data_context(record: WorkspaceRecord) -> dict[str, Any] | None:
     """The latest version of the context of the data, or None."""
@@ -936,24 +1005,23 @@ def data_context(record: WorkspaceRecord) -> dict[str, Any] | None:
 
 
 def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
-    """The agent settles the context. ``replaced``: the core id of the version before, whose
+    """The agent settles the context; a part not given stays as the version before has it, topic by
+    topic of the understanding. ``replaced``: the core id of the version before, whose
     dependents ``mark_stale_after_context`` marks stale."""
     before = context_of(record)
-    evidence = [
-        {**e, "ref": core_id(str(e.get("ref") or ""))} for e in asked.pop("evidence", []) or []
-    ]
-    sheet = asked.pop("datasheet", None) or {}
-
-    def ids(items):
-        return [{**e, "ref": core_id(str(e.get("ref") or ""))} for e in items or []]
-
-    asked["history_evidence"] = ids(asked.get("history_evidence"))
-    asked["prior_processing"] = [
-        {**p, "evidence": ids(p.get("evidence"))} for p in asked.get("prior_processing") or []
-    ]
-    asked["understanding"] = [
-        {**t, "evidence": ids(t.get("evidence"))} for t in asked.get("understanding") or []
-    ]
+    kept = {} if before is None else {k: getattr(before, k) for k in CONTEXT_PARTS}
+    asked = {**kept, **asked}
+    asked["datasheet"] = {**kept.get("datasheet", {}), **asked.get("datasheet", {})}
+    topics = (
+        {t["topic"]: t for t in [*kept.get("understanding", []), *asked["understanding"]]}
+        if "understanding" in asked
+        else {}
+    )
+    asked["understanding"] = list(topics.values())
+    asked.setdefault("domain", "")
+    asked.setdefault("certainty", "uncertain" if asked.get("unknowns") else "settled")
+    evidence = asked.pop("evidence", None) or []
+    sheet = asked.pop("datasheet")
     if evidence:  # a context without evidence of its own is still refused
         sheet, evidence = _from_documents(record, sheet, evidence)
     made = settle_context(record, evidence=evidence, datasheet=sheet, by=by, **asked)
@@ -981,9 +1049,32 @@ async def mark_stale_after_context(
         await objects._mark_stale(db, workspace.project_id, [(old, 1)], cause)
 
 
-def label_issues(record: WorkspaceRecord) -> dict[str, Any]:
-    found = cleaning(record).find_label_issues()
-    return dump(found.finding)  # type: ignore[return-value]
+def label_issues(record: WorkspaceRecord) -> tuple[dict[str, Any], list[Any]]:
+    """The finding, and the keys of the rows whose label is doubted."""
+    work = cleaning(record)
+    found = work.find_label_issues()
+    return dump(found.finding), work.frame.index[found.positions].tolist()  # type: ignore[return-value]
+
+
+def outcome_range(record: WorkspaceRecord, low: float | None, high: float | None) -> dict[str, Any]:
+    """The outcome with its smallest and largest value on the rows open for exploration, where the
+    checks measured them."""
+    work = cleaning(record)
+    if work.outcome is None:
+        raise CleaningError("no outcome is declared: declare it first (data_declare_outcome)")
+    found = worklist.outcome_range(work)
+    if found is None and low is None and high is None:
+        raise CleaningError(
+            f"the checks measured no range of {work.outcome}: it is no number, or they wait for "
+            "the seal (data_seal)"
+        )
+    return found or {"column": work.outcome}
+
+
+def add_range(record: WorkspaceRecord, **asked: Any) -> dict[str, Any]:
+    """The values outside a valid range of a column, as a finding (``context.add_range_check``)."""
+    asked["evidence"] = [core_id(e) for e in asked["evidence"]]
+    return dump(add_range_check(cleaning(record), **asked))  # type: ignore[return-value]
 
 
 # ---- the picture story and the gate of the outcome --------------------------------------
@@ -1012,7 +1103,10 @@ def outcome(
     recorded before the chart is built."""
     work, prof = _profiled(record)
     if work.outcome is None:
-        raise CleaningError("no outcome is declared: run the checks with an outcome")
+        raise CleaningError(
+            "no outcome is declared yet: name the column the study wants to explain or predict "
+            "(data_declare_outcome)"
+        )
     gate = SealGate(work.frame, work.seal, record, allow_unsealed=allow_unsealed)
     if (gate.seal is not None or allow_unsealed) and expected:
         shown = eda_core.outcome_columns(prof.view, work.p)
@@ -1041,7 +1135,7 @@ def chart(record: WorkspaceRecord, run_id: str, spec: dict[str, Any]) -> dict[st
     if run.reads_outcome or cleaning(record).reads_outcome(run.id):
         raise CleaningError(
             "this run read the outcome: a chart of the outcome goes through the prediction "
-            "and the gate (data_outcome_chart)"
+            "and the gate (data_look_at_outcome)"
         )
     broken = charts.honesty(spec) + charts.schema_errors(spec)
     if broken:
@@ -1145,13 +1239,25 @@ def contract_content(contract: Any) -> Any:
     return contract
 
 
-def readiness_of(record: WorkspaceRecord) -> dict[str, Any] | None:
-    """The levels the clean version reaches (``handoff``); None while the core holds no data
-    version yet."""
+def readiness_of(
+    record: WorkspaceRecord,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """The levels the clean version reaches and the limitations it is handed on with
+    (``handoff``), as a label states them; none while the core holds no data version yet."""
     work = _work_or_none(record)
     if work is None:
-        return None
-    return handoff_core.readiness(work, work.head(), purpose_of(record))
+        return None, []
+    ready = handoff_core.readiness(work, work.head(), purpose_of(record))
+    about = {x.id: [f for f in x.based_on if f.startswith("finding-")] for x in work.limitations()}
+    return ready, [
+        {
+            "code": "recorded_limitation",
+            "text": x["text"],
+            "limitations": [x["id"]],
+            **({"findings": found} if (found := about.get(x["id"])) else {}),
+        }
+        for x in handoff_core.handed_limitations(work, work.head(), ready, gated=True)
+    ]
 
 
 def purpose_of(record: WorkspaceRecord) -> str:
@@ -1486,7 +1592,7 @@ def check_pattern(
             f"{refused}. df holds no {', '.join(withheld)}: it is kept out of this check. For a "
             "pattern about the outcome run your own permutation test (data_load_outcome, then "
             'exec_command), print {"tests": [{"p_value": ...}]} as the last line, and record the '
-            "pattern with that run (data_add_pattern)",
+            "pattern with that run (data_pattern)",
         ) from refused
     judged = mining.judged(numbers.reset_index(drop=True), larger, settings.exceed)
     if not judged:
@@ -1507,30 +1613,6 @@ def check_pattern(
         },
     )
     return {"run": run.id, "rows": min(len(table), settings.sample), "numbers": judged}
-
-
-def seal_knowing(
-    record: WorkspaceRecord, method: str, fraction: float | None, columns: list[str], why: str
-) -> dict[str, Any]:
-    """The agent's seal: when columns change along the file, a seal that does not keep the order
-    needs ``why``, and leaves the limitation that the rows kept aside mix periods."""
-    drift = drifting(_prepare_seal(record))
-    out_of_order = bool(drift) and method in ("random", "by_group")
-    if out_of_order and not why.strip():
-        raise CleaningError(
-            f"{len(drift)} columns change along the file ({', '.join(drift[:6])}): its rows may "
-            "follow time. Read the documents for the order of the rows; then seal by "
-            "tail_by_order (no column: the file's order) or by_time, or give why this seal is "
-            "right. A seal is kept once the outcome was read on its rows"
-        )
-    done = seal(record, method, fraction, columns)
-    if out_of_order:
-        cleaning(record).add_limitation(
-            SEAL_MIXES_PERIODS,
-            f"a {method} seal over rows that change along the file: the rows kept aside mix the "
-            f"periods, so they do not confirm what holds later in time ({why.strip()})",
-        )
-    return done
 
 
 def settle_metric(

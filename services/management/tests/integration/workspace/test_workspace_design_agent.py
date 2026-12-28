@@ -1,11 +1,13 @@
 """Design phase progress exposed by the Workspace API."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 from agents.testing import assistant_message, function_call
+from logos_agent import Refused
 from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
 from logos_design.check import plan_hash
@@ -13,7 +15,8 @@ from logos_design.critique import PROMISE, checklist, resolve
 from logos_design.lifecycle import lock_hash
 
 from management.workspace import objects, turns
-from management.workspace.design import decision, initiative, researcher, service
+from management.workspace.design import decision, initiative, researcher, service, toolkit
+from management.workspace.design.run import design_jobs
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.phases import going_on
 from management.workspace.record import CORE, append_record, study_reads, study_writes
@@ -68,36 +71,28 @@ async def _draft(harness, s, ws, **question):
         return made.object_id
 
 
-async def test_the_smallest_difference_is_set_only_by_its_own_tool(harness):
+async def test_what_fits_is_kept_and_what_does_not_is_named(harness):
+    """One bad field lost the whole call."""
     async with harness.client() as client:
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None
         ws = await workspace(client, s, kind="design")
         design = await _draft(harness, s, ws)
         session = await agent_session(client, s, ws["id"])
-        await _say(
-            harness,
-            client,
-            s,
-            ws,
-            session,
-            function_call(
-                "design_decide",
-                {
-                    "design_id": design,
-                    "field": "sesoi",
-                    "value_json": "0.02",
-                    "why_text": "A two-point gain matters.",
-                    "refs": [],
-                },
-                call_id="sesoi",
-            ),
-        )
+        await _say(harness, client, s, ws, session, function_call(
+            "design_decide", {"why_text": "It fits.", "fields": [
+                {"field": "primary_metric", "value_json": '"roc_auc"'},
+                {"field": "horizon", "value_json": '"soon"'},
+                {"field": "statement", "value_json": '"I will conclude from the ROC AUC."'},
+            ]}, call_id="many"))  # fmt: skip
         records_ = await records(harness, ws["id"])
-    assert "Current phase: 1 of 6" in s.model.calls[0].system_instructions
-    assert _finished(records_)["sesoi"]["status"] == "refused"
-    assert "the SESOI is set with design_propose_sesoi" in str(s.model.last_call.input)
-    assert not any(r.kind == "approval.requested" for r in records_)
+        async with study_reads(harness.app.state, UUID(ws["id"])) as db:
+            made = await service.design_of(db, UUID(ws["id"]), design)
+    done = _finished(records_)["many"]
+    assert done["status"] == "ran", done
+    assert "not_set" in done["sent_text"] and "horizon takes" in done["sent_text"]
+    assert made.decisions.primary_metric == "roc_auc"
+    assert made.statement == "I will conclude from the ROC AUC."
 
 
 async def test_decision_shows_impact_then_writes_after_approval(harness):
@@ -109,7 +104,10 @@ async def test_decision_shows_impact_then_writes_after_approval(harness):
         session = await agent_session(client, s, ws["id"])
         await _say(harness, client, s, ws, session, function_call(
             "design_decide",
-            {"design_id": design, "field": "population", "value_json": '"Eligible adults"',
+            {"design_id": design,
+             "fields": [{"field": "population", "value_json": '"Eligible adults"'},
+                        {"field": "primary_metric", "value_json": '"roc_auc"'},
+                        {"field": "sesoi", "value_json": "0.02"}],
              "why_text": "This cohort is the hypothesis population.", "refs": []},
             call_id="approve_design",
         ))  # fmt: skip
@@ -119,9 +117,14 @@ async def test_decision_shows_impact_then_writes_after_approval(harness):
         assert not any(r.kind == "design.decided" and r.actor_kind == "agent" for r in before)
         await _approve(harness, client, s, ws, session, "approve_design")
         after = await records(harness, ws["id"])
-    (event,) = [r for r in after if r.kind == "design.decided" and r.actor_kind == "agent"]
-    assert event.payload["decisions"]["population"] == "Eligible adults"
-    assert event.payload["approved_by"] == s.session["user"]["id"]
+        async with study_reads(harness.app.state, UUID(ws["id"])) as db:
+            made = await service.design_of(db, UUID(ws["id"]), design)
+    by = {r.payload["field"]: r.payload["approved_by"] for r in after
+          if r.kind == "design.decided" and r.actor_kind == "agent"}  # fmt: skip
+    # the card showed the population alone: the rest of the call stays the assistant's
+    assert by == {"population": s.session["user"]["id"], "primary_metric": None, "sesoi": None}
+    assert made.accepted == ["population"] and "primary_metric" in made.alone
+    assert made.decisions.population == "Eligible adults"
     assert _finished(after)["approve_design"]["status"] == "ran"
 
 
@@ -129,8 +132,8 @@ async def test_a_value_the_researcher_approved_is_not_asked_again_for_a_new_reas
     def decide(value, why, call_id):
         return function_call(
             "design_decide",
-            {"design_id": design, "field": "population", "value_json": value, "why_text": why,
-             "refs": []},
+            {"design_id": design, "why_text": why, "refs": [],
+             "fields": [{"field": "population", "value_json": value}]},
             call_id=call_id,
         )  # fmt: skip
 
@@ -199,7 +202,8 @@ async def test_a_method_choice_runs_at_once_and_is_recorded_as_the_assistants(ha
         session = await agent_session(client, s, ws["id"])
         await _say(harness, client, s, ws, session, function_call(
             "design_decide",
-            {"design_id": design, "field": "primary_metric", "value_json": '"roc_auc"',
+            {"design_id": design,
+             "fields": [{"field": "primary_metric", "value_json": '"roc_auc"'}],
              "why_text": "Both classes matter.", "refs": []},
             call_id="metric",
         ))  # fmt: skip
@@ -235,7 +239,7 @@ async def test_a_move_made_alone_keeps_what_it_left_open(harness):
                    if c["minimum"] and not c["met"]]  # fmt: skip
         await _say(harness, client, s, ws, session, function_call(
             "design_decide",
-            {"design_id": design, "field": "sesoi_basis", "value_json": '"practical"',
+            {"design_id": design, "fields": [{"field": "sesoi_basis", "value_json": '"practical"'}],
              "why_text": "It is what a user would notice.", "refs": []},
             call_id="basis",
         ), function_call(
@@ -280,7 +284,7 @@ async def test_a_margin_the_assistant_sets_is_its_own_and_says_it_is_not_the_que
         await _in_decision(harness, s, ws)
         await _say(
             harness, client, s, ws, session,
-            function_call("design_propose_sesoi", {"design_id": design, "value": 0.03,
+            function_call("design_decide", {"fields": [{"field": "sesoi", "value_json": "0.03"}],
                           "why_text": "Two points change the choice."}, call_id="margin"),
         )  # fmt: skip
         await _approve(harness, client, s, ws, session, "margin")
@@ -316,15 +320,14 @@ async def test_a_level_approved_on_its_card_is_settled_and_a_bad_question_says_w
         await _in_decision(harness, s, ws)
         await _say(harness, client, s, ws, session, function_call("ask_researcher", {
             "stop": "level", "subject": design, "kind": "value", "question": "Which one?",
-            "context": {"seen": "The sealed rows cannot be used.", "refs": [design]},
+            "context": {"seen": "The sealed rows cannot be used."},
             "options": [
                 {"label": "A first answer", "consequence": "A lead.", "recommended": True},
                 {"label": "Wait", "consequence": "Later.", "recommended": False},
             ],
-            "explanation": "It changes what the answer is worth.",
         }, call_id="bad"))  # fmt: skip
         told = _finished(await records(harness, ws["id"]))["bad"]
-        assert "its reads_as, exploration or confirmation" in told["refusal"]
+        assert "reads_as exploration or confirmation" in told["refusal"]
         async with study_writes(harness.app.state, UUID(ws["id"])) as db:
             made = await service.design_of(db, UUID(ws["id"]), design)
             decisions = made.decisions.model_dump(mode="json") | {"level": "confirmation"}
@@ -334,7 +337,7 @@ async def test_a_level_approved_on_its_card_is_settled_and_a_bad_question_says_w
                 actor_user_id=UUID(s.session["user"]["id"]),
             )  # fmt: skip
         await _say(harness, client, s, ws, session, function_call("design_decide", {
-            "design_id": design, "field": "level", "value_json": '"exploration"',
+            "design_id": design, "fields": [{"field": "level", "value_json": '"exploration"'}],
             "why_text": "They want a first answer.", "refs": [],
         }, call_id="card"))  # fmt: skip
         await _approve(harness, client, s, ws, session, "card")
@@ -357,14 +360,13 @@ async def test_the_level_a_researcher_chose_is_not_asked_of_them_again(harness):
             function_call("ask_researcher", {
                 "stop": "level", "subject": design, "kind": "value",
                 "question": "May this plan explore only?",
-                "context": {"seen": "The sealed rows cannot be used.", "refs": [design]},
+                "context": {"seen": "The sealed rows cannot be used."},
                 "options": [
                     {"label": label, "consequence": "A lead.", "recommended": True,
                      "reads_as": "exploration"},
                     {"label": "Keep the confirmation", "consequence": "Wait.",
                      "recommended": False, "reads_as": "confirmation"},
                 ],
-                "explanation": "It changes what the answer is worth.",
             }, call_id="level"),
         )  # fmt: skip
         response = await client.post(
@@ -393,7 +395,7 @@ async def test_researcher_supplies_sesoi_through_a_named_stop(harness):
             "subject": design,
             "question": "What gain matters?",
             "kind": "value",
-            "context": {"seen": "Two methods will be compared.", "refs": [design]},
+            "context": {"seen": "Two methods will be compared."},
             "options": [
                 {
                     "label": "3 points",
@@ -403,13 +405,13 @@ async def test_researcher_supplies_sesoi_through_a_named_stop(harness):
                     "amount": 0.03,
                 },
                 {
-                    "label": "You choose",
-                    "reads_as": "delegated",
-                    "consequence": "Consider a proposed margin.",
+                    "label": "5 points",
+                    "reads_as": "amount",
+                    "amount": 0.05,
+                    "consequence": "Fewer gains count.",
                     "recommended": False,
                 },
             ],
-            "explanation": "The minimum gain is your research decision.",
         }
         await _say(
             harness,
@@ -427,11 +429,6 @@ async def test_researcher_supplies_sesoi_through_a_named_stop(harness):
         )  # fmt: skip
         assert response.status_code == 202, response.text
         await settle(harness)
-        await _say(
-            harness, client, s, ws, session,
-            function_call("ask_researcher", {**payload, "question": "What difference counts?"},
-                          call_id="repeat_sesoi"),
-        )  # fmt: skip
         journal = await records(harness, ws["id"])
     answers = [r for r in journal if r.kind == "design.researcher_answered"]
     finished = _finished(journal)
@@ -444,7 +441,6 @@ async def test_researcher_supplies_sesoi_through_a_named_stop(harness):
     cards = {r.payload["call_id"]: r.payload for r in journal if r.kind == "approval.requested"}
     assert cards.keys() == {"ask_sesoi"}
     assert cards["ask_sesoi"]["arguments"]["stop"] == "sesoi"
-    assert _finished(journal)["repeat_sesoi"]["status"] == "refused"
 
 
 async def test_a_card_for_a_confirmation_the_data_cannot_give_says_so_and_does_not_push_it(
@@ -473,7 +469,7 @@ async def test_a_card_for_a_confirmation_the_data_cannot_give_says_so_and_does_n
                 actor_user_id=UUID(s.session["user"]["id"]),
             )  # fmt: skip
         await _say(harness, client, s, ws, session, function_call("design_decide", {
-            "design_id": design, "field": "level", "value_json": '"confirmation"',
+            "design_id": design, "fields": [{"field": "level", "value_json": '"confirmation"'}],
             "why_text": "asked", "refs": [],
         }, call_id="up"))  # fmt: skip
         (asked,) = [r for r in await records(harness, ws["id"]) if r.kind == "approval.requested"]
@@ -483,21 +479,15 @@ async def test_a_card_for_a_confirmation_the_data_cannot_give_says_so_and_does_n
     assert change["to"].startswith("Explore") and "No unseen rows exist" in change["to"]
 
 
-@pytest.mark.parametrize(
-    ("words", "reading", "sesoi", "theirs"),
-    [("Tôi không biết", {"reads_as": "unknown"}, None, True),
-     ("khoảng 0,1 điểm", {"reads_as": "amount", "amount": 0.1}, 0.1, True),
-     ("vừa phải thôi", {"reads_as": "amount", "amount": 0.2}, 0.2, False)],
-)  # fmt: skip
-async def test_an_answer_in_any_language_is_read_by_the_assistant_and_kept_as_said(
-    harness, words, reading, sesoi, theirs
-):
-    """Vietnamese answers were refused and asked again: code read English words only."""
+async def test_an_amount_read_from_free_words_stays_the_assistants_reading(harness):
+    """The number the assistant read from an answer was saved as the researcher's."""
     async with harness.client() as client:
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None
         ws = await workspace(client, s, kind="design")
-        design = await _draft(harness, s, ws)
+        words = "khoảng một phần mười điểm"
+        design = await _draft(harness, s, ws, hypothesis={"asked": {"level": "exploratory"}})
+        await _size_is_open(harness, s, ws, design)
         session = await agent_session(client, s, ws["id"])
         await _in_decision(harness, s, ws)
         question = "Tăng bao nhiêu thì đáng?"
@@ -505,14 +495,13 @@ async def test_an_answer_in_any_language_is_read_by_the_assistant_and_kept_as_sa
             harness, client, s, ws, session,
             function_call("ask_researcher", {
                 "stop": "sesoi", "subject": design, "kind": "value", "question": question,
-                "context": {"seen": "Điểm trên thang 10.", "refs": [design]},
+                "context": {"seen": "Điểm trên thang 10."},
                 "options": [
                     {"label": "0,1 điểm", "consequence": "Đáng.", "recommended": True,
                      "reads_as": "amount", "amount": 0.1},
-                    {"label": "Bạn chọn giúp tôi", "consequence": "Máy chọn.",
-                     "recommended": False, "reads_as": "delegated"},
+                    {"label": "0,5 điểm", "consequence": "Ít khi đạt.", "recommended": False,
+                     "reads_as": "amount", "amount": 0.5},
                 ],
-                "explanation": "Chỉ bạn biết điều gì đáng làm.",
             }, call_id="size"),
         )  # fmt: skip
         response = await client.post(
@@ -523,16 +512,28 @@ async def test_an_answer_in_any_language_is_read_by_the_assistant_and_kept_as_sa
         )  # fmt: skip
         assert response.status_code == 202, response.text
         await settle(harness)
-        await _say(harness, client, s, ws, session, function_call("design_record_answer", {
-            "question": question, "stop": "sesoi", "subject": design, **reading,
-        }, call_id="read"))  # fmt: skip
+
+        def read(amount, call_id):
+            return function_call("design_decide", {
+                "design_id": design, "why_text": f"Their answer: {words}",
+                "fields": [{"field": "sesoi", "value_json": amount}],
+            }, call_id=call_id)  # fmt: skip
+
+        old = {"question": question, "stop": "sesoi", "subject": design, "reads_as": "amount",
+               "amount": 0.1}  # fmt: skip
+        await _say(
+            harness, client, s, ws, session,
+            function_call("design_record_answer", old, call_id="old"),
+            read("0.1", "first"), read("0.5", "second"),
+        )  # fmt: skip
         journal = await records(harness, ws["id"])
-        assert [_finished(journal)[c]["status"] for c in ("size", "read")] == ["ran", "ran"]
-        (kept,) = [r for r in journal if r.kind == "design.researcher_answered"]
-        assert (kept.payload["answer"], kept.payload["reads_as"]) == (words, reading["reads_as"])
         async with study_reads(harness.app.state, UUID(ws["id"])) as db:
             made = await service.design_of(db, UUID(ws["id"]), design)
-        assert made.decisions.sesoi == sesoi and ("sesoi" not in made.alone) is theirs
+    assert _finished(journal)["size"]["status"] == "ran"
+    assert not [r for r in journal if r.kind == "design.researcher_answered"]
+    # another amount from the same answer is put to them on a card
+    assert made.decisions.sesoi == 0.1 and "sesoi" in made.alone and not made.accepted
+    assert [r.payload["call_id"] for r in journal if r.kind == "approval.requested"][-1] == "second"
 
 
 @pytest.mark.parametrize("own_words", [False, True])
@@ -545,7 +546,7 @@ async def test_a_person_who_said_to_wait_is_not_followed_by_a_turn_of_the_platfo
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None
         ws = await workspace(client, s, kind="design")
-        design = await _draft(harness, s, ws)
+        await _draft(harness, s, ws)
         session = await agent_session(client, s, ws["id"])
         await _in_decision(harness, s, ws)
         question, label = "Do we go on without the ages?", "Đợi tôi hỏi lại"
@@ -556,13 +557,12 @@ async def test_a_person_who_said_to_wait_is_not_followed_by_a_turn_of_the_platfo
         assert not initiative._waits_for_the_lock(held)
         await _say(harness, client, s, ws, session, function_call("ask_researcher", {
             "question": question, "kind": "value",
-            "context": {"seen": "A column is missing.", "refs": [design]},
+            "context": {"seen": "A column is missing."},
             "options": [
                 {"label": "Go on", "consequence": "A limitation.", "recommended": True},
                 {"label": label, "consequence": "Nothing runs.", "recommended": False,
                  "reads_as": "wait"},
             ],
-            "explanation": "Only you know.",
         }, call_id="card"), *after)  # fmt: skip
         s.model.extend([[assistant_message("I wait.")]] * 6)
         answer = {"response": "answer", "answer": "Khoan đã"} if own_words else {
@@ -584,18 +584,30 @@ async def test_a_person_who_said_to_wait_is_not_followed_by_a_turn_of_the_platfo
     assert [r for r in journal if r.kind == initiative.ASKED and r.seq > kept.seq] == []
 
 
-async def _rehearsal_fails(harness, workspace_id, user_id, design):
-    """One the person started, on the plan as it stands."""
+async def _size_is_open(harness, s, ws, design):
+    async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+        made = await service.design_of(db, UUID(ws["id"]), design)
+        no = {"sesoi": None, "sesoi_basis": None, "sesoi_source": None}
+        await append_record(
+            db, UUID(ws["id"]), kind="design.decided", object_id=design,
+            object_kind=service.KIND, actor_kind="user",
+            actor_user_id=UUID(s.session["user"]["id"]),
+            payload={"decisions": made.decisions.model_dump(mode="json") | no},
+        )  # fmt: skip
+
+
+async def _rehearsal_fails(harness, workspace_id, user_id, design, by="user"):
+    """One ``by`` started, on the plan as it stands."""
     async with study_writes(harness.app.state, workspace_id) as db:
         plan = service.filled(await service.design_of(db, workspace_id, design)).protocol
         code = plan.run_function_sha256
         await append_record(
-            db, workspace_id, kind=service.DRY_RUN, actor_kind="user", actor_user_id=user_id,
+            db, workspace_id, kind=service.DRY_RUN, actor_kind=by, actor_user_id=user_id,
             object_id=design, object_kind=service.KIND,
             payload={"dry_run": {"plan_hash": plan_hash(plan, code), "status": "failed",
                                  "rows": 800, "run_function_sha256": code}},
         )  # fmt: skip
-    initiative.rehearsal_failed(harness.app.state, workspace_id, user_id, design)
+    initiative.turn_ended(harness.app.state, workspace_id, user_id)
     await _quiet(harness)
 
 
@@ -641,6 +653,96 @@ async def test_a_failed_rehearsal_waits_for_the_open_card_and_leaves_the_wait_st
         await turn(harness, client, s, ws["id"], session["id"], "What is a p value?")
         await _quiet(harness)
         assert len(await begun()) == 2
+
+
+async def test_the_plan_shows_what_was_asked_for_and_is_not_answered_as_a_limit(harness):
+    """The one who approves the plan did not see it."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws)
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            await append_record(
+                db, UUID(ws["id"]), kind="design.request", actor_kind="agent",
+                actor_user_id=UUID(s.session["user"]["id"]),
+                payload={"request_id": "r1", "what": "When was the income measured?"},
+            )  # fmt: skip
+        got = await client.get(f"{s.base}/{ws['id']}/design/designs/{design}")
+    assert got.status_code == 200, got.text
+    view = got.json()["data"]
+    assert any(x.endswith("When was the income measured?") for x in view["limits"]), got.text
+    assert "When was the income measured?" in str(view["brief"])
+
+
+async def test_a_rehearsal_that_still_fails_after_two_repairs_is_told_not_repaired_again(harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws)
+        at, user = UUID(ws["id"]), UUID(s.session["user"]["id"])
+        session = await agent_session(client, s, ws["id"])
+        s.model.extend([[assistant_message("Mended.")]] * 12)
+
+        async def mends():
+            return [r for r in await records(harness, ws["id"])
+                    if r.kind == initiative.ASKED and r.payload.get("mends")]  # fmt: skip
+
+        for _ in range(4):
+            await _rehearsal_fails(harness, at, user, design, by="platform")
+        assert len(await mends()) == 2
+        async with study_reads(harness.app.state, at) as db:
+            told = await initiative.stands(harness.app.state, db, await db.get(Workspace, at))
+        assert told.on == "you" and "still fails after 2 repairs" in told.what
+        await turn(harness, client, s, ws["id"], session["id"], "Try the simple one.")
+        await _quiet(harness)
+        assert len(await mends()) == 3  # they spoke: it goes on
+
+
+async def test_the_platform_rehearses_a_ready_plan_and_asks_to_go_on_only_when_something_moved(
+    harness, monkeypatch
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws)
+        at, user = UUID(ws["id"]), UUID(s.session["user"]["id"])
+        await agent_session(client, s, ws["id"])
+        s.model.extend([[assistant_message("Nothing more to do.")]] * 8)
+
+        async def held(kind):
+            return [r for r in await records(harness, ws["id"]) if r.kind == kind]
+
+        await initiative.entered(harness.app.state, at, user, "robustness")
+        assert await held(service.DRY_RUN_STARTED) == []
+        await initiative.entered(harness.app.state, at, user, "dry_run")
+        (started,) = await held(service.DRY_RUN_STARTED)
+        assert (started.actor_kind, started.object_id) == ("platform", design)
+
+        async def none_to_rehearse(*_):
+            return False
+
+        monkeypatch.setattr(initiative, "_rehearse", none_to_rehearse)
+        await design_jobs(harness.app.state).settle()
+        await _quiet(harness)
+
+        async def moved(reads_as):
+            async with study_writes(harness.app.state, at) as db:
+                await append_record(
+                    db, at, kind=service.SIZE_ANSWERED, actor_kind="user", actor_user_id=user,
+                    object_id=design, object_kind=service.KIND,
+                    payload={"stop": "sesoi", "answer": "x", "reads_as": reads_as, "summary": "x"},
+                )  # fmt: skip
+            for _ in range(2):  # the second time nothing moved since the first
+                initiative.turn_ended(harness.app.state, at, user)
+                await _quiet(harness)
+            return len(await held(initiative.ASKED))
+
+        # the readings older studies hold are still read
+        first = await moved("unknown")
+        assert await moved("delegated") == first + 1
 
 
 async def test_a_question_to_the_tutor_does_not_take_back_a_no(harness):
@@ -720,27 +822,25 @@ async def test_a_failed_rehearsal_closes_nothing_but_the_lock(harness):
                 "to": "lock", "summary": "Three rehearsals failed.",
                 "open_reasons": [{"key": "dry_run", "why": "the smote arm does not run"}],
             }, call_id="move"),
-            function_call("design_use_newer_data", {"design_id": design}, call_id="data"),
             function_call("design_decide", {"design_id": design, "why_text": "It fits.", "fields": [
                 {"field": "primary_metric", "value_json": '"roc_auc"'},
                 {"field": "missing_mechanism", "value_json": '"mar"', "why_text": "Seen by age."},
             ]}, call_id="both"),
             function_call("ask_researcher", {
                 "question": "Was the income written down before the call?", "kind": "fact",
-                "context": {"seen": "The file does not say when it was written.", "refs": [design]},
+                "context": {"seen": "The file does not say when it was written."},
                 "options": [
                     {"label": "Before the call", "consequence": "It stays in the comparison.",
                      "recommended": True},
                     {"label": "After the call", "consequence": "It is left out.",
                      "recommended": False},
                 ],
-                "explanation": "A value written later could hold the answer.",
             }, call_id="fact"),
         )  # fmt: skip
         journal = await records(harness, ws["id"])
         page = (await client.get(f"{s.base}/{ws['id']}/design/designs/{design}")).json()["data"]
     done = _finished(journal)
-    for call in ("move", "data", "both"):
+    for call in ("move", "both"):
         assert done[call]["status"] == "ran", done[call]
     assert [r.payload["call_id"] for r in journal if r.kind == "approval.requested"] == ["fact"]
     fields = {r.payload["field"]: r.payload["why"] for r in journal
@@ -851,9 +951,10 @@ async def _lock(harness, s, ws, design):
 
 
 @pytest.mark.parametrize("tool, arguments", [
-    ("design_decide", {"field": "primary_metric", "value_json": '"roc_auc"',
+    ("design_decide", {"fields": [{"field": "primary_metric", "value_json": '"roc_auc"'}],
                        "why_text": "Both classes matter.", "refs": []}),
-    ("design_propose_sesoi", {"value": 0.02, "why_text": "The team acts on two points."}),
+    ("design_decide", {"fields": [{"field": "sesoi", "value_json": "0.02"}],
+                       "why_text": "The team acts on two points."}),
     ("design_own_method", {"id": "forest", "kind": "model", "label": "Forest of trees",
                            "learns": True, "why_text": "It bends where a line cannot.",
                            "code": "", "columns": [], "refs": []}),
@@ -900,3 +1001,42 @@ async def test_an_accepted_change_of_a_locked_plan_opens_its_new_version_once(ha
         (1, "draft"), (2, "committed"), (3, "draft"),
     ]  # fmt: skip
     assert now.answers[PROMISE]["reason"] == "The researcher chose: Yes, once more."
+
+
+ESTIMATE = "def estimate(rows, y, group, adjust_for):\n    return 0.0, 1.0, None\n"
+
+
+async def test_a_method_leaves_the_plan_only_when_it_is_taken_out(harness):
+    """Its code left empty deleted it."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws, question_type="compare_groups")
+        context = SimpleNamespace(
+            app_state=harness.app.state, workspace_id=UUID(ws["id"]), session_id=None,
+            study_id=UUID(s.project["id"]), user_id=UUID(s.session["user"]["id"]),
+            role="assistant", model="test",
+        )  # fmt: skip
+        write = {t.name: t.fn for t in toolkit.design_toolkit(context)}["design_own_method"]
+
+        async def own(id, kind="estimator", label="Pairs", **more):
+            told = await write(kind=kind, id=id, label=label, learns=False, why_text="It fits.",
+                               refs=[], design_id=design, **more)  # fmt: skip
+            async with study_reads(harness.app.state, UUID(ws["id"])) as db:
+                made = await service.design_of(db, UUID(ws["id"]), design)
+            return json.loads(told.data["design"]), {m.id: m for m in made.decisions.own_methods}
+
+        with pytest.raises(Refused, match="Define estimate"):
+            await own("pairs")
+        await own("pairs", code=ESTIMATE, columns=["income"])
+        _, held = await own("pairs", label="Matched pairs")
+        assert (held["pairs"].label, held["pairs"].code) == ("Matched pairs", ESTIMATE)
+        assert held["pairs"].columns == ["income"]
+        _, held = await own("trimmed", code=ESTIMATE, beside=True)
+        assert set(held) == {"pairs", "trimmed"}
+        _, held = await own("blocks", code=ESTIMATE)
+        assert set(held) == {"trimmed", "blocks"}
+        with pytest.raises(Refused, match="no method pairs"):
+            await own("pairs", remove=True)
+        told, held = await own("trimmed", remove=True)
+        assert told["removed"] == "own:trimmed" and set(held) == {"blocks"}

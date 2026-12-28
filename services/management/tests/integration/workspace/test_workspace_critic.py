@@ -4,6 +4,7 @@ evidence of both sides, replayed; nobody right by default; the verification done
 critique ran (or could not, for want of an independent model), and again not once a new revision
 makes it stale. The models are scripted; the replay is too, except where Docker runs it."""
 
+import inspect
 import json
 from uuid import UUID
 
@@ -24,7 +25,6 @@ from management.workspace import objects
 from management.workspace.data import critic as critic_module
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.lifecycle import recipe_id
 from management.workspace.exposure import OPEN
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, core_id, object_id, study_writes
@@ -35,12 +35,15 @@ from tests.integration.workspace.helpers import (
     add_step,
     agent_session,
     approve_step,
+    at_phase,
     intake_of,
     latest_revision,
     open_data,
     phases_url,
+    propose,
     records,
     study,
+    to_missing,
     turn,
     verify,
     workspace,
@@ -171,22 +174,19 @@ async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_fi
         before = len(await _entries(harness, s.project["id"]))
         blind = [
             [function_call("critic_note", {
-                "name": "ma-dac-biet", "columns": ["pdays"], "evidence": [end_code],
+                "name": "ma-dac-biet", "columns": ["pdays"],
+                "evidence": [end_code, own.removeprefix("run-")],
                 "reason": "pdays uses a special code", "treatment": "turn the code into missing"},
                 call_id="b4")],
             {"output": [assistant_message("Blind analysis done.")], "usage": usage(20, 5)},
         ]  # fmt: skip
         compare = [
-            [function_call("critic_assistant_work", {}, call_id="c1")],
             [function_call("critic_disagree", {
                 "kind": "missed", "text": "The assistant missed the code 999 of pdays.",
                 "critic_evidence": [own], "assistant_evidence": [mine["run"]]},
                 call_id="c2")],
-            [function_call("data_propose_step", {
-                "kind": "to_missing", "columns": ["pdays"],
-                "params_json": '{"values": [999], "reason": "not_applicable"}',
-                "reason": "999 is a code, not a number of days", "alternative": "keep as is",
-                "why_not": "the median would be off", "findings": [end_code]}, call_id="c3")],
+            [propose("c3", to_missing("pdays", 999, "not_applicable", answers=[end_code],
+                                      reason="999 is a code, not a number of days"))],
             {"output": [assistant_message("Comparison done.")], "usage": usage(30, 4)},
         ]  # fmt: skip
         critic = _critic(harness, s, blind + compare)
@@ -216,10 +216,10 @@ async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_fi
     content = {k: v for k, v in locked.payload["data"].items() if k != "sha256"}
     assert locked.status == "committed" and locked.payload["data"]["sha256"] == digest(content)
     assert locked.payload["data"]["findings"][0]["name"] == "ma-dac-biet"
+    assert locked.payload["data"]["findings"][0]["evidence"] == [end_code, own]
     first_read = next(
-        r for r in rows
-        if r.kind == "tool.started" and r.payload.get("tool") == "critic_assistant_work"
-    )  # fmt: skip
+        r for r in rows if r.kind == "tool.started" and r.payload["tool"] == "critic_disagree"
+    )
     assert locked.seq < first_read.seq
     # it rests on the data and the revision it read, never on the assistant's work
     assert {b["kind"] for b in locked.based_on} == {"data.datasetversion", "recipe"}
@@ -331,10 +331,13 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         opened = judged["The code 999 of pdays is handled wrongly."]
         assert opened["status"] == "open"
         unrep = judged["The mean income is 1.5."]
-        assert unrep["status"] == "unreproduced" and unrep["unreproduced"] == ["critic"]
-        assert unrep["reason"] == "the critic's evidence did not reproduce"
+        assert unrep["status"] == "open" and unrep["unreproduced"] == ["critic"]
+        assert any(
+            unrep["text"] in x and "the critic's run did not repeat" in x
+            for x in progress["critique_limitations"]
+        )
         bare = judged["The assistant is wrong on pdays."]
-        assert bare["status"] == "rejected" and "no evidence from the assistant" in bare["reason"]
+        assert bare["status"] == "open"  # the critic's own evidence is enough to be heard
         # a number no evidence gives is flagged, not a reason to reject
         flagged = judged["There are 12345 rows off in pdays."]
         assert flagged["status"] != "rejected" and flagged["unsourced_numbers"] == ["12345"]
@@ -354,11 +357,10 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
                 if r.kind == "tool.finished" and r.payload["call_id"] == "no_such"]  # fmt: skip
         assert "nope" in told[0] and step["id"] in told[0]
         assert "assistant_evidence empty" in told[0]  # a live critic gave its point up here
-        # only the differences both sides reproduced are limitations; the critic is not right by
-        # default and nothing it said was applied
-        assert len(progress["critique_limitations"]) == 4
+        # the critic is not right by default and nothing it said was applied
+        assert len(progress["critique_limitations"]) == 6
         assert "The code 999 of pdays is handled wrongly." in progress["critique_limitations"][0]
-        assert "numbers not in the evidence: 12345" in progress["critique_limitations"][1]
+        assert "numbers not in the evidence: 12345" in progress["critique_limitations"][3]
 
         index = found["critique"]["disagreements"].index(opened)
         decided = await client.post(
@@ -375,7 +377,7 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         assert again.status_code == 409
         left = (await _progress(client, base))["critique_limitations"]
         # the decided difference is gone, the others still wait
-        assert len(left) == 3 and "12345" in left[0]
+        assert len(left) == 5 and "12345" in left[2]
 
 
 async def _open_lifecycle(harness, client, *, level=None):
@@ -417,7 +419,7 @@ async def _open_lifecycle(harness, client, *, level=None):
     return s, ws, base
 
 
-async def test_the_verification_waits_for_the_critic_review_and_a_new_revision_makes_it_stale(
+async def test_the_verification_waits_for_the_critic_review_and_another_table_makes_it_stale(
     harness: Harness,
 ):
     async with harness.client() as client:
@@ -446,8 +448,8 @@ async def test_the_verification_waits_for_the_critic_review_and_a_new_revision_m
             "recipe",
         }
 
-        # a new revision of the recipe: the critique is stale, the verification phase
-        # is open again
+        # a step proposed is a new revision that gives the same table: the critique stands. Approved
+        # it gives another one: the critique is stale, the verification phase is open again
         added = await client.post(
             f"{base}/revisions/1/steps",
             json={"kind": "clip", "columns": ["age"], "params": {"upper": 70},
@@ -456,31 +458,33 @@ async def test_the_verification_waits_for_the_critic_review_and_a_new_revision_m
         )  # fmt: skip
         assert added.status_code == 201, added.text
         progress = await _progress(client, base)
+        assert progress["critique"] == "not_independent"
+        assert _phase(progress)["decision"] == "complete"
+        (step,) = added.json()["data"]["steps"]
+        approved = await approve_step(harness, client, s, ws, step["id"], "seen")
+        assert approved.is_success, approved.text
+        progress = await _progress(client, base)
         assert progress["critique"] == "stale" and _phase(progress)["decision"] == "open"
         assert (await client.get(f"{base}/critique")).json()["data"]["state"] == "stale"
 
 
-async def test_the_critique_of_explore_waits_for_the_last_step_to_be_decided(harness: Harness):
-    """A live run approved two steps 33 seconds after Explore began: the critique started by the
-    phase was stale at once and ran again, five minutes more."""
-    from management.workspace.data import phase_hooks
-
+async def test_a_verification_starts_the_critique_once_no_step_waits(harness: Harness):
+    """A live run approved two steps 33 seconds after the critique began: it was stale at once and
+    ran again, five minutes more."""
     async with harness.client() as client:
         s, ws, base = await _open_lifecycle(harness, client)
         step = await _work(harness, ws, ASSISTANT, lambda r: service.propose(
             r, "agent:assistant", kind="clip", columns=["age"], params={"upper": 70},
             reason="the codebook says so"))  # fmt: skip
+        await at_phase(harness, ws["id"], "explore")
+        who = harness.app.state, UUID(ws["id"]), UUID(s.session["user"]["id"])
 
-        async def state():
-            await phase_hooks.entered(
-                harness.app.state, UUID(ws["id"]), UUID(s.session["user"]["id"]), "explore"
-            )
-            await critic_module.critics_of(harness.app.state).settle()
-            return (await _progress(client, base))["critique"]
-
-        assert await state() is None
+        assert await critic_module.begin(*who) == critic_module.UNDECIDED
         await _work(harness, ws, "user", lambda r: service.reject(r, step["id"], "ana", "no"))
-        assert await state() == "not_independent"  # it ran: this harness has no critic model
+        assert await critic_module.begin(*who) is None  # it runs
+        await critic_module.critics_of(harness.app.state).settle()
+        assert (await _progress(client, base))["critique"] == "not_independent"  # no critic model
+        assert await critic_module.begin(*who) == critic_module.CURRENT
 
 
 async def test_a_critique_that_fails_again_holds_the_study_no_more(harness: Harness, monkeypatch):
@@ -797,42 +801,17 @@ async def test_after_the_seal_the_critic_counts_the_outcome_on_the_exploration_r
     assert look.payload["data"]["rows_read"] == 320
 
 
-async def test_a_critic_review_on_an_older_working_revision_is_stale(harness: Harness):
+async def test_a_critique_is_stale_once_what_it_read_changed(harness: Harness):
     async with harness.client() as client:
         s, ws, base = await _open_lifecycle(harness, client)
-        await _work(harness, ws, "user", lambda r: service.verify(r, None))
-        await _job(harness, client, base, await client.post(f"{base}/verify", json={},
-                                                            headers=s.headers))  # fmt: skip
-        await critic_module.critics_of(harness.app.state).settle()
-        assert _phase(await _progress(client, base))["decision"] == "complete"
-        version = await _work(harness, ws, "user", critic_module._version_id)
-        # a critique that started on revision 1, recorded after revision 2 was committed: the
-        # critic's own write marks it stale (``object.stale``), nothing compares later
         async with study_writes(harness.app.state) as db:
-            row_ws = await db.get(Workspace, UUID(ws["id"]))
-            recipe = await recipe_id(db, row_ws.id)
-        added = await client.post(
-            f"{base}/revisions/1/steps",
-            json={"kind": "clip", "columns": ["age"], "params": {"upper": 70},
-                  "reason": "the codebook says so"},
-            headers=s.headers,
-        )  # fmt: skip
-        assert added.status_code == 201, added.text
-        based_on = [objects.ref("data.datasetversion", object_id(version, UUID(ws["id"])), 1),
-                    objects.ref("recipe", recipe, 1)]  # fmt: skip
-        async with study_writes(harness.app.state) as db:
-            row_ws = await db.get(Workspace, UUID(ws["id"]))
-            await objects.create_object(
-                db, row_ws, object_kind=critic_module.CRITIQUE,
-                data={"state": "not_independent", "reason": "missing",
-                      "limitation": NOT_INDEPENDENT, "model": None, "dataset_version": version},
-                status="committed", actor_kind="user", actor_user_id=None, based_on=based_on,
-            )  # fmt: skip
-        await critic_module._stale_if_behind(harness.app.state, UUID(ws["id"]), based_on)
-        progress = await _progress(client, base)
-
-    assert progress["critique"] == "stale"
-    assert _phase(progress)["decision"] == "open"
+            read = await critic_module._read(db, await db.get(Workspace, UUID(ws["id"])))
+    timed = {**read, "timing": {"age": True}}
+    assert not critic_module._changed(read, {**read, "revision": 9})
+    assert not critic_module._changed(read, timed)  # an answer to what it found open
+    assert critic_module._changed(timed, {**read, "timing": {"age": False}})
+    for part in ("version", "table", "outcomes", "event", "seal"):
+        assert critic_module._changed(read, {**read, part: "another"}), part
 
 
 async def test_the_data_agent_holds_the_tools_that_recheck_the_critique(harness: Harness):
@@ -852,7 +831,8 @@ async def test_the_data_agent_holds_the_tools_that_recheck_the_critique(harness:
         held = await db.get(Held, UUID(ws["id"]))
     runtime = await make_runtime(harness.app.state, held, row, row.created_by)
     assert {"read_review_feedback", "record_finding_recheck"} <= set(runtime.specs)
-    assert "run_final_review" not in runtime.specs  # verification starts the data critique
+    # verification starts the data critique: the assistant starts no round of its own
+    assert "again" not in inspect.signature(runtime.specs["read_review_feedback"].fn).parameters
 
 
 async def test_a_critic_may_cite_a_library_finding_and_a_source_document(harness: Harness):
@@ -972,10 +952,9 @@ async def test_findings_only_the_seal_or_the_plan_can_close_travel_to_the_handof
             "limitation",
         }
         recheck = {
-            "review_id": review["object_id"], "version": review["version"], "index": 0,
-            "verdict": "confirmed", "evidence": [cited], "reason": "It holds.",
-            "needs": needs[0],
-            "also": [{"index": 1, "verdict": "confirmed", "evidence": [cited],
+            "answers": [{"index": 0, "verdict": "confirmed", "evidence": [cited],
+                         "reason": "It holds.", "needs": needs[0]},
+                     {"index": 1, "verdict": "confirmed", "evidence": [cited],
                       "reason": "It holds."}],
         }  # fmt: skip
         s.model = ScriptedModel([

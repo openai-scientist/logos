@@ -83,7 +83,9 @@ def test_a_change_of_the_main_number_goes_to_the_critic_which_can_still_stop_it(
     monkeypatch.setattr(critic, "WorkspaceContext", lambda **given: N(**given))
     monkeypatch.setattr(critic, "StudyRecordPort", lambda _c: None)
     monkeypatch.setattr(critic, "budget_of", lambda _c: None)
-    protocol = N(question_type="compare_groups", dry_run=None, matrix=[], analysis=None)
+    late = N(code="L3.1", status="fail", detail="read late")
+    dry = N(leakage=[late])
+    protocol = N(question_type="compare_groups", dry_run=dry, matrix=[], analysis=None)
     item = {"id": "a", "text": "no later rows (4242)", "answer": "limit", "reason": "none"}
     change = [{"part": "outcome", "before": "gpa", "now": "income"}]
     found = asyncio.run(

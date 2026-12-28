@@ -94,7 +94,7 @@ def test_failure_is_read_from_the_condition_evidence(key):
         "estimand": ("INPUT_NOT_OFFICIAL", "estimand"), "columns": ("COLUMN_UNKNOWN", "features"),
         "forbidden": ("COLUMN_FORBIDDEN", "features"), "rows": ("DATA_FACT_MISSING", "validation"),
         "configs": ("DECISION_INVALID", "arms"), "rule": ("CHOICE_NOT_ALLOWED", "target"),
-        "power": ("SEALED_ROWS_SPENT", "diagnosis"), "ceiling": ("LEVEL_ABOVE_CEILING", "level"),
+        "power": ("SEALED_ROWS_SPENT", "diagnosis"),
         "sensitivity": ("SUBGROUP_INVALID", "subgroups"),
     }  # fmt: skip
     if key in codes:
@@ -104,12 +104,11 @@ def test_failure_is_read_from_the_condition_evidence(key):
         protocol["question"] = bank_question(hypothesis={"columns": {"predictors": ["omitted"]}})
     elif key == "rivals":
         protocol["question"] = bank_question(rivals=["Unanswered competing explanation"])
-    elif key in ("dry_run", "aligned", "leakage", "budget"):
+    elif key in ("dry_run", "aligned", "leakage"):
         changes = {
             "dry_run": {"status": "failed"},
             "aligned": {"status": "mismatch"},
             "leakage": {"status": "leak"},
-            "budget": {"over_budget": True},
         }
         protocol["dry_run"] = p.dry_run.model_copy(update=changes[key])
     elif key in ("answered", "no_blocker"):

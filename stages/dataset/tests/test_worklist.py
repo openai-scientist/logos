@@ -10,6 +10,7 @@ from logos_data.record import MemoryRecord
 from logos_dataset import worklist
 from logos_dataset.cards import finding_card
 from logos_dataset.cleaning import Cleaning
+from logos_dataset.decisions import waiting
 from logos_dataset.study import check
 from tests.bank_like import bank_like, checked_bank
 
@@ -19,18 +20,14 @@ def _fresh(tmp_path) -> Cleaning:
     return Cleaning(record, version)
 
 
-def _texts(items) -> str:
-    return worklist.text(items)
-
-
 def test_diagnosis_lists_each_unclassified_finding_with_its_readings_and_skill(tmp_path):
     cleaning = _fresh(tmp_path)
     items = worklist.worklist(cleaning, "diagnose", [])
     assert "findings unclassified" in items[0]["text"]
     pdays = [i for i in items if "end_code on pdays" in i["text"]]
     assert pdays and "Skill codes-and-zeros" in pdays[0]["text"]
-    assert pdays[0]["tool"] == "data_classify_finding" and pdays[0]["finding"]
-    assert "999" not in _texts(items)  # names and ids, never a value of a row
+    assert pdays[0]["tool"] == "data_classify_findings" and pdays[0]["finding"]
+    assert "999" not in str(items)  # names and ids, never a value of a row
 
 
 def test_an_error_needs_a_step_and_a_proposed_step_waits_for_the_researcher(tmp_path):
@@ -39,12 +36,12 @@ def test_an_error_needs_a_step_and_a_proposed_step_waits_for_the_researcher(tmp_
     # a classification is a new version of the finding, with its own id
     code = cleaning.classify(found.id, "error", "the codebook says 999 is never contacted", "a")
     (need,) = [i for i in worklist.worklist(cleaning, "treat", []) if i.get("finding") == code.id]
-    assert need["tool"].startswith("data_treatment_options")
+    assert need["tool"].startswith("data_findings")
     step = {"id": "s1", "kind": "to_missing", "columns": ["pdays"], "findings": [code.id],
             "state": "proposed"}  # fmt: skip
     items = worklist.worklist(cleaning, "treat", [step])
     assert not [i for i in items if i.get("finding") == code.id]
-    assert [i for i in items if i.get("step") == "s1"][0]["tool"] == "data_approve_step"
+    assert [i for i in items if i.get("step") == "s1"][0]["tool"] == "data_decide"
 
 
 def test_exploration_offers_the_methods_the_columns_allow_and_never_the_outcome(tmp_path):
@@ -52,7 +49,7 @@ def test_exploration_offers_the_methods_the_columns_allow_and_never_the_outcome(
     items = worklist.worklist(cleaning, "explore", [])
     tools = " ".join(str(i["tool"]) for i in items)
     texts = " ".join(i["text"] for i in items)
-    assert "data_mine_subgroups" in tools and "try to break it" in texts
+    assert "data_look_at_outcome" in tools and "try to break it" in texts
     # with an outcome, the structure of the features is work only where the question asks it
     assert "rules (" in texts and "Only where the research question asks it" in texts
     assert all("y" not in (i.get("columns") or []) for i in items)
@@ -79,7 +76,7 @@ def test_a_code_kept_as_a_signal_still_asks_how_it_is_represented(tmp_path):
     found = next(f for f in cleaning.findings() if f.kind == "end_code")
     code = cleaning.classify(found.id, "signal", "documented: never contacted", "a")
     (ask,) = [i for i in worklist.worklist(cleaning, "treat", []) if i.get("finding") == code.id]
-    assert ask["tool"].startswith("data_treatment_options") and "stays among" in ask["text"]
+    assert ask["tool"].startswith("data_findings") and "stays among" in ask["text"]
 
     def asked() -> bool:
         items = worklist.worklist(cleaning, "treat", cleaning.step_dicts())
@@ -107,14 +104,27 @@ def test_a_code_nobody_weighed_is_still_work_at_the_handoff_until_a_reason_keeps
     assert not asked("handoff")
 
 
+def test_a_finding_that_cannot_be_known_is_not_asked_again(tmp_path):
+    cleaning = _fresh(tmp_path)
+    (code,) = [f for f in cleaning.findings() if f.kind == "end_code"]
+    settled = cleaning.classify(code.id, "unknown", "no source says what 999 is", "agent:a")
+    for phase in ("diagnose", "treat", "handoff"):
+        items = worklist.worklist(cleaning, phase, [])
+        assert not [i for i in items if i.get("finding") == settled.id]
+        assert not [i for i in items if "stay unknown" in i["text"]]
+    (entry,) = [d for d in waiting(cleaning) if settled.id in d["findings"]]
+    assert entry["state"] == "decided"
+
+
 def test_a_first_look_at_the_raw_rows_does_not_stand_for_the_wide_look_at_the_cleaned(tmp_path):
     """A live run wrote the raw gap of its groups down before any cleaning; exploration then no
     longer asked for the other directions, and handed one pattern on."""
     cleaning = _fresh(tmp_path)
 
-    def asked(command: str) -> bool:
+    def asked(table: str) -> bool:
         run = Run(
-            command=command, image="sandbox", execution_status="succeeded", output_status="shown",
+            command="python3 look.py", tables={table: "0" * 64}, image="sandbox",
+            execution_status="succeeded", output_status="shown",
             output={"gap": 1}, reads_outcome=True, sequence=1, based_on=[cleaning.version.id],
         )  # fmt: skip
         cleaning.record.append(run)
@@ -125,8 +135,8 @@ def test_a_first_look_at_the_raw_rows_does_not_stand_for_the_wide_look_at_the_cl
         items = worklist.worklist(cleaning, "explore", [{"id": "s1", "state": "approved"}])
         return any("the other directions" in i["text"] for i in items)
 
-    assert asked("pd.read_csv('exploration.csv')")
-    assert not asked("pd.read_csv('clean_exploration.csv')")
+    assert asked("exploration.csv")
+    assert not asked("clean_exploration.csv")
 
 
 def test_a_likely_error_is_listed_before_the_notes_that_would_fill_the_list(tmp_path):

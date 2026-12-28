@@ -13,9 +13,9 @@ restart:
 2. once every run the family needs ended, the family is read. A run that failed is first looked
    into by the assistant, once, who may run it again; then what did end is read;
 3. the assistant is asked, once for each ``due`` moment, to look at what just came in;
-4. the independent review reads the assistant's work once its turn on the reading ends, and the
-   researcher's conclusions once they are all written. The assistant takes up the first
-   review's points, once.
+4. once the researcher concluded on every main hypothesis, the independent review reads the work,
+   once, and again only when its main part changed. The assistant takes up the corrections it
+   asks for, once.
 
 Approvals are the researcher's."""
 
@@ -73,18 +73,17 @@ READ = (
     "shortly, what was found, how far it can be trusted and what would settle the rest."
 )
 REVIEWED = (
-    "An independent reviewer read the work. Take up each point below on its merits: check it "
-    "with an analysis where one can settle it (name the point in answers), correct the draft "
-    "where the point is right (name the points it takes up), and where the reviewer is wrong, "
-    "say so in the draft with the evidence. The sentences of the package are written by code "
-    "from the results, save the words of execution_write_report: a point on them alone is "
-    "answered by saying so. A point you cannot settle "
-    "stays open and is printed "
-    "as a limitation: say which. Then write the researcher the message they will act on, whole in "
-    "itself, as if they had read nothing before: the answer to their question first, with the "
-    "number, its interval and the rows it comes from; what it means for their decision; the one "
-    "or two doubts that could change it; what to do next. They never saw the review: do not tell "
-    "it, and name no point or run by its number. The points:\n"
+    "An independent reviewer read the results and the researcher's conclusions. Take up each point "
+    "below on its merits: settle it with an analysis where one can (name the point in answers); "
+    "where a conclusion says more than the results, or something wrong, draft it again corrected "
+    "(name the points it takes up); where the reviewer is wrong, say so in the draft with the "
+    "evidence. The conclusions are the researcher's: a corrected draft waits beside theirs, for "
+    "them to take or not. What you cannot settle stays in the package as a limitation. Then write "
+    "the researcher the message they will act on, whole in itself: the answer to their question "
+    "first, with the number, its interval and the rows it comes from; what it means for their "
+    "decision; the one or two doubts that could change it; which sentence of their conclusion you "
+    "would change, to what, and why. They never saw the review: name no point or run by its "
+    "number. The points:\n"
 )
 
 
@@ -147,17 +146,16 @@ def _disagreements(state: service.State) -> str:
 def due(state: service.State) -> Moment | None:
     """What the assistant has not looked at yet, or None."""
     f = state.family
-    if f is None or state.running:
+    if f is None or state.running or state.package is not None:
         return None
     found: Moment | None = None
     broken = _broken(state)
-    first = next((r for r in state.reviews if r["stage"] == "drafts" and r.get("points")), None)
     if state.reading is not None:
         on = str(state.reading["seq"])
         found = Moment("read", on, READ + _disagreements(state))
-        if first is not None and not state.conclusions:
-            points = "\n".join(f"- {p['id']}, on {p['on']}: {p['text']}" for p in first["points"])
-            found = Moment("reviewed", on, REVIEWED + points)
+        if (review := state.reviewed()) and (ask := state.open_points()):
+            points = "\n".join(f"- {p['id']}, on {p['on']}: {p['text']}" for p in ask)
+            found = Moment("reviewed", str(review["seq"]), REVIEWED + points)
     elif broken:
         said = "; ".join(f"{k}: {why}" for k, why in broken.items())
         found = Moment(
@@ -175,22 +173,19 @@ def due(state: service.State) -> Moment | None:
     return found
 
 
-def stage_of(state: service.State) -> str:
-    """What a review of the work now reads: the assistant's drafts, or the conclusions."""
+def concluded(state: service.State) -> bool:
+    """Whether the researcher concluded on every main hypothesis."""
     f = state.family
-    mine = {m["member"] for m in f.members if m.get("primary", True)} if f else set()
-    return "conclusions" if mine and mine <= set(state.conclusions) else "drafts"
+    return f is not None and set(f.main) <= set(state.conclusions)
 
 
 def review_due(state: service.State) -> bool:
-    """Whether the independent review runs now: once on the drafts, after the assistant's turn on
-    the reading, and once on the conclusions."""
-    if state.reading is None or state.package is not None:
-        return False
-    stage = stage_of(state)
-    if stage == "drafts" and not any(a["moment"] == "read" for a in state.asked):
-        return False
-    return not any(r["stage"] == stage and r["seq"] > state.reading["seq"] for r in state.reviews)
+    """Whether the independent review runs now: the conclusions are written, and no review read
+    the work since its main part last changed."""
+    return (
+        state.reading is not None and state.package is None
+        and concluded(state) and state.reviewed() is None
+    )  # fmt: skip
 
 
 # ---- the assistant's turn ----------------------------------------------------------------------
@@ -355,22 +350,22 @@ async def stands(app_state, db, workspace: Workspace) -> Stand | None:
 
 
 def _chance(family: service.Family) -> str:
-    """What the plan said the final check can show, where that is little: said before the rows
-    are opened, as they are opened once."""
+    """What the plan said the final check can show: said before the rows are opened, as they are
+    opened once."""
     found = [
         (p.diagnosis.power_at_sesoi, p.strategy.rows_used if p.strategy else None)
         for p in family.protocols.values()
         if p.level == "confirmation" and p.diagnosis is not None
-        and p.diagnosis.adequate is False and p.diagnosis.power_at_sesoi is not None
+        and p.diagnosis.power_at_sesoi is not None
     ]  # fmt: skip
     if not found:
         return ""
     power, rows = min(found, key=lambda x: x[0])
     few = f"its {rows:,} rows" if rows else "its rows"
     return (
-        f". That check may settle nothing: {few} have a chance of about {power:.0%} of seeing the "
-        "smallest difference that matters. A final check that does not settle it would not mean "
-        "there is no difference"
+        f". In that check {few} have a chance of about {power:.0%} of seeing the smallest "
+        "difference that matters. A final check that does not settle it would not mean there is no "
+        "difference"
     )
 
 
@@ -395,7 +390,7 @@ def standing(state: service.State, working: bool) -> Stand | None:
     if due(state) is not None or review_due(state):
         return None  # the assistant or the reviewer is about to be called
     if state.reading is not None:
-        part = "package" if stage_of(state) == "conclusions" else "conclusions"
+        part = "package" if concluded(state) else "conclusions"
         return Stand(
             "you",
             "read the result, then ask for the package" if part == "package"
@@ -407,7 +402,8 @@ def standing(state: service.State, working: bool) -> Stand | None:
         return Stand(
             "you", "open the rows kept aside for the final check, or stop at this first answer"
             + _chance(state.family),
-            next="the final check runs once and is read by the rule fixed before",
+            next="opened, the final check runs once and is read by the rule fixed before; left "
+            "closed, the first answer stands as a lead, not a confirmed result",
             answer=[{"by": "screen", "part": "seal"}],
         )  # fmt: skip
     return None

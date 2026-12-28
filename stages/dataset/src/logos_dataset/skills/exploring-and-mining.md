@@ -15,15 +15,15 @@ never results: each pattern is labelled exploratory with the runs and looks it t
 
 - "Are there kinds of rows?" Groups (`data_mine clusters`). K-means assumes round groups of
   similar size on scaled columns; elongated or nested groups need another method you write
-  (a mixture model, density-based clustering) and check with `data_check_pattern`.
+  (a mixture model, density-based clustering) and check with `data_mine code`.
 - "Do the measured columns move together?" Dimensions (`data_mine components`). It needs
   roughly linear relations; read the loadings, never name a component as a thing.
 - "Which levels go together?" Rules (`data_mine rules`). For categorical columns; a numeric
   column enters in quantile bins, which hide its shape.
-- "Where does the outcome differ?" Subgroups (`data_mine_subgroups`), only after the seal; every
-  group tried counts as a look.
+- "Where does the outcome differ?" Subgroups (`data_look_at_outcome`); every group tried
+  counts as a look.
 - Anything else (a change over time, an interaction, a ranking of what predicts): write it and
-  check it with `data_check_pattern`.
+  check it with `data_mine code`.
 
 ## What the sandbox holds for the methods you write
 
@@ -62,7 +62,7 @@ looked at and leave them. Go deep on what is large, unexpected or bears on the p
 method that fits it, the menu's or your own, and try to break it. The width costs one thing: every
 comparison counts, so correct over all you tried, not over those you kept.
 
-## Choosing the null for data_check_pattern
+## Choosing the null for your own code
 
 The null must remove exactly what the claim says is there:
 
@@ -70,8 +70,8 @@ The null must remove exactly what the claim says is there:
   each column and breaks every relation.
 - Groups of rows: `gaussian`, one cloud with the same covariance. Shuffled columns keep each
   column's own modes, so they still look grouped and hide real groups.
-- A difference in the outcome: `data_mine_subgroups` corrects it for the groups it tried; what
-  `data_check_pattern` runs never sees the outcome. Your own code does, once
+- A difference in the outcome: the subgroups are corrected for the groups tried; what
+  `data_mine` runs never sees the outcome. Your own code does, once
   `data_load_outcome` has put the exploration rows with their outcome in the sandbox.
 
 ## Reading the result
@@ -115,19 +115,17 @@ give the same numbers, choose the explanation that fits this data best, and test
 - A few rows or one group carry it: leave them out and look again.
 
 Run it with your own code on `clean_exploration.csv`, the rows after your approved steps
-(`exploration.csv` holds them as uploaded). Report the size of the difference before and after with its interval, not only a
-p value. Then write what came out in `challenge` and what is left of the pattern in `stands`. When the
-test opens a question (the gap differs between groups, the two explanations never overlap), run
-the test that question asks for. A pattern that fell is worth as much to the next stage as one that held. Running the same computation again is
-no test.
+(`exploration.csv` holds them as uploaded). Report the size of the difference before and after
+with its interval, not only a p value. Then write what came out in `challenge` and what is left
+of the pattern in `stands`. When the test opens a question (the gap differs between groups, the
+two explanations never overlap), run the test that question asks for. A pattern that fell is
+worth as much to the next stage as one that held. Running the same computation again is no test.
 
 ## Recording
 
-`data_add_pattern` with the run, the columns, the rows and the question it raises (ending with
-'?'). It goes to the next stage as a candidate question, never as a finding of fact. Then judge
-each pattern with `data_assess_pattern`: `relevant`, `not_relevant`, `unstable`, `duplicate` (of
-which), `rejected` or `opportunity` (a direction the data opens for research), each with its
-reason and evidence. A pattern left `pending` goes on as one no one judged.
+`data_pattern` with the run, the columns, the rows, the question it raises and what it is worth
+(`assess`). It goes to the next stage as a candidate question, never as a finding of fact. A
+pattern left `pending` goes on as one no one judged.
 
 Sources: Hennig 2007, Computational Statistics and Data Analysis 52(1); Liu et al. 2008,
 "Statistical significance of clustering for high-dimension, low-sample size data", JASA

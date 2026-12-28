@@ -85,6 +85,8 @@ def test_a_hypothesis_of_no_difference_is_supported_only_by_equivalence():
     p = _filled(gpa_input(direction="no_difference")).protocol
     by = {r.id: r.hypothesis for r in p.readings}
     assert by["equivalent"] == "fits" and by["better_meaningful"] == "against"
+    # as far on the other side goes against it too; short of that size it settles nothing
+    assert by["worse_meaningful"] == "against" and by["worse"] == "not_settled"
 
 
 def test_a_difference_predicted_short_of_the_size_that_matters_is_read_on_that_size():
@@ -134,6 +136,10 @@ def test_at_exploration_the_family_says_holm_shares_no_level():
 def test_a_secondary_hypothesis_does_not_count_in_the_family():
     p = _filled(_two({"primary": False})).protocol
     assert p.family is not None and p.family.primary == 1 and p.family.alpha == 0.05
+    # never counted, so its own plan explores: a confirmation would be one nobody corrected for
+    other = _filled(_two({"primary": False}), hid="H2").protocol
+    assert (p.ceiling.level, other.ceiling.level) == ("confirmation", "exploration")
+    assert other.level == "exploration" and other.validation.sealed is not True
 
 
 def test_every_hypothesis_needed_tests_each_at_the_full_level():
@@ -201,21 +207,24 @@ def test_a_description_with_no_precision_asked_claims_nothing_better():
 
 def test_the_precision_of_a_plan_is_the_one_its_own_method_was_rehearsed_at():
     from logos_design import fill
+    from logos_design.brief import brief
     from logos_design.fill import Aggregates
     from logos_design.model import DryRun
     from tests.fixtures import gpa_data, gpa_decisions, gpa_question
 
     given = (gpa_question(), gpa_data(), gpa_decisions())
     counts = Aggregates(n_a=400, n_b=400, sd=0.5)
-    assert fill(*given, aggregates=counts).protocol.precision.enough
+    assert fill(*given, aggregates=counts).protocol.precision.half_width < 0.15
     missed = {"draws": 200, "missed": 0.2, "half_width": 0.17}
     dry = DryRun(plan_hash="p", run_function_sha256="r", status="passed", rows=800,
                  calibration={"platform": {"no_difference": missed, "rows": 800}})  # fmt: skip
     made = fill(*given, aggregates=counts, dry=dry)
-    p, problems = made.protocol, made.problems
-    assert any(r.id == "low_power" for r in p.readings)
-    assert p.precision.half_width == 0.17 and p.precision.enough is False
-    assert p.diagnosis.power_at_sesoi < 0.5
-    assert {"PRECISION_TOO_LOW", "POWER_TOO_LOW"} <= {x.code for x in problems}
-    assert not [x for x in problems if x.blocking and x.field in ("precision", "diagnosis")]
+    p, power = made.protocol, made.protocol.diagnosis.power_at_sesoi
+    assert p.precision.half_width == 0.17 and power < 0.5
+    # the numbers are told, whatever they are, and no verdict stands on them
+    assert not [x for x in made.problems if x.field in ("precision", "diagnosis")]
+    assert any(r.id == "power_at_size" and f"{power:.0%}" in r.say for r in p.readings)
+    (weak, more) = [s for s in brief(p)["sections"] if s["id"].startswith("unsure")]
+    told = " ".join([*weak["blocks"][0]["items"], *more["blocks"][0]["items"]])
+    assert f"about {power:.0%}" in told and "about 0.17 to each side" in told
     assert "20% of its rehearsals" in p.limits[-1]

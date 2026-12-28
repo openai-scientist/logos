@@ -4516,10 +4516,10 @@
       },
       "Chain": {
         "additionalProperties": false,
-        "description": "The reasoning a hypothesis is the last link of: a general ``theory`` with its checked\nsources (``theory_grounds``: kept cards), the ``mechanism`` by which it works here, and the\n``secondary`` predictions the theory also makes and nobody looked at yet. ``theory`` is left\nempty only by a hypothesis grown from an exploratory candidate, which says so in its limits.",
+        "description": "The reasoning a hypothesis is the last link of: a general ``theory`` with its checked\nsources (``theory_grounds``: kept cards), the ``mechanism`` by which it works here, and the\n``secondary`` predictions the theory also makes and nobody looked at yet. A theory or a\nmechanism left empty is said in the hypothesis's limits.",
         "properties": {
           "mechanism": {
-            "minLength": 1,
+            "default": "",
             "title": "Mechanism",
             "type": "string"
           },
@@ -4545,9 +4545,6 @@
             "type": "array"
           }
         },
-        "required": [
-          "mechanism"
-        ],
         "title": "Chain",
         "type": "object"
       },
@@ -4985,7 +4982,7 @@
           },
           "text": {
             "maxLength": 8000,
-            "minLength": 10,
+            "minLength": 1,
             "title": "Text",
             "type": "string"
           }
@@ -6441,13 +6438,13 @@
           },
           "what": {
             "maxLength": 2000,
-            "minLength": 5,
+            "minLength": 1,
             "title": "What",
             "type": "string"
           },
           "why": {
             "maxLength": 4000,
-            "minLength": 20,
+            "minLength": 1,
             "title": "Why",
             "type": "string"
           }
@@ -10727,7 +10724,7 @@
         "properties": {
           "title": {
             "maxLength": 300,
-            "minLength": 3,
+            "minLength": 1,
             "title": "Title",
             "type": "string"
           }
@@ -13794,7 +13791,7 @@
         "properties": {
           "reason": {
             "maxLength": 4000,
-            "minLength": 10,
+            "minLength": 1,
             "title": "Reason",
             "type": "string"
           }
@@ -14592,7 +14589,7 @@
         "properties": {
           "reason": {
             "maxLength": 4000,
-            "minLength": 10,
+            "minLength": 1,
             "title": "Reason",
             "type": "string"
           }
@@ -34537,7 +34534,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/documents/{sha256}/extracts": {
       "post": {
-        "description": "The researcher keeps one thing a source document says, quoting it word for word, as the\nassistant's ``data_extract_from_document`` does: a ``column_meaning`` with its role goes\ninto the column dictionary as sourced. A quote not in the document is refused.",
+        "description": "The researcher keeps one thing a source document says, quoting it word for word, as the\nassistant's ``data_describe_columns`` does: a ``column_meaning`` with its role goes\ninto the column dictionary as sourced. A quote not in the document is refused.",
         "operationId": "extract_from_document_api_v1_projects__project_id__workspaces__workspace_id__data_documents__sha256__extracts_post",
         "parameters": [
           {
@@ -37814,7 +37811,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/unit/unknown": {
       "post": {
-        "description": "The researcher settles, with why, that what one row is cannot be established, as the\nassistant's ``data_declare_unit_unknown`` does: the handoff carries that rows may repeat one\ncase.",
+        "description": "The researcher settles, with why, that what one row is cannot be established, as the\nassistant's ``data_settle_context`` does: the handoff carries that rows may repeat one\ncase.",
         "operationId": "declare_unit_unknown_api_v1_projects__project_id__workspaces__workspace_id__data_unit_unknown_post",
         "parameters": [
           {
@@ -38988,7 +38985,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/dry-run": {
       "post": {
-        "description": "The dry run as a job: the run function on one split of the development rows with the outcome\nshuffled, in the sandbox; the result is written as ``design.dry_run``. Refused while the\ndecisions block, while one runs, after a pass on the same plan, and past the budget of fixes.",
+        "description": "The dry run as a job: the run function on one split of the development rows with the outcome\nshuffled, in the sandbox; the result is written as ``design.dry_run``. One already running on\nthis plan is joined. Refused while the decisions make a run impossible.",
         "operationId": "start_dry_run_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__dry_run_post",
         "parameters": [
           {
@@ -42044,7 +42041,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/question/decisions": {
       "post": {
-        "description": "A person's decision at a stop (goal, domain, sensitive, ethics, gap, theory, rivals);\n``known=false`` is \"I don't know\", kept as such.",
+        "description": "A person's decision at a stop (goal, domain, sensitive, ethics);\n``known=false``: they left it to the assistant, and the handoff says so.",
         "operationId": "make_decision_api_v1_projects__project_id__workspaces__workspace_id__question_decisions_post",
         "parameters": [
           {
@@ -42283,7 +42280,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/question/hypotheses": {
       "post": {
-        "description": "A person writes a hypothesis of a question: code computes whether it is stated before or\nafter its columns were looked at, and checks its grounds and its family's limit.",
+        "description": "A person writes a hypothesis of a question: code computes whether it is stated before or\nafter its relation was looked at, and checks its grounds and its family's limit.",
         "operationId": "write_hypothesis_api_v1_projects__project_id__workspaces__workspace_id__question_hypotheses_post",
         "parameters": [
           {

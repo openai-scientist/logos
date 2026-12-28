@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 from logos_design import rules
-from logos_design.reading import _FITS, predicts
+from logos_design.reading import says
 
-from logos_execution.decide import Decision, answer_of
+from logos_execution.decide import Decision, answer_of, read_as
 from logos_execution.page import first_page
-from logos_execution.words import Scale
+from logos_execution.words import Scale, exact, number
 from tests.test_page import SEALED, _contents
 
 
@@ -93,7 +93,12 @@ def test_the_action_printed_is_the_one_the_person_tied_to_the_answer(answer, sho
     result = {"estimate": 2.0, "low": 1.0, "high": 3.0}
     page = _page(result=result, answer=answer, size=1.0, purpose=tied)
     assert ("Open the clinic early." in page) == ("a" in shown)
+    said = page.index("Open the clinic" if "a" in shown else "Keep the usual")
+    assert page.index("Do early visits") < said < page.index("## What was found")
     assert ("Keep the usual hours." in page) == ("b" in shown)
+    assert "you said" not in page  # nothing records these words as the person's
+    page = _page(result=result, answer=answer, size=1.0, purpose=tied | {"by": "researcher"})
+    assert ("as you said before the result" in page) == (len(shown) == 1)
 
 
 def test_actions_nobody_tied_to_an_answer_are_both_printed_and_none_is_chosen():
@@ -103,22 +108,33 @@ def test_actions_nobody_tied_to_an_answer_are_both_printed_and_none_is_chosen():
     assert "nobody said which answer leads to which" in page
 
 
-@pytest.mark.parametrize("direction", ["increase", "decrease", "differ", "no_difference"])
 @pytest.mark.parametrize(
-    ("at", "conclusion"),
-    [((2.0, 3.0), "better_meaningful"), ((0.5, 3.0), "better_size_unclear"),
-     ((-0.5, 0.5), "equivalent"), ((-0.9, -0.1), "equivalent"), ((-3.0, -0.5), "worse"),
-     ((-3.0, -2.0), "worse"), ((-3.0, 3.0), "inconclusive")],
+    ("at", "conclusion", "said"),  # of: increase, decrease, differ, no_difference
+    [((2.0, 3.0), "better_meaningful", ("yes", "no", "yes", "no")),
+     ((0.5, 3.0), "better_size_unclear",
+      ("more_unclear_size", "no", "more_unclear_size", "inconclusive")),
+     ((-0.5, 0.5), "equivalent", ("no", "no", "no", "yes")),
+     ((-3.0, -0.5), "worse", ("no", "more_unclear_size", "more_unclear_size", "inconclusive")),
+     ((-3.0, -2.0), "worse", ("no", "yes", "yes", "no")),
+     ((-3.0, 3.0), "inconclusive", ("inconclusive",) * 4)],
 )  # fmt: skip
-def test_the_plan_reads_a_conclusion_as_the_answer_does(direction, at, conclusion):
+def test_the_plan_and_the_answer_read_a_result_alike(at, conclusion, said):
+    """Written by hand: what a range says of each hypothesis when 1 is the size that matters."""
     rule = rules.comparison(sesoi=1.0, higher_is_better=True, compared="a", reference="b")
-    question = SimpleNamespace(question_type="compare_groups", hypothesis={"direction": direction})
+    word = {"yes": "fits", "more_unclear_size": "fits_side", "no": "against",
+            "inconclusive": "not_settled"}  # fmt: skip
     d = Decision(key="k", conclusion=conclusion, text="", interval=at, estimate=sum(at) / 2,
                  alpha=0.05)  # fmt: skip
-    answer = answer_of(d, SimpleNamespace(question=question, analysis=SimpleNamespace(rule=rule)))
-    planned = _FITS[predicts(question, rule)][conclusion]
-    agree = {"fits": {"yes"}, "fits_side": {"yes", "more_unclear_size"}, "against": {"no"},
-             "not_settled": {"inconclusive", "no"}}  # fmt: skip
-    assert answer in agree[planned]
-    if conclusion == "better_size_unclear" and planned.startswith("fits"):
-        assert planned == "fits_side" and answer == "more_unclear_size"
+    asks = ("increase", "decrease", "differ", "no_difference")
+    for direction, answer in zip(asks, said, strict=True):
+        asked = SimpleNamespace(question_type="compare_groups", hypothesis={"direction": direction})
+        plan = SimpleNamespace(question=asked, analysis=SimpleNamespace(rule=rule))
+        assert answer_of(d, plan) == answer
+        assert says(asked, rule, read_as(d, plan)) == word[answer]
+
+
+def test_a_number_is_written_by_hand_the_same_way_large_or_small():
+    assert [exact(x) for x in (0.00004, 0.034567, 12.5, 12345.6)] == [
+        "4e-05", "0.03457", "12.5", "12,346"]  # fmt: skip
+    assert [number(x) for x in (0.00004, 0.034567, 12.5, 12345.6)] == [
+        "4e-05", "0.035", "12.5", "12,346"]  # fmt: skip

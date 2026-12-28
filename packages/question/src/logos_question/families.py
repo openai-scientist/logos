@@ -10,6 +10,7 @@ Exposure and outcome are the roles of the ``effect`` family only; no other famil
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Literal
 
 Family = Literal[
@@ -44,18 +45,13 @@ REQUIRED_ROLES: dict[str, tuple[str, ...]] = {
     "other": (),
 }
 
-#: The fewest and the most hypotheses a question of the family holds: one main hypothesis and
-#: up to three rivals with a different prediction, in the shape the question takes (what a
-#: description will show, which method does better, which structure holds, an effect). No rival
-#: is padded in when the evidence leaves none, and a question that asks how much or what is there
-#: needs none: design answers the question itself.
-HYPOTHESES: dict[str, tuple[int, int]] = {
-    **{family: (0, 4) for family in ("describe", "monitor", "measure", "explore", "structure")},
-    **{family: (1, 4) for family in ("compare", "associate", "predict", "effect", "other")},
-}
+#: The families whose answer a hypothesis states ahead; a question that asks how much or what is
+#: there needs none: design answers the question itself.
+NEEDS_HYPOTHESIS = frozenset({"compare", "associate", "predict", "effect", "other"})
 
 #: The strongest claim the family can carry before anything lowers it. ``effect`` starts at an
-#: adjusted association: a causal claim needs more (``rules.ceiling``).
+#: adjusted association. One drawn at random is causal in the families of ``RANDOMISABLE``
+#: (``rules.ceiling``).
 CEILING: dict[str, str] = {
     "describe": "describe",
     "monitor": "describe",
@@ -69,13 +65,20 @@ CEILING: dict[str, str] = {
     "other": "explore",
 }
 
+#: the families a quoted random draw makes causal: the others compare nothing
+RANDOMISABLE = ("effect", "compare", "associate")
+#: the roles that name the outcome of a hypothesis
+OUTCOME_ROLES = ("outcome", "target", "y", "measure")
+#: the roles whose groups or amount a question compares
+COMPARED_ROLES = ("exposure", "x", "group")
+EXPOSURE_ROLES = ("exposure", "x", "predictors", "group", "features")
+
+
+def compared(columns: Mapping[str, list[str]]) -> list[str]:
+    """The columns whose groups or amount are compared; none for a prediction."""
+    return sorted({c for role in COMPARED_ROLES for c in columns.get(role) or []})
+
 
 def weaker(a: str, b: str) -> str:
     """The weaker of two claims."""
     return a if CLAIMS.index(a) <= CLAIMS.index(b) else b
-
-
-#: The four forms a hypothesis takes: effect (a factor changes the outcome, by a size), performance
-#: (a model predicts or classifies at least this well), structure (the data holds these groups or
-#: this shape), equivalence (two things differ by less than the smallest difference that matters).
-FORMS: tuple[str, ...] = ("effect", "performance", "structure", "equivalence")

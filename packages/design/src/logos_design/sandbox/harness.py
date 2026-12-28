@@ -260,6 +260,16 @@ def repeated_units(keep, facts):
     return codes
 
 
+def own_series():
+    """The series each row of a forecast belongs to, as a code: one for all when no unit is named;
+    a row with a blank id is alone."""
+    by = PLAN.get("group_by") or []
+    if not by:
+        return np.zeros(len(TABLE), dtype=int)
+    named = TABLE[by].notna().all(axis=1)
+    return np.where(named, TABLE.groupby(by, sort=False).ngroup(), -1 - np.arange(len(TABLE)))
+
+
 def features():
     frame = TABLE[PLAN["features"]].copy()
     if PLAN["question_type"] == "forecast":
@@ -267,15 +277,11 @@ def features():
         key = order_key()
         ordered = np.argsort(key.to_numpy(), kind="stable") if key is not None else None
         series = outcome if ordered is None else outcome.iloc[ordered]
-        by = PLAN.get("group_by") or []  # the past of a row is that of its own series
-        units = TABLE.groupby(by, sort=False).ngroup().where(TABLE[by].notna().all(axis=1),
-                    -1 - np.arange(len(TABLE))) if by else None  # fmt: skip
+        units = own_series()
         for lag in range(1, int(PLAN["forecast_lags"]) + 1):
-            if units is None:
-                shifted = series.shift(lag)
-            else:
-                grouped = units if ordered is None else units.iloc[ordered]
-                shifted = series.groupby(grouped.to_numpy()).shift(lag)
+            back = lag + int(PLAN.get("horizon") or 1) - 1  # known when the forecast is made
+            grouped = units if ordered is None else units[ordered]
+            shifted = series.groupby(grouped).shift(back)
             frame[f"lag_{lag}"] = shifted.reindex(frame.index)
     for column in frame.columns:
         if frame[column].dtype == object or str(frame[column].dtype).startswith("string"):
@@ -284,6 +290,19 @@ def features():
 
 
 # ---- the splits the Protocol names --------------------------------------------------------------
+
+
+def known(train, test):
+    """The training rows whose outcome is known when the first forecast is made, ``horizon`` steps
+    ahead: not the last ``horizon - 1`` of a series that goes on in the test rows."""
+    late = int(PLAN.get("horizon") or 1) - 1
+    if not late:
+        return train
+    of = own_series()
+    in_time = train[np.argsort(order_key().to_numpy()[train], kind="stable")]
+    left = pd.Series(in_time).groupby(of[in_time]).cumcount(ascending=False).to_numpy()
+    unknown = in_time[(left < late) & np.isin(of[in_time], of[test])]
+    return train[~np.isin(train, unknown)]
 
 
 def splits(y):
@@ -343,7 +362,7 @@ def splits(y):
     else:
         raise ValueError(f"no splits for scheme {scheme}")
     limit = PLAN.get("limit_splits")
-    return out[:limit] if limit else out
+    return [(*at, known(train, test), test) for *at, train, test in out[: limit or None]]
 
 
 def leakage_facts(train, test, hashes):
@@ -1471,10 +1490,9 @@ def curved(values, steps, covariates, units, drawn):
 def bend(values, steps, covariates, units, draws=0, drawn=None):
     """Whether the change with one step more is the same below and above the middle of the amount:
     the change in each part with its interval, all from one linear model that bends there. It is
-    ``clear`` when the interval of their difference leaves out zero and the difference is at least
-    half of the larger change: in many rows the smallest bend would show; and when the relation is
-    no straight line at all (``curved``, its p-value kept as ``curve_p``; None where blank cells
-    are drawn, for then it is not tested). A wave shows in that test and not in two parts."""
+    ``clear`` when the interval of their difference leaves out zero and the relation is no straight
+    line at all (``curved``, its p-value kept as ``curve_p``; None where blank cells are drawn, for
+    then it is not tested). A wave shows in that test and not in two parts."""
     from scipy import stats
 
     middle = float(np.median(steps))
@@ -1498,9 +1516,7 @@ def bend(values, steps, covariates, units, draws=0, drawn=None):
         return [at, at - half, at + half]
 
     lower, upper, apart = change(below, above), change(above, below), change(above, steps)
-    clear = (apart[1] > 0 or apart[2] < 0) and abs(apart[0]) >= max(
-        abs(lower[0]), abs(upper[0])
-    ) / 2
+    clear = apart[1] > 0 or apart[2] < 0
     shape = None
     with contextlib.suppress(NoAnswer):
         shape = None if draws else curved(values, steps, covariates, units, drawn)

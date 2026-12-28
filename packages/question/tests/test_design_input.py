@@ -5,7 +5,7 @@ import pytest
 from logos_data.record import MemoryRecord
 from logos_question import design_input
 from logos_question.handoff import HandoffRefused, publish
-from logos_question.objects import Decision, Sesoi, TestPlan
+from logos_question.objects import CausalSketch, Decision, Edge, Sesoi, TestPlan
 
 from .test_handoff import _hypothesis, _question, _ready, _theory_citation
 
@@ -28,6 +28,8 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
         )
     )
     record.append(_hypothesis(question, "Weak students work more.", rival=True))
+    arrows = [Edge(cause="major", effect="gpa"), Edge(cause="major", effect="hours")]
+    record.append(CausalSketch(question=question.id, edges=arrows, by="person:dat"))
     _ready(record)
     snapshot = publish(record, by="person:dat")
     data = {
@@ -69,6 +71,13 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
     assert output["data"]["one_row_per_unit"] is True
     assert output["hypotheses"][0]["statement"] == original.statement
     assert output["hypotheses"][0]["falsification"] == original.refuted_if
+    # what the question settled comes with it: its outcome's column and its causal sketch
+    assert output["hypotheses"][0]["outcome"] == {"column": "gpa"}
+    if family == "effect":
+        assert output["hypotheses"][0]["diagram"] == {
+            "nodes": [{"name": n, "measured": n == "gpa"} for n in ("major", "gpa", "hours")],
+            "edges": [["major", "gpa"], ["major", "hours"]],
+        }
     # every other explanation goes with it, and a check given for one is kept
     (rival,) = output["hypotheses"][0]["rivals"]
     assert rival["statement"].startswith("Weak students work more.")
@@ -87,10 +96,8 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
         design_input.build(snapshot, {**fields, "hypotheses": []}, at=now)
     with pytest.raises(design_input.InputRefused, match=f'"id".*{spec["id"]}'):
         design_input.build(snapshot, {**fields, "hypotheses": [{}]}, at=now)
-    with pytest.raises(design_input.InputRefused) as shapeless:
-        design_input.build(snapshot, {**fields, "data": {"dictionary": {}}}, at=now)
-    assert '{"column": "<column name>"}' in str(shapeless.value)
-    assert "platform fills" in str(shapeless.value)
+    with pytest.raises(design_input.InputRefused, match=r"\$\.data\.dictionary"):
+        design_input.build(snapshot, {**fields, "data": {**data, "dictionary": {}}}, at=now)
 
 
 def test_a_question_of_how_much_reaches_design_without_a_hypothesis():
@@ -146,17 +153,17 @@ def test_a_hypothesis_stated_after_a_look_reaches_design_as_exploration_only():
         }  # fmt: skip
         return design_input.build(snapshot, fields, at=datetime(2026, 12, 25, tzinfo=UTC))
 
-    for claimed in ({}, {"origin": {"kind": "theory"}}):
-        with pytest.raises(design_input.InputRefused, match="must be exploration after looking"):
-            built(**claimed)
-    (target,) = built(origin={"kind": "exploration"})["hypotheses"]
-    assert target["origin"]["kind"] == "exploration"
+    with pytest.raises(design_input.InputRefused, match="must be exploration after looking"):
+        built(origin={"kind": "theory"})
+    for said in ({}, {"origin": {"kind": "exploration"}}):  # left out, code says it
+        (target,) = built(**said)["hypotheses"]
+        assert target["origin"]["kind"] == "exploration"
 
 
 def test_a_question_that_claims_something_is_not_handed_without_its_hypothesis():
     record = MemoryRecord()
     record.append(_question("Does work lower GPA?", main=True, chosen_by="person:dat"))
-    with pytest.raises(HandoffRefused, match="no hypothesis is handed"):
+    with pytest.raises(HandoffRefused, match="question_propose_hypothesis"):
         publish(record, by="person:dat")
 
 
@@ -181,7 +188,9 @@ def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
         )
     )
     said = "3 points, that is what I act on"
-    record.append(Decision(stop="sesoi", subject=question.id, choice=said, by="person:d"))
+    record.append(
+        Decision(stop="sesoi", subject=question.id, choice=said, by="person:d", size=size)
+    )
     _ready(record)
     spec = {
         "id": original.id,
@@ -222,12 +231,12 @@ def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
     assert [s["columns"] for s in made["contrast"]["sets"]] == [["month"], ["month", "age"]]
     assert made["sesoi_suggestion"]["value"] == 0.03
     assert made["test"] == dict.fromkeys(("quantity", "supports", "undecided"), "stated")
-    # the size the question set is kept as asked even when the input suggests another
+    # the size the question settled is the one designed for, whatever the input suggests
     own = {**spec, "sesoi_suggestion": {"value": 0.06, "basis": "practical", "source": "Agent."}}
     (filled,) = design_input.build(
         snapshot, {**fields, "hypotheses": [own]}, at=datetime(2026, 12, 20, tzinfo=UTC)
     )["hypotheses"]
-    assert filled["sesoi_suggestion"]["value"] == 0.06 and filled["asked"]["sesoi"] == 0.03
+    assert filled["sesoi_suggestion"]["value"] == 0.03 and filled["asked"]["sesoi"] == 0.03
     assert made["asked"]["sesoi_given_by"] == "researcher"
 
 
@@ -386,5 +395,12 @@ def test_the_words_of_a_random_assignment_go_with_the_question():
     h = {"id": "H1", "look": "before", "rivals": []}
     asked = design_input.asked_of({"question": question, "hypotheses": []}, h)
     assert asked["assigned"] == {"hours": said}
+    beside = {**question, "targets": {**question["targets"], "predictors": ["year"]}}
+    told = design_input.asked_of({"question": beside, "hypotheses": []}, h)
+    assert told["assigned"] == {"hours": said}  # the quote is of the hours, never of the year
     observed = {**question, "ceiling": "adjusted_association"}
     assert "assigned" not in design_input.asked_of({"question": observed, "hypotheses": []}, h)
+    assert asked["level"] == "confirmatory"
+    read = {**h, "confirm_on": "new data or a replication"}  # the sealed rows were opened
+    spent = design_input.asked_of({"question": question, "hypotheses": []}, read)
+    assert spent["level"] == "exploratory"

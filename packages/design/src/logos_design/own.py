@@ -1,13 +1,15 @@
 """Resolve and validate methods declared outside the standard's menu."""
 
 import ast
-import math
+from statistics import fmean
 
 from logos_design.model import Config, Decisions, OwnMethod, Protocol
 from logos_design.problems import Problem
 from logos_design.standard import Arm, Standard
 
 PREFIX = "own:"
+#: how the warning on the shuffled outcomes starts: the report puts it before the number
+MIXED_UP = "The outcomes were mixed up, so there was nothing to predict:"
 
 
 def arm(arms: Decisions, standard: Standard, name: str) -> Arm | None:
@@ -174,7 +176,6 @@ def source_problems(tree: ast.Module, *, folds: bool = True) -> list[Problem]:
                 "pandas",
                 "scipy",
                 "sklearn",
-                "imblearn",
                 "statsmodels",
                 "math",
                 "collections",
@@ -222,35 +223,27 @@ def runtime_problems(protocol: Protocol, config: Config, record: dict) -> list[s
     return problems
 
 
-def twin_problems(protocol: Protocol, scores: dict | None) -> list[Problem]:
-    """Compare own models to chance on the shuffled outcomes of the same folds."""
-    if not names(protocol) or protocol.data.outcome_kind != "binary":
+def twin_notes(protocol: Protocol, scores: dict | None) -> list[tuple[str, str]]:
+    """What each own model scored on the shuffled outcomes, beside what guessing gives there."""
+    if protocol.data.outcome_kind != "binary":
         return []
-    folds = (scores or {}).get("configs", {})
-    problems = []
+    folds, notes = (scores or {}).get("configs", {}), []
     for config in protocol.matrix:
-        if not config_methods(config):
+        mine = config_methods(config)
+        if not mine:
             continue
-        measured = folds.get(config.id) or []
-        if not measured or any(f.get("prevalence") is None for f in measured):
-            message = "The shuffled outcome check has no class prevalence or score."
-        elif any(_too_good(f) for f in measured):
-            message = "Performance on shuffled outcomes exceeded the chance tolerance."
-        else:
-            continue
-        problems.append(
-            Problem(code="SHUFFLED_OUTCOME_LEAK", field=f"matrix.{config.id}", message=message)
-        )
-    return problems
-
-
-def _too_good(fold: dict) -> bool:
-    prevalence = fold["prevalence"]
-    ap, auc = fold.get("average_precision"), fold.get("roc_auc")
-    n = max(1, fold.get("n", 0))
-    if not 0 < prevalence < 1 or (ap is None and auc is None):
-        return True
-    tolerance = max(0.12, 3 * math.sqrt(prevalence * (1 - prevalence) / n))
-    return (ap is not None and ap > prevalence + tolerance) or (
-        auc is not None and auc > 0.5 + max(0.12, 1.5 / math.sqrt(n))
-    )
+        said = []
+        for key, name in (("average_precision", "average precision"), ("roc_auc", "ROC AUC")):
+            seen = [f for f in folds.get(config.id) or [] if f.get(key) is not None]
+            if seen:
+                luck = 0.5 if key == "roc_auc" else fmean(f.get("prevalence") or 0 for f in seen)
+                at = fmean(f[key] for f in seen)
+                said.append(f"{at:.2f} where guessing gives {luck:.2f} ({name})")
+        labels = [m.label for m in protocol.decisions.own_methods if m.id in mine]
+        notes.append((
+            f"matrix.{config.id}",
+            f"{MIXED_UP} on them “{', '.join(labels)}” ({config.id}) scored "
+            + (" and ".join(said) or "nothing, so this check says nothing of it")
+            + ". A score well above guessing would mean it may be reading the answer.",
+        ))  # fmt: skip
+    return notes

@@ -240,12 +240,14 @@ def test_a_number_is_read_from_its_exact_row_or_is_missing():
             for a, s in (("no_tuning", 1), ("main", 2))]  # fmt: skip
     made = {"execution": _made(analyses=[{"key": "scores", "rows": rows}])}
     cell = {"analysis": "scores", "where": {"analysis": "main", "config": "C2"}, "field": "score"}
-    assert research._lookup(made, cell)["score"] == 2
-    cell["where"].pop("analysis")
-    assert research._lookup(made, cell) is None
+
+    def lineage():
+        return research.build({k: None for k in research.ORDER}, {}, made)["lineage"]["numbers"][0]
+
     made["execution"]["overview"]["takeaways"] = [{"text": "t", "basis": [cell]}]
-    number = research.build({k: None for k in research.ORDER}, {}, made)["lineage"]["numbers"][0]
-    assert "2 rows fit" in number["why_missing"]["the result"]["why"]
+    assert "the result" not in lineage()["why_missing"]
+    cell["where"].pop("analysis")
+    assert "2 rows fit" in lineage()["why_missing"]["the result"]["why"]
 
 
 def test_a_data_version_is_a_link_only_when_dataset_holds_the_one_the_run_read():

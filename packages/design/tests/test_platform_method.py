@@ -15,6 +15,7 @@ pd = pytest.importorskip("pandas")
 sm = pytest.importorskip("statsmodels.api")
 stats = pytest.importorskip("scipy.stats")
 
+from logos_design import check  # noqa: E402
 from logos_design.check import sandbox_files  # noqa: E402
 
 GROUPS = {
@@ -91,6 +92,12 @@ def test_rows_of_one_unit_are_not_independent(tmp_path):
     assert estimate == pytest.approx(whole)
     assert by_unit["df"] == pytest.approx(df)
     assert uhigh - estimate == pytest.approx(stats.t.ppf(0.975, df) * np.sqrt(va + vb))
+
+
+def _warned(calibration):
+    """What a rehearsal says against a way; what each way showed is told of every one."""
+    notes = check.calibration_notes(calibration)
+    return [n for n in notes if n.code != "WAYS_TRIED"]
 
 
 def _made(tmp_path, name):
@@ -292,8 +299,6 @@ def estimate(rows, y, group, adjust_for):
 
 
 def test_the_rehearsal_tells_a_method_that_forgets_what_is_to_be_held_equal(tmp_path):
-    from logos_design.check import calibration_notes
-
     rng = np.random.default_rng(1)
     x = rng.normal(size=1500)
     g = np.where(rng.random(1500) < 1 / (1 + np.exp(-1.5 * x)), "a", "b")
@@ -306,14 +311,14 @@ def test_the_rehearsal_tells_a_method_that_forgets_what_is_to_be_held_equal(tmp_
     assert held["own:crude"]["no_difference"]["missed"] < 0.1 < 0.9 < (
         held["own:crude"]["groups_differ"]["missed"]
     )  # fmt: skip
-    (note,) = calibration_notes(held)
+    (note,) = _warned(held)
     assert "crude" in note.message and "held equal" in note.message
 
 
 def test_the_rehearsal_meets_a_column_that_goes_up_and_down(tmp_path):
     """The groups and the outcome both follow a wave of x: the answer was wrong in 300 of 300
     studies, and the rehearsal read 5%."""
-    from logos_design.check import calibration_notes, worst
+    from logos_design.check import worst
 
     rng = np.random.default_rng(1)
     x = rng.uniform(0, 10, 600)
@@ -322,7 +327,7 @@ def test_the_rehearsal_meets_a_column_that_goes_up_and_down(tmp_path):
     t = pd.DataFrame({"g": g, "x": x, "y": 2 * wave + rng.normal(size=600)})
     facts, _ = _run(_made(tmp_path, "wave"), t, mode="dry", adjust=["x"])
     assert worst(facts["calibration"]["platform"])["case"] == "finer_pattern"
-    assert "more finely than a curve" in calibration_notes(facts["calibration"])[-1].message
+    assert "more finely than a curve" in _warned(facts["calibration"])[-1].message
     t["g"] = np.where(rng.random(600) < 1 / (1 + np.exp(5 - x)), "a", "b")  # a curve holds this
     facts, _ = _run(_made(tmp_path, "slope"), t, mode="dry", adjust=["x"])
     assert "finer_pattern" not in facts["calibration"]["platform"]
@@ -355,8 +360,6 @@ def estimate(rows, y, group, adjust_for):
 def test_a_written_method_is_rehearsed_on_as_many_rows_as_its_answer_is_read_on(tmp_path):
     """Live, cells with one row of a side counted as no noise: rare on the development rows,
     common on the fewer rows kept aside, where a "95%" interval held the truth 78% of the time."""
-    from logos_design.check import calibration_notes
-
     rng = np.random.default_rng(2)
     n = 4000
     table = pd.DataFrame({"cell": rng.integers(0, 250, n), "g": rng.choice(["a", "b"], n),
@@ -364,9 +367,9 @@ def test_a_written_method_is_rehearsed_on_as_many_rows_as_its_answer_is_read_on(
     own = {"own_estimator": {"id": "cells", "code": BY_CELL, "columns": ["cell"]}}
     all_rows, _ = _run(_made(tmp_path, "all"), table, mode="dry", **own)
     fewer, _ = _run(_made(tmp_path, "few"), table, mode="dry", sealed_rows=1000, **own)
-    assert calibration_notes(all_rows["calibration"]) == []
+    assert _warned(all_rows["calibration"]) == []
     assert fewer["calibration"]["own"]["rows"] == 1000
-    (note,) = calibration_notes(fewer["calibration"])
+    (note,) = _warned(fewer["calibration"])
     assert note.code == "INTERVAL_TOO_SURE" and "on 1000 rows" in note.message
 
 
@@ -480,8 +483,6 @@ def test_a_code_written_in_digits_stays_a_category(tmp_path):
 
 def test_few_rows_for_the_columns_answer_by_the_linear_model_the_plan_names(tmp_path):
     """Simulated, the logistic interval missed 16% to 23% of such studies with no difference."""
-    from logos_design.check import calibration_notes
-
     rng = np.random.default_rng(4)
     t = pd.DataFrame({f"x{i}": rng.normal(size=300) for i in range(20)})
     t["g"] = np.where(rng.random(300) < 1 / (1 + np.exp(-t.x0)), "a", "b")
@@ -493,7 +494,7 @@ def test_few_rows_for_the_columns_answer_by_the_linear_model_the_plan_names(tmp_
     assert "the rule the plan fixed" in few["method"]
     own = few["calibration"]["platform"]
     assert own["groups_differ"]["half_width"] > 0
-    assert calibration_notes(few["calibration"]) == []
+    assert _warned(few["calibration"]) == []
     enough, _ = _run(_made(tmp_path, "one"), t, kind="binary", adjust=["x0"], few_rows=True)
     before, _ = _run(_made(tmp_path, "old"), t, kind="binary", adjust=held)
     # a plan locked before the rule runs as it was written

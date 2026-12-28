@@ -76,3 +76,36 @@ def test_the_answers_tied_to_an_action_are_kept_and_an_untied_purpose_reads_as_b
         record, use="fund", if_a="open it", if_b="wait", a_when=["yes"], b_when=["no"], by=PERSON
     )
     assert tied.model_dump(include=PURPOSE)["a_when"] == ["yes"]
+
+
+def test_the_purpose_handed_on_says_whose_words_it_is_not_who_typed_it():
+    record = MemoryRecord()
+    fields = {"use": "fund", "if_a": "open it", "if_b": "wait", "by": "agent:a"}
+    assert framing.write_purpose(record, **fields, confirmed=False).by == "agent:a"
+    assert framing.write_purpose(record, **fields, confirmed=True).by == "researcher"
+    # said again by the assistant it stays theirs; what the assistant adds to it is not
+    assert framing.write_purpose(record, **fields, confirmed=False).by == "researcher"
+    added = framing.write_purpose(record, **fields, a_when=["yes"], confirmed=False)
+    assert added.by == "agent:a" and added.a_when == ["yes"]
+
+
+def test_a_goal_the_person_approved_takes_the_place_of_the_assistants_guess():
+    from logos_question.handoff import _judged
+
+    record = MemoryRecord()
+    framing.write_purpose(record, use="find lapsed clients", if_a="", if_b="", by="agent:a",
+                          confirmed=False)  # fmt: skip
+    (guess,) = _judged(record)
+    assert "find lapsed clients" in guess
+    framing.write_purpose(record, use="choose where to advertise", if_a="", if_b="", by=PERSON)
+    assert _judged(record) == []
+
+
+def test_a_proposal_never_replaces_the_goal_the_person_stated():
+    record = MemoryRecord()
+    fields = dict(if_a="", if_b="")
+    framing.write_purpose(record, use="choose where to advertise", by=PERSON, **fields)
+    with pytest.raises(ValueError, match="question_request_change"):
+        framing.write_purpose(record, use="find lapsed clients", by="agent:a", confirmed=False,
+                              **fields)  # fmt: skip
+    assert framing.purpose(record).use == "choose where to advertise"

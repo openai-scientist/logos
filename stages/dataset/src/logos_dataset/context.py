@@ -55,6 +55,8 @@ def resolve(record: StudyRecord, item: dict[str, Any]) -> Any:
     ref = str(item.get("ref") or "").strip()
     if not ref:
         raise ContextRefused("an item of evidence needs a ref to the record")
+    if ref.startswith("person:") and item.get("said"):  # their correction, kept as they wrote it
+        return {"said": item["said"]}
     if ref.startswith(COLUMN):
         name = ref.removeprefix(COLUMN)
         for column in record.items(Column):
@@ -368,13 +370,11 @@ def add_range_check(
     source: dict[str, Any],
     evidence: list[str],
     reason: str,
-    counts: dict[str, Any] | None = None,
 ) -> Any:
-    """What the agent's own code found outside a valid range of ``column`` (run in the sandbox;
-    ``evidence`` its run ids), as a finding of the agent with the range, its source and the
-    readings of a value outside it. The data are not changed. A number no run gives, the bounds
-    included, is warned about: the code prints the range it checked. Whether any value is
-    outside is counted here on the exploration rows: with none, the check passed and its finding
+    """What lies outside a valid range of ``column``, as the table stands after the approved steps,
+    as a finding of the agent with the range, its source, the ``evidence`` it cites and the
+    readings of a value outside it. The data are not changed. The values outside are counted
+    here on the exploration rows: with none, the check passed and its finding
     is clear, with nothing to classify. On the outcome it is a look like any other: read through
     the gate, on the ledger."""
     if low is None and high is None:
@@ -382,14 +382,16 @@ def add_range_check(
     if low is not None and high is not None and low > high:
         raise ContextRefused("the lower bound of a range is above its upper bound")
     checked = range_source(cleaning.record, source)
-    if column not in cleaning.frame.columns:
-        raise ContextRefused(f"no column {column}")
+    frame = cleaning.tier2(cleaning.head())
+    if column not in frame.columns:
+        raise ContextRefused(cleaning.no_column(column))
     read = column in cleaning.protected
     if read:
         gate = SealGate(cleaning.frame, cleaning.seal, cleaning.record, allow_unsealed=True)
-        rows = gate.exploration("valid_range", [column])
+        opened = gate.exploration("valid_range", [column])
+        rows = frame.loc[frame.index.isin(opened.index)]
     else:
-        rows = cleaning.exploration(cleaning.frame)
+        rows = cleaning.exploration(frame)
     values = pd.to_numeric(rows[column], errors="coerce")
     outside = pd.Series(False, index=values.index)
     if low is not None:
@@ -409,7 +411,7 @@ def add_range_check(
         kind=OUT_OF_RANGE if outside.any() else CLEAR,
         columns=[column],
         evidence_id=evidence,
-        counts=counts,
+        measured={"n_rows": int(values.notna().sum()), "n_outside": int(outside.sum())},
         statistics=statistics,
         reads_outcome=read,
         reason=reason,

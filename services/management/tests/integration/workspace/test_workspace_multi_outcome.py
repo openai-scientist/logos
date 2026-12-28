@@ -1,6 +1,7 @@
-"""A Workspace opened with one outcome declares a second one (``y2``, as ``data_confirm_role``
-does): every path that builds its table again hides both, as the core does. The revision's hash,
-the publication, its rebuild in a new process and the notebook keep ``y2`` from every step; the
+"""A Workspace opened with one outcome declares a second one (``y2``, as
+``data_declare_outcome`` does): every path that builds its table again hides both, as the core
+does. The revision's hash, the publication, its rebuild in a new process and the notebook keep
+``y2`` from every step; the
 API names both outcomes; the sandbox starts without ``y2``, the critic before the seal reads no
 count of it, and ``data_load_outcome`` records a Look naming both."""
 
@@ -84,7 +85,7 @@ class Seeing:
 
 
 def _declare(column: str):
-    """What ``data_confirm_role`` does with role outcome, on the core record."""
+    """What ``data_declare_outcome`` does, on the core record."""
 
     def work(record):
         cleaning = service.cleaning(record)

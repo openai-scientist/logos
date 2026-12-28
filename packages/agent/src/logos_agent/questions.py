@@ -1,33 +1,29 @@
 """The question contract every Workspace's agent asks by: code decides whether a question may be
 put to the researcher; the agent only words it.
 
-A question states what must be decided (``question``), what the agent already knows and the
-records it knows it from (``context``), why the researcher and not the agent must decide
-(``explanation``), and the valid choices, each with its consequence (``options``). The
-recommended option is what the agent would decide from the goal and the evidence. An
-optional ``detail`` explains the question in plain words to someone new to it.
+A question states what must be decided (``question``), what the agent already knows and the records
+it knows it from, and why it needs the researcher (``context``), and the valid choices, each with
+its consequence (``options``). The recommended option is what the agent would decide from the goal
+and the evidence. An optional ``detail`` explains the question in plain words to someone new to it.
 
 Its ``kind`` says who answers:
 
-- ``self_answerable``: the agent can find it itself. Refused, with where to look.
 - ``method``: how to do something. The agent chooses (the recommended option) and the researcher
   is told and may change it later. Nobody waits.
 - ``fact``: only the data's source knows it. Options, one recommended, an answer kept as given
   (an independent critic may check it against the documents).
 - ``value``: a goal or a value. Options, one recommended, each with its consequence.
 
-A Workspace gives its own ``sources`` (where its agent looks things up); the rules are the same
-everywhere."""
+What the agent can find itself is no question. The rules are the same in every Workspace."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-KINDS = ("self_answerable", "method", "fact", "value")
+KINDS = ("method", "fact", "value")
 #: The longest ``detail``: a plain explanation, not a document.
 DETAIL_MAX = 1500
 
@@ -46,10 +42,10 @@ class Evidence(BaseModel):
 
 
 class Context(BaseModel):
-    """What the agent saw, the records it saw it in, and why it recommends what it does."""
+    """Why the question needs the researcher (``seen``), and why the agent recommends what it
+    does, each reason with its record."""
 
     seen: str
-    refs: list[str]
     evidence: list[Evidence] = []
     #: what could still make the recommendation wrong
     unsure: str = ""
@@ -118,29 +114,20 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def question_problem(arguments: dict[str, Any], *, sources: Sequence[str] = ()) -> str | None:
+def question_problem(arguments: dict[str, Any]) -> str | None:
     """Why a question is not fit to ask (a JSON refusal with its ``code``), or None. Every
-    question needs its text, its context and its explanation; a ``self_answerable`` one is sent
-    back with where to look (``sources``); a ``value`` or ``fact`` one needs options, each with
+    question needs its text and its context; a ``value`` or ``fact`` one needs options, each with
     its consequence, one of them recommended; a ``method`` one needs the option chosen (the
     recommended one). A ``detail`` longer than ``DETAIL_MAX`` is refused."""
     kind = arguments.get("kind")
     if not _text(arguments.get("question")):
         return refusal("missing_question", "a question needs its text")
     if kind not in KINDS:
-        return refusal("unknown_kind", "kind is self_answerable, method, fact or value")
-    if kind == "self_answerable":
-        return refusal(
-            "find_it_yourself",
-            "you can find this yourself: look it up, then settle it with its evidence",
-            sources=list(sources),
-        )
+        return refusal("unknown_kind", "kind is method, fact or value")
     context = arguments.get("context")
     seen = context.get("seen") if isinstance(context, dict) else context
     if not _text(seen):
-        return refusal("missing_context", "say what you saw that leads to the question")
-    if not _text(arguments.get("explanation")):
-        return refusal("missing_explanation", "say why the researcher, not you, must decide")
+        return refusal("missing_context", "say in context.seen why it needs the researcher")
     if len(_text(arguments.get("detail"))) > DETAIL_MAX:
         return refusal(
             "detail_too_long",

@@ -686,7 +686,9 @@ async def ensure_finishable(
 
 @dataclass(frozen=True)
 class PreparedCompletion:
-    publish: Callable[..., Awaitable[None]]
+    """``publish`` returns True when what is handed on stands, made now or before this Run."""
+
+    publish: Callable[..., Awaitable[bool | None]]
     dataset_id: UUID | None = None
 
 

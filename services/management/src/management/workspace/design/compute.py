@@ -29,6 +29,10 @@ from management.workspace.record import (
     study_writes,
 )
 
+NO_ROWS = (
+    "This plan's data version has no rows known to be open beside those kept for the final check: "
+    "ask Data to publish one that has (design_request), or plan without this number and say so."
+)
 #: the first step of every notebook, kept with its code so the run can be made again
 LOADED = 'import pandas as pd\n\ndf = pd.read_parquet("exploration.parquet")'
 
@@ -60,19 +64,19 @@ def toolkit(context) -> list[ToolSpec]:
             raise Refused("Give the code, its purpose, and its columns or previous run ID.")
         backend = sandbox.client_and_options(context.app_state)
         if backend is None:
-            raise Refused("No exploration sandbox is available.")
+            raise Refused("No sandbox runs code now: go on with the numbers design_read gives, and "
+                          "say in the plan what was not checked.")  # fmt: skip
         async with study_reads(context.app_state, context.workspace_id) as db:
             designs = await service.designs_of(db, context.workspace_id)
-            pins = {(d.data_workspace_id, d.data.clean_version_id) for d in designs}
-            if len(pins) != 1:
-                raise Refused("Design computations need one pinned data version for the family.")
-            d = designs[0].data
+            if not designs:
+                raise Refused("There is no draft yet: create one with design_create first.")
+            # a locked plan keeps the version it was locked on: the open one says which is read
+            d = next((x for x in reversed(designs) if x.status != service.LOCKED), designs[-1]).data
+            designs = [x for x in designs if x.data.clean_version_id == d.clean_version_id]
             source = await db.get(Workspace, UUID(d.workspace_id))
-            if source is None:
-                raise Refused("The pinned data Workspace is unavailable.")
-            kind = kinds.kind_of(source.kind)
-            if kind.rows is None or kind.min_cell is None:
-                raise Refused("The pinned Data Workspace has no exploration notebook.")
+            kind = kinds.kind_of(source.kind) if source is not None else None
+            if kind is None or kind.rows is None or kind.min_cell is None:
+                raise Refused(NO_ROWS)
             version = d.clean_version_id
             if d.publication_id:
                 publication = await db.get(DatasetVersion, UUID(d.publication_id))
@@ -81,7 +85,7 @@ def toolkit(context) -> list[ToolSpec]:
                 contract = (publication.source_details or {}).get("research_contract") or {}
                 version = (contract.get("clean_version") or {}).get("id")
                 if not version:
-                    raise Refused("The pinned publication has no source clean version.")
+                    raise Refused(NO_ROWS)
             prior = None
             if continues:
                 prior = await db.scalar(
@@ -95,7 +99,18 @@ def toolkit(context) -> list[ToolSpec]:
                     .limit(1)
                 )
                 if not prior or not prior["succeeded"] or prior["pin"] != d.clean_version_id:
-                    raise Refused("Continue a successful computation from this pinned version.")
+                    ran = await db.scalars(
+                        select(StudyRecord.payload["run_id"].as_string()).where(
+                            StudyRecord.workspace_id == context.workspace_id,
+                            StudyRecord.kind == COMPUTE,
+                            StudyRecord.payload["pin"].as_string() == d.clean_version_id,
+                            StudyRecord.payload["succeeded"].as_boolean(),
+                        ).order_by(StudyRecord.seq)
+                    )  # fmt: skip
+                    raise Refused(
+                        f"{continues} is no computation that succeeded on this data version: one "
+                        f"of {', '.join(dict.fromkeys(ran)) or 'none yet'}, or leave it out."
+                    )
             policy = sandbox.disclosure(
                 await kind.min_cell(context.app_state, db, source.id),
                 open_=await scope_of(db, source) == OPEN,
@@ -109,10 +124,15 @@ def toolkit(context) -> list[ToolSpec]:
             if c.forbidden or c.measured_after_outcome
         }
         # a plan of the family studies it: no leak on these rows
-        outcomes = {design.data.outcome for design in designs}
-        forbidden -= outcomes
-        if forbidden.intersection(read):
-            raise Refused("The computation reads a forbidden or post-outcome column.")
+        outcomes = {
+            o for design in designs
+            for o in (design.data.outcome, design.decisions and design.decisions.outcome) if o
+        }  # fmt: skip
+        if barred := sorted(forbidden.intersection(read) - outcomes):
+            raise Refused(
+                f"{', '.join(barred)}: forbidden, or known only after the outcome. Leave it out: "
+                "a plan chosen with it would leak."
+            )
         given = await kind.rows(
             context.app_state, source.id, version, read, max(1, comparisons), actor
         )
@@ -123,7 +143,7 @@ def toolkit(context) -> list[ToolSpec]:
             for design in designs
             for look in looks
         ):
-            raise Refused("A Design notebook needs the pinned seal's verified exploration rows.")
+            raise Refused(NO_ROWS)
         done = await notebook.run_step(sandbox, backend, given, earlier, code, policy)
         record = MemoryRecord()
         made = add_run(
@@ -141,7 +161,7 @@ def toolkit(context) -> list[ToolSpec]:
                 "pin": d.clean_version_id,
                 "code": made.command,
                 "columns": read,
-                "summary": purpose[:400],
+                "summary": purpose,
                 "succeeded": made.execution_status == "succeeded",
             }
             row = await append_record(

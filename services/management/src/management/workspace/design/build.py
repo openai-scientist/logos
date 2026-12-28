@@ -88,9 +88,9 @@ def _summary(key: str, p: Protocol) -> str:
         return f"Up to {m.largest:.0%} missing; {m.primary.replace('_', ' ')}"
     if key == "balance":
         b = p.balance
-        if b is None or b.verdict == "pending":
+        if b is None or b.largest is None:
             return "Reading the groups on the data host"
-        return f"Largest standardized difference {b.largest:.2f}: {b.verdict}"
+        return f"Largest standardized difference {b.largest:.2f}"
     if key == "rows":
         return p.strategy.split if p.strategy else p.validation.scheme.replace("_", " ")
     if key == "analysis":

@@ -21,8 +21,8 @@ GREET = (
     "[platform] The approved Data package arrived. Read the pinned inputs and what was settled "
     "before this Workspace. When they say what the "
     "researcher wants to know, in their own words, frame the question from it and go on. When "
-    "they do not, ask the researcher only that: what they want to know, and what they would do "
-    "with the answer."
+    "they do not, find what the table could tell them that they would act on, and put the most "
+    "useful of it to them as your reading, with what they could do with the answer."
 )
 
 #: What it is told when the researcher chose the main question on the screen.
@@ -36,9 +36,9 @@ NOT_READY = (
     "missing, then ask them again with question_request_handoff."
 )
 HAND_ON = (
-    "The study is at the handoff and nothing is published yet. Do not end the turn: read "
-    "question_preview_handoff, repair what it refuses, then call question_request_handoff, which "
-    "waits for the researcher."
+    "The study is at the handoff and nothing is published yet. Do not end the turn: "
+    "call question_request_handoff, which waits for the researcher; when it refuses the package, "
+    "repair what it names and ask again."
 )
 
 _starting: set[asyncio.Task] = set()

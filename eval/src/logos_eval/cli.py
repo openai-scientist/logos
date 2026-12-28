@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from logos_eval import (
     probe,
     quality,
     question_bench,
+    replay,
     report,
     score,
     scores,
@@ -344,6 +346,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "plan-faults", help="faults planted in right plans, and how many Design's code tells; free"
     )
+    commands.add_parser(
+        "replay", help="faults planted in a study's number, and how many lower its claim; free"
+    )
     calibrated = commands.add_parser(
         "calibrate", help="how often the platform's statistics conclude something false; free"
     )
@@ -517,6 +522,13 @@ def main(argv: list[str] | None = None) -> int:
             for kind, n in found["faults"].items():
                 print(f"{n['caught']:>3} of {n['planted']:<3} {kind}", *n["let_through"], sep="; ")
             print(f"{len(found['false_alarms'])} of {found['whole']} right plans told of a fault")
+        elif args.command == "replay":
+            found = replay.measure()
+            for told, rows in found.items():
+                print(f"{told}: {sum(r['caught'] for r in rows)} of {len(rows)} brought down")
+            missed = Counter(f"{r['fault']} ({r['in']})" for r in found["faults"]
+                             if not r["caught"])  # fmt: skip
+            print("not caught:", dict(missed))
         elif args.command == "calibrate":
             if unknown := sorted(set(args.cell) - set(calibrate.CELLS)):
                 raise plant.CaseError(f"no cell {unknown}: {', '.join(calibrate.CELLS)}")

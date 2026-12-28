@@ -1,10 +1,10 @@
-"""Which of the critic's notes stop a design: code decides, from its own checks (``holds``)."""
+"""Which of the critic's notes stop a design: code decides, from its own checks (``fails``)."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace as N
 
-from management.workspace.design.critic import code_saw, holds
+from management.workspace.design.critic import code_saw, fails
 
 
 def _protocol(
@@ -23,19 +23,20 @@ def _protocol(
 def test_a_rule_code_saw_holding_does_not_stop_the_design():
     checked = _protocol([("L3.1", "not_applicable"), ("L3.2", "pass"), ("L1.1", "pass"),
                          ("L1.2", "pass"), ("L2", "pass")])  # fmt: skip
-    assert all(holds(checked, r) for r in
-               ("time_order", "units_whole", "learning_in_folds", "no_leaking_columns",
-                "baseline", "rule_before_results"))  # fmt: skip
+    assert not any(fails(checked, r) for r in
+                   ("time_order", "units_whole", "learning_in_folds", "no_leaking_columns",
+                    "baseline", "rule_before_results"))  # fmt: skip
 
 
-def test_a_rule_code_could_not_check_or_saw_failing_stops_it():
-    assert not holds(_protocol(), "time_order")  # no dry run yet
-    assert not holds(_protocol([("L3.2", "fail")]), "units_whole")
-    assert not holds(_protocol([("L1.1", "pass"), ("L1.2", "warn")]), "learning_in_folds")
-    assert not holds(_protocol(roles=("compared",)), "baseline")
+def test_only_a_check_of_code_that_failed_stops_it():
+    assert not fails(_protocol(), "time_order")  # no dry run yet: an open note, not a stop
+    assert "not run yet" in code_saw(_protocol(), "time_order")
+    assert not fails(_protocol([("L1.1", "pass"), ("L1.2", "warn")]), "learning_in_folds")
+    assert fails(_protocol([("L3.2", "fail")]), "units_whole")
+    assert fails(_protocol(roles=("compared",)), "baseline")
     # two groups are each other's reference: a live plan was stopped for a baseline it cannot have
-    assert holds(_protocol(roles=("estimate",), question="compare_groups"), "baseline")
-    assert not holds(_protocol(rule=" "), "rule_before_results")
+    assert not fails(_protocol(roles=("estimate",), question="compare_groups"), "baseline")
+    assert fails(_protocol(rule=" "), "rule_before_results")
 
 
 def test_a_note_on_a_rule_code_saw_holding_carries_what_code_found():

@@ -10,10 +10,9 @@ from dataclasses import replace
 from logos_agent import Refused, Result
 from logos_design.brief import label, shown
 from logos_design.critique import text_hash
-from logos_design.lifecycle import submit_problems
 from logos_design.model import Decisions
 from logos_design.parts import received
-from logos_design.problems import DesignError
+from logos_design.problems import DesignError, blocking
 from logos_design.steps import steps
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
@@ -81,7 +80,7 @@ def _shape(field: str) -> str:
     return json.dumps(said(made), ensure_ascii=False)
 
 
-def _meant(decisions, field: str):
+def meant(decisions, field: str):
     """What a field says of the question: an event and how it is handled. The note on it counts
     only where it holds the rule itself (what the event is counted as, or what is imagined)."""
     value = getattr(decisions, field, None)
@@ -107,14 +106,12 @@ def asks_another(before, after) -> bool:
     changed = {(r.kind, r.asked, r.plan) for r in now if r.state == "changed"}
     if changed - {(r.kind, r.asked, r.plan) for r in read(before) if r.state == "changed"}:
         return True
-    # a comparison only stated was not compared: moving it still counts
-    as_asked = {
-        r.kind for r in now if r.state == "kept" or (r.state == "stated" and r.kind != "contrast")
-    }
+    # one only stated was not compared: moving it still counts
+    as_asked = {r.kind for r in now if r.state == "kept"}
     compared = bool((question.hypothesis or {}).get("asked"))
     for field, kind in MEANING.items():
-        was = _meant(before.decisions, field)
-        if _meant(after.decisions, field) == was or kind in as_asked:
+        was = meant(before.decisions, field)
+        if meant(after.decisions, field) == was or kind in as_asked:
             continue
         if was or not compared:
             return True
@@ -151,7 +148,7 @@ def card(before, after, why: str) -> dict:
     ]
     said = {c["what"] for c in changes}
     for field in MEANING:
-        was, now = _meant(before.decisions, field), _meant(after.decisions, field)
+        was, now = meant(before.decisions, field), meant(after.decisions, field)
         if was != now and label(field) not in said:
             protocol = service.filled(after).protocol
             changes.append({
@@ -266,7 +263,7 @@ def compare(before, after):
             raise Refused(error.message) from error
         protocol = made.protocol if made else None
         problems = made.problems if made else []
-        blockers = submit_problems(protocol, problems) if protocol else []
+        blockers = blocking(problems)
         return (
             {(p.code, p.field, p.message) for p in blockers},
             {row["step"]: row["state"] for row in steps(design.status, protocol, problems, False)},

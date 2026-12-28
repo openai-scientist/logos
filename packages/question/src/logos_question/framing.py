@@ -16,12 +16,14 @@ from typing import Any
 
 from logos_data.record import StudyRecord
 from logos_question import cards
-from logos_question.objects import CausalSketch, Edge, Purpose, Question, StudyAnswer
+from logos_question.objects import CausalSketch, Decision, Edge, Purpose, Question, StudyAnswer
 
 SAME_ACTION = "answer A and answer B lead to the same action: the question carries no information"
 #: The stop where the assistant withdraws one of its hypotheses (a duplicate, a draft it no
 #: longer holds), with the reason; the hypothesis stays on the record.
 HYPOTHESIS_WITHDRAWN = "hypothesis_withdrawn"
+#: The stop that says what the answer is for: written with each purpose.
+GOAL = "goal"
 
 
 def _norm(text: str) -> str:
@@ -44,13 +46,35 @@ def write_purpose(
     same_action: bool = False,
     a_when: Sequence[StudyAnswer] = (),
     b_when: Sequence[StudyAnswer] = (),
+    confirmed: bool = True,
 ) -> Purpose:
     """The purpose a person states; the same words for A and B count as the same action, and
-    words nobody said yet (blank) as nothing."""
+    words nobody said yet (blank) as nothing. The goal is decided with it, so the one on record
+    is the one that stands; ``confirmed`` False: the assistant's proposal."""
+    held = purpose(record)
+    words = "researcher" if confirmed else by  # who wrote them down is on the record beside it
+    goals = [d for d in record.items(Decision) if d.stop == GOAL]  # type: ignore[attr-defined]
+    said = goals[-1].known if goals else held is not None  # type: ignore[attr-defined]
+    if held is not None and said and not confirmed:
+        kept = ((held.use, use), (held.if_a, if_a), (held.if_b, if_b))
+        if any(was.strip() and _norm(was) != _norm(now) for was, now in kept):
+            raise ValueError(f"the researcher stated the goal ({held.use}): your proposal does not "
+                             "replace it; ask with question_request_change")  # fmt: skip
+        confirmed = True  # what they stated stays theirs; what is added to it is the writer's
+        was = held.model_dump()
+        added = dict(users=users, if_a=if_a, if_b=if_b, a_when=[*a_when], b_when=[*b_when])
+        words = by if any(v and v != was.get(k) for k, v in added.items()) else held.by
     same = same_action or bool(_norm(if_a)) and _norm(if_a) == _norm(if_b)
     item = Purpose(use=use, users=users, if_a=if_a, if_b=if_b, same_action=same,
-                   a_when=list(a_when), b_when=list(b_when), by=by)  # fmt: skip
-    return record.append(item)  # type: ignore[return-value]
+                   a_when=list(a_when), b_when=list(b_when), by=words)  # fmt: skip
+    record.append(item)
+    if use.strip():
+        record.append(Decision(
+            stop=GOAL, subject=GOAL, choice=use, known=confirmed, by=by, based_on=[item.id],
+            reason="the researcher said it" if confirmed
+            else "nobody confirmed it: the goal the table serves best",
+        ))  # fmt: skip
+    return item
 
 
 def warnings(record: StudyRecord) -> list[str]:
@@ -58,7 +82,7 @@ def warnings(record: StudyRecord) -> list[str]:
     return [SAME_ACTION] if found is not None and found.same_action else []
 
 
-def _lineage(record: StudyRecord, question_id: str) -> set[str]:
+def lineage(record: StudyRecord, question_id: str) -> set[str]:
     """The id of a question and of every version it is based on."""
     parents = {q.id: q.based_on for q in record.items(Question)}
     seen, todo = set(), [question_id]
@@ -71,7 +95,7 @@ def _lineage(record: StudyRecord, question_id: str) -> set[str]:
 
 def sketch(record: StudyRecord, question_id: str) -> CausalSketch | None:
     """The latest graph drawn for a question or any earlier version of it."""
-    ids = _lineage(record, question_id)
+    ids = lineage(record, question_id)
     found = [s for s in record.items(CausalSketch) if s.question in ids]  # type: ignore[attr-defined]
     return found[-1] if found else None  # type: ignore[return-value]
 

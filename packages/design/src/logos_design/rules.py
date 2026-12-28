@@ -16,6 +16,7 @@ Conclusion = Literal[
     "better_meaningful",
     "better_size_unclear",
     "equivalent",
+    "worse_meaningful",  # a row of the plan and of the answer: a rule itself concludes "worse"
     "worse",
     "inconclusive",
     "precise_enough",
@@ -30,6 +31,7 @@ TEXTS: dict[str, str] = {
     "better_meaningful": "Better by a meaningful amount",
     "better_size_unclear": "Better, but the size is unclear",
     "equivalent": "Practically equivalent",
+    "worse_meaningful": "Worse by a meaningful amount",
     "worse": "Worse",
     "inconclusive": "Inconclusive: a valid result, reported as such",
     "precise_enough": "Estimated with the precision asked",
@@ -45,6 +47,7 @@ TEXTS: dict[str, str] = {
 GROUP_TEXTS: dict[str, str] = {
     "better_meaningful": "{better} by a meaningful amount",
     "better_size_unclear": "{better}, but the size is unclear",
+    "worse_meaningful": "{worse} by a meaningful amount",
     "worse": "{worse}",
 }
 

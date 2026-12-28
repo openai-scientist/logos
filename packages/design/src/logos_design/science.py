@@ -143,11 +143,9 @@ def balance(
     None when the question compares no groups or adjusts for nothing."""
     if question.question_type != "compare_groups" or not adjust_for:
         return None
-    t = _table(s, "balance")
-    some, severe = float(t.get("some", 0.1)), float(t.get("severe", 0.25))
-    texts: dict[str, str] = t.get("text", {})
+    texts: dict[str, str] = _table(s, "balance").get("text", {})
     if found is None:
-        return Balance(verdict="pending", text=texts.get("pending", ""))
+        return Balance(text=texts.get("pending", ""))
     rows = [
         BalanceRow(
             column=c, smd=round(float(v["smd"]), 4), a=str(v.get("a", "")), b=str(v.get("b", ""))
@@ -156,17 +154,8 @@ def balance(
         if c in adjust_for and v.get("smd") is not None
     ]
     rows.sort(key=lambda r: -abs(r.smd))
-    largest = abs(rows[0].smd) if rows else 0.0
-    verdict = "balanced"
-    if largest > severe:
-        verdict = "severe"
-    elif largest > some:
-        verdict = "some"
     return Balance(
-        rows=rows,
-        largest=round(largest, 4),
-        verdict=verdict,  # type: ignore[arg-type]
-        text=texts.get(verdict, verdict).format(some=some, severe=severe),
+        rows=rows, largest=abs(rows[0].smd) if rows else 0.0, text=texts.get("read", "")
     )
 
 
@@ -316,7 +305,6 @@ def sample_size(
     else:
         return None
     required = max(c.required for c in criteria)
-    enough = n >= required
     return SampleSize(
         n=n,
         parameters=parameters,
@@ -325,10 +313,7 @@ def sample_size(
         r2_basis=basis,
         criteria=criteria,
         required=required,
-        enough=enough,
-        text=texts.get("enough" if enough else "short", "").format(
-            n=n, required=required, p=parameters
-        ),
+        text=texts.get("read", "").format(n=n, required=required, p=parameters),
     )
 
 

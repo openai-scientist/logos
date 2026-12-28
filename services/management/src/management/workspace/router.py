@@ -721,7 +721,6 @@ async def decide_approvals(
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     await _check_answers(runtime, session.run_state, decisions["answers"])
     declined = await _waiting(runtime, session.run_state, decisions["reject"])
-    approved = await _waiting(runtime, session.run_state, decisions["approve"])
     left_out = []
     for d in body.decisions:
         if not (d.approve and d.without):
@@ -729,21 +728,14 @@ async def decide_approvals(
         steps = {
             step
             for name, given in await _waiting(runtime, session.run_state, [d.call_id])
-            if name == "data_approve_step"
-            for step in (given.get("step_id"), *(given.get("also") or []))
+            if name == "data_decide"
+            for step in given.get("approve") or []
         }
         if not set(d.without) < steps:  # nothing they left out may be applied unseen
             raise APIError(
                 422, "NOT_ON_THE_CARD", "Leave out steps of this card, and not all: decline it"
             )
-        left_out += [
-            ("data_approve_step", {"step_id": step, "said": d.reason}) for step in d.without
-        ]
-    if any(name == "data_declare_no_outcome" for name, _ in approved):
-        # the code tool was built closed: open it now, or the researcher is asked the same again
-        runtime = await make_runtime(
-            request.app.state, workspace, session, principal.user.id, no_outcome=True
-        )
+        left_out += [("data_decide", {"approve": [step], "said": d.reason}) for step in d.without]
     session = await set_running(request.app.state, workspace_id, session.id, waiting=True)
     try:
         await close_declined(
@@ -779,15 +771,18 @@ async def send_message(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[MessageQueued]:
-    """A message while the agent works: it waits and reaches the model right before its next
-    call (``user.message.delivered``). With no turn running, send a turn instead."""
+    """A message while the agent works or waits for a decision: it reaches the model right before
+    its next call (``user.message.delivered``). To an idle session, send a turn instead."""
     await _writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
-    if not turns_of(request.app.state).send(session.id, body.text):
-        raise APIError(409, "NOT_RUNNING", "No turn of this session is running: send a turn")
     async with study_writes(request.app.state, workspace.id) as writes:
+        if not turns_of(request.app.state).send(session.id, body.text):
+            row = await writes.get(AgentSession, session.id)
+            if row.status != "waiting_approval" or row.run_state is None:
+                raise APIError(409, "NOT_RUNNING", "No turn of this session runs: send a turn")
+            continuity.wait_with(row, [body.text])
         await append_record(
             writes,
             workspace.id,

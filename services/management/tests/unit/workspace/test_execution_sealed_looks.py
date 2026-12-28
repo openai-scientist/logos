@@ -8,7 +8,7 @@ import pytest
 
 from management.core.errors import APIError
 from management.workspace.execution import service
-from management.workspace.execution.analyse import SEALED_LOOKS, analyse, sealed_looks_left
+from management.workspace.execution.analyse import analyse, sealed_looks
 
 
 def test_a_sealed_analysis_that_printed_before_it_crashed_is_a_look():
@@ -22,7 +22,7 @@ def test_a_sealed_analysis_that_printed_before_it_crashed_is_a_look():
         look(failure="SyntaxError", output=""),  # showed nothing
         look(part="development", result={"n": 1}),
     ])  # fmt: skip
-    assert sealed_looks_left(state, "D") == SEALED_LOOKS - 2
+    assert sealed_looks(state, "D") == 2
 
 
 WORKSPACE = SimpleNamespace(id="w", project_id="p")
@@ -62,20 +62,14 @@ def held(monkeypatch):
     return hold
 
 
-LOOKED = [{"design": "D", "part": "sealed", "result": {"n": 1}}] * SEALED_LOOKS
-
-
 @pytest.mark.parametrize(
     ("design", "changes", "code"),
     [
         ("D", {"seal": None}, "SEAL_CLOSED"),
         ("E", {}, "SEAL_CLOSED"),
-        ("D", {"analyses": LOOKED}, "SEALED_LOOKS_SPENT"),
     ],
 )
-async def test_an_analysis_reads_the_sealed_rows_only_opened_and_only_so_often(
-    held, design, changes, code
-):
+async def test_an_analysis_reads_the_sealed_rows_only_opened(held, design, changes, code):
     held(_state(**changes))
     with pytest.raises(APIError) as refused:
         await analyse(

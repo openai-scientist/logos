@@ -162,9 +162,13 @@ def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
             beyond = numbers.lt(low) | numbers.gt(high)
             hit = hit | beyond.to_numpy(dtype=bool, na_value=False)
         out[name] = frame[name].mask(hit)
-        out[missing_flag(name, params["reason"])] = pd.Series(
-            hit, index=frame.index, dtype="boolean"
-        )
+        flag = missing_flag(name, params["reason"])
+        flagged = pd.Series(hit, index=frame.index, dtype="boolean")
+        if flag in frame.columns:  # a code found later for the same reason joins the flag
+            if not pd.api.types.is_bool_dtype(frame[flag]):
+                raise StepRefused("bad_flag", f"{flag} is a column of the data: rename it first")
+            flagged |= frame[flag]
+        out[flag] = flagged
     return out
 
 
@@ -448,7 +452,9 @@ def spec(
         raise StepRefused("no_columns", f"{kind} names no column")
     absent = [c for c in columns if c not in frame_columns]
     if absent:
-        raise StepRefused("no_column", f"no column {absent[0]}")
+        raise StepRefused(
+            "no_column", f"no column {absent[0]}; the columns are: {', '.join(frame_columns)}"
+        )
     if kind == "flag_value" and (len(columns) != 1 or params["flag"] in frame_columns):
         raise StepRefused("bad_flag", "flag_value takes one column and a new column name")
     if kind == "to_missing":
@@ -469,11 +475,6 @@ def spec(
             raise StepRefused(
                 "bad_missing_reason",
                 f"to_missing needs a reason, one of {', '.join(MISSING_REASONS)}",
-            )
-        taken = [c for c in columns if missing_flag(c, params["reason"]) in frame_columns]
-        if taken:
-            raise StepRefused(
-                "bad_flag", f"{missing_flag(taken[0], params['reason'])} is a column already"
             )
     if kind == "map_values":
         # a cell is read without its edge spaces (``cell_key``): so is the key that names it

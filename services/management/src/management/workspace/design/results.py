@@ -26,6 +26,8 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
+from logos_execution.words import exact
+
 from management.workspace import drawn, guard, report, requests, timeline
 from management.workspace.drawn import count as _count
 from management.workspace.drawn import shown as _shown
@@ -119,10 +121,8 @@ def _basis(key: str, read: str | None = None, /, **where: Any) -> dict[str, Any]
             **({"field": read} if read else {})}  # fmt: skip
 
 
-def _num(x: Any, digits: int = 4) -> str:
-    if x is None:
-        return "unknown"
-    return f"{x:.{digits}g}" if isinstance(x, float) else str(x)
+def _num(x: Any) -> str:
+    return "unknown" if x is None else exact(x)
 
 
 def _pct(x: Any) -> str:
@@ -365,8 +365,7 @@ def _method_note(d: One) -> str:
     if m == "sealed_rehearsal":
         return ("Read on a rehearsal of the sealed scoring on development rows, with the outcome "
                 "shuffled; power_if_noisier assumes the sealed rows spread "
-                f"{_num(d.diag.get('inflation'))} times more. The design is adequate only when "
-                f"the lower edge reaches {_pct(d.target)}. {note}")  # fmt: skip
+                f"{_num(d.diag.get('inflation'))} times more. {note}")  # fmt: skip
     if m == "pending":
         return f"Not diagnosed yet. {note}".strip()
     if m == "not_applicable":
@@ -821,15 +820,6 @@ def _decision_history(h: Held) -> dict[str, Any]:
     )  # fmt: skip
 
 
-def _input_gaps(h: Held) -> dict[str, Any]:
-    return _analysis(
-        "input_gaps", "What did the question leave open for the design?",
-        h.each(lambda d: _dicts(d.q.get("input_gaps"))),
-        {"kind": "table", "group": "level"}, "the question left nothing open",
-        basis=["question.input_gaps"],
-    )  # fmt: skip
-
-
 def _versions(h: Held) -> dict[str, Any]:
     return _analysis(
         "versions", "Each version of the plan: draft, submitted, locked, with its hash.",
@@ -1014,18 +1004,11 @@ def _hypothesis_asked(d: One) -> dict[str, Any]:
 
 
 def _sesoi_asked(d: One) -> tuple[Any, str | None]:
-    given = _dict(_hypothesis_asked(d).get("sesoi"))
-    if given.get("value") is not None:
-        return given["value"], "the question's handoff"
+    if asked := _hypothesis_asked(d):  # handed on without one: it is not settled
+        return _dict(asked.get("sesoi")).get("value"), "the question's handoff"
     s = d.hyp.get("sesoi_suggestion")
     if isinstance(s, dict) and s.get("value") is not None:
         return s["value"], "the question's suggestion"
-    if isinstance(s, int | float):
-        return s, "the question's suggestion"
-    for field in ("prediction", "falsification", "statement"):
-        found = [x for x in _numbers(d.hyp.get(field)) if 0 < abs(x) < 1]
-        if len(set(found)) == 1:
-            return found[0], f"the number the question's {field} states"
     return None, None
 
 
@@ -1138,10 +1121,7 @@ def _expected_rows(h: Held) -> list[dict[str, Any]]:
                 else se / expected["expected_se"]  # fmt: skip
             out.append({**expected, "result": m.get("result"), "measured_se": se,
                         "se_ratio": ratio,
-                        # the power under the test used; the normal one only when it is unknown
-                        "measured_power": next(
-                            (m[k] for k in ("measured_power_t", "measured_power", "power")
-                             if m.get(k) is not None), None),
+                        "measured_power": m.get("measured_power", m.get("power")),
                         "read_from": m.get("read_from"),
                         "measured_estimate": m.get("measured_estimate", m.get("estimate")),
                         "state": "measured"})  # fmt: skip
@@ -1187,7 +1167,7 @@ ANALYSES: dict[str, Callable[[Held], dict[str, Any]]] = {
     "rivals": _rivals, "leakage": _leakage, "missing": _missing,
     "critique": _critique, "planned_outputs": _planned_outputs,
     "compliance": _compliance, "looks": _looks, "requests": _requests,
-    "decision_history": _decision_history, "input_gaps": _input_gaps, "versions": _versions,
+    "decision_history": _decision_history, "versions": _versions,
     "versions_compared": _versions_compared, "designs_compared": _designs_compared,
     "question_and_design": _question_and_design, "plan_state": _plan_state,
     "plan_facts": _plan_facts,
@@ -1286,22 +1266,6 @@ def _t_estimand(h: Held, d: One, say, n) -> None:
             basis=[_basis("split_map", "rows", design=d.title, part="sealed rows")],
             figure=_shown("split_map"),
         )
-    gaps = _dicts(d.q.get("input_gaps"))
-    if gaps:
-        say(
-            3,
-            "open",
-            "estimand",
-            "estimand",
-            f"The question left {_count(len(gaps), 'input')} for the design to settle: "
-            + _list([g.get("field") for g in gaps], 10)
-            + ".",
-            basis=[
-                n(f"{d.id}:input gaps", len(gaps), "inputs the question left open"),
-                _basis("input_gaps", "field", design=d.title),
-            ],
-            figure=_shown("input_gaps"),
-        )
     lines = question_and_design(d)
     for state, imp in (("changed", 3), ("dropped", 3), ("not carried", 3), ("unclear", 2)):
         found = [r for r in lines if r["state"] == state]
@@ -1377,9 +1341,8 @@ def _t_power(h: Held, d: One, say, n) -> None:
             figure=_shown("expected_and_measured" if measured else "power_curve"))  # fmt: skip
         return
     if method in ("analytic", "simulated", "sealed_rehearsal"):
-        power, adequate = diag.get("power_at_sesoi"), diag.get("adequate")
-        low = diag.get("power_at_sesoi_low")
-        if sesoi is None or adequate is None or not isinstance(power, int | float):
+        power, low = diag.get("power_at_sesoi"), diag.get("power_at_sesoi_low")
+        if sesoi is None or not isinstance(power, int | float):
             finds = diag.get("detectable")
             known = (
                 ""
@@ -1397,8 +1360,8 @@ def _t_power(h: Held, d: One, say, n) -> None:
                     "Power not assessed: no smallest difference that matters is set, so nothing "
                     "says what the design must be able to find."
                     if sesoi is None
-                    else "Power not assessed: the diagnosis does not say whether the design "
-                    "reaches its target."
+                    else "Power not assessed: the diagnosis gives no power at the smallest "
+                    "difference that matters."
                 )
                 + known
                 + measured,
@@ -1407,13 +1370,12 @@ def _t_power(h: Held, d: One, say, n) -> None:
             )
             return
         band = f" ({_pct(low)} if the sealed rows are noisier)" if low is not None else ""
-        say(4 if adequate else 5, "finding" if adequate else "warning", "power", "decision",
-            f"Power to find {_num(sesoi)}: {_pct(power)}{band}, against a target of "
-            f"{_pct(d.target)}: the design is {'adequate' if adequate else 'not adequate'}; "
+        say(5, "finding", "power", "decision",
+            f"Power to find {_num(sesoi)}: {_pct(power)}{band}; "
             f"the smallest effect it finds {_pct(d.target)} of the time is "
             f"{_num(diag.get('detectable'))}." + measured,
-            why=None if adequate else "A null result would say little: the study may miss an "
-            "effect that matters.", basis=cells + measured_cells,
+            why="It is the chance of seeing an effect of that size if it is there: the rest is "
+            "the chance of missing it.", basis=cells + measured_cells,
             figure=_shown("power_curve"))  # fmt: skip
         if worst is not None and worst > 2:
             say(

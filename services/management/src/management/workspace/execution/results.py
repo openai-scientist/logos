@@ -16,18 +16,17 @@ its notes and a takeaway; it never takes the rest down."""
 from __future__ import annotations
 
 import json
-import math
 from collections import Counter
 from collections.abc import Callable
 from functools import partial
 from typing import Any
 
-from logos_execution.answer import ONE_FOLD, OPPOSITE
+from logos_execution.contents import earlier_studies
+from logos_execution.evidence import Evidence
 from logos_execution.forks import SAME_MODELS, agrees
 from logos_execution.measured import LEFT
 from logos_execution.sensitivity import Sensitivity
-from logos_execution.words import Scale, verdict
-from scipy import stats
+from logos_execution.words import Scale, exact, verdict
 
 from management.workspace import drawn, guard, report, result_files, timeline
 from management.workspace.drawn import count as _count
@@ -77,8 +76,6 @@ FILES: dict[str, tuple[str, str]] = {
 }
 #: the phases of the Execution Workspace, before any is entered
 FIRST = "receive"
-#: the levels of evidence, the weakest first
-LEVELS = ("not_usable", "exploration", "confirmation")
 NO_LEVEL = "level not set"
 #: what a fork that cannot be compared with the main analysis is
 NOT_TESTABLE = "not testable"
@@ -93,9 +90,7 @@ NOT_FROM_RESULTS = frozenset({
     "exploration_results", "exploration_tables", "reviews",
 })  # fmt: skip
 PLURAL = {"holds": "hold", "does not hold": "do not hold"}
-#: the direction of each metric: +1 higher is better, -1 lower is better, or the ideal value
-HIGHER = {"average_precision", "roc_auc", "accuracy", "balanced_accuracy", "f1", "r2",
-          "precision", "recall", "c_index", "auc"}  # fmt: skip
+#: the metrics where lower is better, and the ideal value of others
 LOWER = {"brier", "log_loss", "rmse", "mae", "mse", "mape"}
 IDEAL = {"calibration_slope": 1.0, "calibration_intercept": 0.0}
 #: why rows leave the analysis, by step of the flow
@@ -125,15 +120,6 @@ def _basis(key: str, field: str | None = None, **where: Any) -> dict[str, Any]:
     return {"analysis": key, "where": where, **({"field": field} if field else {})}
 
 
-def _num(x: Any, digits: int = 4) -> str:
-    if x is None:
-        return "none"
-    try:
-        return f"{float(x):.{digits}f}".rstrip("0").rstrip(".")
-    except (TypeError, ValueError):
-        return str(x)
-
-
 def _listed(texts: list[str], shown: int = 3, sep: str = "; ") -> str:
     """Some texts in full, and how many more there are."""
     texts = [str(t) for t in texts]
@@ -143,13 +129,6 @@ def _listed(texts: list[str], shown: int = 3, sep: str = "; ") -> str:
 
 def _level(level: str | None) -> str:
     return NO_LEVEL if level in (None, NO_LEVEL) else f"level: {level}"
-
-
-def weakest(levels: list[str | None]) -> str:
-    """The weakest level of evidence among ``levels``; a result with none sets none."""
-    if not levels or any(x is None for x in levels):
-        return NO_LEVEL
-    return min(levels, key=lambda x: LEVELS.index(x) if x in LEVELS else -1)  # type: ignore[arg-type]
 
 
 def timeline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -296,37 +275,26 @@ def _answers(h: Held) -> dict[str, Any]:
     )  # fmt: skip
 
 
-def _margin(h: Held, design: str | None) -> tuple[float | None, int]:
-    """The size that matters, and the better side: +1 higher is better, -1 lower is."""
-    rule = h.rule(design)
-    return rule.get("smallest_difference"), 1 if rule.get("higher_is_better", True) else -1
-
-
 def _effect(h: Held) -> dict[str, Any]:
     rows = []
     for r in h.results:
-        sesoi, side = _margin(h, r.get("design"))
+        scale, sesoi = h.scale(r.get("design")), h.rule(r.get("design")).get("smallest_difference")
         low, high = r.get("low"), r.get("high")
         both = low is not None and high is not None
-        margin = None if sesoi is None else side * sesoi
         rows.append({
             "result": r.get("key"), "hypothesis": h.name_of(r.get("member"), r.get("design")),
             "design": r.get("design"), "part": r.get("part"), "metric": r.get("metric"),
             "compared": r.get("compared"), "reference": r.get("reference"),
             "estimate": r.get("estimate"), "low": low, "high": high,
             "interval_level": 1 - r.get("alpha", 0.05) if both else None,
-            "in_words": h.scale(r.get("design")).result(r, sesoi)
+            "in_words": scale.result(r, sesoi)
             if both and r.get("estimate") is not None else None,
-            "size_that_matters": sesoi, "better_side": "higher" if side > 0 else "lower",
-            "margin_on_the_better_side": margin,
+            "size_that_matters": sesoi,
+            "better_side": "lower" if scale.lower_is_better else "higher",
+            "margin_on_the_better_side": -sesoi if sesoi and scale.lower_is_better else sesoi,
             "conclusion": r.get("conclusion"), "rule_says": r.get("rule_says"),
             "plan_says": r.get("plan_says"), "level": r.get("level") or NO_LEVEL,
             "level_reasons": r.get("level_reasons") or [],
-            "interval_holds_zero": low <= 0 <= high if both else None,
-            "interval_holds_the_margin": low <= margin <= high
-            if both and margin is not None else None,
-            "interval_within_both_margins": -sesoi <= low and high <= sesoi
-            if both and sesoi is not None else None,
             "fragile": r.get("fragile") or [], "why_no_conclusion": r.get("why_no_conclusion"),
         })  # fmt: skip
     return _analysis(
@@ -359,47 +327,9 @@ def _fold_values(h: Held) -> list[dict[str, Any]]:
                     and v * est < 0,
                     "share_of_the_summed_absolute_differences": None if whole is None
                     or v is None else abs(v) / whole,
+                    "mean_without_this_fold": None if v is None or len(values) < 2
+                    else (sum(values) - v) / (len(values) - 1),
                 })  # fmt: skip
-    return _fold_reading(rows)
-
-
-def _fold_reading(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each fold as the engine reads the folds of its result (``answer.causes``): a change of
-    side when the folds on the other side weigh at least a fifth of the summed absolute
-    differences over three folds or more, else one fold carrying the result when it holds more
-    than three fifths of them over four or more. The derived numbers are cells of each row."""
-    by: dict[tuple, list[dict[str, Any]]] = {}
-    for r in rows:
-        by.setdefault((r["analysis"], r["result"]), []).append(r)
-    for found in by.values():
-        known = [r for r in found if r["difference"] is not None]
-        values = [r["difference"] for r in known]
-        whole = sum(abs(v) for v in values)
-        est = found[0].get("estimate")
-        est = sum(values) / len(values) if est is None and values else est
-        against = [r for r in known if est is not None and r["difference"] * est < 0]
-        weight = sum(abs(r["difference"]) for r in against)
-        top = max(known, key=lambda r: abs(r["difference"]), default=None)
-        changes = len(values) >= 3 and whole > 0 and weight >= OPPOSITE * whole
-        carries = (not changes and len(values) >= 4 and whole > 0 and top is not None
-                   and abs(top["difference"]) / whole > ONE_FOLD)  # fmt: skip
-        reading = ("changes_across_folds" if changes else "one_fold_carries_it" if carries
-                   else None)  # fmt: skip
-        for r in found:
-            v = r["difference"]
-            r |= {
-                "folds": len(values), "folds_on_the_other_side": len(against),
-                "summed_absolute_differences": whole if values else None,
-                "share_on_the_other_side": weight / whole if whole else None,
-                "lowest": min(values, default=None), "highest": max(values, default=None),
-                "mean_without_this_fold": None if v is None or len(values) < 2
-                else (sum(values) - v) / (len(values) - 1),
-                "engine_reading": reading,
-                "fold_reading": "no difference" if v is None
-                else "other side" if r in against and changes
-                else "other side, within noise" if r in against
-                else "carries the result" if carries and r is top else "same side",
-            }  # fmt: skip
     return rows
 
 
@@ -408,17 +338,13 @@ def _folds(h: Held) -> dict[str, Any]:
     if not rows:  # a run kept before the record held its result: the figure, if planned
         rows = [{**r, "analysis": "main"} for r in _rows_of(h, "folds")]
     return _analysis(
-        "folds", "Does each test fold point the same way, or does one carry the result?", rows,
-        {"kind": "bar", "x": "fold", "y": "difference", "color": "fold_reading", "facet": "result",
+        "folds", "What is the difference on each test fold?", rows,
+        {"kind": "bar", "x": "fold", "y": "difference", "color": "other_side", "facet": "result",
          "filter": {"analysis": "main"},
          "references": [{"axis": "y", "value": 0, "kind": "zero"}], "beside": "effect"},
         _none_yet(h, "its results are not read from folds"),
         notes=["The folds of a time-ordered design are in time order: a change of side over the "
                "folds is a change over time.",
-               f"fold_reading: 'other side' only when the folds on the other side weigh at least "
-               f"{OPPOSITE:.0%} of the summed absolute differences (engine_reading "
-               "changes_across_folds); a fold below them is 'other side, within noise'; 'carries "
-               f"the result' when one fold holds more than {ONE_FOLD:.0%} of them.",
                "The rows of each fork (analysis other than main) are its own folds."],
     )  # fmt: skip
 
@@ -704,9 +630,7 @@ def _balance(h: Held) -> dict[str, Any]:
     compares = any(d.get("groups") for d in h.designs)
     return _analysis(
         "balance", "How alike are the groups compared, column by column?", rows,
-        {"kind": "dot", "x": "standardized_difference", "y": "column",
-         "references": [{"axis": "x", "value": 0.1, "kind": "balance_line"},
-                        {"axis": "x", "value": -0.1, "kind": "balance_line"}]},
+        {"kind": "dot", "x": "standardized_difference", "y": "column"},
         f"not applicable to a {h.kind_of_study()}: it compares no groups" if not compares
         else _none_yet(h),
     )  # fmt: skip
@@ -741,17 +665,6 @@ def _subgroups(h: Held) -> dict[str, Any]:
     )  # fmt: skip
 
 
-def _t_power(true: float, se: float, df: float, alpha: float) -> float | None:
-    """The power of the two-sided t test the result was read with (``df`` degrees of freedom)
-    when the truth is ``true``."""
-    if not se or se <= 0 or not df or df <= 0:
-        return None
-    crit, nc = stats.t.ppf(1 - alpha / 2, df), abs(true) / se
-    # scipy gives nan for the far side's vanishing chance when the truth is many errors away
-    far = stats.nct.cdf(-crit, df, nc)
-    return float(stats.nct.sf(crit, df, nc) + (0.0 if math.isnan(far) else far))
-
-
 def _sensitivity(h: Held) -> dict[str, Any]:
     evidence = {f"{d}/{p}/{i.get('key')}": i.get("evidence") or {}
                 for (d, p, f), run in h.runs.items() if f is None
@@ -762,8 +675,7 @@ def _sensitivity(h: Held) -> dict[str, Any]:
         dg = (h.by_design.get(r.get("design")) or {}).get("diagnosis") or {}
         expected, measured = dg.get("se"), s.get("se")
         ev = evidence.get(r.get("key")) or {}
-        df = ev.get("df")
-        true = s.get("true_difference", _margin(h, r.get("design"))[0])
+        true = s.get("true_difference", h.rule(r.get("design")).get("smallest_difference"))
         rows.append({
             "result": r.get("key"), "hypothesis": h.name_of(r.get("member"), r.get("design")),
             "design": r.get("design"), "size_that_matters": true, "planned_by": dg.get("method"),
@@ -773,9 +685,7 @@ def _sensitivity(h: Held) -> dict[str, Any]:
             "expected_power_low": dg.get("power_at_sesoi_low"),
             "expected_detectable": dg.get("detectable"),
             "measured_estimate": r.get("estimate"),
-            "measured_power": s.get("power"), "test": ev.get("method"), "df": df,
-            "measured_power_t": None if true is None or measured is None or df is None
-            else _t_power(true, measured, df, s.get("alpha") or 0.05),
+            "measured_power": s.get("power"), "test": ev.get("method"), "df": s.get("df"),
             "wrong_sign_risk": s.get("type_s"), "exaggeration": s.get("exaggeration"),
             "alpha": s.get("alpha"),
         })  # fmt: skip
@@ -783,11 +693,10 @@ def _sensitivity(h: Held) -> dict[str, Any]:
     return _analysis(
         "sensitivity", "Was the study as sensitive as the plan expected?", rows,
         {"kind": "compare", "pairs": [["expected_se", "measured_se"],
-                                      ["expected_power", "measured_power_t"]]},
+                                      ["expected_power", "measured_power"]]},
         "no locked design was handed on yet" if not h.handed else "no result was read yet",
-        notes=[note, "measured_power takes the estimate as normal; measured_power_t reads it "
-               "under the t test the result used, with its degrees of freedom (df): with few "
-               "folds the second is the one to trust."],
+        notes=[note, "measured_power: under the t test the result was read with, on its degrees "
+               "of freedom (df); with no df, the estimate is taken as normal."],
     )  # fmt: skip
 
 
@@ -899,19 +808,14 @@ def _exploration_results(h: Held) -> dict[str, Any]:
         alpha = levels.get(a.get("design"), 0.05)
         for item in a.get("items") or []:
             ev = item.get("evidence") or {}
-            est, se, df = ev.get("estimate"), ev.get("se"), ev.get("df")
-            half = (
-                None
-                if est is None or not se
-                else se
-                * float(stats.t.ppf(1 - alpha / 2, df) if df else stats.norm.ppf(1 - alpha / 2))
-            )
+            low, high = Evidence.model_validate(ev).interval(1 - alpha) if ev.get("se") \
+                else (None, None)  # fmt: skip
             rows.append({
                 "analysis": a.get("number"), "part": a.get("part"), "fork": a.get("fork"),
                 "after_the_reading": a.get("after_the_reading"), "key": item.get("key"),
-                "label": item.get("label"), "metric": item.get("metric"), "estimate": est,
-                "se": se, "df": df, "low": None if half is None else est - half,
-                "high": None if half is None else est + half, "method": ev.get("method"),
+                "label": item.get("label"), "metric": item.get("metric"),
+                "estimate": ev.get("estimate"), "se": ev.get("se"), "df": ev.get("df"),
+                "low": low, "high": high, "method": ev.get("method"),
             })  # fmt: skip
     return _analysis(
         "exploration_results", "What did each analysis beside the plan estimate?", rows,
@@ -1018,10 +922,10 @@ def _deviations(h: Held) -> dict[str, Any]:
 
 def _review_rows(h: Held) -> list[dict[str, Any]]:
     rows = [{"round": i + 1, "seq": x.get("seq"), "state": x.get("state"),
-             "stage": x.get("stage"), "model": x.get("model"),
+             "model": x.get("model"),
              "covers_current_work": x.get("covers_current_work"),
              "point": p.get("id"), "on": p.get("on"), "text": p.get("text") or "",
-             "evidence": p.get("evidence"),
+             "evidence": p.get("evidence"), "asks": p.get("asks"),
              "taken_up": bool(p.get("taken_up_by")), "taken_up_by": p.get("taken_up_by")}
             for i, x in enumerate(h.reviews) for p in x.get("points") or []]  # fmt: skip
     for r in rows:
@@ -1034,7 +938,7 @@ def _reviews(h: Held) -> dict[str, Any]:
         "reviews", "What did the independent reviewer find, and what took each point up?",
         _review_rows(h), {"kind": "table", "color": "taken_up"},
         "no independent review ran yet" if not h.reviews else "the review found nothing",
-        rounds=[{k: x.get(k) for k in ("state", "stage", "model", "reason", "seq",
+        rounds=[{k: x.get(k) for k in ("state", "model", "reason", "seq",
                                        "covers_current_work")} for x in h.reviews],
     )  # fmt: skip
 
@@ -1065,8 +969,8 @@ def _reporting(h: Held) -> dict[str, Any]:
 def _literature(h: Held) -> dict[str, Any]:
     return _analysis(
         "literature", "How does each result sit beside the papers the question read?",
-        list(h.found.get("literature") or []), {"kind": "table", "color": "relation"},
-        "the assistant set no result beside a paper", papers=len(h.question.get("papers") or []),
+        earlier_studies(h.found), {"kind": "table", "color": "relation"},
+        "the question kept no paper", papers=len(h.question.get("papers") or []),
     )  # fmt: skip
 
 
@@ -1111,24 +1015,6 @@ def _made(h: Held, make: Callable[[Held], dict[str, Any]]) -> dict[str, Any]:
 # ---- the takeaways -----------------------------------------------------------------------------
 
 
-def _side(low: float | None, high: float | None, sesoi: float | None, side: int,
-          say: Callable[[float], str]) -> str:  # fmt: skip
-    if low is None or high is None:
-        return "has no interval"
-    parts = ["holds zero" if low <= 0 <= high else "excludes zero"]
-    if sesoi is not None:
-        margin = side * sesoi
-        if -sesoi <= low and high <= sesoi:
-            parts.append(f"lies wholly within ±{say(sesoi)} of zero")
-        elif low <= margin <= high:
-            parts.append(f"holds {say(margin)}")
-        elif (high if side > 0 else -low) < sesoi:
-            parts.append(f"stays short of {say(margin)}")
-        else:
-            parts.append(f"lies wholly beyond {say(margin)}")
-    return "the interval " + " and ".join(parts)
-
-
 def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """The answer for each hypothesis, and each estimate against the size that matters. The
     hypothesis and the models compared are named in fields, not in the text: every number in the
@@ -1148,16 +1034,13 @@ def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]
             figure=_shown("answers", member=a["member"]), ids=[a["member"], a["design"]],
         ))  # fmt: skip
     for r in made["effect"]["rows"]:
-        sesoi, side = r["size_that_matters"], 1 if r["better_side"] == "higher" else -1
         where = {"result": r["result"]}
         fields = ["in_words", "estimate", "low", "high", "interval_level", "size_that_matters",
                   "margin_on_the_better_side"]  # fmt: skip
         out.append(_takeaway(
             4, "finding", "read", "results",
             f"{r['metric'] or 'The difference'}, the compared model minus the reference: "
-            f"{r['in_words'] or 'none'}; "
-            f"{_side(r['low'], r['high'], sesoi, side, partial(h.said, r['design']))}. "
-            "The rule reads: "
+            f"{r['in_words'] or 'none'}. The rule reads: "
             f"{r['conclusion'] or 'no conclusion'} ({_level(r['level'])}).",
             hypothesis=r["hypothesis"], compared=r["compared"], reference=r["reference"],
             why=" ".join(x for x in (r.get("plan_says") or r.get("rule_says"),
@@ -1171,77 +1054,30 @@ def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]
 
 
 def _t_folds(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """The folds as the engine reads them (``fold_reading`` of each row): a change of side only
-    when the folds on the other side weigh enough; a fold a hair on the other side is noise."""
+    """The difference on each fold behind the average, in the order of the folds."""
     out = []
     by: dict[str, list[dict[str, Any]]] = {}
     for r in made["folds"]["rows"]:
         if r.get("analysis") == "main" and r.get("difference") is not None:
             by.setdefault(r["result"], []).append(r)
     for key, found in by.items():
-        first = found[0]
-
-        def cell(r: dict[str, Any], *fields: str) -> list[dict[str, Any]]:
-            return [_basis("folds", f, result=key, analysis="main", fold=r["fold"])
-                    for f in fields]  # fmt: skip
-
-        against = [r for r in found if r["fold_reading"].startswith("other side")]
-        named = ", ".join(str(r["fold"]) for r in against)
-        noise = (f"{'Folds' if len(against) > 1 else 'Fold'} {named} "
-                 f"{'are' if len(against) > 1 else 'is'} on the other side of zero, within noise "
-                 f"({first['share_on_the_other_side']:.0%} of the summed absolute differences)."
-                 if against else "")  # fmt: skip
-        basis = cell(
-            first,
-            "folds",
-            "folds_on_the_other_side",
-            "share_on_the_other_side",
-            "summed_absolute_differences",
-            "lowest",
-            "highest",
-        )
-        basis += [b for r in against for b in cell(r, "fold", "difference")]
-        if first["engine_reading"] == "changes_across_folds":
-            out.append(_takeaway(
-                5, "warning", "read", "results",
-                f"Fold by fold the result changes side: {first['folds_on_the_other_side']} of "
-                f"{first['folds']} folds (fold {named}) go the other way and hold "
-                f"{first['share_on_the_other_side']:.0%} of the summed absolute differences; the "
-                f"folds run from {_num(first['lowest'])} to {_num(first['highest'])}.",
-                why="The average hides that the result is not the same over the folds: it may "
-                "hold only at some times or for some rows.", basis=basis,
-                cause="changes_across_folds", ids=[key], figure=_shown("folds", result=key),
-            ))  # fmt: skip
-        elif first["engine_reading"] == "one_fold_carries_it":
-            top = next(r for r in found if r["fold_reading"] == "carries the result")
-            out.append(_takeaway(
-                5, "warning", "read", "results",
-                f"Fold by fold: fold {top['fold']} holds "
-                f"{top['share_of_the_summed_absolute_differences']:.0%} of the summed absolute "
-                f"differences ({_num(top['difference'])} of "
-                f"{_num(top['summed_absolute_differences'])}); without it the mean would be "
-                f"{_num(top['mean_without_this_fold'])}." + (f" {noise}" if noise else ""),
-                why="One fold carries the result: it may hold only at that time or for those "
-                "rows.", cause="one_fold_carries_it", ids=[key],
-                basis=basis + cell(top, "fold", "difference",
-                                   "share_of_the_summed_absolute_differences",
-                                   "summed_absolute_differences", "mean_without_this_fold"),
-                figure=_shown("folds", result=key),
-            ))  # fmt: skip
-        elif against:
-            out.append(_takeaway(
-                2, "noted", "read", "results", f"Fold by fold: {noise}", basis=basis,
-                figure=_shown("folds", result=key),
-            ))  # fmt: skip
+        higher, lower = (sum(k * r["difference"] > 0 for r in found) for k in (1, -1))
+        out.append(_takeaway(
+            4, "finding", "read", "results",
+            f"Fold by fold: {higher} of {len(found)} parts higher, {lower} lower: "
+            f"{', '.join(h.said(r['design'], r['difference']) for r in found)}.",
+            basis=[_basis("folds", "difference", result=key, analysis="main", fold=r["fold"])
+                   for r in found],
+            ids=[key], figure=_shown("folds", result=key),
+        ))  # fmt: skip
     return out
 
 
 def _t_sensitivity(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for r in made["sensitivity"]["rows"]:
-        ratio, t_power = r["se_ratio"], r["measured_power_t"]
-        power = t_power if t_power is not None else r["measured_power"]
-        if (ratio is None or ratio < 3) and (power is None or power >= 0.8):
+        ratio, power = r["se_ratio"], r["measured_power"]
+        if ratio is None and power is None:
             continue
         fields = ["measured_se"]
         if r["expected_se"] is not None:
@@ -1254,31 +1090,29 @@ def _t_sensitivity(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, A
             expected += f" at {h.said(r['design'], r['size_that_matters'])}"
         else:
             expected = "The plan gave no expected standard error"
-        if t_power is not None:
-            fields += ["measured_power_t", "df"]
-            under = f"power {t_power:.1%} under the {r['test'] or 'test'}"
+        if power is not None and r["df"] is not None:
+            fields += ["measured_power", "df"]
+            under = f"power {power:.1%} under the {r['test'] or 'test'}"
             if r["df"] < 1e9:  # the harness writes a normal interval as that many
-                under += f" with {_num(r['df'])} degrees of freedom"
+                under += f" with {exact(r['df'])} degrees of freedom"
         elif power is not None:
             fields.append("measured_power")
             under = f"power {power:.1%} (normal approximation)"
         else:
             under = "no power"
-        if ratio and ratio >= 3:
+        if ratio:
             fields.append("se_ratio")
         if r.get("exaggeration"):
             fields.append("exaggeration")
             under += (f"; a result that passed would exaggerate the size {r['exaggeration']:.1f} "
-                      "times (normal approximation)")  # fmt: skip
+                      "times")  # fmt: skip
         where = {"result": r["result"]}
         out.append(_takeaway(
-            5, "warning", "read", "limits",
+            4, "finding", "read", "limits",
             f"{expected}; the results measured a standard error of "
             f"{h.said(r['design'], r['measured_se'])}"
-            + (f" ({ratio:.0f} times larger)" if ratio and ratio >= 3 else "")
+            + (f" ({ratio:.1f} times that)" if ratio else "")
             + f" and {under}.",
-            why="The study could not see the size that matters as often as planned: an "
-            "inconclusive answer is what it was likely to give.",
             basis=[_basis("sensitivity", f, **where) for f in fields],
             figure=_shown("sensitivity", **where), ids=[r["result"]],
         ))  # fmt: skip
@@ -1317,57 +1151,37 @@ def _t_sealed(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _better(metric: str, value: float, other: float) -> str | None:
-    if metric in IDEAL:
-        a, b = abs(value - IDEAL[metric]), abs(other - IDEAL[metric])
-        return None if a == b else "closer to its ideal" if a < b else "further from its ideal"
-    if metric in HIGHER or metric in LOWER:
-        sign = 1 if metric in HIGHER else -1
-        return None if value == other else "better" if sign * (value - other) > 0 else "worse"
-    return None
-
-
 def _t_secondary(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every metric of each compared model and rival against the baseline, the secondary ones
-    too: a model better on the primary metric may be worse calibrated."""
+    """Every metric of each compared model and rival beside the baseline's, the secondary ones
+    too: a model that gains on the primary metric may lose calibration."""
     out = []
     rows = [r for r in made["scores"]["rows"] if r.get("analysis") == "main"]
     for design, part in sorted({(r["design"], r["part"]) for r in rows}, key=str):
         mine = [r for r in rows if r["design"] == design and r["part"] == part]
-        primary = (h.by_design.get(design) or {}).get("metric")
         base = {r["metric"]: r for r in mine if r.get("role") == "baseline"}
         for role in ("compared", "rival"):
             for config in sorted({r["config"] for r in mine if r.get("role") == role}):
-                said, worse, basis = [], [], []
+                said, basis = [], []
                 for r in mine:
                     if r["config"] != config or r["score"] is None:
                         continue
                     b = base.get(r["metric"])
                     at = {"design": design, "part": part, "metric": r["metric"], "analysis": "main"}
-                    ideal = f", ideal {_num(r['ideal'])}" if r.get("ideal") is not None else ""
+                    ideal = f", ideal {exact(r['ideal'])}" if r.get("ideal") is not None else ""
+                    name = r["metric"] + " (lower is better)" * (r["metric"] in LOWER)
                     basis += [_basis("scores", f, config=config, **at)
                               for f in ("score", "ideal") if f == "score" or ideal]  # fmt: skip
                     if b is None or b["score"] is None:
-                        said.append(f"{r['metric']} {_num(r['score'], 3)}{ideal}")
+                        said.append(f"{name} {exact(r['score'])}{ideal}")
                         continue
-                    verdict = _better(r["metric"], r["score"], b["score"])
-                    said.append(f"{r['metric']} {_num(r['score'], 3)} against "
-                                f"{_num(b['score'], 3)}{ideal}"
-                                + (f" ({verdict})" if verdict else ""))  # fmt: skip
-                    if verdict in ("worse", "further from its ideal"):
-                        worse.append(r["metric"])
+                    said.append(f"{name} {exact(r['score'])} against {exact(b['score'])}{ideal}")
                     basis.append(_basis("scores", "score", config=b["config"], **at))
                 if not said:
                     continue
-                secondary_worse = [m for m in worse if m != primary]
                 out.append(_takeaway(
-                    4 if secondary_worse else 2, "finding" if secondary_worse else "noted",
-                    "read", "results",
+                    4, "finding", "read", "results",
                     f"Every metric of the {role} model against the baseline ({part} rows): "
                     + "; ".join(said) + ".", config=config,
-                    why=(f"Worse than the baseline on {', '.join(secondary_worse)}: the gain on "
-                         f"{primary} does not come with better predictions overall."
-                         if secondary_worse else None),
                     basis=basis, figure=_shown("scores", design=design, config=config),
                 ))  # fmt: skip
     return out
@@ -1392,7 +1206,7 @@ def _t_review(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     if h.reviews and not h.reviews[-1].get("covers_current_work"):
         out.append(_takeaway(
             3, "open", "read", "review",
-            "The work changed after the last independent review: the review does not cover it.",
+            "The results or the conclusions changed after the last independent review.",
             basis=[_basis("reviews", "covers_current_work", round=r["round"], point=r["point"])
                    for r in rows if r["round"] == len(h.reviews)][:1],
             figure=_shown("reviews"),
@@ -1520,20 +1334,18 @@ def _t_rest(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             guidelines=h.found.get("guidelines") or [],
             topics=[x.get("topic") for x in gaps], figure=_shown("reporting"),
         ))  # fmt: skip
-    if h.results and not h.found.get("literature"):
+    if h.results and earlier_studies(h.found) and not h.found.get("literature"):
         out.append(_takeaway(
             2, "noted", "read", "limits",
-            "No result was set beside the papers the question read: how it compares with the "
-            "literature is not said.", figure=_shown("literature"),
+            "Whether this result agrees with the papers the question kept is not said.",
+            figure=_shown("literature"),
         ))  # fmt: skip
     for a in made["answers"]["rows"]:
         draft = a.get("round_two")
         if draft and not a.get("round_two_approved"):
-            changes = ", ".join(draft.get("changes") or []) or "nothing named"
             out.append(_takeaway(
                 3, "open", "read", "next",
-                f"A second round is drafted for the hypothesis because of "
-                f"{draft.get('because')}: it changes {changes} and keeps "
+                "A second round is drafted for the hypothesis: it keeps "
                 f"{', '.join(draft.get('keeps') or [])}; rows: {draft.get('rows')}. It runs only "
                 "if the researcher approves it.", hypothesis=a["hypothesis"], round_two=draft,
                 basis=[_basis("answers", "round_two", member=a["member"])],
@@ -1583,7 +1395,7 @@ def _comparisons(h: Held, made: dict[str, dict[str, Any]]) -> dict[str, Any]:
         "expected_and_measured": [{k: r.get(k) for k in (
             "result", "size_that_matters", "expected_detectable", "measured_estimate",
             "expected_se", "measured_se", "se_ratio", "expected_power", "measured_power",
-            "measured_power_t")} for r in sens],
+            )} for r in sens],
         "main_and_forks": made["forks"]["rows"],
         "models_and_baseline": [r for r in scores if r.get("role") in ("baseline", "compared")],
         "models_and_rivals": [r for r in scores if r.get("role") in ("rival", "compared")]
@@ -1632,9 +1444,8 @@ def overview(h: Held) -> dict[str, Any]:
                  "in_words": a["in_words"], "level": a["level"], "results": a["results"],
                  "size_that_matters": a["size_that_matters"]}
                 for a in made["answers"]["rows"]]  # fmt: skip
-    # the level of what is answered: a first look kept beside a final check does not lower it
-    levels = [a["level"] for a in answered] or [r.get("level") for r in h.results]
-    level = weakest(levels) if levels else None
+    # each answer has its own level: one is said of the study only when it gives one answer
+    level = answered[0]["level"] if len(answered) == 1 else None
     versions = (h.found.get("trace") or {}).get("data_versions") or []
     body = {
         "headline": {

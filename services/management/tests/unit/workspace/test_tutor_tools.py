@@ -8,7 +8,7 @@ import pytest
 from logos_agent.runtime import assistant_work
 
 from management.workspace import kinds, tutor
-from management.workspace.context import context_toolkit
+from management.workspace.context import search_tool
 from management.workspace.data.agent import agent_toolkit
 from management.workspace.data.tools import data_toolkit
 from management.workspace.design.toolkit import design_toolkit
@@ -32,7 +32,7 @@ def _context(kind: str):
 
 def _tools(kind: str) -> list:
     context = _context(kind)
-    shared = [read_input_tool(context), *context_toolkit(context), tutor.review_tool(context)]
+    shared = [read_input_tool(context), search_tool(context), tutor.review_tool(context)]
     if kind == "data":
         return [*shared, *data_toolkit(context), *agent_toolkit(context)]
     return [*shared, *(design_toolkit if kind == "design" else question_toolkit)(context)]

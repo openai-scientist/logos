@@ -85,14 +85,12 @@ def test_without_the_counts_the_missing_plan_waits():
 # --- balance --------------------------------------------------------------------------------------
 
 
-def test_a_strong_imbalance_on_an_adjusted_column_is_shown_and_qualifies_the_reading():
-    found = _gpa({"balance": {"thu_nhap_gd": {"smd": 0.31, "a": "4.1 (SD 1)", "b": "3.8 (SD 1)"}}})
+def test_the_balance_of_each_adjusted_column_is_shown_the_largest_first():
+    far = {"smd": 0.31, "a": "4.1 (SD 1)", "b": "3.8 (SD 1)"}
+    found = _gpa({"balance": {"nganh": {"smd": -0.08}, "thu_nhap_gd": far}})
     b = found.protocol.balance
-    assert b is not None and b.verdict == "severe" and b.rows[0].smd == 0.31
-    assert _codes(found)["GROUPS_UNBALANCED"] is False  # a warning: the adjustment still runs
-    assert any(r.id == "balance_severe" for r in found.protocol.readings)
-    small = _gpa({"balance": {"thu_nhap_gd": {"smd": 0.05}, "nganh": {"smd": -0.08}}})
-    assert small.protocol.balance.verdict == "balanced"
+    assert [r.smd for r in b.rows] == [0.31, -0.08] and b.largest == 0.31
+    assert "the method's assumptions" in b.text
 
 
 # --- unmeasured confounding -----------------------------------------------------------------------
@@ -143,9 +141,10 @@ def test_more_parameters_need_more_rows_and_too_few_rows_are_named():
     few = _bank(400).protocol.sample_size
     many = _bank(400, levels={"age": 12}).protocol.sample_size
     assert many.parameters > few.parameters and many.required > few.required
-    short = _bank(50)
-    assert not short.protocol.sample_size.enough
-    assert any(r.id == "sample_short" for r in short.protocol.readings)
+    short = _bank(50).protocol
+    (said,) = [r.say for r in short.readings if r.id == "sample_size"]
+    assert "50 rows" in said and str(short.sample_size.required) in said
+    assert "will overfit" not in short.sample_size.text
 
 
 # --- the power band -------------------------------------------------------------------------------
@@ -161,7 +160,6 @@ def test_the_power_of_a_confirmation_is_a_band_read_from_its_rehearsal():
     assert one.se == 0.006 and one.inputs["noisiest"] == "C3-C2" and not one.band
     assert band.power_at_sesoi_low < band.power_at_sesoi == one.power_at_sesoi
     assert [p.margin for p in band.band] == [p.margin for p in band.curve]
-    assert one.adequate is True and band.adequate is False
     assert "later in time" in band.note
     assert diagnose.from_rehearsal({}, **common, multiplicity="holm") is None
 
@@ -169,7 +167,7 @@ def test_the_power_of_a_confirmation_is_a_band_read_from_its_rehearsal():
 def test_a_comparison_read_on_the_development_rows_claims_no_power():
     found = diagnose.from_twin({"C2": [0.01, -0.02, 0.03]}, alpha=0.05)
     assert found.method == "twin_folds" and "not estimated" in found.note
-    assert found.se is found.power_at_sesoi is found.adequate is None and not found.curve
+    assert found.se is found.power_at_sesoi is None and not found.curve
 
 
 # --- subgroups and tables -------------------------------------------------------------------------

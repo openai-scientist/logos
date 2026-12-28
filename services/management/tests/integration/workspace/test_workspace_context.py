@@ -11,7 +11,7 @@ from pypdf import PdfWriter
 from management.workspace import context as engine
 from management.workspace.models import AgentSession, Workspace, WorkspaceInput
 from management.workspace.record import append_record, study_reads
-from management.workspace.turns import make_runtime
+from management.workspace.turns import make_runtime, read_input_tool
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import agent_session, records, study, workspace
 
@@ -73,15 +73,17 @@ async def test_the_manifest_says_what_each_document_holds_and_reads_never_cut_in
         )
         assert by_title["table.csv"].status == "restricted"
 
-        tools = {t.name: t for t in engine.context_toolkit(SimpleContext(harness, ws["id"]))}
-        read = await tools["context_read"].fn(item_id=by_title["study_a.txt"].id)
+        read_input = read_input_tool(SimpleContext(harness, ws["id"]))
+        read = await read_input.fn(object_id=by_title["study_a.txt"].id)
         assert "Median income" in read.data["text"]
         assert read.data["more"].startswith("no") and read.data["next_page"] == {"n": 0}
         # a Markdown file of the project is a document too, under the file's own hash
         item_id = f"doc:{described['sha256'][:12]}"
         assert by_title["documentation.md"].id == item_id
-        assert decoding in (await tools["context_read"].fn(item_id=item_id)).data["text"]
-        found = await tools["context_search"].fn(query="le cafe")  # accents folded
+        assert decoding in (await read_input.fn(object_id=item_id)).data["text"]
+        found = await engine.search_tool(SimpleContext(harness, ws["id"])).fn(
+            query="le cafe"
+        )  # accents folded
         assert found.data["matches"] == {"n": 1}
 
         async with study_reads(harness.app.state) as db:
@@ -89,7 +91,7 @@ async def test_the_manifest_says_what_each_document_holds_and_reads_never_cut_in
             row = await db.get(AgentSession, UUID(sess["id"]))
         runtime = await make_runtime(harness.app.state, ws_row, row, row.created_by)
         assert "## Your context (manifest)" in runtime.instructions
-        assert "context_read" in runtime.specs and "context_search" in runtime.specs
+        assert "read_input" in runtime.specs and "context_search" in runtime.specs
         await make_runtime(harness.app.state, ws_row, row, row.created_by)
     # what reading each document gave is on the record, once per document
     extracted = {
@@ -140,18 +142,20 @@ async def test_a_decision_of_the_manifest_is_read_whole_with_its_answer(harness:
         await db.commit()
     manifest = await engine.assemble(harness.app.state, UUID(ws["id"]))
     (decided,) = [i for i in manifest.items if i.source == "decision"]
-    assert decided.how == "context_read"
-    tools = {t.name: t for t in engine.context_toolkit(SimpleContext(harness, ws["id"]))}
-    listed = await tools["context_index"].fn()
-    assert "read: context_read" in listed.data["items"][decided.id]["label"]
-    read = await tools["context_read"].fn(item_id=decided.id)
+    assert decided.how == "read_input"
+    read_input = read_input_tool(SimpleContext(harness, ws["id"]))
+    listed = await read_input.fn()
+    assert "read: read_input" in listed.data["items"][decided.id]["label"]
+    read = await read_input.fn(object_id=decided.id)
     assert read.data["answer"] == "one phone call" and read.data["kind"] == "ask.resolved"
     for wrong in ("record:999", "record:x"):
-        with pytest.raises(Refused, match="context_index lists them"):
-            await tools["context_read"].fn(item_id=wrong)
+        with pytest.raises(Refused, match="read_input with no id lists them"):
+            await read_input.fn(object_id=wrong)
 
 
 class SimpleContext:
     def __init__(self, harness: Harness, workspace_id: str) -> None:
         self.app_state = harness.app.state
         self.workspace_id = UUID(workspace_id)
+        self.kind = "question"
+        self.role = "assistant"

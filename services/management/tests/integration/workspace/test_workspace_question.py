@@ -168,21 +168,19 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         )
         assert unknown.status_code == 422 and "no_such_column" in unknown.text, unknown.text
         question = await post("/questions", effect)
-        # the data stage's clean version is not verified: ready for exploration only
-        assert question["ceiling"] == "explore"
-        assert any("exploration" in r for r in question["ceiling_reasons"])
+        # the data's level is said beside the question; the design stage applies it, once
+        assert question["ceiling"] == "adjusted_association"
         progress = (await client.get(f"{base}/progress")).json()["data"]["data"]
         assert progress["readiness"] == "exploration" and progress["domain_known"]
 
         threats = (await phase("hypothesis"))["exit"]
         met = {e["key"]: e["met"] for e in threats}
-        assert (met["standing"], met["threats"], met["reviewed"], met["falsifiable"]) == (
-            False, False, False, True)  # fmt: skip
+        assert (met["standing"], met["threats"], met["stated"]) == (
+            False, False, True)  # fmt: skip
         question = await post(
             f"/questions/{question['id']}/threats",
             {"threats": ["age confounds both"], "rivals": ["seasonality"]},
         )
-        await decide("rivals", "reviewed")
         met = {e["key"]: e["met"] for e in (await phase("synthesis"))["exit"]}
         assert met["related"] is False  # an effect question draws its graph
         arrows = [{"cause": "pdays", "effect": "y"}, {"cause": "age", "effect": "pdays"},
@@ -191,8 +189,8 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             {"cause": "y", "effect": "age"}]}, status=422)  # fmt: skip
         await post(f"/questions/{question['id']}/sketch", {"edges": arrows})
         met = {e["key"]: e["met"] for e in (await phase("hypothesis"))["exit"]}
-        assert (met["standing"], met["threats"], met["reviewed"], met["falsifiable"]) == (
-            False, True, True, True)  # fmt: skip
+        assert (met["standing"], met["threats"], met["stated"]) == (
+            False, True, True)  # fmt: skip
         related = await phase("synthesis")
         assert {e["key"]: e["met"] for e in related["exit"]}["related"] is True
         assert len(related["unsourced"][question["id"]]) == 3
@@ -226,10 +224,9 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
              "applies": "partly", "why": "another bank"},
         )  # fmt: skip
         met = {e["key"]: e["met"] for e in (await phase("literature"))["exit"]}
-        assert (met["protocol"], met["screened"], met["quotes"]) == (True, True, True)
+        assert (met["screened"], met["quotes"]) == (True, True)
         assert {e["key"]: e["met"] for e in (await phase("synthesis"))["exit"]}["appraised"]
         chain = {"theory": "Recency", "theory_grounds": [read["id"]], "mechanism": "memory"}
-        await post("/hypotheses", {**body, "refuted_if": "mine", "chain": chain}, status=422)
         hypothesis = await post("/hypotheses", {**body, "chain": chain})
         assert hypothesis["refuted_if"].startswith("The claim is wrong if the association of pdays")
         assert hypothesis["zone"] == [None, 0.0]  # under the size that matters is not refuted
@@ -246,7 +243,6 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
                                    "rival_prediction": "no rise past campaigns"})  # fmt: skip
         done = {e["key"]: e for e in (await phase("hypothesis"))["exit"]}
         assert done["standing"]["met"] is True, done["standing"]["why"]
-        assert "no main question" in done["challenged"]["why"]  # it waits for the choice
 
         critique = await post("/critique")
         assert critique["state"] == "not_independent"  # the critic is the assistant's model
@@ -263,7 +259,6 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         chosen = await post(f"/questions/{question['id']}/choose", {"reason": "the goal"})
         # choosing is not what the reviewer read: the review stays current
         assert (await phase("critique"))["critique"] == "not_independent"
-        await decide("ethics_review", "answers still hold")  # the study may be sensitive
         draft = await client.get(f"{base}/handoff")
         assert draft.status_code == 200, draft.text
         handed = draft.json()["data"]

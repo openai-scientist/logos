@@ -381,7 +381,7 @@ def test_the_work_of_a_phase_left_is_not_sent_again():
     first = [
         {"role": "user", "content": "go"},
         {"type": "reasoning", "id": "r1", "summary": []},
-        *call("a", "data_add_pattern", "recorded"),
+        *call("a", "data_pattern", "recorded"),
         *call("q", "ask_researcher", "yes, my shop"),
         *call("no", "propose_phase_change", "refused: not done"),
     ]

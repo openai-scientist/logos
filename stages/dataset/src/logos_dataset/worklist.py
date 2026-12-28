@@ -18,6 +18,7 @@ from typing import Any
 import pandas as pd
 
 from logos_data.kinds import NOT_PROBLEMS, by_attention
+from logos_data.objects import Document, DocumentExtract, Pattern, Run, Verification
 from logos_data.reads import current
 from logos_dataset import handoff, told
 from logos_dataset.cleaning import Cleaning
@@ -62,23 +63,23 @@ def _intake(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, A
         how += ", or by_time when the question predicts the future"
     drift = drifting(cleaning)
     if drift:
-        # measured, not read: whether it is time is for the sources to say
-        how = (
-            f"{len(drift)} columns change along the file, so its rows may follow time: read the "
-            f"documents for the order, then tail_by_order or by_time; {how} only with why"
+        # measured, not read: whether it is time or a sort is for the sources to say
+        how += (
+            f"; {len(drift)} columns change along the file, as a sort or time gives: "
+            "tail_by_order only when a source says the rows follow time"
         )
     asks = [q for q in told.questions(cleaning) if q["column"] != cleaning.outcome]
     if asks:
         how += (
             f"; the dates of {', '.join(q['column'] for q in asks)} can be read day or month "
-            "first, so settle that before a seal by time: give day_first with the column's "
-            "meaning (data_propose_meaning) when a document says it, else ask"
+            "first, so settle that before a seal by time"
         )
     return [
         *(_item(told.in_words(q), "ask_researcher", columns=[q["column"]]) for q in asks),
         _item(
-            f"Decide the seal before any look at the outcome: {how}; or no seal by choice when "
-            "the aim is to describe (the claim then stays exploratory)",
+            f"Decide the seal of the {len(cleaning.frame)} rows before any look at the outcome: "
+            f"{how}; or no seal by choice when the aim is to describe (the claim then stays "
+            "exploratory). Give as the reason what the rows show",
             "data_seal",
             columns=units + times + [c for c in drift[:SHOWN] if c not in times],
         ),
@@ -94,21 +95,23 @@ def _understand(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[st
     unsourced = sorted(m.column for m in meanings(cleaning) if not m.sourced)
     columns = [str(c) for c in cleaning.frame.columns]
     blank = [c for c in columns if c not in known]
-    docs = list(cleaning.record.items(_document_type()))
+    docs = list(cleaning.record.items(Document))
     if blank:
-        how = "from the documents in one call" if docs else "and ask what the documents leave open"
+        how = "from the documents" if docs else "from what the table shows"
         items.append(
             _item(
-                f"{len(blank)} columns have no meaning yet: propose them {how}",
-                "data_propose_meaning",
+                f"{len(blank)} columns have no meaning yet: write them {how}, in one call with "
+                "their units, roles, codes and when each is known",
+                "data_describe_columns",
                 columns=blank[:SHOWN],
             )  # fmt: skip
         )
     if unsourced:
         items.append(
             _item(
-                f"{len(unsourced)} meanings quote no document",
-                "data_extract_from_document",
+                f"{len(unsourced)} meanings quote no source: those that carry the result are "
+                "worth a look in the documents",
+                "data_describe_columns",
                 columns=unsourced[:SHOWN],
             )  # fmt: skip
         )
@@ -129,7 +132,7 @@ def _understand(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[st
             _item(
                 f"{len(said)} columns a document times have no answer yet: settle each from its "
                 "quote",
-                "data_settle_timing",
+                "data_describe_columns",
                 columns=[c for d in said for c in d["columns"]][:SHOWN],
             )  # fmt: skip
         )
@@ -140,17 +143,11 @@ def _understand(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[st
             _item(
                 f"{len(open_q)} columns with no answer on when they are known; the strongest "
                 "first, from the documents",
-                "data_settle_timing",
+                "data_describe_columns",
                 columns=named[:SHOWN],
             )  # fmt: skip
         )
     return items
-
-
-def _document_type():
-    from logos_data.objects import Document
-
-    return Document
 
 
 def _survey(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -163,14 +160,16 @@ def _survey(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, A
         _item(
             f"{len(gaps)} kinds of error no check covered: {', '.join(names)}. Check those that "
             "matter to the question with your own code, or carry them as limitations",
-            "data_coverage",
+            "data_add_findings",
         )
     ]
 
 
 def _diagnose(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # the likely errors first: the list shown is capped
-    open_ = sorted((f for f in _problems(cleaning) if f.status == "unknown"), key=by_attention)
+    open_ = sorted(
+        (f for f in _problems(cleaning) if f.status == "unknown" and not f.reason), key=by_attention
+    )
     items = []
     for f in open_:
         readings, skill = READINGS.get(f.kind, ((), None))
@@ -178,7 +177,7 @@ def _diagnose(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str,
         text = f"{f.kind} on {', '.join(f.columns[:4]) or 'the table'}: {means}"
         if skill:
             text += f" (Skill {skill})"
-        items.append(_item(text, "data_classify_finding", finding=f.id))
+        items.append(_item(text, "data_classify_findings", finding=f.id))
     counts = Counter(f.kind for f in open_)
     head = []
     tally = ", ".join(f"{k} {n}" for k, n in counts.most_common())
@@ -186,8 +185,7 @@ def _diagnose(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str,
         head.append(
             _item(
                 f"{len(open_)} findings unclassified ({tally}): "
-                "classify each as error, signal or unknown with its evidence; reject a false alarm "
-                "with a computed reason",
+                "say of each what it is, with its evidence",
             )
         )
     return head + _outcome_range(cleaning, steps) + _capped(items, "findings")
@@ -230,7 +228,7 @@ def _far(cleaning: Cleaning) -> list[dict[str, Any]]:
             "limitation, not a reason to leave the heap. The researcher approves it and cannot "
             "check it: tell them what you measured (how many, how clean the gap) and recommend "
             "what it shows. A spread that thins out from 1 is a tail: keep it",
-            "exec_command, data_search_document, data_propose_step",
+            "exec_command, data_documents, data_propose",
             columns=[column],
         )
     ]
@@ -254,7 +252,7 @@ def _outcome_range(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict
             "compare with what the documents say it can be, ask the researcher only when they do "
             "not say, then propose to_missing on it alone (the researcher approves it): an "
             "average that counts them is wrong",
-            "data_search_document, data_propose_step",
+            "data_documents, data_propose",
             columns=[found["column"]],
         )
     ]
@@ -281,7 +279,7 @@ def _untreated(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str
             f"error {f.kind} on {', '.join(f.columns[:4])} has no step that takes it away: weigh "
             "the options side by side and propose the one the evidence settles; ask the researcher "
             "only where it settles none (Skill cleaning-decisions)",
-            "data_treatment_options (every finding of this list in one call), data_propose_step",
+            "data_findings with these ids (each option measured), data_propose",
             finding=f.id,
         )
         for f in errors
@@ -300,8 +298,7 @@ def _untreated(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str
                 "analysis reads it as one. Weigh re-encoding it (its flag keeps the meaning; the "
                 "reason of to_missing must be what the source says the code means) against keeping "
                 f"it, with the reason{said.get(f.columns[0], '')}",
-                "data_treatment_options (with the others in one call), then data_propose_step or "
-                "data_keep_as_is",
+                "data_findings with these ids, data_propose, or data_classify_findings as kept",
                 finding=f.id,
             )
             for f in coded
@@ -312,7 +309,7 @@ def _untreated(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str
         _item(
             f"{f.counts.get('n_duplicates', 0)} rows repeat another row: drop them, or keep them "
             "with why (two cases may be alike when no column names the case)",
-            "data_propose_step or data_keep_as_is",
+            "data_propose, or data_classify_findings as kept",
             finding=f.id,
         )
         for f in repeats
@@ -321,23 +318,14 @@ def _untreated(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str
 
 
 def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    unknown = [f for f in _problems(cleaning) if f.status == "unknown"]
     items = _untreated(cleaning, steps)
     for s in (s for s in steps if s.get("state") == "proposed"):
         items.append(
             _item(
                 f"step {s.get('kind')} on {', '.join(s.get('columns', [])[:4])} waits for the "
                 "researcher",
-                "data_approve_step",
+                "data_decide",
                 step=s.get("id"),
-            )  # fmt: skip
-        )
-    if unknown:
-        items.append(
-            _item(
-                f"{len(unknown)} findings stay unknown: keep them, and let the multiverse show "
-                "whether a reasonable treatment moves the main numbers",
-                "data_multiverse",
             )  # fmt: skip
         )
     return items
@@ -346,8 +334,6 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
 def _documented_codes(cleaning: Cleaning) -> dict[str, str]:
     """What the documents say the codes of a column mean, as a pointer to the extract: the quote
     itself is the document's, read with its tool."""
-    from logos_data.objects import DocumentExtract
-
     said: dict[str, str] = {}
     for x in cleaning.record.items(DocumentExtract):
         if x.kind == "code":  # type: ignore[attr-defined]
@@ -365,21 +351,30 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
         if str(c) not in numeric and 2 <= table[c].nunique() <= cleaning.p.max_levels
     ]
     items = []
-    recorded = current(list(cleaning.record.items(_pattern_type())))
+    if not any(s.get("state") == "proposed" for s in steps) and cleaning.head().id not in {
+        v.clean_version for v in cleaning.record.items(Verification)
+    }:
+        items.append(
+            _item(
+                "Verify the table as it is: the independent critic then reads it while you explore",
+                "data_verify",
+            )
+        )
+    recorded = current(list(cleaning.record.items(Pattern)))
     if cleaning.outcome is not None and cleaning.seal is not None:
         if not handoff.outcome_open(cleaning):
             items.append(
                 _item(
                     "Open the chart of the outcome, with what the researcher already said they "
                     "expect, or none: do not ask for a prediction",
-                    "data_outcome_chart",
+                    "data_look_at_outcome",
                 )  # fmt: skip
             )
         items.append(
             _item(
                 "Screen for rows where the outcome differs: where the study starts, not what it "
                 "finds",
-                "data_mine_subgroups",
+                "data_look_at_outcome",
                 columns=(levels + numeric)[:SHOWN],
             )  # fmt: skip
         )
@@ -388,9 +383,9 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
         cleaned = any(s.get("state") == "approved" for s in steps)
         own = {
             r.id
-            for r in cleaning.record.items(_run_type())
+            for r in cleaning.record.items(Run)
             if r.image not in LIBRARY_IMAGES
-            and (not cleaned or "clean_exploration" in r.command)
+            and (not cleaned or "clean_exploration.csv" in r.tables)
         }  # fmt: skip
         if not any(p.reads_outcome and p.run in own for p in recorded):
             items.append(
@@ -425,7 +420,7 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
             _item(
                 f"The outcome is a class ({_rarest(cleaning)}): settle the metric and the baseline "
                 "that fit its shares (a share of right answers alone flatters a rare class)",
-                "data_settle_metric",
+                "data_settle_context",
             )  # fmt: skip
         )
     methods = [
@@ -448,7 +443,7 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
             f"{len(recorded)} patterns recorded: write each that holds as an open question with "
             "its run, and each about the outcome with how you tried to break it; one that fell, "
             "or a method that found nothing, is a result too",
-            "data_add_pattern",
+            "data_pattern",
         )  # fmt: skip
     )
     return items
@@ -478,18 +473,6 @@ def _measured(cells: pd.Series) -> bool:
     )
 
 
-def _pattern_type():
-    from logos_data.objects import Pattern
-
-    return Pattern
-
-
-def _run_type():
-    from logos_data.objects import Run
-
-    return Run
-
-
 def _handoff(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     open_q = [q for q in handoff.timing_questions(cleaning) if q.get("answer") is None]
     items = _untreated(cleaning, steps)
@@ -498,7 +481,7 @@ def _handoff(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
             _item(
                 f"{len(open_q)} timing questions open: each becomes a limitation of the "
                 "columns it names",
-                "data_settle_timing",
+                "data_describe_columns",
             )  # fmt: skip
         )
     return items
@@ -520,20 +503,3 @@ def worklist(cleaning: Cleaning, phase: str, steps: list[dict[str, Any]]) -> lis
     they name); empty when the record shows none or the phase has no list."""
     work = PHASE_WORK.get(phase)
     return [] if work is None else work(cleaning, steps)
-
-
-def text(items: list[dict[str, Any]]) -> str:
-    """The items as lines for the agent's instructions."""
-    lines = []
-    for item in items:
-        line = f"- {item['text']}"
-        named = item.get("columns")
-        if named:
-            line += f" [{', '.join(named)}]"
-        for key in ("finding", "step"):
-            if item.get(key):
-                line += f" ({key} {item[key]})"
-        if item.get("tool"):
-            line += f" -> {item['tool']}"
-        lines.append(line)
-    return "\n".join(lines)

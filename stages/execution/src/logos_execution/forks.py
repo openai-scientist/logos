@@ -26,10 +26,8 @@ conclusion holds when one reasonable choice changes, never a second chance at a 
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import Any, Literal
 
-from logos_design import decide as causes
 from logos_design import own, survey
 from logos_design.model import Protocol
 from logos_design.parts import PLATFORM_METHOD, STRAIGHT, UNADJUSTED, WITH_OPEN
@@ -89,7 +87,7 @@ def _complete(protocol: Protocol) -> bool:
 
 def _unclear(protocol: Protocol) -> tuple[str, ...]:
     """The columns the main comparison leaves out because their place is not known."""
-    return tuple(c for c, role in causes.roles(protocol.decisions).items() if role == "unclear")
+    return tuple(c for c, role in protocol.roles.items() if role == "unclear")
 
 
 def _blanks_held(protocol: Protocol) -> bool:
@@ -290,10 +288,6 @@ def _own_methods_from(text: str, main: str) -> str:
 SAME_MODELS = "Nothing checked: the change gives the same models on these rows."
 
 
-#: a check on fewer rows that settles nothing and leaves the main result possible
-TOO_FEW = "The rows left are too few to tell; nothing in them goes against the main result."
-
-
 class ForkReading(_Frozen):
     design: str
     member: str
@@ -322,10 +316,10 @@ def apart(a: tuple[float, float], b: tuple[float, float]) -> bool:
 
 def agrees(fork: str, holds: bool | None) -> bool | None:
     """Whether an analysis beside the main one gives its answer; None when it says nothing of it.
-    The comparison before adjustment never does: columns are held equal because the number without
-    them is another one, so it is shown, never counted (it differed in 12 of 14 stored studies,
-    right or wrong)."""
-    return None if fork == UNADJUSTED else holds
+    The comparison before adjustment and the one without weights never do: columns are held equal
+    and rows weighted because the number without that is another one, so it is shown, never counted
+    (the first differed in 12 of 14 stored studies, right or wrong)."""
+    return None if fork in (UNADJUSTED, UNWEIGHTED) else holds
 
 
 def contradicts(
@@ -335,25 +329,13 @@ def contradicts(
     """Whether a check speaks against the main result: it does not give the same answer
     (``agrees``), concludes on another side, and its interval leaves the main estimate out. One that
     only settles less (the size, or nothing, with the main estimate still possible) differs in what
-    it can show, not in what it says. The one meaning of a check that goes against a result: the
-    level, the first page and the appendix ask here."""
+    it can show, not in what it says. The first page warns by it; the level never moves by it."""
     side = {"better_size_unclear": "better", "better_meaningful": "better"}
     if agrees(fork, holds) is not False or conclusion is None:
         return False
     if side.get(conclusion, conclusion) == side.get(main or "", main):
         return False
     return apart(interval, (estimate, estimate))
-
-
-def speaking(
-    forks: Iterable[ForkReading], estimate: float
-) -> tuple[list[ForkReading], list[ForkReading]]:
-    """Of the analyses beside a result, those that speak for or against it, and those against."""
-    ran = [f for f in forks if f.decision and agrees(f.fork, f.holds) is not None]
-    return ran, [
-        f for f in ran if f.decision and contradicts(
-            f.fork, f.holds, f.decision.conclusion, f.decision.interval, f.main, estimate)
-    ]  # fmt: skip
 
 
 def correlated_t(estimate: float, se: float, df: int, rope: float) -> dict[str, float]:
@@ -454,9 +436,7 @@ def read_forks(
         )} if on_size else {}  # fmt: skip
         for item, decision in zip(tested, decisions, strict=True):
             was = main_conclusions.get(item.key)
-            if v.id == UNADJUSTED:
-                # another number on purpose: a difference from it is what adjusting did, no doubt
-                # on the main result
+            if agrees(v.id, True) is None:  # another number on purpose: no doubt on the main one
                 out.append(ForkReading(
                     **base, key=item.key, item=item.label, decision=decision, main=was,
                     why=v.change,
@@ -467,16 +447,6 @@ def read_forks(
                 out.append(ForkReading(
                     **base, key=item.key, item=item.label, decision=decision, main=was,
                     why=SAME_MODELS,
-                ))  # fmt: skip
-                continue
-            low, high = decision.interval
-            if (
-                v.restrict
-                and decision.conclusion == "inconclusive" != was
-                and low <= first.get(item.key, high + 1) <= high
-            ):
-                out.append(ForkReading(
-                    **base, key=item.key, item=item.label, decision=decision, main=was, why=TOO_FEW,
                 ))  # fmt: skip
                 continue
             out.append(ForkReading(

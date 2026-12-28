@@ -31,13 +31,13 @@ def tutor_kit(ran: list[str]):
             return {"rows": {"n": 120}}
 
         @tool(reads_outcome=False, changes_data=False, decision=False, words={"saved"})
-        async def data_add_finding(text: str) -> Result:
+        async def data_add_findings(text: str) -> Result:
             """Write a finding."""
             ran.append("finding")
             made = await ctx.create_object(object_kind="finding", data={"n": 1})
             return Result({"saved": {"n": 1}}, refs=[made])
 
-        return [data_eda, data_add_finding]
+        return [data_eda, data_add_findings]
 
     return kit
 

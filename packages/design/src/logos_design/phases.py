@@ -34,19 +34,18 @@ DESIGN_REASONS = {
     "latest choice of the measure, the arms, the feature sets and why values are missing.",
     "rule": "State the decision rule before seeing results.",
     "power": "Compute the design diagnosis.",
-    "ceiling": "Stay at or below the claim ceiling.",
     "sensitivity": "Specify the sensitivity analyses.",
     "rivals": "Account for each rival explanation.",
-    "dry_run": "Pass the dry run on the twin.",
+    "dry_run": "Pass the dry run on the twin; LOGOS starts it by itself once the plan can run.",
     "aligned": "Build and run the configurations in the plan.",
     "leakage": "Pass the fitted pipeline leakage checks.",
-    "budget": "Fit the plan within the run budget.",
     "own_checked": "Validate each declared method outside the menu.",
     "critiqued": "Have the independent reviewer read what makes the main number.",
     "answered": "Answer each point of the review that asks for a fix; one left open goes with the "
     "plan as a limitation.",
     "no_blocker": "Resolve all blocking critique points.",
-    "requests": "Have each request to Data or Question answered, or carried as a limitation.",
+    "requests": "Have each request to Data or Question answered; one still open at the lock goes "
+    "with the plan as a limitation.",
     "locked": "Have the researcher lock the protocol with a verified hash.",
 }
 
@@ -60,10 +59,8 @@ SEEN_CLEAR = (
 # A code that can block has one primary owner; a warning fails no exit. The step list also
 # accounts for the field of each problem.
 PROBLEM_EXIT = {
-    "EXPLORATION_ONLY": "estimand",
     "DECISION_INVALID": "configs",
     "COLUMN_UNKNOWN": "columns",
-    "SHUFFLED_OUTCOME_LEAK": "leakage",
     "DEVIATION_INVALID": "configs",
     "SUBMISSION_NOT_READY": "no_blocker",
     "LOCK_REFUSED": "locked",
@@ -74,10 +71,8 @@ PROBLEM_EXIT = {
     "DATA_FACT_MISSING": "rows",
     "COLUMN_FORBIDDEN": "forbidden",
     "CHOICE_NOT_ALLOWED": "configs",
-    "LEVEL_ABOVE_CEILING": "ceiling",
     "SEALED_ROWS_SPENT": "power",
     "DRY_RUN_FAILED": "dry_run",
-    "OVER_RUN_BUDGET": "budget",
     "CRITIQUE_BLOCKING": "no_blocker",
     "QUESTION_CHANGED": "no_blocker",
     "CRITIC_NOT_INDEPENDENT": "dry_run",
@@ -141,7 +136,7 @@ PLAN = PhasePlan(
             "decision",
             "Decision",
             ("design_decide",),
-            "rule ceiling",
+            "rule",
             "power",
         ),
         _phase("robustness", "Robustness", ("design_decide",), "sensitivity", "rivals"),
@@ -150,7 +145,6 @@ PLAN = PhasePlan(
             "Dry run",
             ("design_write_run_function", "design_dry_run"),
             "dry_run aligned leakage own_checked",
-            "budget",
         ),
         _phase(
             "lock",
@@ -158,7 +152,7 @@ PLAN = PhasePlan(
             (),
             "critiqued no_blocker locked",
             "answered requests",
-            "no_blocker requests locked",
+            "no_blocker locked",
         ),
     ),  # fmt: skip
     open_with_reasons=True,
@@ -195,7 +189,7 @@ class Progress:
     """The phase evidence for all designs."""
 
     members: tuple[Member, ...] = ()
-    #: Design's requests to Data or Question with neither an answer nor a limitation
+    #: Design's requests to Data or Question still without an answer
     open_requests: tuple[str, ...] = ()
 
 
@@ -227,14 +221,12 @@ def _conditions(member: Member) -> dict[str, bool | None]:
         "rows": states.get("rows"), "sealed": sealed, "configs": states.get("analysis"),
         "reasons": member.reasons, "rule": states.get("rule"),
         "power": states.get("power"),
-        "ceiling": p.level == "exploration" or p.ceiling.level == "confirmation",
         "sensitivity": states.get("robustness"),
         "rivals": set(p.question.rivals) <= {r.statement for r in p.rivals if r.how.strip()},
         "dry_run": None if dry is None else states.get("dry_run") and dry.twin,
         "aligned": None if dry is None else dry.status in ("passed", "leak"),
         "leakage": None if dry is None else dry.status == "passed"
         and all(item.status != "fail" for item in dry.leakage),
-        "budget": None if dry is None else not dry.over_budget,
         "own_checked": member.own_checked if member.own_checked is not None
         else not any(c.model.startswith("own:") or any(s.startswith("own:") for s in c.steps)
                      for c in p.matrix),
@@ -286,7 +278,7 @@ def rows(progress: Progress) -> dict[str, Row]:
             elif key == "requests":
                 criterion = check(
                     not progress.open_requests,
-                    "Every request is answered or limited.",
+                    "Every request is answered.",
                     DESIGN_REASONS[key],
                 )
                 if progress.open_requests:

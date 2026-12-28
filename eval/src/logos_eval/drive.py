@@ -1416,15 +1416,9 @@ class Run:
         return lost
 
 
-#: the counts of a cleaning step in the words the app gives them (docs/frontend-handoff.md); the
-#: last three are left out at 0, and the table of codes by group is there to open
-COUNTS = {
-    "rows_changed": "rows changed", "rows_dropped": "rows removed",
-    "cells_changed": "values changed", "findings_gone": "problems this solves",
-    "findings_new": "new problems this brings",
-    "learns": "learned from the data, so it is applied later",
-}  # fmt: skip
-SILENT = ("findings_gone", "findings_new", "learns")
+#: the counts of a cleaning step in the words the app gives them (docs/frontend-handoff.md)
+COUNTS = {"rows_changed": "rows changed", "rows_dropped": "rows removed",
+          "cells_changed": "values changed"}  # fmt: skip
 
 
 def _counts(preview: Json) -> Json:
@@ -1433,7 +1427,7 @@ def _counts(preview: Json) -> Json:
     return {
         COUNTS.get(k, k): v["n"] if k in COUNTS and isinstance(v, dict) else v
         for k, v in preview.items()
-        if k != "code_rows" and (k not in SILENT or v != {"n": 0})
+        if k != "card"  # its title is the card's own
     }
 
 
@@ -1455,7 +1449,7 @@ def _card(asked: Json) -> Json:
     brief = (asked.get("preview") or {}).get("brief") or {}
     if brief:
         shown["preview"] = brief
-    elif asked.get("tool") == "data_approve_step" and isinstance(asked.get("preview"), dict):
+    elif asked.get("tool") == "data_decide" and isinstance(asked.get("preview"), dict):
         shown["preview"] = _counts(asked["preview"])
     more = {
         k: v for k, v in (asked.get("arguments") or {}).items()

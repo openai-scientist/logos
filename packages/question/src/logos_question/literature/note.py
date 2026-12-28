@@ -1,14 +1,13 @@
 """One note per paper read: the reader says once what the paper is and what it found, and code
-writes the review's records of it (the screening decision of each round read, the card with its
-checked passage, the findings, the appraisal, or why it gives nothing usable).
+writes the review's records of it (the screening decisions, the card with its checked passage, the
+findings, the appraisal, or why it gives nothing usable).
 
-Code still checks each passage against the text read and each decision against the protocol: one
-note in place of a call per record, never a looser check. A note that does not hold writes
-nothing."""
+Code checks each passage against the text read. What does not hold is left out and said, with
+why; the rest of the note is kept."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,7 +17,7 @@ from logos_data.record import StudyRecord
 from logos_question import cards, review, synthesis
 from logos_question.literature import screening
 from logos_question.literature import work as review_work
-from logos_question.objects import Applies, Bearing, RiskOfBias
+from logos_question.objects import Applies, Bearing, FoundPaper, RiskOfBias, Stance
 
 Read = Literal["title", "abstract", "full_text"]
 
@@ -28,15 +27,20 @@ class PaperFinding(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    quote: str = Field(min_length=1)
-    claim: str = Field(min_length=1)
+    quote: str = Field(
+        min_length=1, description="The passage that reports the result, copied word for word."
+    )
+    claim: str = Field(
+        min_length=1,
+        description="The result in one sentence.",
+    )
     direction: Literal["supports", "against", "mixed", "null", "not_tested", "unclear"]
     population: str = "unclear"
     study_design: str = "unclear"
     measure: str = "unclear"
-    locator: str = "unclear"
-    effect: str = ""
-    uncertainty: str = ""
+    locator: str = Field(default="unclear", description="Where it stands: a section or a table.")
+    effect: str = Field(default="", description="Its size, as the paper gives it.")
+    uncertainty: str = Field(default="", description="Its interval or p value, as given.")
     applicability: str = ""
 
 
@@ -47,126 +51,144 @@ class PaperAppraisal(BaseModel):
 
     design: str = Field(min_length=1)
     risk_of_bias: RiskOfBias
-    applies: Applies
+    applies: Applies = Field(description="Whether its population and setting fit this data.")
     reason: str = Field(min_length=1)
 
 
-def note_paper(
-    record: StudyRecord,
-    *,
-    paper_id: str,
-    read: Read,
-    keep: bool,
-    criterion: str,
-    reason: str,
-    by: str,
-    findings: Sequence[PaperFinding] = (),
-    bears_on: Sequence[Bearing] = (),
-    stance: str = "",
-    appraisal: PaperAppraisal | None = None,
-    no_finding: str = "",
-) -> dict[str, Any]:
-    """Write the records of one paper read to ``read``: kept or set aside by the protocol line
-    ``criterion``. A round before ``read`` with no decision yet is passed (kept) or left pending
-    (set aside, the decision being taken at ``read``). A kept paper gives its ``findings`` (the
-    first carries ``bears_on``) or ``no_finding``, and may give its ``appraisal``."""
+class PaperNote(BaseModel):
+    """All the review keeps of one paper you read."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    paper_id: str
+    keep: bool = Field(description="Whether it bears on what this study asks or found.")
+    reason: str = Field(min_length=1, description="Why it is kept or set aside, in a sentence.")
+    criterion: str = Field(
+        default="",
+        description="The line of the criteria it is kept or set aside by: its id (include_1), or "
+        "a new line in words, which is added. Left out: your reason stands alone, on this paper.",
+    )
+    read: Read | None = Field(
+        default=None,
+        description="What you decided on. Left out: the full text when you opened it, else the "
+        "abstract, else the title. Say abstract when what you opened was not the paper itself.",
+    )
+    findings: list[PaperFinding] = Field(
+        default=[],
+        description="Each result that bears on an open question or on what the data showed (a "
+        "result, never a method).",
+    )
+    bears_on: list[Bearing] = Field(
+        default=[], description="What its results show for the candidate answers it speaks to."
+    )
+    stance: Stance = Field(
+        default="",
+        description="Whether it goes with what the data showed, against it, both (mixed) or "
+        "neither (neutral).",
+    )
+    appraisal: PaperAppraisal | None = None
+    no_finding: str = Field(
+        default="", description="For a paper kept with nothing usable: what it lacks."
+    )
+    also: list[str] = Field(
+        default=[], description="Other papers decided the same way for the same reason."
+    )
+
+
+def note_paper(record: StudyRecord, note: PaperNote, *, by: str) -> dict[str, Any]:
+    """Write the records of one paper read, and of those decided with it (``also``)."""
+    papers = review.found(record)
+    if note.paper_id not in papers:
+        raise ValueError(f"no search of this review found {note.paper_id}")
+    paper = papers[note.paper_id]
+    read = note.read or (
+        "full_text" if paper.id in review.full_texts(record)
+        else "abstract" if paper.abstract else "title"
+    )  # fmt: skip
+    line = review.line_of(record, note.criterion, keep=note.keep, by=by, staged=True)
     protocol = review.protocol(record)
-    if protocol is None:
-        raise ValueError("Write the protocol first (question_write_protocol).")
-    paper = review.found(record).get(paper_id)
-    if paper is None:
-        raise ValueError(f"no paper {paper_id} in this Workspace's searches")
-    lines = screening.criteria(protocol)
-    line = lines.get(criterion) or next((k for k, v in lines.items() if v == criterion), None)
-    if line is None:
-        raise ValueError(f"criterion is a line of the protocol: one of {sorted(lines)}")
-    line = criterion if criterion in lines else line
+    out: dict[str, Any] = {"paper_id": paper.id, "kept": note.keep, "read": read,
+                           "criterion": line}  # fmt: skip
     if not protocol.staged:
-        return _carded(record, paper, keep, lines[line], reason, by, findings, stance, appraisal)
-    rounds = screening.ROUNDS[: screening.ROUNDS.index(read) + 1]
-    current = screening.decisions(record, protocol.id)
-    for name in rounds:
-        last = name == read
-        outcome = "pass" if keep or not last else "exclude"
-        if not last and (made := current.get((paper_id, name))) is not None:
-            if made.outcome == "exclude":
-                raise ValueError(f"{paper_id} was set aside at {name}: screen it there again")
-            continue
-        if not last and not keep:
-            outcome = "pending"
-        if name == "abstract" and not paper.abstract and outcome == "pass":
-            outcome = "unavailable"
-        why = reason if last or outcome != "pending" else f"decided at the {read} reading"
-        if outcome == "unavailable":
-            why = "no abstract is indexed; read in full"
-        done = screening.batch(
-            record,
-            round_name=name,
-            items=[{"paper_id": paper_id, "outcome": outcome, "criterion": line, "reason": why}],
-            by=by,
-        )
-        if done["refused"]:
-            raise ValueError(f"{name}: {done['refused'][0]['why']}")
-    out: dict[str, Any] = {"paper_id": paper_id, "kept": keep, "read": read}
-    if not keep:
-        return out
-    depth = "full_text" if read == "full_text" else "abstract"
-    made = [
-        synthesis.extract(
-            record,
-            paper_id=paper_id,
-            depth=depth,
-            by=by,
-            bears_on=list(bears_on) if i == 0 else [],
-            stance=stance,
-            quote=f.quote,
-            **f.model_dump(exclude={"quote"}),
-        )
-        for i, f in enumerate(findings)
+        return out | _carded(record, paper, note, screening.criteria(protocol).get(line, ""), by)
+    done = screening.batch(
+        record,
+        round_name=read,
+        items=[screening.ScreeningInput(
+            paper_id=paper.id, outcome="pass" if note.keep else "exclude", criterion=line,
+            reason=note.reason, also=note.also)],
+        by=by,
+    )  # fmt: skip
+    if done["refused"] and done["refused"][0]["paper_id"] == paper.id:
+        raise ValueError(done["refused"][0]["why"])
+    missed: list[dict[str, str]] = [
+        {"what": r["paper_id"], "why": r["why"]} for r in done["refused"]
     ]
-    out["findings"] = [f.id for f in made]
-    if made:
-        out["card"] = made[0].card
-    if no_finding.strip():
-        out["limit"] = review_work.limit_extraction(
-            record, paper_id=paper_id, reason=no_finding, by=by
-        ).id
-    if appraisal is not None:
-        if not made:
-            raise ValueError("an appraisal is of a kept card: give the paper's findings first")
-        out["appraisal"] = review.appraise(
-            record, card=made[0].card, by=by, design=appraisal.design,
-            risk_of_bias=appraisal.risk_of_bias, applies=appraisal.applies, why=appraisal.reason,
-        ).id  # fmt: skip
-    return out
+    why = review.unread_texts(record).get(paper.id)
+    if note.keep and read != "full_text" and why:
+        screening.batch(record, round_name="full_text", by=by, items=[
+            {"paper_id": paper.id, "outcome": "unavailable", "criterion": line, "reason": why},
+        ])  # fmt: skip
+
+    def attempt(what: str, work: Callable[[], Any]) -> Any:
+        try:
+            return work()
+        except ValueError as error:
+            missed.append({"what": what, "why": str(error)})
+            return None
+
+    if note.keep:
+        depth = "full_text" if read == "full_text" else "abstract"
+        text, _ = synthesis.source_text_and_version(record, paper, depth)
+        bears = [
+            b for b in note.bears_on
+            if attempt(f"bears_on {b.candidate}",
+                       lambda b=b: synthesis.checked_bearing(record, paper.id, text, b))
+        ]  # fmt: skip
+        made = []
+        for f in note.findings:
+            found = attempt(f"finding {f.claim!r}", lambda f=f: synthesis.extract(
+                record, paper_id=paper.id, depth=depth, by=by, stance=note.stance,
+                bears_on=[] if made else bears, **f.model_dump()))  # fmt: skip
+            if found is not None:
+                made.append(found)
+        out["findings"] = [f.id for f in made]
+        card = made[0].card if made else next(
+            (c.id for c in cards.citable(record) if c.paper == paper.id), None)  # fmt: skip
+        out["card"] = card
+        if note.no_finding.strip():
+            out["limit"] = attempt("no_finding", lambda: review_work.limit_extraction(
+                record, paper_id=paper.id, reason=note.no_finding, by=by).id)  # fmt: skip
+        if note.appraisal is not None and card is None:
+            why = "it is of a kept result: give a finding the text holds"
+            missed.append({"what": "appraisal", "why": why})
+        elif note.appraisal is not None:
+            out["appraisal"] = _appraised(record, card, note.appraisal, by)
+    return {**out, **({"not_saved": missed} if missed else {})}
+
+
+def _appraised(record: StudyRecord, card: str, given: PaperAppraisal, by: str) -> str:
+    return review.appraise(
+        record, card=card, by=by, design=given.design, risk_of_bias=given.risk_of_bias,
+        applies=given.applies, why=given.reason,
+    ).id  # fmt: skip
 
 
 def _carded(
-    record: StudyRecord,
-    paper: Any,
-    keep: bool,
-    criterion: str,
-    reason: str,
-    by: str,
-    findings: Sequence[PaperFinding],
-    stance: str,
-    appraisal: PaperAppraisal | None,
+    record: StudyRecord, paper: FoundPaper, note: PaperNote, criterion: str, by: str
 ) -> dict[str, Any]:
     """A review without screening rounds keeps a card per paper: its passage is the first
     finding's, checked against the full text read, else the abstract."""
-    quote = findings[0].quote if findings else ""
+    quote = note.findings[0].quote if note.findings else ""
     full = review.full_texts(record).get(paper.id)
     deep = full is not None and bool(quote) and quoted(quote, full.text)
     made = review.screen(record, cards.card(
-        paper, included=keep, reason=reason, by=by, quote=quote, criterion=criterion,
-        stance=stance, evidence_depth="full_text" if deep else "abstract",
+        paper, included=note.keep, reason=note.reason, by=by, quote=quote, criterion=criterion,
+        stance=note.stance, evidence_depth="full_text" if deep else "abstract",
         text=f"{paper.abstract}\n\n{full.text}" if full is not None else None,
     ))  # fmt: skip
-    out: dict[str, Any] = {"paper_id": paper.id, "kept": made.included, "card": made.id,
+    out: dict[str, Any] = {"kept": made.included, "card": made.id,
                            "quote_checked": made.quote_checked}  # fmt: skip
-    if keep and appraisal is not None:
-        out["appraisal"] = review.appraise(
-            record, card=made.id, by=by, design=appraisal.design,
-            risk_of_bias=appraisal.risk_of_bias, applies=appraisal.applies, why=appraisal.reason,
-        ).id  # fmt: skip
+    if note.keep and note.appraisal is not None:
+        out["appraisal"] = _appraised(record, made.id, note.appraisal, by)
     return out

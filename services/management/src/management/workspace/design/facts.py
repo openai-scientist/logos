@@ -53,7 +53,7 @@ from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.lifecycle import published_from_recipe, recipe_id, replacement
 from management.workspace.data.tables import ParentUnreadable, parent_table
-from management.workspace.data_use import require_usable, use_of
+from management.workspace.data_use import IN_USE, require_usable, use_of
 from management.workspace.design.service import UNIT_DOUBT
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.opened import rows_opened
@@ -85,7 +85,7 @@ async def published_revision(db: AsyncSession, workspace: Workspace) -> int | No
         .where(
             Dataset.project_id == workspace.project_id,
             PlatformVersion.kind == "published",
-            PlatformVersion.status == "active",
+            IN_USE,
         )
     )
     numbers = [
@@ -210,17 +210,6 @@ def _inherited(names: list[str], flagged: set[str]) -> set[str]:
     return flagged | {n for n in names if _parent(n, every) in flagged}
 
 
-def _levels(names: list[str], scoped: dict[str, str]) -> dict[str, str]:
-    """``scoped`` with every derived column held at its source column's level."""
-    every = set(names)
-    out = dict(scoped)
-    for name in names:
-        parent = _parent(name, every)
-        if parent in scoped and name not in scoped:
-            out[name] = scoped[parent]
-    return out
-
-
 def data_state(data: DataFacts) -> dict[str, Any]:
     """What the design may know of the pinned data without seeing a sealed value: its version,
     how the rows were split and how many each part holds, whether the sealed part was opened,
@@ -302,16 +291,10 @@ def _read(record, workspace_id: str, published: bool, revision: int | None) -> d
     ]
     forbidden = {col for c in constraints if c.kind == "forbidden_column" for col in c.columns}
     open_timing = {q["column"] for q in document.get("open_questions", [])}
-    scoped = {
-        col: part["level"]
-        for part in document["readiness"].get("scoped", [])
-        for col in part.get("columns", [])
-    }
     roles = confirmed_roles(work.record, work.version.id)
     names = [str(n) for n in work.frame.columns]
     forbidden = _inherited(names, forbidden)
     open_timing = _inherited(names, open_timing)
-    scoped = _levels(names, scoped)
     columns = [
         ColumnFact(
             name=str(name),
@@ -319,7 +302,6 @@ def _read(record, workspace_id: str, published: bool, revision: int | None) -> d
             forbidden=str(name) in forbidden,
             measured_after_outcome=str(name) in forbidden,
             timing_open=str(name) in open_timing,
-            level=scoped.get(str(name), "confirmation"),
         )
         for name in work.frame.columns
     ]
@@ -487,14 +469,8 @@ async def published_input(
         col for rule in constraints if rule.kind == "forbidden_column" for col in rule.columns
     }
     timing = {q["column"] for q in document.get("open_questions", [])}
-    scoped = {
-        col: part["level"]
-        for part in document["readiness"].get("scoped", [])
-        for col in part.get("columns", [])
-    }
     forbidden = _inherited(version.column_names, forbidden)
     timing = _inherited(version.column_names, timing)
-    scoped = _levels(version.column_names, scoped)
     try:
         whole, exploration = await _publication_rows(app_state, db, version, document)
     except ParentUnreadable as error:
@@ -536,7 +512,6 @@ async def published_input(
                 forbidden=name in forbidden,
                 measured_after_outcome=name in forbidden,
                 timing_open=name in timing,
-                level=scoped.get(name, "confirmation"),
             )
             for name in version.column_names
         ],

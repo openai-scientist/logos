@@ -7,9 +7,9 @@ from logos_question.objects import (
     ChallengeCheck,
     ChallengePoint,
     CheckVerdict,
+    Decision,
     Hypothesis,
     Question,
-    Score,
     SourceCard,
 )
 from logos_question.objects import (
@@ -57,20 +57,6 @@ def _study(test=None, chosen=True):
     return record, main, hypothesis, rival
 
 
-def _scores(record, main, skip=()):
-    """A score on every subject of the challenge but the question, citing the question."""
-    return [
-        Score(on=i, data=6, literature=5, testable=7, purpose=8, novelty=4, evidence=[main.id],
-              why="grounded in the kept study")
-        for i in challenge.subjects(record)
-        if i != main.id and i not in skip
-    ]  # fmt: skip
-
-
-def _state(record, name):
-    return phases.rows(record, None, {})["hypothesis"].criteria[name].state
-
-
 def _plan():
     return Plan(
         quantity="GPA difference per 10 weekly hours",
@@ -83,120 +69,90 @@ def _plan():
     )
 
 
-def test_the_challenge_is_open_until_asked_and_then_until_every_point_is_answered():
+def test_a_challenge_is_owed_no_answer_and_a_point_on_work_that_still_stands_is_a_limitation():
     record, main, hypothesis, rival = _study()
-    assert _state(record, "challenged") == "fail"
+    assert challenge.subjects(record) == [main.id, hypothesis.id, rival.id]
     points, aside = challenge.kept(
         record,
         [
             ChallengePoint(on=hypothesis.id, text="No rival for selection.", evidence=[main.id]),
+            ChallengePoint(on=rival.id, text="Prior grades are missing.", evidence=[main.id]),
             ChallengePoint(on=main.id, text="A stronger lead.", evidence=["lead:none"]),
         ],
         None,
     )
-    assert len(points) == 1 and len(aside) == 1
-    made = record.append(
-        Challenge(state="done", model="critic", on=challenge.subjects(record), points=points,
-                  scores=_scores(record, main), set_aside=aside)
-    )  # fmt: skip
-    assert challenge.subjects(record) == [main.id, hypothesis.id, rival.id]
-    assert _state(record, "challenged") == "fail"
-    added = record.append(
-        Hypothesis(question=main.id, form="effect", statement="Selection into work.",
-                   refuted_if="Inside the SESOI.", rival=True, rival_prediction="No gap once "
-                   "prior GPA is held", look="before", proposed_by="agent:q",
-                   chain=Chain(theory="Selection", theory_grounds=["sourcecard-1"],
-                               mechanism="Weaker students choose work"))
-    )  # fmt: skip
-    first = challenge.answer(record, 0, "accepted", "added a selection rival",
-                             [hypothesis.id, added.id], "agent:q")  # fmt: skip
-    assert challenge.unanswered(record, made) == []
-    # answered is not resolved: the reviewer rereads the answers
-    assert _state(record, "challenged") == "fail"
-    assert challenge.left_open(record)[0].startswith("The challenge's 1 answered points were not")
+    assert len(points) == 2 and "cites nothing" in aside[0]
+    record.append(Challenge(state="done", on=challenge.subjects(record), points=points))
+    assert "challenge" not in " ".join(
+        w["tool"] or "" for w in phases.rows(record, None, {})["hypothesis"].work
+    )
     record.append(
-        ChallengeCheck(challenge=made.id, state="done", model="critic",
-                       answers=challenge.answered_now(record, made),
-                       verdicts=[CheckVerdict(index=0, resolved=False, reason="the rival has "
-                                              "no test plan", evidence=[added.id])])
+        Hypothesis(**hypothesis.model_dump(exclude={"id", "version", "based_on", "statement"}),
+                   version=2, based_on=[hypothesis.id], statement="Among full-time students.")
     )  # fmt: skip
-    # a point the reviewer does not find resolved holds the phase, and is a limit if left open
-    assert _state(record, "challenged") == "fail"
     (left,) = challenge.left_open(record)
-    assert "not resolved: No rival for selection." in left and "no test plan" in left
-    # a new answer waits for its own recheck
-    again = challenge.answer(record, 0, "accepted", "gave the rival its plan",
-                             [hypothesis.id, added.id], "agent:q")  # fmt: skip
-    assert again.id != first.id and _state(record, "challenged") == "fail"
-    record.append(
-        ChallengeCheck(challenge=made.id, state="done", model="critic",
-                       answers=challenge.answered_now(record, made),
-                       verdicts=[CheckVerdict(index=0, resolved=True, reason="the rival has its "
-                                              "own test now", evidence=[added.id])])
-    )  # fmt: skip
-    assert _state(record, "challenged") == "pass" and challenge.left_open(record) == []
+    assert rival.id in left and "Prior grades are missing." in left
 
 
-def test_a_point_that_could_not_change_the_answer_asks_nothing_and_travels_as_a_limitation():
+def test_an_older_challenge_keeps_the_verdict_its_recheck_gave():
     record, main, hypothesis, _ = _study()
-    record.append(
-        Challenge(state="done", model="critic", on=challenge.subjects(record),
-                  scores=_scores(record, main),
-                  points=[ChallengePoint(on=hypothesis.id, text="A plainer name exists.",
-                                         evidence=[main.id], severity="low")])
+    made = record.append(
+        Challenge(state="done", on=challenge.subjects(record), points=[
+            ChallengePoint(on=hypothesis.id, text=text, evidence=[main.id])
+            for text in ("No rival.", "No plan.")])
     )  # fmt: skip
-    assert _state(record, "challenged") == "pass"
+    for n in (0, 1):
+        record.append(Decision(stop=challenge.STOP, subject=f"{made.id}#{n}", choice="accepted",
+                               by="agent:q", based_on=[made.id]))  # fmt: skip
+    record.append(
+        ChallengeCheck(challenge=made.id, state="done", answers={"0": "d", "1": "d"}, verdicts=[
+            CheckVerdict(index=0, resolved=True, reason="added", evidence=[main.id]),
+            CheckVerdict(index=1, resolved=False, reason="still no plan", evidence=[main.id])])
+    )  # fmt: skip
     (left,) = challenge.left_open(record)
-    assert "not answered: A plainer name exists." in left
-
-
-def test_no_independent_reviewer_is_not_applicable_and_no_main_question_is_unknown():
-    record, *_ = _study(chosen=False)
-    assert _state(record, "challenged") == "unknown"
-    record, main, *_ = _study()
-    record.append(Challenge(state="not_independent", reason="no critic model", on=[main.id]))
-    assert _state(record, "challenged") == "na"
+    assert "No plan." in left and "still no plan" in left
 
 
 def test_a_hypothesis_hands_design_its_test_plan():
     record, *_ = _study()
-    assert _state(record, "tested") == "fail"
+    assert "its test" in phases.rows(record, None, {})["hypothesis"].criteria["stated"].why
     record, *_ = _study(test=_plan())
-    assert _state(record, "tested") == "pass"
+    assert "its test" not in phases.rows(record, None, {})["hypothesis"].criteria["stated"].why
     document = handoff(record, data_version="dv-1")
     assert document["hypotheses"][0]["test"]["quantity"].startswith("GPA difference")
 
 
-def test_a_challenge_that_scored_nothing_keeps_the_phase_open_until_every_subject_is_scored():
-    record, main, hypothesis, rival = _study()
-    on = challenge.subjects(record)
-    record.append(Challenge(state="done", model="critic", on=on))
-    assert _state(record, "challenged") == "fail"
-    record.append(Challenge(state="done", model="critic", on=on,
-                            scores=_scores(record, main, skip={rival.id})))  # fmt: skip
-    assert challenge.unscored(record, challenge.latest(record)) == [rival.id]
-    assert _state(record, "challenged") == "fail"
-    record.append(Challenge(state="done", model="critic", on=on, scores=_scores(record, main)))
-    assert challenge.unscored(record, challenge.latest(record)) == []
-    assert _state(record, "challenged") == "pass"
-    assert challenge.score_of(record, hypothesis.id).testable == 7
-
-
-def test_the_questions_are_challenged_before_the_choice_and_not_reopened_after_it():
-    record, main, hypothesis, rival = _study(chosen=False)
+def test_a_point_made_before_the_choice_stands_on_the_question_chosen():
+    record, main, *_ = _study(chosen=False)
     assert challenge.stage_of(record) == "questions"
-    assert challenge.subjects(record) == [main.id]
     point = ChallengePoint(on=main.id, text="No customer id: rows are not independent.",
                            evidence=[main.id], change="Limit the claim to rows.")  # fmt: skip
-    record.append(Challenge(stage="questions", state="done", model="critic", on=[main.id],
-                            points=[point]))  # fmt: skip
-    # the choice of the main question follows; its hypotheses are then challenged alone
-    chosen = record.append(main.model_copy(update={"chosen_by": "person:dat"}))
-    assert challenge.stage_of(record) == "hypotheses" and challenge.settled(record)
-    assert chosen.id not in challenge.subjects(record)
-    assert hypothesis.id in challenge.subjects(record)
-    # the challenge before the choice is not the hypotheses' challenge
-    assert challenge.latest(record) is None
-    assert _state(record, "challenged") == "fail"
-    kept, aside = challenge.kept(record, [point], None)
-    assert kept == [] and "challenged before the researcher chose it" in aside[0]
+    record.append(Challenge(stage="questions", state="done", on=[main.id], points=[point]))
+    chosen = record.append(
+        Question(**main.model_dump(exclude={"id", "chosen_by"}), chosen_by="person:dat")
+    )
+    assert chosen.id != main.id and "No customer id" in challenge.left_open(record)[0]
+
+
+def test_a_point_nobody_answered_stays_until_what_it_is_on_changes_in_meaning():
+    record, main, hypothesis, rival = _study()
+    record.append(Challenge(state="done", on=challenge.subjects(record), points=[
+        ChallengePoint(on=on, text=text, evidence=[main.id])
+        for on, text in (("pattern-1", "A stronger lead."), (main.id, "Rows repeat clients."),
+                         (hypothesis.id, "It rests on one paper."), (rival.id, "Not testable."))
+    ]))  # fmt: skip
+
+    def revised(item, **changes):
+        kept = item.model_dump(exclude={"id", "version", "based_on", *changes})
+        return record.append(type(item)(**kept, **changes, version=item.version + 1,
+                                        based_on=[*item.based_on, item.id]))  # fmt: skip
+
+    asked = revised(main, threats=["selection"], rivals=["season"])
+    revised(hypothesis, reasoning=["said more plainly"])
+    left = " ".join(challenge.left_open(record))
+    assert all(text in left for text in ("stronger lead", "repeat clients", "one paper"))
+    revised(asked, unit="one client")
+    revised(rival, statement="Students with low grades take jobs.")
+    left = " ".join(challenge.left_open(record))
+    assert "repeat clients" not in left and "Not testable" not in left
+    assert "stronger lead" in left and "one paper" in left

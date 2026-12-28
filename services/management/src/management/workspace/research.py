@@ -95,7 +95,7 @@ _SUBJECTS = {
         "sealed_rows", "development_rows", "opened"},
     "the power the plan stated": {
         "power_at_sesoi", "power_at_sesoi_low", "se", "expected_se", "measured_se",
-        "expected_power", "measured_power_t", "se_ratio", "detectable", "inflation",
+        "expected_power", "measured_power", "se_ratio", "detectable", "inflation",
         "exaggeration", "target power"},
 }  # fmt: skip
 #: numbers of Execution no planned run made, by the analysis they stand in
@@ -1079,12 +1079,12 @@ def _design_to_execution(made: dict) -> list[dict[str, Any]]:
                         "kept" if known else "changed" if readings else "unclear",
                         None if known else why))  # fmt: skip
     d_level = (de.get("headline") or {}).get("level")
-    e_level = (e.get("use") or {}).get("level")
-    if d_level or e_level:
+    for a in _rows(made, "execution", "answers"):
+        e_level, member = a.get("level"), a.get("member")
         out.append(_row("field", "level of evidence", d_level,
                         _cell("design", field="headline.level") if d_level
                         else _none("design", "it states no level"), e_level,
-                        _cell("execution", field="use.level") if e_level
+                        _cell("execution", "answers", member=member, field="level") if e_level
                         else _none("execution", "it states no level"),
                         "kept" if d_level == e_level else "changed"))  # fmt: skip
     return out
@@ -1511,8 +1511,8 @@ def _md(page: dict[str, Any]) -> bytes:
     if fs.get("question"):
         out += [f"**Question.** {fs['question']}", ""]
     if fs.get("answered"):
-        for w in fs.get("in_words") or []:
-            out.append(f"**Answer.** {w} (level of evidence: {fs.get('level') or 'not set'})")
+        for w, a in zip(fs.get("in_words") or [], fs.get("answer") or [], strict=True):
+            out.append(f"**Answer.** {w} (level of evidence: {a.get('level') or 'not set'})")
         out.append("")
         out += [f"- Not usable for: {x}" for x in fs.get("not_usable_for") or []]
     else:

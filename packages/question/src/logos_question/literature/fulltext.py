@@ -6,11 +6,11 @@ institutional repositories and publishers' sites far beyond a fixed list. Every 
 redirect hop too, is checked before it is sent: a host whose name resolves to a private, loopback,
 link-local or reserved address, an address in place of a name and a host that cannot be encoded
 are refused; ``allowed_hosts``, when given, narrows the hosts further. An ``http`` address a source
-gave is asked over ``https``. A fetch that fails
-for any reason gives nothing. Text that can be read (HTML, XML or plain text) is used, and a PDF
-when the caller gives the reader of its platform (``pdf_text``); without one a PDF counts as no
-full text. The whole text is kept: a paper says what it found in its results, its discussion and
-its appendices, and the reader goes through it part by part.
+gave is asked over ``https``. An address that gives no text says why (``Unread``), and
+``read_open`` goes on to the paper's next one. Text that can be read (HTML, XML or plain text) is
+used, and a PDF when the caller gives the reader of its platform (``pdf_text``). The whole text is
+kept: a paper says what it found in its results, its discussion and its appendices, and the reader
+goes through it part by part.
 
 Known limit: the name is resolved by the guard and again by the connection, so a DNS answer that
 changes between the two (rebinding) is not caught here."""
@@ -19,23 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import logging
 import re
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-logger = logging.getLogger(__name__)
-
-#: Well-known open-access hosts (a host or any subdomain of it), for a caller that narrows the
-#: hosts to them.
-HOSTS: tuple[str, ...] = (
-    "europepmc.org", "ncbi.nlm.nih.gov", "arxiv.org", "biorxiv.org", "medrxiv.org", "plos.org",
-    "plosone.org", "frontiersin.org", "mdpi.com", "biomedcentral.com", "springeropen.com",
-    "peerj.com", "elifesciences.org", "zenodo.org", "osf.io",
-)  # fmt: skip
 #: The most bytes of one response read (a larger one is dropped) and the most seconds one fetch may
 #: take with its redirects.
 MAX_BYTES, TIMEOUT_SEC = 25_000_000, 30.0
@@ -47,16 +37,21 @@ _PDF = "application/pdf"
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _SKIPPED_TAGS = frozenset({"script", "style", "nav", "header", "footer", "aside", "noscript"})
 _BLOCK_TAGS = frozenset({"p", "li", "div", "br", "tr", "td", "th", "sec", "caption"})
-#: The headings that tell a full text from a landing page.
-_WANTED = re.compile(
-    r"\b(methods?|methodology|materials?|participants?|procedure|measures?|data analysis|"
-    r"statistical analysis|results?|findings)\b",
-    re.I,
-)
+#: What leads a heading in the text kept of a page.
+HEADING = "## "
 
 
 class Refused(Exception):
     """A request the guards do not allow."""
+
+
+class Unread(Exception):  # noqa: N818 - a reason, not an error
+    """Why an address gave no PDF; ``page``: the text of the page it gave instead, and ``pdf`` the
+    PDF that page names, if any."""
+
+    def __init__(self, why: str, pdf: str = "", page: str = "") -> None:
+        super().__init__(why)
+        self.pdf, self.page = pdf, page
 
 
 def _on_allowlist(host: str, allowed: Collection[str]) -> bool:
@@ -114,8 +109,11 @@ class _Sections(HTMLParser):
         self._skip = 0
         self._heading: list[str] | None = None
         self._jats = False
+        self.pdf = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "meta" and (named := dict(attrs)).get("name") == "citation_pdf_url":
+            self.pdf = named.get("content") or ""
         if tag == "sec":
             self._jats = True
         if tag in _SKIPPED_TAGS:
@@ -140,10 +138,9 @@ class _Sections(HTMLParser):
         (self._heading if self._heading is not None else self.sections[-1][1]).append(data)
 
 
-def headed_text(markup: str) -> str:
-    """The text under every heading of a page, each led by its heading, in order. Empty when no
-    heading names methods or results: the page is then a landing page or an abstract, not a full
-    text."""
+def headed_text(markup: str) -> tuple[str, str]:
+    """The text of a page, in order, each part led by its heading (``headings``), and the address
+    of the PDF the page names, if any. Whether it is the paper is for its reader to see."""
     parser = _Sections()
     parser.feed(markup)
     parser.close()
@@ -151,11 +148,13 @@ def headed_text(markup: str) -> str:
     for heading, parts in parser.sections:
         body = re.sub(r"[ \t\r\f\v]+", " ", "".join(parts))
         body = re.sub(r"\s*\n\s*", "\n", body).strip()
-        if heading and body:
-            kept.append((heading, body))
-    if not any(_WANTED.search(heading) for heading, _ in kept):
-        return ""
-    return "\n\n".join(f"{heading}\n{body}" for heading, body in kept)
+        kept.append("\n".join(filter(None, [heading and f"{HEADING}{heading}", body])))
+    return "\n\n".join(filter(None, kept)), parser.pdf
+
+
+def headings(text: str) -> list[str]:
+    """The headings of a page read as ``headed_text``; none for a PDF, which marks none."""
+    return [line[len(HEADING) :] for line in text.splitlines() if line.startswith(HEADING)]
 
 
 def places(text: str, words: str) -> list[dict[str, int | str]]:
@@ -182,11 +181,10 @@ async def fetch_sections(
     timeout_sec: float = TIMEOUT_SEC,
     transport: httpx.AsyncBaseTransport | None = None,
     pdf_text: Callable[[bytes], Awaitable[str]] | None = None,
-) -> str | None:
-    """The whole text at ``url``, or None when a guard refused a request, the
-    fetch failed or ran over the cap, the answer is not readable text (a PDF without
-    ``pdf_text``, the platform's reader of a PDF's bytes), or a page has no section named methods
-    or results."""
+) -> str:
+    """The text of the PDF at ``url``; ``Unread`` says why there is none and holds the text of a
+    page, which may be the paper or only speak of it. ``pdf_text``: the platform's
+    reader of a PDF's bytes."""
 
     async def guard(request: httpx.Request) -> None:
         check_request(request.url, allowed_hosts)
@@ -213,21 +211,61 @@ async def fetch_sections(
             client.stream("GET", url) as response,
         ):
             if response.status_code >= 400:
-                return None
+                raise Unread(f"HTTP {response.status_code}")
             kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
             pdf = kind == _PDF and pdf_text is not None
             if kind not in _READABLE and not pdf:
-                return None
+                raise Unread(f"the answer is {kind or 'of no stated type'}, not text")
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body += chunk
                 if len(body) > max_bytes:
-                    return None
+                    raise Unread(f"larger than {max_bytes // 1_000_000} MB")
             if not pdf:
                 text = bytes(body).decode(response.encoding or "utf-8", errors="replace")
-    except (Refused, httpx.HTTPError, TimeoutError, ValueError) as exc:
-        logger.info("full text not read from %s: %s", urlsplit(url).netloc, type(exc).__name__)
-        return None
-    if pdf:
-        return (await pdf_text(bytes(body))).strip() or None
-    return headed_text(text) or None
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise Unread(f"no answer in {timeout_sec:.0f} seconds") from exc
+    except (Refused, ValueError) as exc:
+        raise Unread(str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise Unread(f"the connection failed ({type(exc).__name__})") from exc
+    if not pdf:
+        page, named = headed_text(text)
+        why = "a page, not a PDF" if page else "a page with no text"
+        raise Unread(why, urljoin(url, named) if named else "", page)
+    try:
+        found = (await pdf_text(bytes(body))).strip()
+    except Exception as exc:  # a broken file is that address's reason, not the search's end
+        raise Unread(f"the PDF cannot be opened ({type(exc).__name__})") from exc
+    if not found:
+        raise Unread("a PDF with no text in it (scanned pages)")
+    return found
+
+
+async def read_open(
+    urls: Iterable[str], fetch: Callable[[str], Awaitable[str | None]]
+) -> list[tuple[str, str]]:
+    """The address and text of the first PDF that opens, one a page names among them; with none,
+    of every page that opened, the longest first. ``Unread`` names every address tried, each with
+    its own reason."""
+    waiting, tried, pages = list(urls), {}, []
+    while waiting:
+        url = waiting.pop(0)
+        if url in tried:
+            continue
+        try:
+            if text := await fetch(url):
+                return [(url, text)]
+            tried[url] = "no text"
+        except Unread as exc:
+            tried[url] = str(exc)
+            if exc.page:
+                pages.append((url, exc.page))
+            if exc.pdf:
+                waiting.insert(0, exc.pdf)
+    if pages:
+        return sorted(pages, key=lambda page: -len(page[1]))
+    raise Unread(
+        "; ".join(f"{urlsplit(url).netloc or url}: {why}" for url, why in tried.items())
+        or "no source gives an open copy"
+    )

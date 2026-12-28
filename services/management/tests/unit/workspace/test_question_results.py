@@ -128,7 +128,7 @@ def test_the_level_a_hypothesis_hands_on_never_claims_above_its_question():
                             rivals=[], threats=[], population="", done_when="")  # fmt: skip
         x = SimpleNamespace(id="h", question="q", columns={}, test=None, look=look, rival=False)
         h = SimpleNamespace(all_questions=[q], current=[q], hypotheses=[x], failed=[],
-                            record=QuestionRecord([], None, None, False))  # fmt: skip
+                            data=None, record=QuestionRecord([], None, None, False))  # fmt: skip
         made = results._for_design(h, x)
         return made["level"], made["for_design_basis"]["level"]
 

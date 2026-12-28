@@ -43,14 +43,14 @@ ROLES: dict[str, Roles] = {
     ),
     "diagnose": Roles(
         code="runs the standard checks on every dataset, every time",
-        agent="re-checks each finding, rejects false alarms with evidence and classifies each as "
-        "an error, a signal or unknown",
+        agent="says of each finding whether it is an error, a signal, a false alarm or unknown, "
+        "with its evidence",
         researcher="has nothing to decide; reads and asks",
     ),
     "treat": Roles(
         code="applies each step, measures its impact and keeps the recipe versioned; refuses a "
         "step that learns parameters in layer 2",
-        agent="proposes each step with its reason, an alternative and its impact for the purpose",
+        agent="writes the recipe, each step with its reason and its evidence",
         researcher="approves the steps that rest on an assumption, drop or merge rows, or touch "
         "the "
         "outcome",
@@ -99,8 +99,6 @@ HINTS: dict[str, str] = {
     "layer_read": "Let the data be read again: the typed table must rebuild the file exactly.",
     "seal_decided": "Decide whether to keep some rows unseen for confirmation; the agent "
     "explains what each choice allows.",
-    "order_read": "Say whether the rows follow time: seal by order, or say why another seal is "
-    "right although the columns change along the file.",
     "timing_read": "Say, for each column a document times, whether it is known before the outcome.",
     "metric_settled": "Say how the class outcome is to be scored and against which baseline.",
     "columns_read": "Give each column a meaning, quoting the codebook where there is one.",
@@ -111,9 +109,9 @@ HINTS: dict[str, str] = {
     "each with its evidence, confidence, what stays unknown and what it implies.",
     "outcome_decided": "Name the outcome, or say the data has none yet.",
     "checks_ran": "Run the checks over the whole table.",
-    "coverage": "Check every kind of error the card shows unchecked (data_coverage) with code of "
-    "your own when the library has no check for it, and add what your run found with covers set "
-    "to that kind: a kind that does not apply to this table is shown so by your run.",
+    "coverage": "Look with code of your own for the kinds of error no check covered "
+    "(data_findings names them) that matter here; what your run found goes in with covers set to "
+    "that kind. The rest is carried as not checked.",
     "classified": "Classify each finding as an error, a signal or unknown, with its evidence.",
     "decided": "Decide what to do with each error, each code among the values and repeated rows.",
     "none_pending": "Approve or reject the steps waiting for you.",
@@ -123,7 +121,7 @@ HINTS: dict[str, str] = {
     "outcome_looked": "Look at the outcome with its chart, beside what the researcher "
     "already said they expect.",
     "patterns_checked": "Check each pattern against chance, or correct for the number of looks.",
-    "patterns_assessed": "Assess each pattern in the candidate registry (data_assess_pattern): "
+    "patterns_assessed": "Say what each pattern is worth (data_pattern): "
     "relevant, not relevant, unstable, a duplicate, rejected or a research opportunity, with "
     "the reason and the evidence.",
     "patterns_challenged": "Hand on what carries the outcome (or that nothing does, with the run "

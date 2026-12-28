@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 import xml.etree.ElementTree as ET  # noqa: S405 - responses come from the arXiv API
-from datetime import date, datetime
+from datetime import datetime
 
 import httpx
 
@@ -27,7 +27,8 @@ _NS = {
     "atom": "http://www.w3.org/2005/Atom",
     "arxiv": "http://arxiv.org/schemas/atom",
 }
-_FIELD_PREFIX_RE = re.compile(r"\b(?:ti|au|abs|cat|all|co|jr|rn|id):")
+#: a query its writer already put in arXiv's own words: a field or an operator
+_WRITTEN_RE = re.compile(r"\b(?:ti|au|abs|cat|all|co|jr|rn|id):|\b(?:AND|OR|ANDNOT)\b")
 #: arXiv does not index these, so an ``all:`` term for one matches nothing and empties the AND.
 _STOPWORDS = frozenset(
     [
@@ -38,11 +39,11 @@ _STOPWORDS = frozenset(
 
 
 def build_search_query(query: str) -> str:
-    """Use field-prefixed queries as given; otherwise AND together ``all:`` terms, leaving out
-    English stopwords (unless the query is only stopwords)."""
-    if _FIELD_PREFIX_RE.search(query):
+    """Use queries with a field or an operator as given; otherwise AND together ``all:`` terms, in
+    any language, leaving out English stopwords (unless the query is only stopwords)."""
+    if _WRITTEN_RE.search(query):
         return query
-    terms = re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]*", query)
+    terms = re.findall(r"\w[\w-]*", query)
     terms = [t for t in terms if t.lower() not in _STOPWORDS] or terms
     return " AND ".join(f"all:{t}" for t in terms) or query
 
@@ -69,15 +70,9 @@ class ArxivProvider:
         self._spacer = RateSpacer(min_interval, sleep)
         self.breaker = breaker or CircuitBreaker("arxiv", cooldown_sec=180.0)
 
-    async def search(
-        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
-    ) -> list[Paper]:
-        search_query = build_search_query(query)
-        if published_before is not None:
-            window = f"submittedDate:[190001010000 TO {published_before:%Y%m%d}2359]"
-            search_query = f"({search_query}) AND {window}"
+    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
         params = {
-            "search_query": search_query,
+            "search_query": build_search_query(query),
             "start": "0",
             "max_results": str(min(limit, MAX_RESULTS)),
             "sortBy": "relevance",
@@ -128,12 +123,11 @@ def parse_feed(xml_text: str) -> list[Paper]:
         url = f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else entry_id
         papers.append(
             Paper(
-                oa_url=f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else "",
+                oa_urls=(f"https://arxiv.org/pdf/{arxiv_id}",) if arxiv_id else (),
                 paper_id="",
                 title=title.strip(),
                 authors=authors,
                 year=year,
-                published=published[:10],
                 abstract=abstract,
                 pub_type="preprint",
                 doi=doi,

@@ -277,16 +277,34 @@ def checked(
     }
 
 
+def told(made: Mapping[str, Any] | None, analysis: str, sections: Mapping[str, str]) -> Result:
+    """What the study adds up to, as its assistant reads it (``tools``)."""
+    if not made:
+        raise Refused("there is nothing to report yet")
+    if analysis:
+        rows = [r for a in made["analyses"] if a["key"] == analysis for r in a["rows"]]
+        if not rows:
+            keys = ", ".join(dict.fromkeys(a["key"] for a in made["analyses"] if a["rows"]))
+            raise Refused(f"no analysis {analysis!r} with rows: one of {keys or 'none yet'}")
+        text = json.dumps(rows, ensure_ascii=False)
+        return Result({"rows": text}, words=["rows", text])
+    said = {
+        "takeaways": json.dumps(
+            [{"takeaway": i, "text": t["text"], "kind": t["kind"]}
+             for i, t in enumerate(made["takeaways"])], ensure_ascii=False),
+        "analyses": json.dumps(
+            [{"analysis": a["key"], "question": a["question"], "empty": a["empty"],
+              "fields": list(a["rows"][0]) if a["rows"] else []}
+             for a in made["analyses"]], ensure_ascii=False),
+        "sections": json.dumps(dict(sections)),
+    }  # fmt: skip
+    return Result(said, words=[*said, *said.values()])
+
+
 def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> list[Any]:
     """The two tools an assistant writes its report with: ``{kind}_overview`` reads what the study
-    adds up to, ``{kind}_write_report`` keeps the words over it. ``read()``: the overview, or
-    None when there is nothing to report yet."""
-
-    async def overview() -> dict[str, Any]:
-        found = await read()
-        if not found:
-            raise Refused("there is nothing to report yet")
-        return found
+    adds up to, ``writer`` keeps the words over it. ``read()``: the overview, or None when there
+    is nothing to report yet."""
 
     @tool(
         reads_outcome=True,  # once opened, an overview may relate the columns to the outcome
@@ -300,24 +318,13 @@ def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> li
         """What the study adds up to, to write its report from. Without ``analysis``: every
         takeaway at its position, and the analyses with their questions and the fields of their
         rows. With the key of one: its rows. It may take a minute."""
-        made = await overview()
-        if analysis:
-            rows = [r for a in made["analyses"] if a["key"] == analysis for r in a["rows"]]
-            if not rows:
-                raise Refused(f"no analysis {analysis!r} with rows: call without one for the keys")
-            text = json.dumps(rows, ensure_ascii=False)
-            return Result({"rows": text}, words=["rows", text])
-        told = {
-            "takeaways": json.dumps(
-                [{"takeaway": i, "text": t["text"], "kind": t["kind"]}
-                 for i, t in enumerate(made["takeaways"])], ensure_ascii=False),
-            "analyses": json.dumps(
-                [{"analysis": a["key"], "question": a["question"], "empty": a["empty"],
-                  "fields": list(a["rows"][0]) if a["rows"] else []}
-                 for a in made["analyses"]], ensure_ascii=False),
-            "sections": json.dumps(dict(sections)),
-        }  # fmt: skip
-        return Result(told, words=[*told, *told.values()])
+        return told(await read(), analysis, sections)
+
+    return [read_overview, writer(kind, read, context, sections)]
+
+
+def writer(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> Any:
+    """``{kind}_write_report``: keeps the words the assistant writes over the overview."""
 
     @tool(
         reads_outcome=False,
@@ -328,7 +335,7 @@ def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> li
     )
     async def write_report(sections_json: str, notes_json: str = "{}") -> Result:
         """Write, in English, the words that join what the study
-        found (read it with the overview tool first). ``sections_json``: ``{section: [sentence]}``,
+        found (read its overview first). ``sections_json``: ``{section: [sentence]}``,
         the sections the overview names, each sentence ``{"text": ..., "from": [source]}``.
         Every number comes from a source the sentence names: ``{"takeaway": 3}``, or
         ``{"analysis": key, "where": {field: value}, "field": name}``. ``notes_json``: short words
@@ -345,7 +352,9 @@ def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> li
             raise Refused("sections_json and notes_json are objects")
         if not all(isinstance(v, list) for v in given.values()):
             raise Refused("each section is a list of sentences")
-        made = checked(given, notes, await overview(), sections)
+        if not (overview := await read()):
+            raise Refused("there is nothing to report yet")
+        made = checked(given, notes, overview, sections)
         written = await context.create_object(object_kind=kind_of(kind), data=made)
         repair = json.dumps(made["problems"], ensure_ascii=False)
         missing = ", ".join(made["missing_sections"])
@@ -355,4 +364,4 @@ def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> li
             refs=[written],
         )
 
-    return [read_overview, write_report]
+    return write_report

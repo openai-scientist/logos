@@ -4,9 +4,9 @@ change it.
 
 It is built from what each step of the line already gathered (``results``), read upstream from the
 Workspace whose Run ends, and it adds no number and no judgement: a planned test's own answer with
-its level, else the first look the main hypothesis rests on, else "not answered yet" and why. When
-a Run ends otherwise than completed the page is kept with its results; for any other Run it is read
-live. Nothing here blocks."""
+its level, else the first look the main hypothesis rests on, else what the studies say when the
+Run read only those, else "not answered yet" and why. When a Run ends otherwise than completed the
+page is kept with its results; for any other Run it is read live. Nothing here blocks."""
 
 from __future__ import annotations
 
@@ -99,6 +99,21 @@ def _first_look(made: dict) -> list[dict[str, Any]]:
     return out
 
 
+def _from_studies(run: dict, made: dict) -> list[dict[str, Any]]:
+    """For a Run that reads literature alone: what each study found, a sentence each, and what data
+    would test the claim it ends with. The passages are in the question's ``evidence_matrix``."""
+    text, speaks = "What earlier studies say, not tested here.", False
+    if (run.get("question_intake") or {}).get("mode") == "literature_only":
+        for x in research._rows(made, "question", "evidence_matrix"):
+            source = x["title"] + (f" (doi {x['doi']})" if x["doi"] else "")
+            text += f' {source}, {x["direction"].replace("_", " ")}: "{x["claim"]}".'
+            speaks |= x["direction"] in ("supports", "against", "mixed", "null")
+    for h in research._rows(made, "question", "hypotheses"):
+        if h.get("main") and h.get("quantity"):
+            text += f' To test "{h["statement"]}", data must give: {h["quantity"]}; {h["rows"]}.'
+    return [{"text": text, "level": EXPLORATION, "numbers": []}] if speaks else []
+
+
 def _other_looks(made: dict, own: list[StudyRecord], used: set[str]) -> list[dict[str, Any]]:
     """The other runs that read the outcome, with the plain numbers they gave."""
     looks = [
@@ -175,10 +190,14 @@ def _could_change(made: dict) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _why(made: dict, lacking: list[str]) -> str:
+def _why(run: dict, made: dict, lacking: list[str]) -> str:
     """Why there is no answer: the first thing the line lacks."""
     if research._has(made, "execution"):
         return "the planned test gave no answer that can be read"
+    if (run.get("question_intake") or {}).get("mode") == "literature_only":
+        kept = [x["title"] for x in research._rows(made, "question", "papers") if x.get("kept")]
+        return "no finding for or against a claim was taken from the papers read" + (
+            f" (kept: {'; '.join(kept)})" if kept else "")  # fmt: skip
     return _LEFT_OUT[next(iter(lacking), "execution")].split(": ", 1)[1]
 
 
@@ -186,26 +205,21 @@ def build(run: dict[str, Any], made: dict[str, dict], own: list[StudyRecord]) ->
     """The page. ``run``: the Run as the API lists it; ``made``: each step's results; ``own``: the
     records of the Workspace that stopped."""
     main = next((h for h in research._rows(made, "question", "hypotheses") if h.get("main")), {})
-    found = _tested(made, main.get("sesoi_metric")) or _first_look(made)
+    found = (_tested(made, main.get("sesoi_metric")) or _first_look(made)
+             or _from_studies(run, made))  # fmt: skip
     numbers = [n for a in found for n in a["numbers"]]
     looks = _other_looks(made, own, {n["source"].get("run") for n in numbers})
     lacking = _lacking(run, made)
-    why = None if found else _why(made, lacking)
+    why = None if found else _why(run, made, lacking)
     text = " ".join(a["text"] for a in found) or f"Not answered yet: {why}."
     if looks:
         text += f" {len(looks)} more looks at the data are listed apart and may say otherwise."
-    if looks and looks[-1]["output"] and not research._has(made, "execution"):
-        # which look reads the question best is not judged here: the latest one is said beside
-        gave = ", ".join(f"{k} {number(v) if isinstance(v, float) else v}"
-                         for k, v in looks[-1]["output"].items())  # fmt: skip
-        text += f' The latest ("{looks[-1]["what"]}", {looks[-1]["run"]}) gave {gave}.'
     words: dict[Any, dict[str, Any]] = {}
     for row in own:
         if row.kind in (INITIAL, CONCLUSION):
             words[row.payload["member"]] = {"what": "conclusion", "text": row.payload["text"]}
     if run.get("reason"):
         words["reason"] = {"what": "reason to stop", "text": run["reason"]}
-    levels = {a["level"] for a in found}
     asked = (research._ov(made, "question").get("headline") or {}).get("question")
     return {
         "schema": SCHEMA,
@@ -214,7 +228,7 @@ def build(run: dict[str, Any], made: dict[str, dict], own: list[StudyRecord]) ->
         "answered": bool(found),
         "answer": text,
         "why_not_answered": why,
-        "level": None if not found else levels.pop() if len(levels) == 1 else EXPLORATION,
+        "level": found[0]["level"] if len(found) == 1 else None,
         "numbers": numbers,
         "person_says": list(words.values()),
         "other_looks": looks,

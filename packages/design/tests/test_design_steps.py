@@ -106,13 +106,7 @@ def test_the_analytic_diagnosis_matches_the_normal_formula():
     z = 1.959963984540054
     expected = 0.5 * math.erfc(-(0.15 / se - z) / math.sqrt(2))
     assert math.isclose(d.power_at_sesoi or 0, expected, abs_tol=1e-3)
-    assert d.adequate is False
     assert d.curve[0].margin == 0 and math.isclose(d.curve[0].power, 0.05, abs_tol=1e-3)
-
-
-def test_low_power_is_a_warning_never_a_block():
-    found = [p for p in _gpa().problems if p.code == "POWER_TOO_LOW"]
-    assert found and not found[0].blocking
 
 
 def test_a_comparison_of_models_waits_for_the_dry_run_then_reads_its_folds_or_its_rehearsal():
@@ -154,7 +148,7 @@ def test_fold_differences_skip_a_configuration_without_two_folds():
     assert got == {}
 
 
-def test_forks_come_from_the_standard_and_the_data_limits_and_may_be_left_out_with_a_reason():
+def test_forks_come_from_the_standard_and_a_limit_of_the_data_makes_none():
     data = gpa_data(
         limitations=[
             DataLimit(
@@ -171,8 +165,7 @@ def test_forks_come_from_the_standard_and_the_data_limits_and_may_be_left_out_wi
         aggregates=AGG,
     )
     forks = {f.id: f for f in filled.protocol.forks}
-    assert forks["limit:L1"].source == "limitation"
-    assert "thu_nhap_gd" in forks["limit:L1"].change
+    assert not [i for i in forks if i.startswith("limit:")]
     assert forks["robust_standard_errors"].kept is False
     assert (
         filled.protocol.strategy is not None and filled.protocol.strategy.limitations[0].id == "L1"
@@ -211,27 +204,6 @@ def test_several_comparisons_say_how_their_tests_are_adjusted():
     assert p.analysis.comparisons > 1 and p.analysis.multiplicity == "holm"
     assert "Holm's method" in (p.analysis.rule.family or "")
     assert "imbalance:class_weight" in p.validation.learned_in_fold
-
-
-def test_a_limit_with_no_predictor_to_drop_stays_a_limitation_and_is_no_fork():
-    data = gpa_data(
-        limitations=[
-            DataLimit(id="L1", kind="finding", text="Rare class", columns=[gpa_data().outcome]),
-            DataLimit(id="L2", kind="criterion", text="Unit of observation unknown"),
-        ]
-    )
-    filled = fill(gpa_question(), data, gpa_decisions(), aggregates=AGG)
-    assert not [f for f in filled.protocol.forks if f.id.startswith("limit:")]
-    assert filled.protocol.strategy is not None
-    assert {x.id for x in filled.protocol.strategy.limitations} == {"L1", "L2"}
-
-
-def test_a_limit_on_the_groups_own_column_asks_for_no_comparison_without_it():
-    data = gpa_data(
-        limitations=[DataLimit(id="L1", kind="finding", text="Rounded hours", columns=["gio_lam"])]
-    )
-    filled = fill(gpa_question(), data, gpa_decisions(), aggregates=AGG)
-    assert "limit:L1" not in {f.id for f in filled.protocol.forks}
 
 
 def test_a_look_at_the_exploration_rows_leaves_the_plan_standing():

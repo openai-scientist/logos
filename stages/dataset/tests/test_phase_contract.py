@@ -29,6 +29,14 @@ def _states(cleaning, phase: str) -> dict[str, str]:
     return {c["key"]: c["state"] for c in row["exit"]}
 
 
+def _left(cleaning, finding: str) -> bool:
+    """Whether the finding is handed on as an error left as it is."""
+    from logos_dataset.handoff import errors_left
+
+    now = cleaning.finding(finding).id  # judged since, it is a new version of the finding
+    return any(x["id"].endswith(now) for x in errors_left(cleaning, cleaning.head()))
+
+
 def _clean(n=400, seed=2) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     return pd.DataFrame(
@@ -138,15 +146,15 @@ def test_verify_asks_the_recipe_now_to_rebuild_and_hold_not_a_clean_table(tmp_pa
     # every check
     verified_again(rerun={"holds": False, "new_unhandled": [{"id": "f"}]})
     assert _states(cleaning, "verify")["verified"] == "pass"
-    # a finding judged an error and left with no step nor a decision to keep it blocks
+    # and so does a finding judged an error and left with no step nor a decision to keep it
     error = next(f for f in cleaning.findings() if f.kind not in handoff_reference()
                  and "pdays" not in f.columns and not f.reads_outcome)  # fmt: skip
     cleaning.classify(error.id, "error", "a wrong value", "a")
     # judged an error after the verification ran: the verification did not see it fixed
-    assert _states(cleaning, "verify")["verified"] == "fail"
+    assert _left(cleaning, error.id)
     verified_again(findings={"holds": False, "errors_unfixed": [error.id]})
-    assert _states(cleaning, "verify")["verified"] == "fail"
-    # and so does a recipe that does not rebuild
+    assert _states(cleaning, "verify")["verified"] == "pass" and _left(cleaning, error.id)
+    # a recipe that does not rebuild blocks
     verified_again(rebuild={"holds": False})
     assert _states(cleaning, "verify")["verified"] == "fail"
     # a later step makes the recipe new: the verification of the old one no longer counts
@@ -171,10 +179,10 @@ def test_a_step_on_the_column_fixes_an_error_only_if_the_rerun_no_longer_finds_i
 
     # it touches the column but leaves 999 in place: the error is left unfixed
     step_on_pdays(-7, "invalid")
-    assert _states(cleaning, "verify")["verified"] == "fail"
+    assert _left(cleaning, code.id)
     # it takes 999 out: the rerun no longer finds the error, it is fixed
     step_on_pdays(999, "not_applicable")
-    assert _states(cleaning, "verify")["verified"] == "pass"
+    assert not _left(cleaning, code.id)
 
 
 def test_a_step_that_names_an_error_the_rerun_still_finds_leaves_it_until_kept(tmp_path):
@@ -187,10 +195,10 @@ def test_a_step_that_names_an_error_the_rerun_still_finds_leaves_it_until_kept(t
                             findings=[code.id], reason="a code", by="agent:a")  # fmt: skip
     cleaning.approve(step.id, "ana", "the codebook")
     verify(cleaning, cleaning.head())
-    assert _states(cleaning, "verify")["verified"] == "fail"
+    assert _left(cleaning, code.id)
     # the researcher keeps it as it is: a decision, carried to the handoff
     cleaning.keep_as_is(code.id, "the analysis reads 999 as never contacted", "ana")
-    assert _states(cleaning, "verify")["verified"] == "pass"
+    assert not _left(cleaning, code.id)
 
 
 def test_a_decision_names_its_finding_and_a_rejected_step_decides_nothing(tmp_path):

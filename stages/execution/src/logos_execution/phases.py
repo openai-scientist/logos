@@ -62,8 +62,8 @@ class Progress:
     read: bool = False
     members: tuple[str, ...] = ()
     concluded: frozenset[str] = frozenset()
-    #: how the last independent review of this work ended (None: none ran), the points nobody
-    #: took up, and the analyses the plan left to the assistant that gave no result
+    #: how the last independent review of this work ended (None: none ran), the corrections it
+    #: asks for that nobody took up, and the analyses left to the assistant that gave no result
     reviewed: str | None = None
     open_points: tuple[str, ...] = ()
     not_carried_out: tuple[str, ...] = ()
@@ -224,8 +224,8 @@ PLAN = PhasePlan(
                 Exit(
                     "answered",
                     "conclusions",
-                    "every point of the review was taken up",
-                    "Answer it with an analysis or in the draft; an open one is a limitation.",
+                    "every correction the review asks for was taken up",
+                    "Answer it with an analysis or in a draft; an open one is a limitation.",
                 ),
                 Exit(
                     "concluded",
@@ -355,7 +355,7 @@ def _rows(p: Progress) -> dict[str, Row]:
         ),
         "answered": (
             unknown("no review yet") if p.reviewed != "done"
-            else check(not p.open_points, "every point of the review was taken up",
+            else check(not p.open_points, "every correction the review asks for was taken up",
                        f"{len(p.open_points)} point(s) open: {', '.join(p.open_points)}")
         ),
         "concluded": check(p.read and not missing_words, "every hypothesis has a conclusion",

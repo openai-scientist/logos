@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import time
-from datetime import date
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from logos_question.cards import found_paper
 from logos_question.literature.models import Paper
-from logos_question.literature.search import FileCache, MultiSourceSearch, ProviderError
+from logos_question.literature.search import MultiSourceSearch
 
 
 def _paper(title: str, doi: str = "10.1000/a", *, year: int = 2020, citations: int = 0) -> Paper:
@@ -54,54 +51,34 @@ class _LookupProvider(_Provider):
         return [p for p in self.papers if p.doi in dois]
 
 
-@pytest.mark.asyncio
-async def test_file_cache_round_trips_papers_and_ignores_bad_or_stale_entries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    cache = FileCache(tmp_path)
-    paper = _paper("Cached")
-    cache.put("demo", " Query ", 5, 2010, [paper], date(2020, 1, 2))
-    assert cache.get("demo", "query", 5, 2010, date(2020, 1, 2))[0].title == "Cached"
-    assert cache.get("demo", "different", 5, 2010) is None
-    assert cache.get("demo", "query", 5, 2010) is None  # no date cut: another search
-    assert cache.get("demo", "query", 5, 2010, date(2021, 1, 2)) is None
-    path = cache._path("demo", "query", 5, 2010, date(2020, 1, 2))
-    path.write_text("not json", encoding="utf-8")
-    assert cache.get("demo", "query", 5, 2010, date(2020, 1, 2)) is None
-    cache.put("demo", "query", 5, 2010, [paper])
-    now = time.time()
-    monkeypatch.setattr("logos_question.literature.search.time.time", lambda: now + 31 * 86400)
-    assert cache.get("demo", "query", 5, 2010) is None
+async def test_the_papers_stand_as_the_sources_rank_them_each_source_and_query_in_turn():
+    near = [_paper(f"Near {n}", f"10.1/near{n}", citations=0) for n in range(3)]
+    famous = [_paper(f"Famous {n}", f"10.1/famous{n}", citations=9000) for n in range(3)]
+    one, other = _Provider(near), _Provider([famous[0], near[0], *famous[1:]])
+    other.name = "other"
+    report = await MultiSourceSearch([one, other], inter_query_delay=0).search(["q"], limit=9)
+    assert [p.title for p in report.papers] == [
+        "Near 0", "Famous 0", "Near 1", "Near 2", "Famous 1", "Famous 2"]  # fmt: skip
 
 
-@pytest.mark.asyncio
-async def test_search_runs_queries_filters_future_papers_and_deduplicates_titles():
-    provider = _Provider(
-        [
-            _paper("Older", "10.1000/old", year=2019, citations=1),
-            _paper("Older", "10.1000/old", year=2019, citations=1),
-            _paper("Newer", "10.1000/new", year=2022, citations=5),
-            _paper("Newer", "10.1000/new", year=2022, citations=5),
-        ]
+async def test_citations_say_how_many_there_are_beside_those_given():
+    class _Cited(_Provider):
+        async def related(self, doi, direction, limit):
+            return self.papers, 312
+
+    report = await MultiSourceSearch([_Cited([_paper("A")])]).chase(
+        [("p1", "10.1/x")], ["cited_by"], limit=1
     )
-    search = MultiSourceSearch([provider], inter_query_delay=0, published_before=date(2020, 12, 31))
-    report = await search.search(["q"], limit=3, year_min=2010)
-    assert [p.title for p in report.papers] == ["Older"]
-    assert report.per_query == {"q": {"demo": 2}}  # what the source gave, before one is dropped
-    assert provider.calls[0]["published_before"] == date(2020, 12, 31)
+    assert report.held == {"cited_by:p1": 312} and len(report.papers) == 1
 
 
-@pytest.mark.asyncio
-async def test_provider_failures_are_recorded_and_cached_results_are_served(tmp_path: Path):
-    cache = FileCache(tmp_path)
-    paper = _paper("Cached")
-    cache.put("demo", "q", 1, 0, [paper])
-    provider = _Provider(error=ProviderError("service down"))
-    search = MultiSourceSearch([provider], inter_query_delay=0, cache=cache)
-    report = await search.search(["q"], limit=1)
-    assert [p.title for p in report.papers] == ["Cached"]
-    assert report.per_source["demo"].served_from_cache == 1
-    assert report.per_source["demo"].errors == ["'q': service down"]
+def test_a_query_to_arxiv_asks_for_every_word_unless_its_writer_says_how():
+    from logos_question.literature.providers.arxiv import build_search_query
+
+    assert build_search_query("giờ làm-thêm GPA") == "all:giờ AND all:làm-thêm AND all:GPA"
+    assert build_search_query("the effect of work") == "all:effect AND all:work"
+    assert build_search_query("occupancy OR CO2") == "occupancy OR CO2"
+    assert build_search_query("ti:grades AND cat:stat.AP") == "ti:grades AND cat:stat.AP"
 
 
 @pytest.mark.asyncio
@@ -145,7 +122,6 @@ async def test_a_paper_looked_up_by_doi_has_an_id_the_record_keeps():
     provider = _LookupProvider([_paper("By DOI", "10.1000/doi")])
     report = await MultiSourceSearch([provider], inter_query_delay=0).lookup(["10.1000/doi"])
     (paper,) = report.papers
-    assert paper.paper_id and paper.bib_key
     assert found_paper(paper).id == paper.paper_id
 
 

@@ -16,7 +16,7 @@ from logos_execution.family import (
     with_forks,
 )
 from logos_execution.forks import ForkReading, variants
-from logos_execution.label import label
+from logos_execution.label import Deviation, label
 from logos_execution.report import render
 from logos_execution.results import Arm, Item, Result
 
@@ -125,13 +125,81 @@ def test_groups_of_too_few_units_never_confirm(a, b, level):
     assert "interval is computed over them" in one.notes[0]
 
 
-def test_a_test_changed_after_the_reading_lowers_the_claim_and_keeps_the_numbers():
+def test_rows_with_no_unit_column_are_read_by_the_rule_of_the_units():
+    from logos_execution.family import few_for
+    from logos_execution.results import read
+
+    p = _protocols()["D-H1"]
+    p = p.model_copy(update={
+        "question_type": "compare_groups",
+        "analysis": p.analysis.model_copy(update={"test": "registered_method_ci"}),
+    })  # fmt: skip
+
+    def few(a, b):
+        result = read(p, design="d", member="H1", part="sealed",
+                      facts={"estimate": {"method": "m", "n_a": a, "n_b": b, "df": a + b - 2}},
+                      scores={"estimate": {"values": [0.4, 0.3, 0.5], "finite": True}})  # fmt: skip
+        return few_for(result.items[0], 0.05)
+
+    assert "3 and 3 independent units" in few(3, 3) and few(2, 7) and few(4, 4) is None
+
+
+def test_a_few_origins_are_each_shown_and_nothing_is_concluded_from_their_range():
+    """0.02, 0.03 and 0.05 are all above a margin of 0.01: read as an interval that was a yes."""
+    from logos_execution.evidence import spread
+
+    p = _protocols()["D-H1"]
+    result = _result(100, 0.5)
+    item = result.items[0].model_copy(update={"evidence": spread([0.02, 0.03, 0.05])})
+    result = result.model_copy(update={"part": "development", "items": [item], "arms": []})
+    (one,) = read_family(
+        [Member(design="D-H1", protocol=p, result=result, label=label(p, "development"))]
+    )
+    assert one.decision is None and "in order: 0.02; 0.03; 0.05; too few" in one.why_no_conclusion
+
+
+def test_a_test_changed_after_a_result_lowers_the_claim_and_keeps_the_numbers():
     _, _, readings = _read(100)
     assert readings[0].level == "confirmation"
-    (one,) = after_reading(readings, {"D-H1": 1})
+    late = Deviation(design="D-H1", what="w", why="w", after_results=True, changes_test=True,
+                     by="p", at="now")  # fmt: skip
+    (one,) = after_reading(readings, [late])
     assert one.level == "exploration" and one.decision == readings[0].decision
-    assert "after the results were read" in one.reasons[0]
-    assert after_reading(readings, {"other": 1}) == readings
+    assert "after a result was seen" in one.reasons[0]
+    for other in ({"design": "other"}, {"after_results": False}, {"changes_test": False}):
+        assert after_reading(readings, [late.model_copy(update=other)]) == readings
+
+
+def test_a_hypothesis_too_small_to_confirm_does_not_make_the_other_easier_to():
+    """z = 2.2 on both: by Holm 0.06, neither is settled. H2 rests on 4 units: taken out of the
+    family before it was read, it left H1 alone at 0.03, a difference nobody found."""
+    members = [
+        Member(design=d, protocol=p, label=label(p, "sealed"), result=_result(100, 0.5).model_copy(
+            update={"design": d, "member": d[2:], "arms": [], "items": [Item(
+                key="E1", kind="estimate", metric="m", label="a minus b", units={"units": units},
+                evidence=registered(0.022, 0.0024, 0.0416, 100))]}))
+        for (d, p), units in zip(_protocols().items(), (100, 4), strict=True)
+    ]  # fmt: skip
+    one, two = read_family(members)
+    assert (one.level, two.level) == ("confirmation", "exploration")
+    assert one.decision.conclusion == "inconclusive"
+
+
+@pytest.mark.parametrize("lost", ["never run", "code check failed"])
+def test_a_hypothesis_with_no_usable_result_still_counts_in_its_family(lost):
+    """p = 0.028 on H1: with H2 of the locked family gone it was confirmed at 0.028, not 0.056."""
+    members = [
+        Member(design=d, protocol=p, label=label(p, "sealed", code_check=check),
+               result=_result(100, 0.5).model_copy(update={
+                   "design": d, "member": d[2:], "arms": [], "items": [Item(
+                       key="E1", kind="estimate", metric="m", label="a minus b",
+                       evidence=registered(0.022, 0.0024, 0.0416, 100))]}))
+        for (d, p), check in zip(_protocols().items(), ("passed", "mismatch"), strict=True)
+    ]  # fmt: skip
+    one = read_family(members[:1] if lost == "never run" else members)[0]
+    assert one.level == "confirmation" and one.decision.conclusion == "inconclusive"
+    assert one.decision.p_adjusted["better"] == pytest.approx(2 * one.decision.p["better"])
+    assert one.decision.read_with == ["H2" if lost == "never run" else "D-H2/sealed/E1"]
 
 
 def test_a_data_limit_on_predictors_is_run_by_code_without_them():

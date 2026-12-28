@@ -47,7 +47,7 @@ def _variables(**answers):
 
 MAIN = {
     "a column held equal": (
-        _read(variables=_variables(before="yes", changed_by_exposure="no")),
+        _read(variables=_variables(changed_by_exposure="yes")),
         "columns held equal",
     ),
     "the outcome": (_read(outcome="gio_tu_hoc"), "outcome"),

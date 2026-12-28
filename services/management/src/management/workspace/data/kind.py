@@ -13,7 +13,6 @@ from management.workspace.data.jobs import readiness_level as data_readiness
 from management.workspace.data.jobs import rows_at as data_rows
 from management.workspace.data.lifecycle import datasets_read
 from management.workspace.data.lifecycle_routes import prepare_completion
-from management.workspace.data.phase_hooks import entered as data_entered
 from management.workspace.data.phase_hooks import restarted as data_restarted
 from management.workspace.data.reading import analysed, filed, gathered
 from management.workspace.data.routes import checked
@@ -38,7 +37,6 @@ KIND = WorkspaceKind(
     mine=data_mine,
     rows=data_rows,
     min_cell=data_min_cell,
-    entered=data_entered,
     restarted=data_restarted,
     prepare_completion=prepare_completion,
     tutor_tools=frozenset(
@@ -46,13 +44,9 @@ KIND = WorkspaceKind(
             "read_input",
             "study_record",
             "data_findings",
-            "data_coverage",
             "data_columns",
             "data_eda",
             "data_documents",
-            "data_read_document",
-            "data_search_document",
-            "data_treatment_options",
             "read_review",
         }
     ),

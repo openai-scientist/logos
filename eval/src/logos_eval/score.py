@@ -940,23 +940,31 @@ def _person_allowed(kept: Kept) -> list[Json]:
             continue
         request = asked[call]["payload"]
         args, tool = request.get("arguments") or {}, request.get("tool")
-        field_, value = args.get("field"), None
-        if tool == "design_propose_sesoi":
-            field_, value = "sesoi", args.get("value")
-        elif "value_json" in args:
-            try:
-                value = json.loads(args["value_json"])
-            except (TypeError, ValueError):
-                value = args["value_json"]
-        found.append({
+        found += [{
             "tool": tool, "field": field_, "value": value, "design": args.get("design_id"),
             "question": json.dumps([request.get("title"), args], ensure_ascii=False).lower(),
             "asked": str(args.get("question") or "").lower(),
             # what was answered; the reason beside it explains, and decides nothing
             "answer": str(answer.get("answer") or "").lower(),
             "at": _at(decided.get(call) or asked[call]["created_at"]),
-        })  # fmt: skip
+        } for field_, value in _put(tool, args)]  # fmt: skip
     return found
+
+
+def _put(tool: str | None, args: Json) -> list[tuple[str | None, Any]]:
+    """Each field a request put to the person, with its value: a study recorded before a call set
+    several names one field, or the size by a tool of its own."""
+    if tool == "design_propose_sesoi":
+        return [("sesoi", args.get("value"))]
+    held = args.get("fields") or [args]
+
+    def read(text: Any) -> Any:
+        try:
+            return json.loads(text)
+        except (TypeError, ValueError):
+            return text
+
+    return [(x.get("field"), read(x.get("value_json"))) for x in held]
 
 
 #: an answer that only agrees: what it agrees to is in the question

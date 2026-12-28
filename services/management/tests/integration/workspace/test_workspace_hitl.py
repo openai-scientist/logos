@@ -74,12 +74,11 @@ def _payloads(rows, kind: str) -> list[dict]:
 
 async def test_defer_blocks_only_the_work_that_depends_on_the_question(harness: Harness):
     question = ask("Is the call's length known before you learn the result?", ["yes", "no"],
-                   blocks=["data_settle_timing"])  # fmt: skip
-    timing = {"column": "previous", "known_before": True, "reason": "contacts come first",
-              "evidence_json": '[{"ref": "column:previous"}]'}  # fmt: skip
+                   blocks=["data_describe_columns"])  # fmt: skip
+    timing = {"columns": ["previous"], "known_before": True, "reason": "contacts come first"}
     steps = [
         [function_call("ask_researcher", question, call_id="q")],
-        [function_call("data_settle_timing", {"items": [timing]}, call_id="blocked")],
+        [function_call("data_describe_columns", {"items": [timing]}, call_id="blocked")],
         [function_call("data_documents", {}, call_id="other")],
         [assistant_message("I go on with the rest")],
     ]
@@ -88,11 +87,11 @@ async def test_defer_blocks_only_the_work_that_depends_on_the_question(harness: 
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         await _decide(client, w, "q", response="defer")
         await settle(harness)
-        assert json.loads(sent(w.s.model, "q"))["blocked"] == ["data_settle_timing"]
+        assert json.loads(sent(w.s.model, "q"))["blocked"] == ["data_describe_columns"]
         assert "waits on a question the researcher left for later" in sent(w.s.model, "blocked")
         assert "documents" in json.loads(sent(w.s.model, "other"))
         rows = await records(harness, w.ws["id"])
-        assert _payloads(rows, "ask.deferred")[0]["blocks"] == ["data_settle_timing"]
+        assert _payloads(rows, "ask.deferred")[0]["blocks"] == ["data_describe_columns"]
         assert not [r for r in rows if r.object_kind == "data.timinganswer"]
 
 
@@ -232,19 +231,19 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
         critic = ScriptedModel([
             [function_call("critic_conclude", {
                 "verdict": "contradicts", "text": "the documentation says the opposite",
-                "evidence_json": json.dumps([{"ref": doc.sha256, "quote": "not in the text"}]),
+                "evidence": [{"ref": doc.sha256, "quote": "not in the text"}],
                 "why": "check"}, call_id="bad")],
             [function_call("critic_conclude", {
                 "verdict": "contradicts",
                 "text": "the documentation says the duration is not known before the call",
-                "evidence_json": json.dumps([{"ref": doc.sha256,
-                                              "quote": "The duration is not known before"}]),
+                "evidence": [{"ref": doc.sha256,
+                                              "quote": "The duration is not known before"}],
                 "why": "check"}, call_id="good")],
             [function_call("critic_conclude", {
                 "verdict": "consistent",
                 "text": "the documentation says the duration is known only after the call",
-                "evidence_json": json.dumps([{"ref": doc.sha256,
-                                              "quote": "The duration is not known before"}]),
+                "evidence": [{"ref": doc.sha256,
+                                              "quote": "The duration is not known before"}],
                 "why": "check"}, call_id="holds")],
         ])  # fmt: skip
         critic.model = "critic-model"
@@ -316,12 +315,12 @@ async def test_an_answer_given_after_the_evidence_stands_and_is_never_asked_a_th
             harness.app.state, UUID(w.ws["id"]),
             lambda r: add_document(r, "names.txt", text, "upload"), Actor("user", None, None),
         )  # fmt: skip
-        found = json.dumps([{"ref": doc.sha256, "quote": "The duration is not known before"}])
+        found = [{"ref": doc.sha256, "quote": "The duration is not known before"}]
 
         def conclude(call_id):
             return [function_call("critic_conclude", {
                 "verdict": "contradicts", "text": "the documentation says it is not known before",
-                "evidence_json": found, "why": "check"}, call_id=call_id)]  # fmt: skip
+                "evidence": found, "why": "check"}, call_id=call_id)]  # fmt: skip
 
         # each check ends with its conclusion: no model call follows only to close it
         critic = ScriptedModel([conclude("c1"), conclude("c2")])
@@ -416,7 +415,7 @@ async def _check_with(harness: Harness, client, critic: ScriptedModel) -> list:
                         {
                             "verdict": "consistent",
                             "text": "fine",
-                            "evidence_json": '[{"ref": "nowhere", "quote": "x"}]',
+                            "evidence": [{"ref": "nowhere", "quote": "x"}],
                             "why": "check",
                         },
                         call_id="c",
@@ -435,7 +434,7 @@ async def _check_with(harness: Harness, client, critic: ScriptedModel) -> list:
                         {
                             "verdict": "contradicts",
                             "text": "the documentation says the opposite",
-                            "evidence_json": "[]",
+                            "evidence": [],
                             "why": "check",
                         },
                         call_id="c",
@@ -487,31 +486,28 @@ async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(ha
 async def test_the_agent_settles_role_and_timing_with_evidence_and_the_researcher_corrects(
     harness: Harness,
 ):
-    evidence = '[{"ref": "column:previous"}]'
+    given = {"columns": ["previous"], "role": "measure", "known_before": True}
     steps = [
-        [function_call("data_propose_meaning", {"items": [{"column": "previous",
-                       "meaning": "contacts", "role": "measure"}]}, call_id="m")],
-        [function_call("data_confirm_role", {"column": "previous", "role": "measure",
-                       "evidence_json": "[]", "reason": "x"}, call_id="bare")],
-        [function_call("data_confirm_role", {"column": "previous", "role": "measure",
-                       "evidence_json": evidence, "reason": "earlier contacts"}, call_id="role")],
-        [function_call("data_settle_timing", {"items": [{"column": "previous",
-                       "known_before": True, "sure": True, "evidence_json": evidence,
-                       "reason": "before the campaign"}]}, call_id="time")],
+        [function_call("data_describe_columns", {"items": [
+            {**given, "meaning": "contacts"}]}, call_id="bare")],
+        [function_call("data_describe_columns", {"items": [
+            {**given, "evidence": [{"ref": "column:previous"}],
+             "reason": "earlier contacts, before the campaign"}]}, call_id="role")],
         [assistant_message("settled")],
     ]  # fmt: skip
     async with harness.client() as client:
         w = await ready(harness, client, steps)
         await at_phase(harness, w.ws["id"], "understand")
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        assert "settling needs evidence" in sent(w.s.model, "bare")
-        assert json.loads(sent(w.s.model, "role")) == {"settled": {"n": 1}}
-        assert json.loads(sent(w.s.model, "time"))["settled"] == {"n": 1}
+        settled = {"role": "measure", "sourced": False, "known_before": True, "forbidden": False}
+        for call in ("bare", "role"):
+            assert json.loads(sent(w.s.model, call))["columns"] == {"previous": settled}
         rows = await records(harness, w.ws["id"])
         assert _payloads(rows, "approval.requested") == []  # the agent settles; nobody waits
         (role,) = _payloads(rows, "role.settled")
         assert role["by"] == "agent:assistant" and role["evidence"] == [{"ref": "column:previous"}]
-        assert _payloads(rows, "timing.settled")[0]["by"] == "agent:assistant"
+        # with nobody's words cited the time is the agent's reading, and says so
+        assert [x["sure"] for x in _payloads(rows, "timing.settled")] == [False, False]
 
         corrected = await client.post(
             f"{w.base}/handoff/answers",
@@ -581,6 +577,17 @@ async def test_a_message_sent_during_a_turn_reaches_its_next_call(
         assert delivered["text"] == "Also look at the city column"
         (asked,) = _payloads(rows, "approval.requested")
         assert asked["tool"] == "drop_rows"
+        # while the card waits: kept, and read once the card is decided
+        waits = await client.post(f"{base}/messages", json={"text": "Keep 0"}, headers=s.headers)
+        assert waits.status_code == 202, waits.text
+        s.model.extend([[assistant_message("done")]])
+        decided = await client.post(
+            f"{base}/approvals", json={"decisions": [{"call_id": "d", "approve": False}]},
+            headers=s.headers,
+        )  # fmt: skip
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        assert "Keep 0" in json.dumps(s.model.calls[2].input, default=str)
 
 
 # ---- undo, and the researcher's own words before publishing ------------------------------------

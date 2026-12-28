@@ -1,9 +1,7 @@
-import pytest
-
 from logos_data.record import MemoryRecord
 from logos_question import review, synthesis
 from logos_question.literature import screening, work
-from logos_question.objects import FoundPaper, FullText, ScreeningDecision, SourceCard
+from logos_question.objects import FoundPaper, FullText, ScreeningDecision, SourceCard, UnreadText
 
 
 def _record(*ids, staged=True, kind="scoping"):
@@ -104,14 +102,13 @@ def test_relevance_counts_are_unpaginated_exclusive_and_use_deepest_observed_bas
             "abstract_screened": 1,
             "checked_card": 0,
         },
-        "excluded_by_criterion": {"exclude_1": {"criterion": "no grades", "count": 1}},
         "full_text_retrieved": 2,
         "evidence_in_matrix": 1,
     }
     assert work.progress(record, offset=100)["coverage"] == coverage
 
 
-def test_compatible_revisions_retain_assessments_but_criteria_changes_reopen_relevance():
+def test_a_revision_of_the_criteria_retains_the_assessments():
     record = _record("paper", kind="systematic")
     _screen(record, "paper", "title")
     _screen(record, "paper", "abstract")
@@ -136,12 +133,14 @@ def test_compatible_revisions_retain_assessments_but_criteria_changes_reopen_rel
         staged=True,
         kind="systematic",
     )
-    assert work.progress(record)["coverage"]["relevance"]["unresolved"] == 1
+    seen = work.progress(record)
+    assert seen["coverage"]["relevance"]["judged_relevant"] == 1
+    assert "students" in seen["items"][0]["decided_on"]
 
 
-def test_checked_card_fallback_requires_current_inclusion_criterion_and_checked_quote():
-    record = _record("kept", "unchecked", "old", staged=False)
-    for paper in ("kept", "unchecked", "old"):
+def test_checked_card_fallback_requires_a_checked_quote():
+    record = _record("kept", "unchecked", staged=False)
+    for paper in ("kept", "unchecked"):
         record.append(
             SourceCard(
                 paper=paper,
@@ -151,13 +150,12 @@ def test_checked_card_fallback_requires_current_inclusion_criterion_and_checked_
                 quote_checked=paper != "unchecked",
                 criterion="students",
                 reason="Relevant",
-                protocol_id="obsolete" if paper == "old" else "",
                 proposed_by="person:test",
             )
         )
     counts = work.progress(record)["coverage"]["relevance"]
     assert counts["relevant_by_basis"]["checked_card"] == 1
-    assert counts["unresolved"] == 2
+    assert counts["unresolved"] == 1
 
 
 def test_unverifiable_exclusion_does_not_claim_protocol_exclusion_or_relevance():
@@ -234,19 +232,8 @@ def test_reports_without_a_protocol_remain_unresolved_even_with_a_checked_card()
     assert counts["unresolved"] == 1
 
 
-@pytest.mark.parametrize("pending_stage", ["title", "abstract"])
-def test_pending_screening_is_surfaced_after_later_access_is_resolved(pending_stage):
-    record = _record("paper")
-    for stage in ("title", "abstract"):
-        _screen(record, "paper", stage, "pending" if stage == pending_stage else "unavailable")
-    _screen(record, "paper", "full_text", "unavailable")
-    assert work.progress(record)["items"][0]["next_action"] == f"screen_{pending_stage}"
-
-
-def test_pending_title_allows_abstract_review_to_proceed():
-    record = _record("paper")
-    _screen(record, "paper", "title", "pending")
-    assert work.progress(record)["items"][0]["next_action"] == "screen_abstract"
+def test_a_paper_nobody_read_asks_only_to_be_read():
+    assert work.progress(_record("paper"))["items"][0]["next_action"] == "read"
 
 
 def test_a_systematic_review_keeps_a_paper_on_its_abstract_once_its_full_text_is_unavailable():
@@ -254,17 +241,14 @@ def test_a_systematic_review_keeps_a_paper_on_its_abstract_once_its_full_text_is
     _screen(record, "paper", "title")
     _screen(record, "paper", "abstract")
     protocol = review.protocol(record)
-    assert (
-        screening.eligible_depth(protocol, screening.decisions(record, protocol.id), "paper")
-        is None
-    )
+    assert screening.eligible_depth(protocol, screening.decisions(record), "paper") is None
     _screen(record, "paper", "full_text", outcome="unavailable")
-    current = screening.decisions(record, protocol.id)
+    current = screening.decisions(record)
     assert screening.eligible_depth(protocol, current, "paper") == "abstract"
 
 
 def test_the_handoff_says_which_kept_papers_rest_on_their_abstract():
-    from logos_question.handoff import _unscreened
+    from logos_question.handoff import _literature_limits
 
     record = _record("paper", staged=False)
     record.append(
@@ -274,5 +258,6 @@ def test_the_handoff_says_which_kept_papers_rest_on_their_abstract():
             proposed_by="person:test", evidence_depth="abstract",
         )
     )  # fmt: skip
-    (said,) = [line for line in _unscreened(record) if "abstract only" in line]
-    assert "paper" in said
+    record.append(UnreadText(paper="paper", why="a.org: HTTP 403", by="agent:a"))
+    (said,) = [line for line in _literature_limits(record) if "abstract only" in line]
+    assert "paper (a.org: HTTP 403)" in said

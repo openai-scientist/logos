@@ -45,7 +45,6 @@ FORBIDDEN_MODULES = (
     "requests",
     "urllib",
     "http",
-    "sklearn.metrics",
     "scipy.stats",
 )
 FORBIDDEN_NAMES = own.OUTSIDE
@@ -173,6 +172,11 @@ def blanks(protocol: Protocol) -> dict[str, Any]:
     return {"fill_covariates": True} if m.complete is None else {}
 
 
+def ahead(protocol: Protocol) -> int:
+    """How many steps ahead the plan forecasts; 1 for every other question, whatever was entered."""
+    return protocol.decisions.horizon or 1 if protocol.question_type == "forecast" else 1
+
+
 def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = True) -> dict:
     """The plan.json the harness and the scorer read."""
     s = standard or standard_of(protocol)
@@ -208,6 +212,7 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
         "resamples": v.resamples,
         "seed_base": int(s.execution["seed_base"]),
         "forecast_lags": int(s.execution["forecast_lags"]),
+        **({"horizon": h} if (h := ahead(protocol)) > 1 else {}),
         "limit_splits": twin_splits(protocol) if dry else None,
         "configs": [
             {"id": c.id, "model": c.model, "steps": c.steps, "arm": c.arm}
@@ -279,8 +284,6 @@ def static(source: str, *, declared_methods: bool = False) -> list[Problem]:
             module = node.module or ""
             if _forbidden_module(module):
                 refuse(f"the module {module}", node.lineno)
-            elif module == "sklearn" and any(a.name == "metrics" for a in node.names):
-                refuse("the module sklearn.metrics", node.lineno)
         elif isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
             refuse(f"{node.id}()", node.lineno)
         elif isinstance(node, ast.Attribute) and FORBIDDEN_ATTRIBUTES.match(node.attr):
@@ -691,16 +694,15 @@ def report(
         est = facts.get("estimate") or {}
         if shared := est.get("in_both_groups"):
             noted.append(_told("GROUPS_OVERLAP", "groups", shared_rows(protocol, shared)))
-        beside = [k for k in fair(calibration) if k.startswith(own.PREFIX)]
-        if not est.get("finite") and beside:  # the study goes on with the way that answers
+        answers = any(k.startswith(own.PREFIX) and missed(c) is not None and worst(c) is None
+                      for k, c in calibration.items())  # fmt: skip
+        if not est.get("finite") and answers:  # the study goes on with the ways beside it
             why = f"The main number is not computed: {est.get('error') or est.get('method')}."
             noted.append(
                 _told(
                     "MAIN_NOT_COMPUTED",
                     "own_methods",
-                    f"{why} {beside[0].removeprefix(own.PREFIX)} answers beside it and misses as "
-                    "it should: make it the main method, or keep it beside and the result says "
-                    "the main number is missing.",
+                    f"{why} The result will say so, beside what the other ways give.",
                 )
             )
         elif not est.get("finite"):
@@ -719,7 +721,10 @@ def report(
                 )
             )
     leak = leakage(protocol, facts, s, mismatch)
-    own_leaks = own.twin_problems(protocol, scores)
+    noted += [
+        _told("SHUFFLED_OUTCOME_SCORES", field, message)
+        for field, message in own.twin_notes(protocol, scores)
+    ]
     hashes = (scores or {}).get("hashes", {})
     verified = all(hashes.get(name) == sha256(body) for name, body in sent.items())
     if scores is not None and not verified:
@@ -744,10 +749,6 @@ def report(
     else:
         status = "passed"
     over = estimate > base["budget_seconds"]
-    if own_leaks:
-        status = "leak"
-    if over and own.names(protocol):
-        status = "failed"
     ran = twin_splits(protocol)
     note = (
         f"Run on {facts.get('rows', 0)} development rows with the outcome shuffled: the scores "
@@ -760,7 +761,7 @@ def report(
     )
     findings = [
         Finding(code=p.code, field=p.field, message=p.message, blocking=p.blocking)
-        for p in problems + mismatch + own_leaks
+        for p in problems + mismatch
     ] + noted
     findings += calibration_notes(calibration)
     ordered = any(r.kind in ("time_index", "keep_row_order") for r in protocol.data.constraints)
@@ -781,9 +782,9 @@ def report(
                 code="OVER_RUN_BUDGET",
                 field="dry_run",
                 message=f"Execution is estimated at {estimate / 60:.0f} minutes, over the "
-                f"{base['budget_seconds'] / 60:.0f} minutes budget: compare fewer arms, or "
-                "submit with a reason for the Project Manager to decide.",
-                blocking=bool(own.names(protocol)),
+                f"{base['budget_seconds'] / 60:.0f} minutes budget: compare fewer arms, or keep "
+                "the plan and allow for the time.",
+                blocking=False,
             )
         )
     return DryRun(
@@ -847,21 +848,19 @@ def half_width(found: dict[str, Any]) -> float | None:
     return (found.get("no_difference") or found.get("drawn_again") or {}).get("half_width")
 
 
-def fair(calibration: dict[str, Any]) -> list[str]:
-    """The ways whose interval misses as it should in every rehearsal and that give back a planted
-    difference, the narrowest first."""
-    kept = []
-    for name, found in calibration.items():
-        share, planted = missed(found), found.get("planted_recovered", 1)
-        if share is not None and worst(found) is None and 0.9 <= planted <= 1.1:
-            kept.append((half_width(found), name))
-    return [name for _, name in sorted(kept)]
+def _way(found: dict[str, Any]) -> str:
+    """What the rehearsals of one way showed, for a person to compare it with the others."""
+    share, wide, back = missed(found), half_width(found), found.get("planted_recovered")
+    return ", ".join([
+        *([] if share is None else [f"left out the right answer in {share:.0%} of tries"]),
+        *([] if wide is None else [f"its range reaches {wide:.3g} to each side"]),
+        *([] if back is None else [f"found {back:.2f} of the added difference"]),
+    ])  # fmt: skip
 
 
 def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
     """What the rehearsals with a known answer say against a method: told, never a stop."""
     notes = []
-    good = fair(calibration)
     others = {k: f"the way run beside it ({k.removeprefix(own.PREFIX)})"
               for k in calibration if k.startswith(own.PREFIX)}  # fmt: skip
     labels = {**_OF, **others}
@@ -911,20 +910,20 @@ def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
                        if key == "finer_pattern" else
                        "It does not hold those columns equal as the plan says: use them in it."
                        if key == "groups_differ" and who != "platform" else
-                       f"{labels[good[0]].capitalize()} misses as it should here: read the "
-                       f"answer there.{cure}" if good and good[0] != who else
                        "Widen its standard error, or declare an estimator (design_own_method) "
                        "that fits how these rows depend on each other. A cell that holds one row "
                        "of a side shows no spread: merge such cells, or give them the spread of "
                        f"the others.{cure}"),
                 ))  # fmt: skip
-        kept = found.get("planted_recovered")
-        if kept is not None and not 0.9 <= kept <= 1.1:
-            notes.append((
-                "OTHER_QUANTITY",
-                f"A difference planted in the rows came back as {kept:.2f} of its size from "
-                f"{name}: it measures another quantity than the plan's difference of means.",
-            ))  # fmt: skip
+    ways = [f"{name}: {told}" for who, name in labels.items()
+            if (told := _way(calibration.get(who) or {}))]  # fmt: skip
+    if ways and any(k.startswith("own") for k in calibration):
+        notes.append((
+            "WAYS_TRIED",
+            "Each way was tried on rows whose right answer is known. A good one leaves that answer "
+            "out in about 5% of tries, and finds all (1.00) of a difference added on purpose. "
+            f"{'; '.join(ways)}.",
+        ))  # fmt: skip
     return [_told(code, "own_methods", message) for code, message in notes]
 
 

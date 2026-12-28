@@ -24,11 +24,11 @@ value directly: they test nothing against a margin."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Literal
 
 from logos_design.model import Protocol, Rule, _none
-from logos_design.reading import predicts
+from logos_design.reading import predicts, says
 from logos_design.rules import Conclusion, apply, text_of
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -78,7 +78,7 @@ class Decision(_Frozen):
     p_adjusted: dict[str, float] = {}
     alpha: float
     adjusted_by: Adjustment = "none"
-    #: the other results adjusted with this one
+    #: the other results adjusted with this one, and those of the locked family that never came
     read_with: list[str] = []
     #: read with others, the interval widened for all of them (Bonferroni): what a claim on the
     #: size that matters is read on, since the tests above are of zero and of both sides
@@ -87,6 +87,12 @@ class Decision(_Frozen):
 
 
 Kind = Literal["yes", "more_unclear_size", "no", "inconclusive", "not_answerable"]
+
+
+#: the answer, by what a row of the plan's readings says of the hypothesis (``reading.says``)
+ANSWER: dict[str, Kind] = {
+    "fits": "yes", "fits_side": "more_unclear_size", "against": "no", "not_settled": "inconclusive",
+}  # fmt: skip
 
 
 def _beyond_worse(d: Decision, rule: Rule) -> bool:
@@ -100,43 +106,36 @@ def _beyond_worse(d: Decision, rule: Rule) -> bool:
     return (high if rule.higher_is_better else -low) < -rule.sesoi
 
 
+def read_as(d: Decision, p: Protocol) -> str:
+    """The row of the plan's readings a decision falls in: its conclusion, but for a hypothesis
+    read on the size that matters where the conclusion does not say on which side of it."""
+    side, rule = predicts(p.question, p.analysis.rule), p.analysis.rule
+    if side.startswith("short") and rule.sesoi is not None:
+        # "less than the size that matters" is read on that size, not on zero: +4 [-46; 54]
+        # against 250 holds, and [-300; 100] too, which the rule calls inconclusive
+        low, high = d.interval_together or d.interval
+        if (p.question.hypothesis or {}).get("direction") == "above_minus_size":
+            low, high = -high, -low
+        return (
+            "one_side_fits" if high < rule.sesoi
+            else "one_side_against" if low > rule.sesoi else "one_side_open"
+        )  # fmt: skip
+    if d.conclusion == "worse" and _beyond_worse(d, rule):
+        return "worse_meaningful"
+    return str(d.conclusion)
+
+
 def answer_of(d: Decision | None, p: Protocol) -> Kind:
     """One decision against what its hypothesis predicted."""
     if d is None or d.conclusion is None:
         return "not_answerable"
-    said, rule = d.conclusion, p.analysis.rule
-    if said in ("precise_enough", "stable"):
-        return "yes"
-    if said == "not_stable":
-        return "no"
-    if said in ("not_precise_enough", "estimated", "screen_only"):
-        return "inconclusive"
-    side = predicts(p.question, rule)
-    if side.startswith("short"):
-        # "less than the size that matters" is read on that size, not on zero: +4 [-46; 54]
-        # against 250 holds, and [-300; 100] too, which the rule calls inconclusive
-        if rule.sesoi is None:
-            return "not_answerable"  # no size was given to be short of
-        low, high = d.interval_together or d.interval
-        if (p.question.hypothesis or {}).get("direction") == "above_minus_size":
-            low, high = -high, -low
-        return "yes" if high < rule.sesoi else "no" if low > rule.sesoi else "inconclusive"
-    if said == "inconclusive":
-        return "inconclusive"
-    if side == "none":
-        if said == "equivalent":
-            return "yes"
-        beyond = said == "better_meaningful" or _beyond_worse(d, rule)
-        return "no" if beyond else "inconclusive"
-    if said == "equivalent":
-        return "no"
-    if said == "worse":
-        if side == "better":
-            return "no"
-        return "yes" if _beyond_worse(d, rule) else "more_unclear_size"
-    if side == "worse":
-        return "no"
-    return "yes" if said == "better_meaningful" else "more_unclear_size"
+    rule = p.analysis.rule
+    if rule.template not in COMPARISON:  # a description tests no hypothesis: is it what was asked?
+        aims: dict[str, Kind] = {"precise_enough": "yes", "stable": "yes", "not_stable": "no"}
+        return aims.get(d.conclusion, "inconclusive")
+    if rule.sesoi is None and predicts(p.question, rule).startswith("short"):
+        return "not_answerable"  # no size was given to be short of
+    return ANSWER[says(p.question, rule, read_as(d, p))]
 
 
 def behind(rule: Rule, evidence: Evidence) -> dict[str, float]:
@@ -192,13 +191,16 @@ def _sets(
     within: dict[str, Adjustment],
     family: Literal["holm", "all", "separate"] | None,
     level: str,
-) -> list[tuple[list[Claimed], Adjustment]]:
-    """The groups of comparisons read together, each with its adjustment."""
+    absent: Sequence[str],
+) -> list[tuple[list[Claimed], Adjustment, Sequence[str]]]:
+    """The groups of comparisons read together, each with its adjustment and what it still counts
+    though no result came (``absent``)."""
     compared = [t for t in tests if t.rule.template in COMPARISON and t.evidence.tested]
     shared = [t for t in compared if t.primary and t.tested]
-    if level == "confirmation" and family == "holm" and len({t.design for t in shared}) > 1:
+    others = {t.design for t in shared} | {*absent}
+    if level == "confirmation" and family == "holm" and shared and len(others) > 1:
         rest = [t for t in compared if t not in shared]
-        return [(shared, "holm"), *_by_design(rest, within)]
+        return [(shared, "holm", absent), *_by_design(rest, within)]
     return _by_design(compared, within)
 
 
@@ -206,7 +208,7 @@ def _by_design(tests: Iterable[Claimed], within: dict[str, Adjustment]):
     groups: dict[str, list[Claimed]] = {}
     for t in tests:
         groups.setdefault(t.design, []).append(t)
-    return [(g, within.get(d, "none") if len(g) > 1 else "none") for d, g in groups.items()]
+    return [(g, within.get(d, "none") if len(g) > 1 else "none", ()) for d, g in groups.items()]
 
 
 def decide(
@@ -216,16 +218,19 @@ def decide(
     family: Literal["holm", "all", "separate"] | None,
     level: str,
     alpha: float = 0.05,
+    absent: Sequence[str] = (),
 ) -> list[Decision]:
-    """The conclusion of every result, each kind of test adjusted within its group."""
+    """The conclusion of every result, each kind of test adjusted within its group. ``absent``: the
+    tests of the locked family with no usable result, which Holm counts as not passed (p = 1)."""
     decisions: dict[str, Decision] = {}
-    for group, method in _sets(tests, within, family, level):
+    for group, method, lost in _sets(tests, within, family, level, absent):
         raw = {t.key: behind(t.rule, t.evidence) for t in group}
         adjusted: dict[str, dict[str, float]] = {t.key: {} for t in group}
         for name in {n for p in raw.values() for n in p}:
-            done = adjust({k: p[name] for k, p in raw.items() if name in p}, method)
-            for k, v in done.items():
-                adjusted[k][name] = v
+            here = {k: p[name] for k, p in raw.items() if name in p}
+            done = adjust(here | dict.fromkeys(lost, 1.0), method)
+            for k in here:
+                adjusted[k][name] = done[k]
         for t in group:
             conclusion = conclude(adjusted[t.key], alpha)
             decisions[t.key] = Decision(
@@ -239,10 +244,11 @@ def decide(
                 alpha=alpha,
                 adjusted_by=method,
                 read_with=(
-                    sorted(x.key for x in group if x.key != t.key) if method != "none" else []
+                    sorted([*(x.key for x in group if x.key != t.key), *lost])
+                    if method != "none" else []
                 ),
                 interval_together=None if method == "none"
-                else t.evidence.interval(1 - alpha / len(group)),
+                else t.evidence.interval(1 - alpha / (len(group) + len(lost))),
             )
     for t in tests:
         if t.key in decisions:

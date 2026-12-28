@@ -25,7 +25,7 @@ Source = Literal[
 class ContextItem(BaseModel):
     """One source the agent may read."""
 
-    id: str  # what ``context_read`` takes: "doc:<sha256[:12]>", "input:<object>@<version>", ...
+    id: str  # what ``read_input`` takes: "doc:<sha256[:12]>", "input:<object>@<version>", ...
     source: Source
     title: str
     status: Status

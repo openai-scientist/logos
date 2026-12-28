@@ -74,10 +74,10 @@ def _direct(quantiles, n_a, n_b, sesoi, **kw):
 
 def test_an_outcome_with_almost_no_spread_is_not_promised_power():
     """390 zeros and 10 ones, 3 rows a group: most studies have no spread, and any shift of an
-    interval of width 0 looked found (power 0.86, adequate). Power is not estimated instead."""
+    interval of width 0 looked found (power 0.86). Power is not estimated instead."""
     for values in ([0.0] * 390 + [1.0] * 10, [2.0] * 400):
         d = _direct(values, 3, 3, 0.5)
-        assert d.power_at_sesoi is None and d.adequate is None
+        assert d.power_at_sesoi is None
         assert "not estimated" in d.note
 
 

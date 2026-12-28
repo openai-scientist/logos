@@ -198,7 +198,11 @@ def paired(pair, truth):
     def width(found):
         return np.ptp(np.quantile(found[0], [0.025, 0.975])) if found[0] else np.inf
 
-    # of units that cross, the kind whose draws spread the most
+    # of units that cross, the kind whose draws spread the most; forecasts made several steps
+    # ahead share what happens between, so rows that near are drawn together, and are one unit
+    ahead = int(PLAN.get("horizon") or 1)
+    if not kinds and ahead > 1:
+        kinds = [np.arange(len(y)) // ahead]
     groups = kinds[0] if kinds else None
     draws, rng = max((drawn_again(g) for g in kinds or [None]), key=width)
     found = {

@@ -25,8 +25,8 @@ least two readings, for you to weigh with your own run on the rows.
 1. Look for the codebook, the questionnaire or the catalogue page: a value label or a skip rule
    settles it. Quote it; the quote makes the finding sourced.
 2. Read what the column measures: can it be 0? Can it reach 999?
-3. If neither answers, ask the researcher with the question tool and give both readings and what
-   each changes (a mean with 999 read as a number moves toward it).
+3. If neither answers, tell the researcher which reading you take, why, and what the other would
+   change (a mean with 999 read as a number moves toward it), and ask if yours is right.
 4. Never choose by the share of rows: many zeros are often real zeros, a rare 999 is often a code,
    but "often" is no answer for this column.
 

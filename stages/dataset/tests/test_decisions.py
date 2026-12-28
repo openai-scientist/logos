@@ -18,15 +18,35 @@ def _owed(cleaning, key: str) -> list[dict]:
     return [d for d in decisions(cleaning) if d["key"] == key]
 
 
-def test_a_seal_says_whether_it_keeps_the_order_of_rows_that_drift(tmp_path):
-    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
-    shuffled = _study(tmp_path / "a", bank_like(n=400), outcome="y", seal="random:0.2")
-    (order,) = _owed(shuffled, "row_order")
-    assert order["state"] == "open" and "euribor3m" in order["columns"]
-    assert _states(shuffled, "intake")["order_read"] == "unknown"
-    kept = _study(tmp_path / "b", bank_like(n=400), outcome="y", seal="tail_by_order:0.2")
-    assert _owed(kept, "row_order")[0]["how"] == "seal tail_by_order"
-    assert _states(kept, "intake")["order_read"] == "pass"
+def test_columns_that_change_along_the_file_owe_nothing_and_a_declared_time_is_told(tmp_path):
+    from logos_dataset.dictionary import declare_time_order, propose_meaning
+    from logos_dataset.handoff import readiness
+    from logos_dataset.seal import SEAL_MIXES_PERIODS
+
+    cleaning = _study(tmp_path, bank_like(n=400), outcome="y", seal="random:0.2")
+    # what an older study wrote on the drift alone: a file sorted by price drifts too
+    cleaning.add_limitation(SEAL_MIXES_PERIODS, "rows that change along the file")
+
+    def mixed() -> tuple[list[str], bool]:
+        said = [x.text for x in cleaning.limitations() if x.kind == SEAL_MIXES_PERIODS]
+        levels = readiness(cleaning, cleaning.head())["levels"]
+        (fits,) = [c["holds"] for x in levels for c in x["conditions"]
+                   if c["name"] == "seal_fits_time_order"]  # fmt: skip
+        return said, fits
+
+    assert any(f.kind == "drift" for f in cleaning.findings())
+    assert mixed() == ([], True)
+    propose_meaning(cleaning, column="euribor3m", meaning="the day", role="time", by="ana")
+    (text,), fits = mixed()
+    assert "euribor3m" in text and fits  # a date on a row is told, and lowers nothing
+    declare_time_order(cleaning, "the codebook: rows are ordered by date", "ana", [])
+    (text,), fits = mixed()
+    assert "resemble each other" in text and not fits
+    grouped = _study(tmp_path, bank_like(n=400), outcome="y", seal="by_group:0.2:job")
+    declare_time_order(grouped, "the codebook: rows are ordered by date", "ana", [])
+    cleaning = grouped
+    (text,), fits = mixed()
+    assert "resemble each other" in text and fits
 
 
 def test_a_code_waits_until_a_step_takes_that_value_or_someone_keeps_it(tmp_path):
@@ -65,9 +85,6 @@ def test_repeated_rows_and_a_class_outcome_wait_for_a_decision(tmp_path):
     assert _states(cleaning, "explore")["metric_settled"] == "pass"
     made = settle_metric(cleaning, "balanced accuracy", "the majority", "both classes count", "a")
     assert [x.id for x in cleaning.limitations() if x.kind == CLASS_METRIC] == [made.id]
-    # how the outcome is scored does not hold the outcome back to an exploration
-    scoped = handoff(cleaning)["readiness"]["scoped"]
-    assert made.id not in [part["limitation"] for part in scoped]
 
 
 def test_a_column_a_document_times_waits_for_its_answer_and_the_handoff_lists_it_all(tmp_path):

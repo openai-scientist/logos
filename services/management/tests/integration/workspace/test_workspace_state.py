@@ -230,34 +230,3 @@ async def test_a_failed_operation_leaves_the_kept_record_as_the_study_record_hol
             _actor(s),
         )
     assert "never written" not in seen
-
-
-async def test_a_seal_that_mixes_the_periods_needs_why_and_says_so_on_the_label(
-    harness: Harness, monkeypatch
-):
-    monkeypatch.setattr(service, "drifting", lambda cleaning: ["rate"])
-    async with harness.client() as client:
-        s = await study(harness, client)
-        harness.app.state.workspace_toolkits = None
-        ws, _ = await _checked(harness, client, s)
-        jobs, workspace_id = jobs_of(harness.app.state), UUID(ws["id"])
-
-        def sealed(why: str):
-            return jobs.run(
-                harness.app.state,
-                workspace_id,
-                lambda r: service.seal_knowing(r, "random", 0.2, [], why),
-                _actor(s),
-            )
-
-        with pytest.raises(service.CleaningError, match="change along the file"):
-            await sealed(" ")
-        # the refusal decided nothing: the seal can still be made
-        await sealed("the rows were shuffled at export")
-        said = await jobs.run(
-            harness.app.state,
-            workspace_id,
-            lambda r: [x for x in r.items(Limitation) if x.kind == service.SEAL_MIXES_PERIODS],
-            _actor(s),
-        )
-    assert len(said) == 1 and "shuffled at export" in said[0].text

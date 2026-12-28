@@ -2029,7 +2029,7 @@ class Runtime:
             arguments = pending.arguments if isinstance(pending.arguments, dict) else {}
             options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
             said = await self._said({
-                **{k: arguments.get(k) for k in ("question", "context", "explanation")},
+                **{k: arguments.get(k) for k in ("question", "context")},
                 "consequences": [o.get("consequence") for o in options],
             })  # fmt: skip
             question = str(said["question"] or "")
@@ -2042,7 +2042,6 @@ class Runtime:
                 {**o, "consequence": c}
                 for o, c in zip(options, said["consequences"], strict=True)
             ]
-            event["explanation"] = said["explanation"]
             event["responses"] = list(RESPONSES)
             event["terms"] = terms_in(arguments)
             return event

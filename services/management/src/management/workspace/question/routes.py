@@ -1,7 +1,7 @@
 """The routes of a question Workspace: the progress of the phases; the questions (proposed,
 edited, their threats named, one chosen by a person); the hypotheses; a source card's quote
 checked against the full text the researcher read; the decisions a person
-makes at a stop (goal, domain, sensitive, ethics, gap, theory, rivals); the independent critique;
+makes at a stop (goal, domain, sensitive, ethics); the independent critique;
 the handoff to the design stage (previewed, then made); and the change of phase.
 
 Explicitly scoped Runs read their selected sources and a published data handoff when present.
@@ -299,7 +299,6 @@ async def read_progress(
                 "readiness": data.readiness,
                 "pin_status": record.pin_status,
                 "pin_reason": record.pin_reason,
-                "look_again": record.look_again,
                 "handoff": _dump(record.data_handoff) if record.data_handoff else None,
                 # the rows the data stage held out, and whether they are still unseen: a seal
                 # after a look at the outcome leaves none unseen; None where it does not say
@@ -433,7 +432,13 @@ async def name_threats(
             workspace,
             principal,
             lambda r, d: _dump(
-                proposals.name_threats(r, d, question_id, body.threats, body.rivals)
+                proposals.revise_question(
+                    r,
+                    d,
+                    question_id,
+                    threats=body.threats,
+                    **({} if body.rivals is None else {"rivals": body.rivals}),
+                )
             ),
         )
     )
@@ -473,7 +478,7 @@ async def write_hypothesis(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
     """A person writes a hypothesis of a question: code computes whether it is stated before or
-    after its columns were looked at, and checks its grounds and its family's limit."""
+    after its relation was looked at, and checks its grounds and its family's limit."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
     fields = body.model_dump(exclude_none=True)
     question_id = fields.pop("question_id")
@@ -734,8 +739,8 @@ async def make_decision(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
-    """A person's decision at a stop (goal, domain, sensitive, ethics, gap, theory, rivals);
-    ``known=false`` is "I don't know", kept as such."""
+    """A person's decision at a stop (goal, domain, sensitive, ethics);
+    ``known=false``: they left it to the assistant, and the handoff says so."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, data):
@@ -839,8 +844,9 @@ def _review_required_message(record: store.QuestionRecord) -> str:
     key = phases.PLAN.current(record)
     phase = next(phase for phase in phases.PLAN.phases if phase.key == key)
     return (
-        f"The Run is at {phase.name}. Complete the independent review in Critique before "
-        "handing off. Review the current phase's remaining work to continue."
+        f"The Run is at {phase.name} and no independent review read this study: move to Critique "
+        "(propose_phase_change), where it starts by itself, read it (read_review_feedback), then "
+        "hand on."
     )
 
 

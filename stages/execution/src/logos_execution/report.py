@@ -20,7 +20,7 @@ from logos_execution.forks import ForkReading, agrees
 from logos_execution.label import Deviation
 from logos_execution.package import Product
 from logos_execution.results import Arm
-from logos_execution.words import Scale
+from logos_execution.words import Scale, exact
 
 #: the reporting guidelines a reader checks the report against (``contents.GUIDELINES``)
 GUIDELINES = {
@@ -39,10 +39,6 @@ LEVEL_TEXT = {
 }
 
 
-def _number(x: float) -> str:
-    return f"{x:.4g}"
-
-
 def _table(head: list[str], rows: Iterable[list[str]]) -> str:
     def cell(text: str) -> str:
         return text.replace("|", "\\|").replace("\n", " ")
@@ -59,32 +55,33 @@ def _limit(x: dict) -> str:
         text = f"The dry run warned: {text} {x['detail']}"
     elif x["source"] == "diagnosis":
         power, low = x["power_at_the_margin"], x["power_at_the_margin_low"]
-        at = "" if power is None else f"{power:.0%}" if low is None else f"{low:.0%}–{power:.0%}"
-        at = at and f" (estimated power at the margin {at})"
+        at = "not known" if power is None else f"{power:.0%}"
+        at += "" if low is None else f" ({low:.0%} if the sealed rows are noisier)"
         text = (
-            f"Before the run, the design diagnosis found limited power for the planned effect{at}. "
-            f"{text}"
+            "The chance, worked out before the run, that these rows show the smallest difference "
+            f"that matters, if it is there: {at}. {text}"
         )
-    elif x["source"] == "sample_size":
-        text = f"Before the run, the sample-size criteria were not met: {text}"
     elif x["source"] == "request":
         text = f"Asked of the {x['to']} Workspace and not part of this result: {text} ({x['why']})"
     elif x.get("on"):
-        text = f"An independent reviewer ({x['model']}) noted, on {x['on']}: {text}"
+        by = f" ({x['model']})" if x.get("model") else ""
+        text = f"An independent reviewer{by} noted, on {x['on']}: {text}"
     elif x["source"] == "review" and x["kind"] != "not_current":
         text = f"Not independently reviewed: {text}"
     return who + text.rstrip()
 
 
 def _limitations(held: Mapping) -> list[str]:
-    """Every limit the contents hold, those of the question's own handoff by their number, then
+    """Every limit the contents hold, a point only an earlier review made marked as such, then
     what became of the points of the independent reviews."""
-    every = held.get("limitations") or []
-    out = list(dict.fromkeys(f"- {_limit(x)}" for x in every if x["source"] != "question"))
-    if asked := len(every) - sum(x["source"] != "question" for x in every):
-        out.append(f"- {asked} more were handed on with the question: `contents.json`, under "
-                   "`limitations`.")  # fmt: skip
-    if done := [x for x in held.get("reviews") or [] if x["state"] == "done"]:
+    done = [x for x in held.get("reviews") or [] if x["state"] == "done"]
+    last = {p["text"] for x in done[-1:] for p in x["points"]}
+    earlier = {p["text"] for x in done[:-1] for p in x["points"]} - last
+    out = list(dict.fromkeys(
+        f"- {'From an earlier review. ' * (x['source'] == 'review' and x['text'] in earlier)}"
+        f"{_limit(x)}" for x in held.get("limitations") or []
+    ))  # fmt: skip
+    if done:
         points = [p for x in done for p in x["points"]]
         out += ["", f"Independent reviews that read the work: {len(done)} "
                 f"({', '.join(dict.fromkeys(x['model'] or '' for x in done))}). They noted "
@@ -154,7 +151,7 @@ def _by_fold(arms: list) -> list[str]:
         if guess is None or not models:
             continue
         rows = [
-            [str(i), _number(share), *(_number(a.by_fold[i - 1]) if i <= len(a.by_fold) else "—"
+            [str(i), exact(share), *(exact(a.by_fold[i - 1]) if i <= len(a.by_fold) else "—"
                                        for a in models)]
             for i, share in enumerate(guess.by_fold, 1)
         ]  # fmt: skip
@@ -426,7 +423,7 @@ def render(
             "",
             _table(
                 ["Hypothesis", "Rows", "Model", "Metric", "Score"],
-                ([member, part, a.name, a.metric, _number(a.value)] for member, part, a in arms),
+                ([member, part, a.name, a.metric, exact(a.value)] for member, part, a in arms),
             ),
             "",
         ]
@@ -462,10 +459,10 @@ def render(
         for a in done:
             for item in a["result"]["items"]:
                 low, high = item.get("low"), item.get("high")
-                ci = "" if low is None or high is None else f" [{_number(low)}, {_number(high)}]"
+                ci = "" if low is None or high is None else f" [{exact(low)}, {exact(high)}]"
                 rows.append([
                     f"#{a['seq']}", member_of.get(a["design"], a["design"]), a["part"],
-                    a.get("purpose") or "", item["label"], f"{_number(item['estimate'])}{ci}",
+                    a.get("purpose") or "", item["label"], f"{exact(item['estimate'])}{ci}",
                     str(item["n"]), "yes" if a.get("reproduced") else "**no**",
                 ])  # fmt: skip
             for i, t in enumerate(a["result"].get("tables") or [], start=1):

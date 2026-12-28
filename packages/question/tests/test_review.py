@@ -5,7 +5,7 @@ import pytest
 
 from logos_data.record import MemoryRecord
 from logos_question import cards, review, synthesis
-from logos_question.handoff import handoff
+from logos_question.handoff import _evidence, handoff
 from logos_question.literature import screening
 from logos_question.objects import (
     Chain,
@@ -27,10 +27,8 @@ def _card(included=True, criterion="students in higher education", **extra):
     )  # fmt: skip
 
 
-def test_no_study_is_screened_before_the_criteria_and_new_criteria_are_a_new_version():
+def test_new_criteria_are_a_new_version():
     record = MemoryRecord()
-    with pytest.raises(ValueError, match="before screening"):
-        review.screen(record, _card())
     review.write_protocol(
         record, include=["students in higher education"], exclude=["no outcome on grades"],
         queries=["student work grades"], by=PERSON,
@@ -72,7 +70,7 @@ def _eligible(record, paper="p1"):
         assert not result["refused"]
 
 
-def test_query_edit_keeps_screening_and_citations_but_criteria_changes_reopen_them():
+def test_a_change_of_criteria_keeps_the_studies_and_names_those_kept_on_the_old_words():
     record = MemoryRecord()
     original = review.write_protocol(
         record, include=["students"], queries=["hours"], by=PERSON, staged=True, kind="scoping"
@@ -94,7 +92,7 @@ def test_query_edit_keeps_screening_and_citations_but_criteria_changes_reopen_th
     assert extended.id != original.id
     assert screening.progress(record)["stages"]["abstract"]["pass"] == 1
     assert cards.citable(record) == [source]
-    assert synthesis.matrix(record)["claims"][0]["study_count"] == 1
+    assert [f["study_id"] for f in synthesis.matrix(record)["findings"]] == ["p1"]
     retry = review.write_protocol(
         record, include=["students"], queries=["hours", "work"], by=AGENT, staged=True,
         kind="scoping", reason="Already included",
@@ -102,17 +100,24 @@ def test_query_edit_keeps_screening_and_citations_but_criteria_changes_reopen_th
     assert retry.id == extended.id
 
     revised = review.write_protocol(
-        record, include=["students"], exclude=["no grades"], queries=["hours", "work"],
+        record, include=["graded", "students in college"], exclude=["no grades"],
+        queries=["hours", "work"],
         by=PERSON, staged=True, kind="scoping", reason="Require a grade outcome",
     )  # fmt: skip
-    assert screening.decisions(record, revised.id) == {}
-    assert screening.progress(record)["revisit"] == ["p1"]
-    assert synthesis.matrix(record)["stale_findings"] == [finding.id]
-    assert list(record.items(SourceCard)) == [source]
-
-    _eligible(record)
-    assert cards.citable(record) == [source]
-    assert synthesis.matrix(record)["claims"][0]["study_count"] == 1
+    assert revised.version == 3 and cards.citable(record) == [source]
+    assert synthesis.matrix(record)["stale_findings"] == []
+    assert screening.progress(record)["reworded"] == {"p1": "students"}
+    _eligible(record)  # decided again on the new words
+    assert screening.reworded(record) == {} and cards.citable(record) == [source]
+    turned = MemoryRecord()  # a line that kept papers and now sets them aside
+    review.log_search(turned, queries=["q"], found=1, records=_found("p1"), errors=[], by=AGENT)
+    review.write_protocol(turned, include=["lab studies"], by=AGENT, staged=True)
+    screening.batch(turned, round_name="title", by=AGENT, items=[
+        {"paper_id": "p1", "outcome": "pass", "criterion": "include_1", "reason": "r"},
+    ])  # fmt: skip
+    review.write_protocol(turned, include=[], exclude=["lab studies"], by=PERSON, staged=True)
+    assert screening.reworded(turned) == {"p1": "lab studies"}
+    assert len(synthesis.matrix(record)["findings"]) == 1
     excluded = screening.batch(
         record, round_name="title", by=PERSON,
         items=[{"paper_id": "p1", "outcome": "exclude", "criterion": "exclude_1",
@@ -155,8 +160,7 @@ def test_extracts_checked_passages_in_one_step_and_keeps_more_than_one_for_the_r
     assert first.card == second.card
     assert first.source_version == search.id
     assert first.based_on == [first.card, search.id]
-    claims = synthesis.matrix(record)["claims"]
-    rows = [claim["studies"][0]["findings"][0] for claim in claims]
+    rows = synthesis.matrix(record)["findings"]
     assert [row["citation"]["quote"] for row in rows] == [
         "Grades fell.", "Attendance was unchanged.",
     ]  # fmt: skip
@@ -264,7 +268,7 @@ def test_scope_note_cannot_bypass_a_readable_report_at_handoff():
     assert package["evidence"]["gaps"] == []
 
 
-def test_a_review_with_two_independent_findings_needs_a_visible_comparison():
+def test_findings_of_two_studies_stand_and_a_comparison_the_writer_made_is_shown():
     from logos_question import evidence_comparison
     from logos_question.literature import work
 
@@ -281,8 +285,7 @@ def test_a_review_with_two_independent_findings_needs_a_visible_comparison():
             population="Students", study_design="cohort", measure="GPA", direction=direction,
             locator="Abstract", by=AGENT,
         ))  # fmt: skip
-    assert work.progress(record)["coverage"]["needs_comparison"]
-    assert work.progress(record)["coverage"]["state"] == "pending"
+    assert work.progress(record)["coverage"]["state"] == "grounded"
     item = evidence_comparison.record_comparison(record, evidence_comparison.ComparisonInput(
         focus="Work and GPA", findings=[f.id for f in found], relationship="different_results",
         differences="The first reports an association. The second reports a null result.",
@@ -291,7 +294,27 @@ def test_a_review_with_two_independent_findings_needs_a_visible_comparison():
     ), by=AGENT)  # fmt: skip
     comparison = synthesis.matrix(record)["comparisons"][0]
     assert comparison["id"] == item.id
-    assert work.progress(record)["coverage"]["state"] == "grounded"
+
+
+def test_nobody_asked_may_rest_on_papers_set_aside_and_never_on_one_nobody_read():
+    from logos_question.literature.note import PaperNote, note_paper
+    from logos_question.objects import Gap
+
+    record = MemoryRecord()
+    review.log_search(record, queries=["night shifts"], found=2, records=_found("p1", "p2"),
+                      errors=[], by=AGENT)  # fmt: skip
+    note_paper(record, PaperNote(paper_id="p1", keep=False, reason="day students only"), by=AGENT)
+    fields = dict(kind="new", text="Nobody followed evening students", scope="openalex, 2026",
+                  proposed_by=AGENT)  # fmt: skip
+    assert synthesis.gap_issues(record, Gap(based_on=["p1"], **fields)) == []
+    assert synthesis.gap_issues(record, Gap(based_on=["p1", "p2"], **fields))
+    record.append(Gap(based_on=["p1"], **fields))
+    (handed,) = _evidence(record).gaps
+    assert handed.papers == ["Study p1 (decided on its abstract)"]
+    gone = _found("p3")[0].model_copy(update={"retracted": True})
+    review.log_search(record, queries=["x"], found=1, records=[gone], errors=[], by=AGENT)
+    note_paper(record, PaperNote(paper_id="p3", keep=False, reason="retracted"), by=AGENT)
+    assert synthesis.gap_issues(record, Gap(based_on=["p3"], **fields))
 
 
 def test_matrix_counts_linked_reports_once_and_gap_names_its_corpus():
@@ -313,9 +336,8 @@ def test_matrix_counts_linked_reports_once_and_gap_names_its_corpus():
             direction=direction, locator="Results", by=AGENT,
         ))  # fmt: skip
         evidence.append((source, finding))
-    (claim,) = synthesis.matrix(record)["claims"]
-    assert claim["study_count"] == 2
-    assert [len(study["findings"]) for study in claim["studies"]] == [2, 1]
+    studies = [f["study_id"] for f in synthesis.matrix(record)["findings"]]
+    assert studies[0] == studies[1] != studies[2]
     gap = Gap(
         kind="conflict",
         text="Different results",
@@ -413,7 +435,7 @@ def test_literature_progress_survives_a_partial_batch_and_a_missing_full_text():
     )
     updated = screening.progress(record)
     assert updated["protocol_id"] == changed.id
-    assert updated["revisit"] == ["p1"]
+    assert updated["reworded"] == {"p1": "working students"}
     assert {d["protocol_id"] for d in updated["history"]} == {protocol.id}
     # one reason for several papers: each paper keeps its own decision, a bad id its own refusal
     shared = screening.batch(
@@ -438,7 +460,7 @@ def test_every_paper_found_keeps_a_status_on_the_record():
     assert review.statuses(record)["p1"] == review.EXCLUDED
 
 
-def test_an_agents_appraisal_waits_for_a_person():
+def test_a_kept_study_is_appraised_by_its_card():
     record = MemoryRecord()
     review.write_protocol(record, include=["students"], by=PERSON)
     kept = review.screen(record, _card(criterion="students"))
@@ -446,9 +468,8 @@ def test_an_agents_appraisal_waits_for_a_person():
                   why="US students, not Vietnamese")  # fmt: skip
     with pytest.raises(ValueError, match="no kept study"):
         review.appraise(record, card="sourcecard-x", by=AGENT, **fields)
-    review.appraise(record, card=kept.id, by=AGENT, **fields)
     assert review.unappraised(record) == [kept.id]
-    review.confirm(record, kept.id, PERSON)
+    review.appraise(record, card=kept.id, by=AGENT, **fields)
     assert review.unappraised(record) == []
 
 
@@ -552,12 +573,11 @@ def test_a_paper_says_what_it_shows_for_the_candidates_it_speaks_to():
     asked = record.append(Question(text="Does one code beat the other?", source="researcher",
                                    kind="describe", family="describe", ceiling="describe",
                                    proposed_by=AGENT))  # fmt: skip
-    first, second = hypothesis_candidates.propose(record, None, asked.id, [
-        hypothesis_candidates.CandidateInput(
-            statement=statement, mechanism="m", expected_observation="o", distinguishes="d",
-            check="c")
+    first, second = (
+        hypothesis_candidates.propose(record, None, asked.id, hypothesis_candidates.CandidateInput(
+            statement=statement, distinguishes="d"), by=AGENT)
         for statement in ("Code A wins.", "Code B wins.")
-    ], by=AGENT)  # fmt: skip
+    )  # fmt: skip
     review.log_search(record, queries=["codes"], found=1, records=_found("p1"), errors=[], by=AGENT)
     _eligible(record)
     text = "We define code A. Code A ranked first; code B ranked last."
@@ -597,16 +617,12 @@ def test_each_open_question_shows_its_kept_studies_and_those_none_takes_in():
     assert untaken == [left.id]
 
 
-def test_the_papers_closest_to_the_questions_are_read_whole_first():
-    from types import SimpleNamespace
-
-    from logos_question.literature.screening import closeness
-
-    papers = [
-        SimpleNamespace(id="far", title="Price elasticity of grain", abstract="Markets."),
-        SimpleNamespace(id="near", title="Product videos and the sale price", abstract="Online."),
-        SimpleNamespace(id="none", title="Coral reefs", abstract=""),
-    ]
-    near = closeness(papers, ["Does a product video raise the sale price?"])
-    assert near["near"] > near["far"] > near["none"] == 0
-    assert set(closeness(papers, []).values()) == {0}
+def test_a_paper_is_read_in_the_best_place_a_source_gave_it():
+    record = MemoryRecord()
+    for query, order in (("a", ("p1", "p2", "p3")), ("b", ("p3", "p1"))):
+        review.log_search(
+            record, queries=[query], found=3, records=_found(*order), errors=[], by=AGENT,
+            trace={"retrieved": [{"report_id": p, "rank": n} for n, p in enumerate(order, 1)]},
+        )  # fmt: skip
+    review.log_search(record, queries=["doi:1"], found=1, records=_found("p2"), errors=[], by=AGENT)
+    assert review.source_ranks(record) == {"p1": 1, "p2": 0, "p3": 1}

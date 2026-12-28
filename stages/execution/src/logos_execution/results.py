@@ -46,7 +46,8 @@ class Item(_Frozen):
     reference: str | None = None
     #: what the item says, in words a reader of the report reads
     label: str
-    #: a registered method: what was computed, and its independent units when rows repeat them
+    #: a registered method: what was computed, its independent units when rows
+    #: repeat them (``units``), and those on each side
     method: str | None = Field(default=None, exclude_if=lambda v: v is None)
     units: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
     #: what a reader needs of how its rows were counted: units that cross, blank ids, no weight,
@@ -187,6 +188,8 @@ def read(
         else:
             n = int(estimate.get("n") or (estimate.get("n_a", 0) + estimate.get("n_b", 0)))
             units = {k: int(estimate[k]) for k in ("units", "units_a", "units_b") if k in estimate}
+            if not units and "n_a" in estimate:  # each row is a unit of its own
+                units = {"units_a": int(estimate["n_a"]), "units_b": int(estimate["n_b"])}
             label = (
                 f"{protocol.decisions.groups.a_label} minus {protocol.decisions.groups.b_label}"
                 if qtype == "compare_groups" and protocol.decisions.groups is not None

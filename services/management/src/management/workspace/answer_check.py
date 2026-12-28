@@ -15,11 +15,10 @@ checked and the record says so.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
 from logos_agent import (
@@ -61,13 +60,20 @@ ENDS = (ANSWER_CHECKED, ANSWER_CONTRADICTION, ANSWER_UNSETTLED, ANSWER_CHECK_FAI
 Verdict = Literal["contradicts", "consistent", "insufficient"]
 
 
+class Cited(TypedDict):
+    """A source and the words of it, copied; no words for a finding."""
+
+    ref: str
+    quote: str
+
+
 @dataclass(frozen=True)
 class Checker:
     """What a kind lets the critic read to check an answer, and the evidence its code accepts."""
 
     #: what the critic checks the answer against, named with its tools
     against: str
-    #: the evidence a contradiction cites, as a JSON list
+    #: the evidence a contradiction cites
     evidence: str
     #: ``tools(context, actor)``: the critic's reading tools
     tools: Callable[[Any, Actor], list[ToolSpec]]
@@ -134,20 +140,18 @@ async def check(
         reads_outcome=False, changes_data=False, decision=False, words=["recorded", "verdict"],
         title="Conclude the check of an answer", ends_turn=True,
     )  # fmt: skip
-    async def critic_conclude(verdict: Verdict, text: str, evidence_json: str = "[]") -> Result:
+    async def critic_conclude(
+        verdict: Verdict, text: str, evidence: list[Cited] | None = None
+    ) -> Result:
         """End the check with one conclusion: ``contradicts`` or ``consistent`` with the evidence
-        (a JSON list of the items your instructions name), or ``insufficient`` with what is
+        (the items your instructions name), or ``insufficient`` with what is
         missing to settle it."""
         try:
             if concluded:
                 raise Refused("the check is already concluded")
-            items: list[Any] = []
+            items = [] if verdict == "insufficient" else [dict(e) for e in evidence or []]
             if verdict != "insufficient":
-                try:
-                    items = json.loads(evidence_json or "[]")
-                except ValueError as error:
-                    raise Refused("evidence_json is JSON") from error
-                if not isinstance(items, list) or not items:
+                if not items:
                     raise Refused(f"{verdict} needs evidence")
                 await checker.holds(mine, actor, items)
         except Refused as refusal:

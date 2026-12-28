@@ -190,8 +190,6 @@ def test_a_code_taken_out_for_a_reason_not_known_is_handed_on_as_a_limitation(tm
     limited = [x for x in document["limitations"] if x["kind"] == handoff.CODE_MEANING_UNKNOWN]
     assert [x["columns"] for x in limited] == [["pdays"]]
     assert "999" in limited[0]["text"]
-    scoped = document["readiness"]["scoped"]
-    assert any(x["limitation"] == limited[0]["id"] for x in scoped)
     # a reason that is known carries no such limitation
     kept = [s for s in cleaning.step_dicts() if s["id"] != step.id]
     cleaning = Cleaning(record, version, steps=kept)
@@ -275,7 +273,7 @@ def test_verified_clean_counts_toward_analysis(tmp_path):
     assert verified(_verdict(cleaning))["holds"] is True
 
 
-def test_findings_left_open_are_stated_and_an_unfixed_error_still_lowers_the_level(tmp_path):
+def test_findings_left_open_are_stated_and_only_a_broken_rebuild_lowers_the_level(tmp_path):
     """A Diamonds study with whole sealed rows could confirm nothing: one finding not checked
     again and repeated rows found again after a flag column held its data at exploration."""
     record, version = checked_bank(tmp_path)
@@ -292,16 +290,41 @@ def test_findings_left_open_are_stated_and_an_unfixed_error_still_lowers_the_lev
         return analysis["reached"], others, handoff.findings_open(cleaning, head)
 
     rerun = {"name": "rerun", "holds": False}
-    opened = {"name": "findings", "holds": False, "errors_unfixed": []}
-    reached, unmet, (limit,) = read(opened, rerun)
+    opened = {"name": "findings", "holds": False, "errors_unfixed": ["finding-1"]}
+    reached, unmet, _ = read(opened, rerun)
     assert reached is True and set(unmet) == {"verified_clean"}
-    assert limit["kind"] == handoff.FINDINGS_OPEN
-    for broken in (
-        {**opened, "errors_unfixed": ["finding-1"]},
-        {"name": "rebuild", "holds": False},
-    ):
-        reached, _, limits = read(broken)
-        assert not reached and limits == []
+    reached, _, limits = read({"name": "rebuild", "holds": False})
+    assert not reached and limits == []
+
+
+def test_three_extreme_cells_left_as_errors_are_told_and_lower_no_level(tmp_path):
+    from logos_data.objects import DatasetVersion
+    from logos_data.record import MemoryRecord
+    from logos_dataset.study import check
+    from logos_dataset.verify import verify
+    from tests.bank_like import bank_like
+
+    frame = bank_like()
+    for column in ("age", "campaign"):
+        frame.loc[frame.index[:3], column] = [90000, 80000, 70000]
+    frame.to_csv(tmp_path / "t.csv", index=False)
+    record = MemoryRecord()
+    check(tmp_path / "t.csv", record, outcome="age", seal_text="random:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    for column in ("campaign", "age"):
+        cleaning.record.append(Finding(
+            check="extreme_values", check_version="1", kind="extreme_values", columns=[column],
+            counts={"n_beyond": 3, "n_apart": 3}, status="error", part="all",
+            reads_outcome=column == "age", based_on=[cleaning.version.id],
+        ))  # fmt: skip
+    head = cleaning.head()
+    verify(cleaning, head)
+    levels = {x["level"]: x["reached"] for x in handoff.readiness(cleaning, head)["levels"]}
+    assert levels["analysis"] is True
+    first, *rest = handoff.handoff(cleaning)["limitations"]
+    assert first["kind"] == handoff.ERROR_LEFT and first["columns"] == ["age"]  # the outcome first
+    assert "judged an error and left as it is in age" in first["text"]
+    assert ["campaign"] in [x["columns"] for x in rest if x["kind"] == handoff.ERROR_LEFT]
 
 
 def test_a_document_that_breaks_the_schema_is_refused(tmp_path):
@@ -371,7 +394,7 @@ def _verdict(cleaning, clean: bool = True):
     return head
 
 
-def test_analysis_needs_the_relation_to_the_outcome_checked_after_the_seal(tmp_path):
+def test_a_relation_to_the_outcome_nobody_checked_is_stated_and_lowers_nothing(tmp_path):
     from logos_data.objects import DatasetVersion
     from logos_data.record import MemoryRecord
     from logos_dataset.study import check
@@ -384,10 +407,13 @@ def test_analysis_needs_the_relation_to_the_outcome_checked_after_the_seal(tmp_p
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
     head = _verdict(cleaning)
     state = handoff.readiness(cleaning, head)
-    assert state["level"] == "exploration"
     analysis = next(x for x in state["levels"] if x["level"] == "analysis")
     ran = next(c for c in analysis["conditions"] if c["name"] == "outcome_checked")
     assert ran["holds"] is False and ran["why"]
+    assert analysis["reached"] is True
+    said = [x["text"] for x in handoff.handoff(cleaning)["limitations"]
+            if x["kind"] == handoff.CHECK_NOT_RUN]  # fmt: skip
+    assert ran["why"] in said and any("leakage was not checked" in x for x in said)
 
     (tmp_path / "sealed").mkdir()
     sealed_record, sealed_version = checked_bank(tmp_path / "sealed")

@@ -271,7 +271,7 @@ async def continuation(
     return (
         f"The turn before ended {status}. Your request then: "
         f"{asked or '(unknown)'}\nWhat it did:\n{done}\n"
-        "A call that ended is not made again (the same call answers with its first result). "
+        "What a finished call wrote stands. "
         f"Go on from here.\n\n{NOW_SAYS}{text}"
     )
 
@@ -513,27 +513,47 @@ def _said_once(data: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def read_input_tool(context: WorkspaceContext) -> ToolSpec:
+#: What ``read_input`` says in every Workspace.
+READ_INPUT = """Read a source or an object by its id: a document (doc:), a decision or limitation
+        (record:), a pinned input (input:…@version) or an object of this Workspace. With no id it
+        lists every source you may read now, its status and why. A long document comes in parts and
+        says where to go on: give its ``next_page`` as ``cursor`` and its ``start``; never take a
+        part for the whole. ``also``: more ids to read in the same call, each unavailable one
+        named with why."""
+#: What it adds where the data handoff is read by topic.
+BY_TOPIC = """
+
+        The pinned data handoff opens with a short overview; ``topic`` reads one part of it:
+        dictionary, profile, findings, analyses, patterns, transformations, candidates, constraints
+        or exposure. ``query`` narrows the topic and ``cursor`` reads its next page.
+        topic=publication is the whole of it, a very long text that stays in the conversation: the
+        topics hold the same."""
+
+
+def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSpec:
+    """The one reader of a Workspace. ``blind``: a review that must not see the assistant's work
+    reads the documents and the pinned inputs alone."""
+
     async def one(
         name: str,
         topic: str | None,
         query: str | None,
         cursor: int,
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        start: int = 0,
+    ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
         """Resolve context locators without taking the lock twice."""
         project_doc = (
             name.startswith(context_engine.DOC) and len(name) == len(context_engine.DOC) + 12
         )
         if project_doc or name.startswith(context_engine.RECORD):
-            if topic is not None:
-                raise Refused("topic applies to the pinned data publication")
-            reader = next(
-                t for t in context_engine.context_toolkit(context) if t.name == "context_read"
+            result = await context_engine.read_source(
+                context, name, max(1, cursor), start, blind=blind
             )
-            result = await reader.fn(name, page=max(1, cursor))
-            return result.data, objects.ref("source", name, None)
+            return result.data, objects.ref("source", name, None), list(result.words)
+        if blind and not name.startswith(context_engine.INPUT):
+            raise Refused("A blind review reads the documents and the pinned inputs alone.")
         async with study_reads(context.app_state, context.workspace_id) as db:
-            return await read_object(db, name, topic, query, cursor)
+            return *await read_object(db, name, topic, query, cursor), []
 
     async def read_object(db, name: str, topic: str | None, query: str | None, cursor: int):
         object_id = name
@@ -643,46 +663,67 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
             data = for_a_critic(data)
         return data, objects.ref(row.object_kind, object_id, version)
 
-    @tool(
-        reads_outcome=False,
-        changes_data=False,
-        decision=False,
-        words=["objects", "refused"],
-        title="Read an item of the record",
-    )
-    async def read_input(
+    async def reading(
         object_id: str,
-        also: list[str] | None = None,
+        also: list[str] | None,
         topic: str | None = None,
         query: str | None = None,
         cursor: int = 0,
+        start: int = 0,
     ) -> Result:
-        """Read a context ref (doc:, record:, input:…@version) or an object ID. In a question
-        Workspace a pinned data publication opens with a compact overview. Read dictionary, profile,
-        findings, analyses, patterns, transformations, candidates, constraints, or exposure by
-        topic. Query narrows the topic and cursor reads its next page. topic=publication is the
-        entire pinned object, a very long text that stays in the conversation: the topics hold
-        the same, so read the ones you need. Use also to read additional refs, with errors
-        returned for each unavailable item."""
+        if not object_id and not also:
+            return await context_engine.listed(context, blind=blind)
         if not also:
-            data, ref = await one(object_id, topic, query, cursor)
-            return Result(data, refs=[ref])
+            data, ref, words = await one(object_id, topic, query, cursor, start)
+            return Result(data, refs=[ref], words=words)
         read: dict[str, Any] = {}
         refused: dict[str, str] = {}
-        refs = []
-        for name in dict.fromkeys([object_id, *also]):
+        refs, words = [], []
+        for name in dict.fromkeys([object_id, *also] if object_id else also):
+            first = name == object_id  # where a read goes on is said of the first id alone
             try:
-                data, ref = await one(name, topic if name == object_id else None, query, cursor)
+                data, ref, own = await one(
+                    name, topic if first else None, query,
+                    cursor if first else 0, start if first else 0,
+                )  # fmt: skip
             except Refused as error:
                 refused[name] = str(error)
                 continue
             read[name] = data
             refs.append(ref)
+            words += own
         return Result(
             {"objects": read, **({"refused": refused} if refused else {})},
-            refs=refs, words=[*read, *refused, *refused.values()],
+            refs=refs, words=[*words, *read, *refused, *refused.values()],
         )  # fmt: skip
 
+    labels = tool(
+        reads_outcome=False, changes_data=False, decision=False,
+        words=["objects", "refused", "items"], title="Read an item of the record",
+    )  # fmt: skip
+    if kinds.kind_of(context.kind).read_pinned is not None:
+
+        @labels
+        async def read_input(
+            object_id: str = "",
+            also: list[str] | None = None,
+            topic: str | None = None,
+            query: str | None = None,
+            cursor: int = 0,
+            start: int = 0,
+        ) -> Result:
+            return await reading(object_id, also, topic, query, cursor, start)
+
+        read_input.fn.__doc__ = READ_INPUT + BY_TOPIC
+        return read_input
+
+    @labels
+    async def read_input(  # noqa: F811 - the same tool where no input is read by topic
+        object_id: str = "", also: list[str] | None = None, cursor: int = 0, start: int = 0
+    ) -> Result:
+        return await reading(object_id, also, cursor=cursor, start=start)
+
+    read_input.fn.__doc__ = READ_INPUT
     return read_input
 
 
@@ -745,8 +786,7 @@ async def set_running(
     return row
 
 
-async def make_runtime(app_state, workspace: Workspace, session: AgentSession, user_id: UUID,
-                       no_outcome: bool = False):  # fmt: skip
+async def make_runtime(app_state, workspace: Workspace, session: AgentSession, user_id: UUID):
     """``build_runtime``, with the data sandbox when the data Workspace runs its default
     toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
     the session's conversation and goes on with the Workspace's plan."""
@@ -782,7 +822,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
             run_note=run_note, scope=scope, context_index=shown,
             in_run=in_run, model_settings=settings, explanation=explanation, until=until,
         )  # fmt: skip
-    sandbox = await kind.sandbox.make(context, no_outcome=no_outcome)
+    sandbox = await kind.sandbox.make(context)
     return build_runtime(
         app_state,
         workspace,
@@ -878,11 +918,7 @@ def build_runtime(
         # the handoff refuses a blocker of the independent critique nobody rechecked: the agent
         # holds the tools that read and recheck them (its critique is started by verification)
 
-        tools += [
-            t
-            for t in final_review.toolkit(context)
-            if t.name in ("read_review_feedback", "record_finding_recheck")
-        ]
+        tools += final_review.toolkit(context)
         instructions += f"\nBefore the handoff, read the independent critique and {RECHECK}"
     if in_run and role != Role.CRITIC and workspace.kind != "explore":
         tools += configuration_proposal.toolkit(context)
@@ -932,7 +968,7 @@ def build_runtime(
         shown = told.open_instructions if scope == OPEN else told.instructions
         instructions = f"{instructions}\n\n{shown}"
     if kinds.kind_of(workspace.kind).context:
-        tools += context_engine.context_toolkit(context)
+        tools += [context_engine.search_tool(context)]
         if context_index:
             instructions = f"{instructions}\n\n{context_index}"
     if run_note:
@@ -975,7 +1011,7 @@ def _tutor_runtime(
     if kind.agent_tools is not None and _toolkit_of(app_state, workspace) is kind.toolkit:
         tools = [*tools, *kind.agent_tools(context)]
     if kind.context:
-        tools = [*tools, *context_engine.context_toolkit(context)]
+        tools = [*tools, context_engine.search_tool(context)]
     tools = [*tools, tutor.review_tool(context)]
     instructions = f"{INSTRUCTIONS_COMMON}\n\n{tutor.INSTRUCTIONS}"
     if kind.context and context_index:

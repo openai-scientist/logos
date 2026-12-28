@@ -34,7 +34,7 @@ OutcomeKind = Literal["binary", "continuous", "count", "categorical", "none"]
 #: ``agent``: the assistant chose it and nobody was asked; ``agent_accepted``: it proposed the value
 #: and the researcher approved it
 SetBy = Literal["researcher", "standard", "agent", "agent_accepted", "deviation", "platform"]
-Role = Literal["confounder", "mediator", "collider", "unclear"]
+Role = Literal["confounder", "mediator", "collider", "late", "unclear"]
 #: What a result may be read as (ICH E9 Revision 1 estimand; Hernán 2019 on the three tasks).
 ClaimKind = Literal["descriptive", "associational", "causal", "predictive", "exploratory"]
 #: How an event after the start that changes what the outcome means is handled (ICH E9 Revision 1).
@@ -61,8 +61,8 @@ def _empty(value: Any) -> bool:
 
 
 class ColumnFact(_Strict):
-    """A column as the design sees it: its role in the data stage, whether it may be used and the
-    level the data stage holds it to (a column a limitation scopes lower)."""
+    """A column as the design sees it: its role in the data stage and whether it may be used.
+    ``level`` is read by nothing: it stays for the plans locked with it."""
 
     name: str
     role: str | None = None
@@ -228,8 +228,8 @@ class QuestionFacts(_Strict):
     max_claim: str | None = None
     why_matters: str | None = None
     rivals: list[str] = []
-    #: The hypothesis as the Design Input Standard gave it (``inputs.HypothesisSpec``), and what
-    #: the input lacks; left out when the design was not made from an input.
+    #: The hypothesis as the Design Input Standard gave it (``inputs.HypothesisSpec``); left
+    #: out when the design was not made from an input. ``input_gaps``: only on older plans.
     hypothesis: dict[str, Any] | None = Field(default=None, exclude_if=_none)
     input_gaps: list[dict[str, Any]] = Field(default=[], exclude_if=_empty)
     #: The hypotheses handed on with this one (the same input document), each its own design.
@@ -278,7 +278,10 @@ class RowFilter(_Strict):
         try:
             float(self.value)
         except (TypeError, ValueError):
-            return f'"{self.op}" compares with a number'
+            return (
+                f'"{self.op}" compares with a number: for a date, ask Data for a column that '
+                "counts it (a year, the days since a start)"
+            )
         return None
 
 
@@ -323,9 +326,9 @@ class VariableAnswer(_Strict):
 class Intercurrent(_Strict):
     """An event after the start that changes what the outcome means, and how it is handled."""
 
-    event: str = Field(min_length=3, max_length=200)
+    event: str = Field(min_length=1)
     strategy: IntercurrentStrategy
-    note: str = Field(default="", max_length=1000)
+    note: str = ""
 
 
 class FeatureSet(_Strict):
@@ -341,7 +344,7 @@ class ForkOff(_Strict):
     """A robustness check the researcher leaves out, with the reason."""
 
     id: str
-    reason: str = Field(min_length=10, max_length=400)
+    reason: str = Field(min_length=1)
 
 
 MissingMechanism = Literal["mcar", "mar", "mnar"]
@@ -352,8 +355,8 @@ class SubgroupAnswer(_Strict):
     zero, why the effect may differ in it, and which way."""
 
     column: str = Field(min_length=1, max_length=120)
-    reason: str = Field(min_length=3, max_length=600)
-    direction: str = Field(default="", max_length=300)
+    reason: str = Field(min_length=1)
+    direction: str = ""
 
 
 class RivalCheck(_Strict):
@@ -363,7 +366,7 @@ class RivalCheck(_Strict):
     matrix (``model``). ``rival``: the id or words of a rival the question named; other words add
     a rival the design thought of."""
 
-    rival: str = Field(min_length=3, max_length=600)
+    rival: str = Field(min_length=1)
     kind: Literal["adjust_for", "restrict", "negative_control_outcome", "model"]
     column: str | None = Field(default=None, exclude_if=_none)
     filter: RowFilter | None = Field(default=None, exclude_if=_none)
@@ -379,11 +382,26 @@ class OwnMethod(_Strict):
     kind: Literal["model", "step", "estimator"]
     label: str = Field(min_length=1, max_length=120)
     learns: bool
-    why: str = Field(min_length=3, max_length=2000)
+    why: str = Field(min_length=1)
     code: str | None = Field(default=None, max_length=12_000, exclude_if=_none)
     columns: list[str] = Field(default=[], exclude_if=_empty)
     #: an estimator run beside the main one, as another reasonable way to the same number
     beside: bool = Field(default=False, exclude_if=lambda v: not v)
+
+
+class Diagram(_Strict):
+    """A causal diagram: nodes (measured: a column of the dictionary) and directed edges."""
+
+    nodes: list[dict[str, Any]] = Field(min_length=2)
+    edges: list[list[str]] = []
+
+
+class PriorEffect(_Strict):
+    source: str = Field(min_length=3, description="A DOI or a full citation")
+    metric: str = Field(min_length=1)
+    low: float
+    high: float
+    note: str = ""
 
 
 class Decisions(_Strict):
@@ -406,16 +424,16 @@ class Decisions(_Strict):
     target: float | None = Field(default=None, gt=0)
     # the estimand step: who the result speaks for, and the events that change what the outcome
     # means (each left out when unset, so decisions saved before them keep their hash)
-    population: str | None = Field(default=None, max_length=400, exclude_if=_none)
+    population: str | None = Field(default=None, exclude_if=_none)
     intercurrent: list[Intercurrent] = Field(default=[], exclude_if=_empty)
     # the rows step: what the researcher knew of the data before this plan (secondary data prereg)
-    known_before: str | None = Field(default=None, max_length=1200, exclude_if=_none)
+    known_before: str | None = Field(default=None, exclude_if=_none)
     #: how the units came to be in their group, as the researcher tells it (a draw for each row,
     #: a choice of the ward): what decides which doubts about the comparison hold
-    assignment: str | None = Field(default=None, max_length=2000, exclude_if=_none)
+    assignment: str | None = Field(default=None, exclude_if=_none)
     # the rule step: where the smallest difference comes from, and the researcher's own forecast
     sesoi_basis: SesoiBasis | None = Field(default=None, exclude_if=_none)
-    sesoi_source: str | None = Field(default=None, max_length=400, exclude_if=_none)
+    sesoi_source: str | None = Field(default=None, exclude_if=_none)
     forecast: float | None = Field(default=None, ge=0.01, le=0.99, exclude_if=_none)
     # the robustness step: the robustness checks the researcher leaves out
     forks_off: list[ForkOff] = Field(default=[], exclude_if=_empty)
@@ -425,12 +443,16 @@ class Decisions(_Strict):
     full_against_baseline: bool = Field(default=False, exclude_if=lambda value: not value)
     #: Why values are missing, as the researcher reads it (Sterne et al. 2009), with the reason.
     missing_mechanism: MissingMechanism | None = Field(default=None, exclude_if=_none)
-    missing_reason: str | None = Field(default=None, max_length=1200, exclude_if=_none)
-    #: Subgroups declared before any result (at most three), each with its reason and direction.
-    subgroups: list[SubgroupAnswer] = Field(default=[], max_length=3, exclude_if=_empty)
+    missing_reason: str | None = Field(default=None, exclude_if=_none)
+    #: Subgroups declared before any result, each with its reason and direction.
+    subgroups: list[SubgroupAnswer] = Field(default=[], exclude_if=_empty)
 
     #: how the plan tells the rivals apart, each a robustness check beside the main analysis
     rival_checks: list[RivalCheck] = Field(default=[], exclude_if=_empty)
+
+    #: the causal diagram and the published effects, where the question gave none
+    diagram: Diagram | None = Field(default=None, exclude_if=_none)
+    prior_evidence: list[PriorEffect] = Field(default=[], exclude_if=_empty)
 
     own_methods: list[OwnMethod] = Field(default=[], exclude_if=_empty)
     own_method_confirmations: dict[str, str] = Field(default={}, exclude_if=_empty)
@@ -441,6 +463,15 @@ class Decisions(_Strict):
         if self.groups is not None:
             return [f.column for f in (*self.groups.a, *self.groups.b)]
         return [self.exposure.column] if self.exposure is not None else []
+
+    @property
+    def compared(self) -> list[str]:
+        """The columns the two sides differ on: a condition both hold selects the rows."""
+        if self.groups is None:
+            return self.exposed
+        a, b = ({f.key() for f in side} for side in (self.groups.a, self.groups.b))
+        both = a & b
+        return [f.column for f in (*self.groups.a, *self.groups.b) if f.key() not in both]
 
     @model_validator(mode="after")
     def _sesoi_or_unknown(self) -> Decisions:
@@ -538,7 +569,7 @@ class Analysis(_Strict):
 class Precision(_Strict):
     justification: str
     half_width: float | None = None
-    enough: bool | None = None
+    enough: bool | None = None  # only in older plans: the width is read, not judged
     note: str
 
 
@@ -546,7 +577,7 @@ class Deviation(_Strict):
     field: str
     standard_value: Any
     value: Any
-    reason: str = Field(min_length=20, max_length=4000)
+    reason: str = Field(min_length=1, max_length=4000)
 
 
 class ExecutionContract(_Strict):
@@ -758,7 +789,7 @@ class Diagnosis(_Strict):
     power_at_sesoi: float | None = None
     #: The chance of 'practically equivalent' when there is no difference at all.
     equivalence_at_zero: float | None = None
-    adequate: bool | None = None
+    adequate: bool | None = None  # only in older plans: the power is read, not judged
     curve: list[PowerPoint] = []
     inputs: dict[str, Any] = {}
     note: str
@@ -855,7 +886,8 @@ class Balance(_Strict):
 
     rows: list[BalanceRow] = []
     largest: float | None = None
-    verdict: Literal["balanced", "some", "severe", "pending"]
+    #: only in older plans: the differences are shown, not judged
+    verdict: str | None = Field(default=None, exclude_if=_none)
     text: str
 
 
@@ -895,7 +927,7 @@ class SampleSize(_Strict):
     r2_basis: str
     criteria: list[SizeCriterion]
     required: int
-    enough: bool
+    enough: bool | None = Field(default=None, exclude_if=_none)  # only in older plans
     text: str
 
 

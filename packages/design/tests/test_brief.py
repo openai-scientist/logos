@@ -60,11 +60,7 @@ def test_a_choice_is_read_by_its_title_and_a_column_by_its_own_name():
 
 def test_a_changed_question_and_an_unknown_column_are_said_on_the_page():
     p = _protocol(received=[Received(kind="size", asked="0.01", state="changed", plan="0.02")])
-    column = {"column": "age", "before": "unknown", "changed_by_exposure": "no"}
-    decisions = type(p.decisions).model_validate(
-        {**p.decisions.model_dump(mode="json"), "variables": [column]}
-    )
-    unsure = _body(brief(p.model_copy(update={"decisions": decisions})), "unsure")
+    unsure = _body(brief(p.model_copy(update={"roles": {"age": "unclear"}})), "unsure")
     assert "0.01" in unsure[0] and "0.02" in unsure[0]
     assert any("age" in line for line in unsure)
 
@@ -92,6 +88,14 @@ def test_the_size_of_the_question_is_shown_with_who_gave_it_and_is_no_choice_of_
     assert "your own amount" in shown["Smallest difference that matters"]
     assert [r[0] for r in _body(page, "chosen")] == ["Who the result speaks for"]
     assert "1 thing without asking you" in page["sections"][3]["blocks"][0]["text"]
+
+
+def test_the_size_of_the_question_is_shown_in_its_unit():
+    p = _protocol()
+    asked = {"asked": {"sesoi": p.decisions.sesoi, "sesoi_unit": "USD per stone"}}
+    p = p.model_copy(update={"question": p.question.model_copy(update={"hypothesis": asked})})
+    shown = dict(_body(brief(p), "does"))["Smallest difference that matters"]
+    assert shown.startswith(f"{p.decisions.sesoi:g} USD per stone")
 
 
 def test_a_level_the_data_cannot_reach_is_shown_once_as_the_plan_holds_it():

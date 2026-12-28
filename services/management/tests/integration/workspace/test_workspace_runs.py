@@ -20,8 +20,11 @@ import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from httpx import AsyncClient
 from logos_agent import Refused, Role
+from logos_design.inputs import DesignInput, tightened
+from logos_design.model import DataFacts
 from logos_question import proposals
-from logos_question.objects import Appraisal
+from logos_question.handoff import document_hash
+from logos_question.objects import Appraisal, Critique, Decision
 from sqlalchemy import select, update
 
 from management.core.errors import APIError
@@ -31,6 +34,7 @@ from management.workspace import kinds as workspace_kinds
 from management.workspace import objects, results, waiting
 from management.workspace.data import critic as data_critic
 from management.workspace.data import lifecycle
+from management.workspace.design import intake
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.question import critic as question_critic
 from management.workspace.question import store as question_store
@@ -789,7 +793,7 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
 ):
     async with harness.client() as client:
         s, _, ws, _, run_id, chosen = await _ready_question(harness, client)
-        assert harness.settings.workspace_final_review_max_rounds == 3
+        assert harness.settings.workspace_final_review_max_rounds == 2
         harness.settings.workspace_final_review_max_rounds = 1
         finish = f"{_runs_base(s, ws)}/{run_id}/finish"
         refused = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
@@ -828,7 +832,7 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
             )  # fmt: skip
             await db.commit()
         decision = f"record:{decided.seq}"
-        recheck = {"review_id": review_id, "version": 1, "index": 0, "verdict": "dismissed",
+        recheck = {"index": 0, "verdict": "dismissed",
                    "reason": "The question compares every city the data holds."}  # fmt: skip
         assistant = ScriptedModel(
             [
@@ -836,14 +840,14 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
                 [
                     function_call(
                         "record_finding_recheck",
-                        {**recheck, "evidence": ["nowhere"]},
+                        {"answers": [{**recheck, "evidence": ["nowhere"]}]},
                         call_id="unread",
                     )
                 ],  # fmt: skip
                 [
                     function_call(
                         "record_finding_recheck",
-                        {**recheck, "evidence": [subject, decision]},
+                        {"answers": [{**recheck, "evidence": [subject, decision]}]},
                         call_id="recheck",
                     )
                 ],
@@ -880,16 +884,19 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
             study_id=UUID(s.project["id"]), kind="question",
             user_id=UUID(s.session["user"]["id"]), role="tutor", model="m",
         )  # fmt: skip
-        (again,) = [t for t in final_review.toolkit(context) if t.name == "run_final_review"]
-        assert (await again.fn()).data["state"] == "current"
+        (review,) = [t for t in final_review.toolkit(context) if t.name == "read_review_feedback"]
+
+        async def ask_again():
+            return json.loads((await review.fn(again=True)).data["review"])["round"]
+
+        assert (await ask_again())["state"] == "current"
         # several findings in one call: each checked as alone, one that does not hold is refused
         (rechecks,) = [
             t for t in final_review.toolkit(context) if t.name == "record_finding_recheck"
         ]
         both = await rechecks.fn(
-            review_id, 1, 0, "dismissed", [subject, decision], recheck["reason"],
-            also=[final_review.FindingRecheck(index=0, verdict="dismissed", evidence=[],
-                                              reason="none cited")],
+            [final_review.FindingRecheck(evidence=evidence, **recheck)
+             for evidence in ([subject, decision], [])], review_id,
         )  # fmt: skip
         both = json.loads(both.data["recheck"])
         assert [r["index"] for r in both["recorded"]] == [0]
@@ -932,7 +939,7 @@ async def test_question_hears_of_newer_data_once_and_keeps_its_pin(harness: Harn
     assert len(heard) == 1
 
 
-async def test_a_new_data_link_keeps_the_literature_and_names_what_to_look_at_again(
+async def test_a_new_data_link_keeps_the_whole_work_and_names_what_rests_on_the_old_data(
     harness: Harness,
 ):
     async with harness.client() as client:
@@ -952,6 +959,9 @@ async def test_a_new_data_link_keeps_the_literature_and_names_what_to_look_at_ag
             record.append(Appraisal(card=card.id, design="cohort", risk_of_bias="low",
                                     applies="yes", why="same clients", proposed_by="agent:q",
                                     confirmed_by="person:ana"))  # fmt: skip
+            record.append(Decision(stop="row_order", subject="row_order", choice="yes",
+                                   reads_as="yes", by="person:ana"))  # fmt: skip
+            record.append(Critique(state="done", model="critic", on=[]))
             taken_back = proposals.hypotheses(record)[-1]
             proposals.withdraw_hypothesis(record, taken_back.id, "a duplicate", "agent:q")
             await question_store.flush(db, of, record, Actor("user", UUID(s.session["user"]["id"])))
@@ -965,7 +975,6 @@ async def test_a_new_data_link_keeps_the_literature_and_names_what_to_look_at_ag
         await _transfer(client, s, data_ws, ws, later, intake=SCREEN_INTAKE)
         await settle(harness)
         after = await held()
-        progress = (await client.get(f"{s.base}/{ws['id']}/question/progress")).json()["data"]
         (card,) = ids(after, "SourceCard")
         read = read_input_tool(WorkspaceContext(
             app_state=harness.app.state, workspace_id=UUID(ws["id"]),
@@ -973,17 +982,18 @@ async def test_a_new_data_link_keeps_the_literature_and_names_what_to_look_at_ag
             role="assistant", model="test",
         )).fn  # fmt: skip
         assert (await read(card)).data["title"] == "Regional work"
-    # what the literature says and what the answer is for do not hang on the data
-    kept = ("Purpose", "Protocol", "SourceCard", "Appraisal", "Look")
+    kept = ("Purpose", "Protocol", "SourceCard", "Appraisal", "Look", "Question", "Hypothesis")
     assert ids(after, *kept) == ids(before, *kept) and ids(before, "Purpose")
-    # what was asked of the data before is named, and is not taken as asked of the data now
-    assert not ids(after, "Question", "Hypothesis", "Decision", "PhaseEntered")
+    assert not ids(after, "PhaseEntered", "Handed", "Run")
+    # nobody reviewed the study on this version, and an order of rows is of the rows seen
+    assert ids(before, "Critique") and not ids(after, "Critique", "Resolution", "BlindReview")
+    stops = [d.stop for d in before.items(Decision)]
+    assert [d.stop for d in after.items(Decision)] == [s for s in stops if s != "row_order"]
+    assert "row_order" in stops
+    (main,) = [q for q in proposals.questions(after) if q.main]
+    assert main.text == chosen["text"] and main.chosen_by
+    assert taken_back.id not in [h.id for h in proposals.hypotheses(after)]
     assert after.data_handoff.version != before.data_handoff.version
-    again = progress["data"]["look_again"]
-    # one taken back is not asked for again
-    assert sorted(x["kind"] for x in again) == ["hypothesis", "question"]
-    assert chosen["text"] in [x["text"] for x in again]
-    assert taken_back.id not in [x["id"] for x in again]
 
 
 async def test_a_review_that_fails_twice_holds_no_question_and_is_its_limitation(harness: Harness):
@@ -1197,9 +1207,13 @@ async def test_the_agent_has_a_stale_review_read_again_and_the_handoff_becomes_r
             study_id=UUID(s.project["id"]), kind="question",
             user_id=UUID(s.session["user"]["id"]), role="tutor", model="m",
         )  # fmt: skip
-        (again,) = [t for t in final_review.toolkit(context) if t.name == "run_final_review"]
+        (review,) = [t for t in final_review.toolkit(context) if t.name == "read_review_feedback"]
+
+        async def ask_again():
+            return json.loads((await review.fn(again=True)).data["review"])["round"]
+
         rounds = [r for r in await records(harness, ws["id"]) if r.kind == final_review.STARTED]
-        early = (await again.fn()).data  # asked before its phase: what is open, and no round spent
+        early = await ask_again()  # asked before its phase: what is open, and no round spent
         assert early["state"] == "not_yet" and early["still_open"]
         after = [r for r in await records(harness, ws["id"]) if r.kind == final_review.STARTED]
         assert len(after) == len(rounds)
@@ -1210,7 +1224,7 @@ async def test_the_agent_has_a_stale_review_read_again_and_the_handoff_becomes_r
             record.append(PhaseEntered(plan="question", phase="critique", from_phase=now,
                                        by="test", number=1))  # fmt: skip
             await question_store.flush(db, held, record, Actor("user", None, None))
-        assert (await again.fn()).data["state"] == "done"
+        assert (await ask_again())["state"] == "done"
         ready = (await client.get(f"{question_url}/handoff")).json()["data"]
         assert ready["critique"]["state"] == "done" and ready["ready_for_design"] is True
 
@@ -1220,8 +1234,7 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
 ):
     """The question agent previews the package and asks to hand it on in the handoff phase: the
     researcher approves the card, the package is published under their name, and the Run's
-    completion then hands on nothing twice. The study was repaired after the review read it, so
-    the review itself is of an earlier state."""
+    completion then hands on nothing twice."""
     from logos_data.objects import PhaseEntered
     from logos_question import phases
     from logos_question.phases import PLAN
@@ -1249,7 +1262,7 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
             record = await store.load(db, held)
             phases.resolve(record, objection=0, outcome="fixed", why="read it", by="test",
                            evidence=[card.json()["data"]["id"]])  # fmt: skip
-            assert phases.critique_state(record) == "stale"
+            assert phases.critique_state(record) == "done"  # a paper asks for no other reading
             now = PLAN.current(record)
             entered = PhaseEntered(plan="question", phase="handoff", from_phase=now, by="test",
                                    number=1)  # fmt: skip
@@ -1262,14 +1275,14 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
         assert before["ready_for_design"] is True and before["not_ready"] == []
         summary = "Income differs by city: two hypotheses for design to test."
         s.model.extend([
-            [function_call("question_preview_handoff", {}, call_id="p1")],
-            [function_call("question_request_handoff", {"summary": summary, "basis": basis},
-                           call_id="h1")],
+            [function_call("question_request_handoff", {"summary": summary}, call_id="h1")],
             [assistant_message("Handed on.")],
         ])  # fmt: skip
         session = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], session["id"], "Hand it on")
-        assert basis in sent(s.model, "p1")  # the preview the request is made from
+        (card,) = [r.payload["preview"] for r in await records(harness, ws["id"])
+                   if r.kind == "approval.requested"]  # fmt: skip
+        assert card["basis"] == basis  # the card is the preview the approval holds to
         assert not [r for r in await records(harness, ws["id"])
                     if r.object_kind == "question.handed"]  # the card waits  # fmt: skip
         decided = await client.post(
@@ -1283,7 +1296,7 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
         assert handed.actor_kind == "user"
         document = handed.payload["data"]["document"]
         assert document["outcome"] == "handed" and document["readiness"]["level"] == "handoff"
-        assert document["critique"]["state"] == "repaired"
+        assert document["critique"]["state"] == "done"
         # reading the handoff gives what was published, not a recomputation without its repairs
         got = (await client.get(read, headers=s.headers)).json()["data"]
         assert got["ready_for_design"] is document["ready_for_design"] is True
@@ -1295,13 +1308,8 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
         assert sum(r.object_kind == "question.handed" for r in after) == 1
         # a later Run of the unchanged study: the hand-on its researcher approved is its completion
         run2 = (await _start(client, s, ws, title="Again"))["id"]
-        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
-            held = await db.get(Workspace, UUID(ws["id"]))
-            basis = store.handoff_basis(await store.load(db, held), run2)
-        again = {"summary": summary, "basis": basis}
         s.model.extend([
-            [function_call("question_preview_handoff", {}, call_id="p2")],
-            [function_call("question_request_handoff", again, call_id="h2")],
+            [function_call("question_request_handoff", {"summary": summary}, call_id="h2")],
             [assistant_message("Handed on again.")],
         ])  # fmt: skip
         await turn(harness, client, s, ws["id"], session["id"], "Hand it on again")
@@ -1700,8 +1708,8 @@ async def _designed_from_handoff(harness: Harness, client) -> SimpleNamespace:
 
 
 async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publication(
-    harness: Harness,
-):
+    harness: Harness, monkeypatch,
+):  # fmt: skip
     async with harness.client() as client:
         made = await _designed_from_handoff(harness, client)
         s, design, published, send = made.s, made.design, made.published, made.send
@@ -1717,6 +1725,21 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
         assert linked_plan["handoff"]["link_id"] == accepted["id"]
         assert linked_plan["handoff"]["conditions"] == ["Exploratory use only"]
         assert len(published["data_handoff"]["product_sha256"]) == 64
+        # one nobody reviewed comes in all the same, and that is the first limit of its data
+        received = intake.received
+
+        async def unreviewed(*given):
+            link, (handed,) = await received(*given)
+            document = {**handed.document, "critique": None}
+            return link, [handed.model_copy(update={
+                "document": document, "document_sha256": document_hash(document)})]  # fmt: skip
+
+        monkeypatch.setattr(intake, "received", unreviewed)
+        async with harness.factory() as db:
+            home = await db.get(Workspace, UUID(design["id"]))
+            sha = (await unreviewed(db, home, accepted["id"]))[1][0].document_sha256
+            unread = await intake.build_input(db, home, accepted["id"], sha, fields)
+        monkeypatch.undo()
         assert linked_plan["data"]["clean_version_id"] == version_id
         assert linked_plan["data"]["outcome"] == "income"
         assert linked_plan["data"]["outcome_kind"] == "continuous"
@@ -1737,6 +1760,8 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
             again = await design_service.design_of(db, UUID(design["id"]), linked_plan["id"])
             listed = await design_service.designs_of(db, UUID(design["id"]))
         assert again.question.hypothesis["asked"] == asked
+        limits = intake.with_conditions(again.data, unread).limitations
+        assert limits[0].text == intake.UNREVIEWED
         (in_list,) = [d for d in listed if d.object_id == linked_plan["id"]]
         assert in_list.question.hypothesis["asked"] == asked
 
@@ -1767,7 +1792,7 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
 
         design_url = f"{s.base}/{design['id']}/design/designs/{linked_plan['id']}"
         # An existing lock can name the same data with the historical clean-frame hash.
-        design_id = UUID(design["id"])
+        design_id = UUID((await workspace(client, s, kind="design", name="Another design"))["id"])
         async with study_writes(harness.app.state, design_id) as db:
             target = await db.get(Workspace, design_id)
             other_lock = await objects.create_object(
@@ -1878,6 +1903,83 @@ async def test_a_plan_made_from_a_handoff_runs_dry_and_leaves_the_sealed_rows_al
         assert exposure["outcome"] == "income"
 
 
+async def test_two_hypotheses_of_one_question_are_one_family_however_each_is_drafted(harness):
+    """Each plan was made from a document of its own hypothesis alone: they shared no family, so
+    no correction for their number, and the second could not be confirmed on the kept rows."""
+    from management.workspace.design import prepare, service
+
+    async with harness.client() as client:
+        s, _, question_ws, _, run_id, chosen = await _ready_question(harness, client, SCREEN_INTAKE)
+        url = f"{s.base}/{question_ws['id']}/question"
+        there = (await client.get(f"{url}/handoff")).json()["data"]["hypotheses"]
+        first, rival = (next(h for h in there if h["rival"] is r) for r in (False, True))
+        added = await _post(client, f"{url}/hypotheses", {
+            "question_id": chosen["id"], "form": "effect", "prediction": "> 0",
+            "statement": "Income is higher in Hanoi than in Hue.",
+            "columns": {"group": ["city"], "measure": ["income"]},
+            "chain": {"theory": "Regional wages", "mechanism": "Cities hold other work",
+                      "theory_grounds": first["chain"]["theory_grounds"]},
+        }, s.headers)  # fmt: skip
+        assert added.status_code == 201, added.text
+        critic = _critic()
+        harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
+        assert (await _post(client, f"{url}/critique", {}, s.headers)).status_code == 201
+        assert (await _finish(client, s, question_ws, run_id)).status_code == 200
+        design = await workspace(client, s, kind="design", name="Design")
+        s.model.extend([[assistant_message("The package arrived.")]])
+        await _transfer(client, s, question_ws, design, {"id": run_id})
+        await settle(harness)
+        context = WorkspaceContext(
+            app_state=harness.app.state, workspace_id=UUID(design["id"]),
+            study_id=UUID(s.project["id"]), kind="design", user_id=UUID(s.session["user"]["id"]),
+            role="assistant", model="test",
+        )  # fmt: skip
+        create = {t.name: t.fn for t in prepare.toolkit(context)}["design_create"]
+        sides = {"a": [{"column": "city", "op": "==", "value": "hanoi"}], "a_label": "Hanoi",
+                 "b": [{"column": "city", "op": "==", "value": "hue"}],
+                 "b_label": "Hue"}  # fmt: skip
+        ids = [first["id"], added.json()["data"]["id"], rival["id"]]
+        for i, h in enumerate(ids):
+            await create(
+                title=f"Plan {i}", hypothesis_id=h, question_type="compare_groups",
+                claim="associational", population=f"Clients, as plan {i} says",
+                contrast=prepare.Compared(kind="groups", text="Hanoi versus Hue", groups=sides),
+            )  # fmt: skip
+        async with study_reads(harness.app.state, UUID(design["id"])) as db:
+            one, two, other = await service.designs_of(db, UUID(design["id"]))
+        assert one.question.family == two.question.family == other.question.family
+        family = one.question.family
+        assert {m.id: m.primary for m in family.members} == dict(
+            zip(ids, (True, True, False), strict=True)
+        )
+        # the rival is told apart by the checks of the others: its own plan explores
+        plan = service.filled(other).protocol
+        assert plan.level == plan.ceiling.level == "exploration" and not plan.validation.sealed
+        # the first locked as a confirmation holds the kept rows for the family, not against it
+        locked = {
+            "question": one.question.model_dump(mode="json"), "level": "confirmation",
+            "data": one.data.model_dump(mode="json"), "validation": {"sealed": True},
+        }  # fmt: skip
+        assert service._sealed_holder([(one.object_id, locked)], two) is None
+        # drafts and locks stored before each plan of a snapshot had the same family
+        async with harness.factory() as db:
+            for d, stored in ((one, None), (two, {"key": family.key, "members": [
+                {"id": ids[1], "statement": "It", "claim": "associational"}]})):  # fmt: skip
+                row = await db.scalar(select(StudyRecord).where(
+                    StudyRecord.object_id == d.object_id, StudyRecord.version == 1))  # fmt: skip
+                data = json.loads(json.dumps(row.payload["data"]))
+                data["question"].pop("family")
+                if stored:
+                    data["question"]["family"] = stored
+                row.payload = {**row.payload, "data": data}
+            await db.commit()
+            listed = await service.designs_of(db, UUID(design["id"]))
+            again = await service.design_of(db, UUID(design["id"]), one.object_id)
+        assert [d.question.family for d in (*listed, again)] == [family] * 4
+        locked["question"].pop("family")
+        assert service._sealed_holder([(one.object_id, locked)], two) is None
+
+
 async def test_the_design_agent_drafts_on_the_data_the_question_was_built_on_without_ids(
     harness: Harness,
 ):
@@ -1946,13 +2048,18 @@ async def test_the_design_agent_drafts_on_the_data_the_question_was_built_on_wit
                 }
             ],
         }  # fmt: skip
+        # what the assistant used to type whole, beside what it types now
+        typed = (await _post(
+            client, f"{s.base}/{design['id']}/design/handoff/{accepted['id']}/input",
+            {"sha256": published["document_sha256"], "fields": fields}, s.headers,
+        )).json()["data"]  # fmt: skip
+        spec = fields["hypotheses"][0]
         create = {
-            "link_id": accepted["id"],
-            "sha256": published["document_sha256"],
-            "hypothesis_id": hypothesis["id"],
-            "title": "Income by city",
-            "fields_json": json.dumps(fields),
-        }
+            "title": "Income by city", "hypothesis_id": hypothesis["id"],
+            "question_type": spec["question_type"], "claim": spec["claim"],
+            "population": "Bank clients", "direction": "differ", "prediction": "Income differs",
+            "origin": spec["origin"]["kind"], "contrast": spec["contrast"],
+        }  # fmt: skip
         data_handoff = published["data_handoff"]["object_id"]
         harness.app.state.workspace_toolkits = None  # the platform's own tools
         s.model.extend(
@@ -1975,7 +2082,7 @@ async def test_the_design_agent_drafts_on_the_data_the_question_was_built_on_wit
         rows = await records(harness, design["id"])
         finished = {r.payload["call_id"]: r.payload for r in rows if r.kind == "tool.finished"}
         assert finished["read_inputs"]["status"] == "ran"
-        assert finished["create_draft"]["status"] == "ran", finished["create_draft"]
+        assert finished["create_draft"]["status"] == "ran", finished["create_draft"].get("refusal")
         assert finished["read_data_handoff"]["status"] == "refused"  # not a pinned input of Design
         assert "only pinned inputs may be read" in finished["read_data_handoff"]["refusal"]
         (made,) = [r for r in rows if r.object_kind == "design.protocol" and r.version == 1]
@@ -1985,6 +2092,19 @@ async def test_the_design_agent_drafts_on_the_data_the_question_was_built_on_wit
         assert stored["input"]["data"]["sha256"] == version.sha256
         assert stored["input"]["data"]["rows"] == version.row_count
         assert stored["data_workspace_id"] == data_ws["id"]
+        # the same document either way: what Data settled of a column is copied, never retyped
+        made_from = stored["input"]
+        typed = DesignInput.model_validate(typed).model_dump(mode="json", by_alias=True)
+        assert made_from["hypotheses"] == typed["hypotheses"]
+        assert made_from["data"]["unit"] and made_from["data"]["source"]
+        columns = {c["name"]: c for c in made_from["data"]["dictionary"]}
+        assert list(columns) == version.column_names
+        # and the plan reads the same of each column, from the publication itself
+        both = [
+            tightened(DataFacts.model_validate(stored["data"]), DesignInput.model_validate(x))
+            for x in (made_from, typed)
+        ]
+        assert [c for c in zip(*(b.columns for b in both), strict=True) if c[0] != c[1]] == []
         plan_url = f"{s.base}/{design['id']}/design/designs/{made.object_id}"
         plan = (await client.get(plan_url)).json()["data"]
         assert plan["data"]["clean_version_id"] == version_id
@@ -2032,7 +2152,9 @@ async def test_the_design_agent_drafts_on_the_data_the_question_was_built_on_wit
                 .values(object_kind="design.set_aside")
             )
             await db.commit()
-        again = (await tools["design_create"](**create)).data["created"]
+        again = (await tools["design_create"](
+            **create | {"contrast": prepare.Compared(**create["contrast"])}
+        )).data["created"]  # fmt: skip
         assert again != made.object_id
         second = (await client.get(plan_url.replace(made.object_id, again))).json()["data"]
         assert second["data"]["clean_version_id"] == after["data"]["clean_version_id"]
@@ -2094,7 +2216,7 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
         role="assistant", model="test",
     )  # fmt: skip
     tools = {spec.name: spec.fn for spec in question_toolkit(context)}
-    found = await tools["question_analyse_data"]("subgroups", ["city"])
+    found = await tools["question_run_code"](["city"], method="subgroups")
     assert found.data["method"] == "subgroups" and found.data["run"]
     assert len(await records(harness, data_ws["id"])) == before  # nothing written to the data
     async with study_writes(harness.app.state, UUID(question_ws["id"])) as db:
@@ -2105,7 +2227,7 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
         assert own and "city" in own[-1].columns and own[-1].seal != "unsealed"
         assert data_view.evidence_ids(record)[found.data["run"]] == "analyses"
     with pytest.raises(Refused, match="not a column"):
-        await tools["question_analyse_data"]("subgroups", ["nope"])
+        await tools["question_run_code"](["nope"], method="subgroups")
 
     # the agent's own code runs on the same rows: the pilot of a comparison no method computes
     sandbox = LocalSandbox()
@@ -2115,26 +2237,26 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
         "t = pd.read_parquet('exploration.parquet')\n"
         "print(json.dumps({'n': len(t), 'columns': len(t.columns)}))\n"
     )
-    ran = await tools["question_run_code"](code, ["city"], 2, "pilot of the question")
+    ran = await tools["question_run_code"](["city"], code, 2, "pilot of the question")
     assert ran.data["execution_status"] == "succeeded" and ran.data["outcome"]
     # the step says what it took of its time, so the next one is sized to it
     assert ran.data["limit_seconds"] == 300 and 0 <= ran.data["seconds"] <= 300
     assert sandbox.deleted == 1
-    again = await tools["question_run_code"](code, ["city"], 2, "pilot of the question")
+    again = await tools["question_run_code"](["city"], code, 2, "pilot of the question")
     assert again.data["run_id"] == ran.data["run_id"] and len(sandbox.commands) == 1
-    other = await tools["question_run_code"](code + "\n", ["city"], 1, "once more")
+    other = await tools["question_run_code"](["city"], code + "\n", 1, "once more")
     with pytest.raises(Refused, match="not a column"):
-        await tools["question_run_code"](code, ["nope"], 1, "a column nobody has")
+        await tools["question_run_code"](["nope"], code, 1, "a column nobody has")
     # a step goes on from an earlier one: its variables are there, its columns too, and only what
     # the new step prints comes back; the whole code is kept, so the step can be run again alone
     step = "print(json.dumps({'rows': len(t), 'has_city': int('city' in t.columns)}))"
-    went_on = await tools["question_run_code"](step, [], 1, "goes on", ran.data["run_id"])
+    went_on = await tools["question_run_code"]([], step, 1, "goes on", ran.data["run_id"])
     assert went_on.data["output"] == {"rows": ran.data["rows"], "has_city": 1}
     typed = "print(json.dumps({'number': int(pd.api.types.is_numeric_dtype(t['age']))}))"
-    pinned = await tools["question_run_code"](code + typed, ["city", "age"], 1, "the pinned rows")
+    pinned = await tools["question_run_code"](["city", "age"], code + typed, 1, "the pinned rows")
     assert pinned.data["output"] == {"number": 1}  # the later cast to text did not reach them
     with pytest.raises(Refused, match="start afresh"):
-        await tools["question_run_code"](step, [], 1, "goes on from nothing", "run-none")
+        await tools["question_run_code"]([], step, 1, "goes on from nothing", "run-none")
     assert len(await records(harness, data_ws["id"])) == before
     async with study_writes(harness.app.state, UUID(question_ws["id"])) as db:
         record = await store.load(db, await db.get(Workspace, UUID(question_ws["id"])))
@@ -2146,15 +2268,14 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
         assert data_view.evidence_ids(record)[other.data["run_id"]] == "analyses"
         timing = record.facts["known_before"]
     assert timing.get("city") is True
-    entry = question_agent.ColumnTiming(column="city", known_before=False, reason="guess",
-                                        ref="decision-none")  # fmt: skip
+    entry = question_agent.Settled(stop="timing", subject="city", choice="after", because="guess",
+                                   rests_on="assumed")  # fmt: skip
     with pytest.raises(Refused, match="already settled"):
-        await tools["question_settle_timing"]([entry])
-    unsettled = entry.model_copy(update={"column": "age"})
-    with pytest.raises(Refused, match="not the researcher's answer"):
-        await tools["question_settle_timing"]([unsettled])
-    # a researcher who does not know leaves it to the assistant's judgement, not to a source
-    from logos_question.objects import Decision
+        await tools["question_settle"]([entry])
+    said = entry.model_copy(update={"subject": "age", "rests_on": "researcher"})
+    with pytest.raises(Refused, match="assumed"):
+        await tools["question_settle"]([said.model_copy(update={"ref": "decision-none"})])
+    # what the researcher did not settle is never recorded as theirs: it stays an assumption
 
     from management.workspace.record import Actor
 
@@ -2165,5 +2286,10 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
                                known=False, by="user:r"))  # fmt: skip
         await store.flush(db, held, record, Actor("user", None, None))
         unknown = list(record.items(Decision))[-1].id
-    with pytest.raises(Refused, match="yours to decide"):
-        await tools["question_settle_timing"]([unsettled.model_copy(update={"ref": unknown})])
+    with pytest.raises(Refused, match="assumed"):
+        await tools["question_settle"]([said.model_copy(update={"ref": unknown})])
+    made = await tools["question_settle"]([entry, said.model_copy(update={"rests_on": "assumed"})])
+    (row,) = made.data["settled"]
+    assert (row["subject"], row["choice"], row["assumed"]) == ("age", "after", True)
+    # one that does not hold costs the others nothing
+    assert "already settled" in made.data["not_saved"][0]["why"]

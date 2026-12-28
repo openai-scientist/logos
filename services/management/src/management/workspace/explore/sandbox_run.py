@@ -21,9 +21,9 @@ from typing import Any
 import logos_data.effects
 import pandas as pd
 
+from management.workspace.notebook import CODE_SECONDS
 from management.workspace.sandbox import opened
 
-TIMEOUT_SECONDS = 300
 TABLE, CODE, SCRIPT = "table.parquet", "code.py", "effects.py"
 RESULT, EFFECTS = "result.parquet", "effects.json"
 
@@ -63,7 +63,7 @@ async def rerun(found, table: bytes, code: str, output_variable: str) -> Rerun:
         SCRIPT: inspect.getsource(logos_data.effects).encode("utf-8"),
     }
     async with opened(found, files) as session:
-        done = await session.exec(command(output_variable), timeout=TIMEOUT_SECONDS)
+        done = await session.exec(command(output_variable), timeout=CODE_SECONDS)
         if done.exit_code != 0:
             raise SandboxFailed(_error_name(done.stderr))
         effects = json.loads((await session.read(Path(EFFECTS))).read())

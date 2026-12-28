@@ -9,12 +9,11 @@ def _ask(**more):
     return {
         "question": "When is the call's length written down?",
         "kind": "fact",
-        "context": {"seen": "duration has no missing value", "refs": ["finding-1"]},
+        "context": {"seen": "duration has no missing value"},
         "options": [
             {"label": "after the call", "consequence": "it is left out", "recommended": True},
             {"label": "before the call", "consequence": "it is kept", "recommended": False},
         ],
-        "explanation": "only the data's source knows when it is written",
         **more,
     }
 
@@ -27,16 +26,10 @@ def test_a_question_that_meets_the_contract_may_be_asked():
     assert question_problem(_ask()) is None
 
 
-def test_what_the_agent_can_find_is_sent_back_with_where_to_look():
-    refused = json.loads(question_problem(_ask(kind="self_answerable"), sources=["the data"]))
-    assert refused["code"] == "find_it_yourself" and refused["sources"] == ["the data"]
-
-
 def test_each_missing_part_of_the_contract_is_named():
     assert _code(question_problem(_ask(question=" "))) == "missing_question"
     assert _code(question_problem(_ask(kind="guess"))) == "unknown_kind"
-    assert _code(question_problem(_ask(context={"seen": "", "refs": []}))) == "missing_context"
-    assert _code(question_problem(_ask(explanation=""))) == "missing_explanation"
+    assert _code(question_problem(_ask(context={"seen": ""}))) == "missing_context"
 
 
 def test_the_researcher_chooses_from_specific_options_never_types():

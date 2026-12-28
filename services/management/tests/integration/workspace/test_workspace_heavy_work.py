@@ -2,8 +2,6 @@
 from the raw file, and its table read, at most once. Counted, not timed, so the result is the
 same on every machine."""
 
-import json
-
 from agents.testing import assistant_message, function_call
 from logos_agent import Role
 
@@ -14,10 +12,12 @@ from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     agent_session,
     at_phase,
+    change,
     intake_of,
     open_data,
     records,
     study,
+    to_missing,
     turn,
     workspace,
 )
@@ -28,14 +28,10 @@ CALLS = 20
 
 def _calls() -> list:
     """Twenty calls of tools that read the Workspace's record, and some that add to it."""
-    feature = {"kind": "ratio", "name": "income_per_age", "columns": ["income", "age"],
-               "reason": "income for each year of age"}  # fmt: skip
-    step = {"kind": "to_missing", "columns": ["pdays"],
-            "params_json": json.dumps({"values": [999], "reason": "not_applicable"}),
-            "reason": "999 is no number of days", "alternative": "keep 999",
-            "why_not": "it is no number of days"}  # fmt: skip
-    named = [("data_findings", {}), ("data_coverage", {})] * 9
-    named += [("data_propose_feature", feature), ("data_propose_step", step)]
+    ratio = change("feature", formula="ratio", name="income_per_age", columns=["income", "age"])
+    named = [("data_findings", {}), ("study_record", {})] * 9
+    named += [("data_propose", {"items": [x]})
+              for x in (ratio, to_missing("pdays", 999, "not_applicable"))]  # fmt: skip
     return [[function_call(name, given, call_id=f"c{i}")] for i, (name, given) in enumerate(named)]
 
 

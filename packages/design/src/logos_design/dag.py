@@ -184,14 +184,6 @@ def _open_paths(
     return found
 
 
-def _open_path(
-    edges: list[tuple[str, str]], given: set[str], start: str, goal: str
-) -> list[str] | None:
-    """One open path from ``start`` to ``goal`` given ``given``, drawn with arrows."""
-    paths = _open_paths(edges, given, start, goal, 1)
-    return paths[0] if paths else None
-
-
 def _has_collider(path: list[str]) -> bool:
     arrows = path[1::2]
     return any(a == "->" and b == "<-" for a, b in zip(arrows, arrows[1:], strict=False))
@@ -278,18 +270,17 @@ def backdoor_problems(
     adjustment: list[str],
     *,
     confounders: Sequence[str] = (),
-    residual: Sequence[str] = (),
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """Why ``adjustment`` is not a valid backdoor adjustment set for the effect of the exposure on
-    the outcome; an empty list when it is valid. Assumes ``dag_problems`` found nothing.
+    the outcome, empty when it is valid, and the unmeasured nodes that keep a path open all the
+    same: no column could block it, so it is a limit of the study and no fault of the set. Assumes
+    ``dag_problems`` found nothing.
 
     The outcome must descend from the exposure, and each of ``confounders`` (the names the
-    hypothesis gives) must be drawn as a common cause. ``residual`` names unmeasured nodes the
-    researcher declares as confounding the set cannot block: the backdoor check runs without them,
-    and they must be what keeps a path open."""
+    hypothesis gives) must be drawn as a common cause."""
     nodes, edges, problems = _parse(dag)
     if problems or exposure not in nodes or outcome not in nodes:
-        return problems or ["the exposure and the outcome must be nodes of the diagram"]
+        return problems or ["the exposure and the outcome must be nodes of the diagram"], []
     chosen = set(adjustment)
     descendants = _descendants(edges, exposure)
     for name in adjustment:
@@ -304,55 +295,26 @@ def backdoor_problems(
                 f"adjustment node {name!r} is a descendant of the exposure {exposure!r}; "
                 "adjusting for it blocks part of the effect or opens a path"
             )
-    for name in residual:
-        if name not in nodes:
-            problems.append(f"residual confounder {name!r} is not a node of the diagram")
-        elif name in (exposure, outcome) or name in chosen:
-            problems.append(
-                f"residual confounder {name!r} cannot be the exposure, the outcome or adjusted for"
-            )
-        elif nodes[name]:
-            problems.append(
-                f"residual confounder {name!r} is measured; put it in the adjustment set instead"
-            )
     if problems:
-        return problems
+        return problems, []
     problems = effect_problems(dag, exposure, outcome)
     problems += confounder_problems(dag, exposure, outcome, confounders)
     if problems:
-        return problems
+        return problems, []
     backdoor = [(s, t) for s, t in edges if s != exposure]
     keep = _ancestors(backdoor, {exposure, outcome, *chosen})
     if not _connected(backdoor, keep, chosen, exposure, outcome):
-        if residual:
+        return [], []
+    hidden: list[str] = []
+    paths = _open_paths(backdoor, chosen, exposure, outcome, _MAX_SHOWN_PATHS)
+    for path in paths or [[exposure, "...", outcome]]:
+        if _has_collider(path):
             return [
-                "the adjustment set already blocks every backdoor path, so there is no residual "
-                f"confounding to declare ({', '.join(sorted(set(residual)))}); leave "
-                "the unmeasured confounders empty"
-            ]
-        return []
-    declared = set(residual)
-    if declared:
-        # residual confounding is a fork the set cannot block; a path the adjustment itself opens
-        # (through a collider) is not that, and neither is a path that avoids the declared nodes
-        for path in _open_paths(backdoor, chosen, exposure, outcome, _MAX_SHOWN_PATHS):
-            if _has_collider(path):
-                return [
-                    f"the adjustment set opens the backdoor path {' '.join(path)} through a "
-                    "collider; remove that node from the adjustment set"
-                ]
-            if not declared & set(path[0::2]):
-                return [
-                    f"the backdoor path {' '.join(path)} stays open outside the declared "
-                    "residual confounders; adjust for a measured node on it or declare its "
-                    "unmeasured cause"
-                ]
-        return []
-    path = _open_path(backdoor, chosen, exposure, outcome) or [exposure, "...", outcome]
-    hint = (
-        "; if an unmeasured common cause on it cannot be adjusted for, name it in "
-        "the unmeasured confounders and the plan states the residual confounding"
-        if not _has_collider(path) and any(not nodes[n] for n in path[::2])
-        else ""
-    )
-    return [f"the backdoor path {' '.join(path)} is open given the adjustment set{hint}"]
+                f"the adjustment set opens the backdoor path {' '.join(path)} through a "
+                "collider; remove that node from the adjustment set"
+            ], []
+        between = path[2:-1:2]
+        if not between or any(nodes.get(n, True) and n not in descendants for n in between):
+            return [f"the backdoor path {' '.join(path)} is open given the adjustment set"], []
+        hidden += [n for n in between if not nodes[n]]
+    return [], list(dict.fromkeys(hidden))

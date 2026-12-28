@@ -4,7 +4,7 @@
   columns by role, unit, population, the criterion of "done", the ceiling and why it is not
   higher, its threats and rivals, and the measurement validity of its columns.
 - **The hypotheses** (0..n): those of the main question; a describe or structure question hands
-  none. Each says whether it was stated before or after its columns were looked at.
+  none. Each says whether it was stated before or after its relation was looked at.
 - **The denominator**: every question and hypothesis considered, the dropped ones too, so the
   design stage can correct for the comparisons the study made.
 - **Requests back**: what the data stage was asked for (a variable, the source of the data).
@@ -24,8 +24,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
-import re
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
@@ -42,9 +40,9 @@ from logos_question.data_view import (
     evidence_ids,
     evidence_of,
     leads,
-    unused_leads,
+    standing,
 )
-from logos_question.families import HYPOTHESES
+from logos_question.families import NEEDS_HYPOTHESIS
 from logos_question.feasibility import (
     confirm_on,
     feasibility,
@@ -82,6 +80,8 @@ from logos_question.rules import (
     against_pilot,
     chain_problems,
     direction_of,
+    reading_of,
+    rests_on,
     set_problems,
 )
 
@@ -118,7 +118,7 @@ class HandedQuestion(_Strict):
     population: str
     targets: dict[str, list[str]]
     done_when: str
-    #: the source's words saying the exposure was assigned at random; empty when none does
+    #: the source's words on how the exposure was assigned; the ceiling says how they were read
     assigned: str = Field(default="", exclude_if=lambda value: not value)
     ceiling: str
     ceiling_reasons: list[str]
@@ -162,8 +162,6 @@ class HandedHypothesis(_Strict):
     #: how design tests it: the quantity, the unit, the rows, what supports, refutes or leaves it
     #: undecided, and what each result changes for the purpose
     test: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
-    #: the independent reviewer's score, 1 to 10 on each criterion, with what it read and why
-    score: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
     #: what is not known about it, from those numbers and its look; none is judged here
     uncertainty: list[str]
 
@@ -222,6 +220,9 @@ class HandedGap(_Strict):
     kind: str
     text: str
     cards: list[str]
+    #: what a ``new`` gap rests on that has no card: the papers set aside, by title, each
+    #: with the round it was decided at
+    papers: list[str] = Field(default=[], exclude_if=lambda v: not v)
     #: where and up to when it was searched: a gap claims only "not found within this scope"
     scope: str
     justification: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -319,24 +320,20 @@ _SHOWN = ("kind", "description", "columns", "counts", "statistics", "size", "par
 
 
 def _size(record: StudyRecord, h: Any) -> dict[str, Any] | None:
-    """The size that matters to ``h``, with ``given_by`` when the researcher gave it: the last
-    decision on it is theirs and their words say it, as written or a share in percentage points.
-    One recorded with no size says it only when that is the one amount in it: which of the numbers
-    in a sentence is meant is not for code to guess."""
+    """The size that matters to ``h``, with ``given_by`` when the last decision on it records this
+    amount as the researcher's. One recorded without its amount says nothing of who gave it."""
     if h.sesoi is None:
         return None
-    value = h.sesoi.value
-    ways = (value, value * 100) if value < 1 else (value,)
-
-    def says(d: Decision) -> bool:
-        found = re.findall(r"\d+(?:[.,]\d+)?", d.choice)
-        hits = [any(math.isclose(float(n.replace(",", ".")), w) for w in ways) for n in found]
-        if d.size is None:
-            return bool(hits) and all(hits)
-        return math.isclose(d.size.value, value) and any(hits)
-
-    last = {d.subject: d for d in record.items(Decision) if d.stop == SESOI}
-    theirs = any(d.known and says(d) for d in last.values())
+    own = {h.id, *h.based_on}
+    asked = {d.id: d for d in record.items(Decision) if d.stop == SESOI
+             and d.subject in own | framing.lineage(record, h.question)}  # fmt: skip
+    # this amount in this unit, as the assistant's record of an answer and the answer both hold it
+    same = {i for i, d in asked.items() if d.known and d.size
+            and (d.size.value, d.size.metric) == (h.sesoi.value, h.sesoi.metric)}  # fmt: skip
+    # words about the hypothesis alone that give no amount leave the question's standing
+    last = [d for d in asked.values() if d.size or d.subject not in own][-1:]
+    theirs = any(d.id in same and any(i in same and not asked[i].by.startswith("agent")
+                                      for i in (d.id, *d.based_on)) for d in last)  # fmt: skip
     return h.sesoi.model_dump() | ({"given_by": "researcher"} if theirs else {})
 
 
@@ -355,7 +352,7 @@ def _standing(
     its look and the size that matters, as the record holds them; and what else the data
     handoff relates to its outcome that it does not rest on, which a reader weighs against it."""
     theory = list(h.chain.theory_grounds) if h.chain else []
-    refs = list(dict.fromkeys([*h.grounds, *theory]))
+    refs = rests_on(h)
     found = evidence_of(record, refs)
     cards = {c.id: c for c in current_cards(record)}
     support: list[dict[str, Any]] = []
@@ -393,6 +390,11 @@ def _standing(
             f"stated after {', '.join(h.looked) or 'its columns'} were looked at: what it grew "
             f"from is not a test of it; it can be confirmed only on {where}"
         )
+    elif h.looked:
+        unknown.append(
+            "stated after looks at some of its columns, none at the relation it states: "
+            f"{', '.join(h.looked)}"
+        )
     unknown += against_pilot(h)
     if direction_of(h) is not None and h.sesoi is None:
         unknown.append("no size of effect that matters is given: only its sign can refute it")
@@ -421,7 +423,14 @@ def _standing(
 def _evidence(record: StudyRecord) -> Evidence:
     cards = current_cards(record)
     ids = {c.id for c in cards}
-    rules = review.protocol(record)
+    found, rules = review.found(record), review.protocol(record)
+    current = screening.decisions(record).items()
+    at = {
+        paper: name
+        for name in screening.ROUNDS
+        for (paper, stage), d in current
+        if stage == name and d.outcome in ("pass", "exclude")
+    }
     return Evidence(
         protocol=None
         if rules is None
@@ -471,6 +480,11 @@ def _evidence(record: StudyRecord) -> Evidence:
                 justification=g.justification.model_dump() if g.justification else None,
                 corpus=g.corpus,
                 cards=[b for b in g.based_on if b in ids],
+                papers=[
+                    f"{found[b].title} (decided on its {at.get(b, 'card').replace('_', ' ')})"
+                    for b in g.based_on
+                    if b in found
+                ],
             )
             for g in synthesis.gaps(record)
         ],
@@ -478,14 +492,8 @@ def _evidence(record: StudyRecord) -> Evidence:
 
 
 def _other_directions(record: StudyRecord, chosen: Question | None) -> list[str]:
-    """What a reader of the other directions must know: what of the data handoff opened none, and
-    that the rows held out confirm one study."""
+    """What a reader of the other directions must know: the rows held out confirm one study."""
     out = []
-    if unused := unused_leads(record):
-        out.append(
-            f"{len(unused)} leads of the data handoff opened no question, candidate or "
-            f"hypothesis: {', '.join(unused)}"
-        )
     others = chosen is not None and len(current_questions(record)) > 1
     if others and getattr(record, "data_handoff", None):
         out.append(
@@ -495,31 +503,32 @@ def _other_directions(record: StudyRecord, chosen: Question | None) -> list[str]
     return out
 
 
-def _unscreened(record: StudyRecord) -> list[str]:
-    """What the review left unscreened, said as a limitation: how many to screen is the agent's
-    judgement, what it left is shown."""
+def _literature_limits(record: StudyRecord) -> list[str]:
+    """What of the literature was found and not read, and what was read only in part, with why."""
     left = review.prisma(record)["not_screened"]
     scoped = review.scoped(record)
     # a card keeps the depth it was first written at; a later note may have read the full text
     read = {f.card for f in record.items(EvidenceFinding) if f.evidence_depth == "full_text"}  # type: ignore[attr-defined]
+    why = review.unread_texts(record)
+    kept = [c for c in current_cards(record) if c.included]
     on_abstract = sorted(
-        c.paper or c.id
-        for c in current_cards(record)
-        if c.included and c.evidence_depth == "abstract" and c.id not in read
+        f"{c.title} ({why.get(c.paper, 'not opened')})"
+        for c in kept
+        if c.evidence_depth == "abstract" and c.id not in read
     )
-    return (
-        ([f"literature: {left} papers the searches found were not screened"] if left else [])
-        + ([scoped.reason] if scoped else [])
-        + (
-            [
-                f"literature: {len(on_abstract)} kept papers rest on their abstract only, their "
-                f"full text not read ({', '.join(on_abstract)}): their findings are as reported "
-                "there, without the methods and results a full text gives"
-            ]
-            if on_abstract
-            else []
-        )
-    )
+    out = [f"literature: {left} papers were found and not read"] if left else []
+    if reworded := screening.reworded(record):
+        out.append(f"literature: {len(reworded)} papers were kept or set aside on a line of the "
+                   "criteria that was reworded or dropped since")  # fmt: skip
+    if scoped:
+        out.append(scoped.reason)
+    if on_abstract:
+        out.append("literature: these kept papers were read on their abstract only, without the "
+                   f"methods and results a full text gives: {'; '.join(on_abstract)}")  # fmt: skip
+    if any(c.quote_checked for c in kept):
+        out.append("literature: code checked that each quote stands word for word in its source; "
+                   "that it supports the claim is the assistant's reading")  # fmt: skip
+    return out
 
 
 def _critique(record: StudyRecord) -> dict[str, Any] | None:
@@ -547,27 +556,26 @@ def _unsound(record: StudyRecord, mine: list[Any]) -> list[str]:
     """What the design stage must never receive, whoever decided to hand on: a claim resting on a
     card whose quote code did not find. Everything else is handed on as a limitation."""
     cards = {c.id: c for c in current_cards(record)}
-    used: list[str] = []
-    for h in mine:
-        used += [*h.grounds, *(h.chain.theory_grounds if h.chain else [])]
+    used = [ref for h in mine for ref in rests_on(h)]
     unchecked = sorted({r for r in used if r in cards and not (
         cards[r].included and cards[r].quote_checked)})  # fmt: skip
     problems = [f"{r}: cited, but its quote was not found in its source" for r in unchecked]
     problems += [
-        f"{r}: cited, but the source is no longer eligible"
+        f"{r}: cited, but the source is no longer eligible: this data version and the kept papers "
+        "do not hold it"
         for r in sorted(set(used) - cards.keys() - evidence_ids(record).keys())
     ]
-    return problems
+    clear = "propose the hypothesis again without it and take this one back (question_withdraw)"
+    return [f"{p}: {clear}" for p in problems]
 
 
 def _judged(record: StudyRecord) -> list[str]:
     """What the assistant decided in the researcher's place, with its reason: whoever
     takes the study on reads whose call it was. Column timing has its own line (``issues_for``)."""
-    latest = {(d.stop, d.subject): d for d in record.items(Decision)}
     return [
         f"{d.stop} ({d.subject}): decided by the assistant, not by the researcher: "
         f"{d.choice!r}, because {d.reason}"
-        for d in latest.values()
+        for d in standing(record)
         if not d.known and d.stop != TIMING
     ]
 
@@ -610,9 +618,9 @@ def readiness(
     """Whether experiment design can take the study over (level ``handoff``), by what only this
     stage owes it: a chosen main question, at least one hypothesis design can test as handed
     (each says which way it goes and what refutes it) unless the question only asks how much or
-    what is there, an independent review of this version, and the ethics looked at again when the
-    data are sensitive. A stop is a brief, not a design input. Everything else the record shows
-    open (an objection of the review, a gap, a column's timing, the evidence) is not design's
+    what is there, and an independent review of this version. A stop is a brief, not a design input.
+    Everything else the record shows open (an objection of the review, a gap, a column's timing,
+    the evidence) is not design's
     gate: it goes with the package as a limitation (``notes``), for design to weigh."""
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
     hypotheses = current_hypotheses(record)
@@ -628,9 +636,10 @@ def readiness(
     conditions = [
         _condition("chosen", len(main) == 1, "the main question is chosen",
                    "no main question is chosen"),
-        _condition("testable", bool(mine or (main and not HYPOTHESES[main[0].family][0])),
+        _condition("testable", bool(mine or (main and main[0].family not in NEEDS_HYPOTHESIS)),
                    "a hypothesis is handed" if mine else "the question is answered as it stands",
-                   "no hypothesis is handed"),
+                   "; ".join(set_problems(main[0], mine)) if main
+                   else "no hypothesis is handed"),
         _condition("critique", state in COMPLETE or (repaired and not unread),
                    "no review of this version could be had: a limitation" if state == "unavailable"
                    else "review and repairs recorded" if repaired
@@ -639,7 +648,7 @@ def readiness(
                    "the independent review did not read what is handed: "
                    + (f"{', '.join(unread)}. When the change answers a point of the review, record "
                       "it as fixed (record_finding_recheck); else ask for another review "
-                      "(run_final_review)" if unread else (
+                      "(read_review_feedback, again)" if unread else (
                        "the study changed after it and no repair is restated: record the finding "
                        "it answers as fixed, with what you made, then say what changed when you "
                        "hand on (summary)" if state == "stale"
@@ -714,7 +723,7 @@ def handoff(
     limits: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """The handoff document of ``record``: the chosen main question, or the researcher's stop.
-    Refused until a person chose exactly one main question or stopped. With ``data``, the
+    Refused until a person chose the main question or stopped. With ``data``, the
     question carries its feasibility and each hypothesis where it may be confirmed (one stated
     after looking: only on unseen rows or new data)."""
     if data is not None and data_version is None:
@@ -725,7 +734,7 @@ def handoff(
     stop = stopped_of(record)
     if len(main) != 1 and stop is None:
         raise HandoffRefused(
-            "a person chooses exactly one main question, or stops saying why, before the handoff"
+            "the researcher chooses one main question before the handoff (question_request_choose)"
         )
     chosen = main[0] if main else None
     mine = [h for h in hypotheses if chosen and h.question == chosen.id]
@@ -791,9 +800,6 @@ def handoff(
                     status="proposed, not tested",
                     sesoi=_size(record, h),
                     confirm_on=(where := confirm_on(h, data)),
-                    score=None
-                    if (s := challenge.score_of(record, h.id)) is None
-                    else s.model_dump(),
                     looked_after=_looked_after(h, data),
                     **_standing(record, h, where, data),
                 )
@@ -828,7 +834,8 @@ def handoff(
                 PLAN.carried(record)
                 + list(limits)
                 + (issues_for(chosen, mine, data) if chosen else [])
-                + _unscreened(record)
+                + ([reading_of(chosen)] if chosen and chosen.ceiling == "causal" else [])
+                + _literature_limits(record)
                 + _other_directions(record, chosen)
                 + ready["notes"]
                 + _left_open(record)

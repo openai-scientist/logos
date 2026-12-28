@@ -387,6 +387,21 @@ none is added to another.
 - **Reading:** a floor for the code checks alone, on faults the bench chose; never a rate of the
   faults a real plan holds.
 
+### Replayed faults
+
+- **Measures:** whether the claim of a study with a wrong number comes down from a confirmation.
+- **Formula:** `logos_eval.replay.measure` (`bench replay`): what the reading of the family finds
+  itself, the second computation and weights left out.
+- **Denominator:** the faults planted; the same studies clean.
+- **Evidence source:** the platform's harness, second computation and rules; no model is called.
+- **Not scorable when:** never.
+- **Reading:** 26/12: 39 of 57 faults brought down, 0 of 9 clean studies. All 39 are in the main run
+  alone; the 18 in the table both computations read are missed. The planned checks move no level
+  since 26/12: the rule that let half of them do so caught 9 of the 57, each caught by the second
+  computation too. Without it three stored studies with a wrong answer keep their confirmation:
+  support2 2e39 and fdd9, which it lowered, and diamonds a1fc, which nothing ever did. Where their
+  checks contradict them, the first page says so before the number.
+
 ### completion rate
 
 - **Measures:** runs that made the product of their target Workspace.

@@ -358,7 +358,7 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
             if replay(run):
                 return run.item()
             await runs.ensure_finishable(app_state, writes, held, run)
-            await prepared.publish(writes, held, run, cleanup)
+            stands = await prepared.publish(writes, held, run, cleanup)
             done = await runs.finish_run(
                 app_state,
                 writes,
@@ -372,7 +372,8 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
             )
             result = done.item()
             allowed = kinds.kind_of(held.kind).hands_to.values()
-            if not any(product["kind"] in allowed for product in result["outputs"]["products"]):
+            made = result["outputs"]["products"]
+            if not stands and not any(product["kind"] in allowed for product in made):
                 raise APIError(409, "NO_RUN_HANDOFF", "This Run did not create a handoff product")
         cleanup.pop_all()
     if prepared.dataset_id is not None:

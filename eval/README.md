@@ -23,6 +23,7 @@ models; the first two need a cap in USD, given or fixed by the batch's matrix.
 | `run CODE --max-usd N [--workspace W] [--batch B --repetition R]` | Plays the desk `CODE` on the platform, through its public API. In a batch with a matrix, `run.json` keeps the registered cell from the start: give `--repetition` where the matrix plans more than one, and the same one when a run is done again |
 | `workspaces [RUN...]` | Each Workspace against what it is for, over scored runs, beside how many runs meant to use it did; free |
 | `plan-faults` | Faults planted in right plans, and how many the platform's code tells of; free |
+| `replay` | Faults planted in the number of a study, and how many bring its claim down; run it when a rule on the level changes; free |
 | `answer CODE [JSON]` | Shows the question waiting on a desk, or answers it |
 | `score [RUN...]` | Scores kept runs by code, no model and no platform |
 | `plain-agent run CODE --start file\|natural\|bare [--batch B --repetition R]` | One run of an agent told the whole procedure, of an agent as people use one, or of the model alone; `--start design` hands it what LOGOS's Design is handed |

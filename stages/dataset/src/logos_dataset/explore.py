@@ -317,7 +317,7 @@ class Exploration:
             raise ExploreRefused("columns", f"{kind} takes {entry.arity} column(s)")
         absent = [c for c in columns if c not in frame.columns]
         if absent:
-            raise ExploreRefused("no_column", f"no column {absent[0]}")
+            raise ExploreRefused("no_column", self.cleaning.no_column(absent[0]))
         named = [o for o in self.cleaning.protected if o in columns]
         if named:
             raise ExploreRefused(
@@ -476,7 +476,7 @@ class Exploration:
             raise ExploreRefused("no_description", "a pattern needs a description")
         absent = self.cleaning.absent(columns)
         if absent:
-            raise ExploreRefused("no_column", f"no column {absent[0]}")
+            raise ExploreRefused("no_column", self.cleaning.no_column(absent[0]))
         if question is not None and not question.strip().endswith("?"):
             raise ExploreRefused(
                 "not_a_question", "a candidate question is an open question, ending with '?'"
@@ -559,9 +559,9 @@ class Exploration:
             raise ExploreRefused(
                 "unchecked",
                 f"{pattern.id} rests on {pattern.run}, which gives no p value: check it against "
-                "chance (data_check_pattern, or a run of your own that prints "
-                '{"tests": [{"p_value": ...}]}), then data_correct with that run, before calling '
-                "it relevant or an opportunity",
+                "chance (data_mine with method code, or a run of your own that prints "
+                '{"tests": [{"p_value": ...}]}), then give that run as p_values_run, before '
+                "calling it relevant or an opportunity",
             )
         return self._append(
             _next(pattern, status=status, status_reason=reason.strip() or None,

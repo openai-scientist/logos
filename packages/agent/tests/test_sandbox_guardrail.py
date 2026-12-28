@@ -5,6 +5,7 @@ rule that held each one back with a safe way to print it; never what the command
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 from logos_agent import ExecDisclosure, shell_guardrail
@@ -166,7 +167,14 @@ async def test_every_command_gets_the_platforms_time_and_the_model_cannot_shorte
         asked.append(json.loads(raw_input))
         return ""
 
-    made = shell(shell_guardrail(POLICY, lambda run: "run-1", lambda: {"age"}))
+    @asynccontextmanager
+    async def around():
+        asked.append("ready")
+        yield
+        asked.append("ended")
+
+    guard = shell_guardrail(POLICY, lambda run: "run-1", lambda: {"age"})
+    made = shell(guard, around=around)
     toolset = SimpleNamespace(
         exec_command=SimpleNamespace(session=None, user=None), workspace_scope=None
     )
@@ -179,7 +187,9 @@ async def test_every_command_gets_the_platforms_time_and_the_model_cannot_shorte
         await tool._invoke(None, json.dumps({"cmd": "python3 fit.py", "yield_time_ms": 1000}))
     finally:
         ExecCommandTool._invoke = original
-    assert asked == [{"cmd": "python3 fit.py", "yield_time_ms": COMMAND_SECONDS * 1000}]
+    # the files are made ready before the command reads them, and stay so until it ends
+    told = {"cmd": "python3 fit.py", "yield_time_ms": COMMAND_SECONDS * 1000}
+    assert asked == ["ready", told, "ended"]
 
 
 def test_a_repeated_warning_is_told_once_and_a_long_print_keeps_its_start_and_end():

@@ -15,7 +15,7 @@ from logos_design.critique import (
     critique_problems,
     text_hash,
 )
-from logos_design.model import Groups, RowFilter
+from logos_design.model import Groups, RowFilter, Sealed
 from logos_design.parts import NOT_READ
 from tests.fixtures import (
     bank_data,
@@ -26,6 +26,8 @@ from tests.fixtures import (
     gpa_question,
 )
 
+#: data that can no longer confirm: their sealed rows were opened
+SPENT = Sealed(method="by_time", rows=8238, spent=True)
 ASKED = {
     "claim_kind": "predict",
     "level": "confirmatory",
@@ -83,7 +85,7 @@ def test_the_level_asked_the_level_allowed_and_who_chose_are_kept_apart():
     input asked for a confirmation, the data allow an exploration, and the platform lowered it."""
     question = bank_question(question_type="predict", external=True,
                              hypothesis={"direction": "increase"})  # fmt: skip
-    few, lowered = bank_data(rows=20), bank_decisions(arms=[], level="exploration")
+    few, lowered = bank_data(sealed=SPENT), bank_decisions(arms=[], level="exploration")
 
     def read(by):
         p = fill(question, few, lowered, level_asked="confirmation", level_by=by).protocol
@@ -125,7 +127,7 @@ def test_a_flipped_or_dropped_side_waits_for_the_researcher():
     assert "predicts" not in _lost(_plan({"direction": "< 0"}, direction="decrease"))
 
 
-def test_another_claim_answered_when_or_outcome_waits_for_the_researcher():
+def test_another_claim_or_outcome_waits_and_another_answered_when_is_shown():
     assert "the question is describe (descriptive)" in _lost(_plan({"claim_kind": "describe"}))
     text = _lost(_plan({"outcome": "z"}))
     assert "the question is about z, the plan measures y" in text
@@ -134,7 +136,11 @@ def test_another_claim_answered_when_or_outcome_waits_for_the_researcher():
         hypothesis={"asked": ASKED, "direction": "increase", "answered_when": "Never."},
     )
     protocol = fill(question, bank_data(), bank_decisions(arms=[], sesoi=0.01)).protocol
-    assert "the question is answered when" in _lost(protocol)
+    assert _lost(protocol) == ""
+    # both texts, one under the other, on the page the person locks
+    does = brief(protocol)["sections"][0]["blocks"][0]["rows"]
+    said = [r for r in does if r[0].startswith("On when it is answered")]
+    assert [r[1] for r in said] == [ASKED["answered_when"], "Never."]
 
 
 def test_a_confounder_left_out_of_a_comparison_of_groups_waits_for_the_researcher():
@@ -151,13 +157,12 @@ def test_data_that_cannot_confirm_are_a_limit_not_a_change():
     """Asked on unseen rows, the plan asks for a confirmation, the data allow an exploration."""
     assert {x.kind: x.state for x in _plan().received}["rows"] == "kept"
     question = bank_question(question_type="predict", hypothesis={"asked": ASKED})
-    few = fill(question, bank_data(rows=20), bank_decisions(arms=[], sesoi=0.01)).protocol
+    few = fill(question, bank_data(sealed=SPENT), bank_decisions(arms=[], sesoi=0.01)).protocol
     assert few.level == "exploration"
     assert {x.kind: x.state for x in few.received}["rows"] == "limit"
 
 
-def test_a_rival_that_is_no_set_of_columns_is_answered_by_the_design():
-    """Another model or another cause: the plan tests it or says why not, item by item."""
+def test_a_rival_the_plan_cannot_tell_apart_is_listed_and_asks_for_nothing():
 
     def items(rivals, **changes):
         question = bank_question(question_type="predict", hypothesis={"rivals": rivals})
@@ -169,7 +174,7 @@ def test_a_rival_that_is_no_set_of_columns_is_answered_by_the_design():
              "check": {"kind": "model", "arm": "model:svm"}}  # fmt: skip
     cause = {"statement": "The season explains it", "id": "threat-1"}
     found, protocol = items([model, cause])
-    assert found["code:rival:question-1"].verdict == "fix"
+    assert found["code:rival:question-1"].verdict == "limit"
     assert "support vector machine" in found["code:rival:question-1"].text
     assert found["code:rival:threat-1"].resolution is None
     # the rival model in the matrix tells it apart; a reason given answers the cause
@@ -220,7 +225,7 @@ def test_a_confirmatory_question_on_the_same_rows_planned_as_an_exploration_is_a
     assert "the answer was to be read on the same rows" in _lost(_plan(asked, level="exploration"))
     assert {x.kind: x.state for x in _plan(asked).received}["rows"] == "kept"
     question = bank_question(question_type="predict", hypothesis={"asked": {**ASKED, **asked}})
-    few = fill(question, bank_data(rows=20), bank_decisions(arms=[], sesoi=0.01)).protocol
+    few = fill(question, bank_data(sealed=SPENT), bank_decisions(arms=[], sesoi=0.01)).protocol
     assert {x.kind: x.state for x in few.received}["rows"] == "limit"
 
 
@@ -232,23 +237,6 @@ def test_the_size_the_question_set_counts_even_when_the_input_suggests_another()
     p = _plan(said)
     assert "the size that matters was 0.05 share of clients" in _lost(p)
     assert p.question.hypothesis["asked"]["sesoi_source"] == "The team's own word"
-
-
-def test_another_population_is_a_change_and_the_same_words_are_not():
-    asked = {"population": "Card holders in 2024."}
-    assert "the plan is about" not in _lost(_plan(asked, population="card holders in 2024"))
-    text = _lost(_plan(asked, population="Card holders in 2019"))
-    assert "the question is about Card holders in 2024., the plan is about" in text
-
-
-def test_the_same_words_of_when_it_is_answered_are_no_change():
-    question = bank_question(
-        question_type="predict",
-        hypothesis={"asked": ASKED, "direction": "increase",
-                    "answered_when": "the gain over the baseline is estimated on the sealed rows"},
-    )  # fmt: skip
-    protocol = fill(question, bank_data(), bank_decisions(arms=[], sesoi=0.01)).protocol
-    assert "answered when" not in _lost(protocol)
 
 
 def test_groups_compared_the_other_way_round_flip_the_predicted_side():
@@ -401,7 +389,8 @@ def test_groups_assigned_at_random_keep_the_causal_claim():
     (claim,) = [x for x in p.received if x.kind == "claim"]
     assert claim.state == "kept" and "causal" in claim.asked and "causal" in claim.plan
     said = str(brief(p))
-    assert "assigned at random" in said and "not what caused it" not in said
+    assert "as drawn at random: “hours were drawn at random for each student”" in said
+    assert "not what caused it" not in said
 
 
 def test_groups_nobody_assigned_show_a_difference_only():

@@ -212,6 +212,12 @@ class Family:
         )
 
     @property
+    def main(self) -> tuple[str, ...]:
+        """The hypotheses the researcher concludes on: the primary ones, or all when none is."""
+        primary = tuple(m["member"] for m in self.members if m.get("primary", True))
+        return primary or tuple(m["member"] for m in self.members)
+
+    @property
     def confirms(self) -> list[str]:
         """The designs that confirm on the sealed rows (their Protocol says so)."""
         return [
@@ -265,10 +271,9 @@ class State:
     analyses: list[dict[str, Any]] = field(default_factory=list)
     drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
     requests: list[dict[str, Any]] = field(default_factory=list)
-    #: what became of each request, by its id; beside ``requests``, which the review's basis reads
+    #: what became of each request, by its id
     asked_state: dict[str, str] = field(default_factory=dict)
-    #: the last review, and every one in order; each point has an ``id``
-    critique: dict[str, Any] | None = None
+    #: every independent review, in order; each point has an ``id``
     reviews: list[dict[str, Any]] = field(default_factory=list)
     #: what took up a review's point: an analysis or a draft that named it
     answers: list[dict[str, Any]] = field(default_factory=list)
@@ -276,35 +281,37 @@ class State:
     asked: list[dict[str, Any]] = field(default_factory=list)
     #: the first record after which the assistant had seen a result, before the reading
     seen: int | None = None
+    #: the last record that changed the main part of the work: a run, the seal, a deviation, the
+    #: reading, the first conclusion on a main hypothesis, an analysis found to have seen the
+    #: results. A review reads the work up to it.
+    main: int = 0
 
     def points(self) -> dict[str, dict[str, Any]]:
         return {p["id"]: p for r in self.reviews for p in r.get("points") or []}
 
     def open_points(self) -> list[dict[str, Any]]:
+        """The points that ask for a correction and got none yet."""
         held = self.points()
         return [
             held[p.index]
             for p in contents.review_points(self.reviews, self.answers)
-            if not p.resolved
+            if not p.resolved and held[p.index].get("asks", "correct") == "correct"
         ]
 
-    def basis(self) -> str:
-        """Identify the scientific work a review read, including edits and new evidence."""
-        return check.sha256(json.dumps({
-            "family": (self.family.object_id, self.family.version) if self.family else None,
-            "reading": self.reading, "conclusions": self.conclusions,
-            "drafts": self.drafts, "requests": self.requests, "answers": self.answers,
-            # an analysis found to report the runs' numbers unmarked changes the work read
-            "analyses": [
-                [a["seq"], True] if (a.get("independent_check") or {}).get("unmarked")
-                else a["seq"] for a in self.analyses
-            ],
-            "runs": run_coverage(self),
-            "forks": [(*key, row.get("job_id"), row.get("status"), row.get("result_sha256"))
-                      for key, row in sorted(self.forks.items())],
-            "seal": self.seal,
-            "deviations": [d.model_dump(mode="json") for d in self.deviations],
-        }, sort_keys=True, default=str))  # fmt: skip
+    def reviewed(self) -> dict[str, Any] | None:
+        """The last review that read the work as it is in its main part."""
+        found = [x for x in self.reviews if x["read_to"] >= self.main]
+        return found[-1] if found else None
+
+    def rewritten(self, said: dict[str, dict[str, Any]]) -> list[str]:
+        """The conclusions the last review of this work read in another version than ``said``: an
+        older review kept no versions, and read what was written before it ended."""
+        if (last := self.reviewed()) is None:
+            return []
+        read = last.get("conclusions")
+        if read is None:
+            return [k for k, v in said.items() if v["seq"] > last["seq"]]
+        return [k for k, v in said.items() if read.get(k) != v["seq"]]
 
     seal: dict[str, Any] | None = None
     deviations: list[Deviation] = field(default_factory=list)
@@ -361,6 +368,14 @@ class State:
         ]
 
 
+def unknown_points(state: State, named: list[str] | None) -> str:
+    """Why a point named as answered is none of the reviews', with those there are; else empty."""
+    held = state.points() if named else {}
+    wrong = ", ".join(p for p in named or [] if p not in held)
+    there = ", ".join(held) or "none"
+    return wrong and f"no point {wrong} in a review of this work: one of {there}"
+
+
 def _mine(payload: dict[str, Any], family: Family) -> bool:
     return (payload.get("family") or {}) == family.ref
 
@@ -380,7 +395,6 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
     )
     asked = await requests.sent_by(db, workspace.id)
     state.asked_state = {k: q.state for k, q in asked.items()}
-    late: dict[str, int] = {}
     deviation_seqs: list[int] = []
     for row in rows:
         body = row.payload or {}
@@ -396,8 +410,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
                 {**p, "id": f"{row.seq}.{i}"}
                 for i, p in enumerate(body.get("points") or [], start=1)
             ]
-            state.critique = {**body, "points": points, "seq": row.seq}
-            state.reviews.append(state.critique)
+            state.reviews.append({"read_to": row.seq, **body, "points": points, "seq": row.seq})
             continue
         if row.kind == SEEN:
             state.seen = row.seq if state.seen is None else state.seen
@@ -417,8 +430,12 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             continue
         if row.kind == ANALYSIS:
             state.analyses.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
-            if body.get("answers") and body.get("result"):
-                state.answers.append({"point": body["answers"], "by": "analysis", "ref": row.seq})
+            if (body.get("independent_check") or {}).get("unmarked"):
+                state.main = row.seq
+            if body.get("result"):
+                named = body.get("answers") or []  # an older record names one point, as a text
+                named = [named] if isinstance(named, str) else named
+                state.answers += [{"point": p, "by": "analysis", "ref": row.seq} for p in named]
             continue
         if row.kind == CHECKED:
             for a in state.analyses:
@@ -426,6 +443,8 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
                 if a["seq"] == body.get("analysis") and waiting:
                     a["independent_check"] = body.get("independent_check")
                     a["findings"] = [*(a.get("findings") or []), *(body.get("findings") or [])]
+                    if (a["independent_check"] or {}).get("unmarked"):
+                        state.main = row.seq
             continue
         if body.get("fork"):
             fork_key = (body.get("design"), body.get("part"), body["fork"])
@@ -438,6 +457,11 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
                     state.forks[fork_key]["status"] = "interrupted"
             continue
         key = (body.get("design"), body.get("part"))
+        concluded = {CONCLUSION: state.conclusions, INITIAL: state.initial}.get(row.kind)
+        if row.kind in (DONE, SEAL, DEVIATION, READ) or (
+            concluded is not None and body["member"] in set(family.main) - set(concluded)
+        ):
+            state.main = row.seq
         if row.kind == STARTED:
             state.running[key] = {**body, "seq": row.seq, "since": row.created_at}
             state.done.pop(key, None)
@@ -455,8 +479,6 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             deviation = Deviation.model_validate(body["deviation"])
             state.deviations.append(deviation)
             deviation_seqs.append(row.seq)
-            if state.reading is not None and deviation.changes_test:
-                late[deviation.design] = late.get(deviation.design, 0) + 1
         elif row.kind == READ:
             state.reading = {**body, "seq": row.seq}
         elif row.kind == CONCLUSION:
@@ -480,10 +502,11 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
     # assembled with the sealed rows closed, it is not the package of a family opened and read since
     if state.reading is not None and (state.package or {}).get("unopened"):
         state.package = None
-    if state.reading is not None and late:
+    if state.reading is not None and state.deviations:
         # a test changed after the reading: the numbers stay as read, the claim comes down
         was = [Reading.model_validate(r) for r in state.reading["readings"]]
-        state.reading["readings"] = [r.model_dump(mode="json") for r in after_reading(was, late)]
+        now_read = after_reading(was, state.deviations)
+        state.reading["readings"] = [r.model_dump(mode="json") for r in now_read]
     now = datetime.now(UTC)
     for key, started in list(state.running.items()):
         if _lost(started, now):
@@ -522,7 +545,6 @@ def progress(state: State, *, data_readable: bool | None = None) -> Progress:
         if done["check"]["status"] != "passed":
             code_failed.append(f"{design} ({part})")
         missing += done["result"].get("not_computed") or []
-    primary = tuple(m["member"] for m in f.members if m.get("primary", True))
     tried = {(a["design"], a.get("fork")) for a in state.analyses if a.get("result")}
     left = [
         f"{v.id} of {design}"
@@ -570,7 +592,7 @@ def progress(state: State, *, data_readable: bool | None = None) -> Progress:
         seal_opened_before=bool((state.seal or {}).get("opened_before")),
         confirmed=frozenset(confirmed),
         read=state.reading is not None,
-        members=primary,
+        members=f.main,
         concluded=frozenset(state.conclusions),
         deviations=len(state.deviations),
         packaged=state.package is not None,
@@ -711,7 +733,7 @@ def _sealed_units(protocol: Protocol, whole: pd.DataFrame, development: pd.DataF
     sealed = whole.drop(index=development.index)
     by = [c for c in protocol.validation.group_by if c in sealed.columns]
     if not by:
-        return int(len(sealed))
+        return -(-len(sealed) // check.ahead(protocol))
     codes = unit_codes(sealed, by)
     return len(np.unique(codes[main_unit(codes)]))
 
@@ -1129,7 +1151,7 @@ def lead(state: State) -> list[dict[str, Any]]:
 
 
 async def worked_out(db: AsyncSession, workspace: Workspace) -> list[dict[str, Any]]:
-    """What execution_reading shows before the sealed rows open: it is worked out, never stored."""
+    """What execution_read shows before the sealed rows open: it is worked out, never stored."""
     state = await state_of(db, workspace)
     plans = state.family.protocols.values() if state.family else ()
     return [*lead(state), *({"rule": p.analysis.rule.said()} for p in plans)]
@@ -1237,7 +1259,7 @@ async def read_results(
         members, missing = members_of(state)
         readings = read_family(members)
         forks = _fork_readings(state, members, readings)
-        readings = with_forks(readings, forks)
+        readings = after_reading(with_forks(readings, forks), state.deviations)
         body = {
             "family": state.family.ref,
             "readings": [r.model_dump(mode="json") for r in readings],
@@ -1333,6 +1355,16 @@ def _levels(reading: dict[str, Any]) -> list[str]:
     return [coverage(d["alpha"] / k) for d in read for k in (1, len(d["read_with"]) + 1)]
 
 
+def numbers_not_shown(state: State, text: str) -> list[str]:
+    """The numbers of a conclusion, or of a draft of one, that no result here gives."""
+    now = standing(state) or {"readings": []}
+    return numbers_not_given(text, [
+        _levels(now), now, *state.done.values(), *state.forks.values(),
+        *({"items": (a.get("result") or {}).get("items")} for a in state.analyses),
+        *({"rule": p.analysis.rule.said()} for p in state.family.protocols.values()),
+    ])  # fmt: skip
+
+
 async def conclude(
     app_state, workspace: Workspace, member: str, text: str, *, user_id: UUID
 ) -> dict[str, Any]:
@@ -1347,44 +1379,27 @@ async def conclude(
             raise APIError(
                 404, "NOT_FOUND", "This hypothesis is not among those handed to Execution"
             )
+        unmatched = numbers_not_shown(state, text)
+        body = {
+            "family": state.family.ref, "member": member, "text": text.strip(), "by": str(user_id),
+            # said beside their words, never a reason to refuse them
+            **({"numbers_not_in_results": unmatched} if unmatched else {}),
+            "summary": f"The researcher's conclusion on {state.family.hypothesis(member)}.",
+        }  # fmt: skip
         if state.reading is None:
             # the researcher stops with the sealed rows closed: their words are kept beside what
             # the development rows say, and the family's reading is still to come if they open
             own = {m["design_id"] for m in state.family.members if m["member"] == member}
-            body = {
-                "family": state.family.ref, "member": member, "text": text.strip(),
-                "by": str(user_id), "level": "exploration",
+            body |= {
+                "level": "exploration", "limitation": UNOPENED,
                 "readings": [r for r in first if r["design"] in own],
-                "limitation": UNOPENED,
                 "summary": "The researcher's initial conclusion on "
                 f"{state.family.hypothesis(member)}. The rows kept aside stay closed.",
             }  # fmt: skip
-            await append_record(db, workspace.id, kind=INITIAL, payload=body, actor_kind="user",
-                                actor_user_id=user_id)  # fmt: skip
-            return body
-        given = [
-            _levels(state.reading), state.reading, *state.done.values(), *state.forks.values(),
-            *({"items": (a.get("result") or {}).get("items")} for a in state.analyses),
-            *({"rule": p.analysis.rule.said()} for p in state.family.protocols.values()),
-        ]  # fmt: skip
-        unmatched = numbers_not_given(text, given)
-        body = {
-            "family": state.family.ref,
-            "member": member,
-            "text": text.strip(),
-            "by": str(user_id),
-            # said beside their words, never a reason to refuse them
-            **({"numbers_not_in_results": unmatched} if unmatched else {}),
-            "summary": f"The researcher's conclusion on {state.family.hypothesis(member)}.",
-        }
         await append_record(
-            db,
-            workspace.id,
-            kind=CONCLUSION,
-            payload=body,
-            actor_kind="user",
-            actor_user_id=user_id,
-        )
+            db, workspace.id, kind=INITIAL if state.reading is None else CONCLUSION, payload=body,
+            actor_kind="user", actor_user_id=user_id,
+        )  # fmt: skip
         return body
 
 
@@ -1557,7 +1572,8 @@ def _splits(state: State) -> dict[str, Any] | None:
 
 async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID):
     """The research package, as a committed object holding its files (text, no row of data).
-    The independent reviewer reads the work first, once for what it is now (``critic``)."""
+    The independent reviewer reads the work first, unless a review did since its main part last
+    changed (``critic``)."""
     from management.workspace.execution import critic, initiative
 
     # a review the platform started for this work is waited for, not run a second time
@@ -1565,11 +1581,8 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
     await _check_waiting(app_state, workspace.id)
     async with study_reads(app_state, workspace.id) as db:
         state = await state_of(db, workspace)
-    if standing(state) is not None and (
-        state.critique is None
-        or state.critique["basis"] != state.basis()
-        or state.critique["state"] == "failed"
-    ):
+    last = state.reviewed()
+    if standing(state) is not None and (last is None or last["state"] == "failed"):
         async with study_writes(app_state, workspace.id) as db:
             await append_record(
                 db, workspace.id, kind=REVIEW_ASKED, actor_kind="user", actor_user_id=user_id,
@@ -1837,7 +1850,8 @@ def work(state: State, now_read: dict[str, Any] | None = None) -> contents.Work:
         unmatched={k: x for k, v in said.items() if (x := v.get("numbers_not_in_results"))},
         drafts={k: v.get("text", "") for k, v in state.drafts.items()},
         reviews=state.reviews,
-        review_basis=state.basis() if state.reviews else None,
+        main=state.main,
+        rewritten=state.rewritten(said),
         answers=state.answers,
         rounds=state.rounds,
         literature=[

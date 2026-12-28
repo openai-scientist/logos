@@ -14,11 +14,7 @@ from logos_data.objects import Finding, Look
 from logos_data.reads import UNSEALED, date_orders_of
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.context import context_of
-from logos_dataset.dictionary import (
-    add_document,
-    meanings,
-    propose_meaning,
-)
+from logos_dataset.dictionary import meanings
 from logos_dataset.runs import add_run
 from logos_dataset.seal import SealGate, orders, unsure_dates
 from logos_dataset.steps import STEP_WORDS
@@ -29,8 +25,6 @@ NAMED = 8
 GROUPS = 6
 #: a whole number with no more different values than this may be a code
 FEW = 8
-#: The limitation of an outcome whose event nobody could confirm.
-EVENT_UNSURE = "event_not_confirmed"
 FIRST_LOOK = "logos_dataset.first_look"
 #: a text cell that is an amount with its sign (``€ 26.04``, ``12%``)
 _AMOUNT = r"^\s*(?:[$€£¥₫]\s*-?\d[\d.,\s]*|-?\d[\d.,\s]*[$€£¥₫%])\s*$"
@@ -119,7 +113,7 @@ def how_read(cleaning: Cleaning, name: str, details: Mapping[str, Any]) -> dict[
         elif found := orders(cells, said.get(column)):
             kind = "Dates"
             if len(found) > 1:
-                unsure.append(date_question(column)["question"])
+                unsure.append(date_question(cleaning, column)["question"])
             elif found[0].startswith(("%d", "%m")):
                 first.setdefault("day" if found[0][1] == "d" else "month", []).append(column)
         else:
@@ -139,8 +133,8 @@ def how_read(cleaning: Cleaning, name: str, details: Mapping[str, Any]) -> dict[
         mark = marks[0] if len(marks) == 1 else "," if commas and not points else "."
         if len(marks) > 1 and commas and points or len(marks) > 1 and not (commas or points):
             unsure.append(
-                f"In {column}, is 1,234 one thousand two hundred and thirty-four, or a little "
-                "over one?"
+                f"I read 1,234 in {column} as one thousand two hundred and thirty-four, because "
+                "every comma has exactly three figures after it. Is that right?"
             )
             continue
         other = "comma" if mark == "." else "point"
@@ -166,18 +160,28 @@ def how_read(cleaning: Cleaning, name: str, details: Mapping[str, Any]) -> dict[
 # ---- the questions only the researcher can answer -----------------------------------------------
 
 
-def date_question(column: str) -> dict[str, Any]:
-    def option(label: str, first: str, form: str, recommended: bool) -> dict[str, Any]:
-        return {"label": label, "recommended": recommended,
-                "consequence": f"Every date of {column} is read with the {first} first.",
-                "meaning": f"date written {form}", "day_first": first == "day"}  # fmt: skip
+def _day_first(cleaning: Cleaning, column: str) -> tuple[bool, str]:
+    """How the dates of ``column`` are best read while nobody says it, and why."""
+    said = date_orders_of(cleaning.record, cleaning.version.id)
+    others: dict[str, str] = {}
+    for name in map(str, cleaning.frame.columns):
+        found = [] if name == column else orders(cleaning.frame[name].dropna(), said.get(name))
+        if len(found) == 1 and found[0].startswith(("%d", "%m")):
+            others.setdefault(found[0][1], name)
+    if len(others) == 1:
+        (first, name), = others.items()
+        return first == "d", f"the dates of {name}, in the same file, only read that way"
+    return True, "most of the world writes the day first, and nothing in the file says otherwise"
 
+
+def date_question(cleaning: Cleaning, column: str) -> dict[str, Any]:
+    day, why = _day_first(cleaning, column)
     return {
         "column": column,
-        "question": f"In {column}, is 03/04/2024 the 3rd of April or the 4th of March?",
-        "options": [option("3 April", "day", "dd/mm/yyyy", True),
-                    option("4 March", "month", "mm/dd/yyyy", False)],
-    }  # fmt: skip
+        "question": f"I read 03/04/2024 in {column} as {'3 April' if day else '4 March'}, "
+        f"because {why}. Is that right?",
+        "record": "data_describe_columns with its day_first",
+    }
 
 
 def _coded(cleaning: Cleaning) -> tuple[str, str] | None:
@@ -192,35 +196,29 @@ def _coded(cleaning: Cleaning) -> tuple[str, str] | None:
 
 
 def event_question(cleaning: Cleaning) -> dict[str, Any] | None:
-    """What a coded outcome counts, asked once and early, until somebody says it."""
+    """What a coded outcome counts, as it is best read, until its event is declared."""
     levels = _coded(cleaning) if cleaning.outcome else None
     if levels is None or cleaning.positive() is not None:
         return None
     column = str(cleaning.outcome)
     low, high = levels
     said = next((m.meaning for m in meanings(cleaning) if m.column == column), "")
-    about = f' ("{said if len(said) <= 80 else said[:79] + "…"}")' if said else ""
+    why = f"the file marks it {low} or {high}, and {high} is the usual mark for yes"
+    if said:
+        why = f'it is described as "{said if len(said) <= 80 else said[:79] + "…"}", and {why}'
     return {
         "column": column,
-        "question": f"In {column}{about}, does {high} mean yes, it happened?",
-        "options": [
-            {"label": f"Yes, {high} means it happened", "recommended": True, "positive": high,
-             "consequence": f"Every rate counts the rows with {high}.",
-             "meaning": f"{high} = it happened, {low} = it did not"},
-            {"label": f"No, {low} means it happened", "recommended": False, "positive": low,
-             "consequence": f"Every rate counts the rows with {low}.",
-             "meaning": f"{low} = it happened, {high} = it did not"},
-            {"label": "Not sure", "recommended": False, "positive": high,
-             "consequence": f"I take {high} as the event and the report says nobody confirmed it."},
-        ],
-    }  # fmt: skip
+        "question": f"I take {high} in {column} to mean it happened and {low} that it did not, "
+        f"because {why}. Is that right?",
+        "record": "data_declare_outcome with the level as positive",
+    }
 
 
 def questions(cleaning: Cleaning) -> list[dict[str, Any]]:
-    """The questions about the data that change the result and that no source settles."""
+    """The readings that change the result and that nobody has settled, each put as a question."""
     said = date_orders_of(cleaning.record, cleaning.version.id)
     dates = [
-        date_question(f.columns[0])
+        date_question(cleaning, f.columns[0])
         for f in _findings(cleaning, "ambiguous_dates")
         if len(f.statistics.get("formats") or []) > 1 and f.columns[0] not in said
     ]
@@ -229,52 +227,14 @@ def questions(cleaning: Cleaning) -> list[dict[str, Any]]:
 
 
 def in_words(question: Mapping[str, Any]) -> str:
-    """The question as the assistant is to put it: its answer is then recorded by code."""
-    options = "; ".join(
-        f'"{o["label"]}"{" (recommended)" if o["recommended"] else ""}: {o["consequence"]}'
-        for o in question["options"]
+    """The reading as work for the assistant: checked in the sources, put to the researcher,
+    recorded either way."""
+    return (
+        f"Settle how {question['column']} is read. A source or the researcher's words that say it "
+        "settle it; else put this reading to them (ask_researcher, fact), corrected by what you "
+        f'know: "{question["question"]}" Record it with {question["record"]}, citing who said it, '
+        "or as assumed while nobody did"
     )
-    known = (
-        "when a source says it, record it (data_declare_positive_class); else "
-        if "positive" in question["options"][0] else ""
-    )  # fmt: skip
-    return known + (
-        f"ask the researcher now, kind fact, in exactly these words, so that the answer is "
-        f'recorded for you: "{question["question"]}" Options: {options}'
-    )
-
-
-def settle(cleaning: Cleaning, question: str, answer: str, by: str) -> str | None:
-    """Records the researcher's answer to one of ``questions``: the meaning of the column, quoting
-    them, and the event it counts. What was recorded, or None for another question."""
-    found = next((q for q in questions(cleaning) if q["question"] == question), None)
-    taken = next((o for o in found["options"] if o["label"] == answer), None) if found else None
-    if found is None or taken is None:
-        return None
-    column = found["column"]
-    if "meaning" in taken:
-        old = next((m for m in meanings(cleaning) if m.column == column), None)
-        doc = add_document(
-            cleaning.record, f"researcher answer on {column}",
-            f"{question}\n{answer}\n{taken['meaning']}", "researcher",
-        )  # fmt: skip
-        propose_meaning(
-            cleaning, column=column, by=by, document_sha256=doc.sha256, quote=answer,
-            day_first=taken.get("day_first"),
-            meaning="; ".join([*([old.meaning] if old else []), taken["meaning"]]),
-            role=old.role if old else "outcome" if column == cleaning.outcome else "time",
-            unit=old.unit if old else None,
-        )  # fmt: skip
-    else:
-        cleaning.add_limitation(
-            EVENT_UNSURE,
-            f"the researcher could not say what {column} counts: {taken['positive']} is taken as "
-            "the event",
-            [column],
-        )
-    if "positive" in taken:
-        cleaning.declare_positive(taken["positive"])
-    return taken.get("meaning") or "noted as not confirmed"
 
 
 # ---- the first picture --------------------------------------------------------------------------
@@ -478,6 +438,11 @@ def step_question(
                 f"{n} values of {column} are {' or '.join(ends)}. Can a real one be that, or "
                 "are they mistakes?"
             )
+    if kind == "map_values":
+        pairs = list((params.get("mapping") or {}).items())[:3]
+        return f"In {column}, do {', '.join(f'{a} and {b}' for a, b in pairs)} mean the same?"
     if kind == "drop_duplicates":
         return f"{n} rows repeat another row. Was the same case entered twice?"
+    if dropped:
+        return f"{n} rows would be left out of the study. Is it right to go on without them?"
     return None

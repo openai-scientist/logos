@@ -259,7 +259,7 @@ def _run(record, version_id, output):
 
 def test_a_valid_range_the_agent_writes_is_a_finding_with_its_source(worked):
     record, cleaning = worked
-    run = _run(record, cleaning.version.id, {"low": 0, "high": 120, "outside": {"n": 3}})
+    run = _run(record, cleaning.version.id, {"low": 0, "high": 120})
     with pytest.raises(ContextRefused, match="needs its source"):
         add_range_check(
             cleaning, column="age", low=0, high=120, source={}, evidence=[run.id],
@@ -278,13 +278,14 @@ def test_a_valid_range_the_agent_writes_is_a_finding_with_its_source(worked):
     made = add_range_check(
         cleaning, column="age", low=0, high=120,
         source={"kind": "reasoning", "said": "no person is older than 120 years"},
-        evidence=[run.id], reason="3 ages above the range.", counts={"n_outside": 3},
+        evidence=[run.id], reason="3 ages above the range.",
     )  # fmt: skip
     assert made.kind == "out_of_range" and made.source == "agent" and made.status == "unknown"
     assert made.statistics["range_source"]["kind"] == "reasoning"
     assert (made.statistics["low"], made.statistics["high"]) == (0, 120)
     assert len(made.statistics["readings"]) == 3
     assert run.id in made.based_on
+    assert made.counts["n_outside"] == 3  # counted by code, not taken from the agent
     assert (cleaning.frame["age"] == 140).sum() == 3  # nothing in the data changed
     # no value outside the range: the check passed, and there is nothing to classify
     wide = add_range_check(

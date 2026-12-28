@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from logos_design import dag as causal
-from logos_design import own
+from logos_design import decide, own
 from logos_design.model import (
     Ceiling,
     Config,
@@ -68,9 +68,25 @@ def _compared(h: dict[str, Any], d: Decisions) -> list[str]:
     return [f.column for f in (*d.groups.a, *d.groups.b) if f.key() not in held]
 
 
+#: before the passage of the source that the assistant reads as a random draw
+DRAWN = "read from the source as drawn at random: "
+
+
+def drawn(asked: str) -> str:
+    """What a causal claim rests on, for a person to judge: the passage in what was asked."""
+    quote = asked.partition(DRAWN)[2]
+    return (
+        (f"What is compared was {DRAWN}{quote}. If that is right" if quote else
+         "That what is compared was drawn at random is the assistant's reading; no passage of the "
+         "source is kept with this plan. If it is right")
+        + ", a clear difference can be read as its effect, as far as the draw was kept and few "
+        "outcomes are missing."
+    )  # fmt: skip
+
+
 def claim_of(question: QuestionFacts, d: Decisions) -> str:
     """The claim a plan makes: its type's, but causal when an effect question compares the
-    groups, or the amounts, of a column its data source says was assigned at random."""
+    groups, or the amounts, of a column read as drawn at random from its data source."""
     assigned = ((question.hypothesis or {}).get("asked") or {}).get("assigned") or {}
     compared = set(_compared(question.hypothesis or {}, d))
     if question.question_type == "compare_groups" and compared and compared <= set(assigned):
@@ -97,10 +113,11 @@ _ROLE_GROUND = {
     "it is adjusted for.",
     "mediator": "The exposure can change it: adjusting would remove part of the difference you "
     "want to measure, so it is left out.",
-    "collider": "Both the exposure and the outcome change it: adjusting would open a false path, "
-    "so it is left out.",
-    "unclear": "Its place in time or cause is not known: left out of the main analysis and added "
-    "in a robustness check.",
+    "collider": "The outcome changes it: adjusting would open a false path, so it is left out.",
+    "late": "It came after the groups were set, so it cannot say why a row was in its group: left "
+    "out.",
+    "unclear": "Nobody could say whether it came before the groups, or whether they change it: "
+    "held equal, with the comparison without it beside.",
 }
 
 
@@ -355,10 +372,10 @@ def variables(
             row = VariableRow(
                 column=name,
                 use="adjust",
-                role="confounder",
+                role=roles[name],
                 timing=timing,
                 by="researcher",
-                ground=_ROLE_GROUND["confounder"],
+                ground=_ROLE_GROUND[roles[name]],
             )
         elif name in roles:
             row = VariableRow(
@@ -514,6 +531,8 @@ STRAIGHT = "straight_line"
 #: the models with the columns left out only because their timing is open; the main analysis
 #: without the columns it reads whose timing is open
 WITH_OPEN, WITHOUT_OPEN = "with_open_timing", "without_open_timing"
+#: a comparison without the columns it holds equal though the group may change them
+WITHOUT_DOUBT = "without_columns_in_doubt"
 #: the platform's own method, run beside an estimator written for the study
 PLATFORM_METHOD = "platform_method"
 #: the analyses the standard runs beside the main one, by the short title a person reads
@@ -537,18 +556,18 @@ def forks(
     sensitivity: list[str],
     data: DataFacts,
     d: Decisions,
-    used: list[str],
     s: Standard,
     adjusted: Sequence[str] = (),
     own_estimator: bool = False,
     beside: Sequence[OwnMethod] = (),
     main: Sequence[str] = (),
     left_out: Sequence[str] = (),
+    in_doubt: Sequence[str] = (),
 ) -> list[Fork]:
     """The analyses kept beside the main one. ``main``: the predictors, or the columns held
-    equal; ``left_out``: the predictors left out only because their timing is open."""
+    equal; ``left_out``: the predictors left out only because their timing is open; ``in_doubt``:
+    the columns held equal though the group may change them."""
     off = {f.id: f.reason for f in d.forks_off}
-    sides = set(d.exposed)
     found: list[Fork] = []
     if own_estimator:
         found.append(
@@ -605,22 +624,6 @@ def forks(
                 source="standard",
             )
         )
-    for x in data.limitations:
-        # a fork drops the predictors the limit is on; a limit with no such column (on the
-        # outcome, the rows or the study) names no change to run and stays a limitation
-        # comparing groups without the column that makes them is no analysis either
-        cols = [c for c in x.columns if c in used and c != data.outcome and c not in sides]
-        if not cols:
-            continue
-        found.append(
-            Fork(
-                id=f"limit:{x.id}",
-                name=f"Without {', '.join(cols)}",
-                change=f"Repeat the main analysis without {', '.join(cols)}.",
-                why=f"The data stage kept a limit on these data: {x.text}",
-                source="limitation",
-            )
-        )
     if left_out:
         found.append(
             Fork(
@@ -634,17 +637,23 @@ def forks(
             )
         )
     open_ = [c.name for c in data.columns if c.timing_open and c.name in main]
-    told = any(set(x.columns) & set(main) == set(open_) for x in data.limitations)
-    if open_ and not told and len(open_) < len(main):
+    # one that leaves nothing to hold equal is the comparison before adjustment
+    told = [set(), set(main)]
+    for key, columns, doubt in (
+        (WITHOUT_DOUBT, list(in_doubt), "Whether the group changes them is not certain"),
+        (WITHOUT_OPEN, open_, "Nobody confirmed when they are measured"),
+    ):
+        if set(columns) in told:
+            continue
+        told.append(set(columns))
         found.append(
             Fork(
-                id=WITHOUT_OPEN,
-                name=f"Without {', '.join(open_)}",
-                change=f"Repeat the main analysis without {', '.join(open_)}.",
-                why="Nobody confirmed when they are measured: whether the conclusion rests on "
-                "them is shown beside it.",
+                id=key,
+                name=f"Without {', '.join(columns)}",
+                change=f"Repeat the main analysis without {', '.join(columns)}.",
+                why=f"{doubt}: whether the conclusion rests on them is shown beside it.",
                 source="limitation",
-                check={"without": open_},
+                check={"without": columns},
             )
         )
     return [
@@ -745,6 +754,9 @@ def rivals(
                     else f"The model {check.get('arm')} is not in the matrix: add it, or say why "
                     "not."
                     if check.get("kind") == "model"
+                    else f"The data have no column {late} for its check: name one they have, "
+                    "or say why not."
+                    if late and late not in names
                     else "No check of this plan tells it apart from the hypothesis: stated as a "
                     "limit.",
                     **named,
@@ -872,7 +884,9 @@ def received(
         state = "kept" if claim == wanted else "changed"
         if (wanted, claim) == ("causal", "associational"):
             state = "limit"  # another column than the assigned one: the plan claims less
-        say("claim", f"{family} ({wanted})", state,
+        quotes = dict.fromkeys((asked.get("assigned") or {}).values())
+        source = f", {DRAWN}“{'”, “'.join(quotes)}”" if quotes else ""
+        say("claim", f"{family} ({wanted}){source}", state,
             f"{question.question_type.replace('_', ' ')} ({claim})")  # fmt: skip
     if (sign := asked.get("direction")) in _DIRECTIONS:
         plan = h.get("direction") or "none"
@@ -904,20 +918,17 @@ def received(
         else:
             say("rows", "a confirmation", "limit", "an exploration, which nobody chose")
     if words := asked.get("answered_when"):
-        given = h.get("answered_when")
-        changed = given and _words(given) != _words(words)
-        say("answered_when", words, "changed" if changed else "stated", given)
+        say("answered_when", words, "stated", h.get("answered_when"))
     if words := asked.get("population"):
         given = d.population or (h.get("population") or {}).get("text")
-        changed = given and _words(given) != _words(words)
-        say("population", words, "changed" if changed else "stated", given)
+        say("population", words, "kept" if given == words else "stated", given)
     if missed := not_applied(question, d):
         say("population", missed, "limit", "not applied: no row is left out by it")
     state, words, plan = _comparison(h, d)
     if words and (state == "changed" or asked.get("contrast")):
         say("contrast", words, state, plan)
     planned = {c.get("name") for c in h.get("confounders") or []}
-    planned |= {v.column for v in d.variables if v.before == "yes"}
+    planned |= {v.column for v in d.variables if v.before == "yes"} | set(decide.held(d))
     for name in asked.get("confounders") or []:
         if name in planned:
             say("confounder", name, "kept", "adjusted for or named")
@@ -965,25 +976,28 @@ def dag_check(
 ) -> DagCheck | None:
     """The adjustment set against the hypothesis's diagram, for a comparison of groups."""
     h = question.hypothesis or {}
-    diagram = h.get("diagram")
+    diagram = d.diagram.model_dump() if d.diagram else h.get("diagram")
     if not diagram or question.question_type != "compare_groups" or not d.exposed or not outcome:
         return None
-    exposure = (_compared(h, d) or d.exposed)[0]
+    exposure = (d.compared or d.exposed)[0]
     measured = {c.name for c in data.columns}
     named = [c["name"] for c in h.get("confounders") or []]
-    unmeasured = [c["name"] for c in h.get("confounders") or [] if not c.get("measured")]
     nodes = {n.get("name") for n in diagram.get("nodes", []) if isinstance(n, dict)}
     problems = causal.dag_problems(diagram, exposure, outcome, measured)
     warnings: list[str] = []
     if not problems:
-        problems = causal.backdoor_problems(
+        problems, hidden = causal.backdoor_problems(
             diagram,
             exposure,
             outcome,
             [c for c in adjust_for if c in nodes] or [],
             confounders=named,
-            residual=[n for n in unmeasured if n in nodes],
         )
+        if hidden:
+            warnings.append(
+                f"Not measured, so nothing here holds it equal: {', '.join(hidden)}. The "
+                "difference may come from it."
+            )
         missing = [c for c in adjust_for if c not in nodes]
         if missing:
             warnings.append(
@@ -1009,7 +1023,7 @@ def margins(
     researcher's, and the smallest effect the design detects."""
     h = question.hypothesis or {}
     out: list[Margin] = []
-    for e in h.get("prior_evidence") or []:
+    for e in [*(h.get("prior_evidence") or []), *(x.model_dump() for x in d.prior_evidence)]:
         if metric and str(e.get("metric")) != metric:
             continue
         for kind, key in (("literature_low", "low"), ("literature_high", "high")):

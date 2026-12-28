@@ -13,8 +13,7 @@
   conditions of analysis follow the Workspace's purpose: ``predict_or_test`` needs the outcome;
   ``describe`` (a population, maybe weighted) needs the unit settled and the weights checked;
   ``explore`` and ``prepare_for_others`` need the outcome's conditions only once one is declared. A
-  limitation of some columns (an unknown the researcher could not answer about them) lowers only
-  those columns, and the purpose views that hold them, to exploration (``scoped``).
+  check that did not run and a limitation of some columns are stated, and lower no level.
 - **The label** counts the unknown findings that touch the views as they are now
   (``coverage.columns_in_use``), also those made after the verification.
 - **Constraints from the roles**: a column of role ``unit`` hands on ``split_by_group``, one of role
@@ -41,6 +40,7 @@ import pandas as pd
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from logos_data.kinds import NOT_PROBLEMS, words
 from logos_data.objects import (
     CleanVersion,
     Column,
@@ -60,13 +60,13 @@ from logos_data.objects import (
     Verification,
 )
 from logos_data.phase_plan import still_carried
+from logos_data.product import HANDOFF_VERSIONS
 from logos_data.reads import current as newest
 from logos_data.reads import latest_meanings, lineage, sealing
-from logos_dataset.cleaning import CLASS_METRIC, LATE_OUTCOME, Cleaning, CleaningError
+from logos_dataset.cleaning import LATE_OUTCOME, Cleaning, CleaningError
 from logos_dataset.coverage import touches
 from logos_dataset.decisions import decisions, same_code
 from logos_dataset.dictionary import (
-    SEAL_MIXES_PERIODS,
     confirmed_roles,
     one_row_per_case,
     role_meanings,
@@ -74,15 +74,17 @@ from logos_dataset.dictionary import (
     unit_unknown,
 )
 from logos_dataset.eda import OUTCOME_LOOK
+from logos_dataset.explain import finding as explained
+from logos_dataset.explain import names
 from logos_dataset.explore import AFTER_LOOKING, Exploration
 from logos_dataset.layers import frame_sha256
 from logos_dataset.multiverse import MULTIVERSE_CAPPED
 from logos_dataset.rebuild import recipe_sha256
-from logos_dataset.seal import NOT_A_UNIT, UNITS_SPLIT, UNSEALED
+from logos_dataset.seal import NOT_A_UNIT, SEAL_MIXES_PERIODS, UNITS_SPLIT, UNSEALED, order_declared
 from logos_dataset.steps import STEP_WORDS, apply_recipe
 from logos_dataset.suite import strengths
 
-HANDOFF_VERSION = "1.3"  # 1.1: candidate_questions; 1.2: readiness.scoped; 1.3: limitations
+HANDOFF_VERSION = HANDOFF_VERSIONS[-1]
 #: The images a mining run is recorded under: the data core's methods and the harness of the
 #: agent's own mining code, under the module names they had before and after the move to
 #: ``logos_dataset`` (older Study Records keep the old ones).
@@ -169,10 +171,6 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "intake": (
         ("layer_read", "the table is read as typed values that rebuild the file"),
         ("seal_decided", "the rows kept for confirmation are decided, when the aim needs them"),
-        (
-            "order_read",
-            "a seal over rows that change along the file keeps their order, or says why",
-        ),
     ),
     "understand": (
         ("columns_read", "every column has a meaning, quoted from a source where there is one"),
@@ -215,15 +213,14 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
 INTEGRITY = ("layer_read", "verified", "critique")
 #: The criteria that say whether what the data called for was decided (``decisions``): one still
 #: open when a version is published is a limitation of it.
-DECISION_EXITS = ("order_read", "timing_read", "decided", "metric_settled")
+DECISION_EXITS = ("timing_read", "decided", "metric_settled")
 #: Why the Verify phase is not done when no verification ran on the current recipe: with a
 #: broken rebuild or step, the state of it that refuses a publication (a verification that found
 #: the version unclean is a limitation on its label).
 NOT_VERIFIED = "no verification of the current recipe yet"
 #: The conditions of a verification that are integrity: the recipe rebuilds the same table, and
-#: no step learns from the data or touches the outcome; with them, no finding judged an error is
-#: left with no step and no decision to keep it. A finding still open after the rerun is a
-#: limitation of the version, carried to the handoff.
+#: no step learns from the data or touches the outcome. A finding still open after the rerun, or
+#: judged an error and left, is a limitation of the version, carried to the handoff.
 VERIFY_INTEGRITY = ("rebuild", "steps")
 #: Why the Verify phase is not done when the verification of the current recipe found its
 #: integrity broken: with ``NOT_VERIFIED``, what refuses a publication
@@ -303,8 +300,7 @@ class LevelState(_Strict):
 
 
 class ScopedLevel(_Strict):
-    """A part of the data a limitation holds to a lower level than the rest: some columns, and the
-    purpose views that hold them."""
+    """In a document already published: the columns a limitation held to a lower level."""
 
     columns: list[str]
     views: list[str]
@@ -647,7 +643,7 @@ def answer_timing(
     """Record whether ``column`` is known before the outcome; a column known only after it is
     handed on as a forbidden predictor."""
     if column not in cleaning.frame.columns:
-        raise HandoffError(f"no column {column}")
+        raise HandoffError(cleaning.no_column(column))
     if column in cleaning.protected:
         raise HandoffError("the outcome is not asked about")
     if not reason.strip():
@@ -832,20 +828,50 @@ def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, An
     ]
 
 
-#: The limit a version carries whose checks left findings open, none of them an error left as is.
+#: The limit a version carries whose checks left findings open.
 FINDINGS_OPEN = "findings_open"
+#: The limit of a finding judged an error that no step fixed and nobody decided to keep.
+ERROR_LEFT = "error_left"
 
 
 def _only_open(checked: Verification | None) -> bool:
-    """Whether all a verification missed is bookkeeping of findings: the version rebuilds, its
-    steps hold and no error stays unfixed; some findings were not checked again, or were found
-    again after the steps. Said with the claim, that lowers no level."""
-    missed = {c["name"]: c for c in checked.conditions if not c["holds"]} if checked else {}
-    return (
-        bool(missed)
-        and set(missed) <= {"findings", "rerun"}
-        and not (missed.get("findings", {}).get("errors_unfixed"))
-    )
+    """Whether all a verification missed is bookkeeping of findings: the version rebuilds and its
+    steps hold; some findings were not checked again, were found again after the steps, or are
+    errors left as they are. Said with the claim, that lowers no level."""
+    missed = {c["name"] for c in checked.conditions if not c["holds"]} if checked else set()
+    return bool(missed) and missed <= {"findings", "rerun"}
+
+
+def errors_left(
+    cleaning: Cleaning, version: CleanVersion, *, gated: bool = False
+) -> list[dict[str, Any]]:
+    """The limitation of each finding judged an error, also after the verification, that it saw
+    neither fixed nor answered by a step it cannot check again, and that no one decided to keep:
+    the outcome's first, then those of the columns in use."""
+    checked = _verification(cleaning, version)
+    if checked is None:
+        return []
+    held = next((c for c in checked.conditions if c["name"] == "findings"), {})
+    done = {*cleaning.kept(), *held.get("fixed_ids", []), *held.get("not_rechecked", [])}
+    done |= withheld_ids(cleaning) if gated else set()
+    every, in_use = list(cleaning.record.items(Finding)), cleaning.columns_in_use(version)
+    left = [
+        f for f in cleaning.findings()
+        if f.status == "error" and f.source != "rejected" and f.kind not in NOT_PROBLEMS
+        and f.check not in CHECKS_BEHIND_THE_GATE and not lineage(f, every) & done
+    ]  # fmt: skip
+    left.sort(key=lambda f: not touches(f.columns, False, in_use))
+    left.sort(key=lambda f: cleaning.outcome not in f.columns)
+    return [
+        {
+            "id": f"{ERROR_LEFT}-{f.id}",
+            "kind": ERROR_LEFT,
+            "text": f"judged an error and left as it is in {names(f.columns) or 'the table'}: "
+            + explained(f).see,
+            "columns": list(f.columns),
+        }
+        for f in left
+    ]
 
 
 def findings_open(
@@ -856,14 +882,15 @@ def findings_open(
     if checked is None or not _only_open(checked):
         return []
     left = [x for x in _limits(cleaning, version, checked, gated)["limitations"] if x.get("note")]
-    kinds = Counter(f"{x['finding']} ({x['note']})" for x in left)
+    kinds = Counter(f"{words(x['finding'])} ({x['note']})" for x in left)
     said = ", ".join(k if n == 1 else f"{k} x{n}" for k, n in sorted(kinds.items()))
+    if not said:
+        return []
     return [
         {
             "id": f"{FINDINGS_OPEN}-{checked.id}",
             "kind": FINDINGS_OPEN,
-            "text": "the data was verified with findings left open, none of them an error left "
-            f"unfixed: {said or 'see the verification'}",
+            "text": f"left open after cleaning, so they may still affect a result: {said}",
             "columns": [],
         }
     ]
@@ -1044,7 +1071,26 @@ def carried_conditions(record: Any) -> list[str]:
 
 #: Conditions that weaken a claim without making it wrong: unmet, they are handed on as
 #: limitations a conclusion states, and lower no level.
-STATED = ("unit_known", "phase_exits_met")
+STATED = ("unit_known", "phase_exits_met", "outcome_checked", "leakage_checked")
+#: The kind of the limitation a check of the outcome that did not run is handed on as.
+CHECK_NOT_RUN = "check_not_run"
+
+
+def checks_not_run(cleaning: Cleaning, ready: dict[str, Any]) -> list[dict[str, Any]]:
+    """The limitation of each check of the outcome ``ready`` says did not run."""
+    return [
+        {
+            "id": f"{CHECK_NOT_RUN}-{c['name']}-{cleaning.head().id}",
+            "kind": CHECK_NOT_RUN,
+            "text": c["why"],
+            "columns": [],
+        }
+        for level in ready["levels"]
+        for c in level["conditions"]
+        if c["name"] in ("outcome_checked", "leakage_checked")
+        and not c["holds"]
+        and cleaning.outcome is not None
+    ]
 
 
 def readiness(
@@ -1052,7 +1098,7 @@ def readiness(
 ) -> dict[str, Any]:
     """The levels the clean version reaches, each by its conditions; those of analysis by the
     Workspace's ``purpose``. An unmet condition of ``STATED`` lowers no level, nor do findings
-    left open when none is an error left unfixed (``_only_open``)."""
+    left open (``_only_open``)."""
     checked = _verification(cleaning, version)
     stated = {*STATED, *(("verified_clean",) if _only_open(checked) else ())}
     seal = cleaning.seal
@@ -1070,13 +1116,17 @@ def readiness(
         if f.check == "leakage" and (seal is None or seal.id in f.based_on)
     ]
     checked_leakage = any(f.kind != "skipped" for f in leakage)
+    roles = roles_of(cleaning.record, cleaning.version.id)
     units_split = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
+    # only a unit someone declared lowers the level: one its values raise is told
+    declared_split = any(roles.get(c) == "unit" for x in units_split for c in x.columns)
     # nothing names the case a row is about: a case seen twice cannot be found, so it is stated
-    named = "unit" in roles_of(cleaning.record, cleaning.version.id).values() or one_row_per_case(
-        cleaning.record, cleaning.version.id
-    )
+    named = "unit" in roles.values() or one_row_per_case(cleaning.record, cleaning.version.id)
     apart = _settled_apart(cleaning)
     mixes = [x for x in cleaning.limitations() if x.kind == SEAL_MIXES_PERIODS]
+    # only a random draw over rows in a declared order lowers the level: the rest is told
+    ordered = order_declared(cleaning.record, cleaning.version.id)
+    shuffled = ordered and seal is not None and seal.method == "random"
     late = [x for x in cleaning.limitations() if x.kind == LATE_OUTCOME]
     # an exit condition still unmet from a move forward is stated with every claim
     unmet = carried_conditions(cleaning.record)
@@ -1100,12 +1150,12 @@ def readiness(
             if seal is not None
             else "the relation to the outcome was checked on every row, with no seal"
         )
-    elif seal is not None and not relation:
-        outcome_why = "the relation to the outcome was not checked again since the seal"
-    elif seal is None and cleaning.outcome is not None:
-        outcome_why = "the check of the relation to the outcome waits for the seal decision"
     else:
-        outcome_why = "the check of the relation to the outcome was skipped"
+        outcome_why = (
+            "how each column goes with the outcome was not checked"
+            + (" since rows were set aside" if seal is not None and not relation else "")
+            + ", so nothing here says which columns matter to it"
+        )
     verified = {
         "name": "verified_clean",
         "holds": bool(checked and checked.clean),
@@ -1153,7 +1203,8 @@ def readiness(
                     "why": "the leakage check ran on every column"
                     + ("" if seal is None else " after the seal")
                     if checked_leakage
-                    else "leakage is not checked: no analysis rests on columns that may leak",
+                    else "leakage was not checked, so a column that gives the answer away may "
+                    "still be among those used",
                 },
                 phases_met,
             ],
@@ -1185,12 +1236,12 @@ def readiness(
                 },
                 {
                     "name": "seal_fits_time_order",
-                    "holds": not mixes,
+                    "holds": not shuffled,
                     "why": mixes[0].text if mixes else "the seal keeps the order the data needs",
                 },
                 {
                     "name": "units_kept_together",
-                    "holds": not units_split,
+                    "holds": not declared_split,
                     "why": units_split[0].text
                     if units_split
                     else (
@@ -1218,28 +1269,7 @@ def readiness(
         still = level["reached"]
         if still:
             reached = level["level"]
-    scoped = [
-        {
-            "columns": list(x.columns),
-            "views": [v.id for v in views(cleaning, version) if set(v.columns) & set(x.columns)],
-            "level": "exploration",
-            "limitation": x.id,
-            "why": x.text,
-        }
-        for x in cleaning.limitations()
-        # how the outcome is scored is a choice of analysis, not a flaw of its values
-        if x.columns and x.kind not in (UNITS_SPLIT, CLASS_METRIC)
-    ] + [
-        {
-            "columns": x["columns"],
-            "views": [v.id for v in views(cleaning, version) if set(v.columns) & set(x["columns"])],
-            "level": "exploration",
-            "limitation": x["id"],
-            "why": x["text"],
-        }
-        for x in recipe_limitations(cleaning, version)
-    ]
-    return {"level": reached, "levels": levels, "scoped": scoped}
+    return {"level": reached, "levels": levels}
 
 
 # ---- the document -------------------------------------------------------------------------------
@@ -1369,6 +1399,26 @@ def _from_roles(cleaning: Cleaning) -> list[tuple[str, list[str], Any, list[str]
     return out
 
 
+def handed_limitations(
+    cleaning: Cleaning, version: CleanVersion, ready: dict[str, Any], gated: bool = False
+) -> list[dict[str, Any]]:
+    """Every limitation the clean version is handed on with, the errors left in it first."""
+    return (
+        errors_left(cleaning, version, gated=gated)
+        + [
+            # rows that may not be independent limit every result, whatever columns it uses
+            {"id": x.id, "kind": x.kind, "text": x.text,
+             "columns": [] if x.kind == UNITS_SPLIT else list(x.columns)}
+            for x in cleaning.limitations()
+        ]  # fmt: skip
+        + recipe_limitations(cleaning, version)
+        + timing_open(cleaning, gated=gated)
+        + checks_not_run(cleaning, ready)
+        + findings_open(cleaning, version, gated=gated)
+        + cleaning_capped(cleaning)
+    )
+
+
 def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) -> dict[str, Any]:
     """The handoff document of the clean version now, valid against ``SCHEMA``.
     ``gated``: until ``outcome_open``, the open questions are left out (their number is in the
@@ -1376,6 +1426,7 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
     version = cleaning.head()
     dv = cleaning.version
     checked = _verification(cleaning, version)
+    ready = readiness(cleaning, version, purpose, gated)
     document = {
         "schema": SCHEMA_ID,
         "schema_version": HANDOFF_VERSION,
@@ -1414,15 +1465,8 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
             }
             for v in views(cleaning, version)
         ],
-        "readiness": readiness(cleaning, version, purpose, gated),
-        "limitations": [
-            {"id": x.id, "kind": x.kind, "text": x.text, "columns": list(x.columns)}
-            for x in cleaning.limitations()
-        ]
-        + recipe_limitations(cleaning, version)
-        + timing_open(cleaning, gated=gated)
-        + findings_open(cleaning, version, gated=gated)
-        + cleaning_capped(cleaning),
+        "readiness": ready,
+        "limitations": handed_limitations(cleaning, version, ready, gated),
         "decisions": decisions(cleaning),
         "verification": None
         if checked is None
@@ -1518,7 +1562,6 @@ def _rows(
 ) -> dict[str, tuple[dict[str, dict[str, Any]], bool, dict[str, Any]]]:
     """Each phase's criteria (key -> state, reason, evidence), whether it started, and its
     counts. Every state is read from the record."""
-    from logos_data.kinds import NOT_PROBLEMS
     from logos_data.objects import Run
     from logos_dataset.context import context_of, understood
     from logos_dataset.coverage import unchecked
@@ -1619,25 +1662,6 @@ def _rows(
         held_by = {c["name"]: c for c in checked.conditions}
         # integrity holds only where its conditions ran and hold
         broken = [n for n in VERIFY_INTEGRITY if not held_by.get(n, {}).get("holds")]
-        # an error is left when the verification did not see it fixed and no one decided to keep
-        # it; a step that names it decides it only where the rerun cannot check it again (the
-        # agent's own checks): where it can, the step must have fixed it. An error judged after
-        # the verification is not seen fixed either.
-        held = held_by.get("findings", {})
-        fixed = set(held.get("fixed_ids", []))
-        unseen = set(held.get("not_rechecked", []))
-        named = {i for s in approved_steps for i in s.findings}
-        left = []
-        for f in problems:
-            ids = lineage(f, every)
-            if f.status != "error" or ids & (kept | fixed) or (ids & named and ids & unseen):
-                continue
-            twin = same_code(f, problems)
-            if twin is not None and lineage(twin, every) & kept:
-                continue
-            left.append(f.id)
-        if left:
-            broken.append(f"errors left unfixed ({', '.join(left)})")
 
     rows: dict[str, tuple[dict[str, dict[str, Any]], bool, dict[str, Any]]] = {
         "choose": (
@@ -1660,11 +1684,6 @@ def _rows(
                     else _criterion("na", "no outcome: nothing to keep aside")
                     if no_outcome
                     else _criterion("unknown", "no seal yet: every claim stays exploratory")
-                ),
-                "order_read": settled(
-                    "row_order",
-                    "the order of the rows is settled",
-                    "no column changes along the file",
                 ),
             },
             True,
@@ -1692,7 +1711,13 @@ def _rows(
                     # the sources do not say: settled as unknown, carried as a limitation
                     else _criterion("pass", "the unit cannot be established: a limitation")
                     if unit_unknown(cleaning)
-                    else _criterion("unknown", "what one row is, is not settled")
+                    else _criterion(
+                        "unknown",
+                        "; ".join(
+                            ["what one row is, is not settled"]
+                            + [x.text for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
+                        ),
+                    )
                 ),
                 "context_settled": (
                     _criterion("unknown", "no data context yet")
@@ -1834,7 +1859,7 @@ def _rows(
                         "unknown",
                         f"{len(unchecked_patterns)} patterns not checked against chance: "
                         + ", ".join(p.id for p in unchecked_patterns[:12])
-                        + " (data_correct with a run that gives p values)",
+                        + " (data_pattern with a run that gives p values)",
                         patterns=[p.id for p in unchecked_patterns],
                     )
                 ),  # fmt: skip

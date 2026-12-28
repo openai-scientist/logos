@@ -1,11 +1,11 @@
 """The integrity rules of the stage, in code. An agent proposes; these decide what stands.
 
-- **Ceiling**: the strongest claim a question may carry, from its family, lowered by what the
-  data lacks (no data, an unknown domain, a readiness of exploration). Each lowering says why. A
-  causal claim needs an ``effect`` question and either a quoted random assignment or a causal
-  diagram a person with the expertise reviewed.
-- **Look**: a hypothesis is ``after`` when the ledger holds a look at any of its columns; it is
-  computed, so it cannot be declared ``before``.
+- **Ceiling**: the strongest claim a question may carry, from its family, and none with no data.
+  An effect, a comparison or an association is causal when the source says of every column it
+  compares how it was assigned, in the passage quoted, and the assistant reads that as units drawn
+  at random. The level the data reaches is applied once, by the design stage.
+- **Look**: a hypothesis is ``after`` when the ledger holds a look at the relation it states; it
+  is computed, so it cannot be declared ``before``. Every look at one of its columns is named.
 - **Hypotheses**: at least one when the family tests something.
 - **Meaning**: a chosen question changed in what it asks needs a person's decision.
 """
@@ -16,7 +16,10 @@ from logos_data.reads import quoted
 from logos_question.data_view import DataView
 from logos_question.families import (
     CEILING,
-    HYPOTHESES,
+    EXPOSURE_ROLES,
+    NEEDS_HYPOTHESIS,
+    RANDOMISABLE,
+    compared,
     weaker,
 )
 from logos_question.objects import Decision, Hypothesis, Question
@@ -32,49 +35,41 @@ MEANING = ("text", "family", "targets", "population", "unit")
 
 
 def ceiling(
-    family: str,
-    data: DataView | None,
-    *,
-    readiness: str | None = None,
-    randomised: bool = False,
-    dag_reviewed: bool = False,
+    family: str, data: DataView | None, *, randomised: bool = False
 ) -> tuple[str, list[str]]:
     """The ceiling of a question of ``family`` and why it is not higher."""
     claim, why = CEILING[family], []
-    if readiness is None and data is not None:
-        readiness = data.readiness
-    if family == "effect":
-        if randomised or dag_reviewed:
-            claim = "causal"
-        else:
-            why.append(
-                "causal needs a random assignment quoted from the data's documents"
-            )
+    if randomised and family in RANDOMISABLE:
+        claim = "causal"
+    elif family == "effect":
+        why.append("causal needs a random assignment quoted from the data's documents")
     if data is None or data.version is None:
-        claim = _lower(claim, "explore", why, "no data version: nothing has been checked yet")
+        if (claim := weaker(lowered := claim, "explore")) != lowered:
+            why.append("no data version: nothing has been checked yet")
     elif not data.domain_known:
         # a limit of how far the answer carries, not of what these rows show: it lowers nothing
         why.append("the domain is not known: say how far beyond these rows the answer goes")
-    if readiness == "exploration":
-        claim = _lower(claim, "explore", why, "the data is ready for exploration only")
     return claim, why
 
 
 def randomised(question: Question, data: DataView | None) -> bool:
-    """Whether the question quotes, word for word, what the source says of its exposure being
-    assigned at random (``assigned``)."""
-    return data is not None and any(
-        quoted(question.assigned, passage)
-        for column in question.targets.get("exposure", [])
-        for passage in data.quotes.get(column, ())
+    """Whether the question quotes, word for word, what the source says of how each column it
+    compares was assigned (``assigned``), and the assistant reads that as units drawn at random
+    (``drawn``): a passage on one column says nothing of another. Code checks the quote; what it
+    means is a reading, and is said as one (``reading_of``)."""
+    columns = compared(question.targets)
+    return bool(question.drawn and data is not None and columns) and all(
+        any(quoted(question.assigned, passage) for passage in data.quotes.get(column, ()))
+        for column in columns
     )
 
 
-def _lower(claim: str, to: str, why: list[str], reason: str) -> str:
-    lowered = weaker(claim, to)
-    if lowered != claim:
-        why.append(reason)
-    return lowered
+def reading_of(question: Question) -> str:
+    """The reading a causal claim stands on, for the reviewer and the person to dispute."""
+    return (
+        f"the assistant reads {question.assigned!r} as saying the units were drawn at random: "
+        "the causal claim stands on that reading of the source"
+    )
 
 
 def question_problems(question: Question, data: DataView | None) -> list[str]:
@@ -91,7 +86,7 @@ def type_problems(question: Question, data: DataView | None) -> list[str]:
         if unknown := sorted(named - data.columns):
             problems.append(
                 f"these columns are not in the data version: {unknown}. Name columns it holds, or "
-                "ask Data for them with question_record_data_need"
+                "ask Data for them (question_settle, stop data_need)"
             )
     return problems
 
@@ -100,7 +95,7 @@ def ceiling_problems(question: Question, data: DataView | None) -> list[str]:
     """Where the question claims more than code allows it: above the ceiling of its family and
     data, or causal on an attribute nobody can change."""
     problems = []
-    exposure = set(question.targets.get("exposure", []))
+    exposure = set(compared(question.targets))
     if (
         data is not None
         and question.ceiling == "causal"
@@ -114,21 +109,44 @@ def ceiling_problems(question: Question, data: DataView | None) -> list[str]:
 
 
 def look_of(columns: dict[str, list[str]], data: DataView | None) -> tuple[str, list[str]]:
-    """``before`` or ``after`` for a hypothesis reading ``columns``, with the looks that make it
-    ``after``."""
+    """``before`` or ``after`` for a hypothesis reading ``columns``, with every look at any of
+    them; one at the relation itself makes it ``after`` (``_relation``)."""
     if data is None:
         return "before", []
     looked = data.looks_of({c for cols in columns.values() for c in cols})
-    return ("after" if looked else "before"), looked
+    return ("after" if _relation(columns, data) & set(looked) else "before"), looked
+
+
+def _relation(columns: dict[str, list[str]], data: DataView) -> set[str]:
+    """The looks at the relation a hypothesis states, as the design stage reads them
+    (``logos_design.ceiling``): every look reads the outcome, so one that names an exposure or a
+    predictor read them together, as did one that names no column (the whole table) or any when
+    nothing is compared. A run of code is given the whole table, whatever it names."""
+    exposed = data.sources({c for r in EXPOSURE_ROLES for c in columns.get(r, [])})
+    return {
+        k.id for k in data.looks
+        if not k.columns or not exposed or exposed & data.sources(k.columns)
+        or any(ref.startswith("run-") for ref in k.based_on)
+    }  # fmt: skip
 
 
 def labelled(hypothesis: Hypothesis, data: DataView | None) -> bool:
     """Whether the look the hypothesis was stated with agrees with the ledger. The label says what
     was looked at before the statement: a later look at its columns does not change it."""
+    looked = set(hypothesis.looked)
+    if data is None:
+        return not looked
     _, known = look_of(hypothesis.columns, data)
-    return set(hypothesis.looked) <= set(known) and hypothesis.look == (
-        "after" if hypothesis.looked else "before"
+    return looked <= set(known) and (
+        hypothesis.look == "after" or not looked & _relation(hypothesis.columns, data)
     )
+
+
+def rests_on(hypothesis: Hypothesis) -> list[str]:
+    """The ids it cites: its grounds, the cards of its theory, the run of its expected number."""
+    chain, expected = hypothesis.chain, hypothesis.test and hypothesis.test.expected
+    cited = [*hypothesis.grounds, *(chain.theory_grounds if chain else [])]
+    return list(dict.fromkeys([*cited, *([expected.run] if expected else [])]))
 
 
 def direction_of(hypothesis: Hypothesis) -> str | None:
@@ -228,11 +246,12 @@ def chain_problems(hypothesis: Hypothesis) -> list[str]:
 
 
 def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
-    """Whether ``question`` holds at least one hypothesis, the one thing its family tests."""
-    mine = [h for h in hypotheses if h.question == question.id]
-    if len(mine) < HYPOTHESES[question.family][0]:
-        return [f"a {question.family} question holds no hypothesis: propose one on {question.id}"]
-    return []
+    """What is missing when ``question`` needs a hypothesis and holds none."""
+    held = any(h.question == question.id for h in hypotheses)
+    if held or question.family not in NEEDS_HYPOTHESIS:
+        return []
+    return [f"a {question.family} question needs a hypothesis and {question.id} holds none: state "
+            "one with question_propose_hypothesis"]  # fmt: skip
 
 
 def corrected(decisions: list[Decision]) -> set[str]:

@@ -65,6 +65,7 @@ from logos_data.reads import (  # noqa: F401 - read by the stage
     current,
     date_orders_of,
     latest,
+    latest_meanings,
     lineage,
     roles_of,
 )
@@ -77,6 +78,7 @@ from logos_dataset.coverage import (
     set_aside,
     suite_checks,
 )
+from logos_dataset.facts import FACTS
 from logos_dataset.impact import (
     code_rows,
     examples,
@@ -92,13 +94,17 @@ from logos_dataset.profile import view_of
 from logos_dataset.rebuild import recipe_sha256, tier1
 from logos_dataset.seal import (
     ORDER_UNSURE,
+    UNITS_SPLIT,
     UNSEALED,
     SealGate,
     order_limitation,
+    periods_now,
     rows_digest,
     seal_mask,
     seal_of,
-    units_now,
+    unit_columns,
+    unit_limitation,
+    units_split,
 )
 from logos_dataset.steps import (
     CATALOGUE,
@@ -129,6 +135,10 @@ LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AFTER_SEEING = "proposed after seeing the outcome"
 #: The declaration that a data version has no outcome (yet): code may then run on every column.
 NO_OUTCOME = "no_outcome"
+#: The limitations of a reading nobody confirmed: the event of the outcome, the order of a date.
+EVENT_UNSURE = "event_not_confirmed"
+OUTCOME_ASSUMED = "outcome_not_confirmed"
+DATE_ORDER_ASSUMED = "date_order_not_confirmed"
 #: The kind of the limitation a decision to keep a finding's columns as they are writes.
 KEPT_AS_IS = "kept_as_is"
 #: Findings about whole rows: the columns they list say how the rows were compared.
@@ -228,6 +238,50 @@ def describe(entry: dict[str, Any]) -> str:
     return f"{entry['kind']}({', '.join(entry['columns'])}; {params})"
 
 
+def backed(meaning: ColumnMeaning) -> bool:
+    """Whether a source or a person says what the column means."""
+    by = meaning.confirmed_by
+    return meaning.sourced or (by is not None and not by.startswith("agent"))
+
+
+def said_positive(record: StudyRecord, version_id: str) -> Constraint | None:
+    """The latest declaration of the level counted as the event, on this data version."""
+    said = [c for c in record.items(Constraint)
+            if c.kind == "positive_class" and version_id in c.based_on]  # type: ignore[attr-defined]  # fmt: skip
+    return said[-1] if said else None  # type: ignore[return-value]
+
+
+def assumed(record: StudyRecord, version_id: str) -> list[Limitation]:
+    """What is read one way with no source and nobody to confirm it, as it stands now."""
+    named = [
+        c for c in record.items(Constraint)
+        if c.kind == "outcome" and version_id in c.based_on  # type: ignore[attr-defined]
+    ]  # fmt: skip
+    sure = {c.columns[0] for c in named if not c.assumed}  # type: ignore[attr-defined]
+    chosen = {c.columns[0]: c for c in named if c.columns[0] not in sure}  # type: ignore[attr-defined]
+    event = said_positive(record, version_id)
+    held = [*chosen.values(), *([] if event is None else [event])]
+    out = [
+        Limitation(
+            kind=EVENT_UNSURE if said is event else OUTCOME_ASSUMED,
+            columns=list(said.columns), based_on=[version_id, said.id],
+            text=f"nobody confirmed what {said.columns[0]} counts: {said.value} is taken as "
+            "the event"
+            if said is event
+            else f"nobody confirmed that {said.columns[0]} is the outcome of the study",
+        )
+        for said in held if said.assumed
+    ]  # fmt: skip
+    return out + [
+        Limitation(
+            kind=DATE_ORDER_ASSUMED, columns=[m.column], based_on=[version_id, m.id],
+            text=f"nobody confirmed the order of the dates of {m.column}: the "
+            f"{'day' if m.day_first else 'month'} is read first",
+        )
+        for m in latest_meanings(record, version_id).values() if m.order_assumed
+    ]  # fmt: skip
+
+
 class Cleaning:
     def __init__(
         self,
@@ -270,6 +324,9 @@ class Cleaning:
         names = [self.outcome, *declared_outcomes(self.record, self.version.id)]
         return [str(n) for n in dict.fromkeys(names) if n is not None and n in self.frame.columns]
 
+    def no_column(self, name: str) -> str:
+        return f"no column {name}; the columns are: {', '.join(map(str, self.frame.columns))}"
+
     def absent(self, columns: Sequence[str]) -> list[str]:
         """Those of ``columns`` that neither the data version has nor an approved step added. The
         steps are replayed only for a name the data version does not have."""
@@ -298,10 +355,11 @@ class Cleaning:
                 return said  # type: ignore[return-value]
         return self._append(Constraint(kind=NO_OUTCOME, based_on=[self.version.id]))  # type: ignore[return-value]
 
-    def declare_positive(self, level: str) -> Constraint:
-        """The level of the outcome counted as positive (the event of interest), as the
-        researcher or the documents name it: written as a text, never checked against the
-        outcome's cells, which would be a look at them."""
+    def declare_positive(self, level: str, assumed: bool = False) -> Constraint:
+        """The level of the outcome counted as positive (the event of interest): written as a
+        text, never checked against the outcome's cells, which would be a look at them.
+        ``assumed``: the agent's own reading, a limitation until a source or somebody says it; it
+        never takes the place of the level one of them said, which is what is returned."""
         if self.outcome is None:
             raise CleaningError(
                 "declare the outcome first: the positive class is one of its levels"
@@ -312,11 +370,15 @@ class Cleaning:
         # ``positive`` takes it only through those that come after
         said = [self.version.id, *(e["step"] for e in self.recipe() if self._recodes(e))]
         now = self._positive_said()
-        if now is not None and (now.value, now.based_on) == (level.strip(), said):  # type: ignore[attr-defined]
+        if assumed and now is not None and not now.assumed and now.columns == [self.outcome]:
+            return now
+        if now is not None and (now.value, now.based_on, now.assumed) == (
+            level.strip(), said, assumed):  # fmt: skip
             return now
         return self._append(  # type: ignore[return-value]
             Constraint(kind="positive_class", columns=[self.outcome], value=level.strip(),
-                       based_on=said, version=1 if now is None else now.version + 1)
+                       assumed=assumed, based_on=said,
+                       version=1 if now is None else now.version + 1)
         )  # fmt: skip
 
     def _recodes(self, step: Mapping[str, Any]) -> bool:
@@ -325,9 +387,7 @@ class Cleaning:
             "map_values", "normalize_text", "cast")  # fmt: skip
 
     def _positive_said(self) -> Constraint | None:
-        said = [c for c in self.record.items(Constraint)
-                if c.kind == "positive_class" and self.version.id in c.based_on]  # type: ignore[attr-defined]  # fmt: skip
-        return said[-1] if said else None  # type: ignore[return-value]
+        return said_positive(self.record, self.version.id)
 
     def positive(self, recipe: list[dict[str, Any]] | None = None) -> Any:
         """The level counted as positive as the table writes it after ``recipe`` (the approved
@@ -357,16 +417,18 @@ class Cleaning:
         same = [r for r, v in zip(raw, after, strict=True) if cell_key(v) == cell_key(said.value)]
         return cell_key(same[0]) if len(same) == 1 else None
 
-    def declare_outcome(self, column: str) -> tuple[Constraint, list[Look]]:
+    def declare_outcome(self, column: str, assumed: bool = False) -> tuple[Constraint, list[Look]]:
         """Declare ``column`` an outcome, as the check's declaration does: the outcome when none
         is declared, else one more protected column. Every run of code on this data version
         before it read a table that held the column: each becomes a look at it (every row read),
         and a limitation lowers the claim to exploration."""
         if column not in self.frame.columns:
-            raise CleaningError(f"no column {column}")
+            raise CleaningError(self.no_column(column))
         known = self.protected
         constraint = self._append(
-            Constraint(kind="outcome", columns=[column], based_on=[self.version.id])
+            Constraint(
+                kind="outcome", columns=[column], assumed=assumed, based_on=[self.version.id]
+            )
         )
         if column in known:
             return constraint, []  # type: ignore[return-value]
@@ -432,7 +494,8 @@ class Cleaning:
         for f in latest(own):
             if finding_id in lineage(f, own):
                 return f
-        raise CleaningError(f"no finding {finding_id}")
+        held = ", ".join(f.id for f in latest(own) if f.kind not in ("clear", "skipped"))
+        raise CleaningError(f"no finding {finding_id}; the findings are: {held or 'none'}")
 
     def classify(self, finding_id: str, status: Status, reason: str, by: str) -> Finding:
         """A new version of the finding with ``status`` (error, signal or unknown) and why."""
@@ -441,7 +504,7 @@ class Cleaning:
             raise CleaningError("this finding was rejected")
         return self._append(_next(old, status=status, reason=f"{by}: {reason}"))  # type: ignore[return-value]
 
-    def _evidence(self, evidence_id: str) -> Evidence | Run | Finding:
+    def check_evidence(self, evidence_id: str) -> Evidence | Run | Finding:
         """An object that backs a finding of the agent or a rejection, on this data version: an
         ``Evidence``, a ``Run`` that ended ``ok``, or a finding of the library not rejected."""
         for item in self.record.items(Evidence):
@@ -486,7 +549,7 @@ class Cleaning:
     def _evidences(self, ids: list[str]) -> list[Evidence | Run | Finding]:
         if not ids:
             raise CleaningError("this needs evidence: a run of code or a finding of the library")
-        return [self._evidence(i) for i in ids]
+        return [self.check_evidence(i) for i in ids]
 
     def attempts(self) -> dict[str, int]:
         """The runs of code and the looks at the outcome the record holds so far."""
@@ -575,18 +638,20 @@ class Cleaning:
         reads_outcome: bool = False,
         reason: str | None = None,
         covers: str | None = None,
+        measured: dict[str, int] | None = None,
     ) -> Finding:
         """A finding of the agent, backed by evidence on this data version (an ``Evidence``, a
         run that ended ok or a finding of the library). A number it states (``counts``,
         ``statistics``, ``reason``) that the evidence does not give is warned about. ``covers``:
-        the kind of error of the coverage card its check looked for (``ERROR_KINDS``)."""
+        the kind of error of the coverage card its check looked for (``ERROR_KINDS``).
+        ``measured``: counts code made itself."""
         if covers is not None and covers not in ERROR_KINDS:
             raise CleaningError(f"no kind of error {covers}: one of {', '.join(ERROR_KINDS)}")
         ids = [evidence_id] if isinstance(evidence_id, str) else list(evidence_id)
-        evidence = self._evidences(ids)
+        evidence = self._evidences(ids) if ids or measured is None else []
         absent = self.absent(columns)
         if absent:
-            raise CleaningError(f"no column {absent[0]}")
+            raise CleaningError(self.no_column(absent[0]))
         strange = _numbers_of(reason, evidence)
         stated = {**(counts or {}), **(statistics or {})}
         strange += [
@@ -600,7 +665,7 @@ class Cleaning:
             kind=kind,
             params={COVERS: covers} if covers else {},
             columns=columns,
-            counts=counts or {},
+            counts={**(counts or {}), **(measured or {})},
             statistics=statistics or {},
             source="agent",
             reads_outcome=reads_outcome or any(self.reads_outcome(e.id) for e in evidence),
@@ -620,7 +685,7 @@ class Cleaning:
         decides, if any."""
         absent = [c for c in columns or [] if c not in self.frame.columns]
         if absent:
-            raise CleaningError(f"no column {absent[0]}")
+            raise CleaningError(self.no_column(absent[0]))
         based_on = [self.version.id, *([about] if about else [])]
         return self._append(  # type: ignore[return-value]
             Limitation(kind=kind, text=text, columns=list(columns or []), based_on=based_on)
@@ -653,7 +718,8 @@ class Cleaning:
         )  # fmt: skip
 
     def limitations(self) -> list[Limitation]:
-        """The limitations of this data version as they hold now (``seal.units_now``)."""
+        """The limitations of this data version as they hold now: the split of units
+        under the id first recorded, as a role settled after the seal changes what it limits."""
         own = [
             item  # type: ignore[misc]
             for item in self.record.items(Limitation)
@@ -661,13 +727,29 @@ class Cleaning:
         ]
         # how the outcome is scored is one choice: a later one takes the place of the earlier
         scored = [x.id for x in own if x.kind == CLASS_METRIC]
-        own = [x for x in own if x.id not in scored[:-1]]
+        own = [*(x for x in own if x.id not in scored[:-1]), *assumed(self.record, self.version.id)]
         if any(x.kind == ORDER_UNSURE for x in own):  # as the seal and the meaning stand now
             seal, said = self.seal, date_orders_of(self.record, self.version.id)
             day = said.get(seal.columns[0]) if seal and seal.columns else None
             now = seal and order_limitation(self.frame, seal, day, self.version)
             own = [*(x for x in own if x.kind != ORDER_UNSURE), *([now] if now else [])]
-        return units_now(own, self.findings(), roles_of(self.record, self.version.id))
+        own = periods_now(own, self.record, self.version.id, self.seal)
+        split, first = self._units_split(), [x.id for x in own if x.kind == UNITS_SPLIT]
+        if split and first:
+            split = split.model_copy(update={"id": first[-1]})
+        return [*(x for x in own if x.kind != UNITS_SPLIT), *([split] if split else [])]
+
+    def _units_split(self) -> Limitation | None:
+        if (seal := self.seal) is None:
+            return None
+        roles = roles_of(self.record, self.version.id)
+        columns = unit_columns(self.findings(), roles)
+        split = FACTS.of(
+            "units_split",
+            (self.version.tier1_sha256, seal.id, tuple(columns)),
+            lambda: units_split(self.frame, seal, columns),
+        )
+        return unit_limitation(seal, split, self.version, roles)
 
     def find_label_issues(self) -> LabelIssues:
         """Confident learning on the exploration rows (raises ``NotSealed`` before a seal); the
@@ -731,7 +813,8 @@ class Cleaning:
         for s in self._steps:
             if s.id == step_id:
                 return s
-        raise CleaningError(f"no step {step_id}")
+        held = ", ".join(f"{s.id} ({s.kind}, {s.state})" for s in self._steps)
+        raise CleaningError(f"no step {step_id}; the steps are: {held or 'none'}")
 
     def _put(self, step: Step) -> Step:
         """``step`` in the place of the step of the same id, or after the others."""
@@ -933,7 +1016,8 @@ class Cleaning:
     ) -> tuple[list[str], list[str]]:
         """The objects of the record a step cites as the evidence that its treatment is right,
         and those that are no evidence of it since they read the outcome (``outcome_free``):
-        cleaning is never chosen by the outcome."""
+        cleaning is never chosen by the outcome. A column's meaning is evidence once a source or a
+        person says it: the agent's own reading backs nothing."""
         known = {item.id for kind in EVIDENCE_KINDS for item in self.record.items(kind)}
         # the names the agent is shown them by: a document's sha256, a column with a meaning
         named = {d.sha256: d.id for d in self.record.items(Document)}  # type: ignore[attr-defined]
@@ -944,9 +1028,10 @@ class Cleaning:
             raise CleaningError(
                 f"{missing[0]} is no object of the record that can be evidence: cite a column "
                 "meaning, a document or its extract, a run or a finding; the researcher's answer "
-                "once data_propose_meaning keeps it as what the column means"
+                "once data_describe_columns keeps it as what the column means"
             )
-        refs = list(dict.fromkeys(refs))
+        guessed = {m.id for m in self.record.items(ColumnMeaning) if not backed(m)}  # type: ignore[arg-type]
+        refs = [r for r in dict.fromkeys(refs) if r not in guessed]
         seen = [r for r in refs if outcome_free and self.reads_outcome(r)]
         return [r for r in refs if r not in seen], seen
 

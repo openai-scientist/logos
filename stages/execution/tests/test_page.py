@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from logos_design.own import MIXED_UP
+
 from logos_execution.page import first_page
+from logos_execution.report import _limitations
 
 SEALED = {"part": "sealed", "estimate": 0.064, "low": 0.052, "high": 0.075, "level": "confirmation"}
 
@@ -59,16 +62,22 @@ def test_groups_assigned_at_random_are_not_said_to_have_no_draw():
     )[0]
     drawn = {**design, "estimand": {**design["estimand"], "claim": "causal"}}
     text, _ = first_page({**contents, "designs": [drawn]})
-    assert "assigned at random" in text and "association" not in text
+    assert "is the assistant's reading" in text and "association" not in text
+    asked = "effect (causal), read from the source as drawn at random: “by lot”"
+    drawn["received"] = [{"kind": "claim", "asked": asked}]
+    text, _ = first_page({**contents, "designs": [drawn]})
+    assert "read from the source as drawn at random: “by lot”. If that is right" in text
 
 
-def test_a_final_check_that_contradicts_the_first_look_or_is_too_narrow_says_so():
+def test_a_final_check_that_does_not_meet_the_first_look_says_so():
     first = {"part": "development", "estimate": -0.017, "low": -0.038, "high": 0.004}
     text, _ = first_page(_contents(first, SEALED))
-    assert "The two looks disagree" in text and "1,821 against 7,284" in text
+    assert "The two looks disagree" in text
     near = {"part": "development", "estimate": 0.06, "low": 0.055, "high": 0.065}
     text, _ = first_page(_contents(near, SEALED))
-    assert "disagree" not in text and "narrower" not in text
+    assert "disagree" not in text and "contradict" not in text
+    assert "The first look, at 7,284 rows, gave 6 percentage points higher" in text
+    assert "this final check, at 1,821 rows, 6.4 percentage points higher" in text
 
 
 def test_a_unit_is_printed_only_when_it_was_recorded():
@@ -84,7 +93,7 @@ def test_a_study_whose_runs_gave_no_number_still_ends_with_an_answer_and_why():
         "answer": "not_answerable", "results": [], "level": "exploration", "part": None,
         "why_no_result": "The run stopped: timeout.",
     }))  # fmt: skip
-    assert "No number came out" in text and "timeout" in text and not files
+    assert "**The run stopped: timeout.**" in text and not files
 
 
 def test_a_final_check_with_no_number_is_said_beside_the_first_look():
@@ -148,7 +157,7 @@ def _tiny(**more):
          **more}  # fmt: skip
     found = _contents(r, answer={"level": "exploration", "part": "development"})
     found["designs"][0] |= {
-        "level": "exploration", "diagnosis": {"adequate": False, "power_at_sesoi": 0.1},
+        "level": "exploration", "diagnosis": {"power_at_sesoi": 0.1},
         "adjust_for": ["age"],
     }  # fmt: skip
     return found
@@ -156,12 +165,24 @@ def _tiny(**more):
 
 def test_a_number_from_few_rows_is_read_with_the_plans_own_chance_beside_it():
     text, _ = first_page(_tiny())
-    warned = text.index("Do not act on this number alone")
-    assert text.index("35.6 percentage points") < warned < text.index("The hypothesis said")
-    assert "a chance of about 10%" in text and "3.5 times too large" in text
-    # a clear answer keeps its strength, whatever the plan feared
+    said = text.index("about 10% by the plan, about 11% by the spread of this result")
+    assert text.index("## How sure this is") < said < text.index("## What was changed")
+    assert "3.5 times its size" in text
+    # no cut-off: a good chance is told too, and nothing where the range settles the size
+    good = _tiny(sensitivity={"power": 0.87, "exaggeration": 1.08})
+    good["designs"][0]["diagnosis"] = {"power_at_sesoi": 0.95}
+    assert "about 95% by the plan, about 87% by" in first_page(good)[0]
     text, _ = first_page(_tiny(low=0.08, high=0.605))
-    assert "Do not act on this number alone" not in text
+    assert "The chance these rows had" not in text
+
+
+def test_what_an_own_model_scored_on_mixed_up_outcomes_stands_before_the_number():
+    told = f"{MIXED_UP} on them “Trees” (C2) scored 0.95 where guessing gives 0.10."
+    found = _tiny()
+    found["limitations"] = [{"source": "plan", "text": told}]
+    text, _ = first_page(found)
+    assert text.index("## What was found") < text.index(told) < text.index("35.6")
+    assert text.count("mixed up") == 1
 
 
 def test_a_final_check_that_settles_nothing_gives_the_first_look_and_is_not_no_difference():
@@ -169,10 +190,9 @@ def test_a_final_check_that_settles_nothing_gives_the_first_look_and_is_not_no_d
     last = SEALED | {"estimate": 0.129, "low": -0.05, "high": 0.309}
     found = _contents(first, last, answer={"answer": "inconclusive"})
     found["designs"][0] |= {"level": "confirmation", "ceiling": {"basis": "sealed_part"},
-                            "diagnosis": {"adequate": False, "power_at_sesoi": 0.08}}  # fmt: skip
+                            "diagnosis": {"power_at_sesoi": 0.08}}  # fmt: skip
     text, _ = first_page(found)
     assert "The first look, at 7,284 rows, gave 16.9 percentage points higher (7.9 higher" in text
-    assert "only 1,821 rows, so its range is wider" in text
     assert "Not settled does not mean there is no difference" in text
 
 
@@ -185,6 +205,38 @@ def test_a_limit_of_a_column_the_answer_does_not_use_takes_no_place():
     ]
     text, _ = first_page(found)
     assert "as known before the outcome: age\n" in text and "ow number" not in text
+
+
+def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_printed():
+    found = _contents(SEALED)
+    found["designs"][0]["rivals"] = [{"statement": f"Rival {i}."} for i in range(4)]
+    found["limitations"] = [
+        {"source": "plan", "text": "Known weakness: the wards differ."},
+        {"source": "plan", "text": "Not reviewed independently: no model was available."},
+        *({"source": "data", "columns": ["age"], "text": f"Age limit {i}."} for i in range(4)),
+        {"source": "data", "columns": ["row_number"], "text": "Row numbers."},
+        *({"source": "review", "model": "m", "on": "H1", "text": f"Doubt {i}."} for i in range(5)),
+    ]
+    rounds = ([{"on": "H1", "text": f"Doubt {i}.", "taken_up_by": []} for i in at]
+              for at in ((0, 1), (2, 3, 4)))  # fmt: skip
+    found["reviews"] = [{"state": "done", "model": "m", "points": p} for p in rounds]
+    said = first_page(found)[0].split("## What could change this answer")[1].split("##")[0]
+    limits, opinion = said.split("In the independent reviewer's opinion")
+    assert all(f"- H1: Doubt {i}." in opinion for i in (2, 3, 4)) and "Doubt 1" not in said
+    assert all(f"- Rival {i}." in limits for i in range(4))
+    assert all(f"- Age limit {i}." in limits for i in range(4))
+    assert "- Not reviewed independently" in limits
+    # the plan's, the rows' and the two points of the earlier review: each is in the appendix
+    assert "- 4 more: see Limitations in the appendix" in limits
+    appendix = "\n".join(_limitations(found))
+    assert "wards differ." in appendix and "Row numbers." in appendix
+    assert "From an earlier review. An independent reviewer (m) noted, on H1: Doubt 1." in appendix
+
+
+def test_a_number_computed_twice_one_way_is_not_said_to_be_checked_another_way():
+    found = _contents(SEALED)
+    found["coverage"]["runs"][1]["recount"] = {"state": "match", "interval": True}
+    assert "No analysis made another way has checked this number." in first_page(found)[0]
 
 
 def test_a_check_that_waits_for_the_final_look_is_not_told_as_one_that_failed():
@@ -205,7 +257,7 @@ def test_rows_that_repeat_the_same_cases_are_counted_as_cases():
     found = _contents({"part": "development"}, last)
     for run in found["coverage"]["runs"]:
         run["flow"] = [{"step": "outcome_missing", "rows": 125, "dropped": 7}]
-    assert "38 separate cases stand behind this number" in first_page(found)[0]
+    assert "38 separate cases (or stretches of time) stand" in first_page(found)[0]
     found["results"][1]["units"] = 125
     assert "separate cases" not in first_page(found)[0]
 
@@ -215,6 +267,15 @@ def test_the_page_says_first_that_the_weights_of_the_data_are_not_in_the_number(
     found["designs"][0]["drawing"] = "The data say how the rows were drawn (the weight w)."
     text, _ = first_page(found)
     assert text.index("weights of the data are not in this number") < text.index("6.4 percentage")
+
+
+def test_a_plan_that_weighs_rows_says_when_nothing_saw_the_weights_used():
+    found = _contents(SEALED)
+    found["data"]["constraints"] = [{"kind": "weights", "columns": ["w"]}]
+    said = "weights of the data were not seen to be used"
+    assert said in first_page(found)[0]
+    found["coverage"]["runs"][1]["recount"] = {"state": "match", "interval": True}
+    assert said not in first_page(found)[0]
 
 
 def test_a_wave_is_not_read_as_no_relation():
@@ -252,14 +313,26 @@ def test_a_final_check_brought_down_says_why_and_is_not_called_a_first_look():
                     {**check, "analysis": "f2", "name": "Fewer rows", "high": 0.2}]}  # fmt: skip
     main = SEALED | {"conclusion": "better_size_unclear"}
     text, _ = first_page(_contents(main, beside=beside, answer={
-        "level": "exploration", "reasons": ["1 of the 2 analyses planned beside it contradict it."],
+        "level": "exploration", "reasons": ["A second computation gave another answer."],
     }))  # fmt: skip
-    opening = text.split("## How sure")[0]
-    assert "This answer is not steady.** 1 of the 2 planned checks" in opening
+    opening = text.split("## What was found")[1].strip()  # said before the number
+    assert opening.startswith("**A planned check gives another answer.**")
+    assert opening.index("By category: 0 percentage points higher (3 lower to 3 higher)") < (
+        opening.index("6.4 percentage points higher")
+    )
+    assert "Fewer rows" not in opening.split("**The share")[0]
+    assert "- **Differs:** Fewer rows" in text and "planned checks lead to" not in text
+    # every check against a confirmed answer: its level stays, and the warning still comes first
+    all_against = _contents(main, beside={"d": [beside["d"][0]]})
+    assert all_against["answers"][0]["level"] == "confirmation"
+    confirmed = first_page(all_against)[0]
+    opening = confirmed.split("## What was found")[1].strip()
+    assert opening.startswith("**A planned check gives another answer.**")
+    assert "This is a final check" in confirmed
     same = {"d": [{**check, "analysis": "f1", "name": "By category", "holds": True}]}
-    assert "not steady" not in first_page(_contents(main, beside=same))[0]
+    assert "another answer" not in first_page(_contents(main, beside=same))[0]
     sure = text.split("## How sure")[1]
-    assert "1 of the 2 analyses planned beside it contradict it." in sure
+    assert "A second computation gave another answer." in sure
     assert "first look" not in sure and "were not opened" not in sure
 
 
@@ -273,7 +346,16 @@ def test_what_removes_the_difference_is_named_beside_the_number():
     changed = "Repeat the main analysis with carat added to the adjustment."
     found["designs"][0]["forks"] = [{"id": "rival:2", "change": changed}]
     text, _ = first_page(found)
-    assert f"What they changed: {changed}" in text.split("## How sure")[0]
+    found["designs"][0]["forks"][0]["check"] = {"adjust_for": "carat"}
+    found["designs"][0]["rivals"] = [{"statement": "Unlike wards."}, {"statement": "The weight."}]
+    found["data"]["dictionary"].append({"column": "carat", "meaning": "Diamond weight."})
+    text, _ = first_page(found)
+    opening = text.split("## How sure")[0]
+    assert "- **With carat (Diamond weight) also held equal: 0 percentage points" in opening
+    assert "It tests this: “The weight.”" in opening and "Rival 2" not in text
+    # the rival a check answers is not repeated, the one nothing answers is printed
+    doubts = text.split("## What could change this answer")[1]
+    assert "- Unlike wards." in doubts and "The weight." not in doubts
 
 
 def test_a_conclusion_stands_beside_what_the_results_say():
@@ -306,3 +388,23 @@ def test_a_result_nobody_computed_again_says_so():
            "recount": {"state": "unproven", "why": "a model's scores are not computed again"}}
     text, _ = first_page(_contents(SEALED, coverage={"runs": [run]}))
     assert "does not compute this result a second time: a model's scores" in text
+
+
+def test_what_the_kept_papers_said_is_on_the_page_whoever_wrote_the_draft():
+    paper = {"label": "paper 1", "title": "Wards in 2019", "kept": True, "quote": "Fewer died.",
+             "quote_checked": True}  # fmt: skip
+    left_out = {**paper, "label": "paper 2", "title": "Another subject", "kept": False}
+    found = _contents(SEALED)
+    against = {**paper, "label": "paper 3", "title": "Wards in 2021", "stance": "against",
+               "quote": "Made up.", "quote_checked": False}  # fmt: skip
+    found["question"]["papers"] = [paper] * 6 + [left_out, against]
+    text, _ = first_page(found)
+    assert "Wards in 2019. On the expected answer: not said. “Fewer died.”" in text
+    assert "Another subject" not in text
+    assert "Wards in 2021. On the expected answer: against." in text and "Made up" not in text
+    found["question"]["papers"] = [paper]
+    assert "nobody said whether this result agrees" in text
+    beside = {**paper, "paper": "paper 1", "relation": "differs", "why": "Its wards were small."}
+    text, _ = first_page({**found, "literature": [beside]})
+    assert "This result beside it: differs. Its wards were small." in text
+    assert "nobody said whether" not in text and text.count("Wards in 2019") == 1

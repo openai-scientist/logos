@@ -25,7 +25,7 @@ from management.core.errors import APIError
 from management.workspace import objects, report
 from management.workspace.continuity import deliver
 from management.workspace.execution import results, service
-from management.workspace.execution.analyse import analyse, sealed_looks_left
+from management.workspace.execution.analyse import analyse, sealed_looks
 from management.workspace.execution.service import DRAFTED, REQUEST
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
@@ -151,22 +151,17 @@ def execution_toolkit(context) -> list[ToolSpec]:
     def _actor() -> Actor:
         return Actor("agent", context.user_id, f"{context.role}:{context.model}")
 
+    async def _seen(state: service.State) -> None:
+        await service.results_seen(context.app_state, context.workspace_id, state,
+                                   "execution_read", _actor())  # fmt: skip
+
     async def _state() -> tuple[Workspace, service.State]:
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             return workspace, await service.state_of(db, workspace)
 
-    @tool(
-        reads_outcome=False,
-        changes_data=False,
-        decision=False,
-        current=True,
-        title="See how far the runs are",
-    )
-    async def execution_status() -> Result:
-        """The family handed on (its hypotheses, levels and rules), each run with its state, its
-        code check and any failure, the seal, the deviations, whether the family was read, the
-        conclusions written, the package, and the next step."""
+    async def status() -> Result:
+        """The family, its runs and whose step is next."""
         _, state = await _state()
         f = state.family
         if f is None:
@@ -185,8 +180,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
         runs += [{"design": d, "part": p, "state": "interrupted"} for d, p in state.interrupted]
         warnings = state.seal_warnings()
         if any(w["from_scores"] for w in warnings):
-            await service.results_seen(context.app_state, context.workspace_id, state,
-                                       "execution_status", _actor())  # fmt: skip
+            await _seen(state)
         return _result({
             "family": {
                 "key": f.key, "combine": f.combine,
@@ -219,7 +213,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
             "analyses": [{k: a.get(k) for k in ("seq", "design", "part", "fork", "purpose",
                           "failure", "reproduced")} for a in state.analyses],
             "read": state.reading is not None,
-            "sealed_looks_left": {d: sealed_looks_left(state, d) for d in f.confirms},
+            "sealed_looks_beside_the_plan": {d: sealed_looks(state, d) for d in f.confirms},
             "open_points": state.open_points(),
             "requests": state.requests,
             "conclusions": sorted(state.conclusions),
@@ -228,17 +222,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
             "next": _next(state),
         })  # fmt: skip
 
-    @tool(
-        reads_outcome=False, changes_data=False, decision=False,
-        title="Read the study",
-    )  # fmt: skip
-    async def execution_study(part: str = "", name: str = "") -> Result:
-        """What the four Workspaces hold on this study, as the research package will. Empty: the
-        question, its hypotheses, the papers and gaps it rests on, every limitation, and what
-        the plan promised and is not there yet. ``part``: one part in full (question, data,
-        designs, results, figures, tables, promises, explorations, literature, limitations).
-        ``name``: only what it names in the study or in ``part``: a paper ("paper 2", with the
-        passage quoted from it), a gap, a figure, a design."""
+    async def study(part: str, name: str) -> Result:
+        """What the four Workspaces hold, as the research package will."""
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             state = await service.state_of(db, workspace)
@@ -246,12 +231,13 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 raise Refused("no family yet: the researcher accepts a link from the design")
             found = await service.contents_of(db, workspace, state, "Research package (draft)")
         if part and part not in found:
-            raise Refused(f"no part {part}: {', '.join(_overview(found)['parts'])}")
+            held = ", ".join(_overview(found)["parts"])
+            raise Refused(f"no part {part}: study, reading, overview, {held}")
         shown = found[part] if part else found
         if name:
             shown = _named(shown, name.strip())
             if not shown:
-                raise Refused(f"nothing named {name}: call it without a name to see the labels")
+                raise Refused(f"nothing named {name}: read it without a name to see the labels")
         elif not part:
             shown = _overview(found)
         if part == "designs" and not name and isinstance(shown, list):
@@ -267,22 +253,11 @@ def execution_toolkit(context) -> list[ToolSpec]:
             seen = bool(name) and any(service.shows_results(p, _named(found.get(p), name.strip()))
                                       for p in service.RESULT_PARTS)  # fmt: skip
         if seen:
-            await service.results_seen(context.app_state, context.workspace_id, state,
-                                       "execution_study", _actor())  # fmt: skip
+            await _seen(state)
         return _result(shown)
 
-    @tool(
-        reads_outcome=False, changes_data=False, decision=False,
-        title="Read a result",
-    )  # fmt: skip
-    async def execution_reading(key: str = "") -> Result:
-        """The family's reading once it is read: for each result (or the one ``key`` names), its
-        level and why, the rule it was read by, the estimate and its interval, each test's
-        p-value before and after the family's adjustment, the conclusion, and the sensitivity at
-        the margin. ``answers`` says, for each hypothesis, which of five answers the study
-        gives (yes, more_unclear_size, no, inconclusive, not_answerable), why an open one is
-        open, and the draft of its second round. Before the reading: the frozen results of the
-        runs, not yet concluded."""
+    async def reading(key: str) -> Result:
+        """The family's reading, or the frozen results before it."""
         _, state = await _state()
         f = state.family
         if f is None:
@@ -298,8 +273,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 for (d, p), body in state.done.items() if "result" in body
             }  # fmt: skip
             if any(frozen.values()):
-                await service.results_seen(context.app_state, context.workspace_id, state,
-                                           "execution_reading", _actor())  # fmt: skip
+                await _seen(state)
             first = service.lead(state)
             return _result({"read": False, "frozen": frozen,
                             # by the locked rules on the development rows: exploration
@@ -312,7 +286,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
         if key:
             readings = [r for r in readings if r["key"] == key or r["key"].endswith(key)]
             if not readings:
-                raise Refused(f"no result {key}: call it without a key to list them")
+                held = ", ".join(r["key"] for r in state.reading["readings"])
+                raise Refused(f"no result {key}: one of {held}")
         rules = {d: p.analysis.rule.said() for d, p in f.protocols.items()}
         return _result({
             "read": True,
@@ -320,6 +295,47 @@ def execution_toolkit(context) -> list[ToolSpec]:
             "readings": [{**r, "rule": rules.get(r["design"])} for r in readings],
             "not_computed": state.reading.get("not_computed", []),
         })  # fmt: skip
+
+    async def overview() -> dict[str, Any] | None:
+        from management.workspace.execution.reading import gathered
+        from management.workspace.execution.results import from_runs
+
+        workspace, state = await _state()
+        made = (await gathered(context.app_state, workspace, _actor()))["overview"]
+        if from_runs(made):
+            await _seen(state)
+        return made
+
+    @tool(
+        reads_outcome=True, changes_data=False, decision=False, current=True,
+        title="Read the study and its results",
+    )  # fmt: skip
+    async def execution_read(part: str = "", name: str = "") -> Result:
+        """Read where the work stands and what it holds. ``part``:
+
+        - empty: the family handed on (hypotheses, levels, rules, and in ``reads`` the columns
+          and config ids of each design), each run with its code check and any failure, the seal,
+          the deviations, your analyses and requests, the review's open points, the next step;
+        - ``study``: the question, its hypotheses, the papers and gaps it rests on, every
+          limitation, what the plan promised and is not there yet, and the names of the other
+          parts, each read in full by its name (data, designs, figures, explorations ...);
+        - ``reading``: each result with its level and why, its rule, its interval, its p-values
+          before and after the family's adjustment, and in ``answers`` the answer to each
+          hypothesis (yes, more_unclear_size, no, inconclusive, not_answerable), why an open one
+          is open and the draft of its second round. Before the family is read: the frozen
+          results, not yet concluded;
+        - ``overview``: what the study adds up to, to write its report from.
+
+        ``name``: only what it names there: a paper ("paper 2", with the passage quoted from it),
+        a gap, a figure, a design, a result's key, an analysis of the overview."""
+        name = name.strip()
+        if part == "overview":
+            return report.told(await overview(), name, results.SECTIONS)
+        if part == "reading":
+            return await reading(name)
+        if not part and not name:
+            return await status()
+        return await study("" if part == "study" else part, name)
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False,
@@ -349,7 +365,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
             raise Refused(error.message) from error
         if not started:
             return _result({"started": [], "note": "Nothing to run again: every run has its "
-                            "result or is still running (execution_status)."})  # fmt: skip
+                            "result or is still running (execution_read)."})  # fmt: skip
         return _result({"started": started,
                         "note": "You are asked again when they end: do not wait."})  # fmt: skip
 
@@ -385,10 +401,11 @@ def execution_toolkit(context) -> list[ToolSpec]:
     async def execution_propose_deviation(
         design: str, what: str, reason: str, changes_test: bool
     ) -> Result:
-        """Record a change from a design's locked plan once the researcher approves it: what
-        changes, the reason (printed in the package), and whether it changes a test. Whether a
-        result had been seen is read from the record; a change of a test after a result lowers
-        that design to a lead."""
+        """Record a change from a design's locked plan once the researcher approves it. Look into it
+        first and propose the one change you would make. ``what``: the change, in their words.
+        ``reason`` (printed in the package): why you advise it, what it costs, what you are not
+        sure of, and what happens if they leave the plan as it is. ``changes_test``: whether it
+        changes a test; after a result was seen, that lowers the design to a lead."""
         workspace, _ = await _state()
         try:
             found = await service.add_deviation(
@@ -404,14 +421,19 @@ def execution_toolkit(context) -> list[ToolSpec]:
         title="Analyse: {purpose}",
     )  # fmt: skip
     async def execution_analyse(
-        design: str, part: str, purpose: str, code: str, fork: str = "", answers: str = ""
+        design: str,
+        part: str,
+        purpose: str,
+        code: str,
+        fork: str = "",
+        answers: list[str] | None = None,
     ) -> Result:
         """Run your own Python analysis beside the locked one, in the sandbox (network off): a
         fork of the plan that code does not run (name it in ``fork``), a check of a review's
-        point (its id in ``answers``), or whatever would change how the result is understood.
+        point (its ids in ``answers``), or whatever would change how the result is understood.
         ``part``: development, as often as you like; or sealed, once the family is read and
-        only for a design that confirms there: the forks, and a few looks beside them
-        (``sealed_looks_left``). The code starts as in a
+        only for a design that confirms there. A look beside the forks explores: each is counted
+        (``sealed_looks_beside_the_plan``) and told. The code starts as in a
         notebook, with these ready: ``np``, ``pd``,
         ``table`` (the rows, the development rows first), ``plan`` (the locked plan:
         ``plan["features"]``, ``plan["outcome"]``), ``y`` (the outcome, 1 for the positive
@@ -442,8 +464,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
         ``predictions(config_id, without=["a", "b"])`` of both arms with the plan's metric
         (scikit-learn is there), and save their difference with a bootstrap interval.
 
-        execution_status gives each design's columns and config ids (``reads``). What the code
-        prints comes back as ``output``: look first when you need to. An analysis that gave no
+        What the code prints comes back as ``output``: look first when you need to. An analysis
+        that gave no
         result is not done: correct the code and run it again. Only aggregates over enough rows
         leave. It runs twice in fresh sandboxes; the record says whether the numbers were the
         same. Its result is exploration: it never changes a conclusion."""
@@ -451,7 +473,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
         try:
             done = await analyse(
                 context.app_state, workspace, design=design, part=part, purpose=purpose,
-                code=code, fork=fork or None, answers=answers or None, user_id=context.user_id,
+                code=code, fork=fork or None, answers=answers, user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",
             )  # fmt: skip
         except APIError as error:
@@ -485,23 +507,24 @@ def execution_toolkit(context) -> list[ToolSpec]:
         papers: list[AgainstPaper] | None = None,
         answers: list[str] | None = None,
     ) -> Result:
-        """Draft the conclusion of one hypothesis for the researcher, once the family is read:
+        """Draft the conclusion of one hypothesis for the researcher, on the results there are:
         what was found and how sure it is, what could explain it or break it, what it adds to
         what was known, and what would settle the rest. Every result of the
         hypothesis is shown beside it by the platform: do not list them. ``papers``: how the
         result stands beside papers the question kept; only one whose quoted passage was
         checked can agree or differ. ``answers``: the ids of the review's points this draft
-        takes up. A new draft replaces the one before. It waits for the researcher, who
+        takes up. A draft after the review carries its corrections. A new draft replaces the one
+        before. It waits for the researcher, who
         rewrites it in their own words or not; it is never their conclusion."""
         workspace, state = await _state()
-        if state.reading is None:
-            raise Refused("the family is not read yet: a conclusion follows the reading")
-        if member not in {m["member"] for m in state.family.members}:
-            raise Refused(f"no hypothesis {member} in the family")
+        if state.family is None or service.standing(state) is None:
+            raise Refused("no result to conclude on yet: a run is still to come (execution_read)")
+        if member not in (held := {m["member"] for m in state.family.members}):
+            raise Refused(f"no hypothesis {member} in the family: one of {sorted(held)}")
         if not text.strip():
             raise Refused("the draft is empty")
-        if unknown := sorted(set(answers or []) - set(state.points())):
-            raise Refused(f"no point {', '.join(unknown)} in a review of this work")
+        if unknown := service.unknown_points(state, answers):
+            raise Refused(unknown)
         if papers:
             async with study_reads(context.app_state, context.workspace_id) as db:
                 study = papers_of(await service.sources(db, workspace, state))
@@ -514,7 +537,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=DRAFTED,
-                payload={"family": state.family.ref, "member": member, "text": text.strip()[:4000],
+                payload={"family": state.family.ref, "member": member, "text": text.strip(),
                          "papers": [x.model_dump() for x in papers or []],
                          "answers": list(dict.fromkeys(answers or [])),
                          "summary": f"A draft conclusion on {state.family.hypothesis(member)}, "
@@ -523,6 +546,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 actor_label=f"{context.role}:{context.model}",
             )  # fmt: skip
         return _result({"drafted": member, "waits_for": "the researcher",
+                        "numbers_not_in_results": service.numbers_not_shown(state, text),
                         "forks_left": _forks_left(state)})  # fmt: skip
 
     @tool(
@@ -535,7 +559,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
         wrong, a unit column a split needs). It is sent to that Workspace's assistant at once and
         listed in the package. Its answer comes back to you in a new turn: do not wait for it or
         send it again; go on with what does not depend on it, then end the turn. A change there
-        is a new family. ``requests`` of execution_status lists what you sent."""
+        is a new family. ``requests`` of execution_read lists what you sent."""
         if to not in ("design", "data"):
             raise Refused("to is design or data")
         if not reason.strip():
@@ -554,15 +578,14 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 raise Refused(f"the {to} Workspace of this family is unavailable")
             made = await objects.create_request(
                 db, workspace, target, kind="data_request" if to == "data" else "scope_change",
-                message=what.strip()[:2000], based_on=[], actor_user_id=context.user_id,
-                extra={"why": reason.strip()[:2000]},
+                message=what.strip(), based_on=[], actor_user_id=context.user_id,
+                extra={"why": reason.strip()},
                 by_agent=f"{context.role}:{context.model}",
             )  # fmt: skip
             row = await append_record(
                 db, context.workspace_id, kind=REQUEST,
                 payload={"family": state.family.ref, "to": to, "request_id": made.object_id,
-                         "what": what.strip()[:2000],
-                         "why": reason.strip()[:2000],
+                         "what": what.strip(), "why": reason.strip(),
                          "summary": f"A request to the {to} Workspace: {what[:80]}"},
                 actor_kind="agent", actor_user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",
@@ -570,24 +593,11 @@ def execution_toolkit(context) -> list[ToolSpec]:
         deliver(context.app_state, target_id)
         return _result({"requested": to, "request_id": made.object_id, "seq": row.seq})
 
-    async def overview() -> dict[str, Any] | None:
-        from management.workspace.execution.reading import gathered
-        from management.workspace.execution.results import from_runs
-
-        workspace, state = await _state()
-        made = (await gathered(context.app_state, workspace, _actor()))["overview"]
-        if from_runs(made):
-            await service.results_seen(context.app_state, context.workspace_id, state,
-                                       "execution_overview", _actor())  # fmt: skip
-        return made
-
     return [
-        *report.tools("execution", overview, context, results.SECTIONS),
-        execution_study,
+        execution_read,
+        report.writer("execution", overview, context, results.SECTIONS),
         execution_draft_conclusion,
         execution_request,
-        execution_status,
-        execution_reading,
         execution_run,
         execution_propose_deviation,
         execution_analyse,

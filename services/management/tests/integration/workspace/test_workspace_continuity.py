@@ -353,7 +353,7 @@ async def test_a_session_a_failure_left_running_holds_nothing(harness):
         await settle(harness)
         assert await phase_hooks._start(app, UUID(left["question"]["id"]), user_id, "go on")
         await settle(harness)
-        await initiative._start(app, UUID(left["design"]["id"]), user_id, received=True, mend=None)
+        await initiative._start(app, UUID(left["design"]["id"]), user_id, received=True)
         await settle(harness)
         for kind, ws in left.items():
             starts = await _starts(harness, ws)
@@ -529,7 +529,8 @@ def test_the_preview_and_the_hand_on_read_the_same_repairs():
                  "severity": "high", "rule": "meaning", "clear_when": "It is named."}  # fmt: skip
     review = record.append(Critique(state="done", on=[question.id], objections=[objection],
                                     basis_sha256=phases.review_basis(record)))  # fmt: skip
-    record.append(question.model_copy(update={"version": 2, "population": "clients"}))
+    same = question.model_dump(exclude={"id", "version", "population", "based_on"})
+    record.append(Question(**same, version=2, population="clients", based_on=[question.id]))
     assert phases.critique_state(record) == "stale"
     assert _handoff_terms(record, None, None)["repair_note"] is None  # nothing was shown repaired
     assert _handoff_terms(record, None, "I changed it.")["repair_note"] is None

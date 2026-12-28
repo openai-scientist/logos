@@ -12,6 +12,7 @@ from logos_question.literature.models import (
     normalise_arxiv_id,
     normalise_doi,
     normalise_title,
+    open_first,
     title_key,
 )
 
@@ -58,14 +59,13 @@ def _merge(primary: Paper, other: Paper, *, matched_by: str) -> Paper:
         venue=primary.venue or other.venue,
         url=primary.url or other.url,
         year=primary.year or other.year,
-        published=primary.published or other.published,
         authors=primary.authors or other.authors,
         is_retracted=primary.is_retracted or other.is_retracted,
         volume=primary.volume or other.volume,
         issue=primary.issue or other.issue,
         pages=primary.pages or other.pages,
         pub_type=primary.pub_type or other.pub_type,
-        oa_url=primary.oa_url or other.oa_url,
+        oa_urls=tuple(open_first([*primary.oa_urls, *other.oa_urls])),
         source_records=tuple(records),
     )
 
@@ -94,7 +94,7 @@ def _matches_metadata(one: Paper, other: Paper) -> bool:
 def deduplicate(papers: Iterable[Paper]) -> list[Paper]:
     """Match reports by DOI, arXiv id or compatible title, authors and year.
 
-    Papers get stable ids and unique citation keys.
+    Papers get stable ids, and stand where the first copy of each stood.
     """
     result: list[Paper] = []
     by_doi: dict[str, int] = {}
@@ -140,9 +140,9 @@ def deduplicate(papers: Iterable[Paper]) -> list[Paper]:
 
 
 def identify(papers: Iterable[Paper]) -> list[Paper]:
-    """Give every paper its stable id and a distinct citation key: every paper a search, a chase
-    or a lookup returns goes through here."""
-    identified = [
+    """Give every paper its stable id: every paper a search, a chase or a lookup returns goes
+    through here."""
+    return [
         dataclasses.replace(
             p,
             paper_id=make_paper_id(
@@ -163,29 +163,3 @@ def identify(papers: Iterable[Paper]) -> list[Paper]:
         )
         for p in papers
     ]
-    return assign_unique_cite_keys(identified)
-
-
-def assign_unique_cite_keys(papers: list[Paper]) -> list[Paper]:
-    """Give every paper a distinct BibTeX key (``a``, ``b`` ... suffixes on collisions)."""
-    used: dict[str, int] = {}
-    keys: set[str] = set()
-    out: list[Paper] = []
-    for paper in papers:
-        base = paper.derived_cite_key()
-        key = base
-        while key in keys:
-            count = used.get(base, 0) + 1
-            used[base] = count
-            key = f"{base}{_suffix(count)}"
-        keys.add(key)
-        out.append(dataclasses.replace(paper, bib_key=key))
-    return out
-
-
-def _suffix(index: int) -> str:
-    letters = ""
-    while index > 0:
-        index, rem = divmod(index - 1, 26)
-        letters = chr(ord("a") + rem) + letters
-    return letters

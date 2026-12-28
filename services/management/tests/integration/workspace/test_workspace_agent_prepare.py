@@ -16,6 +16,7 @@ from logos_data.objects import Run
 from logos_dataset import charts
 
 from management.workspace.data import reading, results, service
+from management.workspace.data.critic import IN_TREAT
 from management.workspace.data.jobs import jobs_of
 from management.workspace.record import Actor
 from management.workspace.sandbox import image
@@ -24,9 +25,12 @@ from tests.integration.workspace.helpers import (
     RAW_VALUE,
     agent_session,
     at_phase,
+    change,
     phases_url,
+    propose,
     records,
     settle,
+    to_missing,
     turn,
     verify,
 )
@@ -42,16 +46,17 @@ from tests.integration.workspace.test_workspace_prepare import (
 )
 
 NINES = "def step(df):\n    df['pdays'] = df['pdays'].mask(df['pdays'] == 999)\n    return df\n"
+#: a look with the researcher's own prediction: refused until they said it
+CHART = {"look": "chart", "prediction": "pdays"}
 QUESTION = {
     "question": "Which column do you think goes with y?",
     "kind": "value",
-    "context": {"seen": "a chart of the outcome needs a prediction first", "refs": []},
+    "context": {"seen": "a chart of the outcome needs a prediction first"},
     "options": [
         {"label": "pdays", "consequence": "the chart reads the outcome once", "recommended": True},
         {"label": "none of them", "consequence": "the chart reads the outcome once",
          "recommended": False},
     ],
-    "explanation": "the prediction is yours",
     "scope": [],
     "blocks": [],
 }  # fmt: skip
@@ -89,7 +94,7 @@ def _text(rows) -> str:
 async def _ask_then(harness, client, s, ws, sess, after: list[str]) -> None:
     """A turn that asks the researcher for a prediction and, once answered, draws the outcome
     chart (``o*``) and verifies (``v*``)."""
-    calls = {"o": ("data_outcome_chart", {"prediction": "pdays"}), "v": ("data_verify", {})}
+    calls = {"o": ("data_look_at_outcome", {"look": CHART}), "v": ("data_verify", {})}
     s.model.extend([
         [function_call("ask_researcher", QUESTION, call_id="q1")],
         *([function_call(*calls[c[0]], call_id=c)] for c in after),
@@ -123,10 +128,7 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
         # the step is left proposed, so the runtime reminds the model to ask for it, up to its
         # limit: the model answers each reminder and the turn ends with the step still proposed
         s.model.extend([
-            [function_call(
-                "data_propose_code_step",
-                {"code": NINES, "reason": "999 is no number of days", "alternative": "to_missing",
-                 "why_not": "to try code"}, call_id="p1")],
+            [propose("p1", change("code", "999 is no number of days", code=NINES))],
             *([assistant_message("xong")] for _ in range(1 + SETTLE_NUDGES)),
         ])  # fmt: skip
         await turn(harness, client, s, ws["id"], sess["id"])
@@ -139,7 +141,7 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
         step = next(x for x in steps if x["kind"] == "code")
         assert step["step_class"] == "value" and step["columns"] == ["pdays"]
         assert step["locality"]["local"] is True
-        approve = function_call("data_approve_step", {"step_id": step["id"]}, call_id="a1")
+        approve = function_call("data_decide", {"approve": [step["id"]]}, call_id="a1")
         await _say(harness, client, s, ws, sess, approve)
         rows = await records(harness, ws["id"])
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
@@ -155,10 +157,8 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
         published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)
         assert published.status_code == 201, published.text
         drop = "def step(df):\n    return df[df['age'] < 70]\n"
-        await _say(harness, client, s, ws, sess, function_call(
-            "data_propose_code_step",
-            {"code": drop, "reason": "over age", "alternative": "keep", "why_not": "to try"},
-            call_id="p2"))  # fmt: skip
+        await _say(harness, client, s, ws, sess,
+                   propose("p2", change("code", "over age", code=drop)))  # fmt: skip
         steps = (await client.get(f"{base}/steps")).json()["data"]
     rebuild = next(c for c in verified["conditions"] if c["name"] == "rebuild")
     assert rebuild["holds"] and rebuild["rebuilt_in"] == "sandbox"
@@ -186,7 +186,7 @@ async def test_a_chart_rests_on_a_run_keeps_the_honesty_rules_and_the_outcome_wa
             function_call("data_add_chart", {"run_id": run, "spec_json": _spec(zero=False)},
                           call_id="c2"),
             function_call("data_add_chart", {"run_id": read, "spec_json": _spec()}, call_id="c3"),
-            function_call("data_outcome_chart", {"prediction": "pdays"}, call_id="o1"),
+            function_call("data_look_at_outcome", {"look": CHART}, call_id="o1"),
         )  # fmt: skip
         rows = await records(harness, ws["id"])
         assert [r.payload["data"]["run"] for r in rows if r.object_kind == "data.chart"]
@@ -230,12 +230,9 @@ async def test_the_nine_phases_reach_the_handoff(harness: Harness):
         # each phase's work in its phase, as the researcher moved through them
         await at_phase(harness, ws["id"], "understand")
         await _say(harness, client, s, ws, sess, function_call(
-            "data_propose_meaning", {"items": [{"column": "y", "meaning": "the client said yes",
-                                               "role": "outcome"}]}, call_id="mean"))  # fmt: skip
-        await _say(harness, client, s, ws, sess,
-                   function_call("data_confirm_role", {
-                       "column": "y", "role": "outcome", "reason": "the document says so",
-                       "evidence_json": '[{"ref": "column:y"}]'}, call_id="role"))  # fmt: skip
+            "data_declare_outcome", {
+                "column": "y", "positive": "yes", "rests_on": "assumed",
+                "reason": "yes is the usual word for it happened"}, call_id="role"))  # fmt: skip
         await _say(harness, client, s, ws, sess, function_call("data_findings", {}, call_id="f1"))
         found = (await client.get(f"{base}/findings")).json()["data"]
         for f in found:
@@ -258,29 +255,21 @@ async def test_the_nine_phases_reach_the_handoff(harness: Harness):
                 )  # fmt: skip
                 assert kept.status_code == 200, kept.text
         await at_phase(harness, ws["id"], "treat")
-        await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
-            "kind": "to_missing", "columns": ["pdays"],
-            "params_json": '{"values": [999], "reason": "not_applicable"}',
-            "findings": [nines["id"]], "evidence": [nines["id"]],
-            "reason": "999 is the code of no contact",
-            "alternative": "flag_value", "why_not": "not needed"}, call_id="p1"))  # fmt: skip
-        step = next(x for x in (await client.get(f"{base}/steps")).json()["data"]
-                    if x["kind"] == "to_missing")  # fmt: skip
-        approve = function_call("data_approve_step", {"step_id": step["id"]}, call_id="a1")
-        await _say(harness, client, s, ws, sess, approve)
+        await _say(harness, client, s, ws, sess, propose("p1", to_missing(
+            "pdays", 999, "not_applicable", answers=[nines["id"]], evidence=[nines["id"]],
+            reason="999 is the code of no contact")))  # fmt: skip
         run = await _run(harness, ws, {"hanoi": {"n": 3, "share": 0.5}})
         await _say(
             harness, client, s, ws, sess,
-            function_call("data_propose_feature", {"kind": "ratio", "name": "income_per_age",
-                          "columns": ["income", "age"], "reason": "income by age"},
-                          call_id="ft"),
+            propose("ft", change("feature", formula="ratio", name="income_per_age",
+                                 columns=["income", "age"])),
         )  # fmt: skip
         await at_phase(harness, ws["id"], "explore")
         await _say(
             harness, client, s, ws, sess,
-            function_call("data_add_pattern", {"description": "3 groups, half in one group",
-                          "run_id": run, "columns": ["city"], "size": 3,
-                          "question": "Why is half in one group?"}, call_id="pt"),
+            function_call("data_pattern", {"record": {
+                "description": "3 groups, half in one group", "run_id": run, "columns": ["city"],
+                "size": 3, "question": "Why is half in one group?"}}, call_id="pt"),
         )  # fmt: skip
         rows = await records(harness, ws["id"])
         attempts = {"runs": _count(rows, "data.run"), "looks": _count(rows, "data.look")}
@@ -298,7 +287,7 @@ async def test_the_nine_phases_reach_the_handoff(harness: Harness):
         progress = (await client.get(phases_url(base), headers=s.headers)).json()["data"]
         rows = await records(harness, ws["id"])
     finished = _finished(rows)
-    for call in ("seal", "role", "f1", "p1", "a1", "ft", "pt", "o1", "v1"):
+    for call in ("seal", "role", "f1", "p1", "ft", "pt", "o1", "v1"):
         assert finished[call]["status"] == "ran", (call, _received(s, call))
     # each shows how many runs and looks came before it, as the Study Record counts them
     (feature,) = features.json()["data"]
@@ -360,8 +349,7 @@ async def test_the_analyses_the_report_reads_are_made_from_the_verification_of_i
                if r.kind == "tool.finished" and r.payload["tool"] == "data_verify"]  # fmt: skip
     # each condition that does not hold is named: a count alone was asked for 13 times in one run
     told = json.loads(sent["sent_text"])
-    assert told["conditions_failing"]["n"] == 1
     # the critique reads the finished recipe: started in Treat, it ran again after each approval
-    assert told["critique_running"]["n"] == int(phase == "verify")
+    assert told["critique"] == ("running" if phase == "verify" else IN_TREAT)
     assert told["not_met"] == ["running the checks again finds nothing new left untreated: "
                                "not met; key_candidates on age"]  # fmt: skip

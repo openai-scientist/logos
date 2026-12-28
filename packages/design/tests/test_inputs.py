@@ -3,7 +3,6 @@ read from it (the causal diagram, the published effects, the rivals' checks)."""
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 import pytest
@@ -14,13 +13,13 @@ from logos_design import fill
 from logos_design.fill import Aggregates
 from logos_design.inputs import (
     DesignInput,
-    assess,
     prefilled,
     question_of,
     required_gaps,
     schema,
     tightened,
 )
+from logos_design.parts import not_applied
 
 AGG = Aggregates(n_a=120, n_b=300, sd=0.6)
 
@@ -133,21 +132,13 @@ def _design(doc: dict[str, Any]):
 def test_a_complete_input_has_no_required_gap():
     parsed = DesignInput.model_validate(gpa_input())
     assert required_gaps(parsed, "H1") == []
-    assert [g.field for g in assess(parsed, "H1")] == []
 
 
-def test_missing_parts_are_named_with_their_step_and_method():
-    doc = gpa_input(diagram=None, confounders=[], prior_evidence=[], rivals=[])
+def test_what_no_design_can_be_made_without_is_named():
+    doc = gpa_input()
     doc["hypotheses"][0]["outcome"]["column"] = "gpa_unknown"
-    parsed = DesignInput.model_validate(doc)
-    gaps = {g.field: g for g in assess(parsed, "H1")}
-    assert gaps["hypotheses.outcome"].level == "required"
-    assert (
-        gaps["hypotheses.diagram"].step == "variables"
-        and "Tennant" in gaps["hypotheses.diagram"].method
-    )
-    assert gaps["hypotheses.prior_evidence"].step == "rule"
-    assert gaps["hypotheses.rivals"].step == "robustness"
+    (gap,) = required_gaps(DesignInput.model_validate(doc), "H1")
+    assert gap.field == "hypotheses.outcome" and "gpa_unknown" in gap.message
 
 
 def test_the_input_starts_the_design_with_the_researchers_words_and_suggestions_as_proposals():
@@ -184,6 +175,21 @@ def test_an_adjustment_that_leaves_a_backdoor_open_is_reported():
     assert check is not None and not check.valid
     found = [p for p in filled.problems if p.code == "ADJUSTMENT_SET_INVALID"]
     assert found and "nganh" in check.problems[0]
+
+
+def test_a_common_cause_drawn_as_not_measured_is_a_limit_not_a_fault():
+    doc = gpa_input()
+    drawn = doc["hypotheses"][0]["diagram"]
+    drawn["nodes"].append({"name": "motivation", "measured": False})
+    drawn["edges"] += [["motivation", "gio_lam"], ["motivation", "gpa_cuoi_nam"]]
+    _, question, data, decisions, _ = _design(doc)
+    check = fill(question, data, decisions, aggregates=AGG).protocol.dag_check
+    assert check.valid and any("motivation" in w for w in check.warnings), check
+    # it excuses nothing a measured column can block
+    left = [v for v in decisions.variables if v.column != "nganh"]
+    check = fill(question, data, decisions.model_copy(update={"variables": left}),
+                 aggregates=AGG).protocol.dag_check  # fmt: skip
+    assert not check.valid and "nganh" in check.problems[0]
 
 
 def test_a_rival_with_a_check_becomes_a_robustness_fork():
@@ -266,12 +272,6 @@ def test_the_estimand_carries_the_direction_and_the_falsification():
     assert e is not None and e.direction == "decrease" and "±0.15" in (e.falsification or "")
 
 
-def test_a_hypothesis_from_exploration_without_a_seal_is_flagged():
-    doc = copy.deepcopy(gpa_input(origin={"kind": "exploration"}))
-    gaps = {g.field for g in assess(DesignInput.model_validate(doc), "H1")}
-    assert {"hypotheses.origin.looks", "data.sealed"} <= gaps
-
-
 def test_a_rival_check_on_a_column_known_after_the_outcome_is_refused():
     doc = gpa_input(
         rivals=[
@@ -281,22 +281,38 @@ def test_a_rival_check_on_a_column_known_after_the_outcome_is_refused():
             }
         ]
     )
-    parsed, question, data, decisions, _ = _design(doc)
-    assert "hypotheses.rivals.check" in {g.field for g in assess(parsed, "H1")}
+    _, question, data, decisions, _ = _design(doc)
     p = fill(question, data, decisions, aggregates=AGG).protocol
     (rival,) = p.rivals
     assert not rival.testable and "gio_tu_hoc" in rival.how
     assert not any(f.source == "rival" for f in p.forks)
 
 
-def test_the_time_of_the_outcome_and_repeated_units_are_asked():
-    """The skeptic's finding on a live run: the outcome had no time and the rows no unit."""
+def test_what_defines_the_population_selects_the_rows_of_both_groups():
     doc = gpa_input()
-    doc["hypotheses"][0]["outcome"].pop("horizon")
-    doc["data"].pop("one_row_per_unit")
-    gaps = {g.field: g for g in assess(DesignInput.model_validate(doc), "H1")}
-    assert gaps["hypotheses.outcome.horizon"].level == "recommended"
-    assert gaps["data.unit_keys"].step == "rows"
+    later = {"column": "nam_hoc", "op": ">=", "value": 2}
+    doc["hypotheses"][0]["population"]["eligibility"] = [later]
+    _, question, _, decisions, _ = _design(doc)
+    assert all(side[-1].column == "nam_hoc" for side in (decisions.groups.a, decisions.groups.b))
+    assert not_applied(question, decisions) == ""
+
+
+def test_a_condition_both_groups_hold_keeps_its_column_in_the_adjustment():
+    doc = gpa_input()
+    held = {"column": "thu_nhap_gd", "op": "<", "value": 20}
+    doc["hypotheses"][0]["population"]["eligibility"] = [held]
+    _, question, data, decisions, _ = _design(doc)
+    p = fill(question, data, decisions, aggregates=AGG).protocol
+    assert set(p.adjust_for) == {"thu_nhap_gd", "nganh"} and p.dag_check.exposure == "gio_lam"
+
+
+@pytest.mark.parametrize("said", [{"unit": "hộ", "source": "X"}, {}])
+def test_a_short_unit_is_taken_as_it_is_and_none_stops_no_plan(said):
+    doc = gpa_input()
+    del doc["data"]["unit"], doc["data"]["source"]
+    doc["data"] |= said
+    parsed = DesignInput.model_validate(doc)
+    assert (parsed.data.unit, parsed.data.source) == (said.get("unit"), said.get("source"))
 
 
 def _question_target() -> dict[str, Any]:
@@ -421,7 +437,7 @@ def test_an_amount_starts_the_design_without_two_groups_and_its_step_is_settled(
     contrast = {"kind": "amount", "text": "more against less work",
                 "exposure": {"column": "gio_lam"}}  # fmt: skip
     parsed = DesignInput.model_validate(gpa_input(contrast=contrast))
-    assert not [g for g in assess(parsed, "H1") if g.level == "required"]
+    assert not required_gaps(parsed, "H1")
     decisions, _ = prefilled(parsed, "H1", ["mean_difference"])
     assert decisions.groups is None and decisions.exposed == ["gio_lam"]
     counted = Aggregates(n=400, sd=0.5, exposure_quarters=[5.0, 15.0])

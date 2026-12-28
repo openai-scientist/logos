@@ -9,11 +9,10 @@ from logos_question.literature.models import (
     SourceRecord,
     SourceStats,
 )
-from logos_question.literature.search import FileCache, MultiSourceSearch, build_literature
+from logos_question.literature.search import MultiSourceSearch, build_literature
 
 __all__ = [
     "Author",
-    "FileCache",
     "LiteraturePort",
     "MultiSourceSearch",
     "Paper",

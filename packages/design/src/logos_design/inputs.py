@@ -18,9 +18,8 @@ One document holds four parts:
 - ``researcher``: what the researcher knew of the data and who acts on the result.
 - ``constraints``: the time budget and the level the Project Manager requires.
 
-``assess`` says, field by field, what is missing: a required field stops a design from being made;
-a recommended one is a gap the step that reads it states. Each gap names that step and its method,
-so the stage that owes the field knows why it is asked."""
+``required_gaps`` says what stops a design from being made; what else a plan still lacks is read
+off the plan itself (``parts.received``, its problems and its review)."""
 
 from __future__ import annotations
 
@@ -29,9 +28,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logos_design.model import (
+    Diagram,
     Exposure,
     Groups,
     Intercurrent,
+    PriorEffect,
     QuestionType,
     RowFilter,
     SesoiBasis,
@@ -46,7 +47,9 @@ class _Doc(BaseModel):
 
 # --- data -----------------------------------------------------------------------------------------
 
-ColumnKind = Literal["numeric", "binary", "categorical", "ordinal", "date", "text", "id"]
+ColumnKind = Literal[
+    "numeric", "binary", "categorical", "ordinal", "date", "text", "id", "unknown"
+]  # fmt: skip
 ColumnRole = Literal[
     "outcome", "exposure", "candidate_predictor", "covariate", "id", "time", "unit_key", "weight",
     "other",
@@ -58,7 +61,7 @@ Measured = Literal["before_time_zero", "at_time_zero", "after_time_zero", "at_ou
 
 class ColumnSpec(_Doc):
     name: str = Field(min_length=1)
-    meaning: str = Field(min_length=3, description="What the column measures, in plain words")
+    meaning: str = Field(description="What the column measures, in plain words")
     kind: ColumnKind
     unit: str | None = Field(default=None, description="The unit of a number, or its scale")
     levels: list[str] = Field(default=[], description="The levels of a categorical column")
@@ -99,8 +102,10 @@ class DataPart(_Doc):
     clean_version_id: str = Field(min_length=1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     rows: int = Field(ge=1)
-    source: str = Field(min_length=3, description="Where the data come from, and the licence")
-    unit: str = Field(min_length=3, description="What one row is (a student, a visit)")
+    source: str | None = Field(
+        default=None, description="Where the data come from, and the licence"
+    )
+    unit: str | None = Field(default=None, description="What one row is (a student, a visit)")
     unit_keys: list[str] = Field(default=[], description="Columns that identify a unit with rows")
     one_row_per_unit: bool | None = Field(
         default=None, description="Each unit has exactly one row (no repeated units)"
@@ -168,13 +173,6 @@ class Confounder(_Doc):
     reason: str = Field(min_length=3, description="Why it causes both the exposure and outcome")
 
 
-class Diagram(_Doc):
-    """A causal diagram: nodes (measured: a column of the dictionary) and directed edges."""
-
-    nodes: list[dict[str, Any]] = Field(min_length=2)
-    edges: list[list[str]] = []
-
-
 class RivalCheck(_Doc):
     """How the plan tells a rival apart: a column it adjusts for or restricts on, an outcome the
     exposure cannot change, or (``model``) another model run on the same folds (``arm``, an arm
@@ -198,14 +196,6 @@ class RivalSpec(_Doc):
     source: Literal["hypothesis", "question", "threat", "design"] | None = None
     prediction: str | None = None
     why_not: str | None = Field(default=None, min_length=3)
-
-
-class PriorEffect(_Doc):
-    source: str = Field(min_length=3, description="A DOI or a full citation")
-    metric: str = Field(min_length=1)
-    low: float
-    high: float
-    note: str = ""
 
 
 class SesoiSuggestion(_Doc):
@@ -366,179 +356,45 @@ class DesignInput(_Doc):
 
 class InputGap(_Doc):
     field: str
-    level: Literal["required", "recommended"]
-    step: str
-    method: str
     message: str
 
 
 COMPARATIVE = ("compare_groups", "compare_methods", "ablation", "predict", "forecast")
 
 
-def assess(doc: DesignInput, hid: str) -> list[InputGap]:
-    """What the document lacks for hypothesis ``hid``. Shape and types are the model's to check;
-    this reads what the steps need beyond them."""
-    gaps: list[InputGap] = []
-
-    def gap(field: str, level: str, step: str, method: str, message: str) -> None:
-        gaps.append(InputGap(field=field, level=level, step=step, method=method, message=message))  # type: ignore[arg-type]
-
+def required_gaps(doc: DesignInput, hid: str) -> list[InputGap]:
+    """What the document lacks for hypothesis ``hid`` that no design can be made without. Shape
+    and types are the model's to check."""
     h = doc.hypothesis(hid)
     if h is None:
-        gap(
-            "hypotheses",
-            "required",
-            "estimand",
-            "ICH E9 Revision 1",
-            f"No hypothesis {hid!r} in the input.",
-        )
-        return gaps
-    d = doc.data
-    names = {c.name for c in d.dictionary}
+        return [InputGap(field="hypotheses", message=f"No hypothesis {hid!r} in the input.")]
+    gaps: list[InputGap] = []
+
+    def gap(field: str, message: str) -> None:
+        gaps.append(InputGap(field=field, message=message))
+
+    names = {c.name for c in doc.data.dictionary}
     if h.question_type not in ("cluster", "explore"):
         if h.outcome is None:
-            gap(
-                "hypotheses.outcome",
-                "required",
-                "estimand",
-                "ICH E9 Revision 1",
-                "Name the outcome column.",
-            )
+            gap("hypotheses.outcome", "Name the outcome column.")
         elif h.outcome.column not in names:
-            gap(
-                "hypotheses.outcome", "required", "estimand", "ICH E9 Revision 1",
-                f"The outcome {h.outcome.column!r} is not in the data dictionary.",
-            )  # fmt: skip
+            gap("hypotheses.outcome",
+                f"The outcome {h.outcome.column!r} is not in the data dictionary.")  # fmt: skip
     if h.question_type in COMPARATIVE and h.contrast.kind == "none":
-        gap(
-            "hypotheses.contrast", "required", "estimand", "ICH E9 Revision 1",
-            "A comparison needs what is compared: groups, models, arms or components.",
-        )  # fmt: skip
-    if h.question_type == "compare_groups" and not (h.contrast.groups or h.contrast.exposure):
-        gap(
-            "hypotheses.contrast.groups", "required", "estimand", "ICH E9 Revision 1",
-            "A comparison of groups needs the two sides as row filters; a relation with an amount "
-            "needs contrast.kind amount and contrast.exposure with its column.",
-        )  # fmt: skip
+        gap("hypotheses.contrast",
+            "A comparison needs what is compared: groups, models, arms or components.")  # fmt: skip
     if h.question_type == "compare_groups":
-        sides = (
-            {f.column for f in (h.contrast.groups.a + h.contrast.groups.b)}
-            if h.contrast.groups
-            else {h.contrast.exposure.column}
-            if h.contrast.exposure
-            else set()
-        )
+        groups, exposure = h.contrast.groups, h.contrast.exposure
+        if not (groups or exposure):
+            gap("hypotheses.contrast.groups",
+                "A comparison of groups needs the two sides as row filters; a relation with an "
+                "amount needs contrast.kind amount and contrast.exposure with its column.")
+        sides = {f.column for f in groups.a + groups.b} if groups else set()
+        sides |= {exposure.column} if exposure and not groups else set()
         for name in sorted(sides - names):
-            gap(
-                "hypotheses.contrast.groups", "required", "estimand", "ICH E9 Revision 1",
-                f"The side column {name!r} is not in the data dictionary.",
-            )  # fmt: skip
-    if (
-        h.outcome is not None
-        and not h.outcome.horizon
-        and h.question_type not in ("cluster", "explore")
-    ):
-        gap(
-            "hypotheses.outcome.horizon", "recommended", "estimand", "ICH E9 Revision 1",
-            "Say when the outcome is read (by the end of the campaign, within a year): the "
-            "outcome of an estimand has a time.",
-        )  # fmt: skip
-    if not d.unit_keys and d.one_row_per_unit is None:
-        gap(
-            "data.unit_keys", "recommended", "rows", "Gamble et al. 2017 (analysis population)",
-            "Say whether one unit can have more than one row (unit_keys names the column) or "
-            "not (one_row_per_unit): rows of one unit are not independent, and the folds must "
-            "keep a unit whole.",
-        )  # fmt: skip
-    unknown = [
-        c.name for c in d.dictionary if c.measured == "unknown" and c.role not in ("id", "other")
-    ]
-    if unknown:
-        gap(
-            "data.dictionary.measured", "recommended", "variables",
-            "Kapoor & Narayanan 2023 (leakage)",
-            f"When these columns are known is not stated. Until it is, a prediction leaves them "
-            f"out of its main models, and a comparison may still hold them equal: "
-            f"{', '.join(unknown[:12])}{'…' if len(unknown) > 12 else ''}.",
-        )  # fmt: skip
-    if d.time_zero is None:
-        gap(
-            "data.time_zero", "recommended", "rows",
-            "Target trial emulation (Hernán & Robins 2016)",
-            "Say when a unit enters the study, or when the prediction is made: columns are placed "
-            "before or after it.",
-        )  # fmt: skip
-    if h.claim == "associational" and not (h.asked and h.asked.assigned):
-        if not h.confounders:
-            gap(
-                "hypotheses.confounders", "recommended", "variables", "Tennant et al. 2021 (DAGs)",
-                "Name the common causes of the exposure and the outcome, measured or not.",
-            )  # fmt: skip
-        if h.diagram is None:
-            gap(
-                "hypotheses.diagram", "recommended", "variables", "Tennant et al. 2021 (DAGs)",
-                "Draw the causal diagram: the adjustment set is checked against it.",
-            )  # fmt: skip
-    if h.question_type in COMPARATIVE:
-        if not h.prior_evidence:
-            gap(
-                "hypotheses.prior_evidence", "recommended", "rule",
-                "Lakens, Scheel & Isager 2018 (SESOI)",
-                "Give the published effects for this comparison, with their source: the smallest "
-                "difference that matters is justified against them.",
-            )  # fmt: skip
-        if h.sesoi_suggestion is None:
-            gap(
-                "hypotheses.sesoi_suggestion", "recommended", "rule",
-                "Lakens, Scheel & Isager 2018 (SESOI)",
-                "Suggest a smallest difference that matters, with its basis and source.",
-            )  # fmt: skip
-    for r in h.rivals:
-        column = r.check.column or (r.check.filter.column if r.check.filter else None)
-        spec = d.column(column) if column else None
-        if (
-            r.check.kind in ("adjust_for", "restrict")
-            and spec is not None
-            and (
-                spec.measured in ("after_time_zero", "at_outcome", "unknown")
-                or spec.forbidden_reason
-            )
-        ):
-            gap(
-                "hypotheses.rivals.check", "recommended", "robustness",
-                "Tennant et al. 2021 (DAGs)",
-                f"The check of the rival '{r.statement[:60]}' reads {column}, known after time "
-                "zero or not placed in time: conditioning on it cannot tell the rival apart. Use a "
-                "column known before time zero.",
-            )  # fmt: skip
-    if not h.rivals:
-        gap(
-            "hypotheses.rivals", "recommended", "robustness", "Rival hypotheses; multiverse",
-            "Name the rival explanations, and how each could be told apart.",
-        )  # fmt: skip
-    if h.origin.kind == "exploration" and not h.origin.looks:
-        gap(
-            "hypotheses.origin.looks", "recommended", "rows",
-            "Van den Akker et al. 2021 (secondary data)",
-            "Name the looks the hypothesis came from: it cannot be confirmed on those rows.",
-        )  # fmt: skip
-    if h.origin.kind == "exploration" and d.sealed is None:
-        gap(
-            "data.sealed", "recommended", "rows", "Van den Akker et al. 2021 (secondary data)",
-            "A hypothesis found in these data can be confirmed only on rows nobody looked at: "
-            "without a sealed part it stays exploratory.",
-        )  # fmt: skip
-    if doc.researcher.intended_use is None:
-        gap(
-            "researcher.intended_use", "recommended", "rule",
-            "Lakens, Scheel & Isager 2018 (SESOI)",
-            "Say who acts on the result: what difference changes their decision.",
-        )  # fmt: skip
+            gap("hypotheses.contrast.groups",
+                f"The side column {name!r} is not in the data dictionary.")  # fmt: skip
     return gaps
-
-
-def required_gaps(doc: DesignInput, hid: str) -> list[InputGap]:
-    return [g for g in assess(doc, hid) if g.level == "required"]
 
 
 # --- from the input to what a design reads ------------------------------------------------------
@@ -592,9 +448,6 @@ def question_of(doc: DesignInput, hid: str, object_id: str | None = None, versio
         why_matters=doc.researcher.intended_use,
         rivals=[r.statement for r in h.rivals],
         hypothesis=h.model_dump(mode="json"),
-        input_gaps=[
-            g.model_dump(mode="json") for g in assess(doc, hid) if g.level == "recommended"
-        ],
     )
 
 
@@ -657,11 +510,17 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
         if doc.data.column(m) is not None
     ]
     metric = h.summary_measure if h.summary_measure in offered else None
+    groups, rows = h.contrast.groups, h.population.eligibility
+    if groups is not None:  # what defines the population selects the rows of both sides
+        groups = groups.model_copy(update={
+            side: [*held, *(f for f in rows if f.key() not in {x.key() for x in held})]
+            for side, held in (("a", groups.a), ("b", groups.b))
+        })  # fmt: skip
     decisions = Decisions(
         level=level,
         outcome=h.outcome.column if h.outcome else None,
         primary_metric=metric,
-        groups=h.contrast.groups,
+        groups=groups,
         exposure=None if h.contrast.groups else h.contrast.exposure,
         arms=list(h.contrast.arms),
         feature_sets=[FeatureSet(**c.model_dump()) for c in h.contrast.sets]

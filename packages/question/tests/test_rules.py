@@ -171,7 +171,7 @@ def test_only_a_question_that_claims_something_owes_a_hypothesis():
     assert rules.set_problems(question, []) == []
     question = _question("associate", {"x": ["work_hours"], "y": ["gpa"]}, "association")
     (owed,) = rules.set_problems(question, [])
-    assert owed.startswith("a associate question holds no hypothesis")
+    assert question.id in owed and "question_propose_hypothesis" in owed
     assert question.id in owed  # the agent is told which question needs them
     held = [_hypothesis(question)]
     assert rules.set_problems(question, held) == []
@@ -187,16 +187,10 @@ def test_a_domain_a_person_corrected_is_known_even_when_uncertain():
     assert data_view.read(_record(domain_by="person:dat", certainty="uncertain")).domain_known
 
 
-def test_causal_needs_a_random_assignment():
-    data = data_view.read(_record())
-    assert rules.ceiling("effect", data)[0] == "adjusted_association"
-    assert rules.ceiling("effect", data, randomised=True)[0] == "causal"
-    assert rules.ceiling("associate", data, randomised=True)[0] == "association"
-
-
-def test_a_quoted_random_assignment_lets_an_effect_question_be_causal():
+def test_the_assignment_decides_the_claim_not_the_family_nor_a_quote_alone():
     """A Diamonds run asked "does the video raise the price" of pages drawn at random; no code
-    passed the assignment on, so the question was turned into a description."""
+    passed the assignment on, so the question was turned into a description. And a passage found
+    word for word, "chosen by our photographers", once made a claim causal by itself."""
     said = "work_hours - hours given, drawn at random for each student"
     facts = data_view.facts_of(_record(certainty="uncertain"))
     entry = {"column": "work_hours", "sourced": True, "quote": said}
@@ -205,11 +199,28 @@ def test_a_quoted_random_assignment_lets_an_effect_question_be_causal():
               "family": "effect", "proposed_by": "agent:hoa",
               "targets": {"exposure": ["work_hours"], "outcome": ["gpa"]}}  # fmt: skip
 
-    def asked(quote):
-        return proposals.new_question(MemoryRecord(), data, **fields, assigned=quote)
+    def asked(quote, **more):
+        given = {**fields, "drawn": True, **more}
+        return proposals.new_question(MemoryRecord(), data, **given, assigned=quote)
 
     made = asked("drawn at random for each student")
     assert made.ceiling == "causal" and rules.question_problems(made, data) == []
+    assert "the assistant reads" in rules.reading_of(made)
+    for family, targets in (("compare", {"group": ["work_hours"], "measure": ["gpa"]}),
+                            ("associate", {"x": ["work_hours"], "y": ["gpa"]})):  # fmt: skip
+        named = asked("drawn at random for each student", family=family, targets=targets)
+        assert named.ceiling == "causal" and rules.question_problems(named, data) == []
+        plain = asked("", family=family, targets=targets)
+        assert plain.ceiling == "association"
+    unread = asked("drawn at random for each student", drawn=False)
+    assert unread.ceiling == "adjusted_association"
+    # a prediction, a description and an exploration compare nothing
+    for family in ("predict", "describe", "explore"):
+        assert rules.ceiling(family, data, randomised=True)[0] != "causal"
+    # the quote of one column says nothing of another
+    pair = {"exposure": ["work_hours"], "group": ["year"], "measure": ["gpa"]}
+    both = asked("drawn at random for each student", family="compare", targets=pair)
+    assert both.ceiling == "association"
     assert any("domain" in why for why in made.ceiling_reasons)
     invented = asked("a randomised trial")
     assert invented.ceiling != "causal"
@@ -229,14 +240,51 @@ def test_no_data_lowers_the_ceiling_and_needs_no_columns():
 
 
 def test_the_look_is_computed_from_the_ledger():
-    data = data_view.read(_record(looked=[("gpa", "year")]))
+    data = data_view.read(_record(looked=[("gpa", "work_hours")]))
     question = _question()
-    look, looked = rules.look_of({"outcome": ["gpa"]}, data)
+    look, looked = rules.look_of(question.targets, data)
     assert look == "after" and len(looked) == 1
     after = _hypothesis(question, look="after", looked=looked)
     assert rules.labelled(after, data)
     wrong = after.model_copy(update={"look": "before"})
     assert not rules.labelled(wrong, data)
+
+
+def test_only_a_look_at_the_relation_itself_makes_a_hypothesis_stated_after():
+    """One look at the outcome's profile marked 156 of 156 stored hypotheses."""
+    pair = {"exposure": ["work_hours"], "outcome": ["gpa"]}
+    record = _record(looked=[("gpa",), ("gpa", "year")])
+    look, looked = rules.look_of(pair, data_view.read(record))
+    assert look == "before" and len(looked) == 2  # each is named, none reads the pair
+    stated = _hypothesis(_question(), looked=looked)
+    record.append(Look(check="question_code", columns=["gpa", "work_hours"], seal="s",
+                       rows_read=900, rows_digest="d", comparisons=1, sequence=2))  # fmt: skip
+    data = data_view.read(record)
+    look, looked = rules.look_of(pair, data)
+    assert look == "after" and len(looked) == 3
+    assert rules.labelled(stated, data)  # stated before that look
+    assert not rules.labelled(stated.model_copy(update={"looked": looked}), data)
+
+
+def test_a_run_given_the_whole_table_counts_as_a_look_at_the_relation():
+    """The sandbox of the data stage records its look under the outcome alone."""
+    record = _record()
+    pair = {"exposure": ["work_hours"], "outcome": ["gpa"]}
+    record.append(Look(check="agent_run", columns=["gpa"], seal="s", rows_read=900,
+                       rows_digest="d", comparisons=1, sequence=0, based_on=["run-1"]))  # fmt: skip
+    assert rules.look_of(pair, data_view.read(record))[0] == "after"
+    # also when it read a second outcome that has no role in the hypothesis
+    other = _record()
+    other.append(Look(check="agent_run", columns=["gpa", "year"], seal="s", rows_read=900,
+                      rows_digest="d", comparisons=1, sequence=0, based_on=["run-1"]))  # fmt: skip
+    assert rules.look_of(pair, data_view.read(other))[0] == "after"
+
+
+def test_a_look_at_a_derived_column_is_a_look_at_the_column_it_came_from():
+    data = data_view.read(_record(looked=[("gpa", "work_hours__log")]))
+    pair = {"exposure": ["work_hours"], "outcome": ["gpa"]}
+    assert rules.look_of(pair, data)[0] == "after"
+    assert len(data.looks_of({"work_hours"})) == 1
 
 
 def test_a_look_after_the_statement_leaves_its_label_standing():

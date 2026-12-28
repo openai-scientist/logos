@@ -92,6 +92,12 @@ def confirmable(monkeypatch):
 
     monkeypatch.setattr(data_service, "handoff", confirmed)
 
+    # Design does nothing by itself here (its own tests hold that): on the one SQLite connection
+    # these tests share, what it does beside a request rolls back or joins that request's writes
+    monkeypatch.setattr(
+        "management.workspace.design.initiative._schedule", lambda *_args, **_kw: None
+    )
+
 
 ROWS = 2000
 
@@ -317,7 +323,8 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         (run,) = (await client.get(f"{s.base}/{exec_ws['id']}/runs")).json()["data"]
         page = (await client.get(f"{s.base}/{exec_ws['id']}/runs/{run['id']}/closing")).json()
         page = page["data"]
-        assert page["answered"] and page["level"] == "exploration" and page["kept"] is False
+        assert page["answered"] and page["level"] is None and page["kept"] is False  # two answers
+        assert page["answer"].count("A first answer, not confirmed.") == 2
         assert said["decision"]["estimate"] in [n["estimate"] for n in page["numbers"]]
         assert all(n["source"]["where"]["result"] for n in page["numbers"])
         assert {"what": "conclusion", "text": "Older clients seem to."} in page["person_says"]
@@ -427,9 +434,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         await _quiet(harness)
         sess = await agent_session(client, s, exec_ws["id"])
         s.model.extend([
-            [function_call("execution_status", {}, call_id="st")],
-            [function_call("execution_reading", {"key": ""}, call_id="rd")],
-            # a locked analysis that would repeat the main one is left to nobody
+            [function_call("execution_read", {}, call_id="st")],
+            [function_call("execution_read", {"part": "reading"}, call_id="rd")],
+            # a locked analysis that would repeat the main one runs as a look beside the plan
             [function_call("execution_analyse",
                            {"design": first, "part": "sealed", "purpose": "Robust errors",
                             "fork": "robust_standard_errors", "code": ANALYSIS},
@@ -462,11 +469,11 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             for call in s.model.calls for item in call.input
             if isinstance(item, dict) and item.get("type") == "function_call_output"
         }  # fmt: skip
-        assert "already does not rely on equal spread" in raw.pop("same")
         outputs = {k: json.loads(json.loads(v)["execution"]) for k, v in raw.items()}
+        assert "already does not rely on equal spread" in outputs["same"]["next"]
         assert outputs["st"]["family"]["members"][0]["reads"]["outcome"]
         assert outputs["st"]["next"].startswith("The researcher writes a conclusion")
-        assert outputs["st"]["sealed_looks_left"][first] == 5
+        assert outputs["st"]["sealed_looks_beside_the_plan"][first] == 0
         forks = {x["id"]: x for x in outputs["st"]["family"]["members"][0]["forks"]}
         # the main analysis already is this one: it is not run, and nobody waits for it
         assert "not at all" in forks["robust_standard_errors"]["runs"]
@@ -521,8 +528,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             # it answers without reading: not a review, so the next package asks again
             [assistant_message("All good.")],
             [function_call("review_read", {}, call_id="rv")],
-            [function_call("review_point", {"on": "H1", "text": "The draft leans on one fork.",
-                                            "evidence": ["forks"]}, call_id="pt")],
+            [function_call("review_point", {"on": "H1", "text": "The answer leans on one fork.",
+                                            "asks": "limit", "evidence": ["forks"]},
+                           call_id="pt")],
             [assistant_message("One point.")],
         ])  # fmt: skip
         reviewer.model = "independent-execution-reviewer"
@@ -644,10 +652,10 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         by_key = {p["key"]: p for p in phases["phases"]}
         assert by_key["run"]["decision"] == "complete", by_key["run"]
         assert by_key["confirm"]["decision"] == "complete", by_key["confirm"]
-        # nobody took the reviewer's point up: said, not blocking
+        # the reviewer's point is a limit: it waits for nobody
         read = {e["key"]: e for e in by_key["read"]["exit"]}
-        assert by_key["read"]["ready"] and by_key["read"]["decision"] == "open"
-        assert {k for k, e in read.items() if not e["met"]} == {"answered"}, read
+        assert by_key["read"]["ready"] and by_key["read"]["decision"] == "complete"
+        assert all(e["met"] for e in read.values()), read
         assert all(read[k]["evidence"]["records"] for k in ("read", "reviewed", "concluded"))
 
         # what the Workspace adds up to: the answer first, every analysis drawable or saying
@@ -750,13 +758,12 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
         reviewer = ScriptedModel([
             [function_call("review_read", {}, call_id="r1")],
-            [function_call("review_point", {"on": "H1", "text": "The draft leaves out the time.",
-                                            "evidence": ["drafts"]}, call_id="p1")],
+            [function_call("review_point", {"on": "H1", "text": "It leaves out the time.",
+                                            "asks": "correct", "evidence": ["conclusions"]},
+                           call_id="p1")],
             # the model provider goes away mid-review: the point stands and the review goes on
             _provider_down(),
             [assistant_message("One point.")],
-            [function_call("review_read", {}, call_id="r2")],
-            [assistant_message("No point left.")],
         ])  # fmt: skip
         reviewer.model = "independent-execution-reviewer"
         harness.app.state.workspace_models = lambda role: (
@@ -765,8 +772,8 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         first = views[0]["id"]
         s.model.extend([
             # asked once the development runs are in
-            [function_call("execution_study", {}, call_id="study")],
-            [function_call("execution_study", {"part": "data"}, call_id="data")],
+            [function_call("execution_read", {"part": "study"}, call_id="study")],
+            [function_call("execution_read", {"part": "data"}, call_id="data")],
             [function_call("execution_analyse",
                            {"design": first, "part": "development", "code": CURVE,
                             "purpose": "Does the outcome drift along the table?"},
@@ -775,7 +782,7 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
             [function_call("execution_analyse",
                            {"design": first, "part": "development", "code": PREDICTIONS,
                             "purpose": "How do the predictions fall?"}, call_id="seen")],
-            [function_call("execution_overview", {}, call_id="overview")],
+            [function_call("execution_read", {"part": "overview"}, call_id="overview")],
             [assistant_message("It is steady.")],
             # asked once the family is read
             [function_call("execution_draft_conclusion",
@@ -833,11 +840,9 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         await _quiet(harness)
         state = (await client.get(base)).json()["data"]
         assert state["reading"] is not None
-        assert [a["moment"] for a in state["asked"]] == ["developed", "read", "reviewed"]
-        (review,) = state["reviews"]
-        assert review["stage"] == "drafts"
-        assert review["points"][0]["taken_up_by"] == [{"kind": "draft", "ref": "H1"}]
-        assert state["drafts"]["H1"]["text"].startswith("In this period")
+        assert [a["moment"] for a in state["asked"]] == ["developed", "read"]
+        assert state["reviews"] == []  # nothing is reviewed before the researcher concluded
+        assert state["drafts"]["H1"]["text"] == "Older clients agree more often."
         assert state["conclusions"] == {}
         assert (await client.get(f"{root}/phases")).json()["data"]["current"] == "read"
         said = [
@@ -853,14 +858,20 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
             )  # fmt: skip
             assert wrote.status_code == 201, wrote.text
         await _quiet(harness)
+        state = (await client.get(base)).json()["data"]
+        (review,) = state["reviews"]
+        assert review["points"][0]["taken_up_by"] == [{"kind": "draft", "ref": "H1"}]
+        # the assistant corrects its draft; the conclusion stays the researcher's
+        assert state["drafts"]["H1"]["text"].startswith("In this period")
+        assert state["conclusions"]["H1"]["text"].startswith("My reading of H1")
         packed = await client.post(f"{base}/package", json={"title": "Campaign family"},
                                    headers=s.headers)  # fmt: skip
         assert packed.status_code == 201, packed.text
         await _quiet(harness)
         assert f"analyses/{made['seq']}-1.csv" in packed.json()["data"]["files"]
         state = (await client.get(base)).json()["data"]
-        # the second review read the conclusions; packing asked for no third, and no more turns
-        assert [r["stage"] for r in state["reviews"]] == ["drafts", "conclusions"]
+        # packing asked for no second review and no more turns: the main part did not change
+        assert len(state["reviews"]) == 1
         assert len(state["asked"]) == 3
         assert (await client.get(f"{root}/phases")).json()["data"]["current"] == "package"
         rows = await records(harness, root.rsplit("/", 1)[1])

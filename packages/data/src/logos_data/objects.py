@@ -119,6 +119,8 @@ class Constraint(Stored):
     kind: str
     columns: list[str] = []
     value: Any = None
+    #: the agent's own reading, which no source and nobody confirmed
+    assumed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Seal(Stored):
@@ -315,6 +317,8 @@ class ColumnMeaning(Stored):
     #: a date written with figures: whether the day comes before the month, as who read the source
     #: says; None when nobody said
     day_first: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: ``day_first`` is the agent's own reading, which no source and nobody confirmed
+    order_assumed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Step(Stored):

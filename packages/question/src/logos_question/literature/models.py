@@ -5,19 +5,10 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
-
-_STOPWORDS = frozenset(
-    {
-        "the", "and", "for", "with", "from", "that", "this", "into", "over", "upon", "about",
-        "through", "using", "based", "towards", "toward", "between", "under", "more", "than",
-        "when", "what", "which", "where", "does", "have", "been", "some", "each", "also",
-        "much", "very", "learning",
-    }
-)  # fmt: skip
 
 
 def utc_now_iso() -> str:
@@ -30,14 +21,6 @@ def normalise_doi(doi: str) -> str:
         if value.startswith(prefix):
             value = value[len(prefix) :]
     return value.strip()
-
-
-def parse_date(value: str) -> date | None:
-    """The calendar date of an ISO date or datetime string; None when it is not one."""
-    try:
-        return date.fromisoformat(value.strip()[:10])
-    except ValueError:
-        return None
 
 
 def normalise_arxiv_id(arxiv_id: str) -> str:
@@ -64,6 +47,12 @@ def title_key(title: str) -> str:
     return normalise_title(title).replace(" ", "")
 
 
+def open_first(urls: Iterable[str]) -> list[str]:
+    """The open addresses of one work, each once, a PDF's before a page's."""
+    kept = dict.fromkeys(u.strip() for u in urls if u and u.strip())
+    return sorted(kept, key=lambda u: "pdf" not in u.lower())
+
+
 def make_paper_id(doi: str, arxiv_id: str, title: str, *, metadata: str = "") -> str:
     """Stable internal id: derived from DOI, else arXiv id, else normalised title."""
     if doi:
@@ -79,13 +68,6 @@ def make_paper_id(doi: str, arxiv_id: str, title: str, *, metadata: str = "") ->
 class Author:
     name: str
     affiliation: str = ""
-
-    def last_name(self) -> str:
-        parts = self.name.strip().split()
-        raw = parts[-1] if parts else "unknown"
-        folded = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
-        return re.sub(r"[^a-zA-Z]", "", folded).lower() or "unknown"
-
 
 @dataclass(frozen=True)
 class SourceRecord:
@@ -132,9 +114,6 @@ class Paper:
     arxiv_id: str = ""
     url: str = ""
     source_records: tuple[SourceRecord, ...] = ()
-    bib_key: str = ""
-    #: ISO publication date when the source gives one (``year`` alone otherwise).
-    published: str = ""
     #: True when the source says the work is retracted; False when it says nothing.
     is_retracted: bool = False
     #: What the source's own record says about where the work appeared; empty when it says
@@ -144,16 +123,8 @@ class Paper:
     pages: str = ""
     #: The source's own publication type, as it words it (``journal-article``, ``preprint``).
     pub_type: str = ""
-    #: Where the source says an open-access copy of the work can be read; empty when it says none.
-    oa_url: str = ""
-
-    def is_published_by(self, cutoff: date) -> bool:
-        """False when the paper is known to be dated after ``cutoff`` (the day itself counts as
-        before). A paper with a year only is kept in the cutoff year; one with no date is kept."""
-        when = parse_date(self.published)
-        if when is not None:
-            return when <= cutoff
-        return not (self.year and self.year > cutoff.year)
+    #: Every address where a source says an open-access copy of the work can be read, PDFs first.
+    oa_urls: tuple[str, ...] = ()
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -163,92 +134,6 @@ class Paper:
                 seen.append(record.provider)
         return tuple(seen)
 
-    @property
-    def cite_key(self) -> str:
-        """Citation key; ``lastname<year><keyword>`` unless a unique key was assigned."""
-        return self.bib_key or self.derived_cite_key()
-
-    def derived_cite_key(self) -> str:
-        last = self.authors[0].last_name() if self.authors else "anon"
-        year = str(self.year) if self.year else "0000"
-        keyword = ""
-        for word in self.title.split():
-            cleaned = re.sub(r"[^a-zA-Z]", "", word).lower()
-            if len(cleaned) > 3 and cleaned not in _STOPWORDS:
-                keyword = cleaned
-                break
-        return f"{last}{year}{keyword}"
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "paper_id": self.paper_id,
-            "title": self.title,
-            "authors": [{"name": a.name, "affiliation": a.affiliation} for a in self.authors],
-            "year": self.year,
-            "abstract": self.abstract,
-            "venue": self.venue,
-            "citation_count": self.citation_count,
-            "doi": self.doi,
-            "arxiv_id": self.arxiv_id,
-            "url": self.url,
-            "cite_key": self.cite_key,
-            "published": self.published,
-            "is_retracted": self.is_retracted,
-            "volume": self.volume,
-            "issue": self.issue,
-            "pages": self.pages,
-            "pub_type": self.pub_type,
-            **({"oa_url": self.oa_url} if self.oa_url else {}),
-            "source_records": [r.to_dict() for r in self.source_records],
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Paper:
-        authors = tuple(
-            Author(str(a.get("name", "")), str(a.get("affiliation", "")))
-            for a in data.get("authors", [])
-            if isinstance(a, dict)
-        )
-        records = tuple(
-            SourceRecord(
-                provider=str(r.get("provider", "")),
-                source_id=str(r.get("source_id", "")),
-                url=str(r.get("url", "")),
-                retrieved_at=str(r.get("retrieved_at", "")),
-                citations=int(r["citations"]) if r.get("citations") is not None else None,
-                has_doi=bool(r["has_doi"]) if r.get("has_doi") is not None else None,
-                publication_type=str(r.get("publication_type", "")),
-                matched_by=str(r.get("matched_by", "")),
-            )
-            for r in data.get("source_records", [])
-            if isinstance(r, dict)
-        )
-        return cls(
-            paper_id=str(data.get("paper_id", "")),
-            title=str(data.get("title", "")),
-            authors=authors,
-            year=int(data.get("year") or 0),
-            abstract=str(data.get("abstract", "")),
-            venue=str(data.get("venue", "")),
-            citation_count=int(data.get("citation_count") or 0),
-            doi=str(data.get("doi", "")),
-            arxiv_id=str(data.get("arxiv_id", "")),
-            url=str(data.get("url", "")),
-            source_records=records,
-            bib_key=str(data.get("cite_key", "")),
-            published=str(data.get("published", "")),
-            is_retracted=bool(data.get("is_retracted", False)),
-            volume=str(data.get("volume", "")),
-            issue=str(data.get("issue", "")),
-            pages=str(data.get("pages", "")),
-            pub_type=str(data.get("pub_type", "")),
-            oa_url=str(data.get("oa_url", "")),
-        )
-
-
-#: What a source's error holds when the search did not ask it because it needs a key and has none.
-
-
 @dataclass
 class SourceStats:
     """Per-provider outcome of one search report."""
@@ -256,14 +141,12 @@ class SourceStats:
     requests: int = 0
     papers: int = 0
     errors: list[str] = field(default_factory=list)
-    served_from_cache: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "requests": self.requests,
             "papers": self.papers,
             "errors": list(self.errors),
-            "served_from_cache": self.served_from_cache,
         }
 
 
@@ -277,6 +160,8 @@ class SearchReport:
     #: The papers each source returned for each query, in the source's own rank order, before
     #: deduplication: query -> source -> papers.
     ranked: dict[str, dict[str, list[Paper]]] = field(default_factory=dict)
+    #: How many papers a source holds for a citation query, of which it gave the most cited.
+    held: dict[str, int] = field(default_factory=dict)
 
     @property
     def errors(self) -> list[str]:

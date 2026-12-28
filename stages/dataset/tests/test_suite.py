@@ -139,7 +139,7 @@ def test_a_mix_measured_at_several_ages_is_a_repeated_configuration(tmp_path):
     assert (rec.method, rec.columns) == ("by_group", [f"c{i}" for i in range(7)])
 
 
-def test_the_recommendation_follows_order_units_and_size(tmp_path):
+def test_the_recommendation_follows_units_and_tells_the_rows_and_the_drift(tmp_path):
     rng = np.random.default_rng(9)
     n = 800
     ordered = pd.DataFrame(
@@ -149,7 +149,10 @@ def test_the_recommendation_follows_order_units_and_size(tmp_path):
             "x": rng.normal(size=n).round(3),
         }
     )
-    assert _run(tmp_path, ordered, "o.csv").profile.recommendation.method == "tail_by_order"
+    rec = _run(tmp_path, ordered, "o.csv").profile.recommendation
+    # a drift may be time or a sort: it is told, the last rows are not taken on its count
+    assert rec.method == "random" and len(rec.based_on) == 2
+    assert "800 rows" in rec.reason and "rate, index change along the row order" in rec.reason
 
     patients = np.repeat(np.arange(150), 4)
     visits = pd.DataFrame(
@@ -164,7 +167,8 @@ def test_the_recommendation_follows_order_units_and_size(tmp_path):
     assert (rec.method, rec.columns) == ("by_group", ["patient"])
 
     small = pd.DataFrame({"x": rng.normal(size=200).round(3), "z": rng.normal(size=200).round(3)})
-    assert _run(tmp_path, small, "s.csv").profile.recommendation.method == "none"
+    rec = _run(tmp_path, small, "s.csv").profile.recommendation
+    assert (rec.method, rec.fraction) == ("random", 0.2) and "200 rows" in rec.reason
 
 
 def test_an_outcome_is_read_without_its_declared_missing_codes(tmp_path):
@@ -193,6 +197,7 @@ def test_an_outcome_is_read_without_its_declared_missing_codes(tmp_path):
 )
 def test_the_recommended_seal_can_be_made(tmp_path, blank, method, columns):
     """A day left out makes an order no cut can follow, so none is recommended."""
+    from logos_dataset.profile import profile
     from logos_dataset.seal import decide
 
     rng = np.random.default_rng(6)
@@ -203,8 +208,8 @@ def test_the_recommended_seal_can_be_made(tmp_path, blank, method, columns):
     frame = pd.DataFrame({"day": days.to_numpy(), "x": rng.normal(size=n).round(3)})
     path = tmp_path / "d.csv"
     frame.to_csv(path, index=False)
-    rec = check(path, MemoryRecord()).profile.recommendation
     ingested = ingest(path, MemoryRecord())
+    rec = profile(ingested, roles={"day": "time"}).recommendation
     made = decide(ingested.frame, ingested.version, rec.method, rec.fraction, rec.columns)
     assert (made.method, made.columns, made.confirmation_rows) == (method, columns, n // 5)
 

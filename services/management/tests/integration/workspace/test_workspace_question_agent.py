@@ -12,14 +12,15 @@ from logos_agent.runtime import SETTLE_NUDGES
 from logos_data.record import MemoryRecord
 from logos_question import review
 from logos_question.cards import card, found_paper
+from logos_question.literature import fulltext
 from logos_question.literature.models import Paper, SearchReport
-from logos_question.literature.note import PaperFinding
+from logos_question.literature.note import PaperFinding, PaperNote
 from logos_question.objects import Question
 
 from management.workspace import context as context_engine
 from management.workspace.models import Workspace
 from management.workspace.question import store
-from management.workspace.question.agent import question_toolkit
+from management.workspace.question.agent import SelectedPaper, Settled, question_toolkit
 from management.workspace.question.critic import _BlindNotes
 from management.workspace.record import Actor, append_record, study_writes
 from management.workspace.turns import WorkspaceContext
@@ -45,7 +46,7 @@ OPEN = Paper(
     year=2021,
     doi="10.1/open",
     abstract="Working students were surveyed.",
-    oa_url="https://europepmc.org/a/3",
+    oa_urls=("https://europepmc.org/a/3.pdf", "https://europepmc.org/a/3"),
 )
 METHODS = "Results\nStudents working over 20 hours had a GPA 0.3 points lower."
 
@@ -88,6 +89,31 @@ class Literature:
 
 def call(name: str, call_id: str, **arguments):
     return function_call(name, arguments, call_id=call_id)
+
+
+async def test_the_reviewer_can_read_every_paper_it_found_and_is_told_what_failed(monkeypatch):
+    from logos_question.literature.models import Paper, SourceStats
+
+    from management.workspace.question import critic
+
+    papers = [Paper(paper_id=f"p{n}", title=f"Paper {n}") for n in range(critic.SHOWN + 5)]
+    failed = {"arxiv": SourceStats(errors=["'grades': HTTP 429"])}
+
+    class Port:
+        async def search(self, queries, *, limit):
+            return SearchReport(papers=papers, per_source=failed), {}
+
+    async def held(app_state, workspace_id):
+        return Port()
+
+    monkeypatch.setattr(critic, "literature_of", held)
+    record = MemoryRecord()
+    record.question_intake = None
+    tools = {t.name: t.fn for t in _BlindNotes(record, "x").tools(None, UUID(int=0))}
+    first = (await tools["critic_search_literature"](["grades"])).data
+    rest = (await tools["critic_search_literature"](offset=first["next"])).data
+    assert [p["id"] for p in first["papers"] + rest["papers"]] == [p.paper_id for p in papers]
+    assert rest["next"] is None and first["errors"] == ["arxiv: 'grades': HTTP 429"]
 
 
 async def test_the_independent_screener_accepts_the_same_criterion_ids_as_the_lead():
@@ -282,15 +308,15 @@ async def test_search_respects_the_public_source_policy(harness: Harness, policy
             await search(["student work grades"])
         assert not literature.asked
         return
-    proposal = (await search(["student work grades"])).data
+    (proposal,) = (await search(["student work grades"])).data["searches"]
     assert proposal["status"] == "awaiting_approval"
     assert ABSTRACT not in json.dumps(proposal)
     read = tools["question_read_papers"].fn
-    assert (await read()).data["total"] == 0
+    assert (await read()).data["papers"] == []
     approve = tools["question_approve_sources"]
     assert approve.labels.decision
     await approve.fn(proposal["proposal"], ["p1"])
-    assert (await read()).data["total"] == 1
+    assert [p["id"] for p in (await read()).data["papers"]] == ["p1"]
 
 
 async def test_a_selected_paper_can_be_screened_and_read_without_public_search(harness: Harness):
@@ -338,55 +364,37 @@ async def test_a_selected_paper_can_be_screened_and_read_without_public_search(h
             model="test",
         )
         tools = {t.name: t.fn for t in question_toolkit(context)}
-        register = tools["question_register_document"]
+        search, read = tools["question_search_literature"], tools["question_read_papers"]
+
+        async def register(document, **details):
+            (made,) = (await search(documents=[
+                SelectedPaper(document_id=document, **details)])).data["searches"]  # fmt: skip
+            return made["papers"][0]["id"]
+
         with pytest.raises(Refused, match="no document"):
-            await register(files[1], "Work and grades")
-        with pytest.raises(Refused, match="metadata"):
-            await register(files[0], "A title missing from the source")
-        protocol = await tools["question_write_protocol"](
-            ["Work and grades"], review_kind="systematic"
-        )
-        assert protocol.data["criteria"] == {"include_1": "Work and grades"}
+            await register(files[1], title="Work and grades")
+        with pytest.raises(Refused, match="word for word"):
+            await register(files[0], title="A title missing from the source")
         metadata = {"title": "Work and grades", "abstract": ABSTRACT, "doi": "10.1/local"}
-        registered = (await register(files[0], **metadata)).data
-        paper = registered["paper_id"]
-        assert registered["full_text_ready"] is True
-        queue = (await client.get(f"{root}/question/literature/work", headers=s.headers)).json()
-        assert queue["data"]["items"][0]["full_text_access"] == "read"
-        assert (await register(files[0], **metadata)).data["paper_id"] == paper
-        pending_abstract = await tools["question_read_papers"](screening_round="abstract")
-        assert pending_abstract.data["eligible"] == 0
-        for round_name in ("title", "abstract", "full_text"):
-            pending = await tools["question_read_papers"](screening_round=round_name)
-            assert [entry["id"] for entry in pending.data["papers"]] == [paper]
-            if round_name == "full_text":
-                read = await tools["question_read_fulltext"](paper)
-                assert "GPA 0.3 points lower" in read.data["text"]
-                assert read.data["url"] == files[0]
-            selection = {"paper_id": paper, "outcome": "pass", "criterion": "include_1",
-                         "reason": "Work and grades are addressed."}  # fmt: skip
-            result = await client.post(
-                f"{root}/question/screening",
-                headers=s.headers,
-                json={"round_name": round_name, "studies": [selection]},
-            )
-            assert result.status_code == 201, result.text
-        mapped = (await client.get(f"{root}/question/literature", headers=s.headers)).json()["data"]
-        assert mapped["screening"]["stages"]["full_text"]["pass"] == 1
-        assert [run["trace"]["purpose"] for run in mapped["searches"]] == ["selected_document"]
-        queue = await client.get(f"{root}/question/literature/work", headers=s.headers)
-        assert queue.status_code == 200
-        assert queue.json()["data"]["items"][0]["next_action"] == "extract"
+        paper = await register(files[0], **metadata)
+        assert await register(files[0], **metadata) == paper
+        (listed,) = (await read()).data["papers"]
+        assert listed["id"] == paper and listed["full_text"] == "ready"
+        (opened,) = (await read([paper])).data["papers"]
+        assert "GPA 0.3 points lower" in opened["text"] and opened["url"] == files[0]
         found = PaperFinding(
             quote="Students working over 20 hours had a GPA 0.3 points lower.",
             locator="Results", claim="Longer work hours are associated with lower GPA",
             population="Students", measure="GPA", study_design="Survey", direction="supports",
         )  # fmt: skip
-        note = {"paper_id": paper, "read": "full_text", "keep": True, "criterion": "include_1",
-                "reason": "Relevant study", "findings": [found], "stance": "supports"}  # fmt: skip
-        saved = await tools["question_note_paper"](**note)
-        assert saved.data["findings"] and saved.data["card"]
-        assert (await tools["question_note_paper"](**note)).data == saved.data
+        note = PaperNote(paper_id=paper, read="full_text", keep=True, reason="Relevant study",
+                         criterion="Studies of work and grades", findings=[found],
+                         stance="supports")  # fmt: skip
+        (saved,) = (await tools["question_note_papers"]([note])).data["notes"]
+        assert saved["findings"] and saved["card"]
+        mapped = (await client.get(f"{root}/question/literature", headers=s.headers)).json()["data"]
+        assert mapped["screening"]["stages"]["full_text"]["pass"] == 1
+        assert {run["trace"]["purpose"] for run in mapped["searches"]} == {"selected_document"}
         after = await client.get(f"{root}/question/literature/work", headers=s.headers)
         assert after.json()["data"]["coverage"]["state"] == "grounded"
 
@@ -397,25 +405,19 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         ceiling="describe", proposed_by=ASSISTANT, why_it_matters="plan student support",
         done_when="estimate the share with uncertainty",
     )  # fmt: skip
-    made = card(found_paper(PAPER), included=True, reason="on topic", by=ASSISTANT,
-                quote="lower grades", criterion="students who work")  # fmt: skip
     steps = [
         [call("question_read_data", "c1")],
         [call("question_search_literature", "c2", queries=["student work grades"])],
-        [call("question_note_paper", "c0", paper_id="p1", read="abstract", keep=True,
-              reason="too early", criterion="students who work", no_finding="none")],
-        [call("question_write_protocol", "p0", include=["students who work"],
-              exclude=["no grade outcome"], queries=["student work grades"])],
-        [call("question_note_paper", "c3", paper_id="p1", read="abstract", keep=True,
-              reason="on topic", criterion="students who work",
-              findings=[{"quote": "lower grades", "claim": "work lowers grades",
-                         "direction": "supports"}],
-              appraisal={"design": "cohort", "risk_of_bias": "some concerns",
-                         "applies": "partly", "reason": "another country"})],
-        [call("question_add_gap", "c4", kind="context", text="No study of Vietnam.",
-              sources=["sourcecard-unknown"])],
-        [call("question_add_gap", "c5", kind="context", text="No study of Vietnam.",
-              sources=[made.id])],
+        [call("question_note_papers", "c3", notes=[
+            {"paper_id": "p1", "read": "abstract", "keep": True, "reason": "on topic",
+             "criterion": "students who work",
+             "findings": [{"quote": "lower grades", "claim": "work lowers grades",
+                           "direction": "supports"}],
+             "appraisal": {"design": "cohort", "risk_of_bias": "some concerns",
+                           "applies": "partly", "reason": "another country"}}])],
+        [call("question_synthesize", "c4", gaps=[
+            {"kind": "context", "text": "No study of Vietnam.", "scope": "the sources searched",
+             "sources": ["sourcecard-unknown"]}])],
         [call("question_propose", "c6", text="How many students work?", kind="describe",
               family="describe", why_it_matters="plan student support",
               done_when="estimate the share with uncertainty")],
@@ -451,9 +453,14 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
             s.model.extend([*actions, [assistant_message(f"worked in {phase}")]])
             await turn(harness, client, s, ws["id"], sess["id"])
 
-        await work_in("question", steps[7:8])
-        await work_in("literature", steps[2:5])
-        await work_in("synthesis", steps[5:7] + steps[8:9])
+        await work_in("question", steps[4:5])
+        await work_in("literature", steps[2:3])
+        (kept,) = [r.payload["data"]["id"] for r in await records(harness, ws["id"])
+                   if r.object_kind == "question.sourcecard"]  # fmt: skip
+        gap = call("question_synthesize", "c5", gaps=[
+            {"kind": "context", "text": "No study of Vietnam.", "scope": "the sources searched",
+             "sources": [kept]}])  # fmt: skip
+        await work_in("synthesis", [steps[3], [gap], steps[5]])
 
         assert literature.asked == [["student work grades"]]
         rows = await records(harness, ws["id"])
@@ -462,7 +469,13 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
             for r in rows
             if r.kind == "object.committed"
             and r.object_kind
-            not in {"question.decision", "question.phasesummary", "question.phaseentered"}
+            not in {
+                "question.decision",
+                "question.phasesummary",
+                "question.phaseentered",
+                "question.screeningdecision",
+                "question.evidencefinding",
+            }  # fmt: skip
         ]
         # every result reaches the model: the record's ids, words and counts are no data row
         assert not [
@@ -479,11 +492,12 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
             "question.sourcecard",
             "question.appraisal",
             "question.gap",
+            "question.hypothesis",
         ]
         flow = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]
         literature = next(p for p in flow["phases"] if p["key"] == "literature")
         assert literature["prisma"]["searches"] == 1 and literature["prisma"]["included"] == 1
-        assert literature["unappraised"] == [made.id]  # proposed by the agent, not yet confirmed
+        assert literature["unappraised"] == []
         drawn = (await client.get(f"{s.base}/{ws['id']}/question/canvas")).json()["data"]
         assert {n["type"] for n in drawn["nodes"]} >= {"claim", "gap", "question"}
         assert len(drawn["pieces"]) == 9
@@ -492,15 +506,10 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         question = next(r for r in rows if r.object_kind == "question.question").payload["data"]
         assert question["source"] == "agent" and question["ceiling"] == "describe"
         assert question["proposed_by"] == ASSISTANT and question["id"] == asked.id
-        # a describe question takes no hypothesis: the tool refuses, nothing is written
+        # a gap that rests on no kept card is refused, and nothing is written
         refused = [r for r in rows if r.kind.startswith("tool.") and "sourcecard-unknown" in
                    json.dumps(r.payload, ensure_ascii=False)]  # fmt: skip
         assert refused
-        early = [r for r in rows if r.kind.startswith("tool.") and "too early" in
-                 json.dumps(r.payload, ensure_ascii=False)]  # fmt: skip
-        # the screening before the criteria were written was called and refused: one card only
-        assert early and kinds.count("question.sourcecard") == 1
-
         full = await client.post(
             f"{s.base}/{ws['id']}/question/sources/{source.payload['data']['id']}/text",
             json={"text": "In our sample the effect was small.", "quote": "the effect was small"},
@@ -545,7 +554,7 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
             [
                 # 1. blind: the brief and its own search, never the assistant's work
                 [call("critic_read_brief", "b1")],
-                [call("context_read", "blind_gap", item_id=f"record:{gap_answer.seq}")],
+                [call("read_input", "blind_gap", object_id=f"record:{gap_answer.seq}")],
                 [call("critic_search_literature", "b3", queries=["clients subscribe"])],
                 [call("critic_expect", "b4", paper_id="p1", reason="the closest population")],
                 [call("critic_note", "b5", kind="rival", text="the season of the call")],
@@ -705,13 +714,42 @@ async def test_entering_the_last_phase_starts_the_review_in_the_background(harne
     assert kinds.count("question.critique") == 1
 
 
+async def test_a_source_is_named_and_quoted_at_every_stop(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Questions")
+    async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+        held = await db.get(Workspace, UUID(ws["id"]))
+        record = await store.load(db, held)
+        made = card(found_paper(PAPER), included=True, reason="on topic", by=ASSISTANT,
+                    quote="lower grades", criterion="work")  # fmt: skip
+        kept = record.append(made)
+        await store.flush(db, held, record, Actor("user", None, None))
+    context = WorkspaceContext(
+        app_state=harness.app.state, workspace_id=UUID(ws["id"]),
+        study_id=UUID(s.project["id"]), user_id=UUID(s.session["user"]["id"]),
+        kind="question", role="assistant", model="test",
+    )  # fmt: skip
+    settle_ = {t.name: t.fn for t in question_toolkit(context)}["question_settle"]
+    order = Settled(stop="row_order", choice="by date", reads_as="yes", because="it looks sorted",
+                    rests_on="source")  # fmt: skip
+    with pytest.raises(Refused, match="copied word for word"):
+        await settle_([order])
+    domain = Settled(stop="domain", choice="student work", because="the study it came from",
+                     rests_on="source", ref=kept.id, quote="higher grades")  # fmt: skip
+    with pytest.raises(Refused, match="word for word"):
+        await settle_([domain])
+    made = await settle_([domain.model_copy(update={"quote": "lower grades"})])
+    assert made.data["settled"][0]["assumed"] is False
+
+
 async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: Harness):
     asked = {
         "stop": "domain",
         "subject": "data",
         "question": "What is this data about?",
         "kind": "fact",
-        "context": {"seen": "the data stage left the domain uncertain", "refs": []},
+        "context": {"seen": "the data stage left the domain uncertain"},
         "options": [
             {
                 "label": "a bank's campaign",
@@ -720,15 +758,15 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
             },
             {"label": "something else", "consequence": "tell me", "recommended": False},
         ],
-        "explanation": "only you know what the data is about",
     }
     # the subject left blank, as a model may: the question's own subject stands
-    record = {"question": asked["question"], "stop": "domain", "subject": "", "known": True}
-    never_asked = {"question": "Never asked?", "stop": "goal", "subject": "purpose", "known": True}
+    record = {"items": [{"stop": "domain", "because": "they said it", "rests_on": "researcher",
+                         "asked": asked["question"]}]}  # fmt: skip
+    never_asked = {"items": [{**record["items"][0], "asked": "Never asked?"}]}
     steps = [
-        [function_call("question_record_answer", never_asked, call_id="never_asked")],
+        [function_call("question_settle", never_asked, call_id="never_asked")],
         [function_call("ask_researcher", asked, call_id="q")],
-        [function_call("question_record_answer", record, call_id="r")],
+        [function_call("question_settle", record, call_id="r")],
         *([assistant_message("thanks")] for _ in range(1 + SETTLE_NUDGES)),
     ]
     async with harness.client() as client:
@@ -773,12 +811,11 @@ def _asked(kind: str, **more) -> dict:
         "subject": "purpose",
         "question": "What will the answer be used for?",
         "kind": kind,
-        "context": {"seen": "the researcher has not said what the answer is for", "refs": []},
+        "context": {"seen": "the researcher has not said what the answer is for"},
         "options": [
             {"label": "a policy brief", "consequence": "a clear direction", "recommended": True},
             {"label": "a course paper", "consequence": "a method shown", "recommended": False},
         ],
-        "explanation": "only the researcher knows what the answer is for",
         **more,
     }
 
@@ -799,7 +836,7 @@ async def test_a_method_the_agent_chose_is_a_decision_and_waits_for_nobody(harne
     assert [r for r in rows if r.kind == "ask.method_chosen"]
     assert not [r for r in rows if r.kind == "approval.requested"]
     (decision,) = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
-    assert decision["choice"] == "a policy brief" and decision["known"] is True
+    assert decision["choice"] == "a policy brief" and decision["known"] is False
     assert decision["by"] == ASSISTANT
 
 
@@ -835,43 +872,14 @@ async def test_a_phase_move_never_waits_and_what_it_leaves_open_is_kept(
         assert settled or "Nobody could say." in json.dumps([r.payload for r in rows], default=str)
 
 
-async def test_a_stop_that_needs_research_training_is_the_assistants(
-    harness: Harness,
-):
-    steps = [
-        [function_call("ask_researcher", _asked("value", stop="theory", subject=""), call_id="t")],
-        [assistant_message("I took the first one.")],
-    ]
-    async with harness.client() as client:
-        s = await study(harness, client, steps=steps)
-        harness.app.state.workspace_toolkits = None
-        ws = await workspace(client, s, kind="question")
-        sess = await agent_session(client, s, ws["id"])
-        await turn(harness, client, s, ws["id"], sess["id"])
-    rows = await records(harness, ws["id"])
-    asked = [r for r in rows if r.kind == "approval.requested"]
-    made = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
-    assert asked == []
-    (decision,) = made
-    assert (decision["stop"], decision["known"]) == ("theory", False)
-    assert decision["by"].startswith("agent:") and decision["reason"] == "a clear direction"
-
-
-async def test_not_knowing_applies_the_recommended_option_as_the_agents_decision(
+async def test_a_goal_nobody_confirmed_goes_on_as_the_agents_proposal(
     harness: Harness,
 ):
     asked = _asked("value", scope=["purpose"])
-    record = {
-        "question": asked["question"],
-        "stop": "goal",
-        "subject": "purpose",
-        "known": False,
-        "decide": "a policy brief",
-        "because": "the brief names a ministry",
-    }
+    record = {"use": "a policy brief", "confirmed": False}
     steps = [
         [function_call("ask_researcher", asked, call_id="d")],
-        [function_call("question_record_answer", record, call_id="r")],
+        [function_call("question_write_purpose", record, call_id="r")],
         [assistant_message("ok")],
     ]
     async with harness.client() as client:
@@ -894,7 +902,6 @@ async def test_not_knowing_applies_the_recommended_option_as_the_agents_decision
         assert kind not in kinds, kind
     (decision,) = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
     assert decision["choice"] == "a policy brief" and decision["known"] is False
-    assert decision["reason"] == "the brief names a ministry"
     assert decision["by"] == ASSISTANT  # the agent's decision, not the researcher's
 
 
@@ -903,8 +910,7 @@ async def test_the_question_stage_reads_the_data_workspace_it_pinned_never_a_gue
 ):
     from uuid import UUID
 
-    from management.workspace.models import Workspace, WorkspaceInput
-    from management.workspace.question import store
+    from management.workspace.models import WorkspaceInput
 
     async with harness.client() as client:
         s = await study(harness, client)
@@ -937,8 +943,7 @@ async def test_the_question_stage_reads_the_data_as_it_stood_when_pinned(harness
 
     from logos_data.objects import DatasetVersion
 
-    from management.workspace.models import Workspace, WorkspaceInput
-    from management.workspace.question import store
+    from management.workspace.models import WorkspaceInput
     from management.workspace.record import append_record
 
     def line(name: str) -> dict:
@@ -1007,8 +1012,7 @@ async def test_a_package_frozen_at_facts_version_1_reads_through_the_pin(harness
     from logos_question import data_view, feasibility
     from logos_question.objects import Hypothesis
 
-    from management.workspace.models import Workspace, WorkspaceInput
-    from management.workspace.question import store
+    from management.workspace.models import WorkspaceInput
     from management.workspace.record import append_record
 
     seal = {"rows": 612, "confirmation_rows": 122, "method": "random", "fraction": 0.2}
@@ -1079,7 +1083,7 @@ async def test_a_phase_whose_minimum_holds_waits_for_the_agent_to_end_it(
     move, in auto mode too: code never cuts a phase short of the work the agent is doing in it."""
     from uuid import UUID
 
-    from management.workspace.models import AgentSession, Workspace
+    from management.workspace.models import AgentSession
     from management.workspace.record import study_reads
     from management.workspace.turns import make_runtime
 
@@ -1126,7 +1130,7 @@ async def test_the_agent_searches_as_wide_as_it_judges_follows_citations_and_rea
 ):
     steps = [
         [call("question_search_literature", "s1", queries=["student work grades"], limit=100)],
-        [call("question_follow_citations", "f1", paper_ids=["p1"], directions=["references"])],
+        [call("question_search_literature", "f1", citations_of=["p1"], limit=20)],
         [call("question_read_papers", "r1", status="not_screened")],
         [assistant_message("searched")],
     ]
@@ -1139,16 +1143,16 @@ async def test_the_agent_searches_as_wide_as_it_judges_follows_citations_and_rea
         await turn(harness, client, s, ws["id"], sess["id"])
         rows = await records(harness, ws["id"])
     assert literature.limits == [100]  # no cap of the phase: each source answers up to its own
-    assert literature.chased == [([("p1", "10.1/x")], ["references"], 20)]
+    assert literature.chased == [([("p1", "10.1/x")], ["references", "cited_by"], 20)]
     runs = [r.payload["data"] for r in rows if r.object_kind == "question.searchrun"]
-    assert runs[-1]["queries"] == ["references:p1"] and runs[-1]["papers"] == ["p2"]
+    assert runs[-1]["queries"] == ["references:p1", "cited_by:p1"] and runs[-1]["papers"] == ["p2"]
     # every paper found is on the record, not in a process's memory, and keeps its status
     assert [p["id"] for r in runs for p in r["records"]] == ["p1", "p2"]
     read = sent(s.model, "r1")
     # the question Workspace holds no row: it is open, each result one line of the ledger
     assert {r.payload["scope"] for r in rows if r.kind == "exposure"} == {"open"}
     # the model reads the result as it is: no shape the disclosure check of rows asks for
-    assert json.loads(read)["counts"] == {"not_screened": 2}
+    assert [p["id"] for p in json.loads(read)["papers"]] == ["p1", "p2"]
     # text from outside reaches the model framed, and a marker inside it is removed
     assert "<<outside:" in read and "[marker removed]" in read and "<<end:x>>" not in read
 
@@ -1158,14 +1162,16 @@ async def test_the_agent_looks_up_a_doi_reads_its_full_text_and_quotes_it(harnes
 
     async def fetch(url):
         asked.append(url)
+        if url.endswith(".pdf"):
+            raise fulltext.Unread("the site refused it")
         return METHODS
 
     quote = "GPA 0.3 points lower"
     steps = [
-        [call("question_lookup_papers", "l1", dois=["10.1/open", "10.1/missing"])],
-        [call("question_read_papers", "a1", ids=["p3"])],
-        [call("question_read_fulltext", "t1", paper_id="p3")],
-        [call("question_read_fulltext", "t2", paper_id="p3")],  # kept: not fetched again
+        [call("question_search_literature", "l1", dois=["10.1/open", "10.1/missing"])],
+        [call("question_read_papers", "a1")],
+        [call("question_read_papers", "t1", ids=["p3"])],
+        [call("question_read_papers", "t2", ids=["p3"])],  # kept: not fetched again
         [assistant_message("read")],
     ]
     async with harness.client() as client:
@@ -1188,15 +1194,15 @@ async def test_the_agent_looks_up_a_doi_reads_its_full_text_and_quotes_it(harnes
         paper = review.found(record)["p3"]
         made = card_core.card(paper, included=True, reason="r", by=ASSISTANT, quote=quote,
                               text=review.source_text(record, paper))  # fmt: skip
-    assert asked == ["https://europepmc.org/a/3"]  # fetched once, then read from the record
+    # every address, the PDF first; fetched once, then read from the record
+    assert asked == ["https://europepmc.org/a/3.pdf", "https://europepmc.org/a/3"]
     runs = [r.payload["data"] for r in rows if r.object_kind == "question.searchrun"]
     assert runs[-1]["queries"] == ["doi:10.1/open", "doi:10.1/missing"]
-    # held when the abstracts were shown, then opened: only the second is a reading
+    # only the paper the assistant names is fetched
     texts = [r.payload["data"] for r in rows if r.object_kind == "question.fulltext"]
-    assert [(t["paper"], t.get("ahead", False)) for t in texts] == [("p3", True), ("p3", False)]
+    assert [(t["paper"], t.get("ahead", False)) for t in texts] == [("p3", False)]
     assert made.quote_checked  # a quote of the full text, not of the abstract, is checked
-    # the page of abstracts already says the copy can be read, before a turn is spent choosing it
-    assert '"full_text": "ready"' in sent(s.model, "a1")
+    assert '"full_text": "open"' in sent(s.model, "a1")
     text = sent(s.model, "t1")
     assert "<<outside:" in text and "0.3 points lower" in text
     delivered = {r.payload["call_id"]: r.payload["refs"] for r in rows if r.kind == "tool.finished"}
@@ -1208,13 +1214,42 @@ async def test_the_agent_looks_up_a_doi_reads_its_full_text_and_quotes_it(harnes
                and r.payload.get("repeated") for r in rows)  # fmt: skip
 
 
+async def test_the_agent_sees_every_page_that_opened_and_says_which_is_the_paper(harness: Harness):
+    check, paper = "https://europepmc.org/a/3.pdf", "https://europepmc.org/a/3"
+
+    async def fetch(url):
+        page = "## Abstract\n" + "About the paper. " * 20 if url == check else METHODS
+        raise fulltext.Unread("a page, not a PDF", page=page)
+
+    steps = [
+        [call("question_search_literature", "l1", dois=["10.1/open"])],
+        [call("question_read_papers", "t1", ids=["p3"])],
+        [call("question_read_papers", "t2", ids=["p3"], url=paper)],
+        [assistant_message("read")],
+    ]
+    async with harness.client() as client:
+        s = await study(harness, client, steps=steps)
+        harness.app.state.workspace_toolkits = None
+        harness.app.state.question_literature = Literature()
+        harness.app.state.question_fulltext = fetch
+        ws = await workspace(client, s, kind="question", name="Questions")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+    assert '"per_query"' in sent(s.model, "l1")
+    (first,) = json.loads(sent(s.model, "t1"))["papers"]
+    (then,) = json.loads(sent(s.model, "t2"))["papers"]
+    assert first["url"] == check and first["stands"].startswith("the longest page")
+    assert [p["url"] for p in first["pages"]] == [paper] and first["pages"][0]["total"]
+    assert then["url"] == paper and then["stands"] == "you chose this one"
+    assert "0.3 points lower" in then["text"]
+
+
 async def test_fact_checker_cannot_cite_the_same_recorded_answer(monkeypatch):
     from types import SimpleNamespace
 
     from logos_agent import Result
 
     from management.workspace.question.agent import _answer_holds
-    from management.workspace.record import Actor
 
     quote = "One row is one customer."
 
@@ -1240,12 +1275,11 @@ async def test_an_answer_of_fact_the_documents_contradict_is_checked_and_told(
     note = "Codebook. Each row is one phone call of the bank's campaign, not one customer."
     asked = {
         "stop": "domain", "subject": "data", "question": "What is one row of the data?",
-        "kind": "fact", "context": {"seen": "the data stage left the unit uncertain", "refs": []},
+        "kind": "fact", "context": {"seen": "the data stage left the unit uncertain"},
         "options": [
             {"label": "one customer", "consequence": "questions about people", "recommended": True},
             {"label": "one call", "consequence": "questions about calls", "recommended": False},
         ],
-        "explanation": "only the data's source knows what a row is",
     }  # fmt: skip
     async with harness.client() as client:
         s = await study(harness, client, steps=[
@@ -1261,16 +1295,16 @@ async def test_an_answer_of_fact_the_documents_contradict_is_checked_and_told(
         ws = await workspace(client, s, kind="question", name="Questions")
         manifest = await context_engine.assemble(harness.app.state, UUID(ws["id"]))
         (doc,) = [i.id for i in manifest.items if i.title == "codebook.txt"]
-        quoted = json.dumps([{"ref": doc, "quote": "Each row is one phone call"}])
+        quoted = [{"ref": doc, "quote": "Each row is one phone call"}]
         critic = ScriptedModel([
             [function_call("critic_conclude", {
                 "verdict": "contradicts", "text": "the codebook says a row is a call",
-                "evidence_json": json.dumps([{"ref": doc, "quote": "one row per customer"}]),
+                "evidence": [{"ref": doc, "quote": "one row per customer"}],
                 "why": "check"}, call_id="bad")],
             [function_call("critic_conclude", {
                 "verdict": "contradicts",
                 "text": "the codebook says each row is one phone call, not one customer",
-                "evidence_json": quoted, "why": "check"}, call_id="good")],
+                "evidence": quoted, "why": "check"}, call_id="good")],
             [assistant_message("The answer contradicts the codebook.")],
         ])  # fmt: skip
         critic.model = "critic-model"
@@ -1306,58 +1340,3 @@ async def test_an_answer_of_fact_the_documents_contradict_is_checked_and_told(
     answers = {e["source"]["question"]: e["verification"] for e in got.json()["data"]["entries"]
                if e["source"]["kind"] == "researcher"}  # fmt: skip
     assert answers == {asked["question"]: "contradicted"}
-
-
-async def test_the_points_of_a_challenge_are_answered_at_once_and_reread_by_code(
-    harness: Harness, monkeypatch
-):
-    """Every point is answered in one call; once all are, code asks the reviewer to reread them,
-    so the agent spends no call on it. A batch that does not hold writes nothing."""
-    from logos_question.objects import Chain, Challenge, ChallengePoint, Hypothesis
-
-    from management.workspace.question import challenge as reviewer
-    from management.workspace.question.agent import ChallengeAnswer
-
-    reread: list[UUID] = []
-
-    async def recheck(app_state, workspace, user_id):
-        reread.append(workspace.id)
-        return {"id": "challengecheck-1", "state": "done", "verdicts": [{"index": 0}]}
-
-    monkeypatch.setattr(reviewer, "recheck", recheck)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s, kind="question", name="Questions")
-    async with study_writes(harness.app.state, UUID(ws["id"])) as db:
-        held = await db.get(Workspace, UUID(ws["id"]))
-        record = await store.load(db, held)
-        main = record.append(Question(text="Does work lower the GPA?", source="agent",
-                                      kind="effect", family="effect", ceiling="explore",
-                                      proposed_by=ASSISTANT, main=True))  # fmt: skip
-        made = record.append(Hypothesis(
-            question=main.id, form="effect", statement="More hours, lower GPA.",
-            refuted_if="no drop", chain=Chain(theory="Time", mechanism="Displacement"),
-            look="before", proposed_by=ASSISTANT,
-        ))  # fmt: skip
-        points = [ChallengePoint(on=made.id, text=t, evidence=[main.id])
-                  for t in ("No rival.", "No size.")]  # fmt: skip
-        record.append(Challenge(state="done", model="critic", on=[main.id, made.id],
-                                points=points))  # fmt: skip
-        await store.flush(db, held, record, Actor("user", None, None))
-    context = WorkspaceContext(
-        app_state=harness.app.state, workspace_id=UUID(ws["id"]),
-        study_id=UUID(s.project["id"]), user_id=UUID(s.session["user"]["id"]),
-        kind="question", role="assistant", model="test",
-    )  # fmt: skip
-    answer = {t.name: t.fn for t in question_toolkit(context)}["question_answer_challenge"]
-
-    def said(index):
-        return ChallengeAnswer(index=index, verdict="rejected", reason="the data shows otherwise",
-                               evidence=[main.id])  # fmt: skip
-
-    with pytest.raises(Refused, match="points 0 to 1"):
-        await answer([said(0), said(5)])
-    first = await answer([said(0)])
-    assert "recheck" not in first.data and reread == []  # a point is still open
-    done = await answer([said(1)])
-    assert done.data["recheck"]["verdicts"] == [{"index": 0}] and reread == [UUID(ws["id"])]

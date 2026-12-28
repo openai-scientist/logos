@@ -181,3 +181,23 @@ def test_a_draw_with_one_class_gives_no_number_of_roc_auc(scorer, tmp_path):
     assert first["roc_auc"] is not None and second["roc_auc"] is None
     assert np.isfinite(found["draws"]).all()
     assert len(found["draws"]) + found["no_metric"] == 300 and found["no_metric"] > 0
+
+
+def test_forecasts_several_steps_ahead_are_drawn_with_the_rows_that_share_their_errors(
+    scorer, tmp_path, monkeypatch
+):
+    """Seven steps ahead, an error lasts about seven rows: drawn row by row, the interval missed
+    the truth in 21% to 38% of simulated studies where 5% is meant."""
+    monkeypatch.chdir(tmp_path)
+    rows = np.arange(280)
+    error = np.repeat(np.random.default_rng(2).normal(size=40), 7)
+    for config, value in (("C1", np.ones(280)), ("C2", 1 + 0.1 * error)):
+        pd.DataFrame({"row": rows, "value": value}).to_parquet(f"pred_{config}.parquet")
+    truth = pd.DataFrame({"y": np.zeros(280)}, index=rows)
+    scorer["PLAN"]["paired"] = {"metric": "mae", "draws": 1000, "seed": 1}
+    one = scorer["paired"](("C2", "C1"), truth)
+    scorer["PLAN"]["horizon"] = 7
+    seven = scorer["paired"](("C2", "C1"), truth)
+    assert seven["estimate"] == one["estimate"] and seven["rows"] == 280
+    assert (one["units"], seven["units"]) == (None, 40)  # what the rule on few units counts
+    assert np.std(seven["draws"]) == pytest.approx(np.sqrt(7) * np.std(one["draws"]), rel=0.15)

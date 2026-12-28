@@ -90,7 +90,7 @@ class RunFilesOf:
 
 @dataclass(frozen=True)
 class SandboxOf:
-    """Where the agent of a kind runs code. ``make(context, no_outcome=False)`` gives the box a
+    """Where the agent of a kind runs code. ``make(context)`` gives the box a
     runtime is built with; ``instructions`` is what the agent is told of it, and
     ``open_instructions`` the same where the model may see the data (``exposure.OPEN``)."""
 
@@ -109,8 +109,8 @@ class WorkspaceKind:
     hands_to: Mapping[str, str] = field(default_factory=dict)
     #: it reads dataset versions: what it reads may reach the model when their level allows
     reads_datasets: bool = False
-    #: its agent opens each turn on the context manifest (``context``) and reads further with
-    #: ``context_index``, ``context_read`` and ``context_search``
+    #: its agent opens each turn on the context manifest (``context``) and searches the documents
+    #: with ``context_search``
     context: bool = False
     #: how the platform reaches its record for its phases (``plan``): ``phases(app_state,
     #: workspace, actor)`` gives a ``phases.PhaseAccess``; the platform's phase service serves

@@ -21,7 +21,7 @@ later test assumes it.
   columns do. Quote them.
 - A column that repeats but fixes nothing else (gender, region) is a grouping, not a unit.
 - When two readings fit (a row is a visit, or a row is a patient with a visit column), write
-  both and ask the researcher with the question tool. Do not choose by the share of repeats.
+  both, say which one you take and why, and ask if it is right. The share of repeats is no reason.
 
 ## What it changes
 

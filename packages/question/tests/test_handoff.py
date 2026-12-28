@@ -87,7 +87,7 @@ def _described(record, question):
 def test_nothing_is_handed_before_a_person_chooses_the_main_question():
     record = MemoryRecord()
     record.append(_question("Does work lower the GPA?", main=True))
-    with pytest.raises(HandoffRefused, match="chooses exactly one"):
+    with pytest.raises(HandoffRefused, match="chooses one main question"):
         handoff(record)
 
 
@@ -171,7 +171,7 @@ def test_a_describe_question_is_handed_with_its_main_hypothesis_and_a_rival():
     question = record.append(
         _question("What share of students work?", "describe", main=True, chosen_by="person:dat")
     )
-    assert not any("holds no hypothesis" in line for line in handoff(record)["limitations"])
+    assert not any("needs a hypothesis" in line for line in handoff(record)["limitations"])
     held = _described(record, question)
     # what the study computed is handed with its numbers, not only its code
     run = record.append(Run(command="print(1)", image="i", sequence=0, output={"share": 0.4},
@@ -191,7 +191,7 @@ def test_a_chosen_question_is_handed_with_hypotheses_design_can_test():
     question = record.append(
         _question("Does work lower the GPA?", main=True, chosen_by="person:dat")
     )
-    assert any("holds no hypothesis" in line for line in handoff(record)["limitations"])
+    assert any("needs a hypothesis" in line for line in handoff(record)["limitations"])
 
     _theory_citation(record)
     hypotheses = [
@@ -208,19 +208,22 @@ def test_a_chosen_question_is_handed_with_hypotheses_design_can_test():
     assert ready["testable"] is True
 
 
-def test_changing_the_literature_invalidates_review_and_publication_without_editing_the_question():
+def test_new_literature_moves_the_publication_and_only_a_changed_question_asks_for_a_new_review():
     record = MemoryRecord()
     question = record.append(_question("How many students work?", "describe", main=True,
                                       chosen_by="person:dat"))  # fmt: skip
     _described(record, question)
     _ready(record)
     snapshot = handoff_api.publish(record, by="person:dat")
-    assert phases.critique_state(record) == "done"
     assert phases.handed_of(record) == snapshot
     record.append(Protocol(include=["student surveys"], exclude=["other populations"],
                            by="person:dat"))  # fmt: skip
-    assert phases.critique_state(record) == "stale"
+    assert phases.critique_state(record) == "done"
     assert phases.handed_of(record) is None
+    record.append(Question(
+        **question.model_dump(exclude={"id", "version", "based_on", "text"}),
+        version=2, based_on=[question.id], text="How many work at night?"))  # fmt: skip
+    assert phases.critique_state(record) == "stale"
 
 
 @pytest.mark.parametrize("family", ["describe", "effect"])
@@ -270,7 +273,7 @@ def test_a_question_handed_without_the_hypothesis_it_claims_says_so(family, targ
         family=family, targets=targets,
         proposed_by="person:dat", main=True, chosen_by="person:dat",
     )  # fmt: skip
-    assert any("holds no hypothesis" in line for line in handoff(record)["limitations"])
+    assert any("needs a hypothesis" in line for line in handoff(record)["limitations"])
 
 
 def test_a_stop_keeps_its_evidence_but_is_never_handed_to_design():
@@ -418,6 +421,10 @@ def test_a_study_from_literature_or_read_by_no_other_model_can_be_handed(monkeyp
     assert holds()["data"]
 
 
+def _sized(size):
+    return SimpleNamespace(sesoi=size, id="h", question="q", based_on=[])
+
+
 def _said(answer, read=None, *, known=True, stop="sesoi"):
     size = None if read is None else Sesoi(value=read, metric="USD", source="They said it")
     return Decision(stop=stop, subject="q", choice=answer, known=known, by="p", size=size)
@@ -425,24 +432,17 @@ def _said(answer, read=None, *, known=True, stop="sesoi"):
 
 @pytest.mark.parametrize(("said", "size", "theirs"), [
     ([_said("250 dollars, what filming costs", 250)], 250, True),
+    # what the words were read as is on the record: code reads no number in them again
     ([_said("Not 5, use 2", 2)], 5, False),
     ([_said("Not 5, use 2", 2)], 2, True),
-    ([_said("0,5", 0.5)], 5, False),
-    ([_said("0,5", 0.5)], 0.5, True),
-    ([_said("5 percentage points", 0.05)], 0.05, True),
-    # an option they chose is the answer itself when it names one amount
-    ([_said("250 USD")], 250, True),
-    ([_said("0.05 (5 points)")], 0.05, True),
-    ([_said("2 rather than 5")], 5, False),
-    ([_said("500 USD")], 5, False),
-    # nothing says which number is the size, or the number is not theirs: the assistant's
-    ([_said("250, or 300")], 250, False),
-    ([_said("as much as a video costs", 250)], 250, False),
+    ([_said("half a point", 0.5)], 0.5, True),
+    # recorded without its amount: who gave it is not recorded
+    ([_said("250 USD")], 250, False),
     ([_said("I do not know", 250, known=False)], 250, False),
     ([_said("250", 250, stop="goal")], 250, False),
     # the last answer is the one that counts
-    ([_said("5 USD"), _said("2 USD")], 5, False),
-    ([_said("5 USD"), _said("2 USD")], 2, True),
+    ([_said("5 USD", 5), _said("2 USD", 2)], 5, False),
+    ([_said("5 USD", 5), _said("2 USD", 2)], 2, True),
 ])  # fmt: skip
 def test_the_size_is_handed_on_as_the_researchers_only_when_their_answer_gives_it(
     said, size, theirs
@@ -451,5 +451,21 @@ def test_the_size_is_handed_on_as_the_researchers_only_when_their_answer_gives_i
     for decision in said:
         record.append(decision)
     given = Sesoi(value=size, metric="USD", source="They said it")
-    handed = handoff_api._size(record, SimpleNamespace(sesoi=given))
+    handed = handoff_api._size(record, _sized(given))
     assert handed == given.model_dump() | ({"given_by": "researcher"} if theirs else {})
+
+
+def test_an_amount_the_assistant_fills_in_or_takes_from_elsewhere_is_not_the_researchers():
+    def given_by(*said, metric="USD"):
+        record = MemoryRecord()
+        for decision in said:
+            record.append(decision)
+        size = Sesoi(value=250, metric=metric, source="s")
+        return handoff_api._size(record, _sized(size)).get("given_by")
+
+    asked = _said("I don't know, you decide")
+    read = _said("250 USD", 250).model_copy(update={"by": "agent:a", "based_on": [asked.id]})
+    assert given_by(asked, read) is None
+    assert given_by(_said("250 USD", 250), metric="percentage points") is None
+    assert given_by(_said("250 USD", 250).model_copy(update={"subject": "q-other"})) is None
+    assert given_by(_said("250 USD", 250)) == "researcher"

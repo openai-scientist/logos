@@ -12,11 +12,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from logos_data.product import HANDOFF_VERSIONS
+
 from logos_design.model import Ceiling, DataFacts, QuestionFacts
 from logos_design.problems import DesignError
 
-#: The data handoff schema versions this core reads.
-HANDOFF_VERSIONS = ("1.2", "1.3")  # 1.3 adds the limitations of the data version
 OFFICIAL = ("approved", "committed")
 #: How the outcome is scored: a choice of the analysis the handoff lists with the limitations.
 CLASS_METRIC = "class_outcome_metric"
@@ -125,6 +125,15 @@ def _ceiling(
         return Ceiling(level="exploration", basis=None, reasons=reasons)
     if data.rows < 1:
         reasons.append("The data has no rows.")
+        return Ceiling(level="exploration", basis=None, reasons=reasons)
+
+    this = (question.hypothesis or {}).get("id")
+    members = question.family.members if question.family is not None else []
+    if any(m.id == this and not m.primary for m in members):
+        reasons.append(
+            "This is read beside the main hypotheses, and their correction does not count it: its "
+            "plan explores. To confirm it, make it a hypothesis of its own in Question."
+        )
         return Ceiling(level="exploration", basis=None, reasons=reasons)
 
     sealed = data.sealed

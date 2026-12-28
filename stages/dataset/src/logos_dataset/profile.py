@@ -8,15 +8,12 @@ recommendation of how to keep a confirmation part aside:
 
 - a column the researcher gave the role ``unit``: ``by_group`` on it; one of role ``time``:
   ``by_time`` on it (the roles come before anything read from the values, and need no outcome);
-- a column of times: ``by_time`` on it;
 - a repeated unit or configuration: ``by_group`` on it;
-- fewer than ``small_n`` rows: ``none`` (the study stays exploratory);
-- measured columns that drift along the row order: ``tail_by_order``;
-- otherwise ``random``.
+- otherwise ``random``, with the number of rows and the columns that drift along the row order
+  told beside it: a file sorted by its outcome drifts the same way as a file ordered in time, so
+  which of the two it is, and whether the rows are enough to keep some aside, is not said here.
 
-A drift along the row order alone comes after the small-table rule, since a file sorted by its
-outcome drifts the same way as a file ordered in time, and the outcome cannot be read here. A
-unit candidate whose own values drift along the row order is a period of time (a monthly index),
+A unit candidate whose own values drift along the row order is a period of time (a monthly index),
 not a unit: it counts as order, not as a group.
 
 A column of role ``unit`` is read as an identifier and one of role ``time`` as a time, however
@@ -518,13 +515,9 @@ def _recommend(view: View, findings: list[Finding], p: Params) -> Recommendation
     if times:
         why = f"{times[0]} is the time of each row: the latest times stay aside"
         return Recommendation("by_time", p.seal_fraction, [times[0]], why)
-    dates = [d for d in view.of("datetime") if orderable(view.raw[d]) and not _unsettled(view, d)]
     drifting = [f for f in findings if f.kind == "drift" and len(f.columns) == 1]
     unit_hits = real_units(findings)
     repeated = [f for f in findings if f.kind == "repeated_configuration"]
-    if dates:
-        why = f"rows carry times in {dates[0]}: the latest times stay aside"
-        return Recommendation("by_time", p.seal_fraction, [dates[0]], why)
     if unit_hits:
         unit = unit_hits[0]
         why = f"rows repeat units of {unit.columns[0]}: whole units stay on one side"
@@ -542,14 +535,18 @@ def _recommend(view: View, findings: list[Finding], p: Params) -> Recommendation
 
 
 def _recommend_rest(view: View, drifting: list[Finding], p: Params) -> Recommendation:
-    n = len(view.raw)
-    if n < p.small_n:
-        why = f"{n} rows are too few to keep a confirmation part: the study stays exploratory"
-        return Recommendation("none", 0.0, [], why)
-    if len(drifting) >= p.drift_min_columns:
-        why = f"{len(drifting)} measured columns drift along the row order: the last rows go aside"
-        return Recommendation("tail_by_order", p.seal_fraction, [], why, [f.id for f in drifting])
-    return Recommendation("random", p.seal_fraction, [], "no order and no repeated unit found")
+    why = f"{len(view.raw)} rows, with no time declared and no repeated unit found"
+    if dates := view.of("datetime"):
+        why += (
+            f"; {', '.join(dates)} hold dates: if one says when a row was observed, give it the "
+            "role time and seal by it"
+        )
+    if drifting:
+        why += (
+            f"; {', '.join(f.columns[0] for f in drifting)} change along the row order: if the "
+            "sources say the rows follow time, keep the last rows aside instead"
+        )
+    return Recommendation("random", p.seal_fraction, [], why, [f.id for f in drifting])
 
 
 def _asking(rest: Recommendation, unheld_units: list[Finding]) -> Recommendation:

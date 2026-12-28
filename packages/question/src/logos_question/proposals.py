@@ -16,7 +16,7 @@ from logos_question import (
     rules,
     synthesis,
 )
-from logos_question.data_view import DataView, evidence_ids, package_ids
+from logos_question.data_view import DataView, evidence_ids
 from logos_question.falsification import PAIRS, falsification, pair
 from logos_question.objects import Decision, EvidenceFinding, Hypothesis, Question, Sesoi
 from logos_question.phases import SESOI, current_hypotheses, current_questions
@@ -48,7 +48,29 @@ def find(record: StudyRecord, question_id: str) -> Question:
                     f"{question_id} asked something else: the latest version of this "
                     f"question is {item.id}, use that id"
                 )
-    raise ValueError(f"no question {question_id}: name the latest version of a question")
+    raise ValueError(f"no question {question_id}: one of "
+                     + ("; ".join(f"{q.id} ({q.text})" for q in current)
+                        or "none yet"))  # fmt: skip
+
+
+def question_meant(
+    record: StudyRecord, question_id: str = "", hypothesis_id: str = "", candidate_id: str = ""
+) -> Question:
+    """The question named, or the one a hypothesis is of, or the main one, or the one a draft is
+    of, or the only open one."""
+    if not question_id and hypothesis_id:
+        question_id = next((h.question for h in hypotheses(record) if h.id == hypothesis_id), "")
+    if question_id:
+        return find(record, question_id)
+    open_ = questions(record)
+    drafted = {c["question"] for c in hypothesis_candidates.view(record) if c["id"] == candidate_id}
+    meant = ([q for q in open_ if q.main and q.chosen_by]
+             or [q for q in open_ if q.id in drafted] or open_)  # fmt: skip
+    if len(meant) != 1:
+        raise ValueError("question_id: name one of "
+                         + ("; ".join(f"{q.id} ({q.text})" for q in open_)
+                            or "none yet"))  # fmt: skip
+    return meant[0]
 
 
 def choose(
@@ -130,45 +152,22 @@ def agreed_size(record: StudyRecord, question_id: str) -> Sesoi | None:
     return None
 
 
-def size_chosen(
-    record: StudyRecord, subject: str, amount: float | None, words: str
-) -> Sesoi | None:
-    """The size agreed before with the ``amount`` an option chosen at that stop carries, in the same
-    unit. None when nothing was agreed before or the option carries no amount above zero."""
-    held = next((h.question for h in hypotheses(record) if h.id == subject), subject)
-    agreed = agreed_size(record, held)
-    if agreed is None or not amount or amount <= 0:
-        return None
-    return agreed.model_copy(update={"value": amount, "source": words.strip()})
-
-
 def _framed(fields: dict[str, Any], data: DataView | None) -> Question:
     question = Question(**{**fields, "ceiling": "describe", "ceiling_reasons": []})
     assigned = rules.randomised(question, data)
     claim, reasons = rules.ceiling(question.family, data, randomised=assigned)
-    if question.assigned and not assigned:
-        said = [q for c in question.targets.get("exposure", []) for q in data.quotes.get(c, ())]
+    if question.drawn and question.family in rules.RANDOMISABLE and not assigned:
+        columns = rules.compared(question.targets)
+        said = [q for c in columns for q in (data.quotes if data else {}).get(c, ())]
         reasons = [
             *reasons,
             "the question stands; for a causal claim give assigned word for word from what the "
-            f"data dictionary quotes for the exposure: {said or 'nothing'}",
+            f"data dictionary quotes for each column compared: {said or 'nothing'}",
         ]
     question = question.model_copy(update={"ceiling": claim, "ceiling_reasons": reasons})
     if problems := rules.question_problems(question, data):
         raise ValueError("; ".join(problems))
     return question
-
-
-def _opened_by(record: StudyRecord, data: DataView | None, refs: list[str]) -> list[str]:
-    """The ids a question rests on, each on the record, in the data handoff or a source."""
-    refs = list(dict.fromkeys(r.strip() for r in refs if r.strip()))
-    known = independent.known_ids(record, None, data) | package_ids(record)
-    if bad := [r for r in refs if r not in known and not independent.CONTEXT_REF.fullmatch(r)]:
-        raise ValueError(
-            "refs are ids of the data handoff, of your own analyses, of cards and findings, "
-            f"column:<name> or a document: {bad} are none"
-        )
-    return refs
 
 
 def new_question(
@@ -182,18 +181,20 @@ def new_question(
     """A question proposed by ``fields["proposed_by"]``, its ceiling set by code. ``refs``: what
     opened it. ``replaces``: the open question of the assistant this is a new version of; what is
     left out is kept, and the refs of both are."""
-    opened = _opened_by(record, data, list(refs or []))
+    opened = independent.opened(record, data, list(refs or []))
     if not replaces:
         return record.append(_framed({**fields, "refs": opened}, data))  # type: ignore[return-value]
     old = find(record, replaces)
     if old.main and old.chosen_by:
         raise ValueError(
             f"{replaces} is the chosen main question: a person approves its correction "
-            "(question_request_correct)"
+            "(question_request_change)"
         )
     if old.source != "agent":
         raise ValueError(f"{replaces} is the researcher's question: propose yours beside it")
-    changes = {k: v for k, v in fields.items() if v and k != "proposed_by"}
+    changes = {k: v for k, v in fields.items() if (v or v is False) and k != "proposed_by"}
+    if "assigned" in changes:  # another passage is read anew
+        changes["drawn"] = bool(fields.get("drawn"))
     if "targets" in changes and changes.get("family", old.family) == old.family:
         changes["targets"] = _targets(old, changes["targets"])
     merged = list(dict.fromkeys([*old.refs, *opened]))
@@ -251,7 +252,7 @@ def correction(
         raise ValueError("Correct the chosen main question; propose another one otherwise.")
     if changes.get("targets"):
         changes["targets"] = _targets(old, changes["targets"])
-    changed = {k: v for k, v in changes.items() if v and v != getattr(old, k)}
+    changed = {k: v for k, v in changes.items() if (v or v is False) and v != getattr(old, k)}
     if not changed:
         raise ValueError("Change at least one field of the question.")
     kept = old.model_dump(exclude={"id", "ceiling", "ceiling_reasons"})
@@ -289,19 +290,6 @@ def correct(
     return made
 
 
-def name_threats(
-    record: StudyRecord,
-    data: DataView | None,
-    question_id: str,
-    threats: list[str],
-    rivals: list[str] | None,
-) -> Question:
-    """What else could explain the answer of a question (``threats``) and the rival theories;
-    ``rivals`` None keeps those it has."""
-    given = {} if rivals is None else {"rivals": rivals}
-    return revise_question(record, data, question_id, threats=threats, **given)
-
-
 def _standing(record: StudyRecord, refs: list[str]) -> list[str]:
     """The refs a hypothesis may still rest on: items of the data handoff or of this study's own
     analyses, kept cards, and findings read in one."""
@@ -310,28 +298,20 @@ def _standing(record: StudyRecord, refs: list[str]) -> list[str]:
     return [r for r in refs if r in data or not cards.uncited(record, [card.get(r, r)])]
 
 
-def _grown_from(
-    record: StudyRecord, question_id: str, candidate_id: str, fields: dict[str, Any]
-) -> dict[str, Any]:
-    """The fields of a hypothesis grown from one of the question's exploratory candidates: what
+def _grown_from(record: StudyRecord, candidate_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """The fields of a hypothesis grown from a draft, of this question or of another one: what
     the writer leaves out is taken from the candidate, and what the candidate cannot give (a
     general theory, a predicted direction) is said in the hypothesis's limits, not invented."""
-    found = {c["id"]: c for c in hypothesis_candidates.view(record, question_id)}.get(candidate_id)
+    drafts = {c["id"]: c for c in hypothesis_candidates.view(record) if c["current"]}
+    found = drafts.get(candidate_id)
     if found is None:
-        raise ValueError(
-            f"{candidate_id} is not a current exploratory candidate of this question: "
-            "read them with the question's candidates"
-        )
+        raise ValueError(f"{candidate_id} is not a current draft: one of {list(drafts)}")
     fields = dict(fields)
     limits = list(fields.get("limits") or [])
     fields["statement"] = str(fields.get("statement") or "").strip() or found["statement"]
     chain = fields.get("chain") or {}
     chain = chain.model_dump() if hasattr(chain, "model_dump") else dict(chain)
     chain["mechanism"] = str(chain.get("mechanism") or "").strip() or found["mechanism"]
-    if not str(chain.get("theory") or "").strip():
-        limits.append(
-            "no general theory is stated: the hypothesis grows from an exploratory candidate"
-        )
     fields["chain"] = chain
     # what the candidate rests on stays with what grows from it, beside what the writer adds
     fields["grounds"] = list(
@@ -341,10 +321,12 @@ def _grown_from(
         limits.append("no kept study with a checked quote and no data evidence grounds it yet")
     if not fields.get("columns") and found.get("columns"):
         fields["columns"] = found["columns"]
-    if not fields.get("prediction") and not fields.get("refuted_if"):
-        fields["refuted_if"] = f"Refuted if this is not observed: {found['expected_observation']}"
+    seen = found.get("expected_observation") or found["distinguishes"]
+    if seen and not fields.get("prediction") and not fields.get("refuted_if"):
+        fields["refuted_if"] = f"Refuted if this is not observed: {seen}"
         limits.append(
-            "it predicts no direction: what would refute it is the candidate's expected observation"
+            "it predicts no direction: what would refute it is what the draft says would come "
+            "out differently"
         )
     fields["limits"] = limits
     fields["based_on"] = list(dict.fromkeys([*fields.get("based_on", []), candidate_id]))
@@ -388,6 +370,7 @@ def _nested(test: Any, predictors: list[str]) -> None:
 def _kept(old: Hypothesis, fields: dict[str, Any]) -> dict[str, Any]:
     """The fields of a new version, with what it leaves out as the old one had it."""
     out = dict(fields)
+    out["form"] = out.get("form") or old.form
     if out.get("rival") is None:
         out["rival"] = old.rival
     for key in ("reasoning", "rival_prediction", "limits", "test", "columns"):
@@ -396,10 +379,10 @@ def _kept(old: Hypothesis, fields: dict[str, Any]) -> dict[str, Any]:
     chain, before = out.get("chain") or {}, old.chain.model_dump() if old.chain else {}
     chain = chain if isinstance(chain, dict) else chain.model_dump()
     out["chain"] = {**before, **{k: v for k, v in chain.items() if v}} or None
-    if not out.get("prediction") and not out.get("refuted_if"):
-        if old.prediction is not None:
-            out["prediction"] = old.prediction
-        else:
+    if not out.get("refuted_if"):  # new words on what refutes it say a direction only if given one
+        out["prediction"] = out.get("prediction") or old.prediction
+        # its writer's words stay; what code wrote it writes again, on the columns as they are now
+        if not old.zone and out["prediction"] == old.prediction:
             out["refuted_if"] = old.refuted_if
     return out
 
@@ -409,11 +392,12 @@ def new_hypothesis(
 ) -> Hypothesis:
     """A hypothesis of a question: code computes its look from the ledger, checks its grounds and
     the sources of its theory are cards that may be cited and that its question's family takes one
-    more. With a ``prediction`` on the pair of its family, code writes ``refuted_if``, its zone and
-    unit, so no one words the refutation to fit; without one, the writer states it.
+    more. The writer's ``refuted_if`` stands; left out, code writes it from a ``prediction`` on
+    the pair of its family, with its zone and unit.
     ``replaces``: the id of a current hypothesis of the question this one is a new version of:
     what is left out is kept from it (``rival`` None: as it was)."""
     question = find(record, question_id)
+    fields["refuted_if"] = str(fields.get("refuted_if") or "").strip()
     held = [h for h in hypotheses(record) if h.question == question_id]
     replaced = None
     if replaces := fields.pop("replaces", None):
@@ -425,10 +409,12 @@ def new_hypothesis(
             )
         held = [h for h in held if h.id != replaces]
     if candidate := fields.pop("candidate", None):
-        fields = _grown_from(record, question_id, candidate, fields)
+        fields = _grown_from(record, candidate, fields)
     if replaced is not None:  # after the candidate: what it gives is not the old version's
         fields = _kept(replaced, fields)
     fields["rival"] = bool(fields.get("rival"))
+    if not str(fields.get("form") or "").strip():
+        raise ValueError("a hypothesis says what kind of claim it makes (form)")
     if not str(fields.get("statement") or "").strip():
         raise ValueError("a hypothesis states what it expects (statement)")
     grounds = list(fields.pop("grounds", None) or [])
@@ -464,7 +450,7 @@ def new_hypothesis(
         if unknown := sorted(named - data.columns):
             raise ValueError(
                 f"these columns are not in the data version: {unknown}. Name columns it holds, or "
-                "ask Data for them with question_record_data_need"
+                "ask Data for them (question_settle, stop data_need)"
             )
     sized = not fields.get("rival") and fields.get("form") != "structure"
     if not sized and not fields.get("sesoi") and replaced is not None and replaced.sesoi:
@@ -483,29 +469,38 @@ def new_hypothesis(
                 **{role: cs for role, cs in columns.items() if role not in named},
                 **dict(zip(PAIRS[question.family], sides, strict=True)),
             }
+    if not fields.get("refuted_if"):
+        if prediction is None:
+            raise ValueError("a hypothesis says what result would show it wrong (refuted_if)")
         if sides is None and question.family in PAIRS:
             roles = PAIRS[question.family]
             raise ValueError(
                 f"a {question.family} question's prediction reads the columns named {roles[0]!r} "
                 f"and {roles[1]!r}; this hypothesis names {sorted(columns)}, the question "
                 f"{dict(question.targets)}: name its columns by those two roles (or leave "
-                "columns out to take the question's), then give the prediction again"
+                "columns out to take the question's), or say in refuted_if what would refute it"
             )
         if sides is None:
             raise ValueError(
-                f"a {question.family} question has no pair a prediction reads: leave prediction "
-                'out, give "direction" in test_json and state refuted_if in words'
+                f"a {question.family} question has no pair a prediction reads: state refuted_if "
+                "in words"
             )
-        if fields.get("refuted_if"):
-            raise ValueError("code writes refuted_if from the prediction: leave it out")
         sesoi = fields.get("sesoi")
         sesoi = sesoi.model_dump() if hasattr(sesoi, "model_dump") else sesoi
         made = falsification(prediction, *sides, sesoi=sesoi, causal=question.ceiling == "causal")
         fields.update(refuted_if=made["text"], zone=made["zone"], unit=made["unit"])
-    elif not fields.get("refuted_if"):
-        raise ValueError("a hypothesis says what result would show it wrong (refuted_if)")
     _nested(fields.get("test"), columns.get("predictors", []))
     look, looked = rules.look_of(columns, data)
+    given = fields.get("chain") or {}
+    given = given if isinstance(given, dict) else given.model_dump()
+    unsaid = {
+        "theory": "no general theory is stated",
+        "mechanism": "no mechanism is stated: nothing says how it would come about here",
+    }
+    fields["limits"] = [
+        *(limit for limit in fields.get("limits") or [] if limit not in unsaid.values()),
+        *(text for key, text in unsaid.items() if not str(given.get(key) or "").strip()),
+    ]
     if replaced is not None:
         # a new version: the old one's bases, then the old one, then what this one adds
         earlier = [*replaced.based_on, replaced.id]

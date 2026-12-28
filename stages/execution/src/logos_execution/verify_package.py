@@ -242,14 +242,15 @@ def check(root: Path) -> tuple[list[str], bool]:
     for key, p in raw.items():
         decision = recorded[key]["decision"]
         group = [key, *decision.get("read_with", [])]
-        missing = [k for k in group if k not in raw]
-        if missing:
-            say(False, f"{key}: read with {', '.join(missing)}, which has no test")
+        # one of the locked family with no usable result counts as not passed
+        lost = [k for k in group if k not in raw]
+        if gone := [k for k in lost if (recorded[k]["decision"] if k in recorded else "/" in k)]:
+            say(False, f"{key}: read with {', '.join(gone)}, which has no test")
             continue
         mine: dict[str, float] = {}
         for name in p:
-            values = {k: raw[k][name] for k in group if name in raw[k]}
-            done = adjusted(values, decision["adjusted_by"])
+            values = {k: raw[k][name] for k in group if name in raw.get(k, {})}
+            done = adjusted(values | dict.fromkeys(lost, 1.0), decision["adjusted_by"])
             mine[name] = done[key]
         method = decision["adjusted_by"]
         say(_close(mine, decision["p_adjusted"]),

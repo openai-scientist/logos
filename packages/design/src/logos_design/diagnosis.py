@@ -104,7 +104,6 @@ def _built(
         detectable=round(smallest, 6),
         power_at_sesoi=at,
         equivalence_at_zero=None if sesoi is None else round(equivalent(0.0, se, alpha, sesoi), 4),
-        adequate=None if at is None else at >= target,
         curve=curve,
         inputs=inputs,
         note=note,
@@ -313,7 +312,6 @@ def simulated(
         detectable=None if smallest is None else round(smallest, 6),
         power_at_sesoi=at_sesoi,
         equivalence_at_zero=None if sesoi is None else round(at(0.0)[2] or 0.0, 4),
-        adequate=None if at_sesoi is None else at_sesoi >= target,
         curve=curve,
         inputs=summary,
         note=note,
@@ -358,8 +356,7 @@ def from_rehearsal(
 ) -> Diagnosis | None:
     """The diagnosis of a comparison of models that confirms on sealed rows, from the rehearsal of
     that scoring inside the development rows: the noisiest comparison decides. ``inflation``: how
-    much larger the noise of the sealed rows may be; power is a band, and the design is adequate
-    only when its lower edge reaches the target."""
+    much larger the noise of the sealed rows may be, so power is a band."""
     spreads = {k: float(v) for k, v in (rehearsal.get("se") or {}).items() if v}
     if not spreads:
         return None
@@ -404,7 +401,6 @@ def from_rehearsal(
             "power_at_sesoi_low": low_at,
             "detectable_high": round(detectable(wide, a, target), 6),
             "inflation": inflation,
-            "adequate": None if low_at is None else low_at >= target,
         }
     )
 

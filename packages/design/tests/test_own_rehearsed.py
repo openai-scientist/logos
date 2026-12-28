@@ -40,16 +40,20 @@ def test_a_way_that_misses_as_it_should_lets_a_study_go_on_without_its_main_numb
                     why="Another shape of the columns held equal.", beside=True)  # fmt: skip
     p = fill(gpa_question(), gpa_data(), gpa_decisions(own_methods=[way])).protocol
 
-    def after(missed):
-        found = {"no_difference": {"draws": 200, "missed": missed, "half_width": 0.1}}
+    def after(missed, **more):
+        found = {"no_difference": {"draws": 200, "missed": missed, "half_width": 0.1}, **more}
         said = {"finite": False, "method": "Not computed: an adjusted column tells the outcome",
                 "calibration": {"own:hc3": found}}  # fmt: skip
         return report(p, {"rows": 900, "estimate": said}, None, run_source=source(p), sent={},
                       attempt=1)  # fmt: skip
 
-    fair = after(0.05)
+    fair = after(0.05, planted_recovered=0.4)
     assert fair.status == "passed" and not any(x.blocking for x in fair.problems)
-    assert any(x.code == "MAIN_NOT_COMPUTED" for x in fair.problems)
+    (missing,) = [x.message for x in fair.problems if x.code == "MAIN_NOT_COMPUTED"]
+    (ways,) = [x.message for x in fair.problems if x.code == "WAYS_TRIED"]
+    assert "main number is not computed" in missing
+    assert "(hc3): left out the right answer in 5% of tries, its range reaches 0.1" in ways
+    assert "found 0.40 of the added difference" in ways
     wrong = after(0.4)
     assert wrong.status == "failed"
     assert any("no cure" in x.message for x in wrong.problems)

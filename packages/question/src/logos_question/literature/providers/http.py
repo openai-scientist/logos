@@ -188,7 +188,11 @@ async def request_with_retry(
             if status in _RETRYABLE_STATUS:
                 last_error = f"HTTP {status}"
             else:
-                raise ProviderError(f"{provider}: HTTP {status}")
+                key = "x-api-key" in (headers or {}) or "api_key" in (params or {})
+                refused = key and status in (401, 403)
+                raise ProviderError(
+                    f"{provider}: HTTP {status}" + (" (it refused the API key)" if refused else "")
+                )
         if attempt < max_retries - 1:
             wait = min(2.0**attempt, MAX_WAIT_SEC)
             await sleep(wait + random.uniform(0, wait * 0.2))

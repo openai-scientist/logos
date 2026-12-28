@@ -8,6 +8,7 @@ Pure: every text comes from the standard, every number from the Protocol."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from logos_design.model import (
@@ -16,6 +17,7 @@ from logos_design.model import (
     FamilyPlan,
     FigurePlan,
     Fork,
+    Protocol,
     QuestionFacts,
     Reading,
     Rival,
@@ -30,6 +32,7 @@ _CONCLUSIONS = {
         "better_meaningful",
         "better_size_unclear",
         "equivalent",
+        "worse_meaningful",
         "worse",
         "inconclusive",
     ),
@@ -40,7 +43,9 @@ _CONCLUSIONS = {
     "screen": ("screen_only",),
 }
 
-#: What each conclusion says of a hypothesis that predicts a difference on the better side, one
+#: What each row of the plan says of a hypothesis, before any result and in the answer
+#: (``says``). ``worse_meaningful``: "worse" by the size that matters. For one that
+#: predicts a difference on the better side, one
 #: on the worse side (a group predicted lower on a measure where higher reads "better"; a
 #: component that matters in an ablation, where "worse" without it says it matters), one that
 #: predicts a difference either way, and one that predicts none.
@@ -49,6 +54,7 @@ _FITS: dict[str, dict[str, str]] = {
         "better_meaningful": "fits",
         "better_size_unclear": "fits_side",
         "equivalent": "against",
+        "worse_meaningful": "against",
         "worse": "against",
         "inconclusive": "not_settled",
     },
@@ -56,6 +62,7 @@ _FITS: dict[str, dict[str, str]] = {
         "better_meaningful": "fits",
         "better_size_unclear": "fits_side",
         "equivalent": "against",
+        "worse_meaningful": "fits",
         "worse": "fits_side",
         "inconclusive": "not_settled",
     },
@@ -63,12 +70,16 @@ _FITS: dict[str, dict[str, str]] = {
         "better_meaningful": "against",
         "better_size_unclear": "not_settled",
         "equivalent": "fits",
+        "worse_meaningful": "against",
         "worse": "not_settled",
         "inconclusive": "not_settled",
     },
     # short of the size that matters on one side, whatever the side of zero: a rule's inconclusive
-    # result may still answer it (``_ONE_SIDE``)
+    # result may still answer it (``one_side``)
     "short_better": {
+        "one_side_fits": "fits",
+        "one_side_against": "against",
+        "worse_meaningful": "fits",
         "better_meaningful": "against",
         "better_size_unclear": "not_settled",
         "equivalent": "fits",
@@ -76,6 +87,9 @@ _FITS: dict[str, dict[str, str]] = {
         "inconclusive": "not_settled",
     },
     "short_worse": {
+        "one_side_fits": "fits",
+        "one_side_against": "against",
+        "worse_meaningful": "against",
         "better_meaningful": "fits",
         "better_size_unclear": "fits",
         "equivalent": "fits",
@@ -86,6 +100,7 @@ _FITS: dict[str, dict[str, str]] = {
         "better_meaningful": "against",
         "better_size_unclear": "against",
         "equivalent": "against",
+        "worse_meaningful": "fits",
         "worse": "fits_side",
         "inconclusive": "not_settled",
     },
@@ -115,6 +130,11 @@ def predicts(question: QuestionFacts, rule: Rule) -> str:
         # a model predicted to score below its reference, on a measure where more is better
         return "worse"
     return "better"
+
+
+def says(question: QuestionFacts, rule: Rule, row: str) -> str:
+    """What a row of a comparison's readings says of the hypothesis."""
+    return _FITS[predicts(question, rule)].get(row, "not_settled")
 
 
 def _when(rule: Rule, text: str) -> str:
@@ -154,16 +174,16 @@ def readings(
         below = (question.hypothesis or {}).get("direction") == "below_size"
         whole = f"The whole {s.interval} interval"
         limit, way, back = (sesoi, "below", "above") if below else (f"-{sesoi}", "above", "below")
-        for name, said, when_text in (
-            ("fits", "fits", f"{whole} lies {way} {limit}, whatever the rows below"),
-            ("against", "against", f"{whole} lies {back} {limit}"),
+        for name, when_text in (
+            ("fits", f"{whole} lies {way} {limit}, whatever the rows below"),
+            ("against", f"{whole} lies {back} {limit}"),
         ):
             found.append(
                 Reading(
                     id=f"one_side_{name}",
                     when=when_text,
                     conclusion=f"The difference is {way if name == 'fits' else back} {limit}",
-                    hypothesis=said,  # type: ignore[arg-type]
+                    hypothesis=fits[f"one_side_{name}"],  # type: ignore[arg-type]
                     say=("As a lead only: " if lead else "")
                     + f"The difference of {compared} against {reference} is "
                     f"{way if name == 'fits' else back} {limit}.",
@@ -175,7 +195,8 @@ def readings(
             key = f"{c}_margin"
         words = say.get(f"{c}_groups", say[c]) if rule.groups else say[c]
         if rule.groups and not rule.higher_is_better:
-            words = words.replace(*(("lower", "higher") if c == "worse" else ("higher", "lower")))
+            sides = ("higher", "lower")
+            words = words.replace(*(sides[::-1] if c.startswith("worse") else sides))
         sentence = words.format(compared=compared, reference=reference)
         if lead and c not in ("screen_only",):
             sentence = f"As a lead only: {sentence}"
@@ -210,8 +231,9 @@ def readings(
             add("power_pending", "The interval crosses zero")
         elif diagnosis.method == "twin_folds":
             add("not_estimated", "The interval crosses zero")
-        elif diagnosis.adequate is False and diagnosis.power_at_sesoi is not None:
-            add("low_power", "The interval crosses zero", power=f"{diagnosis.power_at_sesoi:.0%}")
+        elif diagnosis.power_at_sesoi is not None:
+            power = f"{diagnosis.power_at_sesoi:.0%}"
+            add("power_at_size", "The interval crosses zero", power=power)
     kept = [f for f in forks if f.kept]
     if kept and comparison:
         add("fragile", "The main result and the other analyses disagree", n=len(kept))
@@ -231,9 +253,6 @@ def readings(
     missing = sci.get("missing")
     if missing is not None and missing.limit:
         add("missing_limit", "Values are missing", limit=missing.limit)
-    bal = sci.get("balance")
-    if bal is not None and bal.verdict == "severe":
-        add("balance_severe", "Any result")
     claim = (question.hypothesis or {}).get("claim") or question.max_claim
     associational = claim in (None, "associational")
     if comparison and question.question_type == "compare_groups" and associational:
@@ -241,8 +260,8 @@ def readings(
     if sci.get("e_value") is not None and comparison:
         add("e_value", "Any result")
     size = sci.get("sample_size")
-    if size is not None and not size.enough:
-        add("sample_short", "Any result", n=size.n, required=size.required)
+    if size is not None:
+        add("sample_size", "Any result", n=size.n, required=size.required)
     subs = sci.get("subgroups")
     if subs is not None and subs.subgroups:
         add("subgroups", "Subgroup results")
@@ -333,6 +352,19 @@ def family_plan(
         alpha=alpha,
         text=_family_text(rules_of, chosen, alpha == base and len(tested) > 1),
     )
+
+
+def left_out(protocols: Iterable[Protocol]) -> str | None:
+    """What limits a study whose locked plans leave hypotheses approved with them behind."""
+    plans = [p.family for p in protocols if p.family is not None]
+    handed = {f.this for f in plans}
+    left = {m.id: m.statement for f in plans for m in f.members if m.primary}
+    said = "; ".join(f"{i}: {text}" for i, text in left.items() if i not in handed)
+    return said and (
+        "Approved together with what is handed on, and left out because no plan of it is locked: "
+        f"{said}. It still counts among the tests a shared level is corrected for. Rows set "
+        "aside are read once, so a plan made later cannot be confirmed on them."
+    ) or None
 
 
 def _family_text(rules_of: dict[str, Any], chosen: str, unshared: bool) -> str:

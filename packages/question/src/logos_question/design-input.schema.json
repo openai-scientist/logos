@@ -42,7 +42,6 @@
         },
         "meaning": {
           "description": "What the column measures, in plain words",
-          "minLength": 3,
           "title": "Meaning",
           "type": "string"
         },
@@ -54,7 +53,8 @@
             "ordinal",
             "date",
             "text",
-            "id"
+            "id",
+            "unknown"
           ],
           "title": "Kind",
           "type": "string"
@@ -323,16 +323,30 @@
           "type": "integer"
         },
         "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "Where the data come from, and the licence",
-          "minLength": 3,
-          "title": "Source",
-          "type": "string"
+          "title": "Source"
         },
         "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "What one row is (a student, a visit)",
-          "minLength": 3,
-          "title": "Unit",
-          "type": "string"
+          "title": "Unit"
         },
         "unit_keys": {
           "default": [],
@@ -422,8 +436,6 @@
         "clean_version_id",
         "sha256",
         "rows",
-        "source",
-        "unit",
         "dictionary"
       ],
       "title": "DataPart",
@@ -855,8 +867,7 @@
       "description": "An event after the start that changes what the outcome means, and how it is handled.",
       "properties": {
         "event": {
-          "maxLength": 200,
-          "minLength": 3,
+          "minLength": 1,
           "title": "Event",
           "type": "string"
         },
@@ -873,7 +884,6 @@
         },
         "note": {
           "default": "",
-          "maxLength": 1000,
           "title": "Note",
           "type": "string"
         }

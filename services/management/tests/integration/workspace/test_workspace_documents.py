@@ -119,43 +119,40 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
         example = await upload(client, w, "readme.txt", f"An example row:\n{row}\n".encode())
         example_sha = example.json()["data"]["sha256"]
 
-        def item(**args):
-            return {"sha256": sha, "columns": [], "role": "", "unit": "", "code": "", **args}
+        def says(quote: str) -> dict:
+            return {"evidence": [{"ref": sha, "quote": quote}], "rests_on": "source"}
 
         await at_phase(harness, w.ws["id"], "understand")
         settle_args = {
             "domain": "bank telemarketing",
             "certainty": "settled",
-            "evidence_json": json.dumps([{"ref": "column:pdays"}]),
+            "evidence": [{"ref": "column:pdays"}, {"ref": sha, "quote": SAMPLE}],
+            "datasheet": {"sampling": "A random 10% (4119) of the full file"},
         }
         script(
             harness,
             w,
             [
-                [function_call("data_search_document", {"sha256": sha, "query": "999 MEANS"},
+                [function_call("data_documents", {"sha256": sha, "query": "999 MEANS"},
                                call_id="search")],
-                [function_call("data_read_document", {"sha256": sha, "start": 0, "length": 60},
-                               call_id="read")],
-                [function_call("data_read_document", {"sha256": example_sha},
-                               call_id="read_row")],
-                [function_call("data_search_document",
+                [function_call("data_documents", {"sha256": sha}, call_id="read")],
+                [function_call("data_documents", {"sha256": example_sha}, call_id="read_row")],
+                [function_call("data_documents",
                                {"sha256": example_sha, "query": "example"},
                                call_id="search_row")],
                 [function_call("data_settle_context", settle_args, call_id="context")],
-                [function_call("data_extract_from_document", {"items": [
-                    item(kind="column_meaning", content="Age of the client", columns=["age"],
-                         role="measure", quote="the age of the client in years"),
-                    item(kind="column_meaning", content="Days since the client was last contacted",
-                         columns=["pdays"], role="measure", unit="days",
-                         quote="number of days that passed by after the client was last "
-                               "contacted"),
-                    item(kind="code", content="999: not previously contacted", columns=["pdays"],
-                         code="999", quote=PDAYS),
-                    item(kind="timing", content="Known only after the call: leave it out",
-                         columns=["duration"], quote=DURATION),
-                    item(kind="sampling", content="A random 10% (4119) of the full file",
-                         quote=SAMPLE),
-                ]}, call_id="extract")],
+                [function_call("data_describe_columns", {"items": [
+                    {"columns": ["age"], "meaning": "Age of the client", "role": "measure",
+                     **says("the age of the client in years")},
+                    {"columns": ["pdays"], "meaning": "Days since the client was last contacted",
+                     "role": "measure", "unit": "days",
+                     **says("number of days that passed by after the client was last contacted")},
+                    {"columns": ["pdays"], "codes": [
+                        {"value": "999", "means": "not previously contacted"}], **says(PDAYS)},
+                    {"columns": ["duration"], "meaning": "Length of the call",
+                     "known_before": False, "reason": "known only after the call",
+                     **says(DURATION)},
+                ]}, call_id="describe")],
                 [assistant_message("done")],
             ],
         )  # fmt: skip
@@ -163,29 +160,23 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
         await jobs_of(harness.app.state).settle()
         model = w.s.model
 
-        search = json.loads(sent(model, "search"))
-        assert search["matches"] == {"n": 1} and search["withheld"] == {"n": 0}
-        ((at, passage),) = search["passages"].items()
-        assert PDAYS in passage["label"] and int(at) > 0
-        read = json.loads(sent(model, "read"))
-        assert "Citation Request" in read["text"] and read["end"] == "60"
+        (passage,) = json.loads(sent(model, "search"))["passages"]
+        assert PDAYS in passage["text"] and passage["at"] > 0
+        assert "Citation Request" in json.loads(sent(model, "read"))["text"]
         # a line of a document that is a row of the data never reaches the model
         for call in ("read_row", "search_row"):
-            got = sent(model, call)
-            assert row not in got and json.loads(got)["withheld"] == {"n": 1}
-        # one call keeps all four; the one whose quote is not in the document is refused alone
-        kept_now = json.loads(sent(model, "extract"))
-        assert kept_now["extracted"] == {"n": 4} and kept_now["refused"] == {"n": 1}
-        assert "not in the document" in kept_now["why_refused"][0]
-        assert kept_now["sourced"] == {"n": 1} and kept_now["findings"]["n"] >= 1
+            assert row not in sent(model, call)
+        # one call writes them all; the one whose quote is not in the document is refused alone
+        said = json.loads(sent(model, "describe"))
+        assert "not in the document" in said["refused"]["age"]
+        assert said["columns"]["pdays"]["sourced"] and said["columns"]["pdays"]["explains"]
+        assert said["columns"]["duration"]["forbidden"] is True
 
         book = (await client.get(f"{w.base}/dictionary")).json()["data"]
-        (column,) = book["columns"]
-        assert column["column"] == "pdays" and column["sourced"] and column["label"] == "sourced"
-        kept = {e["kind"]: e for e in book["extracts"]}
-        assert set(kept) == {"column_meaning", "code", "timing", "sampling"}
-        assert kept["code"]["code"] == "999" and kept["code"]["quote"] == PDAYS
-        assert kept["timing"]["columns"] == ["duration"] and kept["timing"]["start"] > 0
+        labels = {c["column"]: c["label"] for c in book["columns"]}
+        assert labels == {"pdays": "sourced", "duration": "sourced"}
+        (code,) = [e for e in book["extracts"] if e["kind"] == "code"]
+        assert code["code"] == "999" and code["quote"] == PDAYS
 
         found = (await client.get(f"{w.base}/findings")).json()["data"]
         explained = [f for f in found if f.get("documented")]

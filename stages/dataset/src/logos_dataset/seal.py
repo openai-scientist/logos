@@ -10,7 +10,7 @@ Five methods. ``none`` keeps every row for exploration and labels the study expl
 One seal per content: the same raw file, the same readable table, or the same rows in another
 order (``rows_sha256``) keep the seal first decided for them (``seal_of``), so reading the file
 again with its rows shuffled draws no new seal. A random seal over a table whose rows repeat a
-unit (``unit_candidates``) leaves rows of one unit on both sides: ``unit_limitation`` says so.
+unit leaves rows of one unit on both sides: ``unit_limitation`` says so, with the numbers.
 
 With a categorical outcome a random or by_group seal is stratified (``strata``): the method runs
 within each class of the outcome (for ``by_group``, the class most of a group's rows hold), so the
@@ -36,8 +36,16 @@ import pandas as pd
 
 from logos_data.harmonise import numbers_of
 from logos_data.masks import date_formats, parse_dates
-from logos_data.objects import DatasetVersion, Finding, Limitation, Look, Method, Seal
-from logos_data.reads import UNSEALED
+from logos_data.objects import (
+    Constraint,
+    DatasetVersion,
+    Finding,
+    Limitation,
+    Look,
+    Method,
+    Seal,
+)
+from logos_data.reads import UNSEALED, roles_of
 from logos_data.record import StudyRecord
 from logos_dataset.facts import FACTS
 from logos_dataset.layers import frame_sha256, rows_sha256
@@ -47,6 +55,8 @@ METHODS: tuple[Method, ...] = ("none", "random", "tail_by_order", "by_time", "by
 ORDER_UNSURE = "seal_order_unsure"
 #: The limitation of a random seal over rows that repeat a unit.
 UNITS_SPLIT = "random_seal_splits_units"
+#: The kind of the limitation of a seal that is no cut in time, over rows whose time was declared.
+SEAL_MIXES_PERIODS = "seal_mixes_periods"
 #: The limitation of a seal that could not keep the outcome's class shares.
 NOT_STRATIFIED = "seal_not_stratified"
 #: The seals that make one cut along the rows.
@@ -183,125 +193,113 @@ def current_seals(record: StudyRecord) -> list[Seal]:
 NOT_A_UNIT = ("outcome", "measure", "time", "weight", "stratum")
 
 
-#: How an open unit candidate is read (``unit_readings``). The values alone cannot tell the last
-#: two from an entity: an id issued over time drifts as a monthly index does, and a patient whose
-#: sex alone is recorded looks as a disease group and its class do. They stay open until settled.
-UNIT = "it behaves as a unit"
-GROUPING = "a unit or a grouping: fewer other columns are constant within it than a unit needs"
-SHARED = "a unit or a feature the rows of one period share: its values drift with the row order"
-
-
-def unit_readings(findings: list[Finding], roles: dict[str, str]) -> dict[str, str]:
-    """Every column that may still name a unit, with how it reads. A decision settles one: a
-    rejection of its finding (``source``), or its role in the column dictionary. A column given
-    the role ``unit`` is one, a candidate or not, and settles no other: rows named by a visit may
-    still repeat a patient, whose id may hold one attribute only or drift with the row order."""
+def unit_columns(findings: list[Finding], roles: dict[str, str]) -> list[str]:
+    """The columns that may still name a unit: each one declared so (role ``unit``), and each
+    candidate its values raise until a decision settles it, by a rejection of its finding or by
+    its role. A declared unit settles no other: rows named by a visit may repeat a patient."""
     declared = {c for c, role in roles.items() if role == "unit"}
-    drifting = {
+    raised = {
         f.columns[0]
         for f in findings
-        if f.kind == "drift" and len(f.columns) == 1 and f.source != "rejected"
+        if f.kind == "unit_candidate" and f.columns and f.source != "rejected"
     }
-    out = dict.fromkeys(declared, UNIT)
-    for f in findings:
-        if f.kind != "unit_candidate" or not f.columns or f.source == "rejected":
-            continue
-        column = f.columns[0]
-        if column in declared or roles.get(column) in NOT_A_UNIT:
-            continue
-        doubt = (
-            GROUPING
-            if "attributes_held" in f.statistics
-            else SHARED
-            if column in drifting
-            else None
+    return sorted(declared | {c for c in raised if roles.get(c) not in NOT_A_UNIT})
+
+
+def units_split(frame: pd.DataFrame, seal: Seal, columns: list[str]) -> dict[str, tuple[int, int]]:
+    """Each of ``columns`` with rows of one value on both sides of ``seal``: how many of its values
+    are on several rows, and how many are on both sides."""
+    aside = seal_mask(frame, seal)
+    out = {}
+    for c in columns:
+        if c in frame.columns and c not in seal.columns:
+            both = set(frame.loc[aside, c].dropna()) & set(frame.loc[~aside, c].dropna())
+            if both:
+                out[c] = (int((frame[c].value_counts() > 1).sum()), len(both))
+    return out
+
+
+def _units_text(split: dict[str, tuple[int, int]], roles: dict[str, str]) -> str:
+    def told(columns: list[str]) -> str:
+        return "; ".join(
+            f"{c}: {split[c][0]} values on several rows, {split[c][1]} of them on both sides"
+            for c in columns
         )
-        out[column] = doubt or UNIT
-    return dict(sorted(out.items()))
 
-
-def unit_columns(findings: list[Finding], roles: dict[str, str]) -> list[str]:
-    """The columns that may still name a unit (``unit_readings``)."""
-    return list(unit_readings(findings, roles))
-
-
-def _units_text(units: list[str], readings: dict[str, str], roles: dict[str, str]) -> str:
-    text = (
-        f"a seal over rows that repeat a unit ({', '.join(units)}): rows of one unit are on both "
-        "sides; seal by_group on the unit to confirm"
-    )
-    if doubted := [c for c in units if readings.get(c) in (GROUPING, SHARED)]:
-        each = "; ".join(f"{c}: {readings[c]}" for c in doubted)
-        text += (
-            f". Not settled ({each}): read what the source document says of each, then give it "
-            "the role unit if it names the case, or measure or stratum if it describes it"
-        )
     declared = sorted(c for c, role in roles.items() if role == "unit")
-    others = [c for c in units if c not in declared]
-    if declared and others:
-        text += (
-            f". The declared unit ({', '.join(declared)}) does not settle {', '.join(others)}: "
+    apart = [c for c in split if c not in declared]
+    text = []
+    if known := [c for c in split if c in declared]:
+        text.append(
+            "rows of one case are both among the rows set aside and among the others "
+            f"({told(known)}), so the rows set aside do not check a result on new cases: set whole "
+            "cases aside (by_group)"
+        )
+    if apart:
+        text.append(
+            "nobody said whether one value of these names one case, and rows of one value are both "
+            f"among the rows set aside and among the others ({told(apart)}): "
+            "if one value were one person or thing, its rows would not be independent and the "
+            "range around a result would be too narrow. Read what the source document says of "
+            "each, then give it the role unit if it names the case, or measure or stratum if it "
+            "describes it"
+        )
+    if declared and apart:
+        text.append(
+            f"The declared unit ({', '.join(declared)}) does not settle {', '.join(apart)}: "
             "if both name a case, which one must stay independent is the researcher's decision"
         )
-    return text
-
-
-def _split_units(frame: pd.DataFrame, seal: Seal, units: list[str]) -> list[str]:
-    """The columns of ``units`` one value of which is on both sides of ``seal``."""
-    aside = seal_mask(frame, seal)
-    return [
-        c
-        for c in units
-        if c in frame.columns
-        and set(frame.loc[aside, c].dropna()) & set(frame.loc[~aside, c].dropna())
-    ]
+    return ". ".join(text)
 
 
 def unit_limitation(
-    seal: Seal,
-    findings: list[Finding],
-    version: DatasetVersion,
-    roles: dict[str, str],
-    frame: pd.DataFrame | None = None,
+    seal: Seal, split: dict[str, tuple[int, int]], version: DatasetVersion, roles: dict[str, str]
 ) -> Limitation | None:
-    """The limitation of a seal that leaves rows of one unit on both sides, so the confirmation
-    part is not independent of the exploration part: a random seal over rows that repeat a unit
-    always may; any other seal does when one unit's rows straddle it, on ``frame``. A seal by
-    group on the unit keeps them together."""
-    readings = unit_readings(findings, roles)
-    units = [c for c in readings if c not in seal.columns]
-    if seal.method == "none" or not units:
-        return None
-    found = {f.columns[0] for f in findings if f.kind == "unit_candidate" and f.columns}
-    split = _split_units(frame, seal, units) if frame is not None else []
-    # a random seal may always split a column known to repeat; a declared unit need not repeat
-    units = [c for c in units if c in split or (seal.method == "random" and c in found)]
-    if not units:
+    """The limitation of a seal that leaves rows of one unit on both sides (``units_split``), so
+    the confirmation part is not independent of the exploration part. Only a unit someone declared
+    lowers the level; one its values raise is told, with what it would mean."""
+    if not split:
         return None
     return Limitation(
         kind=UNITS_SPLIT,
-        text=_units_text(units, readings, roles),
-        columns=units,
+        text=_units_text(split, roles),
+        columns=list(split),
         based_on=[version.id, seal.id],
     )
 
 
-def units_now(
-    limitations: list[Limitation], findings: list[Finding], roles: dict[str, str]
+def order_declared(record: StudyRecord, version_id: str) -> bool:
+    """Whether a person or a source says the rows stand in time order (not the seal's own cut)."""
+    return any(
+        c.kind == "keep_row_order" and c.value and version_id in c.based_on  # type: ignore[attr-defined]
+        for c in record.items(Constraint)
+    )
+
+
+def periods_now(
+    limitations: list[Limitation], record: StudyRecord, version_id: str, seal: Seal | None
 ) -> list[Limitation]:
-    """``limitations`` as they hold now: a seal that splits units names only the columns that may
-    still name one (``unit_columns``), and is no limitation once none may: a finding rejected or
-    a role settled after the seal was decided changes what it limits."""
-    units = unit_readings(findings, roles)
-    out = []
-    for x in limitations:
-        if x.kind == UNITS_SPLIT:
-            left = [c for c in x.columns if c in units]
-            if not left:
-                continue
-            x = x.model_copy(update={"columns": left, "text": _units_text(left, units, roles)})
-        out.append(x)
-    return out
+    """``limitations`` with what a seal that is no cut in time leaves untold, as the declared
+    order of the rows and the roles ``time`` stand now. Columns that change along the file
+    declare nothing: a file sorted by price changes along it too."""
+    out = [x for x in limitations if x.kind != SEAL_MIXES_PERIODS]
+    if seal is None or seal.method not in ("random", "by_group"):
+        return out
+    times = [c for c, role in roles_of(record, version_id).items() if role == "time"]
+    if order_declared(record, version_id):
+        text = (
+            "the rows stand in time order and those set aside come from all of it: rows next to "
+            "each other resemble each other, so a result can look better on the rows set aside "
+            "than it will on later ones"
+        )
+    elif seal.method == "random" and times:
+        text = (
+            f"the rows set aside come from the whole time that {', '.join(times)} covers: they "
+            "do not show whether a result still holds later"
+        )
+    else:
+        return out
+    return [*out, Limitation(kind=SEAL_MIXES_PERIODS, text=text, based_on=[version_id, seal.id])]
 
 
 def same_request(a: Seal, b: Seal) -> bool:

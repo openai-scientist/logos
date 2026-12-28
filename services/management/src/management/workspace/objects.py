@@ -362,7 +362,7 @@ async def _mark_stale(
                         ),
                         "by": cause,
                     },
-                    actor_kind="user",
+                    actor_kind="platform",
                     actor_user_id=None,
                     refs=[ref(row.object_kind, row.object_id, row.version), cause],
                     object_id=row.object_id,

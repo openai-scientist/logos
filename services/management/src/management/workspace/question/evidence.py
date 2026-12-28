@@ -4,7 +4,7 @@ agent chose, the limits the turns set, and the limits inherited from the inputs 
 
 Its own entries: each study kept, with the quote code checked word for word against the text it
 came from; each gap, an inference on the cards it cites; each hypothesis, an inference with how
-it would be refuted, and labelled stated after looking when its columns were looked at first.
+it would be refuted, and labelled stated after looking when its relation was looked at first.
 Its own limitations: the exit conditions its phases left open going forward. It writes nothing."""
 
 from __future__ import annotations

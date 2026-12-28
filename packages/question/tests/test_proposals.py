@@ -4,6 +4,7 @@ sets the ceiling and the look, and refuses what the data and the cards cannot ca
 import pytest
 
 from logos_data.objects import DatasetVersion
+from logos_data.record import MemoryRecord
 from logos_question import data_view, hypothesis_candidates, proposals
 from logos_question.objects import Decision, EvidenceFinding, Sesoi
 from tests.test_rules import _record
@@ -16,12 +17,11 @@ def _effect(record, data, **extra):
         record,
         data,
         text="Do work hours lower the GPA?",
-        source="researcher",
         kind="effect",
         family="effect",
         targets={"exposure": ["work_hours"], "outcome": ["gpa"]},
         proposed_by=BY,
-        **extra,
+        **{"source": "researcher", **extra},
     )
 
 
@@ -32,13 +32,6 @@ def test_a_domain_given_at_this_stage_stands_as_confirmed():
     data = data_view.read(record)
     assert data.domain_known and data.domain == "student life in Hanoi"
     assert _effect(record, data).ceiling == "adjusted_association"
-
-
-def test_a_data_ready_for_exploration_only_lowers_the_ceiling():
-    record = _record()
-    question = _effect(record, data_view.read(record, readiness="exploration"))
-    assert question.ceiling == "explore"
-    assert any("exploration" in r for r in question.ceiling_reasons)
 
 
 def test_a_change_of_meaning_loses_the_choice_and_a_new_version_is_based_on_the_old():
@@ -61,11 +54,9 @@ def test_a_correction_a_person_approved_keeps_the_choice_and_what_was_built_on_t
     record = _record()
     data = data_view.read(record)
     first = _effect(record, data, main=True, chosen_by=BY)
-    (candidate,) = hypothesis_candidates.propose(record, data, first.id, [
+    candidate = hypothesis_candidates.propose(record, data, first.id,
         hypothesis_candidates.CandidateInput(
-            statement="Long hours lower the GPA", mechanism="less time to study",
-            expected_observation="a lower GPA", distinguishes="not income", check="compare")
-    ], by=BY)  # fmt: skip
+            statement="Long hours lower the GPA", distinguishes="not income"), by=BY)  # fmt: skip
     with pytest.raises(ValueError, match="at least one field"):
         proposals.correct(record, data, first.id, by=BY, reason="same", text=first.text)
     made = proposals.correct(record, data, first.id, by=BY, reason="one term only",
@@ -75,11 +66,30 @@ def test_a_correction_a_person_approved_keeps_the_choice_and_what_was_built_on_t
     assert [c["id"] for c in hypothesis_candidates.view(record, made.id)] == [candidate.id]
 
 
+def test_a_wrong_reading_of_the_assignment_is_taken_back_before_and_after_the_choice():
+    said = "hours drawn at random for each student"
+    facts = data_view.facts_of(_record())
+    entry = {"column": "work_hours", "sourced": True, "quote": said}
+    data = data_view.read(MemoryRecord(), facts={**facts, "dictionary": [entry]})
+    for chosen in ({}, {"main": True, "chosen_by": BY}):
+        record = MemoryRecord()
+        first = _effect(record, data, assigned=said, drawn=True, source="agent", **chosen)
+        assert first.ceiling == "causal"
+        if chosen:
+            made = proposals.correct(record, data, first.id, by=BY, reason="misread", drawn=False)
+        else:
+            made = proposals.new_question(record, data, replaces=first.id, proposed_by=BY,
+                                          drawn=False)  # fmt: skip
+        assert (made.drawn, made.ceiling, made.assigned) == (False, "adjusted_association", said)
+
+
 def test_threats_and_rivals_are_named_on_a_question():
     record = _record()
     data = data_view.read(record)
     effect = _effect(record, data)
-    named = proposals.name_threats(record, data, effect.id, ["year of study"], ["ability"])
+    named = proposals.revise_question(
+        record, data, effect.id, threats=["year of study"], rivals=["ability"]
+    )
     assert named.threats == ["year of study"] and named.rivals == ["ability"]
 
 
@@ -213,11 +223,26 @@ def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect(
         chain=chain, prediction="< 0", columns=pair, proposed_by=BY, replaces=made.id,
     )  # fmt: skip
     assert again.sesoi == made.sesoi and "0.15" in again.refuted_if
-    with pytest.raises(ValueError, match="code writes refuted_if"):
-        proposals.new_hypothesis(
-            record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
-            prediction="< 0", columns=pair, refuted_if="mine", proposed_by=BY,
-        )  # fmt: skip
+    # a claim the plain association does not say: the writer's own words stand, version to version
+    grows = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="mediation", chain=chain, proposed_by=BY,
+        statement="The gap grows with hours.", prediction="< 0", columns=pair,
+        refuted_if="The gap is as wide at 30 hours as at 10.",
+    )  # fmt: skip
+    kept = proposals.new_hypothesis(
+        record, data, question_id=effect.id, statement="The gap widens with hours.",
+        prediction="< 0", proposed_by=BY, replaces=grows.id,
+    )  # fmt: skip
+    assert kept.refuted_if == "The gap is as wide at 30 hours as at 10." and kept.zone == []
+    # new words on what refutes it drop the old direction, which they may not mean
+    turned = proposals.new_hypothesis(
+        record, data, question_id=effect.id, proposed_by=BY, replaces=again.id,
+        statement="The gap between schools grows.", refuted_if="The schools stay as far apart.",
+    )  # fmt: skip
+    assert turned.prediction is None and turned.zone == []
+    with pytest.raises(ValueError, match="refuted_if"):
+        proposals.new_hypothesis(record, data, question_id=effect.id, form="effect",
+                                 statement="x", refuted_if="  ", proposed_by=BY)  # fmt: skip
     with pytest.raises(ValueError, match="name its columns by those two roles"):
         proposals.new_hypothesis(
             record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
@@ -260,14 +285,12 @@ def test_what_the_data_stage_computed_grounds_a_candidate_and_the_hypothesis_gro
     ))  # fmt: skip
     data = data_view.read(record)
     effect = _effect(record, data)
-    (candidate,) = hypothesis_candidates.propose(record, data, effect.id, [
+    candidate = hypothesis_candidates.propose(record, data, effect.id,
         hypothesis_candidates.CandidateInput(
             statement="Students working over 20 hours have a lower GPA",
             mechanism="Hours of paid work take hours of study",
-            expected_observation="A lower GPA in the subgroup the data stage mined",
-            distinguishes="Unlike selection, it holds within one year",
-            check="Compare the GPA on the unseen rows", refs=[mined.id],
-        )], by=BY)  # fmt: skip
+            distinguishes="Unlike selection, it holds within one year", refs=[mined.id],
+        ), by=BY)  # fmt: skip
     assert mined.id in candidate.based_on and candidate.look == "after"
     made = proposals.new_hypothesis(
         record, data, question_id=effect.id, form="effect", candidate=candidate.id,
@@ -307,12 +330,11 @@ def test_code_lists_the_leads_no_question_candidate_or_hypothesis_rests_on():
     assert open_leads() == {hours, year}
     data = data_view.read(record)
     effect = _effect(record, data)
-    hypothesis_candidates.propose(record, data, effect.id, [
+    hypothesis_candidates.propose(record, data, effect.id,
         hypothesis_candidates.CandidateInput(
-            statement="Long hours go with a lower GPA", mechanism="Study time is taken",
-            expected_observation="Lower GPA in the subgroup", distinguishes="Holds by year",
-            check="Unseen rows", refs=[hours],
-        )], by=BY)  # fmt: skip
+            statement="Long hours go with a lower GPA", distinguishes="Holds by year",
+            refs=[hours],
+        ), by=BY)  # fmt: skip
     assert open_leads() == {year}
     opened = proposals.new_question(
         record, data, text="Does the share differ in the final year?", source="agent",
@@ -339,32 +361,6 @@ def test_an_outcome_finding_of_a_package_without_its_level_is_still_a_lead():
     assert "no test level" in data_view.leads(old)["finding-v"]
     weak = {**finding, "params": {"level": 0.05}, "statistics": {"p_value": 0.2}}
     assert data_view.leads(SimpleNamespace(facts={"findings": [weak]})) == {}
-
-
-def test_a_lead_on_a_column_no_search_took_in_says_so():
-    from types import SimpleNamespace
-
-    def finding(fid, column):
-        return {"id": fid, "kind": "outcome_association", "columns": [column, "y"],
-                "reads_outcome": True, "params": {"level": 0.05},
-                "statistics": {"p_value": 1e-10}}  # fmt: skip
-
-    run = {"id": "run-m", "command": "logos_dataset.mining.subgroups(columns=['spend', 'seg_a'], "
-           "seed=1, min_cell=5)", "output": {"subgroups": []}}  # fmt: skip
-    facts = {
-        "roles": {"y": "outcome"},
-        "analyses": [run],
-        "findings": [finding("finding-s", "spend"), finding("finding-v", "visits")],
-    }
-    shown = data_view.leads(SimpleNamespace(facts=facts))
-    # a column outside every search has no kept group because nobody looked, not because none is
-    assert "no subgroup search of the data stage took in visits" in shown["finding-v"]
-    assert "search" not in shown["finding-s"]
-    # without any search, or with one for rules that never read the outcome, every column is open
-    rules = {**run, "command": "logos_dataset.mining.rules(columns=['spend', 'visits'])"}
-    for analyses in ([], [rules]):
-        bare = data_view.leads(SimpleNamespace(facts={**facts, "analyses": analyses}))
-        assert all("no subgroup search" in what for what in bare.values())
 
 
 def test_a_rule_found_both_ways_is_one_lead_and_a_drift_is_a_lead():
@@ -413,30 +409,6 @@ def test_an_open_question_is_revised_with_its_refs_and_the_chosen_one_is_not():
 
     kept = [d for d in record.items(Decision) if d.stop == rules.NOT_CHOSEN]
     assert [(d.subject, d.reason) for d in kept] == [(other.id, "No time column")]
-
-
-def test_a_column_the_data_stage_never_searched_stays_open_until_this_study_searches_it():
-    from types import SimpleNamespace
-
-    from logos_data.objects import Run
-
-    finding = {"id": "finding-v", "kind": "outcome_association", "columns": ["visits", "y"],
-               "reads_outcome": True, "params": {"level": 0.05},
-               "statistics": {"p_value": 1e-10}}  # fmt: skip
-    searched = {"id": "run-m", "command": "logos_dataset.mining.subgroups(columns=['spend'])"}
-    facts = {"roles": {"y": "outcome"}, "analyses": [searched], "findings": [finding]}
-
-    class Held(SimpleNamespace):
-        def items(self, kind):
-            return [r for r in self.runs if isinstance(r, kind)]
-
-    held = Held(facts=facts, runs=[])
-    # the handoff is input, not the answer: what it never searched is open for this study
-    assert data_view.unsearched(held) == ["visits"]
-    held.runs.append(Run(command="logos_dataset.mining.subgroups(columns=['visits', 'spend'])",
-                         image="i", execution_status="succeeded", output_status="shown",
-                         sequence=0))  # fmt: skip
-    assert data_view.unsearched(held) == []
 
 
 def test_a_directed_hypothesis_asks_the_researcher_how_large_an_effect_matters():
@@ -513,18 +485,15 @@ def test_a_test_plan_direction_counts_as_the_prediction_and_asks_for_the_size_to
     def criteria():
         return phases.rows(record, data_view.read(record))["hypothesis"].criteria
 
-    assert criteria()["prediction"].state == "fail"  # no direction anywhere
+    assert "a direction" in criteria()["stated"].why  # no direction anywhere
     directed = proposals.new_hypothesis(record, data, question_id=effect.id, replaces=made.id,
                                         test={**plan, "direction": "> 0"}, **common)  # fmt: skip
-    assert criteria()["prediction"].state == "pass"
+    assert "a direction" not in criteria()["stated"].why
     assert directed.id in criteria()["magnitude"].evidence["hypotheses"]
     record.append(Decision(stop=phases.SESOI, subject=directed.id, choice="unknown", known=False,
                            by=BY))  # fmt: skip
     # the researcher does not know: the size is the assistant's to set, not left out
     assert criteria()["magnitude"].state == "fail"
-    (work,) = [w for w in phases.rows(record, data_view.read(record))["hypothesis"].work
-               if "sesoi_json" in str(w)]  # fmt: skip
-    assert "set it yourself" in str(work)
     record.append(Decision(stop=phases.SESOI, subject=directed.id, known=True, by="user:r",
                            choice="the design stage sets it"))  # fmt: skip
     assert criteria()["magnitude"].state == "pass"
@@ -553,10 +522,9 @@ def test_a_prediction_reads_the_pair_by_its_roles_and_says_which_when_misnamed()
     assert made.columns == effect.targets and made.prediction == "< 0" and made.refuted_if
 
 
-def test_what_the_data_stage_computed_on_a_columns_is_named_and_leads_left_come_by_part():
+def test_what_the_data_stage_computed_on_a_columns_is_named():
     from types import SimpleNamespace
 
-    from logos_data.record import MemoryRecord
 
     facts = {
         "roles": {"y": "outcome"},
@@ -573,11 +541,6 @@ def test_what_the_data_stage_computed_on_a_columns_is_named_and_leads_left_come_
     near = data_view.on_columns(held, {"feature": ["a"], "target": ["y"]}, ["pattern-a"])
     assert near == {"finding-a": "drift on a"}
     assert data_view.on_columns(held, ["y"], []) == {}
-    record = MemoryRecord()
-    record.facts = facts
-    left = data_view.unused_by_part(record)
-    assert {k: v["leads"] for k, v in left.items()} == {"pattern": 1, "drift": 2}
-    assert left["drift"]["one"] == "finding-a: drift on a"
 
 
 def test_the_size_settled_with_the_question_goes_to_its_hypothesis_and_never_to_a_rival():
@@ -601,9 +564,6 @@ def test_the_size_settled_with_the_question_goes_to_its_hypothesis_and_never_to_
     )  # fmt: skip
     assert reworded.rival and reworded.rival_prediction == rival.rival_prediction
     assert reworded.prediction == rival.prediction and reworded.columns == rival.columns
-    # an option gives the size by the amount it carries, whatever its words
-    assert proposals.size_chosen(record, main.id, 0.3, "ba phần mười điểm").value == 0.3
-    assert proposals.size_chosen(record, main.id, None, "0.3 GPA points") is None
     # words about one hypothesis that give no size leave the agreed one
     record.append(Decision(stop="sesoi", subject=main.id, choice="5% or so", by=BY))
     assert proposals.agreed_size(record, effect.id) == size

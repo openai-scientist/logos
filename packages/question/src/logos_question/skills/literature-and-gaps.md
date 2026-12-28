@@ -1,77 +1,57 @@
 ---
 name: literature-and-gaps
-when: When you search, screen or read studies; when you name a gap; when the literature disagrees.
+when: When you search or read studies; when you name a gap; when the literature disagrees.
 stages: question
 phases: [question, literature, synthesis]
 ---
 
 # Studies you can quote, and what they leave open
 
-## Search and screen
+## Search
 
-Choose the kind of review by what the answer is for: a scoping look to frame an exploration, a
-rapid review for a decision that cannot wait, a systematic review when the claim must hold up to
-scrutiny. Explain the choice, the source scope and the stopping rule in `question_write_protocol`.
-Use selected academic papers first. Read the approved Project Documents and bring each relevant
-paper into the corpus with `question_register_document`. Give these papers priority in screening
-and reading. Use public search to supplement and test them when the Run permits it. Look up
-named papers by DOI and follow citations within that scope.
-Run a deliberate counterevidence search with `purpose="counterevidence"` and name the claim it
-could overturn. Explain briefly what each search tests and what it found.
+Papers the researcher selected come first: put each in the corpus (`question_search_literature`,
+`documents`). Look for each direction on its own, or they all come back with the same papers: what
+would explain it, what could overturn it (`against`), what another field says of the same mechanism,
+and what the closest studies cite and are cited by.
+When searches come back off target, use the missing measurement or population as the words. When the
+closest studies have no copy to read, look for others that measured the same thing: another setting,
+a preprint, a review that tabulates them.
 
-Use `question_read_papers` and `question_screen_round` for title, abstract and full text in order,
-with the criterion ID and reason for each decision. Pass the current round to
-`question_read_papers` so it shows only eligible reports that still need that decision.
-Use `question_review_work` to resume and find the most useful work. Batch decisions and read the
-next unresolved reports after saving them. Use `question_read_fulltext` for eligible
-reports: the list for the full-text round starts with the open copies closest to the questions, so
-read from its top, before the hypotheses are written. That order is a help, not a limit: also read
-one from further away when it could bring a mechanism or a method nobody here has thought of.
-The page of abstracts says which copies are `ready`: read several of them in one turn, at their
-results, and let what they say send you further (the studies they cite, the term their field uses,
-the result that goes against yours). When the closest studies have no copy to read, search for
-others that measured the same thing: another setting, a preprint, a review that tabulates them. Record why the text is unavailable when it cannot be read. A systematic review assesses
-every eligible report in its corpus. A rapid review may assess a narrower group and report the
-remainder. While reading, use `question_note_paper` to save the passage and finding together.
-Search for every open question and for what the data showed (a signal, a group, a change over
-time), and write criteria for the whole problem, so a paper on any direction can be kept. Judge
-relevance by what a paper could change: explain a signal, contradict it, bound it to a place or a
-time, or open a direction nobody had. When a paper does, open or revise the question
-(`question_propose`). A source can help explain the context without directly supporting the
-claim. Compare the relevance coverage with what was actually read and extracted. If a search
-finds mostly off-target papers, use the missing measurement or population, or follow citations from
-the closest study. Keep relevant null findings and competing explanations visible.
-Keep the abstract-only limitation where applicable. For studies addressing the same claim,
-reuse the wording of that claim in the matrix and record how each result bears on it. Preserve
-credible studies that disagree. Read what you found on a direction before searching it again. Keep eligibility criteria while refining queries. If criteria must
-change, use the saved decisions to recheck already read sources before opening new searches.
-If an eligible reading has no result that addresses the question, say what it lacks in the
-`no_finding` of its `question_note_paper`.
+How far to go depends on what the answer is for: a scoping look frames an exploration, a rapid
+review serves a decision that cannot wait, a systematic one a claim that must hold up to scrutiny.
 
-## Gaps
+## Read
 
-Compare findings from independent studies with `question_compare_evidence`. Copy each finding
-ID exactly as returned by extraction or review work. Give the shared
-research question or measure, explain differences in designs and estimates, and say what check
-would resolve the uncertainty. An observational estimate and an assigned-treatment estimate
-can be compared while their claims stay distinct.
+Judge a paper by what it could change: explain a signal, contradict it, bound it to a place or a
+time, or open a direction nobody had. Read those in full, at their results, tables and
+limitations, and let what they say send you further. A paper further away is worth reading when it
+could bring a mechanism or a method nobody here has thought of. When one changes a direction,
+revise or open the question.
 
-A gap is what the literature has not answered, not your question said again: it comes from what the
-papers show and disagree on, beside what the data showed. Name its kind and cite the cards it rests on:
+Tell the researcher in a sentence, as you go, what a paper changed. Note what you read
+(`question_note_papers`): the result with its passage, how it bears on the
+question, or what it lacks. Keep null findings and credible studies that disagree. A paper
+found and not read is counted so, and a paper read only as an abstract carries that limit.
+
+## Compare, and name the gap
+
+Compare findings from independent studies of one measure, explain what in their designs could make
+them differ, and say what check would resolve it. An observational estimate and one from assigned
+treatment can be compared while their claims stay distinct.
+
+A gap is what the papers leave unanswered, beside what the data showed; it is not your question said
+again. Its kind:
 
 - **context**: answered elsewhere, not for this population, place or time;
 - **conflict**: studies disagree; say on what;
 - **method**: answered only with a weak design;
 - **measurement**: the concept was measured badly or differently;
-- **new**: nobody asked; cite the studies your search screened and found off target.
+- **new**: nobody asked; cite the papers you read and set aside, by id.
 
-For each gap, answer what is known, who established it, what remains unresolved, what evidence
-shows it is unresolved, and how this research could contribute. Tie the gap to the search scope
-and current evidence matrix. If the evidence does not support a gap, record the review scope
-and its limits. Take the defensible gap most worth pursuing at the `gap` stop, and say why.
+Say what is known and who showed it, what stays open, and what this study could add, no wider than
+the sources searched. When the evidence supports no gap, record that with its reason.
 
 ## Studies from another context
 
-Use them to frame the question and choose rivals, not to inherit a number: published effects
-are often inflated. Vietnamese studies count: search them by name and add a document the
-researcher brings, quoted like any other.
+Use them to frame the question and find other explanations, not to inherit a number: published
+effects are often inflated. Vietnamese studies count: search them by name.

@@ -36,6 +36,7 @@ from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.workspace import kinds, objects
 from management.workspace.data.tables import ParentUnreadable, cached_parent
+from management.workspace.data_use import require_usable
 from management.workspace.explore import catalog, issues, rules
 from management.workspace.explore.sandbox_run import Rerun, SandboxFailed, rerun
 from management.workspace.model_lease import (
@@ -317,6 +318,7 @@ async def ask(
     handed = (handoff.payload or {}).get("data") or {}
     contract = handed.get("research_contract") or {}
     version, table = await version_table(db, app_state, workspace, handed)
+    require_usable(version, "question")
     table, frame, part = await readable(db, app_state, workspace, version, contract, table)
     units = rules.units(contract)
     min_cell = await min_cell_of(db, app_state, workspace, item.object_id, item.version)

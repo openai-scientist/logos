@@ -21,8 +21,10 @@ from tests.integration.workspace.helpers import (
     at_phase,
     intake_of,
     open_data,
+    propose,
     records,
     study,
+    to_missing,
     verify,
     workspace,
 )
@@ -281,17 +283,16 @@ async def _checked(harness, client, s) -> tuple[dict, str]:
     return ws, base
 
 
-async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Harness):
-    """One store of steps: approving through the agent's tool writes the Working Revision, and
+async def test_a_step_the_agent_applies_is_in_the_published_version(harness: Harness):
+    """One store of steps: applying through the agent's tool writes the Working Revision, and
     the published version is built from exactly its steps."""
-    from agents.testing import assistant_message, function_call
+    from agents.testing import assistant_message
     from logos_dataset.intake import build_intake
     from logos_dataset.rebuild import build_from_table
 
     from tests.integration.workspace.helpers import (
         agent_session,
         latest_revision,
-        settle,
         turn,
     )
 
@@ -303,23 +304,13 @@ async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Ha
         findings = (await client.get(f"{base}/findings")).json()["data"]
         nines = next(f["id"] for f in findings if f.get("columns") == ["pdays"])
         s.model.extend([
-            [function_call("data_propose_step", {
-                "kind": "to_missing", "columns": ["pdays"],
-                "params_json": '{"values": [999], "reason": "not_applicable"}',
-                "reason": "999 is no number of days", "alternative": "flag_value",
-                "why_not": "the codebook says missing", "evidence": [nines]}, call_id="p1")],
+            [propose("p1", to_missing("pdays", 999, "not_applicable", evidence=[nines]))],
             [assistant_message("proposed")],
         ])  # fmt: skip
         sess = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], sess["id"])
         (step,) = (await client.get(f"{base}/steps")).json()["data"]
-        s.model.extend([
-            [function_call("data_approve_step", {"step_id": step["id"]}, call_id="a1")],
-            [assistant_message("approved")],
-        ])  # fmt: skip
-        # together mode: the agent approves a change of values on evidence itself
-        await turn(harness, client, s, ws["id"], sess["id"])
-        await settle(harness)
+        assert step["state"] == "approved"  # evidence that read no outcome: applied at once
         number = await latest_revision(harness, ws)
         await verify(harness, client, s, base)
         published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)
@@ -347,9 +338,9 @@ async def test_a_turn_never_ends_with_a_step_proposed_and_not_asked(harness: Har
 
         async def stream_response(self, system_instructions, input, *rest, **more):
             if not self._steps:
-                named = re.search(r"data_approve_step\(step_id=([\w-]+)\)", str(input))
+                named = re.search(r"nobody decided them: ([\w-]+)", str(input))
                 if named and not self.asked:
-                    ask = function_call("data_approve_step", {"step_id": named[1]}, call_id="a1")
+                    ask = function_call("data_decide", {"approve": [named[1]]}, call_id="a1")
                     self.enqueue([ask])
                     self.asked = True
                 else:
@@ -361,11 +352,7 @@ async def test_a_turn_never_ends_with_a_step_proposed_and_not_asked(harness: Har
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None  # the platform's own tools
         model = Asks([
-            [function_call("data_propose_step", {
-                "kind": "to_missing", "columns": ["pdays"],
-                "params_json": '{"values": [999], "reason": "not_applicable"}',
-                "reason": "999 is no number of days", "alternative": "flag_value",
-                "why_not": "the codebook says missing"}, call_id="p1")],
+            [propose("p1", to_missing("pdays", 999, "not_applicable"))],
             [assistant_message("proposed")],
         ])  # fmt: skip
         harness.app.state.workspace_models = lambda role: model
@@ -387,8 +374,8 @@ async def test_a_turn_never_ends_with_a_step_proposed_and_not_asked(harness: Har
         await settle(harness)
         (approved,) = (await client.get(f"{base}/steps")).json()["data"]
     asked = [r.payload for r in rows if r.kind == "approval.requested"]
-    assert [(a["tool"], a["arguments"]["step_id"]) for a in asked] == [
-        ("data_approve_step", step["id"])
+    assert [(a["tool"], a["arguments"]["approve"]) for a in asked] == [
+        ("data_decide", [step["id"]])
     ]
     assert step["state"] == "proposed"  # the researcher decides, nothing applied it
     assert waiting == "waiting_approval"

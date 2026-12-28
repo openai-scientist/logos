@@ -6,7 +6,9 @@ from management.workspace.design.agent import DESIGN_AGENT_INSTRUCTIONS, on_scre
 from management.workspace.design.agent import phase_access as design_phases
 from management.workspace.design.follow import data_published as design_data_published
 from management.workspace.design.hand_on import preview
+from management.workspace.design.initiative import entered as design_entered
 from management.workspace.design.initiative import received as design_received
+from management.workspace.design.initiative import restarted as design_restarted
 from management.workspace.design.initiative import stands as design_stands
 from management.workspace.design.initiative import turn_ended as design_turn_ended
 from management.workspace.design.reading import analysed as design_analysed
@@ -25,7 +27,9 @@ KIND = WorkspaceKind(
     plan=DESIGN_PLAN,
     phases=design_phases,
     results=ResultsOf(design_gathered, design_analysed, design_files, design_filed),
+    entered=design_entered,
     received=design_received,
+    restarted=design_restarted,
     stands=design_stands,
     turn_ended=design_turn_ended,
     data_published=design_data_published,
@@ -33,15 +37,6 @@ KIND = WorkspaceKind(
     titles=method_titles,
     jobs=held,
     preview=preview,
-    tutor_tools=frozenset(
-        {
-            "read_input",
-            "design_inputs",
-            "design_read",
-            "design_explain",
-            "design_read_run_function",
-            "design_overview",
-        }
-    ),
+    tutor_tools=frozenset({"read_input", "design_inputs", "design_read"}),
     on_screen=on_screen,
 )

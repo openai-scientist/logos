@@ -20,6 +20,7 @@ from logos_design.model import (
     ColumnFact,
     DataFacts,
     Decisions,
+    FamilyFacts,
     Groups,
     Protocol,
     QuestionFacts,
@@ -28,7 +29,7 @@ from logos_design.model import (
 
 from management.core.errors import APIError
 from management.workspace import report
-from management.workspace.design import hand_on, reading, results, routes
+from management.workspace.design import hand_on, initiative, intake, reading, results, routes
 
 
 def _protocol() -> dict[str, Any]:
@@ -229,13 +230,22 @@ def test_one_execution_that_fails_leaves_the_others(monkeypatch):
     assert rows[1]["result"] == "d1/kept" and len(rows) == 2
 
 
-def test_power_without_a_smallest_difference_is_not_assessed_not_inadequate():
+def test_power_without_a_smallest_difference_is_not_assessed():
     p = _protocol()
     p["decisions"]["sesoi"] = None
     p["diagnosis"].update(method="analytic", adequate=None)
     o = results.results([_view(p)], [], [], {}, None)["overview"]
     texts = " ".join(t["text"] for t in o["takeaways"])
-    assert "Power not assessed: no smallest difference" in texts and "not adequate" not in texts
+    assert "Power not assessed: no smallest difference" in texts
+
+
+def test_a_number_in_the_prediction_is_not_read_as_the_size_that_matters():
+    said = {"prediction": "The gap is 0.3 points", "falsification": "", "statement": "A gap"}
+    assert results._sesoi_asked(SimpleNamespace(asked={}, hyp=said))[0] is None
+    # a question handed on without a size: the amount the assistant suggests is not the question's
+    said["sesoi_suggestion"] = {"value": 0.2}
+    handed = SimpleNamespace(asked={"hypothesis": {"id": "H1", "sesoi": None}}, hyp=said)
+    assert results._sesoi_asked(handed)[0] is None
 
 
 async def test_a_locked_plan_that_no_longer_has_its_hash_is_not_handed_on(monkeypatch):
@@ -294,8 +304,21 @@ async def test_only_the_run_function_the_dry_run_checked_is_handed_on(monkeypatc
 
 async def test_a_family_is_handed_on_only_on_one_data_version(monkeypatch):
     plan = {**_protocol(), "critique": None, "dry_run": None}
+    # H1 and H2 are locked, the plan of H3 is a draft and H4 has none: the locked ones go
+    family = FamilyFacts(key="f", members=[
+        {"id": h, "statement": f"{h} holds"} for h in ("H1", "H2", "H3", "H4")])  # fmt: skip
+    plan["family"] = {
+        **family.model_dump(mode="json"), "this": "H1", "primary": 4, "combine": "holm",
+        "alpha": 0.05, "text": "Holm",
+    }  # fmt: skip
     plans = {"d1": plan, "d2": copy.deepcopy(plan)}
+    plans["d2"]["family"]["this"] = "H2"
     members = _committed(monkeypatch, plans)
+    draft = SimpleNamespace(object_id="d3", title="d3", status="draft", committed=None,
+                            question=SimpleNamespace(family=family))  # fmt: skip
+    members.append(draft)
+    for m in members:
+        m.question.family, m.question.hypothesis, m.family_choice = family, {}, None
 
     async def of_family(*_args):
         return members
@@ -303,8 +326,8 @@ async def test_a_family_is_handed_on_only_on_one_data_version(monkeypatch):
     async def nothing(*_args, **_kwargs):
         return None
 
-    async def create(*_args, data, **_kwargs):
-        return data
+    async def create(*_args, data, summary, **_kwargs):
+        return {**data, "summary": summary}
 
     monkeypatch.setattr(hand_on, "family_members", of_family)
     monkeypatch.setattr(hand_on.runs, "ensure_open", nothing)
@@ -312,10 +335,44 @@ async def test_a_family_is_handed_on_only_on_one_data_version(monkeypatch):
     db, workspace = SimpleNamespace(scalar=nothing), SimpleNamespace(id=UUID(int=1), project_id=1)
     handed = await hand_on.hand_on(db, None, workspace, "f", actor_user_id=UUID(int=2))
     assert handed["data"]["clean_sha256"] == "a" * 64 and len(handed["members"]) == 2
+    said = handed["summary"]
+    assert "H3 holds" in said and "H4 holds" in said and "H2 holds" not in said
+    assert "read once" in said
     plans["d2"]["data"]["clean_sha256"] = "b" * 64
     with pytest.raises(APIError) as refused:
         await hand_on.hand_on(db, None, workspace, "f", actor_user_id=UUID(int=2))
     assert refused.value.code == "FAMILY_DATA_DIFFERS"
+    # and the screen asks the same gate: it said "hand the locked plan on" all the same
+    members.remove(draft)
+    for m in members:
+        m.family_key, m.started = "f", {}
+    monkeypatch.setattr(initiative.service, "designs_of", of_family)
+    monkeypatch.setattr(initiative, "_current", list)
+    told = await initiative.stands(None, db, workspace)
+    assert told.what == refused.value.message
+
+
+def test_the_draft_of_each_hypothesis_is_carried_on():
+    def draft(id_, hypothesis, snapshot="q1"):
+        question = QuestionFacts(object_id=snapshot, version=1, status="committed",
+                                 question_type="describe", text=f"{snapshot} {hypothesis}",
+                                 hypothesis={"id": hypothesis})  # fmt: skip
+        return SimpleNamespace(object_id=id_, question=question, status="draft", committed=None,
+                               handoff={"link_id": "l"})  # fmt: skip
+
+    designs = [draft("d1", "H1"), draft("d2", "H2"), draft("d3", "H2")]
+    assert [d.object_id for d in initiative._current(designs)] == ["d1", "d3"]
+
+
+async def test_the_platform_passes_a_short_unit_on_as_it_is(monkeypatch):
+    async def pinned(*_args):
+        return dict.fromkeys(intake.PLATFORM_DATA)
+
+    monkeypatch.setattr(intake, "pinned_data", pinned)
+    for unit in ("hộ", ""):
+        snapshot = SimpleNamespace(document={"question": {"unit": unit}})
+        fields = await intake._with_pinned_data(None, None, snapshot, {})
+        assert fields["data"].get("unit", "") == unit
 
 
 @pytest.mark.parametrize(

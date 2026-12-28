@@ -3,16 +3,15 @@ import pytest
 from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
 from logos_question import data_view, ethics, handoff, phases, proposals, review
-from logos_question.literature import screening
 from logos_question.objects import (
     Chain,
     Critique,
     Decision,
     FoundPaper,
+    FullText,
     Gap,
     Handed,
     Hypothesis,
-    Purpose,
     Question,
     SourceCard,
 )
@@ -95,27 +94,19 @@ def test_a_question_owes_its_type_when_it_is_answered_and_a_claim_within_its_cei
     record = MemoryRecord()
     record.append(_question("describe", {}, "describe"))
     assert _exit(record, "question") == {
-        "candidates": True, "framed": True, "typed": True, "done_when": False,
-        "within_ceiling": True, "grounded": True, "examined": True,
+        "stated": False, "within_ceiling": True, "grounded": True,
     }  # fmt: skip
     record.append(_question("describe", {}, "causal", done_when="the share is known"))
     met = _exit(record, "question")
     assert met["within_ceiling"] is False  # a describe question cannot claim cause
 
 
-def test_the_main_question_is_chosen_once_after_the_synthesis():
+def test_the_main_question_is_the_researchers_choice_in_the_synthesis():
     record = MemoryRecord()
-    record.question_intake = {"mode": "literature_only"}
     draft = record.append(_question("describe", {}, "describe", done_when="A supported rate"))
-    # every question stays open through the literature: choosing is not owed in the question phase
-    assert set(phases.MINIMUM["question"]) == {"candidates", "typed", "within_ceiling"}
-    assert "question_chosen" in phases.MINIMUM["synthesis"]
     assert not _exit(record, "synthesis")["question_chosen"]
-    # before the choice, the synthesis shows the work on the questions, the choice comes after
     row = next(p for p in phases.progress(record, None) if p["key"] == "synthesis")
-    tools = [w["tool"] for w in row["work"]]
-    assert tools.index("question_propose") < tools.index("question_request_choose")
-    assert "question_search_literature" in tools  # no kept study bears on the question yet
+    assert "question_request_choose" in [w["tool"] for w in row["work"]]
     proposals.choose(record, None, draft.id, by="person:dat", reason="In scope")
     assert _exit(record, "synthesis")["question_chosen"]
 
@@ -159,12 +150,12 @@ def test_context_waits_for_the_goal_and_for_ethics_when_sensitive():
     assert _states(record, context=MAPPED)["context"] == "done"
     shown = phases.progress(record, None)[0]["ethics"]["items"]
     assert [i["answered"] for i in shown] == [True] * 5
-    # a researcher who does not know: answered, not known, and a warning the package carries
+    # nobody confirmed the reading: answered, not known, and a warning the package carries
     record.append(Decision(stop="ethics", subject=keys[0], choice="check the licence first",
                            known=False, by="agent:assistant"))  # fmt: skip
     listed = ethics.checklist(record, [], None)
     assert [i["known"] for i in listed["items"]] == [False, True, True, True, True]
-    assert [w for w in listed["warnings"] if w.startswith(f"{keys[0]}: the researcher does not")]
+    assert [w for w in listed["warnings"] if w.startswith(f"{keys[0]}: nobody confirmed it")]
 
 
 def test_not_knowing_whether_the_study_is_sensitive_asks_the_ethics_checklist():
@@ -222,14 +213,12 @@ def test_choosing_the_main_question_after_the_review_leaves_it_current():
 
 def test_a_describe_study_needs_the_hypothesis_phase_only_once_it_states_one():
     record = MemoryRecord()
-    assert _exit(record, "synthesis")["theory"] is False  # no question yet: not ruled out
     question = record.append(_question("describe", {}, "describe"))
     assert _states(record)["hypothesis"] == "not_applicable"
     record.append(Hypothesis(question=question.id, form="structure", statement="Most work.",
                              refuted_if="Under half do.", look="before",
                              proposed_by="agent:q"))  # fmt: skip
     assert _states(record)["hypothesis"] != "not_applicable"
-    assert _exit(record, "synthesis")["theory"] is False
 
 
 def test_a_failed_critique_does_not_satisfy_the_phase():
@@ -240,48 +229,29 @@ def test_a_failed_critique_does_not_satisfy_the_phase():
     assert _exit(record, "critique")["critique"] is False
 
 
-def test_an_effect_question_needs_theory_threats_review_and_a_hypothesis():
+def test_an_effect_question_needs_its_graph_its_threats_and_a_hypothesis():
     record = MemoryRecord()
     question = record.append(_question("effect", {}, "explore"))
-    assert _states(record)["hypothesis"] != "not_applicable"
-    assert _exit(record, "synthesis")["theory"] is False
     assert _exit(record, "synthesis")["related"] is False  # its causal graph is not drawn
     met = _exit(record, "hypothesis")
-    assert (met["standing"], met["threats"], met["reviewed"], met["falsifiable"]) == (
-        False, False, False, True)  # fmt: skip
-    record.append(
-        Hypothesis(
-            question=question.id,
-            form="effect",
-            statement="More hours, lower GPA.",
-            refuted_if="Inside the SESOI.",
-            chain=Chain(
-                theory="Time allocation",
-                theory_grounds=["sourcecard-1"],
-                mechanism="Work hours displace study hours",
-            ),
-            look="before",
-            proposed_by="agent:q",
-        )
-    )
-    record.append(
-        Hypothesis(
-            question=question.id,
-            form="effect",
-            statement="Weaker students work more.",
-            refuted_if="No gap in prior grades between those who work and those who do not.",
-            chain=Chain(
-                theory="Selection",
-                theory_grounds=["sourcecard-1"],
-                mechanism="Prior grades drive both work and GPA",
-            ),
-            rival=True,
-            rival_prediction="The drop vanishes once prior grades are held fixed",
-            look="before",
-            proposed_by="agent:q",
-        )
-    )
+    assert (met["standing"], met["threats"]) == (False, False)
+    record.append(Hypothesis(question=question.id, form="effect", statement="More, lower GPA.",
+                             refuted_if="Inside the SESOI.", look="before",
+                             proposed_by="agent:q"))  # fmt: skip
     assert _exit(record, "hypothesis")["standing"] is True
+    said = _row(record, "hypothesis")["work"][-1]
+    assert said["tool"] == "question_propose_hypothesis" and said["ids"]
+
+
+def test_a_hypothesis_resting_on_what_this_data_does_not_hold_is_named():
+    record = MemoryRecord()
+    question = record.append(_question("effect", {}, "explore"))
+    card = record.append(SourceCard(title="Work and grades", quote="q", quote_checked=True,
+                                    included=True, reason="fits", proposed_by="agent:q"))
+    record.append(Hypothesis(question=question.id, form="effect", statement="More, lower GPA.",
+                             refuted_if="Inside the SESOI.", look="before", proposed_by="agent:q",
+                             grounds=[card.id, "analysis-of-the-version-before"]))  # fmt: skip
+    assert _exit(record, "hypothesis")["grounded"] is False
 
 
 def test_only_the_latest_version_of_a_question_counts():
@@ -301,16 +271,17 @@ def test_a_literature_only_hypothesis_can_name_its_future_test_without_dataset_c
         refuted_if="An assigned-access study estimates a non-positive difference.",
         look="before", proposed_by="agent:q",
     ))  # fmt: skip
-    assert _exit(record, "hypothesis")["measured"]
+    stated = phases.rows(record, None)["hypothesis"].criteria["stated"]
+    assert "its columns" not in stated.why and "its mechanism" in stated.why
 
 
-def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
+def test_literature_keeps_only_checked_quotes_and_a_gap_rests_on_them():
     record = MemoryRecord()
     unchecked = record.append(
         SourceCard(title="Work and grades", included=True, reason="on topic", proposed_by="agent:q")
     )
     met = _exit(record, "literature")
-    assert (met["protocol"], met["screened"], met["quotes"]) == (False, True, False)
+    assert (met["screened"], met["quotes"]) == (True, False)
     assert _exit(record, "synthesis")["appraised"] is False
     record.append(
         Gap(
@@ -340,44 +311,8 @@ def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
         )
     )
     met = _exit(record, "synthesis")
-    assert met["gaps"] is True and met["grounded"] is False  # the first gap still rests on nothing
-    assert met["novelty"] is False  # no gap says where it was searched
-    assert met["gap_chosen"] is False
-
-
-@pytest.mark.parametrize("kind,assessed", [("rapid", True), ("systematic", False)])
-def test_full_text_is_assessed_at_the_depth_the_review_promised(kind, assessed):
-    record = MemoryRecord()
-    review.write_protocol(record, include=["Studies of work"], by="agent:q", kind=kind, staged=True)
-    papers = [FoundPaper(id=f"p{i}", title=f"Study {i}", abstract="Work outcomes") for i in (1, 2)]
-    review.log_search(record, queries=["work"], found=2, records=papers, errors=[], by="agent:q")
-    eligible = [
-        screening.ScreeningInput(
-            paper_id=paper.id, outcome="pass", criterion="include_1", reason="Addresses work"
-        )
-        for paper in papers
-    ]
-    for round_name in ("title", "abstract"):
-        screening.batch(record, round_name=round_name, items=eligible, by="agent:q")
-    review.scope_note(record, reason="The corpus is limited to two reports.", by="agent:q")
-    assert _exit(record, "literature")["assessment"] is False
-    if kind == "rapid":
-        review.screen(
-            record,
-            SourceCard(
-                paper="p1", title=papers[0].title, included=True, quote="Work outcomes",
-                quote_checked=True, criterion="Studies of work", reason="Addresses work",
-                proposed_by="agent:q",
-            ),
-        )  # fmt: skip
-    unavailable = [
-        item.model_copy(update={"outcome": "unavailable", "reason": "No accessible full text"})
-        for item in eligible
-    ]
-    screening.batch(record, round_name="full_text", items=unavailable[:1], by="agent:q")
-    assert _exit(record, "literature")["assessment"] is assessed
-    screening.batch(record, round_name="full_text", items=unavailable[1:], by="agent:q")
-    assert _exit(record, "literature")["assessment"] is True
+    assert met["grounded"] is False  # the first gap still rests on nothing
+    assert met["gaps"] is False  # no gap says where it was searched
 
 
 def _row(record, key):
@@ -406,14 +341,9 @@ def test_critique_needs_one_chosen_main_question_and_handing_on_is_its_own_actio
         ))  # fmt: skip
     met = _exit(record, "critique")
     assert (met["chosen"], met["package"]) == (True, True) and "handed" not in met
-    assert met["ethics"] is False  # whether the study is sensitive is not said yet
     assert _critique(record)["handed"] is False
     record.append(Handed(question=chosen.id, document_sha256="a" * 64, by="person:dat"))
     assert _critique(record)["handed"] is True
-    record.append(Decision(stop="sensitive", subject="study", choice="yes", by="person:dat"))
-    assert _exit(record, "critique")["ethics"] is False  # looked at again before the handoff
-    record.append(Decision(stop="ethics_review", subject="study", choice="ok", by="person:dat"))
-    assert _exit(record, "critique")["ethics"] is True
 
 
 def test_an_uncertain_domain_holds_context_until_a_person_decides():
@@ -442,8 +372,8 @@ def test_phases_of_the_stage_never_move_the_data_stage():
 
 def test_a_phase_is_left_once_its_minimum_holds_and_carries_the_rest():
     record = MemoryRecord()
-    with pytest.raises(ValueError, match="no question claims more than its ceiling"):
-        phases.PLAN.change(phases.progress(record, None), "literature")
+    # what is not said yet holds nothing: it goes with the move as a limitation
+    assert phases.PLAN.change(phases.progress(record, None, MAPPED), "literature")["carried"]
     _context_done(record)
     stale = _map("provided", "stale")
     lines = len(record.lines)
@@ -476,18 +406,6 @@ def test_the_research_intake_names_the_documents_and_papers_read_first():
         SourceCard(title="Work and Grades", included=True, reason="on topic", proposed_by="p:d")
     )
     assert _exit(record, "literature")["focal"] is True  # matched by its title
-
-
-def test_until_a_kept_study_goes_against_the_expected_answer_the_agent_is_told_to_look():
-    record = MemoryRecord()
-    record.append(SourceCard(title="A", included=True, reason="r", stance="supports",
-                             doc_type="journal-article", proposed_by="agent:q"))  # fmt: skip
-    work = [w["text"] for w in _row(record, "literature")["work"]]
-    assert any("found the opposite" in w for w in work)
-    record.append(SourceCard(title="B", included=True, reason="r", stance="against",
-                             doc_type="preprint", proposed_by="agent:q"))  # fmt: skip
-    work = [w["text"] for w in _row(record, "literature")["work"]]
-    assert not any("found the opposite" in w for w in work)
 
 
 def test_every_objection_that_could_change_the_answer_needs_an_answer():
@@ -531,7 +449,9 @@ def test_a_confirmed_objection_is_repaired_or_says_what_it_waits_for():
     assert phases.review_left(record) == ([], [0])
     assert _exit(record, "critique")["resolved"] is False
     assert phases.made_since(record, found) == set()  # an answer repairs nothing
-    run = record.append(Purpose(use="x", if_a="a", if_b="b", by="p"))
+    run = record.append(Question(
+        **asked.model_dump(exclude={"id", "version", "based_on", "text"}),
+        version=2, based_on=[asked.id], text="What share works?"))  # fmt: skip
     assert phases.made_since(record, found) == {run.id}
     assert _exit(record, "critique")["critique"] is False  # changed, and nothing says why
     phases.resolve(record, objection=0, outcome="fixed", why="renamed", by="agent:q",
@@ -541,21 +461,19 @@ def test_a_confirmed_objection_is_repaired_or_says_what_it_waits_for():
     assert any("a second later period" in line for line in handoff._left_open(record))
 
 
-def test_every_found_paper_has_a_screening_decision():
+def test_a_paper_found_and_not_read_owes_nothing_and_is_counted():
     record = MemoryRecord()
     papers = [FoundPaper(id=f"p{i}", title=f"Study {i}", abstract="Work outcomes") for i in (1, 2)]
     review.log_search(record, queries=["work"], found=2, records=papers, errors=[], by="agent:q")
-    record.append(SourceCard(title="Study 1", paper="p1", included=True, reason="on topic",
+    record.append(SourceCard(title="Study 1", paper="p1", included=False, reason="off topic",
                              proposed_by="agent:q"))  # fmt: skip
-    row = next(p for p in phases.progress(record, None) if p["key"] == "literature")
-    # one paper found and never screened: not accounted for, and the work names how many
-    assert {e["key"]: e["met"] for e in row["exit"]}["screened"] is False
-    work = next(w for w in row["work"] if "screen at title the 1 found papers" in w["text"])
-    assert work["ids"] == ["p2"]
-    record.append(SourceCard(title="Study 2", paper="p2", included=False, reason="off topic",
-                             criterion="exclude_1", proposed_by="agent:q"))  # fmt: skip
-    row = next(p for p in phases.progress(record, None) if p["key"] == "literature")
-    assert {e["key"]: e["met"] for e in row["exit"]}["screened"] is True
+    screened = phases.rows(record, None)["literature"].criteria["screened"]
+    assert screened.state == "pass" and "1 found, not read" in screened.why
+    record.append(FullText(paper="p2", url="u", text="Results", by="agent:q"))
+    row = _row(record, "literature")
+    assert _exit(record, "literature")["screened"] is False
+    assert ["p2"] in [w["ids"] for w in row["work"] if w["tool"] == "question_note_papers"]
+    assert any("papers were found and not read" in x for x in handoff._literature_limits(record))
 
 
 def test_a_critique_that_failed_again_holds_the_phase_no_more_and_is_said():

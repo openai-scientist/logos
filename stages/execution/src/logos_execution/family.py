@@ -3,26 +3,29 @@ the results it was adjusted with.
 
 The family is read only when every primary design has a frozen result for each part it runs, so
 the adjustment sees all the tests at once and no conclusion depends on the order the runs
-finished in. Results that may be claimed at confirmation are adjusted as the family locked
+finished in; a primary hypothesis with no result to use still counts in it. Results that may be
+claimed at confirmation are adjusted as the family locked
 (Holm across the family, or each design on its own for ``all`` and ``separate``); the leads of
 the development rows and of explorations are adjusted within their design, at the full level
 (Bender & Lange 2001). A result that is not usable is listed with why, and given no conclusion."""
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
-from logos_design import survey
+from logos_design.check import ahead
 from logos_design.model import MODEL_COMPARISONS, Protocol
 from logos_design.standard import standard_of
 from pydantic import BaseModel, ConfigDict
 
-from logos_execution.decide import Adjustment, Claimed, Decision, decide
+from logos_execution.decide import COMPARISON, Adjustment, Claimed, Decision, decide
 from logos_execution.evidence import fewest_apart, fewest_units
-from logos_execution.forks import ForkReading, speaking
-from logos_execution.label import Label
+from logos_execution.forks import ForkReading, agrees
+from logos_execution.label import Deviation, Label
 from logos_execution.results import Item, Result
 from logos_execution.sensitivity import Sensitivity, retrodesign, spread_of
+from logos_execution.words import exact
 
 ADJUSTMENTS: dict[str, Adjustment] = {
     "holm": "holm",
@@ -86,13 +89,12 @@ def few_groups(units: dict[str, int], alpha: float) -> str | None:
 
 def few_for(item: Item, alpha: float) -> str | None:
     """Why the units behind this result are too few to confirm it, or None."""
-    if item.evidence.method == "paired_bootstrap":
-        return few_units(item.evidence.n, alpha)
-    if item.units is None:
-        return None
-    if "units_a" in item.units:
+    if "units_a" in (item.units or {}):
         return few_groups(item.units, alpha)
-    return few_units(item.units["units"], alpha)
+    if item.evidence.method in ("paired_bootstrap", "registered_interval"):
+        # the rows, where each is a unit of its own
+        return few_units((item.units or {}).get("units", item.evidence.n), alpha)
+    return None
 
 
 def few_units(units: int, alpha: float) -> str | None:
@@ -139,27 +141,16 @@ def before_seal(protocol: Protocol, development: Result, units: int | None) -> l
 
 
 def with_forks(readings: list[Reading], forks: list[ForkReading]) -> list[Reading]:
-    """The readings, each one a locked analysis beside it disagrees with marked fragile; where
-    half of those that ran or more speak against it, the claim is a lead (``lowered``)."""
-    beside: dict[str, list[ForkReading]] = {}
+    """The readings, each one a locked analysis beside it disagrees with marked fragile."""
+    other: dict[str, list[str]] = {}
     for f in forks:
-        beside.setdefault(f"{f.design}/{f.part}/{f.key}", []).append(f)
-    out = []
-    for r in readings:
-        if r.decision is None:
-            out.append(r)
-            continue
-        ran, against = speaking(beside.get(r.key, []), r.decision.estimate)
-        other = [f"{f.name}: {f.decision.text}" for f in ran if f.holds is False and f.decision]
-        r = r.model_copy(update={"fragile": other})
-        if against and 2 * len(against) >= len(ran):
-            r = lowered(
-                r,
-                f"{len(against)} of the {len(ran)} analyses planned beside it contradict it "
-                f"({', '.join(f.name for f in against[:3])}): a lead, until the reason is found.",
-            )
-        out.append(r)
-    return out
+        if f.decision and agrees(f.fork, f.holds) is False:
+            said = f"{f.name}: {f.decision.text}"
+            other.setdefault(f"{f.design}/{f.part}/{f.key}", []).append(said)
+    return [
+        r.model_copy(update={"fragile": other.get(r.key, [])}) if r.decision else r
+        for r in readings
+    ]
 
 
 def lowered(reading: Reading, why: str) -> Reading:
@@ -174,24 +165,21 @@ def lowered(reading: Reading, why: str) -> Reading:
 def _units(item: Item) -> int | None:
     if item.evidence.method == "paired_bootstrap":
         return item.evidence.n
-    return item.units["units"] if item.units else None
+    return (item.units or {}).get("units")
 
 
-def after_reading(readings: list[Reading], changed: dict[str, int]) -> list[Reading]:
-    """The readings as they may be claimed now: a deviation that changed a design's test after
-    its results were read (``changed``: how many, by design) leaves the numbers as they were read
-    and lowers the claim to an exploration."""
-    out = []
-    for r in readings:
-        n = changed.get(r.design, 0)
-        if n:
-            r = lowered(
-                r,
-                f"{n} deviation(s) changed a test after the results were read: the numbers are "
-                "as they were read, the claim is now an exploration.",
-            )
-        out.append(r)
-    return out
+def after_reading(readings: list[Reading], deviations: list[Deviation]) -> list[Reading]:
+    """The readings as they may be claimed now: a deviation that changed a design's test after a
+    result was seen leaves the numbers as they were read and lowers the claim to an exploration."""
+    late = Counter(d.design for d in deviations if d.changes_test and d.after_results)
+    return [
+        lowered(
+            r,
+            f"{late[r.design]} deviation(s) changed a test after a result was seen: the numbers "
+            "are as they were read, the claim is an exploration.",
+        ) if late[r.design] else r
+        for r in readings
+    ]  # fmt: skip
 
 
 def _sensitivity(protocol: Protocol, item: Item, alpha: float) -> Sensitivity | None:
@@ -204,7 +192,7 @@ def _sensitivity(protocol: Protocol, item: Item, alpha: float) -> Sensitivity | 
     se = spread_of(item.evidence)
     if not se:
         return None
-    return retrodesign(rule.sesoi, se, alpha)
+    return retrodesign(rule.sesoi, se, alpha, item.evidence.df)
 
 
 def _alpha(protocol: Protocol) -> float:
@@ -231,7 +219,7 @@ def read_family(members: list[Member]) -> list[Reading]:
     by_level: dict[str, list[Claimed]] = {"confirmation": [], "exploration": []}
     readings: list[Reading] = []
     found: dict[str, tuple[Member, Item]] = {}
-    why: dict[str, list[str]] = {}
+    few: dict[str, str | None] = {}
     notes: dict[str, list[str]] = {}
     for m in members:
         primary, tested = _primary(m.protocol, m.result.member)
@@ -250,43 +238,64 @@ def read_family(members: list[Member]) -> list[Reading]:
                 continue
             # the design part runs within the design, so a development lead is never in the
             # family's confirmation set
-            few = None
-            if m.label.level == "confirmation":
-                few = few_for(item, alpha) or survey.not_done(m.protocol, item.method)
-            level = "exploration" if few else m.label.level
-            why[key] = [few] if few else m.label.reasons
+            few[key] = few_for(item, alpha)
             notes[key] = [room[item.key]] if item.key in room else []
-            if item.units is not None:
+            if "units" in (item.units or {}):
                 notes[key].append(
                     f"The rows repeat their units: {item.units['units']} independent units are "
                     "behind this estimate, and its interval is computed over them."
                 )
             notes[key] += item.counted
-            by = m.protocol.validation.group_by
-            if item.evidence.method == "paired_bootstrap" and by:
+            by, steps = m.protocol.validation.group_by, ahead(m.protocol)
+            if item.evidence.method == "paired_bootstrap" and (by or steps > 1):
+                each = f"the rows that share {', '.join(by)}" if by else (
+                    f"{steps} rows in a row, as forecasts {steps} steps ahead share their errors"
+                )  # fmt: skip
                 notes[key].append(
                     f"The interval draws whole units, not rows: {item.evidence.n} units, each "
-                    f"the rows that share {', '.join(by)}."
+                    f"{each}."
                 )
-            by_level[level].append(
+            rule = m.protocol.analysis.rule
+            if rule.template in COMPARISON and not item.evidence.tested:
+                each = "; ".join(exact(v) for v in item.evidence.values)
+                readings.append(
+                    Reading(
+                        design=m.design, member=m.result.member, part=m.result.part, key=key,
+                        item=item.label, level=m.label.level, reasons=m.label.reasons,
+                        decision=None, notes=notes[key],
+                        why_no_conclusion="The difference in each period, in order: "
+                        f"{each}; too few periods to test.",
+                    )
+                )  # fmt: skip
+                continue
+            by_level[m.label.level].append(
                 Claimed(
                     key=key, design=f"{m.design}/{m.result.part}", member=m.result.member,
-                    rule=m.protocol.analysis.rule, evidence=item.evidence,
+                    rule=rule, evidence=item.evidence,
                     primary=primary, tested=tested,
                 )
             )  # fmt: skip
     within_parts = {f"{m.design}/{m.result.part}": within[m.design] for m in members}
+    # the locked family is the denominator: a hypothesis with no usable result is still one of it
+    came = by_level["confirmation"]
+    parts = {t.design.rpartition("/")[2] for t in came}
+    locked = {x.id for m in members if m.protocol.family for x in m.protocol.family.members
+              if _primary(m.protocol, x.id)[1]}  # fmt: skip
+    absent = [
+        k for h in sorted(locked - {t.member for t in came})
+        for k in [r.key for r in readings if r.member == h and r.part in parts] or [h]
+    ]  # fmt: skip
     for level, tests in by_level.items():
         if not tests:
             continue
         for decision in decide(
-            tests, within=within_parts, family=combine, level=level, alpha=alpha
+            tests, within=within_parts, family=combine, level=level, alpha=alpha, absent=absent
         ):
             m, item = found[decision.key]
             readings.append(
                 Reading(
                     design=m.design, member=m.result.member, part=m.result.part,
-                    key=decision.key, item=item.label, level=level, reasons=why[decision.key],
+                    key=decision.key, item=item.label, level=level, reasons=m.label.reasons,
                     decision=decision, notes=notes[decision.key],
                     conditions=m.label.conditions,
                     units=_units(item), loss_only=item.key in room,
@@ -295,6 +304,8 @@ def read_family(members: list[Member]) -> list[Reading]:
             )  # fmt: skip
     order = list(found)
     for i, r in enumerate(readings):
+        if why := few.get(r.key):
+            readings[i] = r = lowered(r, why)
         second = found[r.key][0].second or {}
         if second.get("state") == "mismatch":
             readings[i] = lowered(

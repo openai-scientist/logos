@@ -5,9 +5,13 @@ number is 999 days."""
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pandas as pd
 from logos_data.objects import Finding
+from logos_dataset.verify import verify
 
+from management.workspace.data import service
 from management.workspace.data.lifecycle import _limitations, sealing
+from management.workspace.data.store import WorkspaceRecord
 
 
 def _code(status: str) -> Finding:
@@ -45,3 +49,25 @@ def test_an_approved_step_on_the_column_answers_it():
     }  # fmt: skip
     found = _limitations(items, [step], sealing(items), _parent(), None)
     assert not [x for x in found if x["code"] == "codes_among_values"]
+
+
+def test_the_label_carries_the_limitations_of_the_handoff_with_the_errors_left():
+    table = pd.DataFrame({"age": [*range(20, 80)] * 5, "y": ["yes", "no", "no"] * 100})
+    record = WorkspaceRecord([], {}, opened_from="v1")
+    record.outcome, record.purpose = "y", "predict_or_test"
+    service.run_checks(
+        record, table.to_csv(index=False).encode(), "t.csv", "v1", outcome="y", positive=None,
+        allow_unsealed=True,
+    )  # fmt: skip
+    work = service.cleaning(record)
+    record.append(Finding(
+        check="extreme_values", check_version="1", kind="extreme_values", columns=["age"],
+        counts={"n_beyond": 3, "n_apart": 3}, status="error", based_on=[work.version.id],
+    ))  # fmt: skip
+    verify(work, work.head())
+    _, handed = service.readiness_of(record)
+    assert [x["text"] for x in handed] == [
+        x["text"] for x in service.handoff(record)["limitations"]
+    ]
+    assert any("judged an error and left as it is in age" in x["text"] for x in handed)
+    assert {x["code"] for x in handed} == {"recorded_limitation"}

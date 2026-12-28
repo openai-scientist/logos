@@ -6,7 +6,6 @@ import asyncio
 import html
 import logging
 import re
-from datetime import date
 from typing import Any
 
 import httpx
@@ -80,21 +79,14 @@ class CrossrefProvider:
         except ValueError as exc:
             raise ProviderError("crossref: invalid JSON response") from exc
 
-    async def search(
-        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
-    ) -> list[Paper]:
+    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
         params: dict[str, Any] = {
             "query": query,
             "rows": str(min(limit, MAX_PER_REQUEST)),
             "select": _SELECT,
         }
-        filters = []
         if year_min > 0:
-            filters.append(f"from-pub-date:{year_min}")
-        if published_before is not None:
-            filters.append(f"until-pub-date:{published_before.isoformat()}")
-        if filters:
-            params["filter"] = ",".join(filters)
+            params["filter"] = f"from-pub-date:{year_min}"
         body = await self._get(params)
         message = body.get("message") if isinstance(body, dict) else None
         items = message.get("items") if isinstance(message, dict) else None
@@ -157,9 +149,6 @@ def parse_work(item: dict[str, Any]) -> Paper:
     authors = tuple(a for a in map(_author, item.get("author") or []) if a is not None)
     parts = ((item.get("issued") or {}).get("date-parts") or [[]])[0] or []
     year = int(parts[0]) if parts and parts[0] else 0
-    published = ""
-    if len(parts) >= 3 and parts[1] and parts[2]:
-        published = date(int(parts[0]), int(parts[1]), int(parts[2])).isoformat()
     doi = normalise_doi(str(item.get("DOI") or ""))
     url = f"https://doi.org/{doi}" if doi else str(item.get("URL") or "")
     record = SourceRecord(provider="crossref", source_id=doi, url=url)
@@ -168,7 +157,6 @@ def parse_work(item: dict[str, Any]) -> Paper:
         title=title,
         authors=authors,
         year=year,
-        published=published,
         abstract=clean_abstract(str(item.get("abstract") or "")),
         venue=_first(item.get("container-title")).strip(),
         citation_count=int(item.get("is-referenced-by-count") or 0),

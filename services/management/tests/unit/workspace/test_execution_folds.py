@@ -550,7 +550,7 @@ async def test_two_checks_at_once_write_one_and_a_replay_keeps_the_first(monkeyp
     """The run's end and the analysis may check at once: under the lock only one writes."""
     import asyncio
 
-    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1))
+    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1, members=[]))
     db = record.wire(monkeypatch)
     record.add(service.ANALYSIS, {**REPORTED, "findings": [],
                                   "independent_check": {"status": "pending"}})  # fmt: skip
@@ -569,7 +569,7 @@ async def test_two_checks_at_once_write_one_and_a_replay_keeps_the_first(monkeyp
 async def test_a_found_analysis_is_where_the_results_were_seen(monkeypatch):
     """Integrity rule 2: what follows a found analysis has seen the results, a deviation of its
     design too (decided after results), and a review read before it no longer covers the work."""
-    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1))
+    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1, members=[]))
     db = record.wire(monkeypatch)
     record.add(service.ANALYSIS, {**REPORTED, "findings": [],
                                   "independent_check": {"status": "pending"}})  # fmt: skip
@@ -587,8 +587,7 @@ async def test_a_found_analysis_is_where_the_results_were_seen(monkeypatch):
     assert after.analyses[0]["independent_check"]["unmarked"]
     assert service.first_seen(after) == 1
     assert [d.after_results for d in after.deviations] == [True, False]
-    monkeypatch.setattr(service, "run_coverage", lambda _: [])  # no run of a real family here
-    assert after.basis() != before.basis()
+    assert after.main == record.rows[-1].seq > before.main
 
 
 async def test_a_check_that_fails_after_the_analysis_leaves_it_recorded(tmp_path, monkeypatch):

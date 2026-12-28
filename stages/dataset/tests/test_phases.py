@@ -211,7 +211,8 @@ def test_a_unit_nobody_can_establish_settles_the_understanding_as_a_limitation(b
 def test_rows_in_time_order_are_kept_in_order_and_a_random_seal_says_it_mixes_periods(tmp_path):
     from logos_data.objects import Constraint, DatasetVersion
     from logos_data.record import MemoryRecord
-    from logos_dataset.dictionary import SEAL_MIXES_PERIODS, declare_time_order
+    from logos_dataset.dictionary import declare_time_order
+    from logos_dataset.seal import SEAL_MIXES_PERIODS
     from logos_dataset.study import check
 
     path = tmp_path / "bank.csv"

@@ -220,7 +220,7 @@ async def test_the_story_the_gate_of_the_outcome_and_the_handoff_through_the_api
         assert [v["name"] for v in document["views"]] == ["model"]
 
         # a class outcome is scored against a baseline before exploring is done: the same call
-        # the agent's data_settle_metric makes
+        # the agent's data_settle_context makes
         await jobs_of(harness.app.state).run(
             harness.app.state,
             UUID(ws["id"]),

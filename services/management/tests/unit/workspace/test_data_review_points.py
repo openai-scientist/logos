@@ -38,3 +38,7 @@ def test_a_point_that_names_a_rule_stops_only_the_purposes_it_names():
     review = {"state": "done", "critique": data}
     assert len(critic.open_blockers(review, "explore")) == 1
     assert critic.open_blockers(review, "describe") == []
+    # evidence of the assistant that did not repeat takes nothing from the critic's own
+    for side, stops in (("assistant", 1), ("critic", 0)):
+        data["disagreements"] = [_point("x", **rule, unreproduced=[side], reason="r")]
+        assert len(critic.open_blockers(review, "explore")) == stops

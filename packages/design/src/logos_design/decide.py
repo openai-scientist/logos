@@ -14,21 +14,41 @@ from logos_design.standard import Standard
 NEEDS_OUTCOME = ("compare_groups", "predict", "compare_methods", "ablation", "forecast")
 
 
+#: what is held equal, as the assistant and the reviewer read it
+HELD_EQUAL = (
+    "A column named in `variables` is held equal in the main number, unless the answers say it "
+    "came after the groups were set, or that the group or the outcome changes it; one whose time "
+    "you cannot tell is 'unknown', not 'no'. Leaving a column out can bend the answer, and so can "
+    "holding it: one in doubt stays held, with the comparison without it beside and the doubt "
+    "written as a limitation."
+)
+
+
 def role_of(answer: VariableAnswer) -> Role:
-    """The role from the plain answers: a variable working can change is on the path (mediator),
-    or a collider when the outcome changes it too; one that came before and working cannot change
-    is a confounder; anything else is unclear."""
+    """The role from the plain answers: a variable the outcome changes is a collider; one the
+    group changes is on the path (mediator); one that came after the groups were set is late; one
+    that came before and the group cannot change is a confounder; anything else is unclear."""
+    if answer.changed_by_outcome == "yes":
+        return "collider"
     if answer.changed_by_exposure == "yes":
-        return "collider" if answer.changed_by_outcome == "yes" else "mediator"
+        return "mediator"
+    if answer.before == "no":
+        return "late"
     if answer.before == "yes" and answer.changed_by_exposure == "no":
-        if answer.changed_by_outcome == "yes":
-            return "unclear"
         return "confounder"
     return "unclear"
 
 
 def roles(decisions: Decisions) -> dict[str, Role]:
-    return {a.column: role_of(a) for a in decisions.variables}
+    """The role of each column answered for. One the two sides differ on is what is compared: it
+    is never held equal too."""
+    return {a.column: role_of(a) for a in decisions.variables if a.column not in decisions.compared}
+
+
+def held(decisions: Decisions) -> list[str]:
+    """The columns the main comparison holds equal: every one answered for, unless the answers say
+    it came after the groups were set, or that the group or the outcome changes it."""
+    return [c for c, role in roles(decisions).items() if role in ("confounder", "unclear")]
 
 
 def _usable(data: DataFacts, column: str, field: str) -> list[Problem]:

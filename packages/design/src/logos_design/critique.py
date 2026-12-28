@@ -20,9 +20,8 @@ from logos_design.model import Critique, CritiqueItem, Protocol
 from logos_design.parts import SENSITIVITY, received
 from logos_design.problems import Problem
 
-NOT_INDEPENDENT = (
-    "Not reviewed independently: no model of another family was available for the critique."
-)
+#: the same whether no reviewer was set or the review failed: the record of the review says which
+NOT_INDEPENDENT = "Not reviewed independently"
 
 
 def _plain(value: Any) -> str:
@@ -46,14 +45,16 @@ def _item(
     )
 
 
-#: how a limit starts when its reviewer asked for a fix
-UNFIXED = "Known weakness:"
+#: how a limit starts when it is what the reviewer thinks
+REVIEWER = "The reviewer's opinion:"
 #: how the plan names a repair of a level 1 point its reviewer could not be asked about
 UNCHECKED = "Nobody independent checked this repair"
 #: the same, where the reviewer had read an earlier repair of the point and refused it
 REFUSED_BEFORE = f"{UNCHECKED}, and the reviewer had found the one before it not enough"
 #: how the plan says what changed after its review without touching the main number
 CHANGED_AFTER = "Changed after the review:"
+#: the first words of a limit: what was asked of another Workspace and is still to come
+WAITING = "Asked for and not answered before the plan was submitted:"
 PROMISE = "code:promise"
 #: what a confirmation too imprecise for its size must say before it is locked
 SEALED_ONCE = (
@@ -70,8 +71,6 @@ _LOST = {
     "claim": "the question is {asked}, the plan is {plan}",
     "direction": "the hypothesis predicts {asked}, the plan reads {plan}",
     "rows": "the answer was to be read on {asked}, the plan is {plan}",
-    "answered_when": "the question is answered when {asked}, the plan says {plan}",
-    "population": "the question is about {asked}, the plan is about {plan}",
     "rival": "the explanation '{asked}' the question handed on is not in the plan",
     "confounder": "the question names {asked} as a confounder, the plan has it {plan}",
 }
@@ -102,16 +101,13 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
     for rival in p.rivals:
         if rival.testable:
             continue
-        # the design answers every rival the question named: it tells it apart, or says why not
         items.append(
             _item(
                 # named by what it says, so adding or dropping a rival moves no answer
                 f"rival:{rival.id or 'r' + text_hash(rival.statement)[:8]}",
                 "The approved question's rivals",
-                f"Not told apart by this plan: {rival.statement}. Test it (a column to adjust "
-                "for or restrict on, a control outcome, or the rival model in the matrix: "
-                "decision rival_checks), or say why not.",
-                "fix",
+                f"Not told apart by this plan: {rival.statement}.",
+                "limit",
                 auto=rival.why_not,
             )
         )
@@ -202,26 +198,9 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
     else:
         items.append(_item("rule", "SAP 12, 27e", p.analysis.rule.said(), "pass"))
     precision = p.precision
-    if precision is not None and precision.enough is False:
-        items.append(
-            _item(
-                "precision",
-                "SAP 11; Lakens 2022",
-                precision.note + (f" {SEALED_ONCE}" if p.level == "confirmation" else ""),
-                "limit",
-                auto="Read before the plan is locked; the conclusion rule stays as written.",
-            )
-        )
-    elif (
-        precision is not None
-        and precision.half_width is None
-        and qtype
-        in (
-            "compare_groups",
-            "describe",
-        )
-    ):
-        items.append(_item("precision", "SAP 11", precision.note, "limit"))
+    if precision is not None and qtype in ("compare_groups", "describe"):
+        said = precision.note + (f" {SEALED_ONCE}" if p.level == "confirmation" else "")
+        items.append(_item("precision", "SAP 11; Lakens 2022", said, "limit"))
     else:
         items.append(
             _item(
@@ -338,10 +317,9 @@ def critique(
                 id="code:independent",
                 source="code",
                 ref="CRITIC_NOT_INDEPENDENT",
-                text=NOT_INDEPENDENT,
+                text=f"{NOT_INDEPENDENT}.",
                 verdict="limit",
                 resolution="limit",
-                reason="No independent model: the Project Manager sees this warning.",
             )
         )
     return Critique(
@@ -423,10 +401,10 @@ def critique_problems(
 def accepted_limits(
     critique: Critique | None, checks: dict[str, Any] | None = None
 ) -> list[str]:
-    """What the plan carries as a limit. A note the reviewer asked to fix and nobody fixed says
-    so: a reader must not take a known flaw for a limit of the data. A note of the reviewer, or a
-    limit code found, that nobody answered goes with the plan too: it holds nothing back and is not
-    lost. So does a repair nobody independent could check (``checks``)."""
+    """What the plan carries as a limit. A note of the reviewer says whose it is: a reader must not
+    take it for a limit of the data. One that nobody answered goes with the plan too, as does a
+    limit code found: it holds nothing back and is not lost. So does a repair nobody independent
+    could check (``checks``)."""
     if critique is None:
         return []
     return [
@@ -434,14 +412,14 @@ def accepted_limits(
         if i.blocking and i.resolution == "fixed"
         and (checks or {}).get(i.id, {}).get("resolved", False) is None
     ] + [
-        (f"{UNFIXED} " if item.verdict == "fix" else "")
+        (f"{REVIEWER} " if item.source == "critic" else "")
         + (f"{item.text} ({item.reason})" if item.reason else item.text)
         for item in critique.items
-        if (item.resolution == "limit" and item.id != "code:independent")
+        if item.resolution == "limit"
         or (
             item.resolution is None
             and not item.blocking
             and item.id != PROMISE
             and (item.source == "critic" or item.verdict == "limit")
         )
-    ] + ([NOT_INDEPENDENT] if any(i.id == "code:independent" for i in critique.items) else [])
+    ]

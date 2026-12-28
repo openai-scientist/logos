@@ -36,7 +36,7 @@ from logos_design.model import (  # noqa: E402
 from logos_design.runfn import source  # noqa: E402
 
 from logos_execution import contents, package, report  # noqa: E402
-from logos_execution.family import Member, read_family  # noqa: E402
+from logos_execution.family import Member, after_reading, read_family  # noqa: E402
 from logos_execution.label import Deviation as Departure  # noqa: E402
 from logos_execution.label import label  # noqa: E402
 from logos_execution.measured import CURVES, describe  # noqa: E402
@@ -184,15 +184,33 @@ def test_the_family_is_read_together_and_the_forest_beats_the_baseline(family_ru
     assert all(len(r.decision.read_with) <= 1 for r in leads)  # within its own design only
 
 
-def test_a_deviation_after_the_results_turns_the_confirmation_into_a_lead(family_run):
+def test_a_hypothesis_not_handed_on_still_counts_and_is_named(family_run):
+    """H1 locked and H2 never planned: H1 is corrected for both, as its plan was locked."""
     protocols, members = family_run
+    whole = {r.key: r for r in read_family(members)}
+    alone = [r for r in read_family([m for m in members if m.design == "D-H1"])
+             if r.level == "confirmation"]  # fmt: skip
+    for r in alone:
+        assert r.decision.adjusted_by == "holm" and "H2" in r.decision.read_with
+        assert all(r.decision.p_adjusted[t] >= min(1.0, 2 * p) for t, p in r.decision.p.items()
+                   if p == min(x.decision.p[t] for x in alone))  # fmt: skip
+        assert r.decision.interval == whole[r.key].decision.interval
+    said = [x["text"] for x in _limited("D-H1", protocols["D-H1"]) if x["source"] == "plan"]
+    assert any("H2: a model beats the baseline" in t and "read once" in t for t in said)
+
+
+def test_a_deviation_after_the_results_turns_the_confirmation_into_a_lead(family_run):
+    _, members = family_run
     late = Departure(
         design="D-H1", what="Dropped x2 from the models", why="It looked noisy after the results.",
         after_results=True, changes_test=True, by="person:test", at="2026-12-13T10:00:00Z",
     )  # fmt: skip
-    found = label(protocols["D-H1"], "sealed", deviations=[late])
-    assert found.level == "exploration" and "after a result" in " ".join(found.reasons)
-    assert label(protocols["D-H1"], "sealed", code_check="mismatch").level == "not_usable"
+    before = [r for r in read_family(members) if r.part == "sealed"]
+    after = after_reading(before, [late])
+    # its hypothesis alone comes down, and the other is still read with it
+    assert {r.design: r.level for r in after} == {"D-H1": "exploration", "D-H2": "confirmation"}
+    assert [r.decision for r in after] == [r.decision for r in before]
+    assert label(members[0].protocol, "sealed", code_check="mismatch").level == "not_usable"
 
 
 def test_the_package_names_every_product_by_hash_and_writes_the_report(family_run):
@@ -238,13 +256,25 @@ def test_the_package_names_every_product_by_hash_and_writes_the_report(family_ru
     assert package.stopped_at(products) == "design"
 
 
-def test_the_package_checks_itself_without_logos(family_run, tmp_path):
+@pytest.mark.parametrize("second", ["passed", "mismatch", "not handed on"])
+def test_the_package_checks_itself_without_logos(family_run, tmp_path, second):
     """The package's verify.py recomputes every tested reading from the frozen evidence and the
     locked rule, and a reading changed after the fact is caught."""
     from logos_execution import verify_package
 
     protocols, members = family_run
+    if second == "not handed on":
+        protocols = {"D-H1": protocols["D-H1"]}
+        members = [m for m in members if m.design == "D-H1"]
+    else:  # a hypothesis whose code check failed still counts in the family
+        members = [
+            m.model_copy(update={"label": label(m.protocol, m.result.part, code_check=second)})
+            if m.design == "D-H2" else m for m in members
+        ]  # fmt: skip
     readings = read_family(members)
+    others = 2 if second == "not handed on" else 3  # a hypothesis with no plan is one test
+    assert all(len(r.decision.read_with) == others for r in readings
+               if r.level == "confirmation")  # fmt: skip
     files = {
         "readings.json": json.dumps([r.model_dump(mode="json") for r in readings]).encode(),
         **{f"protocols/{d}.json": json.dumps(p.model_dump(mode="json")).encode()
@@ -293,8 +323,7 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
             leakage=[LeakItem(
                 code="L1.4", text="No row of the scoring fold is a copy of a training row.",
                 status="warn", detail="12 scoring rows repeat a training row.")]),
-        "diagnosis": Diagnosis(method="twin_folds", power_at_sesoi=0.04, adequate=False,
-                               note="weak"),
+        "diagnosis": Diagnosis(method="twin_folds", power_at_sesoi=0.04, note="weak"),
         "forks": [Fork(id="no_tuning", name="no tuning", change="Library defaults.",
                        why="Another way.", source="standard")],
         "deviations": [Locked(field="validation.tuning", standard_value="small_random_search",
@@ -307,14 +336,14 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
         not_computed=[],
     )  # fmt: skip
     assert "locked with the plan before any result" in text and "small_random_search" in text
-    assert "power at the margin 4%" in text and "12 scoring rows repeat" in text
+    assert "if it is there: 4%" in text and "12 scoring rows repeat" in text
 
 
 @pytest.mark.parametrize(
     ("method", "low", "source", "displayed"),
     [
         ("analytic", None, "From group sizes and outcome spread.", "58%"),
-        ("twin_folds", 0.23, "From shuffled-outcome folds.", "23%–58%"),
+        ("twin_folds", 0.23, "From shuffled-outcome folds.", "58% (23% if the"),
     ],
 )
 def test_the_report_keeps_the_planning_diagnosis_method_and_power_band(
@@ -324,12 +353,12 @@ def test_the_report_keeps_the_planning_diagnosis_method_and_power_band(
 
     protocol = _protocols()["D-H1"]
     planned = protocol.model_copy(update={"diagnosis": Diagnosis(
-        method=method, power_at_sesoi=0.58, power_at_sesoi_low=low, adequate=False, note=source,
+        method=method, power_at_sesoi=0.58, power_at_sesoi_low=low, note=source,
     )})  # fmt: skip
     diagnostic = next(
-        line for x in _limited("D-H1", planned) if "diagnosis" in (line := report._limit(x))
+        report._limit(x) for x in _limited("D-H1", planned) if x["source"] == "diagnosis"
     )
-    assert f"power at the margin {displayed}" in diagnostic
+    assert f"if it is there: {displayed}" in diagnostic
     assert source in diagnostic
 
 

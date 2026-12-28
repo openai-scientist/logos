@@ -75,25 +75,16 @@ def alike(rows: int, units: int, icc: float, design_effect: float) -> str:
     )
 
 
-def judged(half_width: float, sesoi: float | None, justification: str) -> Precision:
-    """Whether the expected half-width can separate 'meaningful' from 'equivalent': it must be
-    smaller than the smallest difference that matters."""
-    if sesoi is None:
-        return Precision(
-            justification=justification,
-            half_width=half_width,
-            enough=None,
-            note=f"Expected half-width {half_width:.3g}; no smallest difference to judge it by.",
-        )
-    enough = half_width < sesoi
-    note = (
-        f"Expected half-width {half_width:.3g} is below {sesoi:g}: the plan can tell "
-        "'meaningful' from 'equivalent'."
-        if enough
-        else f"Expected half-width {half_width:.3g} is not below {sesoi:g}: the result will "
-        "likely be inconclusive."
+def expected(half_width: float, against: float | None, justification: str) -> Precision:
+    """The expected half-width beside the size it is read against."""
+    beside = "no size was set to compare that with" if against is None else (
+        f"the size to compare that with is {against:g}"
     )
-    return Precision(justification=justification, half_width=half_width, enough=enough, note=note)
+    return Precision(
+        justification=justification,
+        half_width=half_width,
+        note=f"The true value may lie about {half_width:.3g} above or below the answer; {beside}.",
+    )
 
 
 def pending(justification: str) -> Precision:

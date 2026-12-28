@@ -144,7 +144,9 @@ def test_a_method_an_agent_wrote_is_never_run_here_yet_the_planted_column_has_it
 def test_the_bench_knows_every_conclusion_of_the_platform():
     from logos_design.reading import _CONCLUSIONS
 
-    compared = {k: v for k, v in _CONCLUSIONS.items() if k.startswith("comparison")}
+    # "worse_meaningful" is a row the plan reads; no rule concludes it
+    compared = {k: tuple(c for c in v if c != "worse_meaningful")
+                for k, v in _CONCLUSIONS.items() if k.startswith("comparison")}  # fmt: skip
     assert compared == truth.COMPARISONS
     others = {c for k, v in _CONCLUSIONS.items() if k not in compared for c in v}
     assert others == set(truth.NOT_COMPARED)

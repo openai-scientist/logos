@@ -45,9 +45,6 @@ KIND = WorkspaceKind(
         {
             "read_input",
             "question_read_papers",
-            "question_review_work",
-            "context_index",
-            "context_read",
             "context_search",
             "read_review",
         }

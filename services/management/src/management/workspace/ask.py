@@ -10,11 +10,11 @@ written as a record of the Workspace (``ask.*``):
 - ``clarify``: they asked back, the agent answers then asks again (``ask.clarified``);
 - ``defer``: the question stays open and the tools it ``blocks`` wait (``ask.deferred``).
 
-A Workspace kind gives an ``AskPlan``: where its agent looks before it asks (``sources``), and a
-hook ``after`` that does what an answer means there (the data Workspace has an answer of fact
-checked by its critic; the question Workspace keeps a decision at its stop). Each kind keeps its
-own tool with its own arguments and words; the flow, the records and the refusals are these,
-once. Records an older flow wrote (a question handed to the system) stay readable."""
+A Workspace kind gives an ``AskPlan``: a hook ``after`` that does what an answer means there (the
+data Workspace has an answer of fact checked by its critic; the question Workspace keeps a decision
+at its stop). Each kind keeps its own tool with its own arguments and words; the flow, the records
+and the refusals are these, once. Records an older flow wrote (a question handed to the system)
+stay readable."""
 
 from __future__ import annotations
 
@@ -63,7 +63,6 @@ class Asked:
     kind: str
     context: Context
     options: list[Option]
-    explanation: str
     scope: list[str] = field(default_factory=list)
     blocks: list[str] = field(default_factory=list)
     detail: str | None = None
@@ -81,7 +80,6 @@ class Asked:
             "kind": self.kind,
             "context": self.context.model_dump(),
             "options": [o.model_dump() for o in self.options],
-            "explanation": self.explanation,
             "detail": self.detail,
             "picture": self.picture.model_dump() if self.picture else None,
             "pick": self.pick,
@@ -107,15 +105,14 @@ After = Callable[[Asked, Answered], Awaitable[None]]
 class AskPlan:
     """What a Workspace kind adds to the flow."""
 
-    sources: tuple[str, ...]
     after: After | None = None
     #: what the critic reads to check an answer of fact (``answer_check.Checker``); None: the
     #: kind's answers are not checked
     check: Any = None
 
     def problem(self, arguments: dict[str, Any]) -> str | None:
-        """The shared contract with this kind's sources."""
-        return questions.question_problem(arguments, sources=self.sources)
+        """Why the shared contract refuses the question, or None."""
+        return questions.question_problem(arguments)
 
 
 async def _decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
 from logos_execution.contents import review_rounds
 
 from management.workspace.execution import initiative, service
@@ -15,7 +14,8 @@ from management.workspace.execution.service import State
 def _state(**kw) -> State:
     family = SimpleNamespace(
         object_id="f", version=1, protocols={"d": None}, confirms=["d"],
-        members=[{"design_id": "d", "member": "H1"}], parts=lambda d: ["development", "sealed"],
+        members=[{"design_id": "d", "member": "H1"}], main=("H1",),
+        parts=lambda d: ["development", "sealed"],
     )  # fmt: skip
     state = State(family, **kw)
     state.forks_needed = lambda: []  # type: ignore[method-assign]
@@ -43,6 +43,19 @@ def test_each_moment_is_asked_once():
     assert due(_state(done=both, seal={}, reading=READING)).key == "read"
 
 
+def test_a_conclusion_rewritten_while_the_review_ran_is_not_reviewed():
+    """The review read record 12 and ended at 20; the conclusion was written again at 15."""
+
+    def rewritten(seq, **review):
+        state = _state(main=11, reviews=[{"read_to": 11, "seq": 20, "state": "done", **review}])
+        state.initial = {"H1": {"text": "It holds.", "seq": seq}}
+        return service.work(state).rewritten
+
+    assert rewritten(15, conclusions={"H1": 12}) == ["H1"]
+    assert rewritten(12, conclusions={"H1": 12}) == []
+    assert (rewritten(15), rewritten(21)) == ([], ["H1"])  # an older review kept no versions
+
+
 def test_numbers_that_do_not_agree_are_looked_into_first():
     def row(part, low, high, fragile=()):
         return {"key": f"d/{part}/E1", "design": "d", "item": "E1", "part": part,
@@ -61,22 +74,22 @@ def test_numbers_that_do_not_agree_are_looked_into_first():
     assert "0.2 against 0.4" in apart and "the level stays as read" in apart
 
 
-def test_the_person_hears_how_little_the_final_check_can_show_before_it_is_opened(monkeypatch):
+def test_the_person_hears_what_the_final_check_can_show_before_it_is_opened(monkeypatch):
     """The plan page said 8%; the step that opens the rows, once and for all, said nothing."""
     monkeypatch.setattr(initiative, "_results", lambda *_: True)
     state = _state(done={("d", "development"): FINISHED_RUN}, asked=_asked("developed"))
     monkeypatch.setattr(initiative, "review_due", lambda _: False)
 
-    def said(adequate):
+    def said(power):
         state.family.protocols["d"] = SimpleNamespace(
             level="confirmation", strategy=SimpleNamespace(rows_used=120),
-            diagnosis=SimpleNamespace(adequate=adequate, power_at_sesoi=0.08),
+            diagnosis=SimpleNamespace(power_at_sesoi=power),
         )  # fmt: skip
         return standing(state, False).what
 
-    assert "its 120 rows have a chance of about 8%" in said(False)
-    assert "would not mean there is no difference" in said(False)
-    assert "chance" not in said(True)
+    assert "its 120 rows have a chance of about 8%" in said(0.08)
+    assert "would not mean there is no difference" in said(0.08)
+    assert "a chance of about 95%" in said(0.95) and "chance" not in said(None)
 
 
 def test_a_run_that_fails_again_does_not_ask_again():
@@ -102,39 +115,34 @@ def test_a_run_looked_into_once_and_still_without_a_number_does_not_keep_the_stu
     assert service.standing(_state()) is None
 
 
-def test_the_drafts_and_the_conclusions_are_reviewed_once_each():
-    read = _state(reading=READING)
-    assert not review_due(read)  # the assistant has not worked on the reading yet
-    read.asked = _asked("read")
-    assert review_due(read)
-    point = {"id": "12.1", "on": "H1", "text": "Too strong."}
-    read.reviews = [{"stage": "drafts", "seq": 12, "points": [point]}]
-    assert not review_due(read)
-    assert "12.1, on H1: Too strong." in due(read).text
-    read.asked = _asked("read", "reviewed")
-    assert due(read) is None
+def test_the_work_is_reviewed_once_after_the_conclusions_and_corrected():
+    read = _state(reading=READING, asked=_asked("read"), main=10)
+    assert not review_due(read)  # the researcher has not concluded yet
     read.conclusions = {"H1": {"text": "x"}}
     assert review_due(read)
-    read.reviews.append({"stage": "conclusions", "seq": 20, "points": [point]})
-    assert not review_due(read) and due(read) is None  # the words are the researcher's to change
+    fix = {"id": "12.1", "on": "H1", "text": "Too strong.", "asks": "correct"}
+    limit = {"id": "12.2", "on": "d", "text": "One site only.", "asks": "limit"}
+    read.reviews = [{"state": "done", "seq": 12, "read_to": 10, "points": [fix, limit]}]
+    assert not review_due(read)
+    asked = due(read)
+    assert asked.key == "reviewed" and "12.1, on H1: Too strong." in asked.text
+    assert "One site only." not in asked.text  # printed as a limit, nobody answers it
+    read.drafts = {"H1": {"text": "Weaker."}}
+    read.answers = [{"point": "12.1", "by": "draft", "ref": "H1"}]
+    assert due(read) is None and not review_due(read)  # a correction is not read again
+    read.main = 20  # a deviation, say
+    assert review_due(read)
 
 
-def test_a_scientific_draft_edit_invalidates_the_review_basis():
-    state = _state(reading=READING, drafts={"H1": {"text": "Exploratory evidence."}})
-    reviewed = state.basis()
-    state.reviews.append({"state": "done", "basis": reviewed})
-    assert state.basis() == reviewed
-    state.drafts["H1"]["text"] = "Confirmed effect."
-    assert state.basis() != reviewed
-
-
-def test_review_status_distinguishes_previous_work_from_the_current_draft():
-    state = _state(drafts={"H1": {"text": "First draft."}})
-    state.reviews = [{"state": "done", "basis": state.basis()}]
+def test_a_review_covers_the_work_until_its_main_part_changes():
+    state = _state(drafts={"H1": {"text": "First draft."}}, main=5)
+    state.reviews = [{"state": "done", "read_to": 5}]
     assert review_rounds(service.work(state))[0]["covers_current_work"] is True
     state.drafts["H1"]["text"] = "Revised draft."
+    assert review_rounds(service.work(state))[0]["covers_current_work"] is True
+    state.main = 9
     assert review_rounds(service.work(state))[0]["covers_current_work"] is False
-    state.reviews.append({"state": "failed", "basis": state.basis()})
+    state.reviews.append({"state": "failed", "read_to": 9})
     assert review_rounds(service.work(state))[1]["covers_current_work"] is False
 
 
@@ -261,14 +269,6 @@ def test_the_numbers_of_a_conclusion_are_held_against_the_results():
     assert numbers_not_given("The change is -7.4 points.", share) == ["-7.4"]
 
 
-def test_a_study_that_sees_the_size_that_matters_easily_has_a_power_of_one():
-    """The far tail came out as not a number, which read as a study without power."""
-    from management.workspace.execution.results import _t_power
-
-    assert _t_power(250.0, 12.4, 1e9, 0.05) == pytest.approx(1.0)
-    assert _t_power(250.0, 23.93, 1e9, 0.05) == pytest.approx(1.0)
-
-
 def test_a_study_less_sensitive_than_planned_is_told_with_its_numbers():
     """Its takeaway read a field the rows of the analysis did not hold, and only its failure was
     told: "could not be made" on two of four stored studies."""
@@ -286,4 +286,27 @@ def test_a_study_less_sensitive_than_planned_is_told_with_its_numbers():
     assert made["failed"] == []
     [told] = [t["text"] for t in made["takeaways"] if "standard error" in t["text"]]
     assert "of 1 percentage points and power 90% at 2 percentage points" in told
-    assert "measured a standard error of 5 percentage points (5 times larger)" in told
+    assert "measured a standard error of 5 percentage points (5.0 times that)" in told
+
+
+def test_the_value_of_every_fold_is_told_and_each_answer_keeps_its_own_level():
+    from management.workspace.execution.results import results
+
+    folds = [{"result": "d/development/C2-C1", "fold": i, "difference": v}
+             for i, v in enumerate((0.06, 0.05, -0.04), start=1)]  # fmt: skip
+    answers = [{"member": m, "design": "d", "answer": "yes", "level": level, "results": []}
+               for m, level in (("H1", "confirmation"), ("H2", "exploration"))]  # fmt: skip
+    found = {
+        "designs": [{"design": "d", "member": "H1"}], "answers": answers,
+        "figures": [{"key": "folds", "id": "f", "design": "d", "state": "delivered",
+                     "rows": folds}],
+    }  # fmt: skip
+    made = results(found, [])["overview"]
+    assert made["failed"] == []
+    [told] = [t for t in made["takeaways"] if t["text"].startswith("Fold by fold")]
+    assert told["text"] == "Fold by fold: 2 of 3 parts higher, 1 lower: 0.06, 0.05, -0.04."
+    assert told["text"] in [t["text"] for t in made["first_screen"]["most_important"]]
+    assert made["headline"]["level"] is None
+    assert [a["level"] for a in made["headline"]["answers"]] == ["confirmation", "exploration"]
+    alone = results(found | {"answers": answers[:1]}, [])["overview"]
+    assert alone["headline"]["level"] == "confirmation"

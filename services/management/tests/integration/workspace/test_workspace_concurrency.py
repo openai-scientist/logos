@@ -26,8 +26,10 @@ from tests.integration.workspace.helpers import (
     agent_session,
     approve_step,
     at_phase,
+    change,
     intake_of,
     phases_url,
+    propose,
     records,
     study,
     verify,
@@ -48,20 +50,16 @@ class PerWorkspace(ScriptedModel):
 
     def script(self, name: str) -> None:
         # a later turn of the same Workspace asks for another feature: the same one is refused
-        feature = (
-            {"kind": "frequency", "name": "city_share", "columns": ["city"]}
+        given = (
+            {"formula": "frequency", "name": "city_share", "columns": ["city"]}
             if name in self.scripts
-            else {"kind": "ratio", "name": "income_per_age", "columns": ["income", "age"]}
+            else {"formula": "ratio", "name": "income_per_age", "columns": ["income", "age"]}
         )
         calls = [
             function_call("data_findings", {}, call_id=f"{name}-1"),
-            function_call("data_coverage", {}, call_id=f"{name}-2"),
-            function_call(
-                "data_propose_feature",
-                {**feature, "reason": "a view the model may use"},
-                call_id=f"{name}-3",
-            ),
-        ]  # fmt: skip
+            function_call("study_record", {}, call_id=f"{name}-2"),
+            propose(f"{name}-3", change("feature", "a view the model may use", **given)),
+        ]
         self.scripts[name] = ScriptedModel(
             [*([call] for call in calls), [assistant_message("done")]]
         )
@@ -78,19 +76,12 @@ class PerWorkspace(ScriptedModel):
         # the runtime does not let a turn end on a proposal left undecided: it names the call,
         # the model makes it once, and after the researcher's decision it answers
         if not model._steps:
-            asked = re.findall(r"data_approve_feature\(feature_id=([\w-]+)\)", str(input))
+            asked = re.findall(r"nobody decided them: ([\w-]+)", str(input))
             new = [a for a in asked if a not in self.approved]
             if new:
                 self.approved.add(new[-1])
-                model.enqueue(
-                    [
-                        function_call(
-                            "data_approve_feature",
-                            {"feature_id": new[-1]},
-                            call_id=f"approve-{new[-1]}",
-                        )
-                    ]
-                )
+                decide = {"approve": [new[-1]]}
+                model.enqueue([function_call("data_decide", decide, call_id=f"approve-{new[-1]}")])
             model.enqueue([assistant_message("done")])
         async for event in model.stream_response(system_instructions, input, *args, **kwargs):
             yield event

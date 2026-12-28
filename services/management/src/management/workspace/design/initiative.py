@@ -4,17 +4,17 @@ and when a rehearsal a person started failed."""
 import asyncio
 import logging
 
-from logos_agent.runtime import SETTLE_NUDGES
-from logos_design.lifecycle import submit_problems
-from logos_design.problems import DesignError
-from logos_design.standard import standard_of
+from logos_design import load
+from logos_design.problems import DesignError, blocking
+from logos_design.reading import left_out
 from sqlalchemy import select
 
+from management.core.errors import APIError
 from management.workspace.design import run, service
 from management.workspace.design.follow import follow
-from management.workspace.design.hand_on import HANDED
+from management.workspace.design.hand_on import HANDED, ready
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, study_writes
+from management.workspace.record import Actor, append_record, study_reads, study_writes
 from management.workspace.screen import short
 from management.workspace.turns import free_session, start
 from management.workspace.waiting import Stand
@@ -27,10 +27,11 @@ GREET = (
     "design family. When something only the researcher knows is missing, ask them for it in "
     "plain words."
 )
-#: What shows the study moved: the researcher acted, the plan was stated or its data changed. The
-#: assistant's own walk between phases is no such sign: a live one walked sixty times.
+#: What shows the study moved while the assistant rested: the researcher or another Workspace
+#: acted, the data changed or a rehearsal the platform started ended. What the assistant did in its
+#: own turn is no such sign (a live one walked sixty times): it stopped where it chose to.
 MOVED = ("design.researcher_answered", "design.statement", "approval.decided",
-         "design.refreshed")  # fmt: skip
+         "design.refreshed", "request.answered", service.DRY_RUN)  # fmt: skip
 CONTINUE = (
     "[platform] Go on with the plan from the evidence in the Study Record. When something stands "
     "in the way, or the next step is the researcher's, end the turn and say what it is. When your "
@@ -38,41 +39,73 @@ CONTINUE = (
     "question they can answer with one tap (ask_researcher), never in words again. What you can "
     "decide, decide: say what you assumed and that they may change it, and tell what it showed."
 )
-#: added only when the plan moved since the assistant was last asked to go on
-CORRECTED = " The plan now reads a corrected table: make its trial runs again on it."
+#: what moved, told with the call to go on
+CORRECTED = " The plan now reads a corrected table; its rehearsal is made again on it by itself."
 #: the first words of a turn that repairs a rehearsal a person started
-MEND = "[platform] The rehearsal the researcher started of the plan"
+MEND = "[platform] The rehearsal of the plan"
 
 
-def mending(design) -> str | None:
-    """What the assistant is asked when that rehearsal failed; None when no try is left or the
-    plan moved since."""
-    if design is None or not _open([design]) or (made := service.filled(design)) is None:
+def _repairs() -> int:
+    """The turns in a row that go on from a rehearsal, with no act of the person between them."""
+    return int(load().budgets["dry_run_fixes"])
+
+
+def _mending(design, dry) -> str:
+    return (
+        f'{MEND} "{design.title}" (id {design.object_id}) ended {dry.status}. What it found: '
+        f"{_failed(dry)}. Find the cause and mend it: in the run function (design_read, part "
+        "run_function, gives the platform's own beside it: going back to that one is often the "
+        "fix) or in the plan, or take out the part that cannot run and say so. Then rehearse "
+        "again (design_dry_run). Keep it short."
+    )
+
+
+def _failing(design):
+    """The rehearsal of an open plan as it stands, when it did not pass."""
+    try:
+        made = service.filled(design) if _open([design]) else None
+    except DesignError:
         return None
-    dry = made.protocol.dry_run
-    failed = len(run.failures(design, made.protocol))
-    allowed = 1 + int(standard_of(made.protocol).budgets["dry_run_fixes"])
-    if dry is None or dry.status == "passed" or failed >= allowed:
-        return None
-    found = [
+    dry = made.protocol.dry_run if made else None
+    return dry if dry and dry.status != "passed" else None
+
+
+def _failed(dry) -> str:
+    """What a rehearsal that did not pass found."""
+    return "; ".join([
         *(f"{c.id}: {short(c.error or 'failed', 300)}" + (f" (line {c.line})" if c.line else "")
           for c in dry.configs if not c.ok),
         *(short(p.message) for p in dry.problems),
         *(f"{x.code} {x.status}: {short(x.detail or '')}" for x in dry.leakage
           if x.status in ("fail", "warn")),
-    ]  # fmt: skip
-    return (
-        f'{MEND} "{design.title}" (id {design.object_id}) ended {dry.status} (try {failed} of '
-        f"{allowed}). What it found: {'; '.join(found[:12])}. Find the cause. If it is in the run "
-        "function, read it (design_read_run_function gives the platform's own beside it: going "
-        "back to that one is often the fix), write the fix (design_write_run_function), rehearse "
-        "again (design_dry_run) and wait for it (design_dry_run_wait), while tries are left. If "
-        "the cause is in the plan, change nothing: tell the researcher what to change and where. "
-        "Then end the turn. Keep it short."
-    )
+    ])  # fmt: skip
 
 
-def _schedule(app_state, workspace_id, user_id, *, received: bool, mend: str | None = None) -> None:
+async def _asked_alone(db, workspace_id) -> list[StudyRecord]:
+    """The turns the platform asked for since the person last did something here."""
+    rows = await db.scalars(
+        select(StudyRecord).where(
+            StudyRecord.workspace_id == workspace_id,
+            (StudyRecord.actor_kind == "user") | StudyRecord.kind.in_((ASKED, "turn.started")),
+            StudyRecord.kind != "run.started",
+        ).order_by(StudyRecord.seq.desc())
+    )  # fmt: skip
+    found = []
+    for r in rows:
+        if r.kind == ASKED:
+            found.append(r)
+        elif r.kind != "turn.started" or not str(r.payload.get("text")).startswith("[platform]"):
+            break
+    return found
+
+
+async def _still_fails(db, workspace_id, design_id: str) -> bool:
+    """Whether the assistant mended a rehearsal as often as it may with nobody looking."""
+    asked = await _asked_alone(db, workspace_id)
+    return sum(r.payload.get("mends") == design_id for r in asked) >= _repairs()
+
+
+def _schedule(app_state, workspace_id, user_id, *, received=False, made=False) -> None:
     key = (workspace_id, user_id)
     tasks = getattr(app_state, "design_initiative_tasks", None)
     if tasks is None:
@@ -84,7 +117,9 @@ def _schedule(app_state, workspace_id, user_id, *, received: bool, mend: str | N
         try:
             if not received:  # Data may have published while the turn held its plan
                 await follow(app_state, workspace_id, user_id)
-            await _start(app_state, workspace_id, user_id, received=received, mend=mend)
+                if not made and await _rehearse(app_state, workspace_id, user_id):
+                    return  # the assistant goes on from what they show
+            await _start(app_state, workspace_id, user_id, received=received)
         except Exception as error:  # noqa: BLE001 - background failures never quote study data
             logger.warning("Design initiative failed: %s", type(error).__name__)
 
@@ -96,19 +131,44 @@ def received(app_state, workspace_id, user_id) -> None:
     _schedule(app_state, workspace_id, user_id, received=True)
 
 
+def made(app_state, workspace_id, user_id) -> None:
+    """A person made a plan from an input: the assistant takes it up before it is rehearsed."""
+    _schedule(app_state, workspace_id, user_id, made=True)
+
+
 def turn_ended(app_state, workspace_id, user_id) -> None:
-    _schedule(app_state, workspace_id, user_id, received=False)
+    """A turn ended, or a rehearsal the assistant did not wait for: it goes on from there."""
+    _schedule(app_state, workspace_id, user_id)
 
 
-def rehearsal_failed(app_state, workspace_id, user_id, design_id: str) -> None:
-    _schedule(app_state, workspace_id, user_id, received=False, mend=design_id)
+async def restarted(app_state, workspace: Workspace, rows: list[StudyRecord]) -> None:
+    """The rehearsals a restart of the server cut off start again."""
+    turn_ended(app_state, workspace.id, rows[-1].actor_user_id)
+
+
+async def entered(app_state, workspace_id, user_id, phase: str) -> None:
+    """The plan is rehearsed as soon as its work reaches the rehearsal: nobody has to ask."""
+    if phase == "dry_run":
+        await _rehearse(app_state, workspace_id, user_id)
+
+
+async def _rehearse(app_state, workspace_id, user_id) -> bool:
+    """Start the rehearsal of each open plan that is ready and has none; whether one runs."""
+    async with study_reads(app_state, workspace_id) as db:
+        designs = _open(_current(await service.designs_of(db, workspace_id)))
+    actor = Actor("platform", user_id, "platform")
+    return any([await run.ensure(app_state, workspace_id, d.object_id, actor) for d in designs])
 
 
 def _current(designs: list) -> list:
     """The designs without those a newer one of the same question took the place of: a live
     study was asked five times to go on for a draft it had left."""
-    newest = {d.question.object_id: d.object_id for d in designs}
-    return [d for d in service.live(designs) if newest[d.question.object_id] == d.object_id]
+
+    def asked(d) -> tuple:  # the hypotheses of one snapshot share its id
+        return d.question.object_id, (d.question.hypothesis or {}).get("id")
+
+    newest = {asked(d): d.object_id for d in designs}
+    return [d for d in service.live(designs) if newest[asked(d)] == d.object_id]
 
 
 def _open(designs: list) -> list:
@@ -116,27 +176,27 @@ def _open(designs: list) -> list:
 
 
 def _waits_for_the_lock(designs) -> bool:
-    """Whether the gate the researcher submits through takes every open plan as it stands: what
-    is left is their lock."""
+    """Whether every open plan is whole and the gate the researcher submits through takes it:
+    what is left is their lock."""
     for d in _open(designs):
         try:
             made = service.filled(d)
         except DesignError:
             return False
-        if made is None or submit_problems(made.protocol, made.problems):
+        if made is None or not d.statement or blocking(made.problems):
             return False
     return True
 
 
 async def _not_taken_up(db, workspace_id) -> str | None:
-    """The design whose latest rehearsal a person started and nobody was asked to mend: a card was
-    open, or a turn ran, when it failed."""
+    """The design whose latest rehearsal failed while the assistant did not wait for it, and
+    nobody was asked to mend: a card was open, or a turn ran, when it failed."""
     last = await db.scalar(
         select(StudyRecord).where(
             StudyRecord.workspace_id == workspace_id, StudyRecord.kind == service.DRY_RUN,
         ).order_by(StudyRecord.seq.desc()).limit(1)
     )  # fmt: skip
-    if last is None or last.actor_kind != "user" or not run.counted(last.payload["dry_run"]):
+    if last is None or last.actor_kind == "agent" or not run.counted(last.payload["dry_run"]):
         return None
     told = await db.scalar(
         select(StudyRecord.id).where(
@@ -148,51 +208,50 @@ async def _not_taken_up(db, workspace_id) -> str | None:
     return None if told is not None else str(last.object_id)
 
 
-async def _start(app_state, workspace_id, user_id, *, received: bool, mend: str | None) -> None:
+async def _start(app_state, workspace_id, user_id, *, received: bool) -> None:
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
         if workspace is None:
             return
-        go_on = GREET if received else CONTINUE
-        if mend is not None:
-            go_on = mending(await service.design_of(db, workspace_id, mend))
-        elif not received and getattr(app_state, "design_auto_fix", True):
+        go_on, mend = GREET if received else CONTINUE, None
+        designs = [] if received else _current(await service.designs_of(db, workspace_id))
+        if designs and getattr(app_state, "design_auto_fix", True):
             late = await _not_taken_up(db, workspace_id)
-            if late and (text := mending(await service.design_of(db, workspace_id, late))):
-                go_on, mend = text, late
+            failed = next((d for d in designs if d.object_id == late), None)
+            if failed is not None and (dry := _failing(failed)):
+                if await _still_fails(db, workspace_id, late):
+                    return  # what fails is the person's to know (``stands``)
+                go_on, mend = _mending(failed, dry), late
         nudge = not received and mend is None
-        designs = _current(await service.designs_of(db, workspace_id)) if nudge else []
         if nudge and not any(d.status in service.EDITABLE for d in designs):
             return
-        session = go_on and await free_session(db, app_state, workspace_id, user_id)
+        session = await free_session(db, app_state, workspace_id, user_id)
         if not session:
             return
         if nudge:
             records = list(await db.scalars(
                 select(StudyRecord).where(
                     StudyRecord.workspace_id == workspace_id,
-                    StudyRecord.kind.in_((ASKED, *MOVED)),
+                    (StudyRecord.kind == ASKED) | StudyRecord.kind.in_(MOVED)
+                    & (StudyRecord.actor_kind != "agent"),
                 ).order_by(StudyRecord.seq.desc())
             ))  # fmt: skip
-            if _waits_for_the_lock(designs):
+            records = [r for r in records if r.kind != service.DRY_RUN
+                       or run.told(r.payload["dry_run"])]  # fmt: skip
+            if _waits_for_the_lock(designs) or any(run.running(d) for d in designs):
                 return
-            said = next((r.payload for r in records
-                         if r.kind not in ("design.statement", ASKED)), {})  # fmt: skip
+            answered = ("design.researcher_answered", "approval.decided")
+            said = next((r.payload for r in records if r.kind in answered), {})
             if said.get("reads_as") == "wait" or said.get("stop") == "lock":  # as older studies say
                 return
-            # nudges in a row with nothing moved: the assistant has no more to do by itself
-            since = next((i for i, r in enumerate(records) if r.kind in MOVED), len(records))
-            if sum(r.payload.get("nudge", False) for r in records[:since]) >= SETTLE_NUDGES:
-                return
-            asked_for = await db.scalar(
-                select(StudyRecord.payload["text"].as_string()).where(
-                    StudyRecord.workspace_id == workspace_id, StudyRecord.kind == "turn.started",
-                    StudyRecord.payload["session_id"].as_string() == str(session.id),
-                ).order_by(StudyRecord.seq.desc()).limit(1)
-            )  # fmt: skip
-            if since and (asked_for or "").startswith(MEND):
-                return  # the person rehearses by hand: what is left is theirs
+            # nothing moved since it was last asked: it has no more to do by itself
             asked = next((i for i, r in enumerate(records) if r.kind == ASKED), len(records))
+            if records and not asked:
+                return
+            if asked and all(r.kind == service.DRY_RUN for r in records[:asked]) and len(
+                await _asked_alone(db, workspace_id)
+            ) >= _repairs():  # fmt: skip
+                return
             if any(r.kind == "design.refreshed" for r in records[:asked]):
                 go_on += CORRECTED
         await append_record(
@@ -226,6 +285,14 @@ async def stands(app_state, db, workspace: Workspace) -> Stand | None:
             next="I read how often it errs, and mend what failed",
         )  # fmt: skip
     if open_ := _open(designs):
+        for d in open_:
+            if (dry := _failing(d)) and await _still_fails(db, workspace.id, d.object_id):
+                return Stand(
+                    "you", f"say how to go on: the rehearsal of “{d.title}” still fails after "
+                    f"{_repairs()} repairs ({_failed(dry)})",
+                    next="I change what you say, or take that part out, and rehearse again",
+                    answer=[{"by": "message"}],
+                )  # fmt: skip
         if not _waits_for_the_lock(designs):
             return None
         return Stand(
@@ -248,7 +315,15 @@ async def stands(app_state, db, workspace: Workspace) -> Stand | None:
     )  # fmt: skip
     if handed is not None:
         return Stand("nobody", "Nothing is waited for: the plan is locked and handed on")
+    left = []
+    try:
+        for key in dict.fromkeys(d.family_key or d.object_id for d in designs):
+            left.append(left_out((await ready(db, workspace, key))[1]))
+    except APIError as error:
+        return Stand("you", error.message, next="then the plan can be handed on",
+                     answer=[{"by": "message"}])  # fmt: skip
     return Stand(
         "you", "hand the locked plan on", next="Execution carries it out",
+        why=" ".join(filter(None, left)) or None,
         answer=[{"by": "screen", "part": "handoff"}],
     )  # fmt: skip

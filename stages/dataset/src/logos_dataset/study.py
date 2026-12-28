@@ -40,7 +40,9 @@ from logos_dataset.seal import (
     same_request,
     seal_of,
     strata_limitation,
+    unit_columns,
     unit_limitation,
+    units_split,
 )
 from logos_dataset.suite import _outcome_values
 
@@ -213,7 +215,8 @@ def _checked(
             if limited is not None:
                 _append_new(record, [limited])
     if seal is not None:
-        limited = unit_limitation(seal, prof.findings, version, roles, ingested.frame)
+        split = units_split(ingested.frame, seal, unit_columns(prof.findings, roles))
+        limited = unit_limitation(seal, split, version, roles)
         if limited is not None:
             _append_new(record, [limited])
     looks_before = record.count(Look)
@@ -253,12 +256,6 @@ def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
     positive = cleaning.positive_raw()  # the suite reads the table as uploaded
     findings = suite.run(prof, version, gate, positive=positive, p=cleaning.p)
     _append_new(record, findings)
-    if cleaning.seal is not None:
-        limited = unit_limitation(
-            cleaning.seal, prof.findings, version, roles_of(record, version.id), cleaning.frame
-        )
-        if limited is not None:
-            _append_new(record, [limited])
     made = {f.id for f in findings}
     stale = [f.id for f in before if f.id not in made and not made & set(f.based_on)]
     return Rechecked(prof, findings, stale)

@@ -19,7 +19,7 @@ from logos_question.families import Claim, Family
 #: Who wrote the question's words: the researcher, the researcher editing a proposal, the
 #: researcher keeping a proposal as it was, or an agent whose proposal no person has taken yet.
 QuestionSource = Literal["researcher", "researcher_edited", "proposal_kept", "agent"]
-#: Whether a hypothesis was stated before its columns were looked at, or after.
+#: Whether a hypothesis was stated before its relation was looked at, or after.
 Look = Literal["before", "after"]
 #: The sign of the effect a hypothesis predicts: up, down, some change, or none that matters.
 #: ``< size`` and ``> -size``: short of the size that matters, whatever the side of zero ("the gain
@@ -30,14 +30,14 @@ Prediction = Literal["> 0", "< 0", "!= 0", "≈ 0", "< size", "> -size"]
 class Chain(BaseModel):
     """The reasoning a hypothesis is the last link of: a general ``theory`` with its checked
     sources (``theory_grounds``: kept cards), the ``mechanism`` by which it works here, and the
-    ``secondary`` predictions the theory also makes and nobody looked at yet. ``theory`` is left
-    empty only by a hypothesis grown from an exploratory candidate, which says so in its limits."""
+    ``secondary`` predictions the theory also makes and nobody looked at yet. A theory or a
+    mechanism left empty is said in the hypothesis's limits."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     theory: str = ""
     theory_grounds: list[str] = []
-    mechanism: str = Field(min_length=1)
+    mechanism: str = ""
     secondary: list[str] = []
 
 
@@ -117,8 +117,10 @@ class Question(Stored):
     population: str = ""
     targets: dict[str, list[str]] = {}
     done_when: str = ""
-    #: the source's words saying the exposure was assigned at random (``rules.randomised``)
+    #: the source's words on how the exposure was assigned, and whether the assistant reads them as
+    #: saying that the units were drawn at random (``rules.randomised``)
     assigned: str = Field(default="", exclude_if=lambda value: not value)
+    drawn: bool = Field(default=False, exclude_if=lambda value: not value)
     #: what opened the question: items of the data handoff, this study's own analyses, cards
     refs: list[str] = Field(default=[], exclude_if=lambda value: not value)
     ceiling: Claim
@@ -133,8 +135,9 @@ class Question(Stored):
 
 class Hypothesis(Stored):
     """An answer the question expects, with how it could be refuted. ``look`` is computed from the
-    look ledger, never declared: ``after`` names the looks of its columns in ``looked``. With a
-    ``prediction`` on a pair of columns, code writes ``refuted_if``, its ``zone`` and ``unit``
+    look ledger, never declared: ``after`` when the relation itself was looked at. ``looked`` names
+    every look at any of its columns. With a ``prediction`` on a pair of columns and no
+    ``refuted_if`` of its writer, code writes it, with its ``zone`` and ``unit``
     (``falsification``). A ``rival`` says how its prediction differs (``rival_prediction``)."""
 
     question: str = Field(min_length=1)
@@ -160,14 +163,16 @@ class Hypothesis(Stored):
 
 
 class HypothesisCandidate(Stored):
-    """An exploratory possible answer, separate from a formal, refutable Hypothesis."""
+    """An exploratory possible answer, separate from a formal, refutable Hypothesis.
+    ``question``: empty for an idea that came before its question."""
 
-    question: str = Field(min_length=1)
+    question: str = ""
     statement: str = Field(min_length=1, max_length=4000)
-    mechanism: str = Field(min_length=1, max_length=4000)
-    expected_observation: str = Field(min_length=1, max_length=4000)
-    distinguishes: str = Field(min_length=1, max_length=4000)
-    check: str = Field(min_length=1, max_length=4000)
+    distinguishes: str = Field(default="", max_length=4000)
+    mechanism: str = Field(default="", max_length=4000)
+    #: read from drafts made while these were asked for too
+    expected_observation: str = Field(default="", exclude_if=lambda value: not value)
+    check: str = Field(default="", exclude_if=lambda value: not value)
     refs: list[str] = Field(default_factory=list, max_length=100)
     columns: dict[str, list[str]] = Field(default_factory=dict)
     look: Look
@@ -182,8 +187,8 @@ Meaning = Literal["yes", "no", "open"]
 
 class Decision(Stored):
     """What was decided at a stop of the stage: which stop, what, in the person's words. Where
-    they do not know, the assistant decides: ``known`` is then False, ``by`` is the assistant and
-    ``reason`` says why it decided so."""
+    nobody confirmed it, it is the assistant's reading: ``known`` is then False, ``by`` is the
+    assistant and ``reason`` says why it reads it so."""
 
     stop: str = Field(min_length=1)
     subject: str = Field(min_length=1)
@@ -235,11 +240,11 @@ ReviewKind = Literal["scoping", "rapid", "systematic", "exploratory", ""]
 
 
 class Protocol(Stored):
-    """The review's criteria, written before the first study is screened: what a study must be
-    to be kept (``include``), what sets it aside (``exclude``) and the ``queries`` searched. A
-    later version is a change of protocol, kept on the record with its ``reason``."""
+    """The review's criteria: what a study must be to be kept (``include``), what sets it aside
+    (``exclude``) and the ``queries`` searched. A later version is a change of protocol, kept on
+    the record with its ``reason``; the decisions made before it stand."""
 
-    include: list[str] = Field(min_length=1)
+    include: list[str] = []
     exclude: list[str] = []
     queries: list[str] = []
     by: str = Field(min_length=1)
@@ -271,8 +276,15 @@ class FoundPaper(BaseModel):
     source_records: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
-    #: Where its source says an open-access copy can be read; empty when it says none.
+    #: Where its sources say an open-access copy can be read (a PDF first); empty when none does.
     oa_url: str = Field(default="", exclude_if=lambda value: not value)
+    #: The other addresses of an open copy, tried after ``oa_url``.
+    oa_more: list[str] = Field(default=[], exclude_if=lambda value: not value)
+
+    @property
+    def open_at(self) -> list[str]:
+        """Every address of an open copy, in the order to try them."""
+        return [self.oa_url, *self.oa_more] if self.oa_url else []
 
 
 class FullText(Stored):
@@ -286,6 +298,14 @@ class FullText(Stored):
     by: str = Field(min_length=1)
     #: fetched beside the abstracts and opened by nobody yet: no decision or quote rests on it
     ahead: bool = Field(default=False, exclude_if=lambda v: not v)
+
+
+class UnreadText(Stored):
+    """A paper whose full text could not be read, with what each open address answered."""
+
+    paper: str = Field(min_length=1)
+    why: str = Field(min_length=1)
+    by: str = Field(min_length=1)
 
 
 ScreeningRound = Literal["title", "abstract", "full_text"]
@@ -306,7 +326,8 @@ class ScreeningDecision(Stored):
 class SearchRun(Stored):
     """One search: its ``queries``, the records the sources returned (``found``) and the unique
     papers left after removing duplicates (``papers``, each kept in ``records``), with the sources
-    that failed. A paper is found once and screened, or stays ``not_screened`` (``review``)."""
+    that failed. Only a paper that was read owes a decision; the others count as found, not read
+    (``review``: ``not_screened``)."""
 
     queries: list[str] = Field(min_length=1)
     found: int = Field(ge=0)
@@ -598,32 +619,10 @@ class ChallengePoint(BaseModel):
     severity: Severity = Field(default="high", exclude_if=lambda value: value == "high")
 
 
-#: What the independent reviewer scores a candidate or a hypothesis on, each 1 to 10.
-SCORED = ("data", "literature", "testable", "purpose", "novelty")
-
-
-class Score(BaseModel):
-    """The reviewer's score of one open question, candidate or hypothesis (``on``), 1 to 10 on
-    each of ``SCORED``: how well the data handoff grounds it, how well the literature does, how
-    cleanly a design could refute it, how much its answer serves the researcher's purpose, and
-    how much it adds beyond the obvious reading; with the ids it read and why, in plain words."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    on: str = Field(min_length=1)
-    data: int = Field(ge=1, le=10)
-    literature: int = Field(ge=1, le=10)
-    testable: int = Field(ge=1, le=10)
-    purpose: int = Field(ge=1, le=10)
-    novelty: int = Field(ge=1, le=10)
-    evidence: list[str] = Field(min_length=1)
-    why: str = Field(min_length=1)
-
-
 class Challenge(Stored):
     """An independent challenge by a model other than the assistant's (``done``), or
     ``not_independent`` with its ``reason``. ``stage``: ``questions``, of the open questions
-    before the researcher chooses the main one, its points and scores shown on the choice; or
+    before the researcher chooses the main one, its points shown on the choice; or
     ``hypotheses``, of the chosen question's candidates, rivals and hypotheses before they are
     fixed, each point that could change the answer answered by a decision of the stop
     ``challenge`` (a change made for it does not undo it). ``set_aside``: points code did not
@@ -635,7 +634,8 @@ class Challenge(Stored):
     reason: str = ""
     on: list[str]
     points: list[ChallengePoint] = []
-    scores: list[Score] = []
+    #: read from records made while the reviewer also scored each item 1 to 10
+    scores: list[dict[str, Any]] = Field(default=[], exclude_if=lambda value: not value)
     set_aside: list[str] = []
     text: str = ""
 
@@ -790,6 +790,7 @@ for _cls in (
     Intake,
     Resolution,
     FullText,
+    UnreadText,
     ScreeningDecision,
 ):
     KINDS.setdefault(_cls.__name__, _cls)

@@ -220,6 +220,28 @@ def _second(tmp_path, table, *, kind="continuous", question="describe", by=(), r
     return ev, recount.check(table, protocol, {"part": "sealed", "items": [item]}), item, protocol
 
 
+def test_one_row_of_the_class_too_many_is_another_count():
+    """Stratified folds of unlike sizes: their mean share is not the share of the rows."""
+    from sklearn.model_selection import StratifiedKFold
+
+    y = np.random.default_rng(3).permutation(np.r_[np.ones(17), np.zeros(86)])
+    table = pd.DataFrame({"y": np.where(y == 1, "yes", "no")})
+    plan = {"question_type": "predict", "decisions": {"outcome": "y"},
+            "data": {"outcome": "y", "outcome_kind": "binary", "positive_class": "yes"},
+            "validation": {"scheme": "repeated_kfold", "folds": 5, "repeats": 2}}  # fmt: skip
+    held = [y[t].mean() for r in range(2)
+            for _, t in StratifiedKFold(5, shuffle=True, random_state=r).split(y, y)]
+
+    def state(share, part, folds):
+        arm = {"metric": "prevalence", "value": share, "folds": folds}
+        return recount.shares(table, plan, {"part": part, "arms": [arm]})["state"]
+
+    assert abs(np.mean(held) - y.mean()) > 1e-6
+    assert state(np.mean(held), "development", 10) == state(17 / 103, "sealed", 1) == "unproven"
+    assert state(np.mean(held) + 1 / 103, "development", 10) == "mismatch"
+    assert state(18 / 103, "sealed", 1) == "mismatch"  # under one point apart
+
+
 WEIGHED = ({"kind": "weights", "columns": ["w"], "value": None},
            {"kind": "survey_design", "columns": ["s", "c"],
             "value": {"stratum": ["s"], "cluster": ["c"]}})  # fmt: skip

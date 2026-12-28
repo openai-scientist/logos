@@ -1,4 +1,4 @@
-"""Which columns may name the unit of a row (``seal.unit_readings``), and what settles one. The
+"""Which columns may name the unit of a row (``seal.unit_columns``), and what settles one. The
 small bench batch held three of four studies at exploration for columns nobody settled (bank:
 cons.conf.idx, cons.price.idx, nr.employed; SUPPORT2: adls, adlsc, dzgroup). Their documents say
 what they are; their values do not, so a decision clears them and code never does."""
@@ -14,11 +14,8 @@ from logos_dataset import handoff
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.dictionary import propose_meaning
 from logos_dataset.seal import (
-    GROUPING,
-    SHARED,
     UNITS_SPLIT,
     unit_columns,
-    unit_readings,
 )
 from logos_dataset.study import check
 
@@ -46,9 +43,7 @@ SUPPORT2 = [
 
 
 def test_the_stored_candidates_stay_open_until_a_decision_settles_them():
-    assert unit_readings(BANK, {}) == {
-        "cons.conf.idx": SHARED, "cons.price.idx": SHARED, "nr.employed": GROUPING,
-    }  # fmt: skip
+    assert unit_columns(BANK, {}) == ["cons.conf.idx", "cons.price.idx", "nr.employed"]
     # the document's reading, column by column (calls.txt: monthly and quarterly indicators)
     said = dict.fromkeys(("cons.price.idx", "cons.conf.idx", "nr.employed"), "measure")
     assert unit_columns(BANK, said) == []
@@ -89,7 +84,6 @@ def test_a_visit_id_does_not_settle_a_patient_on_both_sides(tmp_path, order):
     propose_meaning(cleaning, column="visit", meaning="one visit", role="unit", by="ana")
     assert ["patient"] in _split(cleaning)
     kept = _kept(cleaning)
-    assert kept["holds"] is False
     assert "The declared unit (visit) does not settle patient" in kept["why"]
     assert "the researcher's decision" in kept["why"]
     # the researcher's own decision settles it, and the handoff says whose it was
@@ -140,9 +134,16 @@ def _split(cleaning: Cleaning) -> list[list[str]]:
     return [x.columns for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
 
 
-def test_rows_that_share_features_but_have_their_own_ids_are_not_held_back(tmp_path):
-    cleaning = _checked(tmp_path, _calls())
-    assert _split(cleaning) and "role unit if it names the case" in _kept(cleaning)["why"]
+def test_a_monthly_index_lowers_nothing_and_is_told_with_its_numbers(tmp_path):
+    cleaning = _checked(tmp_path, _calls(n_months=22))  # the cut of the last fifth is in a month
+    kept = _kept(cleaning)
+    assert kept["holds"] is True and "role unit if it names the case" in kept["why"]
+    document = handoff.handoff(cleaning)
+    (told,) = [x for x in document["limitations"] if x["kind"] == UNITS_SPLIT]
+    assert "cons_price: 22 values on several rows, 1 of them on both sides" in told["text"]
+    assert "the range around a result would be too narrow" in told["text"]
+    assert told["columns"] == []  # it limits every result, whatever columns it uses
+    assert "cons_price: 22 values" in str(handoff._rows(cleaning, False, None)["understand"])
     propose_meaning(cleaning, column="client", meaning="the client called", role="unit", by="ana")
     for columns in _split(cleaning):  # each index is a feature, by the source document
         for column in columns:
@@ -169,6 +170,7 @@ def test_one_patient_on_both_sides_is_found_and_keeps_the_ceiling(tmp_path):
         }
     ).iloc[3:]  # 597 rows: the 119 kept aside start inside patient 1120
     cleaning = _checked(tmp_path, frame.reset_index(drop=True))
+    propose_meaning(cleaning, column="patient", meaning="the patient", role="unit", by="ana")
     (split,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
     assert split.columns == ["patient"]
     kept = _kept(cleaning)
@@ -192,7 +194,7 @@ def test_a_returning_customer_is_never_set_aside_by_its_values(tmp_path, attribu
     frame["y"] = np.where(rng.random(n) < 0.3, "yes", "no")
     cleaning = _checked(tmp_path, frame)
     assert any("customer" in columns for columns in _split(cleaning))
-    assert _kept(cleaning)["holds"] is False
+    assert _kept(cleaning)["holds"] is True  # told, not judged, until someone declares it
     # declared the unit, it is still split
     propose_meaning(cleaning, column="customer", meaning="the customer", role="unit", by="ana")
     assert _kept(cleaning)["holds"] is False

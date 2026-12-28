@@ -25,6 +25,8 @@ STEP_OF = {
     "full_against_baseline": "analysis",
     "own_methods": "analysis",
     "rival_checks": "robustness",
+    "diagram": "variables",
+    "prior_evidence": "rule",
     "estimand": "estimand",
     "variables": "variables",
     "features": "variables",

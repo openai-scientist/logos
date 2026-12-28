@@ -59,7 +59,18 @@ def test_the_labels_say_what_waits_and_what_reads_the_outcome():
         app_state=None, workspace_id=uuid4(), user_id=uuid4(), role="assistant", model="m"
     )
     labels = {spec.name: spec.labels for spec in data_toolkit(context)}
-    assert labels["data_approve_step"].decision is True
-    assert labels["data_approve_step"].changes_data == "value"
-    assert labels["data_label_issues"].reads_outcome is True
+    assert labels["data_decide"].decision is True
+    assert labels["data_decide"].changes_data == "value"
+    assert labels["data_look_at_outcome"].reads_outcome is True
     assert labels["data_seal"].decision is True
+
+
+async def test_an_unknown_limit_is_refused_with_those_there_are():
+    from management.workspace.data.agent import agent_toolkit
+
+    context = SimpleNamespace(
+        app_state=None, workspace_id=uuid4(), user_id=uuid4(), role="assistant", model="m"
+    )
+    (tool,) = [t for t in agent_toolkit(context) if t.name == "data_propose_params"]
+    assert "min_cell" in await tool.refuses({"field": "none_such"})
+    assert await tool.refuses({"field": "min_cell"}) is None

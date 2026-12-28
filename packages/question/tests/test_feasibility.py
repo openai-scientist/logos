@@ -1,5 +1,5 @@
 """Phase 7 checks on what the data stage recorded whether a question can be answered: its
-columns, the time order of the predicting side, rows per group, and unseen rows for a hypothesis
+columns, the time order of the predicting side, and unseen rows for a hypothesis
 stated after looking."""
 
 from logos_data.objects import TimingAnswer
@@ -49,7 +49,7 @@ def test_where_the_researcher_does_not_know_the_assistant_decides_and_says_why()
     # nobody decided yet: neither a yes nor a no, and the assistant is told to decide
     assert data.timing_unknown == {"work_hours"} and "work_hours" not in data.known_before
     assert _met(feasibility(question, [], data))["time:work_hours"] is None
-    assert any("not knowing is not a no" in s for s in data_view.settled(record, data))
+    assert any("nobody settled" in s for s in data_view.settled(record, data))
     record.append(_timed("work_hours, year", data_view.KNOWN_BEFORE, reason="asked at intake"))
     data = data_view.read(record)
     assert data.known_before == {"work_hours": True, "year": True} and not data.timing_unknown
@@ -76,11 +76,7 @@ def test_the_assistants_call_on_the_row_order_and_the_domain_lets_the_study_go_o
     assert len(_judged(record)) == 2 and all("the codebook" in line for line in _judged(record))
 
 
-def test_small_groups_and_missing_columns_are_not_feasible():
-    compare = _question("compare", {"group": ["year"], "measure": ["gpa"]}, "association")
-    assert _met(feasibility(compare, [], _data(distinct={"year": 4})))["groups:year"] is True
-    tiny = _data(distinct={"year": 4}, rows=30)
-    assert _met(feasibility(compare, [], tiny))["groups:year"] is False
+def test_a_missing_column_is_not_feasible():
     ghost = _question(targets={"exposure": ["nope"], "outcome": ["gpa"]})
     assert _met(feasibility(ghost, [], _data()))["columns"] is False
 
@@ -95,7 +91,10 @@ def test_a_hypothesis_stated_after_looking_is_confirmed_only_on_unseen_rows():
     some_left = _data(known_before=known, confirmation_rows=300, late_seal=False)
     assert feasible(feasibility(question, [after], some_left))
     assert confirm_on(after, some_left) == "unseen rows"
-    assert confirm_on(_hypothesis(question), some_left) == "the same rows"
+    # rows were sealed for it: a hypothesis stated before looking is confirmed on them too
+    before = _hypothesis(question)
+    assert confirm_on(before, some_left) == "unseen rows"
+    assert confirm_on(before, none_left) == "the same rows"
 
 
 def test_rows_held_out_after_a_look_at_the_outcome_are_not_unseen():
@@ -121,6 +120,10 @@ def test_rows_opened_under_another_split_are_not_unseen():
     (item,) = [i for i in feasibility(question, [after], data) if i["key"] == "unseen"]
     assert item["met"] is False and said in item["text"] and "rows nobody opened" in item["text"]
     assert confirm_on(after, data) == "new data or a replication"
+    # sealed rows that were read end a confirmation whatever the hypothesis's own look
+    before = _hypothesis(question)
+    assert confirm_on(before, data) == "new data or a replication"
+    assert _met(feasibility(question, [before], data))["unseen"] is False
 
 
 def test_ethics_warns_of_small_groups_and_refuses_a_causal_claim_on_an_attribute():
@@ -250,7 +253,7 @@ def test_what_is_settled_of_the_data_is_one_line_each_from_the_record():
     )
     assert "not binding" not in text
     assert "known before the outcome: year" in text
-    assert "decided at sesoi on h: the researcher does not know; you decided" in text
+    assert "decided at sesoi on h: nobody confirmed it; your reading" in text
     assert "not pursued" not in text
     # what this stage's own analyses of the outcome returned stays in view, beside the rest
     from logos_data.objects import Run
@@ -260,7 +263,6 @@ def test_what_is_settled_of_the_data_is_one_line_each_from_the_record():
                       sequence=0))  # fmt: skip
     pinned = data_view.settled(record, data_view.read(record, facts=facts))
     assert any('returned: {"difference":-0.0043}' in x for x in pinned)
-    assert any("says why it departs from them" in x for x in pinned)
 
 
 def test_a_prediction_without_the_columns_tied_to_the_outcome_is_said_beside_the_facts():
@@ -299,3 +301,29 @@ def test_a_prediction_without_the_columns_tied_to_the_outcome_is_said_beside_the
     other.facts = facts
     other.append(_question(main=True, chosen_by="user:r"))
     assert data_view.left_out(other, data) == {}
+
+
+def test_an_attribute_nobody_confirmed_still_holds_a_causal_claim_down():
+    from logos_question.objects import Decision
+
+    def said(reads_as, known, by="agent:a"):
+        record.append(Decision(stop="attribute", subject="origin", choice=reads_as, by=by,
+                               known=known, reads_as=reads_as))  # fmt: skip
+        return data_view.read(record).attributes
+
+    record = _record()
+    assert said("yes", False) == {"origin"}
+    assert said("no", False) == {"origin"}  # an unconfirmed no lifts nothing
+    assert said("no", True, "person:dat") == frozenset()
+
+
+def test_the_row_order_is_verified_by_a_person_alone():
+    from logos_question.objects import Decision
+
+    record = _record()
+    fields = dict(stop="row_order", subject="row_order", choice="by date", reads_as="yes")
+    record.append(Decision(**fields, by="agent:a"))
+    data = data_view.read(record)
+    assert not data.order_verified and data.order_judged
+    record.append(Decision(**fields, by="person:dat"))
+    assert data_view.read(record).order_verified

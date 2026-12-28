@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from logos_question.literature.models import Author, Paper, SourceRecord, normalise_doi
+from logos_question.literature.models import (
+    Author,
+    Paper,
+    SourceRecord,
+    normalise_doi,
+    open_first,
+)
 from logos_question.literature.providers.http import (
     CircuitBreaker,
     ProviderError,
@@ -24,7 +29,7 @@ logger = logging.getLogger(__name__)
 PAPER_URL = "https://api.semanticscholar.org/graph/v1/paper"
 BASE_URL = f"{PAPER_URL}/search"
 FIELDS = (
-    "paperId,title,abstract,year,venue,citationCount,authors,externalIds,url,publicationDate,"
+    "paperId,title,abstract,year,venue,citationCount,authors,externalIds,url,"
     "journal,publicationTypes,openAccessPdf"
 )
 MAX_PER_REQUEST = 100
@@ -88,9 +93,7 @@ class SemanticScholarProvider:
                 logger.debug("skipping unparsable Semantic Scholar entry")
         return papers
 
-    async def search(
-        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
-    ) -> list[Paper]:
+    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
         params: dict[str, Any] = {
             "query": query,
             "limit": str(min(limit, MAX_PER_REQUEST)),
@@ -98,8 +101,6 @@ class SemanticScholarProvider:
         }
         if year_min > 0:
             params["year"] = f"{year_min}-"
-        if published_before is not None:
-            params["publicationDateOrYear"] = f":{published_before.isoformat()}"
         body = await self._get(BASE_URL, params)
         return self._parse_items(body.get("data", []) if isinstance(body, dict) else [])
 
@@ -121,13 +122,17 @@ def parse_paper(item: dict[str, Any]) -> Paper:
     source_id = str(item.get("paperId") or "")
     url = str(item.get("url") or "").strip()
     record = SourceRecord(provider="semantic_scholar", source_id=source_id, url=url)
+    arxiv_id = str(external.get("ArXiv") or "").strip()
+    copies = [
+        str((item.get("openAccessPdf") or {}).get("url") or ""),
+        f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else "",
+    ]
     return Paper(
-        oa_url=str((item.get("openAccessPdf") or {}).get("url") or "").strip(),
+        oa_urls=tuple(open_first(copies)),
         paper_id="",
         title=str(item.get("title") or "").strip(),
         authors=authors,
         year=int(item.get("year") or 0),
-        published=str(item.get("publicationDate") or ""),
         abstract=str(item.get("abstract") or "").strip(),
         venue=str(item.get("venue") or "").strip(),
         citation_count=int(item.get("citationCount") or 0),
@@ -135,7 +140,7 @@ def parse_paper(item: dict[str, Any]) -> Paper:
         pages=str(journal.get("pages") or "").strip(),
         pub_type=types[0] if types else "",
         doi=normalise_doi(str(external.get("DOI") or "")),
-        arxiv_id=str(external.get("ArXiv") or "").strip(),
+        arxiv_id=arxiv_id,
         url=url,
         source_records=(record,),
     )

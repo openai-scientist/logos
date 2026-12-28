@@ -198,6 +198,12 @@ def resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> No
     _spawn(work(), "a turn cut off")
 
 
+def wait_with(row: AgentSession, texts: list[str]) -> None:
+    """The researcher's messages into the state a waiting turn goes on from."""
+    saved = json.loads(row.run_state)
+    row.run_state = json.dumps({**saved, "inbox": [*saved.get("inbox", []), *texts]})
+
+
 async def _unread(db, session: AgentSession) -> list[str]:
     """The researcher's messages the lost turn never gave the model; for a turn that goes back to
     its saved state, every one that state does not hold."""
@@ -392,8 +398,7 @@ async def _recover_turns(app_state) -> int:
             row.status = "waiting_approval" if waits else "idle"
             unread = [] if ended is not None else await _unread(db, row)
             if waits and unread:
-                saved = json.loads(row.run_state)
-                row.run_state = json.dumps({**saved, "inbox": [*saved.get("inbox", []), *unread]})
+                wait_with(row, unread)
             if ended is None and not waits:
                 await append_record(
                     db, row.workspace_id, kind=TURN_FINISHED, actor_kind="platform",

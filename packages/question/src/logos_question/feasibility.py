@@ -6,10 +6,9 @@ recorded; nothing is asked again and nothing is guessed.
   before the outcome, as the data stage settled it or, for a column it left open, as this stage did
   (``data_view.TIMING``). One known only after cannot cause or predict it; one never answered is
   not settled, and says where to settle it.
-- **Groups**: a categorical group or exposure has, on average, enough rows per level. The data
-  stage counts distinct values, not rows per level, so this is an average and says so.
-- **Unseen rows**: a hypothesis stated after its columns were looked at is confirmed only on rows
-  nobody looked at, new data or a replication; the check says whether unseen rows remain.
+- **Unseen rows**: a hypothesis stated after its relation was looked at, or on data with rows
+  sealed for the confirmation, is confirmed only on rows nobody looked at, new data or a
+  replication; the check says whether unseen rows remain.
 
 - **Row order**: when the data stage found drift or a change point along the rows, an effect or a
   prediction waits until the order is known, from a passage of the data's source the data stage
@@ -20,8 +19,8 @@ recorded; nothing is asked again and nothing is guessed.
   table, is carried as a limitation of its handoff (``issues_for``).
 
 Each item is met (True), not met (False) or not known yet (None); only True lets the phase pass.
-Where the researcher does not know a predictor's timing or the row order, the assistant decides
-and says why: its judgement counts here, and the handoff carries it as a judgement to test.
+Where nobody confirmed a predictor's timing or the row order, the assistant's reading,
+with its reason, counts here, and the handoff carries it as a judgement to test.
 """
 
 from __future__ import annotations
@@ -30,18 +29,11 @@ from typing import Any
 
 from logos_data.kinds import words
 from logos_question.data_view import DataView
+from logos_question.families import OUTCOME_ROLES
 from logos_question.objects import Hypothesis, Question
 
 #: The roles on the predicting side whose time order matters, by family.
 TIME_ORDERED: dict[str, tuple[str, ...]] = {"effect": ("exposure",), "predict": ("predictors",)}
-#: The role that splits the rows into groups, by family.
-GROUPS: dict[str, str] = {"compare": "group", "effect": "exposure"}
-#: A column with at most this many distinct values is read as categorical.
-MAX_LEVELS = 20
-#: The fewest rows per level, on average, for a comparison to say anything.
-MIN_PER_LEVEL = 10
-
-
 #: Finding kinds that read the order of the rows.
 ORDER_KINDS = frozenset({"drift", "change_point"})
 #: Finding kinds about the whole table, carried whatever the columns.
@@ -53,8 +45,8 @@ OUTCOME_CHECKS = {
     "outcome_relation": "which columns go together with the outcome",
     "sorted_by_outcome": "whether the file is sorted by the outcome",
 }
-#: The roles that name what a question explains.
-ANSWER_ROLES = ("target", "outcome", "y", "measure")
+#: Where a hypothesis may be confirmed (``confirm_on``).
+SAME_ROWS, NEW_DATA = "the same rows", "new data or a replication"
 
 
 def _named(question: Question, hypotheses: list[Hypothesis]) -> set[str]:
@@ -131,27 +123,10 @@ def feasibility(
                 True: f"{column} is known before the outcome"
                 + (f", on the assistant's judgement: {why}" if why else ""),
                 False: f"{column} is known only after the outcome: it cannot cause or predict it",
-                None: f"the researcher does not know whether {column} is known before the outcome: "
-                "decide it yourself, with your reason (question_record_answer, known false)"
-                if column in data.timing_unknown
-                else f"whether {column} is known before the outcome is not settled: settle it "
-                "from the data's documents, or ask the researcher (stop timing)",
+                None: f"whether {column} is known before the outcome is not settled: judge it at "
+                "the moment the prediction is made (question_settle, stop timing)",
             }[known]
             out.append(_item(f"time:{column}", known, text))
-    role = GROUPS.get(question.family)
-    for column in question.targets.get(role, []) if role else []:
-        levels = data.distinct.get(column)
-        if levels is None or levels > MAX_LEVELS or not data.rows:
-            continue
-        per = data.rows / max(levels, 1)
-        out.append(
-            _item(
-                f"groups:{column}",
-                per >= MIN_PER_LEVEL,
-                f"{column}: {levels} levels, about {per:.0f} rows each on average "
-                f"(at least {MIN_PER_LEVEL} needed)",
-            )
-        )
     if question.family in TIME_ORDERED and any(i.kind in ORDER_KINDS for i in data.issues):
         out.append(_item(
             "order",
@@ -164,15 +139,15 @@ def feasibility(
             "the data stage found drift or a change point along the rows: a person verifies the "
             "row order (stop row_order) before any split by time",
         ))  # fmt: skip
-    answers = [c for r in ANSWER_ROLES for c in question.targets.get(r, [])]
+    answers = [c for r in OUTCOME_ROLES for c in question.targets.get(r, [])]
     if answers and (missing := _unchecked(data)):
         out.append(_item(
             "outcome_checks", None,
             f"the data stage did not check {missing}, with no outcome named: run its checks "
             f"with {answers[0]} as the outcome",
         ))  # fmt: skip
-    after = [h for h in hypotheses if h.question == question.id and h.look == "after"]
-    if after:
+    mine = [h for h in hypotheses if h.question == question.id]
+    if any(confirm_on(h, data) != SAME_ROWS for h in mine):
         out.append(_unseen(data))
     return out
 
@@ -190,29 +165,29 @@ def _unseen(data: DataView) -> dict[str, Any]:
     held = data.confirmation_rows or 0
     if unseen := unseen_rows(data):
         return _item(
-            "unseen", True, f"{unseen} unseen rows remain to confirm the hypotheses stated after "
-            "looking",
+            "unseen", True, f"{unseen} unseen rows remain to confirm the "
+            "hypotheses",
         )  # fmt: skip
     if held and (opened := (data.seal or {}).get("opened")):
         return _item(
             "unseen", False, f"the {held} rows held out are not unseen: {opened}. A hypothesis "
-            "stated after looking needs new data, a replication or a split over rows nobody opened",
+            "needs new data, a replication or a split over rows nobody opened",
         )  # fmt: skip
     if held and data.late_seal is None:
         return _item(
             "unseen", None, f"{held} rows are held out, but the data stage's package does not "
             "say whether the outcome was looked at before the seal: until it does, a hypothesis "
-            "stated after looking needs new data or a replication",
+            "needs new data or a replication",
         )  # fmt: skip
     if held:
         return _item(
             "unseen", False, f"the seal came after looks at the outcome, the largest of them "
             f"reading {data.rows_seen} rows: the {held} rows held out are not unseen, so a "
-            "hypothesis stated after looking needs new data or a replication",
+            "hypothesis needs new data or a replication",
         )  # fmt: skip
     return _item(
-        "unseen", False, "no unseen rows remain: a hypothesis stated after looking needs new "
-        "data or a replication",
+        "unseen", False, "no unseen rows remain: a hypothesis stated after looking at its "
+        "relation needs new data or a replication",
     )  # fmt: skip
 
 
@@ -221,10 +196,11 @@ def feasible(items: list[dict[str, Any]]) -> bool:
 
 
 def confirm_on(hypothesis: Hypothesis, data: DataView | None) -> str:
-    """Where the design stage may confirm ``hypothesis``: one stated before looking on the same
-    rows; one stated after only on unseen rows, or on new data when none remain."""
-    if hypothesis.look == "before":
-        return "the same rows"
+    """Where the design stage may confirm ``hypothesis``: on the unseen rows; with none sealed,
+    one stated before looking on the same rows; else, once the sealed rows were read too, only on
+    new data."""
     if unseen_rows(data) > 0:
         return "unseen rows"
-    return "new data or a replication"
+    if hypothesis.look == "before" and not (data and data.confirmation_rows):
+        return SAME_ROWS
+    return NEW_DATA

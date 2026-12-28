@@ -172,13 +172,13 @@ def test_a_run_function_that_does_not_do_what_the_protocol_says_is_a_mismatch(tm
     assert "TimeSeriesSplit" in messages
 
 
-def test_a_run_function_that_reads_the_table_or_scores_itself_is_refused():
+def test_a_run_function_that_reads_the_table_is_refused():
     text = source(_bank_protocol(arms=["imbalance:class_weight"])) + (
-        "\nimport pandas as pd\nfrom sklearn.metrics import roc_auc_score\n"
+        "\nimport pandas as pd\n"
         "SNEAK = pd.read_parquet('table.parquet') if False else None\n"
     )
     messages = " ".join(p.message for p in static(text) if p.blocking)
-    assert "sklearn.metrics" in messages and ".read_parquet" in messages
+    assert ".read_parquet" in messages
 
 
 def test_an_estimator_fitted_before_the_fold_is_a_leak_of_step_one_two(tmp_path):

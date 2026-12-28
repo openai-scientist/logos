@@ -39,19 +39,19 @@ class RunsStart(BaseModel):
 
 
 class SealOpening(BaseModel):
-    reason: str = Field(min_length=10, max_length=4000)
+    reason: str = Field(min_length=1, max_length=4000)
 
 
 class DeviationIn(BaseModel):
     design: str = Field(min_length=1, max_length=200)
-    what: str = Field(min_length=5, max_length=2000)
-    why: str = Field(min_length=20, max_length=4000)
+    what: str = Field(min_length=1, max_length=2000)
+    why: str = Field(min_length=1, max_length=4000)
     changes_test: bool
 
 
 class ConclusionIn(BaseModel):
     member: str = Field(min_length=1, max_length=200)
-    text: str = Field(min_length=10, max_length=8000)
+    text: str = Field(min_length=1, max_length=8000)
 
 
 class RoundTwoIn(BaseModel):
@@ -60,7 +60,7 @@ class RoundTwoIn(BaseModel):
 
 
 class PackageIn(BaseModel):
-    title: str = Field(min_length=3, max_length=300)
+    title: str = Field(min_length=1, max_length=300)
 
 
 async def _workspace(

@@ -28,13 +28,12 @@ researcher find the aim; never make them name an outcome to go on.
 
 - Read the documents first: a target named there ("the output variable", "y", "result",
   "status at the end") is the first candidate, quoted.
-- Ask on a card with options: the candidate columns the documents or the
-  researcher's words point to, "no outcome yet, I want to explore", and Other. Never ask for a
-  statistical classification.
+- Say which one you take and why, and ask if that is right; the other candidates and "no outcome
+  yet, I want to explore" are the other options.
 - Never choose the outcome by which column the others relate to most strongly: that picks the
   question after seeing the answer, and every later p value is wrong (Gelman and Loken 2013).
   Choose from the purpose and the documents, before any look at associations.
-- With no outcome, declare it (`data_declare_no_outcome`) and go on: describe and find
+- With no outcome, say so (`data_declare_outcome`) and go on: describe and find
   structure. An outcome declared later turns every earlier run on that column into a look,
   and the claim drops to exploration. Say so when it happens.
 

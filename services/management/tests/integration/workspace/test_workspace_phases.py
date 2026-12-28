@@ -4,7 +4,7 @@ moves forward at once when nothing is left open, and waits for the researcher, i
 when it goes back; a move writes ``phase.summary`` and ``phase.entered``; the phases go in order,
 so a move past the next phase is refused; going back needs a reason; a tool runs in any phase and
 records it;
-``data_propose_meaning`` takes several columns, each checked on its own."""
+``data_describe_columns`` takes several columns, each checked on its own."""
 
 import json
 from uuid import UUID
@@ -155,22 +155,24 @@ async def test_meanings_of_several_columns_in_one_call_each_checked_alone(harnes
             lambda r: add_document(r, "names.txt", text, "upload"),
             Actor("user", None, None),
         )
+
+        def says(quote: str, sha: str = doc.sha256) -> dict:
+            return {"evidence": [{"ref": sha, "quote": quote}], "rests_on": "source"}
+
         items = [
-            {"column": "age", "meaning": "Age of the client", "role": "measure",
-             "unit": "years", "document": doc.sha256, "quote": "the age of the client, in years"},
-            {"column": "pdays", "meaning": "Days since contact", "role": "measure",
-             "document": doc.sha256, "quote": "number of days that passed by"},
-            {"column": "no_such_column", "meaning": "Nothing", "role": "measure"},
-            {"column": "y", "meaning": "Subscribed", "role": "outcome", "document": "f" * 64,
-             "quote": "y"},
+            {"columns": ["age"], "meaning": "Age of the client", "role": "measure",
+             "unit": "years", **says("the age of the client, in years")},
+            {"columns": ["pdays"], "meaning": "Days since contact", "role": "measure"},
+            {"columns": ["income"], "meaning": "Income", **says("the income of the client")},
+            {"columns": ["no_such_column"], "meaning": "Nothing", "role": "measure"},
+            {"columns": ["city"], "meaning": "City", **says("city", "f" * 64)},
         ]  # fmt: skip
         sess = await agent_session(client, s, ws["id"])
         await _say(harness, client, s, ws, sess, function_call(
-            "data_propose_meaning", {"items": items}, call_id="m"))  # fmt: skip
+            "data_describe_columns", {"items": items}, call_id="m"))  # fmt: skip
         book = (await client.get(f"{base}/dictionary")).json()["data"]
     sent = json.loads(_received(s, "m"))
-    assert sent["sourced"] == {"n": 1} and sent["unsourced"] == {"n": 1}
-    assert sent["refused"] == {"n": 2}
-    assert [why.split(":")[0] for why in sent["why_refused"]] == ["no_such_column", "y"]
+    assert {c: x["sourced"] for c, x in sent["columns"].items()} == {"age": True, "pdays": False}
+    assert set(sent["refused"]) == {"income", "no_such_column", "city"}
     labels = {c["column"]: c["label"] for c in book["columns"]}
     assert labels == {"age": "sourced", "pdays": "no source"}

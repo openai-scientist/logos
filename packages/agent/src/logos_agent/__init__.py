@@ -26,7 +26,7 @@ from .runtime import (
     response_of,
     tool,
 )
-from .sandbox import Sandbox, ShellRun, call_key, shell, shell_guardrail
+from .sandbox import Sandbox, ShellRun, call_key, renew, shell, shell_guardrail
 from .skills import (
     LIST_SKILLS,
     PROJECT_LABEL,
@@ -89,6 +89,7 @@ __all__ = [
     "PROVIDER_UNAVAILABLE",
     "RESPONSES",
     "shell",
+    "renew",
     "shell_guardrail",
     "tool",
 ]

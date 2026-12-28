@@ -140,7 +140,7 @@ async def test_a_run_keeps_the_sources_and_years_it_opened_with(harness: Harness
         await tools["question_search_literature"](["work grades"], year_min=first_year + 2)
         await tools["question_search_literature"](["work grades"], year_min=1990)
         assert literature.years[-2:] == [first_year + 2, first_year]
-        await tools["question_lookup_papers"](["10.1/open"])
+        await tools["question_search_literature"](dois=["10.1/open"])
         assert literature.only[-1] == {"arxiv"}
         # the reviewer is held to the same sources
         async with harness.factory() as db:
@@ -197,9 +197,7 @@ async def test_what_was_expected_is_told_counted_and_explained_and_stops_nothing
         assert f"Kept studies to read in full: 4 ({DEPTH})" in told
 
         tools = {t.name: t.fn for t in question_toolkit(_context(harness, s, ws))}
-        await tools["question_search_literature"](
-            ["work grades"], purpose="counterevidence", target="work lowers grades"
-        )
+        await tools["question_search_literature"](["work grades"], against="work lowers grades")
         with pytest.raises(Refused, match="named no such amount"):
             await tools["explain_expectation"]("question.directions", "none fits")
         said = await tools["explain_expectation"](DEPTH, "No kept study has an open copy.")

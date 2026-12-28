@@ -1032,22 +1032,22 @@ def test_a_change_the_critique_proposed_waits_for_the_person_then_is_published()
 
 def test_the_counts_of_a_cleaning_step_are_shown_in_words():
     shown = drive._card({
-        "tool": "data_approve_step", "title": "Apply this change to the data",
-        "preview": {"rows_changed": {"n": 832}, "findings_gone": {"n": 0}, "learns": {"n": 1},
-                    "code_rows": {"x": {"cramers_v": 0.1}}},
+        "tool": "data_decide", "title": "Make these changes to the data",
+        "preview": {"rows_changed": {"n": 832}, "agreeing": "Your file stays as it is.",
+                    "card": {"title": "Make these changes to the data"}},
     })  # fmt: skip
     assert shown["preview"] == {
-        "rows changed": 832, "learned from the data, so it is applied later": 1,
+        "rows changed": 832, "agreeing": "Your file stays as it is.",
     }  # fmt: skip
 
 
 def test_what_the_app_keeps_beside_a_sentence_is_not_shown_to_the_person():
     """Runs 1224 showed counts, blocker codes, hashes and better_meaningful beside its words."""
-    several = drive._card({"tool": "data_approve_step", "preview": {"steps": {
-        "step-1": {"label": "values renamed", "column": "cut", "findings_gone": {"n": 2}},
+    several = drive._card({"tool": "data_decide", "preview": {"steps": {
+        "step-1": {"label": "values renamed", "column": "cut", "rows_changed": {"n": 2}},
     }}})  # fmt: skip
     assert several["preview"] == {"steps": {  # the id stays: it is how one is left out
-        "step-1": {"label": "values renamed", "column": "cut", "problems this solves": 2},
+        "step-1": {"label": "values renamed", "column": "cut", "rows changed": 2},
     }}  # fmt: skip
     shown = drive._shown({"id": "d", "submit_blockers": [
         {"code": "SUBMISSION_NOT_READY", "field": "dry_run", "message": "Rehearse it first."},

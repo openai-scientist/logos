@@ -17,8 +17,8 @@ from management.workspace.runs import open_run
 
 
 async def counted(db: AsyncSession, workspace: Workspace) -> dict[str, int]:
-    """By setting: the kinds of question opened, the kept studies read in full, and the searches
-    made for contrary evidence."""
+    """By setting: the questions opened (one reworded counts once), the kept studies read in full,
+    and the searches made for contrary evidence."""
     record = await store.load(db, workspace)
     proposals = list(record.items(ProposedSources))
     # a search whose papers wait for the researcher's approval was made too; once approved it is
@@ -28,9 +28,12 @@ async def counted(db: AsyncSession, workspace: Workspace) -> dict[str, int]:
         *proposals,
         *(s for s in record.items(SearchRun) if not proposed & set(s.based_on)),
     ]
+    questions = {q.id: q for q in record.items(Question)}  # type: ignore[attr-defined]
     kept = {i for i, status in review.statuses(record).items() if status == "included"}
     return {
-        "question.directions": len({q.family for q in record.items(Question)}),  # type: ignore[attr-defined]
+        "question.directions": sum(
+            not questions.keys() & set(q.based_on) for q in questions.values()
+        ),
         "question.full_texts": len(kept & set(review.full_texts(record))),
         "question.counterevidence": sum(
             s.trace.get("purpose") == "counterevidence"  # type: ignore[attr-defined]

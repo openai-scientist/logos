@@ -5,7 +5,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from logos_data.review import COMPLETE
+from logos_design.critique import NOT_INDEPENDENT
+from logos_design.model import DataFacts, DataLimit, FamilyFacts, FamilyMember
 from logos_question import design_input
 from logos_question.objects import Handed
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,8 +15,10 @@ from management.core.errors import APIError
 from management.datasets.governance import ensure_publication_use
 from management.datasets.models import DatasetVersion
 from management.workspace import kinds, links, objects, products, runs
-from management.workspace.data_use import require_usable
+from management.workspace.data_use import require_usable, use_of
 from management.workspace.models import StudyRecord, Workspace
+
+UNREVIEWED = f"{NOT_INDEPENDENT}: the question, as it was handed on."
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,18 @@ class ApprovedInput:
     document: dict[str, Any]
     provenance: dict[str, Any]
     refs: list[dict[str, Any]]
+    family: FamilyFacts | None
+
+
+def family_of(document: dict[str, Any], sha256: str) -> FamilyFacts | None:
+    """The hypotheses a snapshot handed on together, the same for each plan of them; None when
+    one came alone. A rival is told apart by the checks of the others' plans: it is no primary
+    test, and its own plan explores."""
+    members = [
+        FamilyMember(id=h["id"], statement=h["statement"], primary=not h.get("rival"))
+        for h in design_input.targets(document).values()
+    ]
+    return FamilyFacts(key=sha256[:16], members=members) if len(members) > 1 else None
 
 
 async def received(
@@ -47,7 +62,10 @@ async def build_input(
         if snapshot.document_sha256 == sha256
     ]
     if len(approved) != 1:
-        raise APIError(409, "HANDOFF_UNAVAILABLE", "Select one approved handoff hash")
+        there = ", ".join(s.document_sha256 for s in snapshots) or "none"
+        raise APIError(
+            409, "HANDOFF_UNAVAILABLE", f"No approved snapshot {sha256} on this link: {there}"
+        )
     snapshot, item = approved[0]
     fields = await _with_pinned_data(db, workspace, snapshot, fields)
     try:
@@ -59,17 +77,7 @@ async def build_input(
         raise APIError(status, error.code, str(error)) from error
     document = snapshot.document or {}
     review = document.get("critique") or {}
-    if (
-        (document.get("readiness") or {}).get("level") != "handoff"
-        or not (
-            review.get("state") in COMPLETE
-            or (review.get("state") == "repaired" and review.get("repair_note"))
-        )
-        or not review.get("basis_sha256")
-    ):
-        raise APIError(
-            409, "HANDOFF_NOT_READY", "Design input requires independent review and readiness"
-        )
+    reviewed = review.get("state") in ("done", "repaired") and review.get("basis_sha256")
     source = await db.get(Workspace, link.workspace_id)
     if not await _current(db, source, snapshot):
         raise APIError(409, "HANDOFF_STALE", "The study changed. Publish and approve it again.")
@@ -79,7 +87,9 @@ async def build_input(
     source_run = await runs.run_of(db, source.id, transfer["source"]["run_id"])
     conditions = list(
         dict.fromkeys(
-            source_run.data.get("conditions", []) + transfer["decision"].get("conditions", [])
+            ([] if reviewed else [UNREVIEWED])
+            + source_run.data.get("conditions", [])
+            + transfer["decision"].get("conditions", [])
         )
     )
     return ApprovedInput(
@@ -93,11 +103,21 @@ async def build_input(
             "conditions": conditions,
         },
         [question_ref, data_ref, objects.ref(links.LINK, link_id, link.version)],
+        family_of(document, sha256),
     )
 
 
+def with_conditions(data: DataFacts, approved: ApprovedInput) -> DataFacts:
+    """The data with what the question was handed on with as its first limitations."""
+    first = [
+        DataLimit(id=f"handoff-condition-{i}", kind="handoff_condition", text=text)
+        for i, text in enumerate(approved.provenance["conditions"], start=1)
+    ]
+    return data.model_copy(update={"limitations": [*first, *data.limitations]})
+
+
 #: the data fields the platform fills from its own records, never from who writes the input
-PLATFORM_DATA = ("workspace_id", "clean_version_id", "sha256", "rows")
+PLATFORM_DATA = ("workspace_id", "clean_version_id", "sha256", "rows", "source", "dictionary")
 #: what a snapshot's data says once Data published a corrected version in its place
 REPLACED = (
     "Data published a corrected version since: a plan made here reads the corrected one by itself, "
@@ -109,8 +129,8 @@ async def pinned_data(
     db: AsyncSession, workspace: Workspace, snapshot: Handed
 ) -> dict[str, Any] | None:
     """The data version the snapshot was built on, read from the platform's records: the data
-    handoff the snapshot pins and the publication it names, with its ``status`` (``active``
-    until Data publishes another in its place). None when the snapshot pins none."""
+    handoff the snapshot pins and the publication it names, with its ``status`` (``in_use``
+    until Data publishes another in its place or withdraws it). None when the snapshot pins none."""
     binding = snapshot.data_handoff
     if binding is None:
         return None
@@ -121,27 +141,48 @@ async def pinned_data(
     version = await db.get(DatasetVersion, UUID(published_id))
     if version is None:
         return None
+    contract = row.payload["data"].get("research_contract") or {}
     return {
         "workspace_id": binding.workspace_id,
         "clean_version_id": published_id,
         "sha256": version.sha256,
         "rows": version.row_count,
+        "source": (contract.get("context") or {}).get("domain")
+        or (contract.get("dataset_version") or {}).get("source"),
         "columns": list(version.column_names),
-        "status": version.status,
+        "dictionary": _dictionary(row.payload["data"], version.column_names),
+        "status": use_of(version),
     }
+
+
+def _dictionary(handed: dict[str, Any], names: list[str]) -> list[dict[str, Any]]:
+    """The published columns in Data's own words. What each may be used for, and its type, the
+    plan reads from the publication itself (``facts.published_input``)."""
+    contract = handed.get("research_contract") or {}
+    known = (handed.get("facts") or contract.get("facts") or {}).get("known_before") or {}
+    said = {m["column"]: m for m in contract.get("dictionary") or []}
+    return [
+        {"name": n, "meaning": said.get(n, {}).get("meaning") or "Not recorded by Data",
+         "unit": said.get(n, {}).get("unit"), "kind": "unknown",
+         "role": "other",
+         "measured": "after_time_zero" if known.get(n) is False else "unknown"}
+        for n in names
+    ]  # fmt: skip
 
 
 async def _with_pinned_data(
     db: AsyncSession, workspace: Workspace, snapshot: Handed, fields: dict[str, Any]
 ) -> dict[str, Any]:
-    """``fields`` with the data version, hash and rows of the snapshot's data handoff where they
-    are left out: the platform fills them, so nobody types an id. A value given is kept and
-    checked against the records like the rest."""
+    """``fields`` with what the platform's records hold where they are left out, so nobody types
+    it again: the data version, hash and rows, the source, the unit and the columns. A value
+    given is kept, and an id or hash is checked against the records like the rest."""
     pinned = await pinned_data(db, workspace, snapshot)
     given = fields.get("data", {})
     if pinned is None or not isinstance(given, dict):
         return fields
-    return {**fields, "data": {**{key: pinned[key] for key in PLATFORM_DATA}, **given}}
+    unit = ((snapshot.document or {}).get("question") or {}).get("unit") or None
+    held = {k: pinned[k] for k in PLATFORM_DATA} | {"unit": unit}
+    return {**fields, "data": {**{k: v for k, v in held.items() if v is not None}, **given}}
 
 
 async def _verified_data(
@@ -181,8 +222,11 @@ async def _verified_data(
             "Input does not match the publication: leave data.sha256 and data.rows out "
             "and the platform fills them",
         )  # fmt: skip
-    if {column["name"] for column in data["dictionary"]} - set(version.column_names):
-        raise APIError(409, "INPUT_DATA_MISMATCH", "The dictionary names unpublished columns")
+    if absent := {c["name"] for c in data["dictionary"]} - set(version.column_names):
+        raise APIError(
+            409, "INPUT_DATA_MISMATCH",
+            f"The dictionary names columns that were not published: {', '.join(sorted(absent))}",
+        )  # fmt: skip
     await ensure_publication_use(db, workspace.project_id, version)
     return row
 

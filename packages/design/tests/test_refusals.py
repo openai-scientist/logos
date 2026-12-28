@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from logos_design import DesignError, Deviation, check, fill, survey
+from logos_design import DesignError, Deviation, check, fill
 from logos_design.fill import Aggregates
 from logos_design.model import (
     ColumnFact,
@@ -86,10 +86,12 @@ def test_smote_needs_a_binary_outcome():
     assert "CHOICE_NOT_ALLOWED" in codes(filled)
 
 
-def test_confirmation_refused_after_the_relation_was_looked_at():
+def test_a_confirmation_the_data_cannot_give_goes_on_as_an_exploration_and_says_so():
     filled = fill(gpa_question(), gpa_data(looks=[LOOK_ALL]), gpa_decisions())
     assert "LEVEL_ABOVE_CEILING" in codes(filled)
-    assert filled.protocol.level == "exploration"
+    assert not [p for p in filled.problems if p.blocking]  # lowered, and nothing to clear
+    p = filled.protocol
+    assert p.level == "exploration" and set(p.ceiling.reasons) <= set(p.limits)
 
 
 def test_a_question_formed_after_looking_needs_sealed_rows():
@@ -112,7 +114,7 @@ def test_spent_sealed_rows_cannot_confirm():
     )
     assert filled.protocol.level == "exploration"
     (refused,) = [p for p in filled.problems if p.code == "LEVEL_ABOVE_CEILING"]
-    assert refused.blocking and "already opened" in refused.message
+    assert "already opened" in refused.message
 
 
 @pytest.mark.parametrize("looked", ["before", "after"])
@@ -153,15 +155,7 @@ def test_i_dont_know_gives_a_sign_only_rule_and_a_limit():
     assert apply(filled.protocol.analysis.rule, 0.001, 0.002) == "better_size_unclear"
 
 
-def test_a_description_with_too_little_precision_is_filled_and_told():
-    agg = Aggregates(n=400, sd=0.6)
-    decisions = gpa_decisions(primary_metric="mean", groups=None, variables=[], target=0.03)
-    filled = fill(gpa_question(question_type="describe"), gpa_data(), decisions, aggregates=agg)
-    told = [p.code for p in filled.problems if p.code in ("PRECISION_TOO_LOW", "POWER_TOO_LOW")]
-    assert told == ["PRECISION_TOO_LOW"]
-
-
-def test_too_little_precision_is_a_limit_the_locked_plan_carries():
+def test_the_expected_width_is_a_limit_the_locked_plan_carries():
     """Bench run 1221-125244-0f94: half-width 5.43 against a smallest difference of 3."""
     from logos_design.critique import accepted_limits, critique, critique_problems
 
@@ -169,12 +163,12 @@ def test_too_little_precision_is_a_limit_the_locked_plan_carries():
     filled = fill(gpa_question(), gpa_data(), gpa_decisions(), aggregates=agg)
     protocol = filled.protocol
     assert protocol.level == "confirmation"
-    assert next(p for p in filled.problems if p.code == "PRECISION_TOO_LOW").blocking is False
     found = critique(
         protocol, "h", critic_items=[], answers={}, independent=True, model="critic", ran=True
     )
     assert "code:precision" not in [p.field for p in critique_problems(found, required=True)]
-    (limit,) = [x for x in accepted_limits(found) if "half-width" in x]
+    (limit,) = [x for x in accepted_limits(found) if "true value may lie" in x]
+    assert "0.304 above or below" in limit and "with is 0.15" in limit
     assert "opened once" in limit and "inconclusive" in limit
 
 
@@ -192,10 +186,6 @@ def test_time_and_groups_together_split_by_time_keeping_units_whole():
     assert {a.value for a in v.locked_out} >= {"shuffled k-fold", "k-fold by rows"}
 
 
-def test_too_few_rows_is_exploration_only():
-    filled = fill(gpa_question(), gpa_data(rows=40), gpa_decisions())
-    assert filled.protocol.level == "exploration"
-    assert next(p for p in filled.problems if p.code == "TOO_FEW_ROWS").blocking is False
 
 
 def test_sealed_rows_held_by_another_locked_design():
@@ -204,7 +194,7 @@ def test_sealed_rows_held_by_another_locked_design():
     )
     assert filled.protocol.level == "exploration"
     (refused,) = [p for p in filled.problems if p.code == "LEVEL_ABOVE_CEILING"]
-    assert refused.blocking and "already holds the sealed rows" in refused.message
+    assert "already holds the sealed rows" in refused.message
 
 
 def test_a_level_one_rule_cannot_be_deviated():
@@ -233,9 +223,9 @@ def test_a_level_two_deviation_is_applied_and_recorded():
     )
 
 
-def test_a_deviation_needs_a_reason_of_twenty_characters():
+def test_a_deviation_needs_a_reason():
     with pytest.raises(ValueError):
-        Deviation(field="validation.origins", standard_value=5, value=8, reason="more")
+        Deviation(field="validation.origins", standard_value=5, value=8, reason="")
 
 
 def test_a_deviation_written_against_an_old_standard_value_is_refused():
@@ -325,7 +315,7 @@ def test_a_description_with_weights_keeps_the_unweighted_sensitivity():
     assert p.matrix[0].model == "estimate:mean:weighted"
     assert "unweighted" in p.analysis.sensitivity
     assert p.analysis.rule.template == "precision"
-    assert p.precision is not None and p.precision.enough is True
+    assert p.precision is not None and p.precision.half_width < 0.05
 
 
 def test_a_look_on_other_columns_does_not_lower_the_ceiling():
@@ -361,22 +351,20 @@ def test_a_rolling_split_names_its_order_and_where_tuning_looks():
     assert by_day == "5 rolling origins in time order by day"
 
 
-def test_a_note_to_fix_that_nobody_fixed_is_reported_as_left_as_it_is():
-    from logos_design.critique import UNFIXED, accepted_limits
+def test_a_note_of_the_reviewer_goes_with_the_plan_as_the_reviewers():
+    from logos_design.critique import REVIEWER, accepted_limits
     from logos_design.model import Critique, CritiqueItem
 
-    def item(id_, verdict):
+    def item(source, verdict):
         return CritiqueItem(
-            id=id_, source="critic", ref="SAP 27f", text="No threshold is given.",
+            id=f"{source}:{verdict}", source=source, ref="SAP 27f", text="No threshold is given.",
             verdict=verdict, resolution="limit", reason="Left for later by the team.",
         )  # fmt: skip
 
-    found = Critique(
-        plan_hash="x", items=[item("critic:1", "fix"), item("critic:2", "limit")],
-        independent=True, model="m",
-    )  # fmt: skip
-    flaw, limit = accepted_limits(found)
-    assert flaw.startswith(UNFIXED) and not limit.startswith(UNFIXED)
+    items = [item("critic", "fix"), item("critic", "limit"), item("code", "limit")]
+    found = Critique(plan_hash="x", items=items, independent=True, model="m")
+    said = "No threshold is given. (Left for later by the team.)"
+    assert accepted_limits(found) == [f"{REVIEWER} {said}"] * 2 + [said]
 
 
 def test_groups_cut_by_the_outcome_are_refused():
@@ -419,8 +407,6 @@ def test_a_plan_says_when_its_method_cannot_follow_the_weights():
                  columns=[*bank_data().columns, columns[-1]]), bank_decisions())  # fmt: skip
     assert any(told in x for x in model.protocol.limits)
     assert "survey" not in check.plan(model.protocol)
-    assert survey.not_done(groups.protocol, "Difference of the two means or shares; interval x")
-    assert survey.not_done(groups.protocol, "Mean; each row weighted by w; interval x") is None
 
 
 def test_a_rehearsal_is_judged_with_the_uncertainty_of_its_draws():

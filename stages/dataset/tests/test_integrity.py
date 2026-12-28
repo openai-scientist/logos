@@ -285,9 +285,12 @@ def _visits(n_patients: int = 150, visits: int = 4, seed: int = 4) -> pd.DataFra
 
 
 def test_a_random_seal_over_repeated_units_is_a_limitation_and_never_confirmation(tmp_path):
+    from logos_dataset.dictionary import propose_meaning
+
     record, cleaning = _checked(tmp_path, _visits(), seal="random:0.2")
     (limited,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
     assert "patient" in limited.columns
+    propose_meaning(cleaning, column="patient", meaning="the patient", role="unit", by="ana")
     for q in handoff.timing_questions(cleaning):
         handoff.answer_timing(cleaning, q["column"], True, "known before", "ana")
     state = handoff.readiness(cleaning, _clean_verdict(cleaning))
@@ -404,7 +407,7 @@ def test_a_strong_honest_predictor_is_no_leak_and_a_deciding_code_is(tmp_path):
     assert asked.index("lead_days") < asked.index("age")
 
 
-def test_readiness_stays_below_analysis_while_leakage_is_not_checked(tmp_path, monkeypatch):
+def test_leakage_not_checked_is_stated_and_lowers_nothing(tmp_path, monkeypatch):
     from logos_dataset import suite
 
     def broken(*args, **kwargs):
@@ -417,28 +420,26 @@ def test_readiness_stays_below_analysis_while_leakage_is_not_checked(tmp_path, m
     state = handoff.readiness(cleaning, _clean_verdict(cleaning))
     assert _condition(state, "analysis", "leakage_checked")["holds"] is False
     assert _condition(state, "analysis", "outcome_checked")["holds"] is True
-    assert state["level"] == "exploration"
+    assert state["level"] != "exploration"
 
 
-def test_not_knowing_about_one_column_lowers_only_that_column(tmp_path):
+def test_not_knowing_about_one_column_is_told_and_lowers_nothing(tmp_path):
     _, cleaning = _checked(tmp_path, _table(), seal="tail_by_order:0.2")
     for q in handoff.timing_questions(cleaning):
         handoff.answer_timing(cleaning, q["column"], True, "known before", "ana")
     head = _clean_verdict(cleaning)
-    view = handoff.purpose_view(
-        cleaning, name="m", purpose="model", columns=["income", "y"], reason="r", by="ana"
-    )
-    other = handoff.purpose_view(
-        cleaning, name="a", purpose="model", columns=["age", "y"], reason="r", by="ana"
-    )
     before = handoff.readiness(cleaning, head)
     cleaning.add_limitation("unanswered_question", "Unknown: how income was asked", ["income"])
     after = handoff.readiness(cleaning, head)
     assert after["level"] == before["level"] == "confirmation"
-    (scoped,) = after["scoped"]
-    assert scoped["columns"] == ["income"] and scoped["level"] == "exploration"
-    assert scoped["views"] == [view.id] and other.id not in scoped["views"]
-    assert handoff.handoff(cleaning)["readiness"]["scoped"] == after["scoped"]
+    document = handoff.handoff(cleaning)
+    assert ["income"] in [x["columns"] for x in document["limitations"]]
+    # a document published while a column was held lower is still read
+    held = {"columns": ["income"], "views": [], "level": "exploration", "limitation": "l",
+            "why": "w"}  # fmt: skip
+    assert not handoff.schema_errors(
+        {**document, "readiness": {**document["readiness"], "scoped": [held]}}
+    )
     with pytest.raises(CleaningError):
         cleaning.add_limitation("unanswered_question", "x", ["nope"])
 

@@ -13,7 +13,7 @@ def _kind_schema() -> dict:
     context = SimpleNamespace(
         app_state=None, workspace_id=uuid4(), user_id=None, role="assistant", model="m"
     )
-    (add,) = [t for t in agent_toolkit(context) if t.name == "data_add_finding"]
+    (add,) = [t for t in agent_toolkit(context) if t.name == "data_add_findings"]
     schema = function_schema(add.fn, name_override=add.name).params_json_schema
     return schema["$defs"]["FindingItem"]["properties"]["kind"]
 

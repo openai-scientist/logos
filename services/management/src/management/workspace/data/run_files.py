@@ -98,16 +98,16 @@ async def begin(
     never ran: what was started, as the Run's answer gives it."""
     work: dict[str, Any] = {}
     if chosen.opened is None:
-        revision, _, _ = await open_version(
+        revision, _, warnings = await open_version(
             app_state, db, principal, workspace, chosen.primary.dataset_version_id,
             body.aim, body.outcome, chosen.specs,
         )  # fmt: skip
-        work["opened"] = True
+        work |= {"opened": True, "warnings": warnings}
     else:
         revision = chosen.opened
     if not await checked(app_state, db, workspace.id):
         work["checks_job_id"] = await submit_checks(
-            app_state, db, Actor("user", principal.user.id), workspace,
+            app_state, db, Actor("platform", principal.user.id), workspace,
             revision.opened_from_version_id, by_run=True,
         )  # fmt: skip
     return work

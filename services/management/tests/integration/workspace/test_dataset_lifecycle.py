@@ -662,6 +662,14 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         assert replayed.json()["data"]["outputs"] == run["outputs"]
         assert len(await _versions(client, s, dataset["id"], "published")) == 1
 
+        # another Run that hands on the same revision unchanged ends as the button does: the
+        # version it has stands, and nothing is published again
+        other = (await client.post(base, json={"title": "Again"}, headers=s.headers)).json()["data"]
+        ended = await client.post(f"{base}/{other['id']}/finish", json=body, headers=s.headers)
+        assert ended.status_code == 200 and ended.json()["data"]["status"] == "completed"
+        (still,) = await _versions(client, s, dataset["id"], "published")
+        assert still["id"] == published["version_id"]
+
         question = await workspace(client, s, kind="question", name="Use scores")
         project = s.base.removesuffix("/workspaces")
         link = await client.post(

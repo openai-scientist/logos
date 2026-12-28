@@ -4,6 +4,7 @@ the studies the reviewer expected and the review lacks, and the adjudication of 
 from logos_data.record import MemoryRecord
 from logos_question import independent, phases, review
 from logos_question.data_view import DataView
+from logos_question.literature.note import PaperNote, note_paper
 from logos_question.objects import (
     BlindReview,
     BlindScreen,
@@ -86,6 +87,26 @@ def test_the_screening_agreement_and_each_disagreement_are_counted_by_code():
         ("screening", "code", False, "low")
     ]
     assert "p2" in found[0].evidence and found[0].subject.startswith("sourcecard-")
+
+
+def test_the_reviewers_word_on_a_paper_set_aside_with_no_card_is_told():
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON,
+                          staged=True)  # fmt: skip
+    review.log_search(record, queries=["work"], found=2, records=[_paper("p1"), _paper("p2")],
+                      errors=[], by=AGENT)  # fmt: skip
+    for paper in ("p1", "p2"):
+        note_paper(record, PaperNote(paper_id=paper, keep=False, reason="it reports no grade",
+                                     criterion="exclude_1"), by=AGENT)  # fmt: skip
+    blind = _blind(record, screened=[
+        BlindScreen(paper="p1", included=True, criterion="students", reason="table 2 has grades"),
+        BlindScreen(paper="p2", included=False, criterion="no grades", reason="no grades"),
+    ])  # fmt: skip
+    agreed = independent.agreement(record, blind)
+    assert (agreed.n, agreed.agreed, agreed.disagreed) == (2, 1, ["p1"])
+    (said,) = independent.counted(record, blind, ["question-1"])
+    assert said.check == "screening" and "p1" in said.evidence
+    assert "table 2 has grades" in said.text and "set it aside by 'no grades'" in said.text
 
 
 def test_a_study_the_reviewer_expected_and_the_review_lacks_is_a_finding_saying_where_it_was():

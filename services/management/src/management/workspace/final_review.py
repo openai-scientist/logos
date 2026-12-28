@@ -230,7 +230,7 @@ STALE_NEXT = (
     "Record each finding you repaired as fixed with record_finding_recheck, citing the evidence "
     "you checked; the person then completes the Run with a restatement of the repairs, or, "
     "after a real change (other rows or columns, another comparison, a stronger claim), another "
-    "round reads it (run_final_review): say what changed. Clearer words, a narrower claim or a "
+    "round reads it (again): say what changed. Clearer words, a narrower claim or a "
     "paper added to answer a finding is a repair, not such a change."
 )
 
@@ -334,41 +334,20 @@ def toolkit(context) -> list[ToolSpec]:
     app_state, workspace_id, user_id = context.app_state, context.workspace_id, context.user_id
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
 
-    @tool(
-        reads_outcome=False,
-        changes_data=False,
-        decision=False,
-        title="Run the independent final review",
-    )
-    async def run_final_review() -> Result:
-        """At Verify or Critique, retry an independent review that did not start or failed. The
-        Run starts review when it reaches the review phase; if a review is running, wait for it.
-        After a review, answer the findings with ``asks`` with record_finding_recheck, citing
-        what you checked. Ask for another round only after a real change to what was reviewed: other
-        rows or columns, another comparison, a stronger claim (the report is ``stale``, or
-        shows ``new_since_review``), and tell the researcher what changed. Clearer words, a
-        narrower claim or a paper added to answer a finding is a repair: record it as fixed
-        and hand on, saying what changed. On unchanged work no
-        round runs and the answer is ``state: current`` with what to do next, and another
-        round does not clear a finding by itself. Before the review phase the answer is
-        ``state: not_yet`` with what is still open there; no round is spent."""
+    async def _another() -> dict[str, Any]:
+        """Start a round when there is something new to read: what came of asking for it."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
             of = kinds.kind_of(workspace.kind).review
             current = of.current is not None and await of.current(db, workspace)
-        if await _running_review(workspace):
-            return Result({"state": "ended"}, words=["ended", "read_review_feedback"])
         if current:
-            # the review already reads this version: another round would read the same
-            return Result({"state": "current", "next": UNCHANGED_NEXT}, words=["current"])
+            return {"state": "current", "next": UNCHANGED_NEXT}
         if (open_ := await _open_before(workspace)) is not None:
-            early = {"state": "not_yet", "still_open": open_, "next": EARLY_NEXT}
-            return Result(early, words=["not_yet", *open_, EARLY_NEXT])
+            return {"state": "not_yet", "still_open": open_, "next": EARLY_NEXT}
         try:
-            found = await of.perform(app_state, workspace, user_id)
+            return {"state": (await of.perform(app_state, workspace, user_id))["state"]}
         except APIError as error:
             raise Refused(str(error)) from error
-        return Result({"state": found["state"]}, words=[found["state"]])
 
     async def _open_before(workspace) -> list[str] | None:
         """What is open from the current phase up to the one the review belongs to; None once the
@@ -376,7 +355,7 @@ def toolkit(context) -> list[ToolSpec]:
         if kinds.kind_of(workspace.kind).phases is None:
             return None
         steps = (await phases.progress(app_state, workspace, actor))["phases"]
-        at = next((p["phase"] for p in steps if "run_final_review" in p["tools"]), 0)
+        at = next((p["phase"] for p in steps if "read_review_feedback" in p["tools"]), 0)
         now = next(p["phase"] for p in steps if p["current"])
         left = [f"{p['name']}: {c['text']}" for p in steps[now:at] for c in p["exit"]
                 if not c["met"]]  # fmt: skip
@@ -390,19 +369,44 @@ def toolkit(context) -> list[ToolSpec]:
         await asyncio.gather(task, return_exceptions=True)
         return True
 
-    @tool(
-        reads_outcome=False, changes_data=False, decision=False, title="Read final Critic feedback"
-    )
-    async def read_review_feedback() -> Result:
-        """Read the independent review before the handoff and recheck what it asks. Code
-        starts the review when the Workspace reaches its review phase. This waits for a running
-        review. If none ran yet, continue the work that precedes the review phase."""
+    async def _feedback(again: bool) -> Result:
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
-        await _running_review(workspace)
+        # a round that was running is the one asked for
+        waited = await _running_review(workspace)
+        asked = await _another() if again and not waited else None
         async with study_reads(app_state, workspace_id) as db:
             report = await review_report(db, workspace)
-        return _as_text("review", report)
+        if asked is None:
+            return _as_text("review", report)
+        return _as_text("review", {"round": asked, "report": report})
+
+    labels = tool(
+        reads_outcome=False, changes_data=False, decision=False, title="Read final Critic feedback"
+    )
+    if kinds.kind_of(context.kind).review_gates_completion:
+
+        @labels
+        async def read_review_feedback(again: bool = False) -> Result:
+            """The independent review, to read before the handoff and recheck what it asks. Code
+            starts it when the Workspace reaches its review phase; this waits for a running one.
+
+            ``again`` asks for another round, which costs a full review: only when the review
+            failed or never started, or after a real change to what was reviewed (other rows or
+            columns, another comparison, a stronger claim; the report is ``stale`` or shows
+            ``new_since_review``), and you tell the researcher what changed. Clearer words, a
+            narrower claim or a paper added to answer a finding is a repair: record it as fixed.
+            ``round`` says what came of it: on unchanged work (``current``) or before the review
+            phase (``not_yet``) none runs."""
+            return await _feedback(again)
+
+    else:
+
+        @labels
+        async def read_review_feedback() -> Result:
+            """The independent review, to read before the handoff and recheck what it asks. Code
+            starts it when the work is verified; this waits for a running one."""
+            return await _feedback(False)
 
     @tool(
         reads_outcome=False,
@@ -410,53 +414,33 @@ def toolkit(context) -> list[ToolSpec]:
         decision=False,
         title="Record evidence from a finding recheck",
     )
-    async def record_finding_recheck(
-        review_id: str,
-        version: int,
-        index: int,
-        verdict: Literal["confirmed", "dismissed", "fixed"],
-        evidence: list[str],
-        reason: str,
-        needs: str = "",
-        also: list[FindingRecheck] | None = None,
-    ) -> Result:
-        """Record an independent recheck, citing source, check or analysis IDs actually inspected.
-        ``review_id``, ``version`` and ``index`` are as read_review_feedback gives them.
+    async def record_finding_recheck(answers: list[FindingRecheck], review_id: str = "") -> Result:
+        """Answer findings of the independent review, all you are ready to answer in one call: each
+        by its ``index``, with the ids of the sources, checks or analyses you looked at.
+        ``review_id``: the latest review when left out.
 
-        After a repair, cite the checked result and record the finding as fixed. Dismiss
-        incorrect feedback with contrary evidence. When it doubts a repair that rests on your
-        measurement and brings no measurement against it, the repair stands: dismiss it citing
-        your run, keep what stays unsure as a limitation, and do not ask the researcher to undo
-        what they approved. If you must ask, the card gives what you measured. A finding that is
-        right and that this work can repair (a wrong name, a scope too wide, a missing threshold
-        or comparison, a hypothesis no row can test) is repaired first and recorded once, as
-        fixed. Record it confirmed only when the repair takes what this work does not have, and
-        say what in ``needs`` (which new rows, the sealed part or a later stage's plan, which
-        fact or choice, and who holds it, or that the researcher accepted it as a limitation); a
-        finding confirmed with ``needs`` travels on the label as a limitation and does not stop
-        the handoff. A further check, a column to adjust for or a decision rule belongs to the
-        design's plan: confirm it with that in ``needs``, and do not ask the researcher to
-        approve the question again for it. Read all the findings before the first repair, so one
-        correction answers every one it touches. A finding that asks the data stage for what a
-        later stage decides (the split, the models, the metrics, the tuning) is dismissed,
-        citing the work that shows the data's own part done; it is not a blocker of this stage.
-        ``also``: the other findings of the same review you rechecked, each checked as this one;
-        one that does not hold is returned refused with why, the others are recorded.
-        This tool records evidence and does not apply changes to data or to a research question.
-        """
-        if not also:
-            done = await _recheck(review_id, version, index, verdict, evidence, reason, needs)
-            return _as_text("recheck", done)
+        Read all the findings before the first repair, so one repair answers every one it touches.
+        ``fixed``: you repaired it (a wrong name, a scope too wide, a missing threshold or
+        comparison); cite the checked result. ``dismissed``: contrary evidence shows it wrong; a
+        repair that rests on your measurement stands against a doubt that brings none, and a
+        choice that belongs to a later stage (the split, the models, the metrics) is not this
+        stage's. ``confirmed``: it is right and the repair takes what this work does not have: say
+        what in ``needs`` (new rows, a later stage's plan, a fact and who holds it), and it travels
+        as a limitation. An answer that does not hold comes back in ``refused`` with why; the
+        others are recorded. This changes no data and no question."""
+        async with study_reads(app_state, workspace_id) as db:
+            workspace = await db.get(Workspace, workspace_id)
+            report = await review_report(db, workspace)
+        if report is None:
+            raise Refused("No review ran yet: read_review_feedback waits for it")
+        version = report["version"]
         recorded: list[dict[str, Any]] = []
         refused: dict[int, str] = {}
-        first = FindingRecheck(
-            index=index, verdict=verdict, evidence=evidence, reason=reason, needs=needs
-        )
-        for item in [first, *also]:
+        for item in answers:
             try:
                 done = await _recheck(
-                    review_id, version, item.index, item.verdict, item.evidence, item.reason,
-                    item.needs,
+                    review_id or report["review_id"], version, item.index, item.verdict,
+                    item.evidence, item.reason, item.needs,
                 )  # fmt: skip
             except Refused as error:
                 refused[item.index] = str(error)
@@ -464,6 +448,8 @@ def toolkit(context) -> list[ToolSpec]:
             # a recheck of a data review makes a new version of it: the next one goes to that
             version = done.get("version", version)
             recorded.append(done)
+        if not recorded:
+            raise Refused("; ".join(f"{i}: {why}" for i, why in refused.items()) or "no answer")
         return _as_text(
             "recheck", {"recorded": recorded, **({"refused": refused} if refused else {})}
         )
@@ -495,4 +481,4 @@ def toolkit(context) -> list[ToolSpec]:
             return {**out, "carried_as_limitation": needs.strip()}
         return out
 
-    return [run_final_review, read_review_feedback, record_finding_recheck]
+    return [read_review_feedback, record_finding_recheck]

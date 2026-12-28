@@ -596,7 +596,7 @@ async def extract_from_document(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The researcher keeps one thing a source document says, quoting it word for word, as the
-    assistant's ``data_extract_from_document`` does: a ``column_meaning`` with its role goes
+    assistant's ``data_describe_columns`` does: a ``column_meaning`` with its role goes
     into the column dictionary as sourced. A quote not in the document is refused."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
@@ -633,7 +633,7 @@ async def declare_unit_unknown(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The researcher settles, with why, that what one row is cannot be established, as the
-    assistant's ``data_declare_unit_unknown`` does: the handoff carries that rows may repeat one
+    assistant's ``data_settle_context`` does: the handoff carries that rows may repeat one
     case."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
@@ -821,7 +821,7 @@ async def verify_version(
     # the verification starts the independent critique, by code: the assistant cannot skip it
     verifying = jobs_of(request.app.state).tasks.get(answer.data.id)
     critic.critics_of(request.app.state).start(
-        request.app.state, workspace.id, principal.user.id, after=verifying, only_if_needed=True
+        request.app.state, workspace.id, principal.user.id, after=verifying
     )
     return answer
 

@@ -56,8 +56,9 @@ def _checked(tmp_path, dates, meaning=None, seal=None, day_first=None):
 def test_a_seal_by_time_keeps_the_latest_days_aside_when_the_day_comes_first(tmp_path):
     true = pd.Series(pd.date_range("2023-01-01", periods=ROWS, freq="2D"))
     dates = true.dt.strftime("%d/%m/%Y")
-    checked, record = _checked(tmp_path, dates, seal="by_time:0.2")
-    assert checked.profile.recommendation.method == "by_time"
+    checked, record = _checked(tmp_path, dates, seal="by_time:0.2:day")
+    rec = checked.profile.recommendation  # a column of dates is told, only a declared time is taken
+    assert rec.method == "random" and "day hold dates" in rec.reason
     seal = checked.seal
     assert seal.date_format == "%d/%m/%Y"
     frame = pd.DataFrame({"day": dates.astype("string")})
@@ -82,7 +83,6 @@ def test_dates_that_read_both_ways_are_a_question_until_their_meaning_says(tmp_p
             if x.kind == ORDER_UNSURE] == [["day"]]  # fmt: skip
 
     checked, record = _checked(tmp_path, dates, "ngày khám", "by_time:0.2:day", day_first=True)
-    assert checked.profile.recommendation.method == "by_time"
     assert checked.seal.date_format == "%d/%m/%Y"
     assert not [f for f in checked.findings if f.kind == "ambiguous_dates"]
     assert not [x for x in Cleaning(record, version).limitations() if x.kind == ORDER_UNSURE]

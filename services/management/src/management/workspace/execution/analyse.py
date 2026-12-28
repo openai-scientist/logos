@@ -64,9 +64,6 @@ logger = logging.getLogger("management.workspace.execution")
 
 MAX_ITEMS = 50
 MAX_TABLES, MAX_ROWS, MAX_COLUMNS, CELL_CHARS = 8, 100, 12, 80
-#: the looks at the sealed rows no plan asked for, per design: they stay few, so that what is
-#: found there can still be told from what chance gives to someone who keeps looking
-SEALED_LOOKS = 5
 OUTPUT_CHARS = 6000
 NO_RESULT = "the code saved no result: it only looked"
 NO_SANDBOX = "no sandbox is available: start Docker with the data stage's image"
@@ -285,7 +282,9 @@ KILLED = 137
 def _printed(stdout: str, stderr: str, scope: str, columns: list[str], min_cell: int) -> Any:
     """What the code printed, as far as the model may see it."""
     if scope == OPEN:
-        return (stdout + stderr)[-OUTPUT_CHARS:]
+        said = stdout + stderr
+        cut = len(said) - OUTPUT_CHARS
+        return said if cut <= 0 else f"[the first {cut} characters are cut]\n{said[cut:]}"
     lines = stdout.strip().splitlines()
     try:
         payload = json.loads(lines[-1]) if lines else None
@@ -351,7 +350,7 @@ def _checked(
         raise ValueError("result.json must hold {'items': [...], 'notes': '...'}")
     items = raw["items"]
     tables = _tables(raw.get("tables") or [], min_cell, words)
-    said = str(raw.get("notes") or "")[:2000]
+    said = str(raw.get("notes") or "")
     notes = said if said in code else ""
     if said and not (items or tables or notes):
         raise ValueError(
@@ -534,10 +533,10 @@ async def _outcome(session, done, stderr: str) -> Any:
         return NO_RESULT
 
 
-def sealed_looks_left(state: service.State, design: str) -> int:
-    """How many more times the sealed rows may be looked at beside the plan: a look is an
-    analysis that showed something, saved or printed, also when its code then stopped. The first
-    one of each locked fork is the plan's own."""
+def sealed_looks(state: service.State, design: str) -> int:
+    """How many times the sealed rows were looked at beside the plan: a look is an analysis that
+    showed something, saved or printed, also when its code then stopped. The first one of each
+    locked fork is the plan's own."""
     shown = [
         a
         for a in state.analyses
@@ -546,7 +545,7 @@ def sealed_looks_left(state: service.State, design: str) -> int:
         and (a.get("result") or a.get("output") or a.get("failure") == NO_RESULT)
     ]
     planned = {a["fork"] for a in shown if a.get("fork")}
-    return max(0, SEALED_LOOKS - (len(shown) - len(planned)))
+    return len(shown) - len(planned)
 
 
 def reads_the_runs(code: str) -> bool:
@@ -685,7 +684,7 @@ async def analyse(
     fork: str | None,
     user_id: UUID,
     actor_label: str,
-    answers: str | None = None,
+    answers: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run the assistant's code on the rows the family may read, twice, and record it."""
     async with study_reads(app_state, workspace.id) as db:
@@ -709,30 +708,20 @@ async def analyse(
             "The sealed rows are analysed only after the family is read by its locked rules: a "
             "look before that could steer how the result is told",
         )  # fmt: skip
-    if part == "sealed" and not fork and not sealed_looks_left(state, design):
-        raise APIError(
-            409, "SEALED_LOOKS_SPENT",
-            f"The sealed rows of {design} were looked at {SEALED_LOOKS} times beside the plan: "
-            "go on with the development rows",
-        )  # fmt: skip
-    if answers and answers not in state.points():
-        named = ", ".join(state.points()) or "none yet"
-        raise APIError(
-            404, "NOT_FOUND",
-            f"No point {answers} in a review of this work: name one point, of {named}",
-        )  # fmt: skip
+    if unknown := service.unknown_points(state, answers):
+        raise APIError(404, "NOT_FOUND", unknown)
     protocol = f.protocols[design]
     member = f.member(design)
     if fork and fork not in {x.id for x in protocol.forks if x.kept}:
         raise APIError(404, "NOT_FOUND", f"{design} locked no fork {fork}")
-    variant = next((v for v in variants(protocol) if v.id == fork), None)
-    if variant is not None and variant.kind in ("same", "none"):
-        raise APIError(409, "FORK_IS_THE_MAIN", f"{fork} is not run: {variant.why}")
-    if variant is not None and variant.kind != "agent":
-        raise APIError(
-            409, "FORK_IS_CODES", f"the platform carries out {fork} itself: read its result with "
-            "execution_overview (forks) once it ran, or leave fork empty to explore beside it"
-        )  # fmt: skip
+    told = {}
+    planned = next((v for v in variants(protocol) if v.id == fork), None)
+    if planned is not None and planned.kind != "agent":
+        # one the platform settles itself keeps the platform's result
+        read = "read its result with execution_read (part overview, name forks)"
+        why = planned.why if planned.kind in ("same", "none") else read
+        told = {"next": f"Kept as an exploration beside {fork}, which the platform settles: {why}"}
+        fork = None
     precheck = reads_the_runs(code)
     if precheck:
         # the out-of-fold predictions of the runs are their result: reading them is seeing it
@@ -833,7 +822,7 @@ async def analyse(
         "part": part,
         "fork": fork,
         "answers": answers or None,
-        "purpose": purpose.strip()[:600],
+        "purpose": purpose.strip(),
         "code": code,
         "code_sha256": check.sha256(code),
         "table_sha256": check.sha256(seen),
@@ -869,4 +858,4 @@ async def analyse(
             await check_pending(app_state, workspace.id, design, part)
         except Exception:  # noqa: BLE001 - left pending: the reading and the package check again
             logger.warning("execution check after analysis %s failed", row.seq, exc_info=True)
-    return {**body, "seq": row.seq}
+    return {**body, **told, "seq": row.seq}

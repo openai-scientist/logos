@@ -18,23 +18,28 @@ VERDICT = {
 }
 #: why the data do not settle it, by the code of ``answer.causes``
 OPEN = {
+    # the two of the folds: old records only
     "changes_across_folds": "the parts of the rows do not agree on the side",
     "one_fold_carries_it": "one part of the rows carries most of the difference",
     "too_imprecise": "the range is too wide for the size that matters",
     "adjusted_for_many_tests": "several results were read together, which asks more of each",
-    "close_to_the_limit": "the number lies close to a limit of the rule",
     "comparisons_disagree": "its comparisons do not agree",
 }
 
 
 def number(x: float) -> str:
-    """A number as a person says it: 1,491; 22.5; 0.034."""
+    """A number as a person says it, on the first page: 1,491; 22.5; 0.034."""
     size = abs(x)
     if size >= 100 or x == 0:
         return f"{x:,.0f}"
     if size >= 1:
         return f"{x:,.1f}".removesuffix(".0")
     return f"{x:.2g}" if size >= 0.0001 else f"{x:.0e}"
+
+
+def exact(x: float) -> str:
+    """A number as the record holds it, in the appendix and on the screens: four figures."""
+    return f"{x:,.0f}" if abs(x) >= 1000 else f"{x:.4g}"
 
 
 def range_of(r: dict[str, Any]) -> str:
@@ -71,8 +76,7 @@ class Scale:
 
     def exact(self, x: float, unit: bool = True) -> str:
         """The number as the appendix prints it: four figures, in the unit of the first page."""
-        x *= self.times
-        return (f"{x:,.0f}" if abs(x) >= 1000 else f"{x:.4g}") + (self.unit if unit else "")
+        return exact(x * self.times) + (self.unit if unit else "")
 
     def result(self, r: dict[str, Any], size: float | None = None) -> str:
         """One estimate with its range, to four figures: "6.43 percentage points, 95% range 5.2
@@ -108,10 +112,6 @@ def verdict(a: dict[str, Any], bends: list[dict] | None = None) -> str:
 
 
 def left_open(a: dict[str, Any]) -> str:
-    """After a verdict that settles nothing: why, and the side the numbers alone are on."""
-    out = "".join(f" {x[:1].upper()}{x[1:]}." for c in a.get("causes") or []
-                  if (x := OPEN.get(c["code"])))  # fmt: skip
-    sides = {"no" if x == "no" else "yes" for r in a["results"] if (x := r.get("leans"))}
-    if len(sides) == 1:
-        out += f" The estimate alone leans to {sides.pop()}: a lead to go by, not a conclusion."
-    return out
+    """After a verdict that settles nothing: why, as far as its numbers show it."""
+    return "".join(f" {x[:1].upper()}{x[1:]}." for c in a.get("causes") or []
+                   if (x := OPEN.get(c["code"])))  # fmt: skip

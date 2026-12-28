@@ -6,10 +6,11 @@ design made with no family (one hypothesis, or a question with no hypothesis) is
 
 The ``design.handed`` object holds, for each member, the locked Protocol with its lock hash and
 the run function checked against it, and for the family the data version they all read and how
-they are combined. It is written only when every member is locked, every Protocol still has the
-hash it was locked with, all read the same data version, and each run function is the one the
-dry run checked: a family Execution could not run as planned is refused here, by name, not found
-out later. A new hand-on of the same family is a new version of the same object."""
+they are combined. Its members are the plans that are locked: a hypothesis with none is named
+as a limitation and still counts in the correction. Every Protocol still has the hash it was locked
+with, all read the same data version, and each run function is the one the dry run checked: a family
+Execution could not run as planned is refused here, by name, not found out later. A new hand-on of
+the same family is a new version of the same object."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from uuid import UUID
 from logos_design.check import sha256
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
+from logos_design.reading import left_out
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -85,34 +87,32 @@ async def family_members(db: AsyncSession, workspace: Workspace, key: str) -> li
     return members
 
 
-async def hand_on(
-    db: AsyncSession, app_state, workspace: Workspace, key: str, *, actor_user_id: UUID
-) -> StudyRecord:
+async def ready(
+    db: AsyncSession, workspace: Workspace, key: str
+) -> tuple[list[dict[str, Any]], list[Protocol]]:
+    """The locked members of a family, which are handed on, each with its plan."""
     members = await family_members(db, workspace, key)
-    family = members[0].question.family
-    if family is not None:
-        designed = {(d.question.hypothesis or {}).get("id") for d in members}
-        missing = [m for m in family.members if m.primary and m.id not in designed]
-        if missing:
-            raise APIError(
-                409, "FAMILY_INCOMPLETE",
-                "The hypotheses are read together: plan and lock these too, or "
-                "make them separate questions before handing on: "
-                + "; ".join(m.statement for m in missing),
-            )  # fmt: skip
-    locked = [await _locked(db, workspace.project_id, d) for d in members]
-    datas = {Protocol.model_validate(m["protocol"]).data.clean_sha256 for m in locked}
-    if len(datas) != 1:
+    # with none locked, the first says so
+    chosen = [d for d in members if d.committed is not None] or members[:1]
+    locked = [await _locked(db, workspace.project_id, d) for d in chosen]
+    protocols = [Protocol.model_validate(m["protocol"]) for m in locked]
+    if len({p.data.clean_sha256 for p in protocols}) != 1:
         raise APIError(
             409, "FAMILY_DATA_DIFFERS",
             "The designs of the family read different data versions: refresh them on one "
             "version and lock them again",
         )  # fmt: skip
-    first = Protocol.model_validate(locked[0]["protocol"])
-    data = first.data
+    return locked, protocols
+
+
+async def hand_on(
+    db: AsyncSession, app_state, workspace: Workspace, key: str, *, actor_user_id: UUID
+) -> StudyRecord:
+    locked, protocols = await ready(db, workspace, key)
+    data = protocols[0].data
     body = {
         "family_key": key,
-        "combine": first.family.combine if first.family is not None else None,
+        "combine": next((p.family.combine for p in protocols if p.family is not None), None),
         "members": locked,
         "data": {
             "workspace_id": data.workspace_id,
@@ -140,7 +140,8 @@ async def hand_on(
         db, workspace, object_kind=HANDED, object_id=existing, data=body, status="committed",
         actor_kind="user", actor_user_id=actor_user_id,
         based_on=[objects.ref(service.KIND, m["design_id"], m["version"]) for m in locked],
-        summary=f"Handed on to Execution: the family {titles}, locked, on one data version.",
+        summary=f"Handed on to Execution: the family {titles}, locked, on one data version. "
+        f"{left_out(protocols) or ''}".rstrip(),
     )  # fmt: skip
 
 

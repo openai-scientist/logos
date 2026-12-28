@@ -4,14 +4,12 @@ A check that finds something settles nothing: someone decides it, with why, and 
 the decision. ``decisions`` lists them, each raised by something measured or quoted, never by a
 threshold of its own:
 
-- ``row_order``: columns drift along the file, or the rows were declared to be in time order.
-  The seal keeps the order, or another seal was chosen knowing it (``seal_mixes_periods``).
 - ``timing``: a document says when a column is written down. It is known before the outcome, or not.
 - ``code``: a code or a word for a missing value among a column's values. Approved steps take that
-  very value out, or the value is kept with why. A recoding that names the finding and takes another
-  value decides nothing.
-- ``duplicates``: rows repeat. An approved step drops them, or they are judged real or kept, with
-  why.
+  very value out, the value is kept with why, or what it is cannot be known, with why. A recoding
+  that names the finding and takes another value decides nothing.
+- ``duplicates``: rows repeat. An approved step drops them, or they are judged real, kept or
+  not to be known, with why.
 - ``class_metric``: the outcome is a class. How to score it, and against which baseline, is settled
   with the shares measured on the exploration rows.
 
@@ -27,7 +25,6 @@ from collections.abc import Iterable
 from typing import Any
 
 from logos_data.objects import (
-    Constraint,
     DocumentExtract,
     Finding,
     Limitation,
@@ -36,10 +33,8 @@ from logos_data.objects import (
 )
 from logos_data.reads import lineage
 from logos_dataset.cleaning import CLASS_METRIC, KEPT_AS_IS, Cleaning, CleaningError
-from logos_dataset.dictionary import SEAL_MIXES_PERIODS
 from logos_dataset.findings import CODE_KINDS
 from logos_dataset.rebuild import recipe_sha256
-from logos_dataset.seal import ORDER_CUTS
 from logos_dataset.steps import flag_columns
 
 DUPLICATES = "exact_duplicates"
@@ -72,26 +67,6 @@ def drifting(cleaning: Cleaning) -> list[str]:
         for f in cleaning.findings()
         if f.kind == "drift" and f.source != "rejected" and f.columns
     ]
-
-
-def _row_order(cleaning: Cleaning) -> list[dict[str, Any]]:
-    drift = drifting(cleaning)
-    declared = any(
-        c.kind == "keep_row_order" and cleaning.version.id in c.based_on  # type: ignore[attr-defined]
-        for c in cleaning.record.items(Constraint)
-    )
-    seal = cleaning.seal
-    if not (drift or declared) or (seal is None and cleaning.outcome is None):
-        return []
-    if seal is None:
-        return [_entry("row_order", "intake", None, columns=drift)]
-    if seal.method in (*ORDER_CUTS, "none"):
-        return [_entry("row_order", "intake", f"seal {seal.method}", columns=drift)]
-    known = [x for x in cleaning.limitations() if x.kind == SEAL_MIXES_PERIODS]
-    if not known:
-        return [_entry("row_order", "intake", None, columns=drift)]
-    how = f"seal {seal.method}, knowing the order"
-    return [_entry("row_order", "intake", how, reason=known[-1].text, columns=drift)]
 
 
 def _timing(cleaning: Cleaning) -> list[dict[str, Any]]:
@@ -226,6 +201,8 @@ def waiting(cleaning: Cleaning) -> list[dict[str, Any]]:
             how, reason = "kept as it is", kept.text
         elif code and f.columns[0] in unnamed:
             how = "kept as it is"
+        elif f.reason and f.status == "unknown":
+            how, reason = "cannot be known", f.reason
         elif not code and f.status == "signal" and f.reason:
             # judged real, with why: the repeated rows are cases of their own
             how, reason = "judged real", f.reason
@@ -292,7 +269,6 @@ def settle_metric(
 def decisions(cleaning: Cleaning) -> list[dict[str, Any]]:
     """Every decision the data calls for, with its state and why."""
     return [
-        *_row_order(cleaning),
         *_timing(cleaning),
         *waiting(cleaning),
         *_class_metric(cleaning),

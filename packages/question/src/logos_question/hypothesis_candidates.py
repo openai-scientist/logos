@@ -8,14 +8,15 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from logos_data.record import StudyRecord
-from logos_question import cards, rules
-from logos_question.data_view import DataView, evidence_ids
+from logos_question import cards, independent, rules
+from logos_question.data_view import DataView, evidence_ids, package_ids
 from logos_question.objects import (
     Decision,
     EvidenceFinding,
     Hypothesis,
     HypothesisCandidate,
     Question,
+    SourceCard,
 )
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -31,15 +32,17 @@ class CandidateColumnRole(BaseModel):
 
 
 class CandidateInput(BaseModel):
-    """The writer's proposed explanation and a way to distinguish and check it."""
+    """An idea of what the answer could be: a line is enough."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     statement: Text
-    mechanism: Text
-    expected_observation: Text
-    distinguishes: Text
-    check: Text
+    distinguishes: str = Field(
+        default="",
+        max_length=4000,
+        description="What would come out differently in the data if this is what is going on."
+    )
+    mechanism: str = Field(default="", max_length=4000, description="How it would come about.")
     refs: list[Identifier] = Field(default_factory=list, max_length=100)
     revises: Identifier | None = None
     columns: list[CandidateColumnRole] = Field(default_factory=list, max_length=100)
@@ -74,6 +77,18 @@ def _lineage(question: Question, questions: dict[str, Question], corrected: set[
             for ref in item.based_on
             if ref in questions and (ref in corrected or _same_meaning(item, questions[ref]))
         )
+    return seen
+
+
+def _line(question: Question, questions: dict[str, Question]) -> set[str]:
+    """The question and every version it came from: an idea stays with its question as the reading
+    changes the words."""
+    seen: set[str] = set()
+    pending = [question.id]
+    while pending:
+        if (key := pending.pop()) in questions and key not in seen:
+            seen.add(key)
+            pending.extend(questions[key].based_on)
     return seen
 
 
@@ -115,111 +130,69 @@ def propose(
     record: StudyRecord,
     data: DataView | None,
     question_id: str,
-    candidates: list[CandidateInput],
+    candidate: CandidateInput,
     *,
     by: str,
-) -> list[HypothesisCandidate]:
-    """Save exploratory candidates for a current question; retries reuse existing statements."""
+) -> HypothesisCandidate:
+    """Save one draft, on a current question or on none yet. The same statement again
+    is the draft it was, or its next version when it says more."""
     questions = _questions(record)
     current = _current(record, questions)
     question = current.get(question_id) or latest_of(record, question_id, list(current.values()))
-    if question is None:
+    if question is None and question_id:
         raise ValueError(
             f"{question_id} is no current question: name one of {', '.join(current) or 'none yet'}"
         )
-    if not candidates:
-        raise ValueError("Propose at least one exploratory candidate.")
-    if not by.strip():
-        raise ValueError("Identify who proposed the exploratory candidates.")
     refs = _references(record)
-    lineage = _lineage(question, questions, rules.corrected(list(record.items(Decision))))
-    held = {key: item for key, item in _held(record).items() if item.question in lineage}
-    original_ids = set(held)
+    line = {"", *(_line(question, questions) if question else ())}
+    held = {key: item for key, item in _held(record).items() if item.question in line}
     superseded = _superseded(held)
-    # Validate the entire batch before writing any entry.
-    prepared = []
-    for candidate in candidates:
-        columns_by_role = {entry.role: entry.columns for entry in candidate.columns}
-        if len(columns_by_role) != len(candidate.columns):
-            raise ValueError("Name each column role only once per exploratory candidate.")
-        columns = columns_by_role or question.targets
-        payload = {
-            **candidate.model_dump(exclude={"revises"}),
-            "columns": columns,
-            "refs": list(dict.fromkeys(candidate.refs)),
-        }
-        predecessor = held.get(candidate.revises) if candidate.revises else None
-        if candidate.revises:
-            if predecessor is None:
-                raise ValueError("Revise a current candidate of the same question meaning.")
-            replay = next(
-                (
-                    item
-                    for item in held.values()
-                    if predecessor.id in item.based_on
-                    and item.model_dump(include=set(payload)) == payload
-                ),
-                None,
-            )
-            if replay is not None:
-                prepared.append(replay)
-                continue
-            if predecessor.id in superseded:
-                raise ValueError("Revise a current candidate, not a superseded version.")
-        if bad := sorted(set(candidate.refs) - refs.keys()):
-            raise ValueError(
-                "References must be currently citable cards, evidence findings, or analyses, "
-                f"findings and patterns of the data handoff: {bad}"
-            )
-        if data is not None and data.version is not None:
-            named = {column for values in columns.values() for column in values}
-            if unknown := sorted(named - data.columns):
-                raise ValueError(f"These columns are not in the data version: {unknown}")
-        look, looked = rules.look_of(columns, data)
-        existing = next(
-            (
-                item
-                for item in reversed(list(held.values()))
-                if (predecessor is None or item.id not in superseded)
-                and _normalized(item.statement) == _normalized(candidate.statement)
-                and (predecessor is None or item.id != predecessor.id)
-            ),
-            None,
-        )
-        if existing is not None:
-            if predecessor is not None:
-                raise ValueError(
-                    "The revised statement already belongs to another current candidate."
-                )
-            prepared.append(existing)
-            continue
-        item = HypothesisCandidate(
+    columns: dict[str, list[str]] = {}
+    for entry in candidate.columns:
+        columns[entry.role] = list(dict.fromkeys([*columns.get(entry.role, []), *entry.columns]))
+    payload = {
+        **candidate.model_dump(exclude={"revises"}),
+        "columns": columns,
+        "refs": independent.opened(record, data, candidate.refs),
+    }
+    predecessor = held.get(candidate.revises) if candidate.revises else None
+    said = _normalized(candidate.statement)
+    same = next((i for i in [*held.values()][::-1] if _normalized(i.statement) == said), None)
+    if same is not None and not candidate.revises:
+        more = {k: v for k, v in payload.items() if v and k != "statement"}
+        if same.model_dump(include=set(more)) == more:
+            return same
+        if same.id not in superseded:  # what this one leaves out stays as it was
+            predecessor, payload = same, {**same.model_dump(include=set(payload)), **more}
+    payload["columns"] = columns = payload["columns"] or (question.targets if question else {})
+    if candidate.revises:
+        if predecessor is None:
+            raise ValueError("Revise a current candidate of this question.")
+        for item in held.values():
+            if predecessor.id in item.based_on and item.model_dump(include=set(payload)) == payload:
+                return item
+        if predecessor.id in superseded:
+            raise ValueError("Revise a current candidate, not a superseded version.")
+    if data is not None and data.version is not None:
+        named = {column for values in columns.values() for column in values}
+        if unknown := sorted(named - data.columns):
+            raise ValueError(f"These columns are not in the data version: {unknown}")
+    if predecessor and same and same.id != predecessor.id and same.id not in superseded:
+        raise ValueError("The revised statement already belongs to another current candidate.")
+    look, looked = rules.look_of(columns, data)
+    cited = [ref for key in payload["refs"] for ref in refs.get(key, [])]
+    bases = [*([question.id] if question else []), *cited, *looked]
+    return record.append(  # type: ignore[return-value]
+        HypothesisCandidate(
             **payload,
-            question=question.id,
+            question=question.id if question else "",
             look=look,
             looked=looked,
             proposed_by=by,
             version=predecessor.version + 1 if predecessor else 1,
-            based_on=list(
-                dict.fromkeys(
-                    [
-                        question.id,
-                        *(ref for key in candidate.refs for ref in refs[key]),
-                        *looked,
-                        *([predecessor.id] if predecessor else []),
-                    ]
-                )
-            ),
+            based_on=list(dict.fromkeys([*bases, *([predecessor.id] if predecessor else [])])),
         )
-        held[item.id] = item
-        if predecessor is not None:
-            superseded.add(predecessor.id)
-        prepared.append(item)
-    for item in prepared:
-        if item.id not in original_ids:
-            record.append(item)
-            original_ids.add(item.id)
-    return prepared
+    )
 
 
 def literature_of(record: StudyRecord, item: HypothesisCandidate) -> list[dict[str, Any]]:
@@ -236,24 +209,26 @@ def literature_of(record: StudyRecord, item: HypothesisCandidate) -> list[dict[s
 
 
 def view(record: StudyRecord, question_id: str | None = None) -> list[dict[str, Any]]:
-    """Show current and historical candidates without transferring changed RQ meanings."""
+    """Show current and historical candidates, each under its question as it is worded now."""
     questions = _questions(record)
     current = _current(record, questions)
-    corrected = rules.corrected(list(record.items(Decision)))
-    resolved = {ref: item.id for item in current.values()
-                for ref in _lineage(item, questions, corrected)}  # fmt: skip
+    resolved = {ref: item.id for item in current.values() for ref in _line(item, questions)}
     refs = _references(record)
+    sources = {i.id for kind in (SourceCard, EvidenceFinding) for i in record.items(kind)}
+    other = (independent.known_ids(record, None, None) | package_ids(record)) - sources
     held = _held(record)
     superseded = _superseded(held)
     result = []
     for item in held.values():
         question = resolved.get(item.question, item.question)
-        is_current = question in current and item.id not in superseded
+        is_current = (not question or question in current) and item.id not in superseded
         if question_id is not None and (
             question_id not in (question, item.question) or not is_current
         ):
             continue
-        stale = [ref for ref in item.refs if ref not in refs]
+        stale = [r for r in item.refs if r not in refs and r not in other
+                 and not independent.CONTEXT_REF.fullmatch(r)
+                 and not r.startswith(independent.COLUMN)]  # fmt: skip
         result.append(
             {
                 **item.model_dump(mode="json"),
@@ -270,7 +245,7 @@ def view(record: StudyRecord, question_id: str | None = None) -> list[dict[str, 
                     + (
                         "Generated after a recorded look; remains exploratory."
                         if item.look == "after"
-                        else "No recorded look at its named columns."
+                        else "No recorded look at the relation it names."
                     )
                 ),
             }
@@ -279,7 +254,8 @@ def view(record: StudyRecord, question_id: str | None = None) -> list[dict[str, 
 
 
 def ungrown(record: StudyRecord, question_id: str) -> list[dict[str, Any]]:
-    """The current candidates of the question no hypothesis grew from: the other explanations a
-    study thought of, which stay out of its test unless somebody takes them up."""
+    """The current candidates of the question, or of none yet, no hypothesis grew from: the other
+    explanations a study thought of, which stay out of its test unless somebody takes them up."""
     grown = {ref for h in record.items(Hypothesis) for ref in h.based_on}  # type: ignore[attr-defined]
-    return [c for c in view(record, question_id) if not {c["id"], *c["based_on"]} & grown]
+    drafts = [*view(record, question_id), *(c for c in view(record) if not c["question"])]
+    return [c for c in drafts if c["current"] and not {c["id"], *c["based_on"]} & grown]

@@ -82,7 +82,7 @@ async def test_a_new_version_upstream_marks_the_pinned_input_and_what_was_built_
     added = (await records(harness, b["id"]))[before:]
     assert [r.kind for r in added] == ["input.stale", "object.stale"]
     assert added[1].object_id == question["id"]
-    assert all(r.actor_kind == "user" for r in added)  # nothing ran: only marks
+    assert [r.actor_kind for r in added] == ["user", "platform"]  # nothing ran: only marks
     assert [i["stale"] for i in graph["inputs"]] == [True]
     superseded = [r for r in await records(harness, a["id"]) if r.kind == "object.superseded"]
     assert [(r.object_id, r.version) for r in superseded] == [(v1["id"], 1)]

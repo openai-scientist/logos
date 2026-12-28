@@ -12,6 +12,8 @@ from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 
 Use = Literal["in_use", "superseded", "withdrawn"]
+#: ``use_of`` is ``in_use``, for a query
+IN_USE = DatasetVersion.status == "active"
 #: how each Workspace moves off a withdrawn version
 MOVE = {
     "design": "To go on, use the newest data for this plan (refresh). When Data has published "

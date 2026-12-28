@@ -28,13 +28,16 @@ from collections.abc import Iterable
 from logos_data.record import StudyRecord
 from logos_question import review, rules
 from logos_question.cards import current as current_cards
-from logos_question.data_view import DataView, evidence_ids
+from logos_question.data_view import DataView, evidence_ids, package_ids
+from logos_question.literature import screening
 from logos_question.objects import (
     Agreement,
     BlindReview,
+    BlindScreen,
     FoundPaper,
     Objection,
     Question,
+    ScreeningDecision,
     SourceCard,
 )
 
@@ -82,24 +85,29 @@ def _card_of(record: StudyRecord, paper: FoundPaper) -> SourceCard | None:
     return made or next((c for c in cards if review._same_study(c, paper)), None)
 
 
+def _decided(
+    record: StudyRecord, blind: BlindReview
+) -> list[tuple[BlindScreen, SourceCard | ScreeningDecision, bool]]:
+    """Each paper the reviewer screened that the review kept or set aside, with the record of that
+    decision (a paper set aside at a screening round has no card) and whether it was kept."""
+    found, aside = review.found(record), review.screening_exclusions(record)
+    return [
+        (screen, made, isinstance(made, SourceCard) and made.included)
+        for screen in blind.screened
+        if (paper := found.get(screen.paper))
+        and (made := aside.get(paper.id) or _card_of(record, paper))
+    ]
+
+
 def agreement(record: StudyRecord, blind: BlindReview) -> Agreement:
     """The reviewer's blind screening against the review's latest decision on the same papers."""
-    pairs: list[tuple[bool, bool]] = []
-    disagreed: list[str] = []
-    found = review.found(record)
-    for screen in blind.screened:
-        paper = found.get(screen.paper)
-        card = None if paper is None else _card_of(record, paper)
-        if card is None:
-            continue
-        pairs.append((screen.included, card.included))
-        if screen.included != card.included:
-            disagreed.append(screen.paper)
+    decided = _decided(record, blind)
+    pairs = [(screen.included, kept) for screen, _, kept in decided]
     return Agreement(
         n=len(pairs),
         agreed=sum(a == b for a, b in pairs),
         kappa=None if (k := cohen_kappa(pairs)) is None else round(k, 3),
-        disagreed=disagreed,
+        disagreed=[screen.paper for screen, _, kept in decided if screen.included != kept],
     )
 
 
@@ -143,18 +151,19 @@ def counted(record: StudyRecord, blind: BlindReview, on: list[str]) -> list[Obje
             severity="medium", blocking=False, evidence=[paper.id], by="code",
             clear_when="screen it, or say why it is outside the review's scope",
         ))  # fmt: skip
-    for screen in blind.screened:
-        paper = found.get(screen.paper)
-        card = None if paper is None else _card_of(record, paper)
-        if card is None or card.included == screen.included:
+    lines = screening.lines(record)
+    for screen, made, kept in _decided(record, blind):
+        if kept == screen.included:
             continue
         theirs = "keeps" if screen.included else "sets aside"
-        ours = "kept" if card.included else "set aside"
+        ours = "kept it" if kept else "set it aside"
+        line = lines.get((made.protocol_id, made.criterion), made.criterion)
+        by = f" by {line!r}" if line else ""
         out.append(Objection(
-            subject=card.id, check="screening",
-            text=f"The reviewer {theirs} {paper.title!r} by {screen.criterion!r} "
-                 f"({screen.reason}); the review {ours} it by {card.criterion!r} ({card.reason}).",
-            severity="low", blocking=False, evidence=[card.id, screen.paper], by="code",
+            subject=made.id, check="screening",
+            text=f"The reviewer {theirs} {found[screen.paper].title!r} by {screen.criterion!r} "
+                 f"({screen.reason}); the review {ours}{by} ({made.reason}).",
+            severity="low", blocking=False, evidence=[made.id, screen.paper], by="code",
             clear_when="screen it again on the criteria and record which line applies",
         ))  # fmt: skip
     return out
@@ -175,9 +184,22 @@ def known_ids(record: StudyRecord, blind: BlindReview | None, data: DataView | N
     return ids
 
 
-#: The addresses the context tools hand out and ``context_read`` reads back: a document, a
+#: The addresses ``read_input`` lists and reads back: a document, a
 #: decision or limitation of the record by its seq, an input pinned to the Run.
 CONTEXT_REF = re.compile(r"(record:\d+|doc:[0-9a-f]+|input:[0-9a-f-]{36}(@\d+)?)")
+
+
+def opened(record: StudyRecord, data: DataView | None, refs: Iterable[str]) -> list[str]:
+    """The ids a question or an early idea rests on, each on the record, in the data handoff or a
+    source."""
+    refs = list(dict.fromkeys(r.strip() for r in refs if r.strip()))
+    known = known_ids(record, None, data) | package_ids(record)
+    if bad := [r for r in refs if r not in known and not CONTEXT_REF.fullmatch(r)]:
+        raise ValueError(
+            "refs are ids of the data handoff, of your own analyses, of cards and findings, "
+            f"column:<name> or a document: {bad} are none"
+        )
+    return refs
 
 
 def adjudicate(

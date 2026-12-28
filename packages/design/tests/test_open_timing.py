@@ -4,7 +4,7 @@ shows the models with them beside; a comparison keeps holding them equal."""
 from __future__ import annotations
 
 from logos_design import check, fill
-from logos_design.model import ColumnFact, DataLimit
+from logos_design.model import ColumnFact
 from logos_design.parts import WITH_OPEN, WITHOUT_OPEN
 from logos_design.standard import load
 from tests.fixtures import (
@@ -79,11 +79,6 @@ def test_a_comparison_keeps_holding_an_open_column_equal():
     p = fill(gpa_question(), data, gpa_decisions()).protocol
     assert p.adjust_for == held
     assert [f.check for f in p.forks if f.id == WITHOUT_OPEN] == [{"without": [held[0]]}]
-    # a limit of the data on those columns already gives that analysis
-    limit = DataLimit(id="t", kind="timing_open", text="Nobody said when.", columns=[held[0]])
-    told = data.model_copy(update={"limitations": [limit]})
-    ids = [f.id for f in fill(gpa_question(), told, gpa_decisions()).protocol.forks]
-    assert "limit:t" in ids and WITHOUT_OPEN not in ids
 
 
 def test_the_leakage_check_names_a_column_whose_timing_is_open():

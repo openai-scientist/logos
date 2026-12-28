@@ -30,13 +30,11 @@ class Params(BaseModel):
     min_cell: int = Field(5, ge=1)  # fewest rows a check reads a level, a unit or a test on
     max_levels: int = 30
     max_columns: int = 200
-    small_n: int = 500  # fewer rows than this: no confirmation part is recommended
     seal_fraction: float = 0.2
     # pre-seal structure
     drift_fraction: float = 1 / 3
     drift_min_d: float = 0.2
     drift_alpha: float = 0.01
-    drift_min_columns: int = 2  # drifting columns that make a row order look like time
     repeated_share: float = 0.8  # distinct configurations below this share of distinct rows
     # moved checks
     co_missing_jaccard: float = 0.5

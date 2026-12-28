@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
@@ -42,7 +43,7 @@ from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.objects import Finding, Limitation, Look, PurposeView, Step, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.product import ProductDraft, sha256
-from logos_data.reads import Sealing, lineage, roles_of, sealing
+from logos_data.reads import Sealing, lineage, sealing
 from logos_dataset.cleaning import current, declared_outcomes
 from logos_dataset.coverage import (
     columns_in_use,
@@ -65,7 +66,10 @@ from logos_dataset.rebuild import (
     table_bytes,
     table_from_bytes,
 )
-from logos_dataset.seal import published_part, seal_mask, units_now
+from logos_dataset.seal import (
+    published_part,
+    seal_mask,
+)
 from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,6 +88,7 @@ from management.workspace.data.tables import (
     cache_of,
     line_table,
 )
+from management.workspace.data_use import IN_USE, use_of
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import DATA_HANDOFF
 from management.workspace.opened import line_root, positions
@@ -235,13 +240,19 @@ async def commit_revision(
     return _revision(row)
 
 
-async def core_items(db: AsyncSession, workspace_id: UUID) -> list[Stored]:
-    """The data core's objects the Workspace holds, in the order they were written."""
+async def core_items(
+    db: AsyncSession, workspace_id: UUID, kinds: Sequence[str] = ()
+) -> list[Stored]:
+    """The data core's objects the Workspace holds (of ``kinds`` only, when given), in the order
+    they were written."""
+    held = StudyRecord.object_kind
     rows = await db.scalars(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == workspace_id,
-            StudyRecord.object_kind.like(f"{KIND_PREFIX}%"),
+            held.in_([f"{KIND_PREFIX}{k}" for k in kinds])
+            if kinds
+            else held.like(f"{KIND_PREFIX}%"),
         )
         .order_by(StudyRecord.seq.asc())
     )
@@ -288,7 +299,8 @@ def seal_suggestion(purpose: str) -> dict[str, Any] | None:
 
 
 def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) -> list[dict]:
-    if version.status == "withdrawn":
+    use = use_of(version)
+    if use == "withdrawn":
         return [
             {
                 "code": "withdrawn",
@@ -296,7 +308,7 @@ def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) ->
                 "reason": version.status_reason,
             }
         ]
-    if version.status == "superseded":
+    if use == "superseded":
         return [
             {
                 "code": "superseded",
@@ -311,14 +323,14 @@ def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) ->
 async def replacement(db: AsyncSession, version: DatasetVersion) -> DatasetVersion | None:
     """The active published version of the same line, for a superseded or withdrawn
     one."""
-    if version.status == "active":
+    if use_of(version) == "in_use":
         return None
     root = await line_root(db, version)
     for candidate in await db.scalars(
         select(DatasetVersion).where(
             DatasetVersion.dataset_id == version.dataset_id,
             DatasetVersion.kind == "published",
-            DatasetVersion.status == "active",
+            IN_USE,
         )
     ):
         if await line_root(db, candidate) == root:
@@ -530,29 +542,6 @@ def _limitations(
                 "conditions": unmet,
             }
         )
-    # what the study recorded as a limit (an unknown unit, a decision to keep a value, a question
-    # left open, a seal that splits units) goes on the label as the handoff hands it on
-    # of the version the recipe was opened from: another version's limits are its own
-    source = f"{SOURCE_PREFIX}{parent.id}"
-    read = {i.id for i in items if isinstance(i, CoreVersion) and i.source == source}
-    roles = {c: r for v in read for c, r in roles_of(_Held(items), v).items()}
-    limits = current([i for i in items if isinstance(i, Limitation)])
-    recorded = [
-        x
-        for x in units_now(limits, findings, roles)
-        if x.kind != PHASE_EXIT and read & set(x.based_on)  # type: ignore[attr-defined]
-    ]
-    # each on its own line, with the findings it is about: a reader follows one to its finding
-    for x in recorded:
-        about = [f for f in x.based_on if f.startswith("finding-")]
-        found.append(
-            {
-                "code": "recorded_limitation",
-                "text": x.text,  # type: ignore[attr-defined]
-                "limitations": [x.id],
-                **({"findings": about} if about else {}),
-            }
-        )
     ran = suite_checks() if any(f.source == "library" for f in findings) else set()
     card = coverage(
         findings, target=str(parent.id), suite_version=SUITE_VERSION, ran=ran, outcome=outcome
@@ -614,14 +603,15 @@ def _limitations(
                 "comparisons": comparisons,
             }
         )
-    if parent.status == "withdrawn":
+    use = use_of(parent)
+    if use == "withdrawn":
         found.append(
             {
                 "code": "parent_withdrawn",
                 "text": f"the parent was withdrawn ({parent.status_reason})",
             }
         )
-    elif parent.status == "superseded":
+    elif use == "superseded":
         found.append({"code": "parent_superseded", "text": "the parent has a replacement"})
     return found
 
@@ -980,7 +970,7 @@ async def publish(
             .where(
                 DatasetVersion.dataset_id == dataset.id,
                 DatasetVersion.kind == "published",
-                DatasetVersion.status == "active",
+                IN_USE,
                 DatasetVersion.id != version.id,
             )
             .with_for_update()
@@ -1142,23 +1132,7 @@ async def published_from_recipe(
     """Whether an active published version of the project was made from this Workspace's recipe
     (``data/revisions/{n}/publish`` keeps the recipe in its source details); with ``revision``,
     from that revision of it."""
-    recipe = await recipe_id(db, workspace.id)
-    if recipe is None:
-        return False
-    versions = await db.scalars(
-        select(DatasetVersion)
-        .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
-        .where(
-            Dataset.project_id == workspace.project_id,
-            DatasetVersion.kind == "published",
-            DatasetVersion.status == "active",
-        )
-    )
-    return any(
-        (v.source_details or {}).get("recipe_object_id") == recipe
-        and (revision is None or (v.source_details or {}).get("revision") == revision)
-        for v in versions
-    )
+    return await published_of_revision(db, workspace, revision) is not None
 
 
 async def corrected_by_the_researcher(
@@ -1197,9 +1171,10 @@ async def corrected_by_the_researcher(
 
 
 async def published_of_revision(
-    db: AsyncSession, workspace: Workspace, revision: int
+    db: AsyncSession, workspace: Workspace, revision: int | None
 ) -> DatasetVersion | None:
-    """The active published version made from this revision of the Workspace's recipe."""
+    """The newest active published version made from this revision of the Workspace's recipe (None:
+    from any)."""
     recipe = await recipe_id(db, workspace.id)
     if recipe is None:
         return None
@@ -1209,7 +1184,7 @@ async def published_of_revision(
         .where(
             Dataset.project_id == workspace.project_id,
             DatasetVersion.kind == "published",
-            DatasetVersion.status == "active",
+            IN_USE,
         )
         .order_by(DatasetVersion.version_number.desc())
     )
@@ -1218,7 +1193,7 @@ async def published_of_revision(
             v
             for v in versions
             if (v.source_details or {}).get("recipe_object_id") == recipe
-            and (v.source_details or {}).get("revision") == revision
+            and revision in (None, (v.source_details or {}).get("revision"))
         ),
         None,
     )

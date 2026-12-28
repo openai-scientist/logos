@@ -21,6 +21,7 @@ from logos_data.kinds import words as kind_words
 from logos_dataset import explain
 from logos_dataset import handoff as core
 from logos_dataset.steps import STEP_WORDS
+from logos_execution.words import exact
 
 from management.workspace import guard, timeline
 from management.workspace.data import files, service
@@ -122,10 +123,6 @@ def _go(n: int) -> str:
 
 def _share(value: float) -> str:
     return f"{value:.1%}" if abs(value) < 0.995 else f"{value:.0%}"
-
-
-def _number(value: float) -> str:
-    return f"{value:,.4g}"
 
 
 # ---- the first screen and what the data are ------------------------------------------------------
@@ -672,7 +669,7 @@ def _groups(h: Any, found: dict, y: str, basis: list[str]) -> list[dict[str, Any
         marker = r["column"] in h.added
         lead += not marker
         named = f"{y} is {r['class']}" if r["class"] is not None else f"the mean of {y} is"
-        put = _share if r["class"] is not None else _number
+        put = _share if r["class"] is not None else exact
         where = f"{r['column']} is {r['group']}"
         if others:
             where += (
@@ -688,7 +685,7 @@ def _groups(h: Any, found: dict, y: str, basis: list[str]) -> list[dict[str, Any
             f"(95%: {put(r['low'])} to {put(r['high'])}), against {put(r['rest'])} elsewhere."
         )  # fmt: skip
         if r.get("difference_low") is not None:
-            gap = _share if r["class"] is not None else _number
+            gap = _share if r["class"] is not None else exact
             text = text[:-1] + (
                 f"; the difference is {gap(r['difference'])} (95%: {gap(r['difference_low'])} "
                 f"to {gap(r['difference_high'])})."
@@ -744,7 +741,7 @@ def _over_the_rows(found: dict, y: str, basis: list[str]) -> list[dict[str, Any]
             low, high = min(rows, key=lambda r: r["value"]), max(rows, key=lambda r: r["value"])
             if low["high"] is None or low["high"] >= high["low"]:
                 continue
-            put = _number if cls is None else _share
+            put = exact if cls is None else _share
             periods = found[(key, y)].get("periods")
             at = [f"part {r['part']}" if periods is None else periods[r["part"] - 1]
                   for r in (low, high)]  # fmt: skip
@@ -955,8 +952,8 @@ def _from_table(h: Any, found: dict) -> list[dict[str, Any]]:
             _takeaway(
                 2, "structure", "ida", "survey",
                 f"In {len(far)} numbers a few far values move the mean: "
-                + _listed([f"{r['column']} {_number(r['mean'])} with them, "
-                           f"{_number(r['mean_without'])} without" for r in far], 4) + ".",
+                + _listed([f"{r['column']} {exact(r['mean'])} with them, "
+                           f"{exact(r['mean_without'])} without" for r in far], 4) + ".",
                 why="Report the median beside the mean for these.",
                 columns=[r["column"] for r in far], figure=_shown("outliers"), exact=True,
                 basis=[_among("outliers", None, "column", [r["column"] for r in far]),
@@ -1306,7 +1303,6 @@ def _use(h: Any) -> dict[str, Any]:
         "clean_check": {"said": _plain_clean(checked.get("label") or ""), "limitations": left}
         if checked
         else None,
-        "only_for_some_columns": ready.get("scoped") or [],
         "rules": h.document["constraints"],
         "limits": h.document["limitations"],
         "verified": (h.document["verification"] or {}).get("clean"),

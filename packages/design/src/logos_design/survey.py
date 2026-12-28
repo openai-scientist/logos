@@ -8,11 +8,9 @@ from __future__ import annotations
 from typing import Any
 
 from logos_design import own
-from logos_design.model import DataFacts, Decisions, Protocol
+from logos_design.model import DataFacts, Decisions
 
 METHODS = ("describe", "compare_groups")
-#: how the model of a weighted run says it was weighted (``sandbox/harness.py``)
-WEIGHTED = "each row weighted by "
 
 
 def drawing(data: DataFacts) -> dict[str, Any] | None:
@@ -71,17 +69,4 @@ def extra_weights(data: DataFacts) -> str | None:
     return (
         f"The data name {len(more)} weights; {more[0]} is used, and {', '.join(more[1:])} "
         "is not."
-    )
-
-
-def not_done(p: Protocol, method: str | None) -> str | None:
-    """Why a result cannot stand for its plan: the plan weighs the rows and this run did not."""
-    drawn = drawing(p.data)
-    if not drawn or not drawn["weight"] or not followed(p.question_type, p.decisions):
-        return None
-    if WEIGHTED in (method or ""):
-        return None
-    return (
-        f"The plan weighs each row by {drawn['weight']}, and this number was computed without "
-        "weights: run the analysis again to confirm it."
     )

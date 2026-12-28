@@ -2,7 +2,7 @@
 SandboxAgent on Docker with no network and no outcome column, every shell call is a Run, a row
 never leaves; without Docker the shell says so and the quality card shows it. A finding of the
 agent and a rejection need evidence on the data version; a rejection is kept at once and the
-researcher restores it. A question is framed (context, options, explanation); "I do not know" in
+researcher restores it. A question is framed (context, options); "I do not know" in
 the researcher's own words writes no record of its own: the agent applies its recommended option.
 A public dataset is taken in only once the researcher picked among same-named versions or tables."""
 
@@ -47,6 +47,7 @@ from tests.integration.workspace.helpers import (
 )
 
 PUBLIC_IP = "93.184.216.34"
+LISTED = {"status": 200, "data": [{"id": 222, "name": "Bank Marketing"}]}
 
 
 def ask(question: str, labels: list[str], kind: str = "fact", **more) -> dict:
@@ -54,12 +55,11 @@ def ask(question: str, labels: list[str], kind: str = "fact", **more) -> dict:
     return {
         "question": question,
         "kind": kind,
-        "context": {"seen": "the search and the package", "refs": []},
+        "context": {"seen": "the search and the package"},
         "options": [
             {"label": label, "consequence": f"{label} is used", "recommended": i == 0}
             for i, label in enumerate(labels)
         ],
-        "explanation": "only you know which one you meant",
         "scope": [],
         "blocks": [],
         **more,
@@ -115,6 +115,12 @@ def sent(model, call_id: str) -> str:
             if isinstance(item, dict) and item.get("call_id") == call_id and "output" in item:
                 return item["output"]
     raise AssertionError(f"the model never received {call_id}")
+
+
+def told(model, call_id: str) -> dict:
+    """What a tool answered, also where no data is read yet and it goes as one text."""
+    got = json.loads(sent(model, call_id))
+    return json.loads(got["result"]) if set(got) == {"result"} else got
 
 
 async def job(harness, client, base: str, answer) -> dict:
@@ -208,28 +214,10 @@ async def _read_a_column(harness, client, level):
     return w, column, ledger.json()["data"], finished
 
 
-async def test_data_agent_asks_to_hand_off_with_the_phase_tool_name(harness: Harness):
-    async with harness.client() as client:
-        w = await ready(harness, client, [])
-        await at_phase(harness, w.ws["id"], "handoff")
-        script(harness, w, [
-            [function_call("data_request_handoff", {"revision": 1, "summary": "Checked data."},
-                           call_id="handoff")],
-        ])  # fmt: skip
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        requests = [
-            row.payload
-            for row in await records(harness, w.ws["id"])
-            if row.kind == "approval.requested" and row.payload.get("call_id") == "handoff"
-        ]
-        assert [card["tool"] for card in requests] == ["data_request_handoff"]
-
-
-async def test_several_objects_are_read_in_one_call_and_each_findings_detail_comes_with_them(
+async def test_several_objects_are_read_in_one_call_and_the_findings_come_with_their_ids(
     harness: Harness,
 ):
-    """One step reads many objects, and the findings come with their columns, counts and
-    statistics: the agent does not spend a model call on each."""
+    """One step reads many objects and the list of findings: no model call for each."""
     async with harness.client() as client:
         w = await ready(harness, client, [])
         columns = [r.object_id for r in await records(harness, w.ws["id"])
@@ -245,8 +233,7 @@ async def test_several_objects_are_read_in_one_call_and_each_findings_detail_com
     assert sorted(many["objects"]) == sorted(columns)
     assert "not a kind" in many["refused"]["study_record"]
     found = json.loads(sent(w.s.model, "f"))
-    some = next(iter(found["detail"].values()))
-    assert some["columns"] and found["findings"]
+    assert found["findings"][0]["id"] and any(f["columns"] for f in found["findings"])
 
 
 async def test_an_internal_dataset_reaches_the_model_and_the_ledger_holds_each_result(
@@ -336,9 +323,7 @@ async def test_a_confidential_workspace_gives_the_agent_its_decisions_and_counts
     assert set(eda["layers"]) >= {"structure", "columns"}
 
 
-async def test_a_classification_rests_on_the_researchers_words_never_on_the_finding_alone(
-    harness: Harness,
-):
+async def test_a_classification_quotes_only_what_the_researcher_wrote(harness: Harness):
     # the person broke the line in the middle of the words the agent quotes
     said = "previous counts the earlier visits of the client; 0\nmeans none"
     async with harness.client() as client:
@@ -350,31 +335,24 @@ async def test_a_classification_rests_on_the_researchers_words_never_on_the_find
             if r.object_kind == "data.finding"
         )
 
-        def classify(call_id, status="signal", **cited):
-            item = {"finding_id": found, "status": status, "reason": "the researcher says so",
-                    "evidence_json": json.dumps([cited])}  # fmt: skip
-            return [function_call("data_classify_finding", {"items": [item]}, call_id=call_id)]
+        def classify(call_id, **cited):
+            item = {"finding_ids": [found], "status": "signal", "evidence": [cited],
+                    "reason": "the researcher says so"}  # fmt: skip
+            return [function_call("data_classify_findings", {"items": [item]}, call_id=call_id)]
 
         script(harness, w, [
             classify("wrong", ref="message", quote="previous is a typo"),
-            classify("unknown_alone", "unknown", ref=found),
-            classify("signal_alone", "signal", ref=found),
             classify("unasked", ref="answer:call-4", quote="0 means none"),
             classify("right", ref="message", quote="0 means none"),
             [assistant_message("classified")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"], text=said)
         rows = await records(harness, w.ws["id"])
-    wrong = json.loads(sent(w.s.model, "wrong"))
-    assert wrong["classified"]["n"] == 0 and "word for word" in wrong["why_refused"][0]
-    for call in ("unknown_alone", "signal_alone"):  # the finding is no evidence of itself
-        alone = json.loads(sent(w.s.model, call))
-        assert alone["classified"]["n"] == 0 and "looked at" in alone["why_refused"][0]
     # a refusal says which words were not found, and which answers there are
-    assert "previous is a typo" in wrong["why_refused"][0]
+    wrong = sent(w.s.model, "wrong")
+    assert "word for word" in wrong and "previous is a typo" in wrong
     assert "their answers here: none" in sent(w.s.model, "unasked")
-    right = json.loads(sent(w.s.model, "right"))
-    assert right["classified"]["n"] == 1
+    assert json.loads(sent(w.s.model, "right"))["classified"] == {found: "signal"}
     kept = [r.payload["data"] for r in rows if r.object_kind == "data.document"]
     assert any(d["source"] == "researcher_message" and said in d["text"] for d in kept)
 
@@ -388,9 +366,14 @@ async def test_a_meaning_the_researcher_wrote_in_a_message_is_a_sourced_meaning(
         await at_phase(harness, w.ws["id"], "understand")
 
         def meaning(call_id, quote):
-            item = {"column": "previous", "meaning": "earlier visits of the client",
-                    "role": "measure", "document": "message", "quote": quote}  # fmt: skip
-            return [function_call("data_propose_meaning", {"items": [item]}, call_id=call_id)]
+            item = {
+                "columns": ["previous"],
+                "meaning": "earlier visits of the client",
+                "role": "measure",
+                "evidence": [{"ref": "message", "quote": quote}],
+                "rests_on": "researcher",
+            }
+            return [function_call("data_describe_columns", {"items": [item]}, call_id=call_id)]
 
         script(harness, w, [
             meaning("unsaid", "previous is a typo"),
@@ -399,9 +382,8 @@ async def test_a_meaning_the_researcher_wrote_in_a_message_is_a_sourced_meaning(
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"], text=said)
         rows = await records(harness, w.ws["id"])
-    unsaid = json.loads(sent(w.s.model, "unsaid"))
-    assert unsaid["refused"]["n"] == 1 and "word for word" in unsaid["why_refused"][0]
-    assert json.loads(sent(w.s.model, "said"))["sourced"]["n"] == 1
+    assert "word for word" in sent(w.s.model, "unsaid")
+    assert json.loads(sent(w.s.model, "said"))["columns"]["previous"]["sourced"] is True
     kept = [r.payload["data"] for r in rows if r.object_kind == "data.document"]
     assert any(d["source"] == "researcher_message" and said in d["text"] for d in kept)
 
@@ -429,9 +411,14 @@ async def test_the_agent_cannot_quote_its_own_words_from_the_summary_of_a_turn_b
                 )  # fmt: skip
 
         def meaning(call_id, quote):
-            item = {"column": "previous", "meaning": "earlier visits of the client",
-                    "role": "measure", "document": "message", "quote": quote}  # fmt: skip
-            return [function_call("data_propose_meaning", {"items": [item]}, call_id=call_id)]
+            item = {
+                "columns": ["previous"],
+                "meaning": "earlier visits of the client",
+                "role": "measure",
+                "evidence": [{"ref": "message", "quote": quote}],
+                "rests_on": "researcher",
+            }
+            return [function_call("data_describe_columns", {"items": [item]}, call_id=call_id)]
 
         script(harness, w, [
             meaning("own", own),
@@ -442,9 +429,8 @@ async def test_the_agent_cannot_quote_its_own_words_from_the_summary_of_a_turn_b
         rows = await records(harness, w.ws["id"])
     started = [r.payload for r in rows if r.kind == "turn.started"][-1]
     assert own in started["text"] and started["said"] == said  # the brief held the agent's words
-    refused = json.loads(sent(w.s.model, "own"))
-    assert refused["refused"]["n"] == 1 and "word for word" in refused["why_refused"][0]
-    assert json.loads(sent(w.s.model, "said"))["sourced"]["n"] == 1
+    assert "word for word" in sent(w.s.model, "own")
+    assert json.loads(sent(w.s.model, "said"))["columns"]["previous"]["sourced"] is True
     kept = [r.payload["data"] for r in rows if r.object_kind == "data.document"]
     assert all(own not in d["text"] for d in kept if d["source"] == "researcher_message")
 
@@ -538,7 +524,7 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
         assert (rows["execution_status"], rows["output_status"]) == ("succeeded", "withheld")
         assert "output" not in rows
         # a look at the outcome before the seal is not refused: every row, recorded as a look
-        assert json.loads(sent(model, "early")) == {"loaded": {"n": 300}}
+        assert "300" in sent(model, "early")
 
         body = {"method": "tail_by_order", "fraction": 0.2}
         await job(harness, client, w.base, await client.post(f"{w.base}/seal", json=body,
@@ -631,42 +617,42 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
             harness,
             w,
             [
-                [function_call("data_add_finding", {"items": [{
+                [function_call("data_add_findings", {"items": [{
                     "name": "a", "kind": "post_event", "columns": ["age"], "evidence": [],
                     "reason": "none"}]}, call_id="bare")],
-                [function_call("data_add_finding", {"items": [{
+                [function_call("data_add_findings", {"items": [{
                     "name": "a", "kind": "post_event", "columns": ["age"], "evidence": [other],
                     "reason": "elsewhere"}]}, call_id="elsewhere")],
-                [function_call("data_add_finding", {"items": [{
+                [function_call("data_add_findings", {"items": [{
                     "name": "a", "kind": "post_event", "columns": ["age"], "evidence": [good],
                     "reason": "A share of 0.73."}]}, call_id="strange")],
-                [function_call("data_add_finding", {"items": [{
+                [function_call("data_add_findings", {"items": [{
                     "name": "a", "kind": "post_event", "columns": ["age"], "evidence": [good],
                     "reason": "A share of 0.41 over 300 rows."}]}, call_id="added")],
-                [function_call("data_reject_finding", {
-                    "finding_id": target["id"], "evidence": [], "reason": "no"},
-                    call_id="unbacked")],
-                [function_call("data_reject_finding", {
-                    "finding_id": target["id"], "evidence": [good],
-                    "reason": "Only 0.41 of rows, by the run."}, call_id="rejected")],
+                [function_call("data_classify_findings", {"items": [{
+                    "finding_ids": [target["id"]], "status": "false_alarm",
+                    "reason": "It is mistaken."}]}, call_id="itself")],
+                [function_call("data_classify_findings", {"items": [{
+                    "finding_ids": [target["id"]], "status": "false_alarm",
+                    "evidence": [{"ref": good}],
+                    "reason": "Only 0.41 of rows, by the run."}]}, call_id="rejected")],
                 [assistant_message("done")],
             ]
         )  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         model = w.s.model
         assert "needs evidence" in sent(model, "bare")
+        assert "itself mistaken" in sent(model, "itself")
         assert "another data version" in sent(model, "elsewhere")
-        assert json.loads(sent(model, "strange"))["added"] == {"n": 1}  # kept, with a warning
+        assert len(json.loads(sent(model, "strange"))["added"]) == 1  # kept, with a warning
         rows = await records(harness, w.ws["id"])
         (warning,) = objects_of(rows, "data.numberwarning")
         assert "0.73" in str(warning)
         runs = len(objects_of(rows, "data.run"))
         looks = len(objects_of(rows, "data.look"))
-        assert json.loads(sent(model, "added")) == {
-            "added": {"n": 1}, "runs": {"n": runs}, "looks": {"n": looks}
-        }  # fmt: skip
-        assert "needs evidence" in sent(model, "unbacked")
-        assert json.loads(sent(model, "rejected"))["rejected"] == {"n": 1}
+        ((mine,),) = [json.loads(sent(model, "added"))["added"]]
+        assert mine["kind"] == "post_event" and mine["columns"] == ["age"]
+        assert set(json.loads(sent(model, "rejected"))["classified"].values()) == {"false_alarm"}
         assert "approval.requested" not in kinds(rows)
 
         agent = (await client.get(f"{w.base}/findings?source=agent")).json()["data"]
@@ -713,7 +699,7 @@ async def test_a_framed_question_waits_and_not_knowing_writes_nothing_of_its_own
         rows = await records(harness, w.ws["id"])
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
         assert [o["label"] for o in asked["options"]] == ["yes", "no"]
-        assert asked["call_id"] == "q1" and asked["context"]["seen"] and asked["explanation"]
+        assert asked["call_id"] == "q1" and asked["context"]["seen"]
         assert "delegate" not in asked["responses"]
 
         url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
@@ -833,47 +819,15 @@ async def _raw_with_intake(harness, project_id: str) -> PlatformVersion:
     return raw
 
 
-async def test_the_choice_of_a_dataset_scores_each_criterion_and_waits(
-    harness: Harness, monkeypatch
-):
-    _openml(monkeypatch, [(61, 1), (62, 2)])
-    scores = {"openml:61": {"rows": 1, "licence": 1}, "openml:62": {"rows": 1, "licence": 0}}
-    steps = [
-        [function_call("data_search", {"name": "bank"}, call_id="s")],
-        [function_call("data_choose", {
-            "chosen": "openml:61", "criteria": ["rows", "licence"],
-            "scores_json": json.dumps(scores), "reason": "open licence"}, call_id="c")],
-        [assistant_message("chosen")],
-    ]  # fmt: skip
-    async with harness.client() as client:
-        w = await ready(harness, client, steps, data=False)
-        _network(harness, {})
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        found = json.loads(sent(w.s.model, "s"))["candidates"]
-        assert found["openml:61"] == {"n": 300, "count": 5, "label": "bank v1"}
-        rows = await records(harness, w.ws["id"])
-        (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
-        assert asked["tool"] == "data_choose"
-        url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
-        decision = {"call_id": "c", "approve": True}
-        done = await client.post(url, json={"decisions": [decision]}, headers=w.s.headers)
-        assert done.status_code == 202, done.text
-        await settle(harness)
-        (choice,) = objects_of(await records(harness, w.ws["id"]), "data.choice")
-        assert choice["chosen"] == "openml:61" and choice["scores"] == scores
-        assert [c["key"] for c in choice["candidates"]] == ["openml:61", "openml:62"]
-
-
-async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
+async def test_a_public_dataset_is_taken_in_once_the_researcher_chose_it(
     harness: Harness, monkeypatch
 ):
     _openml(monkeypatch, [(61, 1), (62, 2)])
     data = csv_bytes(table())
-    question = ask("Which version of bank?", ["openml:61", "openml:62"])
+    reason = "300 rows and an open licence"
     steps = [
-        [function_call("data_intake", {"key": "openml:61"}, call_id="early")],
-        [function_call("ask_researcher", question, call_id="which")],
-        [function_call("data_intake", {"key": "openml:61"}, call_id="taken")],
+        [function_call("data_search", {"name": "bank"}, call_id="s")],
+        [function_call("data_take_in", {"key": "openml:61", "reason": reason}, call_id="c")],
         [assistant_message("taken in")],
     ]
     async with harness.client() as client:
@@ -881,20 +835,29 @@ async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
         csv_url = "https://www.openml.org/data/get_csv/1061"
         _network(harness, {csv_url: httpx.Response(200, content=data)})
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        assert "ask the researcher which one" in sent(w.s.model, "early")
+        found = told(w.s.model, "s")["candidates"]
+        assert [(c["key"], c["rows"]) for c in found] == [("openml:61", 300), ("openml:62", 300)]
+        (asked,) = [r.payload for r in await records(harness, w.ws["id"])
+                    if r.kind == "approval.requested"]  # fmt: skip
+        # the card names every candidate and what agreeing does; nothing is downloaded before it
+        asks = " ".join(asked["preview"]["asks"])
+        assert "openml:61" in asks and "openml:62" in asks
+        assert "downloaded into the project" in asked["preview"]["agreeing"]
         assert await _datasets(harness, w.s.project["id"]) == []
         url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
-        decision = {"call_id": "which", "approve": True, "answer": "openml:61"}
+        decision = {"call_id": "c", "approve": True}
         done = await client.post(url, json={"decisions": [decision]}, headers=w.s.headers)
         assert done.status_code == 202, done.text
         await settle(harness)
         await jobs_of(harness.app.state).settle()
-        taken = json.loads(sent(w.s.model, "taken"))
-        assert taken["taken_in"] == {"n": 1} and taken["rows"] == {"n": 300}
+        (choice,) = objects_of(await records(harness, w.ws["id"]), "data.choice")
+        assert choice["chosen"] == "openml:61" and choice["reason"] == reason
+        assert [c["key"] for c in choice["candidates"]] == ["openml:61", "openml:62"]
+        assert told(w.s.model, "c")["rows"] == 300
         version = await _raw_with_intake(harness, w.s.project["id"])
         details = version.source_details
         assert version.source_type == "public"
-        assert details["file_url"] == "https://www.openml.org/data/get_csv/1061"
+        assert details["file_url"] == csv_url
         assert details["license"] == "CC0" and details["fetched_at"].endswith("Z")
         assert details["sha256"] == hashlib.sha256(data).hexdigest()
 
@@ -904,9 +867,11 @@ async def test_data_taken_in_later_is_what_an_opened_workspace_reads(harness: Ha
     every tool reads, and the step made for the table before is not run on them."""
     _openml(monkeypatch, [(61, 1)])
     steps = [
-        [function_call("data_intake", {"key": "openml:61"}, call_id="taken")],
+        [function_call("data_search", {"name": "bank"}, call_id="s")],
+        [function_call("data_take_in", {"key": "openml:61", "reason": "larger"},
+                       call_id="taken")],
         [assistant_message("taken in")],
-    ]
+    ]  # fmt: skip
     async with harness.client() as client:
         w = await ready(harness, client, steps, data=False)
         up = await upload_dataset(
@@ -933,9 +898,12 @@ async def test_data_taken_in_later_is_what_an_opened_workspace_reads(harness: Ha
         csv_url = "https://www.openml.org/data/get_csv/1061"
         _network(harness, {csv_url: httpx.Response(200, content=csv_bytes(table(400)))})
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await client.post(
+            f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals",
+            json={"decisions": [{"call_id": "taken", "approve": True}]}, headers=w.s.headers,
+        )  # fmt: skip
         await settle(harness)
-        taken = json.loads(sent(w.s.model, "taken"))
-        assert taken["taken_in"] == {"n": 1} and taken["rows"] == {"n": 400}
+        assert told(w.s.model, "taken")["rows"] == 400
         read = await jobs_of(harness.app.state).run(
             harness.app.state, UUID(w.ws["id"]), lambda r: service.cleaning(r).version.rows,
             Actor("system", None, None),
@@ -956,7 +924,9 @@ async def test_data_taken_in_later_is_what_an_opened_workspace_reads(harness: Ha
     assert recipes[-2]["steps"] and recipes[-2]["opened_from_version_id"] == first
 
 
-async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: Harness):
+async def test_a_package_of_two_tables_names_them_before_the_researcher_sees_a_card(
+    harness: Harness,
+):
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as z:
         z.writestr("bank/bank.csv", csv_bytes(table()))
@@ -969,11 +939,11 @@ async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: 
                  "variables": [{"name": "y", "role": "Target", "type": "Binary"}]},
     }  # fmt: skip
     page = b"<html><body><h1>Bank Marketing</h1><p>pdays: -1 means not contacted</p></body></html>"
-    question = ask("Which table?", ["bank/bank.csv", "bank/bank-full.csv"])
+    take = {"key": "uci:222", "reason": "the campaign the question is about"}
     steps = [
-        [function_call("data_intake", {"key": "uci:222", "table": "bank/bank.csv"}, call_id="e")],
-        [function_call("ask_researcher", question, call_id="which")],
-        [function_call("data_intake", {"key": "uci:222", "table": "bank/bank.csv"}, call_id="t")],
+        [function_call("data_search", {"name": "bank"}, call_id="s")],
+        [function_call("data_take_in", take, call_id="e")],
+        [function_call("data_take_in", {**take, "table": "bank/bank.csv"}, call_id="t")],
         [assistant_message("taken in")],
     ]
     async with harness.client() as client:
@@ -981,6 +951,7 @@ async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: 
         _network(
             harness,
             {
+                "https://archive.ics.uci.edu/api/datasets/list": httpx.Response(200, json=LISTED),
                 "https://archive.ics.uci.edu/api/dataset?": httpx.Response(200, json=meta),
                 "https://archive.ics.uci.edu/static/": httpx.Response(
                     200, content=archive.getvalue()
@@ -989,13 +960,13 @@ async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: 
             },
         )  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        assert "several tables" in sent(w.s.model, "e")
+        assert "bank/bank-full.csv, bank/bank.csv" in sent(w.s.model, "e")
         url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
-        decision = {"call_id": "which", "approve": True, "answer": "bank/bank.csv"}
+        decision = {"call_id": "t", "approve": True}
         await client.post(url, json={"decisions": [decision]}, headers=w.s.headers)
         await settle(harness)
         await jobs_of(harness.app.state).settle()
-        assert json.loads(sent(w.s.model, "t"))["rows"] == {"n": 300}
+        assert told(w.s.model, "t")["rows"] == 300
         version = await _raw_with_intake(harness, w.s.project["id"])
         assert version.source_details["table"] == "bank/bank.csv"
         assert version.source_details["license"] == "CC BY 4.0"

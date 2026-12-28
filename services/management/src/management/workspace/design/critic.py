@@ -9,9 +9,8 @@ checklist L1 to L3 and each deviation from the standard, and notes each problem 
 ``design_critique_note``. It changes nothing: each note waits for the researcher, who fixes it at
 its step or accepts it as a limit with a reason. A note is blocking only when it names a rule of
 level 1 (the rules code enforces and no deviation may change) that code's own check of the Protocol
-does not show holding (``holds``): the critic finds what to look at, code decides what stops. A
-note on a rule code saw holding waits for the researcher like any other. A number the Protocol does
-not hold is flagged, not trusted.
+found broken (``fails``): the critic finds what to look at, code decides what stops. Any other note
+waits for the researcher. A number the Protocol does not hold is flagged, not trusted.
 
 With no critic model, or the assistant's own, nothing runs and the design carries "not reviewed
 independently", as the data stage's verification does. The run is traced in the design
@@ -21,13 +20,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from logos_agent import CellDisclosure, Refused, Result, Role, Runtime, tool
 from logos_data import review as shared
+from logos_dataset.numbers import known, unknown
 from logos_design import own
+from logos_design.decide import HELD_EQUAL
 from logos_design.model import Protocol
 from pydantic import Field
 from sqlalchemy import select
@@ -47,7 +47,7 @@ from management.workspace.turns import (
 #: a review of the plan that ended in an error
 FAILED = "design.critique_failed"
 
-#: The level 1 rules a note may name to block a submission.
+#: The level 1 rules a note may name: it blocks a submission only where code's own check failed.
 LEVEL_ONE = {
     "time_order": "Data in time order is split by time.",
     "units_whole": "A unit with several rows stays on one side of every split.",
@@ -67,43 +67,36 @@ CHECKED_BY = {
 }
 
 
-_NUMBER = re.compile(r"(?<![\w.])-?\d+(?:[.,]\d+)?")
-
-
-def numbers(text: str) -> set[str]:
-    """The numbers a text states, each in one form."""
-    return {n.replace(",", ".").rstrip("0").rstrip(".") or "0" for n in _NUMBER.findall(text)}
-
-
-def holds(protocol: Protocol, rule: str) -> bool:
-    """Whether code's own check shows ``rule`` holding in ``protocol``: its leakage items of the
-    dry run passed (or do not apply: the data stage declared nothing they read), the matrix has
-    a baseline, the decision rule is written in the Protocol, which is locked before any run."""
+def fails(protocol: Protocol, rule: str) -> bool:
+    """Whether code's own check found ``rule`` broken in ``protocol``: a leakage item of the dry
+    run failed, the matrix lacks a baseline, or no decision rule is written. What is not checked
+    yet has not failed: the dry run checks it, and a failure there stops the plan by itself."""
     if rule == "baseline":
-        if protocol.question_type not in NEEDS_BASELINE:
-            return True  # a comparison of groups is read against its own second group
-        return any(c.role == "baseline" for c in protocol.matrix)
+        # a comparison of groups is read against its own second group
+        return protocol.question_type in NEEDS_BASELINE and not any(
+            c.role == "baseline" for c in protocol.matrix
+        )
     if rule == "rule_before_results":
-        return bool(protocol.analysis.rule.text.strip())
-    found = {x.code: x.status for x in (protocol.dry_run.leakage if protocol.dry_run else [])}
-    return all(found.get(c) in ("pass", "not_applicable") for c in CHECKED_BY[rule])
+        return not protocol.analysis.rule.text.strip()
+    found = protocol.dry_run.leakage if protocol.dry_run else []
+    return any(x.code in CHECKED_BY[rule] and x.status == "fail" for x in found)
 
 
 def code_saw(protocol: Protocol, rule: str) -> str:
     """What code's own check found of ``rule``, said beside a note on it: the reader weighs the
     critic's doubt against it."""
-    items = {x.code: x for x in (protocol.dry_run.leakage if protocol.dry_run else [])}
-    said = [f"{c} {items[c].status}: {items[c].detail}" for c in CHECKED_BY.get(rule, ())
-            if c in items]  # fmt: skip
-    return "; ".join(said)
+    codes, dry = CHECKED_BY.get(rule, ()), protocol.dry_run
+    if codes and dry is None:
+        return "not run yet; the dry run does it"
+    return "; ".join(f"{x.code} {x.status}: {x.detail}" for x in (dry.leakage if dry else [])
+                     if x.code in codes)  # fmt: skip
 
 
-#: 45 of the 82 notes of a live design were on wording no tool of the study can edit
 BY_THE_PLATFORM = (
     "The researcher and the assistant write only `decisions`, `statement`, the reasons in "
     "`deviations` and the `why` of a choice they set. Every other text, name and table is written "
-    "by the platform from those: nobody here can reword it. So note no wording; when what the "
-    "plan would do is wrong, note that and name the decision that mends it. "
+    "by the platform from those: nobody here can reword it. Wording that would mislead a reader "
+    "is a 'limit'; when what the plan would do is wrong, name the decision that mends it. "
 )
 
 INSTRUCTIONS = (
@@ -122,12 +115,7 @@ INSTRUCTIONS = (
     "level_one "
     "only when it breaks one of these rules: "
     + "; ".join(f"{k}: {v}" for k, v in LEVEL_ONE.items())
-    # a live plan dropped illness severity from its main number on "exclude any not known before"
-    + ". Weigh both sides of a comparison of groups nobody drew: leaving out a column that says "
-    "why a case was chosen bends the answer for certain, while one noted at about the same time "
-    "bends it only if the choice had already moved it. So for doubt about its hour ask for the "
-    "limitation and the comparison without it beside, never for its removal; what is known to "
-    "come later, or from the choice itself, does go. "
+    + f". In a comparison of groups nobody drew: {HELD_EQUAL} "
     + BY_THE_PLATFORM
     + "Write no number the Protocol does not hold. Do not restate what passes. When you have "
     "noted every problem, answer with one short sentence."
@@ -199,7 +187,7 @@ async def gave_up(
     return f"it was started {failures} times and failed each time: {why}"
 
 
-def _note_tool(protocol: Protocol, known: set[str], notes: list[dict[str, Any]], prefix: str):
+def _note_tool(protocol: Protocol, held: list[float], notes: list[dict[str, Any]], prefix: str):
     """``design_critique_note``: what the critic notes goes to ``notes``, ids from ``prefix``."""
 
     @tool(
@@ -224,18 +212,18 @@ def _note_tool(protocol: Protocol, known: set[str], notes: list[dict[str, Any]],
             raise Refused("verdict is 'fix' or 'limit'")
         if level_one is not None and level_one not in LEVEL_ONE:
             raise Refused("level_one is one of: " + ", ".join(LEVEL_ONE))
-        unsourced = sorted(numbers(text) - known)
-        saw = code_saw(protocol, level_one) if level_one and holds(protocol, level_one) else ""
+        unsourced = list(dict.fromkeys(unknown(text, held)))
+        saw = code_saw(protocol, level_one) if level_one else ""
         notes.append(
             {
                 "id": f"{prefix}{len(notes) + 1}",
                 "source": "critic",
                 "ref": ref.strip()[:80] or "Critic",
-                "text": text.strip()[:1200]
+                "text": text.strip()
                 + (f" (numbers not in the Protocol: {', '.join(unsourced)})" if unsourced else "")
                 + (f" (Code's own check: {saw}.)" if saw else ""),
                 "verdict": verdict,
-                "blocking": level_one is not None and not holds(protocol, level_one),
+                "blocking": level_one is not None and fails(protocol, level_one),
             }
         )
         return Result({"noted": {"n": len(notes)}})
@@ -273,7 +261,7 @@ async def run_critic(
     reviewed = await guidance.for_review(context, workspace, "critic", INSTRUCTIONS)
     runtime = Runtime(
         model=critic,
-        tools=[_note_tool(protocol, numbers(text), notes, "critic:")],
+        tools=[_note_tool(protocol, known(text), notes, "critic:")],
         instructions=reviewed.instructions,
         record=StudyRecordPort(context),
         budget=budget_of(context),
@@ -292,7 +280,7 @@ async def run_critic(
         "items": notes,
         "independent": True,
         "model": name,
-        "text": (out.output or "")[:2000] if out is not None else "",
+        "text": (out.output or "") if out is not None else "",
         "design_id": design_id,
         "read": read,
         "skills": {"critic": reviewed.skills},
@@ -363,7 +351,7 @@ async def verify_fixes(
         pointing at the part of the Protocol."""
         if item_id not in wanted:
             raise Refused("check one of: " + ", ".join(sorted(wanted)))
-        checks[item_id] = {"resolved": bool(resolved), "why": because.strip()[:600]}
+        checks[item_id] = {"resolved": bool(resolved), "why": because.strip()}
         return Result({"checked": {"n": len(checks)}})
 
     context = WorkspaceContext(
@@ -385,7 +373,7 @@ async def verify_fixes(
             else "The earlier review kept no copy of the plan it read: read the main part whole."
         )  # fmt: skip
         body = f"{differs}\n\n{body}"
-        tools.append(_note_tool(protocol, numbers(body), notes, f"critic:{uuid4().hex[:12]}:"))
+        tools.append(_note_tool(protocol, known(body), notes, f"critic:{uuid4().hex[:12]}:"))
     reviewed = await guidance.for_review(
         context, workspace, "critic",
         FIX_INSTRUCTIONS + (NOTHING_NEW if change is None else CHANGED),

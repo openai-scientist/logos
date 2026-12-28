@@ -21,9 +21,12 @@ from logos_data.objects import Look, PhaseEntered, PhaseSummary, Stored
 from logos_data.product import ProductDraft, sha256
 from logos_data.record import MemoryRecord
 from logos_question import data_view, feasibility
-from logos_question.framing import HYPOTHESIS_WITHDRAWN
+from logos_question.handoff import REQUEST_BACK
 from logos_question.objects import (
     Appraisal,
+    CausalSketch,
+    Challenge,
+    ChallengeCheck,
     DataHandoffRef,
     Decision,
     EvidenceComparison,
@@ -33,6 +36,7 @@ from logos_question.objects import (
     Gap,
     Handed,
     Hypothesis,
+    HypothesisCandidate,
     Protocol,
     Purpose,
     Question,
@@ -43,7 +47,6 @@ from logos_question.objects import (
     StudyGroup,
 )
 from logos_question.phases import PLAN, handed_of, publication_basis
-from logos_question.rules import QUESTION_WITHDRAWN
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,35 +78,28 @@ def object_kind(item: Stored) -> str:
     return KIND_PREFIX + type(item).__name__.lower()
 
 
-#: What a new data version leaves as it was: what the literature says and what the answer is for.
+#: What goes on through a new data version: the person's work. What was computed on the data before
+#: stays behind, so a claim resting on it is named by ``grounded``; so does the review, which read
+#: that data: this version gets its own.
+WORK = (
+    CausalSketch, Challenge, ChallengeCheck, Decision, Hypothesis, HypothesisCandidate, Look,
+    Purpose, Question,
+)  # fmt: skip
+#: What goes on with it, unless the new Run chose its own sources.
 LITERATURE = (
     Appraisal, EvidenceComparison, EvidenceFinding, ExtractionLimit, FullText, Gap, Protocol,
     ScreeningDecision, SearchRun, SourceCard, StudyGroup,
 )  # fmt: skip
 
 
-def _carried(rows, selected_only: bool) -> tuple[list[StudyRecord], list[dict[str, str]]]:
-    """Of the work before a new Data link: the rows that go on as they are, and the questions and
-    hypotheses that rest on the data before, to be looked at again (the latest of each, but one
-    taken back). A person who chose only selected sources for the new Run gets no earlier paper in
-    it. The looks at the outcome go on always: a hypothesis written again after them was not
-    written before them."""
-    kept: list[StudyRecord] = []
-    again: dict[str, dict[str, str]] = {}
-    for row in rows:
-        if CORE not in (row.payload or {}):
-            continue
-        item = parse(row.payload[CORE])
-        if isinstance(item, Purpose | Look) or (isinstance(item, LITERATURE) and not selected_only):
-            kept.append(row)
-        elif isinstance(item, Question | Hypothesis):
-            for old in item.based_on:
-                again.pop(old, None)
-            text = item.text if isinstance(item, Question) else item.statement
-            again[item.id] = {"id": item.id, "kind": type(item).__name__.lower(), "text": text}
-        elif isinstance(item, Decision) and item.stop in (QUESTION_WITHDRAWN, HYPOTHESIS_WITHDRAWN):
-            again.pop(item.subject, None)
-    return kept, list(again.values())
+def _carried(rows, selected_only: bool) -> list[StudyRecord]:
+    """The rows of the work before a new Data link that go on in its Run. A request to the data
+    stage, and the order of the rows a person verified, are of the version before."""
+    kinds_ = WORK if selected_only else (*WORK, *LITERATURE)
+    held = ((r, parse(r.payload[CORE])) for r in rows if CORE in (r.payload or {}))
+    return [r for r, item in held
+            if isinstance(item, kinds_)
+            and getattr(item, "stop", "") not in (REQUEST_BACK, data_view.ROW_ORDER)]  # fmt: skip
 
 
 class QuestionRecord(MemoryRecord):
@@ -117,8 +113,6 @@ class QuestionRecord(MemoryRecord):
     pin_status: str = "na"
     pin_reason: str | None = None
     run_id: str | None = None
-    #: the questions and hypotheses made on the data before this Run's (``_carried``)
-    look_again: list[dict[str, str]] = []
 
     def __init__(
         self,
@@ -324,7 +318,6 @@ async def load(
         if pin_reason and not (withdrawn and made is not None):
             data = None
     facts, pinned = (None, False) if data is None else await package_facts(db, workspace, data)
-    again: list[dict[str, str]] = []
     if run is not None:
         before = []
         if run.carries_after is not None:
@@ -334,7 +327,7 @@ async def load(
                 .order_by(StudyRecord.seq.asc())
             )
             sources = run.data["question_intake"]["public_sources"]
-            before, again = _carried(earlier, sources == "selected_only")
+            before = _carried(earlier, sources == "selected_only")
         scoped = before + list(
             await db.scalars(
                 core_events(workspace.id, KIND_PREFIX)
@@ -348,7 +341,6 @@ async def load(
         own = await replay(db, workspace.id, KIND_PREFIX)
     record = QuestionRecord(own, data, facts, pinned, await record_head(db, workspace.id))
     record.run_id = run.id if run else None
-    record.look_again = again
     record.object_ids = {
         parse(row.payload[CORE]).id: row.object_id
         for row in scoped

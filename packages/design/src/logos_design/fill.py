@@ -590,8 +590,8 @@ def _precision(
             )
         else:
             return None
-        found = precision.judged(hw, d.sesoi, LAKENS_RESOURCES)
-        # said of itself, or every review of a live plan said it again
+        found = precision.expected(hw, d.sesoi, LAKENS_RESOURCES)
+        # said with it, or every review of a live plan said it again
         note = f"{found.note} {precision.PLANNING_FIGURE}"
         if agg.icc and agg.units and agg.design_effect > 1:
             rows = agg.n_a + agg.n_b
@@ -604,7 +604,7 @@ def _precision(
             hw = precision.mean(agg.sd, agg.n, agg.design_effect, z)
         else:
             return None
-        return precision.judged(hw, d.target, LAKENS_ACCURACY)
+        return precision.expected(hw, d.target, LAKENS_ACCURACY)
     return None
 
 
@@ -765,23 +765,18 @@ def fill(
                 field="level",
                 message="An exploration or a clustering stays an exploration until it is "
                 "repeated on other data.",
-            )
-        )
-        level = "exploration"
-    if data.rows < s.defaults["min_rows"]:
-        problems.append(
-            Problem(
-                code="TOO_FEW_ROWS",
-                field="level",
-                message=f"Only {data.rows} rows: below {s.defaults['min_rows']}, a design is an "
-                "exploration only.",
                 blocking=False,
             )
         )
         level = "exploration"
     if level == "confirmation" and ceil.level == "exploration":
         problems.append(
-            Problem(code="LEVEL_ABOVE_CEILING", field="level", message=" ".join(ceil.reasons))
+            Problem(
+                code="LEVEL_ABOVE_CEILING",
+                field="level",
+                message=" ".join(ceil.reasons),
+                blocking=False,
+            )
         )
         level = "exploration"
     if level == "exploration":
@@ -791,10 +786,13 @@ def fill(
         level_asked, level_by = level_asked or decisions.level, "platform"
 
     derived = decide.roles(decisions) if qtype == "compare_groups" else {}
-    adjust_for = [c for c, r in derived.items() if r == "confounder"]
+    adjust_for = decide.held(decisions) if qtype == "compare_groups" else []
     unclear = [c for c, r in derived.items() if r == "unclear"]
     if unclear:
-        limits.append(f"Unclear variables left out of the main analysis: {', '.join(unclear)}.")
+        limits.append(
+            f"Held equal, though the groups may have changed them: {', '.join(unclear)}. If they "
+            "did, the main number misses the part of the difference that goes through them."
+        )
     if decisions.sesoi_unknown:
         limits.append("No smallest difference that matters: the result gives an interval only.")
     features, left_out = predictors(question, data, decisions)
@@ -836,8 +834,6 @@ def fill(
         multiplicity = "benjamini_hochberg"
     test = _test(question, validation)
     sensitivity = s.sensitivity(qtype, level)
-    if qtype == "compare_groups" and not unclear and "with_unclear_variables" in sensitivity:
-        sensitivity.remove("with_unclear_variables")
     drawn = survey.drawing(data) if survey.followed(qtype, decisions) else None
     if qtype == "describe" and not (drawn or {}).get("weight") and "unweighted" in sensitivity:
         sensitivity.remove("unweighted")
@@ -988,7 +984,6 @@ def fill(
         shape=_shape(aggregates, data, adjust_for, validation),
     )
     found, found_diagnosis, told = _rehearsed(qtype, decisions, dry, rules_of, found, counted, s)
-    problems += _too_low(found, found_diagnosis, s)
     rivals_found, rival_forks = parts.rivals(
         question,
         data,
@@ -1004,6 +999,8 @@ def fill(
     dag_found = parts.dag_check(
         question, decisions, decisions.outcome or data.outcome, adjust_for, data
     )
+    if dag_found is not None:
+        limits += dag_found.warnings
     if dag_found is not None and not dag_found.valid:
         problems.append(
             Problem(
@@ -1026,13 +1023,14 @@ def fill(
 
     all_forks = (
         parts.forks(
-            analysis.sensitivity, data, decisions, used, s,
+            analysis.sensitivity, data, decisions, s,
             adjust_for if question.question_type == "compare_groups" else (),
             own_estimator=own.estimator(decisions) is not None
             and (qtype != "compare_groups" or bool(decisions.exposed)),
             beside=own.beside(decisions),
             main=adjust_for if qtype == "compare_groups" else features,
             left_out=left_out,
+            in_doubt=unclear,
         )
         + rival_forks
     )  # fmt: skip
@@ -1163,9 +1161,12 @@ def _rehearsed(
     method that will answer once the dry run rehearsed it (its own half-width, not the one of the
     counts), and the limits that gives. A method that misses more than it should is a limitation of
     the plan, never a stop."""
-    if dry is None or dry.status != "passed" or qtype not in ("compare_groups", "describe"):
+    if dry is None or dry.status != "passed":
         return found, power, []
-    limits = [f.message for f in dry.problems if f.code == "MAIN_NOT_COMPUTED"]
+    told = ("MAIN_NOT_COMPUTED", "SHUFFLED_OUTCOME_SCORES")
+    limits = [f.message for f in dry.problems if f.code in told]
+    if qtype not in ("compare_groups", "describe"):
+        return found, power, limits
     main = "own" if own.estimator(d) is not None else "platform"
     seen = dry.calibration.get(main) or {}
     half = check.half_width(seen)
@@ -1188,49 +1189,19 @@ def _rehearsed(
         )
         note, limits = f"{note} {said}", [*limits, said]
     if qtype == "describe":
-        judged = precision.judged(half, d.target, LAKENS_ACCURACY)
+        expected = precision.expected(half, d.target, LAKENS_ACCURACY)
         power = Diagnosis(
-            method="analytic", se=round(half / float(s.defaults["z"]), 6), adequate=judged.enough,
+            method="analytic", se=round(half / float(s.defaults["z"]), 6),
             inputs={**counts, "half_width": half, "target": d.target}, note=note,
         )  # fmt: skip
     else:
-        judged = precision.judged(half, d.sesoi, LAKENS_RESOURCES)
+        expected = precision.expected(half, d.sesoi, LAKENS_RESOURCES)
         if power.method != "simulated" or main == "own":
             inputs = {**counts, "half_width": half, "rehearsed_rows": rows}
             power = diagnose.analytic(
                 half, z=float(s.defaults["z"]), sesoi=d.sesoi, inputs=inputs, **rules_of
             ).model_copy(update={"note": note})
-    return judged.model_copy(update={"note": f"{judged.note} {note}"}), power, limits
-
-
-def _too_low(found: Precision | None, power: Diagnosis | None, s: Standard) -> list[Problem]:
-    """What a plan that can tell too little is told, never stopped by."""
-    problems = []
-    if found is not None and found.enough is False:
-        problems.append(
-            Problem(
-                code="PRECISION_TOO_LOW",
-                field="precision",
-                message=found.note
-                + " Choose: move to exploration, compare fewer arms, or ask for more data.",
-                blocking=False,
-            )
-        )
-    # a description has no power: its precision says it all
-    if power is not None and power.adequate is False and power.power_at_sesoi is not None:
-        problems.append(
-            Problem(
-                code="POWER_TOO_LOW",
-                field="diagnosis",
-                message="Power at the smallest difference is "
-                f"{power.power_at_sesoi:.0%}, below "
-                f"{s.data['diagnosis']['power_target']:.0%}: a 'no difference' result "
-                "would mean little. Keep it and state the low power as a limit, move to "
-                "exploration, compare fewer arms, or ask for more data.",
-                blocking=False,
-            )
-        )
-    return problems
+    return expected.model_copy(update={"note": f"{expected.note} {note}"}), power, limits
 
 
 def _power_rules(analysis: Analysis, family: FamilyPlan | None, s: Standard) -> dict[str, Any]:
@@ -1271,7 +1242,6 @@ def _diagnosis(
         return Diagnosis(
             method="analytic",
             se=round(found.half_width / float(s.defaults["z"]), 6),
-            adequate=found.enough,
             inputs={"half_width": found.half_width, "target": d.target, **(counts or {})},
             note=found.note,
         )
@@ -1346,15 +1316,6 @@ def _science(
         question, d, uses, agg.missing if agg else None, s, agg.complete if agg else None
     )
     found_balance = science.balance(question, adjust_for, agg.balance if agg else None, s)
-    if found_balance is not None and found_balance.verdict == "severe":
-        problems.append(
-            Problem(
-                code="GROUPS_UNBALANCED",
-                field="balance",
-                message=found_balance.text,
-                blocking=False,
-            )
-        )
     sd = agg.sd if agg else None
     baseline = agg.p_a if agg else None
     e_plan = science.e_value_plan(

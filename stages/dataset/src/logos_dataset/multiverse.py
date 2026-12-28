@@ -276,7 +276,7 @@ def treatment_options(
     its spellings that differ only by case or spaces mapped to the common one, each with its effect
     on the exploration rows (rows and cells changed, the finding's columns before and after).
     The outcome is never read. A kind with no standard treatment has only "keep": a step for it
-    is written as code (``data_propose_code_step``)."""
+    is written as code."""
     findings = {i: cleaning.finding(i) for i in finding_ids}  # an unknown id is refused first
     # the rows every option starts from are built once, whatever the number of findings
     base = cleaning.exploration(

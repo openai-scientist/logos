@@ -11,9 +11,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_design import own
-from logos_design.critique import CHANGED_AFTER, UNFIXED
+from logos_design.critique import CHANGED_AFTER, REVIEWER, WAITING
 from logos_design.export import _grid, _pairs, _plain, _section
 from logos_design.model import Protocol, RivalCheck
+from logos_design.parts import drawn
 from logos_design.standard import standard_of
 
 _LABELS = {
@@ -30,6 +31,8 @@ _LABELS = {
     "own_methods": "Method written for this study",
     "assignment": "How rows came to be in their group",
     "intercurrent": "Events that change the outcome's meaning",
+    "diagram": "What causes what",
+    "prior_evidence": "What published studies found",
     "rival_checks": "How other explanations are checked",
     "population": "Who the result speaks for",
     "outcome": "What is looked at",
@@ -175,7 +178,9 @@ def _details(p: Protocol) -> list[tuple[str, str, str, list[str]]]:
     limits += [
         x
         for x in p.limits
-        if x.startswith((UNFIXED, CHANGED_AFTER)) and not any(r in x for r in remarks)
+        # the first is how a plan locked before said it
+        if x.startswith(("Known weakness:", REVIEWER, CHANGED_AFTER, WAITING))
+        and not any(r in x for r in remarks)
     ]
     return [
         ("rivals", "Other explanations the result cannot rule out",
@@ -208,10 +213,11 @@ def _asked_of(kind: str) -> str:
     return _ASKED_OF.get(kind, f"On the {_plain(kind)}")
 
 
-def _unsure(p: Protocol) -> list[str]:
+def _unsure(p: Protocol, alone: Sequence[str]) -> list[str]:
     """What the person should know before they approve, what changes the question first."""
     d = p.decisions
-    found = [
+    found = [x for x in p.limits if x.startswith(own.MIXED_UP)]
+    found += [
         f"{_asked_of(r.kind)}, the question asked for “{_PLAIN.get(r.asked, r.asked)}”; the plan "
         f"has “{_PLAIN.get(r.plan or '', r.plan) or 'nothing'}” instead."
         for r in p.received
@@ -228,29 +234,33 @@ def _unsure(p: Protocol) -> list[str]:
             "No smallest difference that matters is set: the result can say how large the "
             "difference is, not whether it is worth acting on."
         )
-    unknown = [
-        v.column
-        for v in d.variables
-        if v.before == "unknown" or v.changed_by_exposure in ("maybe", "unknown")
-    ]
-    if unknown:
+    if unknown := [c for c, role in p.roles.items() if role == "unclear"]:
         found.append(
-            "Nobody could say whether the groups could have changed these columns: "
-            f"{', '.join(unknown)}. If you know, say so before you lock."
+            "Nobody could say whether the groups could have changed these columns, which are held "
+            f"equal: {', '.join(unknown)}. If you know, say so before you lock."
         )
     power = p.diagnosis
-    if power is not None and power.adequate is False:
-        chance = power.power_at_sesoi
+    if power is not None and power.power_at_sesoi is not None:
+        low = power.power_at_sesoi_low
         found.append(
-            "There may be too few rows to see the smallest difference that matters"
-            + (f": the chance is about {chance:.0%}." if chance is not None else ".")
+            "The chance that these rows show the smallest difference that matters, if it is there, "
+            f"is about {power.power_at_sesoi:.0%}"
+            + (f" ({low:.0%} if the sealed rows are noisier)." if low is not None else ".")
+        )
+    if p.precision is not None and p.precision.half_width is not None:
+        size = f"; the smallest difference that matters is {d.sesoi:g}" if d.sesoi else ""
+        size = f"; the plan aims at {d.target:g}" if d.target else size
+        found.append(
+            f"The range around the answer is expected to reach about {p.precision.half_width:.2g} "
+            f"to each side{size}."
         )
     found += [line.format(n=len(items)) for _, _, line, items in _details(p) if items]
     if power is not None and power.method == "pending":
         found.append("How likely these rows are to show a real difference is not worked out yet.")
     if d.known_before:
+        by = "The assistant recorded" if "known_before" in alone else "Recorded"
         found.append(
-            f"Recorded as what you knew before this plan: “{d.known_before}” Correct it if it is "
+            f"{by} as what you knew before this plan: “{d.known_before}” Correct it if it is "
             "not so."
         )
     return found
@@ -279,7 +289,9 @@ def brief(
         does.append(("Looks at", str(d.outcome or p.data.outcome)))
     if d.sesoi is not None:
         source = "; ".join(x for x in (size_from, d.sesoi_source) if x)
-        size = f"{d.sesoi:g} ({source})" if source else f"{d.sesoi:g}"
+        asked = (p.question.hypothesis or {}).get("asked") or {}
+        unit = asked.get("sesoi_unit") if asked.get("sesoi") == d.sesoi else None
+        size = f"{d.sesoi:g}" + (f" {unit}" if unit else "") + (f" ({source})" if source else "")
         does.append(("Smallest difference that matters", size))
     if p.estimand is not None:
         # the full list is in the plan: a page that names forty columns is not read
@@ -287,6 +299,10 @@ def brief(
         if held:
             summary = summary.replace(", ".join(p.adjust_for), held)
         does += [("Works out", summary), ("Speaks for", p.estimand.population)]
+    for r in p.received:  # both texts, for the person to compare
+        if r.kind in ("population", "answered_when") and r.state == "stated" and r.plan:
+            what = _asked_of(r.kind)
+            does += [(f"{what}: the question", r.asked), (f"{what}: the plan", r.plan)]
     if p.strategy is not None:
         s = p.strategy
         used = "some" if s.rows_used is None else f"{s.rows_used:,}"
@@ -297,17 +313,19 @@ def brief(
              if held else "none is held equal: other differences between the "
              f"{'groups' if d.groups else 'rows'} stay in the result")
         )  # fmt: skip
+        if late := [c for c, role in p.roles.items() if role == "late"]:
+            does.append(("Left out", f"{', '.join(late)}: set after the groups were formed, so not "
+                         "a reason why a row is in its group"))  # fmt: skip
     does.append(("Kind of result", _LEVEL[p.level]))
 
     reads = [f"**{r.conclusion}**: {r.say}" for r in p.readings if r.hypothesis != "qualifies"]
     if p.question_type == "compare_groups" and p.estimand:
         reads.append(
-            "What is compared was assigned at random, so a clear result may be read as its "
-            "effect, as far as the assignment was kept and few outcomes are missing."
+            drawn(next((r.asked for r in p.received if r.kind == "claim"), ""))
             if p.estimand.claim == "causal"
             else "Whatever the result, it shows a difference, not what caused it."
         )
-    chosen, unsure = _chosen(p, alone, accepted, whys or {}), _unsure(p)
+    chosen, unsure = _chosen(p, alone, accepted, whys or {}), _unsure(p, alone)
     unasked = sum(row[2] == "no" for row in chosen)
     told = (
         f"The assistant chose {unasked} thing{'s' if unasked > 1 else ''} without asking you: "

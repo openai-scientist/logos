@@ -183,43 +183,25 @@ def _beside(design, estimate, main="better_size_unclear", half=1.0):
                        holds=d.conclusion == main)  # fmt: skip
 
 
-def test_bringing_one_claim_down_leaves_the_conclusion_of_the_others():
-    """z = 2.17 and 2.10, by Holm both 0.06: neither is settled. Taken out of the family first, B
-    would leave A alone at 0.03, a difference nobody found."""
+def test_checks_that_contradict_a_claim_are_told_and_leave_its_level():
     from logos_execution.family import with_forks
 
-    a, b = with_forks(_confirmed(("A", 2.17), ("B", 2.10)), [_beside("B", -3.0, "inconclusive")])
-    assert (a.level, b.level) == ("confirmation", "exploration")
-    assert a.decision.conclusion == "inconclusive"
-    assert a.decision.p_adjusted["better"] == pytest.approx(0.06, abs=0.001)
-
-
-@pytest.mark.parametrize(
-    ("checks", "level"),
-    [
-        ([0.0], "exploration"),  # the one check there is finds nothing where 4 was found
-        ([0.0, 4.1], "exploration"),
-        ([0.0, 4.1, 3.9], "confirmation"),  # one of three: said on the page, the level stays
-        ([4.1], "confirmation"),
-    ],
-)
-def test_a_claim_half_of_its_planned_checks_contradict_is_a_lead(checks, level):
-    from logos_execution.family import with_forks
-
-    [r] = with_forks(_confirmed(("A", 4.0)), [_beside("A", x, "better_meaningful") for x in checks])
-    assert r.level == level and bool(r.fragile) == (0.0 in checks)
+    checks = [_beside("A", x, "better_meaningful") for x in (0.0, 0.5)]
+    [r] = with_forks(_confirmed(("A", 4.0)), checks)
+    assert r.level == "confirmation" and len(r.fragile) == 2
 
 
 def test_a_check_that_only_settles_less_does_not_contradict():
-    from logos_execution.family import with_forks
+    from logos_execution.forks import contradicts
 
     # too wide to settle anything, with the main estimate well inside; and the same side, size open
     wide = _beside("A", 3.0, "better_meaningful", 4.0)
     unsized = _beside("A", 1.2, "better_meaningful")
     assert wide.decision.conclusion == "inconclusive"
     assert unsized.decision.conclusion == "better_size_unclear"
-    [r] = with_forks(_confirmed(("A", 4.0)), [wide, unsized])
-    assert r.level == "confirmation" and len(r.fragile) == 2
+    none = _beside("A", 0.0, "better_meaningful")
+    assert [contradicts(f.fork, f.holds, f.decision.conclusion, f.decision.interval, f.main, 4.0)
+            for f in (wide, unsized, none)] == [False, False, True]  # fmt: skip
 
 
 def test_a_check_that_gives_the_same_answer_never_contradicts():
@@ -232,14 +214,12 @@ def test_a_check_that_gives_the_same_answer_never_contradicts():
     assert r.level == "confirmation" and r.fragile == []
 
 
-def test_the_comparison_before_adjustment_speaks_neither_for_nor_against():
+@pytest.mark.parametrize("fork", ["unadjusted", "unweighted"])
+def test_the_comparison_of_another_quantity_speaks_neither_for_nor_against(fork):
     """It differed from the adjusted number in 12 of 14 stored studies: that is why columns are
     held equal."""
     from logos_execution.family import with_forks
-    from logos_execution.forks import speaking
 
-    crude = _beside("A", -3.0, "better_meaningful").model_copy(update={"fork": "unadjusted"})
+    crude = _beside("A", -3.0, "better_meaningful").model_copy(update={"fork": fork})
     [r] = with_forks(_confirmed(("A", 4.0)), [crude])
     assert r.level == "confirmation" and r.fragile == []
-    wide, against = (_beside("A", x, "better_meaningful", half) for x, half in ((3, 4), (0, 1)))
-    assert speaking([crude, wide, against], 4.0) == ([wide, against], [against])

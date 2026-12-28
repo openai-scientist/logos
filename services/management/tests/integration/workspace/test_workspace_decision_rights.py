@@ -8,8 +8,10 @@ from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     agent_session,
     at_phase,
+    change,
     intake_of,
     open_data,
+    propose,
     records,
     study,
     workspace,
@@ -58,13 +60,12 @@ async def test_a_workspace_opened_with_no_outcome_checks_explores_and_asks_for_t
         await _say(
             harness, client, s, ws, sess,
             function_call("data_findings", {}, call_id="f1"),
-            function_call("data_propose_feature", {"kind": "ratio", "name": "income_per_age",
-                          "columns": ["income", "age"], "reason": "income by age"},
-                          call_id="ft"),
-            function_call("data_outcome_chart", {"prediction": "pdays"}, call_id="o1"),
+            propose("ft", change("feature", formula="ratio", name="income_per_age",
+                                 columns=["income", "age"])),
+            function_call("data_look_at_outcome", {"look": {"look": "chart"}}, call_id="o1"),
         )  # fmt: skip
         rows = await records(harness, ws["id"])
         finished = _finished(rows)
         for call in ("seal", "f1", "ft"):
             assert finished[call]["status"] == "ran", (call, _received(s, call))
-        assert "ask the researcher which column" in _received(s, "o1")
+        assert "no outcome is declared yet" in _received(s, "o1")

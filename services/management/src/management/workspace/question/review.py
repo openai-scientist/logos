@@ -42,8 +42,8 @@ async def report(db, workspace: Workspace) -> dict[str, Any] | None:
                 for index, item in enumerate(found.objections)
             ],
             "how_to_read": ASKED,
-            # what only another round can read: no version of it was reviewed
-            "new_since_review": phases.beyond_review(record),
+            # what another round would read
+            "new_since_review": phases.unreviewed(record),
         }
     )
 
@@ -51,7 +51,7 @@ async def report(db, workspace: Workspace) -> dict[str, Any] | None:
 async def current(db, workspace: Workspace) -> bool:
     """Whether the review already reads this version: another round would read the same."""
     record = await store.load(db, workspace)
-    return phases.critique_state(record) in REVIEWED and not phases.beyond_review(record)
+    return phases.critique_state(record) in REVIEWED
 
 
 async def perform(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
@@ -84,7 +84,7 @@ async def recheck(
         record = await store.load(db, workspace)
         found = phases.critique_of(record)
         if found is None or found.id != review_id or found.state != "done":
-            raise Refused("Read the current completed review before recording a recheck")
+            raise Refused("This is not the current review: read_review_feedback gives it")
         # what the agent may cite is what it may read: the record's items, the
         # papers its searches found and every source of its manifest
         citable = {item.id for item in record.items()} | set(review.found(record))
@@ -93,7 +93,7 @@ async def recheck(
         if unknown or review_id in evidence:
             raise Refused(
                 "Cite what you read other than the Critic report: an item of the "
-                "record, a paper of the searches, or a source of context_index "
+                "record, a paper of the searches, or a source read_input lists "
                 f"(doc:..., record:..., a pinned input); not found: {unknown}"
             )
         subject = found.objections[index] if 0 <= index < len(found.objections) else None
@@ -105,11 +105,10 @@ async def recheck(
             and not set(evidence) & phases.made_since(record, found)
         ):
             raise Refused(
-                "Nothing cited was made after the review, so nothing shows the "
-                "repair: make it (question_run_code, question_propose_hypothesis "
-                "with replaces, or question_request_correct when the question itself "
-                "means something else) and cite what you made. A check or a rule the "
-                "plan decides is confirmed, with needs naming the design"
+                "Nothing cited was made after the review, so nothing shows the repair: make it and "
+                "cite what you made (question_run_code, question_propose_hypothesis with replaces, "
+                "question_request_change for the chosen question's words). What the plan decides "
+                "is confirmed, with needs naming the design"
             )
         phases.resolve(
             record,

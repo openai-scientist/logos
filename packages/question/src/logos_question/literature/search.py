@@ -1,16 +1,13 @@
-"""Multi-query, multi-provider search with per-source error recording and optional cache."""
+"""Multi-query, multi-provider search with per-source error recording."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
-import hashlib
-import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from datetime import date
-from pathlib import Path
+from itertools import zip_longest
 from typing import Any, Protocol
 
 import httpx
@@ -30,7 +27,6 @@ from logos_question.literature.providers.semantic_scholar import SemanticScholar
 
 logger = logging.getLogger(__name__)
 
-_MAX_STALE_SEC = 30 * 86400.0  # cached results are only a fallback when a provider fails
 #: The error a lookup records once for a provider it did not ask because its breaker is open.
 _BLOCKED = "not asked: circuit breaker open"
 #: The error a query records when its source used the whole wait of a search call: the other
@@ -43,53 +39,14 @@ WAIT_SPENT = (
 class Provider(Protocol):
     name: str
 
-    async def search(
-        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
-    ) -> list[Paper]: ...
+    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]: ...
 
 
-class FileCache:
-    """Small JSON cache keyed by (provider, query, limit, year_min, published_before)."""
-
-    def __init__(self, root: Path) -> None:
-        self._root = Path(root)
-
-    def _path(
-        self, provider: str, query: str, limit: int, year_min: int, before: date | None
-    ) -> Path:
-        raw = f"{provider}|{query.strip().lower()}|{limit}|{year_min}"
-        if before is not None:  # a run without the filter keeps its old key
-            raw += f"|{before.isoformat()}"
-        return self._root / f"{hashlib.sha256(raw.encode()).hexdigest()[:20]}.json"
-
-    def get(
-        self, provider: str, query: str, limit: int, year_min: int, before: date | None = None
-    ) -> list[Paper] | None:
-        path = self._path(provider, query, limit, year_min, before)
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if time.time() - float(data.get("timestamp", 0)) > _MAX_STALE_SEC:
-            return None
-        return [Paper.from_dict(p) for p in data.get("papers", []) if isinstance(p, dict)]
-
-    def put(
-        self,
-        provider: str,
-        query: str,
-        limit: int,
-        year_min: int,
-        papers: list[Paper],
-        before: date | None = None,
-    ) -> None:
-        path = self._path(provider, query, limit, year_min, before)
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {"timestamp": time.time(), "papers": [p.to_dict() for p in papers]}
-            path.write_text(json.dumps(payload), encoding="utf-8")
-        except OSError:
-            logger.debug("literature cache write failed", exc_info=True)
+def in_turn[T](ranked: Mapping[str, Mapping[str, Sequence[T]]]) -> list[T]:
+    """The answers (query -> source -> papers) in the order the sources gave them, taken in turn:
+    the first of every source for every query, then the second of each, and so on."""
+    answers = [papers for by_source in ranked.values() for papers in by_source.values()]
+    return [paper for row in zip_longest(*answers) for paper in row if paper is not None]
 
 
 class MultiSourceSearch:
@@ -100,9 +57,7 @@ class MultiSourceSearch:
         providers: Sequence[Provider],
         *,
         inter_query_delay: float = 1.0,
-        cache: FileCache | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        published_before: date | None = None,
         close: Callable[[], Awaitable[None]] | None = None,
         source_wait: float = 0.0,
     ) -> None:
@@ -110,9 +65,7 @@ class MultiSourceSearch:
             raise ValueError("at least one literature provider is required")
         self._providers = list(providers)
         self._delay = inter_query_delay
-        self._cache = cache
         self._sleep = sleep
-        self._published_before = published_before
         self._close = close
         self._source_wait = source_wait
 
@@ -127,21 +80,15 @@ class MultiSourceSearch:
         *,
         limit: int,
         year_min: int = 0,
-        published_before: date | None = None,
         sources: Mapping[str, Collection[str]] | None = None,
-        on_source: Callable[[str, Mapping[str, list[Paper]]], None] | None = None,
     ) -> SearchReport:
-        """``on_source`` is told, as each source finishes its queries, the source and its papers
-        for each query it was asked, so work that needs only those papers can start before the
-        slowest source ends; it changes nothing in the report. ``published_before`` (inclusive)
-        keeps papers dated on or before it; it defaults to the value the search was built with.
-        ``sources`` names the sources to ask for each query, and a source it does not name for a
+        """``sources`` names the sources to ask for each query, and a source it does not name for a
         query is not asked and not reported; None asks them all. The sources run side by side,
         and a source sends up to its documented number of requests at once (``concurrency``),
         each source keeping its own spacing and breaker. The answers are put together in query
-        order, so the result is the same as asking one after another.
+        order, so the result is the same as asking one after another, and the papers stand in the
+        sources' own order, each source and each query in turn (``in_turn``).
         A source that is not asked (``skipped``) is stated once, not once for each string."""
-        before = published_before or self._published_before
         asked = [
             p
             for p in self._providers
@@ -176,7 +123,7 @@ class MultiSourceSearch:
                         return
                     try:
                         answers[(query, provider.name)] = await asyncio.wait_for(
-                            self._query_provider(provider, query, limit, year_min, before, report),
+                            self._query_provider(provider, query, limit, year_min, report),
                             left,
                         )
                     except TimeoutError:
@@ -190,21 +137,8 @@ class MultiSourceSearch:
             breaker = getattr(provider, "breaker", None)
             if spent and breaker is not None:
                 breaker.on_failure()
-            if on_source is not None:
-                try:
-                    on_source(
-                        provider.name,
-                        {
-                            q: answers[(q, provider.name)]
-                            for q in named
-                            if (q, provider.name) in answers
-                        },
-                    )
-                except Exception:  # noqa: BLE001 - early work never breaks the search
-                    logger.warning("on_source failed for %s", provider.name, exc_info=True)
 
         await asyncio.gather(*(ask(p) for p in asked))
-        collected: list[Paper] = []
         for query in queries:
             counts = report.per_query.setdefault(query, {})
             for provider in asked:
@@ -212,11 +146,7 @@ class MultiSourceSearch:
                     continue
                 counts[provider.name] = len(papers)
                 report.ranked.setdefault(query, {})[provider.name] = papers
-                collected.extend(papers)
-        titled = [p for p in collected if p.title.strip()]
-        unique = deduplicate(titled)
-        unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
-        report.papers = unique
+        report.papers = deduplicate(p for p in in_turn(report.ranked) if p.title.strip())
         return report
 
     async def _query_provider(
@@ -225,48 +155,32 @@ class MultiSourceSearch:
         query: str,
         limit: int,
         year_min: int,
-        before: date | None,
         report: SearchReport,
     ) -> list[Paper]:
         async def fetch() -> list[Paper]:
-            # Only a dated search passes the argument, so a provider written without it still works.
-            extra = {"published_before": before} if before else {}
-            return await provider.search(query, limit=limit, year_min=year_min, **extra)
+            return await provider.search(query, limit=limit, year_min=year_min)
 
-        return await self._guarded(provider.name, query, fetch, limit, year_min, before, report)
+        return await self._guarded(provider.name, query, fetch, report)
 
     async def _guarded(
         self,
         name: str,
         key: str,
         fetch: Callable[[], Awaitable[list[Paper]]],
-        limit: int,
-        year_min: int,
-        before: date | None,
         report: SearchReport,
     ) -> list[Paper]:
-        """One provider request: a failure is recorded (and served from the cache when possible),
-        never raised."""
+        """One provider request: a failure is recorded, never raised."""
         stats = report.per_source[name]
         stats.requests += 1
         try:
             papers = await fetch()
-            if before:
-                papers = [p for p in papers if p.is_published_by(before)]
         except ProviderError as exc:
             stats.errors.append(f"{key!r}: {exc}")
-            cached = self._cache.get(name, key, limit, year_min, before) if self._cache else None
-            if cached:
-                stats.served_from_cache += len(cached)
-                stats.papers += len(cached)
-                return cached
             return []
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             stats.errors.append(f"{key!r}: unexpected {type(exc).__name__}")
             return []
         stats.papers += len(papers)
-        if self._cache:
-            self._cache.put(name, key, limit, year_min, papers, before)
         return papers
 
     async def chase(
@@ -281,10 +195,11 @@ class MultiSourceSearch:
         (``references`` or ``cited_by``) the papers a source that can follow citations returns.
         Each request is a query named ``<direction>:<record id>`` in the report, like a search
         string, so the log and the screening treat the papers as any found by a search. ``only``
-        names the sources that may be asked; None: all."""
-        before = self._published_before
+        names the sources that may be asked; None: all. ``report.held`` says how many papers the
+        source has in that direction beside those it gave (most cited first)."""
         asked = [p for p in self._providers if only is None or p.name in only]
         report = SearchReport(per_source={p.name: SourceStats() for p in asked})
+        report.ranked = {f"{direction}:{r}": {} for r, _ in seeds for direction in directions}
         finders = [p for p in asked if hasattr(p, "related")]
         if not finders and asked:
             report.per_source[asked[0].name].errors.append(
@@ -301,24 +216,20 @@ class MultiSourceSearch:
                 gate: asyncio.Semaphore = gate,
             ):
                 query = f"{direction}:{record_id}"
+
+                async def fetch() -> list[Paper]:
+                    papers, report.held[query] = await provider.related(doi, direction, limit)
+                    return papers
+
                 async with gate:
-                    papers = await self._guarded(
-                        provider.name,
-                        query,
-                        _related(provider, doi, direction, limit),
-                        limit,
-                        0,
-                        before,
-                        report,
-                    )
+                    papers = await self._guarded(provider.name, query, fetch, report)
                 report.per_query.setdefault(query, {})[provider.name] = len(papers)
-                report.ranked.setdefault(query, {})[provider.name] = papers
-                report.papers.extend(papers)
+                report.ranked[query][provider.name] = papers
 
             await asyncio.gather(
                 *(one(r, d, direction) for r, d in seeds for direction in directions)
             )
-        report.papers = deduplicate([p for p in report.papers if p.title.strip()])
+        report.papers = deduplicate(p for p in in_turn(report.ranked) if p.title.strip())
         return report
 
     async def lookup(
@@ -332,7 +243,6 @@ class MultiSourceSearch:
         that can look up many DOIs in one request (``lookup_many``) is asked once per batch: a
         screening round asks for up to a few hundred DOIs, and one request each cost minutes.
         ``only`` names the sources that may be asked; None: all."""
-        before = self._published_before
         asked = [p for p in self._providers if only is None or p.name in only]
         report = SearchReport(per_source={p.name: SourceStats() for p in asked})
         finders = [p for p in asked if hasattr(p, "lookup")]
@@ -344,7 +254,7 @@ class MultiSourceSearch:
             if calls > 0 and self._delay > 0:
                 await self._sleep(self._delay)
             calls += 1
-            return await self._guarded(provider.name, key, fetch, 1, 0, before, report)
+            return await self._guarded(provider.name, key, fetch, report)
 
         for provider in finders:
             batch = getattr(provider, "lookup_many", None)
@@ -394,15 +304,6 @@ def _lookup_call(provider: Any, doi: str) -> Callable[[], Awaitable[list[Paper]]
     return fetch
 
 
-def _related(
-    provider: Any, doi: str, direction: str, limit: int
-) -> Callable[[], Awaitable[list[Paper]]]:
-    async def fetch() -> list[Paper]:
-        return await provider.related(doi, direction, limit)
-
-    return fetch
-
-
 def _many(
     batch: Callable[[list[str]], Awaitable[list[Paper]]], dois: list[str]
 ) -> Callable[[], Awaitable[list[Paper]]]:
@@ -420,15 +321,12 @@ class LiteratureSettings(Protocol):
     literature_sources: Sequence[str]
     literature_source_wait_sec: float
     openalex_email: str
-    literature_cache: bool
     literature_inter_query_delay_sec: float
-    literature_published_before: Any
 
 
 def build_literature(
     settings: LiteratureSettings,
     *,
-    cache_root: Path | None = None,
     client: httpx.AsyncClient | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     api_keys: Mapping[str, str] | None = None,
@@ -471,15 +369,10 @@ def build_literature(
             )
         elif name == "arxiv":
             providers.append(ArxivProvider(http, **common))
-    cache = (
-        FileCache(cache_root / "literature") if settings.literature_cache and cache_root else None
-    )
     return MultiSourceSearch(
         providers,
         inter_query_delay=settings.literature_inter_query_delay_sec,
-        cache=cache,
         sleep=sleep,
-        published_before=settings.literature_published_before,
         close=None if client is not None else http.aclose,
         source_wait=settings.literature_source_wait_sec,
     )

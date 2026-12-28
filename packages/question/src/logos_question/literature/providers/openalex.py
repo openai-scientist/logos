@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import date
 from typing import Any
 from urllib.parse import quote
 
@@ -16,6 +15,7 @@ from logos_question.literature.models import (
     Paper,
     SourceRecord,
     normalise_doi,
+    open_first,
 )
 from logos_question.literature.providers.http import (
     CircuitBreaker,
@@ -33,8 +33,8 @@ MAX_PER_REQUEST = 50
 LOOKUP_BATCH = 50
 _SELECT = (
     "id,title,authorships,publication_year,primary_location,"
-    "cited_by_count,doi,ids,abstract_inverted_index,type,publication_date,is_retracted,biblio,"
-    "open_access,best_oa_location"
+    "cited_by_count,doi,ids,abstract_inverted_index,type,is_retracted,biblio,"
+    "open_access,best_oa_location,locations"
 )
 
 
@@ -108,38 +108,34 @@ class OpenAlexProvider:
                 logger.debug("skipping unparsable OpenAlex work %s", item.get("id", "?"))
         return papers
 
-    async def search(
-        self, query: str, *, limit: int, year_min: int = 0, published_before: date | None = None
-    ) -> list[Paper]:
+    async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
         params: dict[str, Any] = {
             "search": query,
             "per_page": str(min(limit, MAX_PER_REQUEST)),
             "select": _SELECT,
         }
-        filters = []
         if year_min > 0:
-            filters.append(f"from_publication_date:{year_min}-01-01")
-        if published_before is not None:
-            filters.append(f"to_publication_date:{published_before.isoformat()}")
-        if filters:
-            params["filter"] = ",".join(filters)
+            params["filter"] = f"from_publication_date:{year_min}-01-01"
         return self._parse_results(await self._get(BASE_URL, params))
 
-    async def related(self, doi: str, direction: str, limit: int) -> list[Paper]:
+    async def related(self, doi: str, direction: str, limit: int) -> tuple[list[Paper], int]:
         """The works this work cites (``references``) or the works that cite it (``cited_by``),
-        most cited first. The DOI is resolved to the OpenAlex id first; an unknown DOI gives
-        none."""
+        most cited first, and how many there are. The DOI is resolved to the OpenAlex id first; an
+        unknown DOI gives none."""
         work = await self._get(f"{BASE_URL}/doi:{quote(doi, safe='')}", {"select": "id"})
         found = str(work.get("id") or "").rsplit("/", 1)[-1] if isinstance(work, dict) else ""
         if not found:
-            return []
+            return [], 0
         params = {
             "filter": (f"cited_by:{found}" if direction == "references" else f"cites:{found}"),
             "per_page": str(min(limit, MAX_PER_REQUEST)),
             "sort": "cited_by_count:desc",
             "select": _SELECT,
         }
-        return self._parse_results(await self._get(BASE_URL, params))
+        body = await self._get(BASE_URL, params)
+        papers = self._parse_results(body)
+        held = (body.get("meta") or {}).get("count") if isinstance(body, dict) else None
+        return papers, int(held or len(papers))
 
     async def lookup(self, doi: str) -> list[Paper]:
         """The work with this DOI: one paper, or none when OpenAlex has no record of it."""
@@ -202,25 +198,24 @@ def parse_work(item: dict[str, Any]) -> Paper:
     else:
         url = openalex_id
     record = SourceRecord(provider="openalex", source_id=openalex_id, url=openalex_id or url)
-    best = item.get("best_oa_location") or {}
-    is_open = (item.get("open_access") or {}).get("is_oa") is True
-    oa_url = (
-        str(
-            (item.get("open_access") or {}).get("oa_url")
-            or best.get("landing_page_url")
-            or best.get("pdf_url")
-            or ""
-        ).strip()
-        if is_open
-        else ""
-    )
+    access = item.get("open_access") or {}
+    places = [
+        place
+        for place in (item.get("best_oa_location"), *(item.get("locations") or []))
+        if place and place.get("is_oa") is not False
+    ]
+    copies = [
+        *(place.get("pdf_url") for place in places),
+        f"https://arxiv.org/pdf/{arxiv_id}" if arxiv_id else "",
+        access.get("oa_url"),
+        *(place.get("landing_page_url") for place in places),
+    ]
     return Paper(
-        oa_url=oa_url,
+        oa_urls=tuple(open_first(copies)) if access.get("is_oa") is True else (),
         paper_id="",
         title=title,
         authors=authors,
         year=int(item.get("publication_year") or 0),
-        published=str(item.get("publication_date") or ""),
         abstract=reconstruct_abstract(item.get("abstract_inverted_index")),
         venue=venue,
         citation_count=int(item.get("cited_by_count") or 0),

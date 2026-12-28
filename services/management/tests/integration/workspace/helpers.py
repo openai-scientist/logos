@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import UUID
 
-from agents.testing import ScriptedModel
+from agents.testing import ScriptedModel, function_call
 from httpx import AsyncClient
 from logos_agent import Result, tool
 from sqlalchemy import select
@@ -22,6 +22,21 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
 
 RAW_VALUE = "Pham Van Raw 1979-11-02"  # a raw value of a row: never in a record, audit or log
+
+
+def change(kind: str, reason: str = "r", answers=(), evidence=(), whatever="", **given) -> dict:
+    """One item of ``data_propose``."""
+    return {"change": {"kind": kind, **given}, "reason": reason, "answers": list(answers),
+            "evidence": list(evidence), "whatever_outcome": whatever}  # fmt: skip
+
+
+def to_missing(column: str, value, means: str, **more) -> dict:
+    return change("to_missing", columns=[column], values=[value], means=means, **more)
+
+
+def propose(call_id: str, *items: dict):
+    """A call that writes the recipe, one ``change`` for each step."""
+    return function_call("data_propose", {"items": list(items)}, call_id=call_id)
 
 
 class RecordedTurns(Turns):

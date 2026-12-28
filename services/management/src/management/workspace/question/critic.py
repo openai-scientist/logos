@@ -67,7 +67,7 @@ from logos_question.objects import (
 from management.core.errors import APIError
 from management.workspace import final_review
 from management.workspace.configuration import critic_of
-from management.workspace.context import context_toolkit
+from management.workspace.context import search_tool
 from management.workspace.models import Workspace
 from management.workspace.question import store
 from management.workspace.question.agent import READ_CHARS
@@ -77,6 +77,7 @@ from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
     budget_of,
+    read_input_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -121,8 +122,10 @@ COMPARE_INSTRUCTIONS = (
     "a finding that cites nothing on the record. Do not restate what code counted: say when one "
     "of those changes an answer, citing the paper. Rate it high only when leaving it could change "
     "the answer or how far it can be trusted: the assistant answers those, and the others travel "
-    "as limitations. When it breaks an integrity rule, name the rule and say how a recheck shows "
-    "it cleared (clear_when). Do not agree by default "
+    "as limitations. A rival, a draft or a hypothesis put forward to explore is not held to what a "
+    "confirmation needs: say how far it may be claimed, and never ask to remove it because it was "
+    "seen in these rows or needs new ones. When a finding breaks an integrity rule, name the rule "
+    "and say how a recheck shows it cleared (clear_when). Do not agree by default "
     "and do not invent problems: no finding is a valid result. You rewrite nothing."
 )
 
@@ -270,8 +273,9 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
     round left to read what changed, that is the critique: ``unavailable``, a limitation."""
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
-    # another round reads something new: the last one did not end, or what it read changed
-    changed = phases.critique_state(record) != "done" or bool(phases.beyond_review(record))
+    # another round reads something new: the last one did not end, or a question or a hypothesis
+    # says something else since
+    changed = phases.critique_state(record) != "done"
     try:
         return await final_review.review(
             app_state,
@@ -319,7 +323,7 @@ def _critic_runtime(
 ) -> Runtime:
     return Runtime(
         model=critic,
-        tools=[*tools, *context_toolkit(context, blind=blind)],
+        tools=[*tools, read_input_tool(context, blind=blind), search_tool(context)],
         instructions=instructions,
         record=trace,
         disclosure=OpenDisclosure(),
@@ -558,11 +562,17 @@ class _BlindNotes:
             for p in papers
         ]
 
-    def _kept(self, report) -> list[FoundPaper]:
-        found = [cards.found_paper(p) for p in report.papers]
-        for paper in found:
-            self.papers[paper.id] = paper
-        return found
+    def _kept(self, report) -> Result:
+        before = len(self.papers)
+        self.papers |= {p.paper_id: cards.found_paper(p) for p in report.papers}
+        return self._page(before, found=len(report.papers), errors=report.errors,
+                          **({"most_cited_of": report.held} if report.held else {}))  # fmt: skip
+
+    def _page(self, offset: int, **said: Any) -> Result:
+        """The papers its searches found, from ``offset``, in the order the sources gave them."""
+        papers, end = list(self.papers.values()), max(0, offset) + SHOWN
+        return Result({**said, "papers": self._shown(papers[max(0, offset) : end]),
+                       "next": end if end < len(papers) else None})  # fmt: skip
 
     def tools(self, app_state, workspace_id: UUID) -> list[ToolSpec]:
         notes = self
@@ -580,19 +590,21 @@ class _BlindNotes:
             decision=False,
             title="Search the literature",
         )
-        async def critic_search_literature(queries: list[str], limit: int = 10) -> Result:
-            """Search the open literature for ``queries`` (one idea each, in English): the papers
-            with their abstracts, framed as text from outside."""
+        async def critic_search_literature(
+            queries: list[str] | None = None, limit: int = 10, offset: int = 0
+        ) -> Result:
+            """Search the open literature for ``queries`` (one idea each): the papers
+            new to you with their abstracts, framed as text from outside, in the order the sources
+            rank them, and what each source could not answer (``errors``). Without ``queries``: the
+            papers your searches and citations found, from ``offset`` (``next``)."""
             if not queries:
-                raise Refused("name at least one query")
+                return notes._page(offset)
             if (notes.record.question_intake or {}).get("public_sources") == "selected_only":
                 raise Refused("Review the sources admitted to this Run's corpus.")
             literature = await literature_of(app_state, workspace_id)
             report, _ = await literature.search(queries, limit=max(1, limit))
             notes.searches += list(queries)
-            found = notes._kept(report)
-            papers = notes._shown(found[:SHOWN])
-            return Result({"papers": papers, "found": len(found)})
+            return notes._kept(report)
 
         @tool(
             reads_outcome=False,
@@ -604,7 +616,8 @@ class _BlindNotes:
             paper_ids: list[str], directions: list[Literal["references", "cited_by"]]
         ) -> Result:
             """The papers that papers of your searches cite (``references``) or that cite them
-            (``cited_by``), framed."""
+            (``cited_by``), framed, most cited first; ``most_cited_of``: how many there are. Read on
+            from ``next`` with critic_search_literature (``offset``)."""
             if (notes.record.question_intake or {}).get("public_sources") == "selected_only":
                 raise Refused("Review the sources admitted to this Run's corpus.")
             literature = await literature_of(app_state, workspace_id)
@@ -621,9 +634,7 @@ class _BlindNotes:
                 )
             report = await literature.chase(seeds, directions, limit=20)
             notes.searches += [f"{d}:{i}" for i, _ in seeds for d in directions]
-            found = notes._kept(report)
-            papers = notes._shown(found[:SHOWN])
-            return Result({"papers": papers, "found": len(found)})
+            return notes._kept(report)
 
         @tool(
             reads_outcome=False,

@@ -91,7 +91,6 @@ def _report(made: dict[str, Any]) -> bytes:
             "se_ratio",
             "expected_power",
             "measured_power",
-            "measured_power_t",
             "df",
             "exaggeration",
         ),

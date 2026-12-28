@@ -21,9 +21,9 @@ from agents.sandbox import Manifest
 from agents.sandbox.entries import File
 from logos_dataset.steps import UNAVAILABLE, CodeRunner, StepRefused
 
+from management.workspace.notebook import CODE_SECONDS
 from management.workspace.sandbox import client_and_options, registry
 
-TIMEOUT_SECONDS = 300
 TABLE, CODE, PARTS, SCRIPT = "table.parquet", "step.py", "parts.json", "run_step.py"
 RUN = """\
 import json
@@ -77,7 +77,7 @@ async def _run(found, table: pd.DataFrame, code: str, parts: list[list[int]]) ->
         held.opened(str(container))
     try:
         async with session:
-            done = await session.exec(f"python3 {SCRIPT}", timeout=TIMEOUT_SECONDS)
+            done = await session.exec(f"python3 {SCRIPT}", timeout=CODE_SECONDS)
             if done.exit_code != 0:
                 raise StepRefused(
                     "code_failed",
@@ -108,6 +108,6 @@ def runner(app_state, loop: asyncio.AbstractEventLoop) -> CodeRunner:
                 UNAVAILABLE, "no sandbox: a step written as code runs only in the sandbox"
             )
         future = asyncio.run_coroutine_threadsafe(_run(found, table, code, parts), loop)
-        return future.result(TIMEOUT_SECONDS + 60)
+        return future.result(CODE_SECONDS + 60)
 
     return run

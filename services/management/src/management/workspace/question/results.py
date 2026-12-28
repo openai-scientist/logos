@@ -34,12 +34,12 @@ from logos_question import (
 )
 from logos_question import handoff as core
 from logos_question.cards import current as current_cards
-from logos_question.data_view import DataView
+from logos_question.data_view import DataView, evidence_ids, standing
 from logos_question.design_input import EXPOSURE_ROLES, OUTCOME_ROLES
+from logos_question.feasibility import NEW_DATA, confirm_on
 from logos_question.independent import cohen_kappa
 from logos_question.literature import screening
 from logos_question.objects import (
-    SCORED,
     BlindReview,
     Challenge,
     Decision,
@@ -92,7 +92,10 @@ FILES: dict[str, tuple[str, str]] = {
     ),
     "references.ris": ("application/x-research-info-systems", "the same papers as RIS"),
     "search_log.json": ("application/json", "each search: queries, sources, filters, what came"),
-    "evidence_matrix.csv": ("text/csv", "claim by study, with direction, effect and depth read"),
+    "evidence_matrix.csv": (
+        "text/csv",
+        "each finding with its study, direction, effect and depth read",
+    ),
     "hypotheses.json": ("application/json", "each hypothesis as for a preregistration"),
     "handoff.json": ("application/json", "what the design stage receives"),
     "timeline.csv": ("text/csv", "what happened in each phase, and who did it"),
@@ -264,7 +267,7 @@ class Held:
         if self.protocol is None or not self.protocol.staged:
             return {}
         out: dict[str, list[str]] = {}
-        for (paper, round_name), d in screening.decisions(self.record, self.protocol.id).items():
+        for (paper, round_name), d in screening.decisions(self.record).items():
             out.setdefault(paper, [])
             if d.outcome == "pass":
                 out[paper].append(round_name)
@@ -406,10 +409,11 @@ def _screening(h: Held) -> dict[str, Any]:
     made = screening.progress(h.record)
     rows = [{k: d.get(k) for k in ("paper_id", "round", "outcome", "criterion", "reason",
                                    "locator", "by")} for d in made["history"]]  # fmt: skip
-    for row in rows:
+    lines = screening.lines(h.record)
+    for row, d in zip(rows, made["history"], strict=True):
         p = h.found.get(row["paper_id"])
         row["title"] = p.title if p else None
-        row["criterion_text"] = made["criteria"].get(row["criterion"])
+        row["criterion_text"] = lines.get((d["protocol_id"], d["criterion"]))
         row["status"] = h.state(row["paper_id"])
     stages = [{"round": r, **counts} for r, counts in made["stages"].items()]
     return _analysis(
@@ -451,21 +455,19 @@ def _blind_screening(h: Held) -> dict[str, Any]:
 def _evidence_matrix(h: Held) -> dict[str, Any]:
     made = synthesis.matrix(h.record)
     rows = []
-    for c in made["claims"]:
-        for s in c["studies"]:
-            for f in s["findings"]:
-                judged = f.get("appraisal") or {}
-                rows.append(
-                    {"claim": c["claim"], "study": s["study_id"], "finding": f["id"],
-                     "population": f.get("population"), "design": f.get("study_design"),
-                     "measure": f.get("measure"), "direction": f.get("direction"),
-                     "effect": f.get("effect") or None, "uncertainty": f.get("uncertainty") or None,
-                     "depth": f["citation"]["depth"] or None, "quote": f["citation"]["quote"],
-                     "title": f["citation"]["title"], "doi": f["citation"]["doi"],
-                     "risk_of_bias": judged.get("risk_of_bias"), "applies": judged.get("applies")}
-                )  # fmt: skip
+    for f in made["findings"]:
+        judged = f.get("appraisal") or {}
+        rows.append(
+            {"claim": f["claim"], "study": f["study_id"], "finding": f["id"],
+             "population": f.get("population"), "design": f.get("study_design"),
+             "measure": f.get("measure"), "direction": f.get("direction"),
+             "effect": f.get("effect") or None, "uncertainty": f.get("uncertainty") or None,
+             "depth": f["citation"]["depth"] or None, "quote": f["citation"]["quote"],
+             "title": f["citation"]["title"], "doi": f["citation"]["doi"],
+             "risk_of_bias": judged.get("risk_of_bias"), "applies": judged.get("applies")}
+        )  # fmt: skip
     return _analysis(
-        "evidence_matrix", "What does each study say about each claim, and how surely?", rows,
+        "evidence_matrix", "What does each study find, and how surely?", rows,
         {"kind": "matrix", "x": "study", "y": "claim", "color": "direction"},
         "no finding was taken from a study", stale=made["stale_findings"],
     )  # fmt: skip
@@ -518,25 +520,6 @@ def _gaps(h: Held) -> dict[str, Any]:
 
 def _current_ids(h: Held) -> set[str]:
     return {q.id for q in h.current} | {x.id for x in h.hypotheses}
-
-
-def _scores(h: Held, stage: str, key: str, question: str) -> dict[str, Any]:
-    rows = []
-    now = _current_ids(h)
-    rounds = [c for c in h.challenges if c.stage == stage]
-    for n, c in enumerate(rounds, 1):
-        for s in c.scores:
-            for criterion in SCORED:
-                rows.append({"round": n, "on": s.on, "text": h.labels.get(s.on),
-                             "current": s.on in now, "criterion": criterion,
-                             "score": getattr(s, criterion), "why": s.why,
-                             "model": c.model})  # fmt: skip
-    return _analysis(key, question, rows,
-                     {"kind": "heatmap", "x": "criterion", "y": "on", "label": "text",
-                      "color": "score", "facet": "round", "scale": [1, 10]},
-                     f"the independent reviewer scored no {stage}",
-                     notes=["scores on versions since replaced and on candidates are kept, "
-                            "labelled by their own text (current false)"])  # fmt: skip
 
 
 def _history(h: Held) -> dict[str, Any]:
@@ -769,11 +752,12 @@ def _for_design(h: Held, x: Hypothesis) -> dict[str, Any]:
     into = lambda ends: {e.cause for e in edges if e.effect in ends}  # noqa: E731
     confounders = sorted(into(set(outcome)) & into(exposures)) if edges else []
     role = next((r for r in OUTCOME_ROLES if targets.get(r)), None)
-    # exploratory when stated after looking, or when the question can claim no more than an
-    # exploration (its ceiling): a hypothesis never claims above its question
+    # exploratory when stated after looking, with no unseen row left, or when the question can
+    # claim no more than an exploration (its ceiling)
     ceiling = q.ceiling if q else None
-    exploratory = x.look == "after" or ceiling == "explore"
-    level_from = f"the hypothesis's look ({x.look})" + (
+    where = confirm_on(x, h.data)
+    exploratory = x.look == "after" or ceiling == "explore" or where == NEW_DATA
+    level_from = f"the hypothesis's look ({x.look}), confirmed on {where}" + (
         f" and the question's ceiling ({ceiling})" if ceiling else ""
     )
     return {
@@ -821,7 +805,9 @@ def _hypotheses(h: Held) -> dict[str, Any]:
              "expected_low": e.low if e else None,
              "expected_high": e.high if e else None,
              "expected_run": e.run if e else None,
-             "expected_caveat": _caveat(run) if run else None,
+             "expected_caveat": _caveat(run) if run else
+             "the expected number was not computed on this data version"
+             if e and e.run not in evidence_ids(h.record) else None,
              "against_the_size": "; ".join(rules.against_pilot(x)) or None,
              "quantity": t.quantity if t else None, "rows": t.rows if t else None,
              "supports": t.supports if t else None, "refutes": t.refutes if t else None,
@@ -840,8 +826,8 @@ def _hypotheses(h: Held) -> dict[str, Any]:
 
 
 def _candidates(h: Held) -> dict[str, Any]:
-    rows = [{k: c.get(k) for k in ("id", "question", "statement", "mechanism",
-                                   "expected_observation", "check", "look", "current",
+    rows = [{k: c.get(k) for k in ("id", "question", "statement", "distinguishes",
+                                   "mechanism", "look", "current",
                                    "superseded", "grounding")}
             for c in hypothesis_candidates.view(h.record)]  # fmt: skip
     return _analysis(
@@ -893,16 +879,10 @@ ANALYSES: tuple[tuple[str, str, Callable[[Held], dict[str, Any]]], ...] = (
     ("screening", "What was decided on each paper at each round?", _screening),
     ("blind_screening", "Did the blind reviewer decide each paper as the review did?",
      _blind_screening),
-    ("evidence_matrix", "What does each study say about each claim?", _evidence_matrix),
+    ("evidence_matrix", "What does each study find?", _evidence_matrix),
     ("appraisals", "How far can each kept study be trusted?", _appraisals),
     ("agreements", "Where do the studies agree, differ or not overlap?", _agreements),
     ("gaps", "What does the literature leave open?", _gaps),
-    ("question_scores", "How did the independent reviewer score each question?",
-     lambda h: _scores(h, "questions", "question_scores",
-                       "How did the independent reviewer score each question?")),
-    ("hypothesis_scores", "How did the independent reviewer score each hypothesis?",
-     lambda h: _scores(h, "hypotheses", "hypothesis_scores",
-                       "How did the independent reviewer score each hypothesis?")),
     ("history", "How did each question and hypothesis change?", _history),
     ("decisions", "What was decided at each stop, and by whom?", _decisions),
     ("readiness", "What holds, and what is missing, before design?", _readiness),
@@ -1039,7 +1019,7 @@ def _t_hypotheses(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
                        for r in looks.get("rows") or [])  # fmt: skip
             out.append(_takeaway(
                 5, "warning", "hypothesis",
-                f"The hypothesis was stated after its columns were looked at "
+                f"The hypothesis was stated after the relation it tests was looked at "
                 f"({_count(len(x.looked), 'look')}: {here:,} in this study, "
                 f"{len(x.looked) - here:,} before it): what it grew from does not test it.",
                 why="It can be confirmed only on rows nobody has looked at, or on new data.",
@@ -1159,11 +1139,11 @@ def _t_literature(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
             5 if share >= 0.5 else 3, "warning" if share >= 0.5 else "open", "literature",
             f"The searches found {c['identified']:,} records ({c['duplicates']:,} duplicates), "
             f"{c['found']:,} papers: {c['screened']:,} were screened at some round"
-            f"{waiting}, {c['not_screened']:,} were not screened at all; {c['excluded']:,} set "
+            f"{waiting}, {c['not_screened']:,} were found and not read; {c['excluded']:,} set "
             f"aside, {c['included']:,} kept and {c['citable']:,} with a checked quote"
             + (f" ({c['not_from_a_search']:,} of those set aside or kept no search found)"
                if c["not_from_a_search"] else "") + ".",
-            why="What the review did not screen it cannot speak for: the evidence rests on "
+            why="What the review did not read it cannot speak for: the evidence rests on "
             f"{_count(c['included'], 'study', 'studies')}.", figure=_shown("search_flow"),
             basis=[at(s) for s in ("identified", "duplicates", "found", "screened", AWAITING,
                                    UNAVAILABLE,
@@ -1194,14 +1174,18 @@ def _t_literature(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
     blind = made.get("blind_screening") or {}
     if blind.get("compared"):
         k = blind["kappa"]
+        missed = sum(r["reviewer_included"] and r["review_included"] is False
+                     for r in blind["rows"])  # fmt: skip
         out.append(_takeaway(
             2, "noted", "critique",
             f"The independent reviewer screened {_count(blind['compared'], 'paper')} again "
             f"without seeing the decisions and agreed on {blind['agreed']:,}"
-            + ("" if k is None else f" (kappa {k:.2f})") + ".",
+            + ("" if k is None else f" (kappa {k:.2f})")
+            + (f"; it would have kept {missed:,} you set aside" if missed else "") + ".",
             why="Few papers say little about agreement." if blind["compared"] < 10 else None,
             basis=[n("blind_compared", blind["compared"], "papers screened blind and compared"),
                    n("blind_agreed", blind["agreed"], "of them decided the same"),
+                   n("blind_missed", missed, "of them set aside that the reviewer would keep"),
                    n("blind_kappa", k, "Cohen's kappa of the blind screening")],
             figure=_shown("blind_screening"), section="evidence",
         ))  # fmt: skip
@@ -1324,16 +1308,16 @@ def _t_context(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
                    if any(f in r for r in dropped)]
             + [n("not_kept", len(dropped), "questions and hypotheses weighed and not kept")],
         ))  # fmt: skip
-    judged = [d for d in h.decisions if not d.known]
+    judged = [d for d in standing(h.record) if not d.known]
     if judged:
         out.append(_takeaway(
             2, "noted", "context",
-            f"The researcher did not know {_count(len(judged), 'answer')}; the assistant decided: "
+            f"Nobody confirmed {_count(len(judged), 'reading')} of the assistant: "
             + _some([f"{h.labels.get(d.subject, d.subject)}: {d.choice}" for d in judged],
                     "decisions") + ".",
             why="Whoever takes the study on reads whose call it was.",
             basis=[_cell("decisions", f, known=False) for f in ("subject", "choice")]
-            + [n("assistant_decided", len(judged), "answers the assistant decided")],
+            + [n("assistant_decided", len(judged), "readings of the assistant nobody confirmed")],
             figure=_shown("decisions"),
         ))  # fmt: skip
     return out
@@ -1405,9 +1389,7 @@ def _comparisons(h: Held, made: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "reviewer_rivals": h.blind.rivals,
             "rivals_named": h.main.rivals if h.main else [],
             "out_of_reach": h.blind.out_of_reach,
-            "screening": {k: blind.get(k) for k in ("compared", "agreed", "kappa")},
-            "screening_on_cards": None if h.critique is None or h.critique.agreement is None
-            else _dump(h.critique.agreement)},
+            "screening": {k: blind.get(k) for k in ("compared", "agreed", "kappa")}},
         "hypotheses_and_rivals": [
             {"id": x.id, "statement": x.statement, "rival": x.rival,
              "rival_prediction": x.rival_prediction or None,
