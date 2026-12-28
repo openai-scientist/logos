@@ -45,6 +45,7 @@ KIND_GROUP = {
     "budget_warning": "budget",
     "budget_exceeded": "budget",
     "tokens_requested": "budget",
+    "tokens_decided": "budget",
     "integration_failed": "integrations",
     "approval_requested": "review",
     "dataset_pending_approval": "review",

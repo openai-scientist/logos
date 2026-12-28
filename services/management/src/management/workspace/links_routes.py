@@ -4,7 +4,7 @@ contributes (the last three: the requester); deciding needs the Project Manager.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -52,7 +52,12 @@ class LinkDecision(BaseModel):
     reason: str | None = Field(default=None, max_length=4000)
     comments: str | None = Field(default=None, max_length=4000)
     approved: list[Item] = Field(default_factory=list, max_length=20)
-    conditions: list[str] = Field(default_factory=list, max_length=20)
+    conditions: list[Annotated[str, Field(max_length=1000)]] = Field(
+        default_factory=list,
+        max_length=20,
+        description="With an approval: what the next stage has to keep to. The requester accepts "
+        "them before anything is passed on, so `pass_on` has no effect with them.",
+    )
     pass_on: bool = Field(
         default=False,
         description="With an approval: the next stage receives it at once, without the requester "
@@ -129,6 +134,9 @@ async def request_link(
             actor_user_id=principal.user.id,
         )  # fmt: skip
         made = links.item(row)
+    if made["status"] == links.APPROVED:
+        # the plan was approved with its lock: Execution receives it with the request
+        made = await _pass_on(request.app.state, project_id, made["id"], None) or made
     return ok(made, "Link requested")
 
 
@@ -198,12 +206,16 @@ async def decide_link(
     request changes or reject."""
     await _member(db, principal, project_id, manage=True)
     source_id = await _source_id(request.app.state, project_id, link_id)
-    passing_on = body.pass_on and body.decision == "approve"
+    conditions = [c.strip() for c in body.conditions if c.strip()]
+    if conditions and body.decision != "approve":
+        raise APIError(422, "NOT_AN_APPROVAL", "Conditions go with an approval")
+    # nobody is bound by conditions they did not accept
+    passing_on = body.pass_on and body.decision == "approve" and not conditions
     async with study_writes(request.app.state, source_id) as writes:
         row = await links.decide(
             writes, project_id, link_id, version=body.version, decision=body.decision,
             reason=body.reason, comments=body.comments,
-            approved=[i.model_dump() for i in body.approved], conditions=body.conditions,
+            approved=[i.model_dump() for i in body.approved], conditions=conditions,
             actor_user_id=principal.user.id, tell=not passing_on,
         )  # fmt: skip
         made = links.item(row)
@@ -216,8 +228,9 @@ async def decide_link(
     return ok(made, "Link decided")
 
 
-async def _pass_on(app_state, project_id: UUID, link_id: str, manager: UUID) -> dict | None:
-    """Accept the approved link for its requester; None when it has to wait for them."""
+async def _pass_on(app_state, project_id: UUID, link_id: str, manager: UUID | None) -> dict | None:
+    """Accept the approved link for its requester, by the ``manager`` who approves it or, with
+    none, by their own request; None when it has to wait for them."""
     source_id = await _source_id(app_state, project_id, link_id)
     target_id = await _target_id(app_state, project_id, link_id)
     try:
@@ -247,7 +260,7 @@ async def _pass_on(app_state, project_id: UUID, link_id: str, manager: UUID) -> 
         return None
     received = kinds.kind_of(target.kind).received
     if received is not None:
-        received(app_state, target_id, requester if stays else manager)
+        received(app_state, target_id, requester if stays or manager is None else manager)
     return made
 
 

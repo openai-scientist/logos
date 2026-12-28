@@ -191,7 +191,13 @@ async def handoffs(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
         elif sender != me:
             continue
         elif row.status == "approved":
-            step, summary = "accept", "Approved: accept it to go on"
+            conditions = (data.get("decision") or {}).get("conditions")
+            step = "accept"
+            summary = (
+                "Approved with conditions: read and accept them"
+                if conditions
+                else "Approved: accept it to go on"
+            )
         else:
             step, summary = "revise", "Returned with changes to make"
         source, target = data["source"], data["target"]

@@ -1,30 +1,25 @@
 """A project's model token usage for the Workspace screen."""
 
-import math
-from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, manages, require_project_access
-from management.audit.models import AuditEvent
-from management.audit.service import record_audit
-from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
-from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.notifications.service import notify_project_members
-from management.projects.schemas.spending import SpendingUsage, TokenAllowance, TokenRequest
-from management.projects.settings_service import get_snapshot
+from management.projects import token_requests
+from management.projects.schemas.spending import (
+    SpendingUsage,
+    TokenAllowance,
+    TokenRequest,
+    TokenRequestDecision,
+    TokenRequestItem,
+)
+from management.projects.service import _manage_project
 from management.projects.spending_service import read_allowance, read_usage
-
-TOKENS_REQUESTED = "project.tokens_requested"
-#: One member asks the Project Managers for more tokens at most this often.
-ASK_AGAIN_AFTER = timedelta(hours=8)
 
 router = APIRouter(prefix="/projects", tags=["project-spending"])
 
@@ -88,8 +83,8 @@ async def read_token_allowance(
     summary="Ask the Project Managers for a higher monthly token limit",
     description=(
         "For a member who does not manage the project: the Project Managers get a notice with "
-        "the message. Nothing changes until one of them raises the limit. One member can ask "
-        "once every 8 hours."
+        "the message, and it waits in their inbox until one of them answers or the month ends. "
+        "One member can ask once every 8 hours, unless the last request was granted."
     ),
     responses={
         404: {"model": ErrorResponse, "description": "The project does not exist or is not yours"},
@@ -114,38 +109,67 @@ async def request_tokens(
         raise APIError(
             409, "CAN_CHANGE_LIMIT", "You can raise the limit yourself in Settings → Spending."
         )
-    if not (await get_snapshot(db, project_id)).sections["spending"]["capped"]:
-        raise APIError(409, "NO_TOKEN_LIMIT", "This project has no monthly token limit.")
-    now = datetime.now(UTC)
-    asked = await db.scalar(
-        select(func.max(AuditEvent.created_at)).where(
-            AuditEvent.project_id == project_id,
-            AuditEvent.actor_user_id == principal.user.id,
-            AuditEvent.action == TOKENS_REQUESTED,
-        )
-    )
-    if asked is not None and (left := as_utc(asked) + ASK_AGAIN_AFTER - now) > timedelta(0):
-        raise APIError(
-            429,
-            "ALREADY_ASKED",
-            "You already asked the Project Manager for more tokens. Give them time to answer.",
-            retry_after=math.ceil(left.total_seconds()),
-        )
-    record_audit(
-        db,
-        actor_user_id=principal.user.id,
-        action=TOKENS_REQUESTED,
-        resource_type="project",
-        resource_id=project_id,
-        project_id=project_id,
-        request_id=getattr(request.state, "request_id", None),
-    )
-    await notify_project_members(
-        db,
-        project_id,
-        "tokens_requested",
-        actor_user_id=principal.user.id,
-        roles=(ProjectRole.MANAGER,),
-        note=body.message or None,
+    await token_requests.ask(
+        db, project_id, principal.user.id, body.message, getattr(request.state, "request_id", None)
     )
     return ok(None, "Request sent")
+
+
+@router.get(
+    "/{project_id}/spending/requests",
+    response_model=ApiResponse[list[TokenRequestItem]],
+    summary="The requests for a higher monthly token limit, the latest first",
+    description="All of them for a Project Manager; for another member, their own.",
+    responses={
+        404: {"model": ErrorResponse, "description": "The project does not exist or is not yours"},
+    },
+)
+async def list_token_requests(
+    project_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[TokenRequestItem]]:
+    _, membership = await require_project_access(db, principal, project_id)
+    own = None if manages(membership) else principal.user.id
+    return ok(await token_requests.listed(db, project_id, only_user_id=own))
+
+
+@router.post(
+    "/{project_id}/spending/requests/{token_request_id}/decision",
+    response_model=ApiResponse[None],
+    summary="Raise the limit, or turn the request down with a reason",
+    description=(
+        "Raising the limit answers every open request of the project, as raising it in the "
+        "settings does. Who asked is told the answer."
+    ),
+    responses={
+        403: {"model": ErrorResponse, "description": "Project Manager role is required"},
+        404: {"model": ErrorResponse, "description": "The project does not exist or is not yours"},
+        409: {"model": ErrorResponse, "description": "It was answered already (NOT_WAITING)"},
+        422: {
+            "model": ErrorResponse,
+            "description": "No higher limit (LIMIT_NOT_RAISED) or no reason (REASON_REQUIRED)",
+        },
+    },
+)
+async def decide_token_request(
+    project_id: UUID,
+    token_request_id: UUID,
+    body: TokenRequestDecision,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[None]:
+    project, _ = await _manage_project(db, principal, project_id)
+    ensure_writable_project(project)
+    await token_requests.decide(
+        db,
+        project_id,
+        token_request_id,
+        approve=body.decision == "approve",
+        token_limit=body.token_limit,
+        reason=body.reason,
+        by=principal.user.id,
+        request_id=getattr(request.state, "request_id", None),
+    )
+    return ok(None, "Request answered")

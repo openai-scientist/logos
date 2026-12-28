@@ -220,7 +220,12 @@ _NOTICES = {
     "tokens_requested": (
         "More tokens requested",
         "A project member asks for a higher monthly token limit in one of your projects.",
-        "Open Settings, Spending to check the usage and raise the limit.",
+        "Open Needs you in the project to raise the limit or turn the request down.",
+    ),
+    "tokens_decided": (
+        "Token request answered",
+        "A project manager answered your request for a higher monthly token limit.",
+        "Open the project to read the answer.",
     ),
     "study_finished": (
         "Study finished",

@@ -136,6 +136,12 @@ ACTIONS: dict[str, Entry] = {
     "project.settings_updated": Entry(
         "settings", "project", _fixed("settings.updated", "changed project settings")
     ),
+    "project.tokens_requested": Entry(
+        "settings", "project", _fixed("tokens.requested", "asked for a higher token limit")
+    ),
+    "project.tokens_decided": Entry(
+        "settings", "project", _fixed("tokens.decided", "answered a request for more tokens")
+    ),
     "project.updated": Entry(
         "settings", "project", _fixed("project.updated", "updated the project details")
     ),

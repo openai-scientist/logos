@@ -10,6 +10,33 @@ class TokenRequest(BaseModel):
     message: str = Field(default="", max_length=300, description="Why more is needed")
 
 
+class TokenRequestItem(BaseModel):
+    id: str
+    status: Literal["open", "approved", "rejected"]
+    requested_by_user_id: str
+    requested_by: str = Field(description="The member's name, or their email without one")
+    message: str | None
+    created_at: datetime
+    asked_at: datetime = Field(description="When it was last sent")
+    decided_by_user_id: str | None
+    decided_by: str | None
+    decided_at: datetime | None
+    reason: str | None = Field(description="Why it was turned down")
+    token_limit: int | None = Field(
+        description="The limit an approval set; null when the limit was lifted instead"
+    )
+
+
+class TokenRequestDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    decision: Literal["approve", "reject"]
+    token_limit: int | None = Field(
+        default=None, gt=0, le=1_000_000_000, description="With an approval: the new monthly limit"
+    )
+    reason: str = Field(default="", max_length=1000, description="Required to turn it down")
+
+
 class UsageCoverage(BaseModel):
     status: Literal["complete", "partial", "unavailable"] = Field(
         description="complete: every token used from `from` to `as_of` is counted"

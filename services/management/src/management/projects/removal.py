@@ -33,6 +33,7 @@ from management.projects.models import (
     ReportApproval,
     ReportComment,
     SpendingAlert,
+    TokenRequestRecord,
 )
 from management.research.release.models import ShareGrant
 from management.workspace.models import Workspace
@@ -73,6 +74,7 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(Notification).where(Notification.project_id == project_id),
         delete(ReportComment).where(ReportComment.project_id == project_id),
         delete(ReportApproval).where(ReportApproval.project_id == project_id),
+        delete(TokenRequestRecord).where(TokenRequestRecord.project_id == project_id),
         delete(DatasetVersion).where(DatasetVersion.dataset_id.in_(datasets)),
         delete(Dataset).where(Dataset.project_id == project_id),
         delete(DataConnection).where(DataConnection.project_id == project_id),

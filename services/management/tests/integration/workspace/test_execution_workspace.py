@@ -154,21 +154,19 @@ async def _design_run(client, s, design_ws: dict) -> dict:
 
 
 async def _linked(client, s, design_ws, design_run, exec_ws, items=()) -> dict:
-    """A link from a finished design Run, approved and accepted."""
+    """A link from a finished design Run: the locks approved it, so Execution has it at once."""
     links = f"{s.base[: -len('/workspaces')]}/links"
-    link = (await client.post(
+    asked = await client.post(
         links, headers=s.headers,
         json={"source_workspace_id": design_ws["id"], "target_workspace_id": exec_ws["id"],
               "run_id": design_run["id"], "message": "Run the locked family as planned",
               "items": list(items)},
-    )).json()["data"]  # fmt: skip
-    await client.post(f"{links}/{link['id']}/decision",
-                      json={"version": 1, "decision": "approve"}, headers=s.headers)  # fmt: skip
-    accepted = await client.post(
-        f"{links}/{link['id']}/response", json={"accept": True}, headers=s.headers
-    )
-    assert accepted.status_code == 200, accepted.text
-    return accepted.json()["data"]
+    )  # fmt: skip
+    assert asked.status_code == 201, asked.text
+    link = asked.json()["data"]
+    assert (link["status"], link["version"]) == ("accepted", 3)
+    assert link["decision"]["with_lock"] is True
+    return link
 
 
 async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, list[dict]]:
@@ -277,15 +275,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         (item,) = link["items"]
         assert item["kind"] == "design.handed"
         assert [m["member"] for m in item["preview"]["members"]] == ["H1", "H2"]
-        decided = await client.post(
-            f"{projects}/links/{link['id']}/decision",
-            json={"version": 1, "decision": "approve"}, headers=s.headers,
-        )  # fmt: skip
-        assert decided.status_code == 200, decided.text
-        accepted = await client.post(
-            f"{projects}/links/{link['id']}/response", json={"accept": True}, headers=s.headers
-        )
-        assert accepted.status_code == 200, accepted.text
+        assert link["status"] == "accepted"  # approved with the locks, not a second time
         exec_run = await _start(client, s, exec_ws, handoff_link_id=link["id"])
         assert exec_run["lineage"]["link"]["id"] == link["id"]
         await execution.settle()

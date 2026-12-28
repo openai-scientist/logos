@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import other_managers
+from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
@@ -315,16 +316,18 @@ async def _write(
     status: str,
     data: dict[str, Any],
     *,
-    actor_user_id: UUID,
+    actor_user_id: UUID | None,
     summary: str,
 ) -> StudyRecord:
-    """One step: a new version of the link in the source, a note in the target's stream."""
+    """One step: a new version of the link in the source, a note in the target's stream. With no
+    ``actor_user_id`` it is the platform's own step."""
+    actor_kind = "platform" if actor_user_id is None else "user"
     row = await append_record(
         db,
         source.id,
         kind=f"link.{status}",
         payload={"summary": summary, "data": data},
-        actor_kind="user",
+        actor_kind=actor_kind,
         actor_user_id=actor_user_id,
         object_id=link_id,
         object_kind=LINK,
@@ -337,7 +340,7 @@ async def _write(
         target_id,
         kind="link.noted",
         payload={"summary": summary, "status": status},
-        actor_kind="user",
+        actor_kind=actor_kind,
         actor_user_id=actor_user_id,
         refs=[objects.ref(LINK, link_id, version), objects.ref("workspace", str(source.id), None)],
     )
@@ -356,6 +359,9 @@ async def request_link(
     actor_user_id: UUID,
     question_intake: intake.QuestionIntake | None = None,
 ) -> StudyRecord:
+    """Ask the managers to pass a finished Run's result on. What they approved already is not
+    asked again: a family of designs is approved when it is locked, for Execution to run exactly
+    that version, so its request comes back approved."""
     kind = kinds.links().get((source.kind, target.kind))
     if source.project_id != target.project_id or kind is None:
         allowed = ", ".join(f"{a} → {b}" for a, b in kinds.links())
@@ -402,6 +408,15 @@ async def request_link(
         summary=f"Link request {source.name} Run #{run.number:03d} → {target.name}: "
         f"{data['message']}",
     )  # fmt: skip
+    approval = await _approval_of_locks(db, source.project_id, data["items"])
+    if approval is not None:
+        data = {**data, "decision": {**approval, "on_version": row.version}}
+        return await _write(
+            db, source, target.id, link_id, row.version + 1, APPROVED, data,
+            actor_user_id=None,
+            summary=f"Link request {source.name} → {target.name}: approved when the "
+            "Project Manager locked the plan.",
+        )  # fmt: skip
     await notify_project_members(
         db, source.project_id, "link_requested", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
@@ -409,6 +424,43 @@ async def request_link(
         workspace_id=source.id, subject_id=row.object_id,
     )  # fmt: skip
     return row
+
+
+async def _approval_of_locks(
+    db: AsyncSession, study_id: UUID, items: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The decision the locks of the handed designs already hold; None when a manager still has to
+    decide. A manager who locked their own design while alone stands for it only as long as there
+    is no other manager."""
+    locks: list[StudyRecord] = []
+    for i in items:
+        if i["kind"] != "design.handed":
+            return None
+        handed = await objects.creation(db, study_id, i["object_id"], i["version"])
+        for member in (handed.payload.get("data") or {}).get("members") or [] if handed else []:
+            lock = await objects.creation(db, study_id, member["design_id"], member["version"])
+            data = (lock.payload.get("data") or {}) if lock else {}
+            if data.get("approved_version") is None or lock.actor_user_id is None:
+                return None
+            if data.get("self_approved") and await other_managers(db, study_id, lock.actor_user_id):
+                return None
+            locks.append(lock)
+    if not locks:
+        return None
+    last = max(locks, key=lambda lock: lock.seq)
+    return {
+        "decision": "approve",
+        "reason": None,
+        "comments": None,
+        "approved_items": [
+            {"object_id": i["object_id"], "kind": i["kind"], "version": i["version"]} for i in items
+        ],
+        "conditions": [],
+        "by": str(last.actor_user_id),
+        "at": as_utc(last.created_at).isoformat(),
+        "self_approved": any(lock.payload["data"].get("self_approved") for lock in locks),
+        "with_lock": True,
+    }
 
 
 async def _project_links(db: AsyncSession, study_id: UUID) -> list[StudyRecord]:
@@ -541,10 +593,11 @@ async def tell_decided(
     decision, target = data["decision"], data["target"]["workspace_name"]
     status = DECISIONS[decision["decision"]]
     left = f". {target} has it now" if passed_on else f". Accept it so {target} can use it"
+    conditions = "; ".join(decision["conditions"])
     await notify_project_members(
         db, study_id, "link_decided", actor_user_id=UUID(decision["by"]),
         only_user_id=UUID(data["requested_by"]), exclude_user_id=UUID(decision["by"]),
-        note=STATUS_TEXT[status]
+        note=(f"approved with conditions: {conditions}" if conditions else STATUS_TEXT[status])
         + (f": {decision['reason']}" if decision["reason"] else "")
         + (left if status == APPROVED else ""),
         workspace_id=row.workspace_id, subject_id=str(row.object_id),

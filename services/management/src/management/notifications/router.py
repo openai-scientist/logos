@@ -77,6 +77,9 @@ NotificationKind = Literal[
     "study_finished",
     # A member asks for a higher monthly token limit (sent to the managers, `note` says why).
     "tokens_requested",
+    # A Project Manager's answer to such a request (sent to who asked; `note` holds "approved" or
+    # "rejected" and the new limit or the reason).
+    "tokens_decided",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15

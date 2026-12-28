@@ -1,13 +1,18 @@
 """An approval that passes the handoff on at once, without the requester accepting it first."""
 
+from uuid import UUID
+
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.projects.models import Notification
-from management.workspace import links
+from management.workspace import links, objects
+from management.workspace.models import Workspace
+from management.workspace.record import study_writes
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import add_member
+from tests.integration.workspace.helpers import study, workspace
 from tests.integration.workspace.test_workspace_runs import _published_run
 
 
@@ -80,3 +85,84 @@ async def test_an_approval_that_cannot_be_passed_on_waits_for_the_requester(
         assert decided.json()["data"]["status"] == "approved"
         [(person, note)] = await _told(harness, "link_decided")
         assert person == pal["user"]["id"] and "Accept it so" in note
+
+
+async def test_conditions_are_accepted_by_the_requester_before_they_bind(harness: Harness):
+    async with harness.client() as client, harness.client() as mate:
+        s, question, pal, link, url = await _asked(harness, client, mate)
+        body = {
+            "version": link["version"], "decision": "approve", "pass_on": True,
+            "conditions": ["  Only rows from 2020 on ", " "],
+        }  # fmt: skip
+        refused = await client.post(
+            url, json={**body, "decision": "reject", "reason": "No"}, headers=s.headers
+        )
+        assert refused.status_code == 422, refused.text
+        decided = (await client.post(url, json=body, headers=s.headers)).json()["data"]
+        assert decided["status"] == "approved"
+        assert decided["decision"]["conditions"] == ["Only rows from 2020 on"]
+        name = link["target"]["workspace_name"]
+        assert await _told(harness, "link_decided") == [
+            (
+                pal["user"]["id"],
+                f"approved with conditions: Only rows from 2020 on. Accept it so {name} can use it",
+            )
+        ]
+        inbox = (await mate.get("/api/v1/inbox/platform")).json()["data"]
+        assert [i["summary"] for i in inbox if i["kind"] == "handoff"] == [
+            "Approved with conditions: read and accept them"
+        ]
+        headers = mutation_headers(pal["csrf_token"])
+        accepted = await mate.post(
+            url.replace("/decision", "/response"), json={"accept": True}, headers=headers
+        )
+        assert accepted.status_code == 200, accepted.text
+        started = await mate.post(
+            f"{s.base}/{question['id']}/runs", headers=headers,
+            json={"title": "Question", "question_link_id": link["id"]},
+        )  # fmt: skip
+        assert started.json()["data"]["conditions"] == ["Only rows from 2020 on"]
+
+
+async def _locked_family(harness, design_ws: dict, locker: str, *, alone: bool) -> list[dict]:
+    """A handed family of one design, as the lock and the hand-on write it."""
+    async with study_writes(harness.app.state, UUID(design_ws["id"])) as db:
+        workspace = await db.get(Workspace, UUID(design_ws["id"]))
+        lock = await objects.create_object(
+            db, workspace, object_kind="design.protocol", status="committed", actor_kind="user",
+            actor_user_id=UUID(locker), summary="Locked",
+            data={"approved_version": 1, **({"self_approved": True} if alone else {})},
+        )  # fmt: skip
+        members = [{"design_id": lock.object_id, "version": lock.version}]
+        row = await objects.create_object(
+            db, workspace, object_kind="design.handed", status="committed", actor_kind="user",
+            actor_user_id=UUID(locker), summary="Handed on", data={"members": members},
+        )  # fmt: skip
+        return [{"object_id": row.object_id, "kind": "design.handed", "version": row.version}]
+
+
+async def test_a_lock_stands_for_the_approval_of_its_handoff(harness: Harness):
+    async with harness.client() as client, harness.client() as mate:
+        s = await study(harness, client)
+        design_ws = await workspace(client, s, kind="design", name="Design")
+        me, project_id = s.session["user"]["id"], UUID(s.project["id"])
+
+        async def approval(items):
+            async with harness.factory() as db:
+                return await links._approval_of_locks(db, project_id, items)
+
+        by_another = await _locked_family(harness, design_ws, me, alone=False)
+        by_its_designer = await _locked_family(harness, design_ws, me, alone=True)
+        found = await approval(by_another)
+        assert (found["by"], found["self_approved"], found["approved_items"]) == (
+            me, False, by_another
+        )  # fmt: skip
+        assert (await approval(by_its_designer))["self_approved"] is True
+        assert await approval([{**by_another[0], "kind": "question.handed"}]) is None
+        assert await approval([{**by_another[0], "object_id": "gone"}]) is None
+
+        # with a second manager, a plan its own designer locked is read by someone else first
+        await login(harness, mate, uid="mate", email="mate@example.com")
+        await add_member(client, s.session, s.project["id"], "mate@example.com", "project_manager")
+        assert await approval(by_its_designer) is None
+        assert await approval(by_another) is not None

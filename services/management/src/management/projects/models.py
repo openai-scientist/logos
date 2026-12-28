@@ -119,7 +119,7 @@ NOTICE_KINDS = (
     "'dataset_pending_approval', 'dataset_approved', 'dataset_rejected', "
     "'link_requested', 'link_decided', 'link_answered', "
     "'design_submitted', 'design_decided', "
-    "'study_finished', 'tokens_requested', 'design_assigned'"
+    "'study_finished', 'tokens_requested', 'design_assigned', 'tokens_decided'"
 )
 
 
@@ -316,6 +316,47 @@ class LegalHold(Base):
     placed_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     release_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+
+
+class TokenRequestRecord(Base):
+    """A member's request for a higher monthly token limit, and its answer. It stands until
+    ``expires_at``, when the month's tokens start again. ``token_limit``: the limit an approval
+    set; empty when the limit was lifted instead."""
+
+    __tablename__ = "token_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('open', 'approved', 'rejected')", name="ck_token_requests_status"
+        ),
+        Index("ix_token_requests_project", "project_id", "created_at"),
+        Index(
+            "uq_token_requests_open",
+            "project_id",
+            "requested_by_user_id",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+            sqlite_where=text("status = 'open'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    requested_by_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    message: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str | None] = mapped_column(Text)
+    token_limit: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class ReportComment(Base):
