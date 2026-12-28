@@ -7,9 +7,12 @@ import asyncio
 import hashlib
 import json
 import shutil
+from functools import partial
 
 import numpy as np
+import pandas as pd
 import pytest
+from logos_dataset.seal import confirmation_mask
 
 from logos_eval import drive, plant, reader, trace
 from logos_eval.plain_agent import cleaning, model, run, sandbox, seal
@@ -363,11 +366,8 @@ def test_the_prompt_hash_and_the_image_digest_are_recorded(played):
 
 
 def test_a_model_other_than_logos_stops_before_any_call(desk):
-    logos = drive.RUNS / "logos-run"
-    logos.mkdir(parents=True)
-    (logos / "run.json").write_text(json.dumps({"id": "logos-run", "models": [
-        "assistant: cx/gpt-6.1-terra", "critic: other"]}), "utf-8")  # fmt: skip
-    (logos / "events.jsonl").write_text("", "utf-8")
+    n = len(plant.read_key(desk).table)
+    _logos_run(n, seal.digest(np.arange(n - n // 5, n)))
     agent = model.ProtocolFake(model="cx/gpt-6-luna")
     made = asyncio.run(run.play(desk, agent, Box(), run.Caps(usd=1.0), paired="logos-run"))
     assert made["ended"] == "model_differs"
@@ -405,7 +405,7 @@ def test_the_sealed_rows_are_the_ones_the_scorer_reads(desk, played):
     assert made["inputs"]["sealed_rows"] == n // 5
 
 
-def _logos_run(rows: int, digest: str) -> None:
+def _logos_run(rows: int, digest: str, **how) -> None:
     logos = drive.RUNS / "logos-run"
     logos.mkdir(parents=True)
     body = {"id": "logos-run", "models": ["assistant: cx/gpt-6.1-terra"]}
@@ -413,7 +413,7 @@ def _logos_run(rows: int, digest: str) -> None:
     (logos / "events.jsonl").write_text("", "utf-8")
     sealed = {"kind": "object.committed", "object_kind": "data.seal", "payload": {"data": {
         "id": "seal-1", "method": "tail_by_order", "fraction": 0.2, "rows": rows,
-        "confirmation_digest": digest}}}  # fmt: skip
+        "confirmation_digest": digest, **how}}}  # fmt: skip
     (logos / "records.jsonl").write_text(json.dumps(sealed) + "\n", "utf-8")
 
 
@@ -427,14 +427,60 @@ def test_the_seal_of_the_paired_run_is_set_beside_this_one(desk):
     assert compared["same"] is True and compared["logos"] == compared["plain_agent"]
 
 
-def test_a_paired_run_that_sealed_other_rows_is_reported(desk):
-    n = len(plant.read_key(desk).table)
-    _logos_run(n, seal.digest(np.arange(n - round(n * 0.2), n)) if n % 5 >= 3
-               else seal.digest(np.arange(0, n // 5)))  # fmt: skip
+def test_a_paired_run_reads_the_very_rows_logos_sealed_and_is_scored_on_them(desk):
+    """12 runs of LOGOS and 9 of the agent on one table: LOGOS had drawn its rows, the agent was
+    handed the last fifth, and no pair of them shared their confirmation rows."""
+    key = plant.read_key(desk)
+    n = len(key.table)
+    drawn = {"method": "random", "fraction": 0.2, "seed": 2690328770, "columns": []}
+    rows = seal.sealed_rows({"seal": drawn}, n)
+    _logos_run(n, seal.digest(rows), **drawn)
     made = asyncio.run(run.play(desk, model.ProtocolFake(), Box(), run.Caps(usd=1.0),
-                                paired="logos-run"))  # fmt: skip
-    compared = made["paired"]["seal_compared"]
-    assert compared["same"] is False and "other rows" in compared["why"]
+                                paired="logos-run", start="file"))  # fmt: skip
+    assert made["paired"]["seal_compared"]["same"] is True
+    assert made["inputs"]["seal"] == drawn and list(rows) != list(range(n - len(rows), n))
+    folder = run.RUNS / made["id"]
+    lines = (plant.DESK / desk / made["inputs"]["file"]).read_bytes().splitlines()
+    for name, held in (("", np.setdiff1d(np.arange(n), rows)), ("sealed_", rows)):
+        file = (folder / "work" / "data" / f"{name}{made['inputs']['file']}").read_bytes()
+        assert file.splitlines()[1:] == [lines[i + 1] for i in held]
+        places = pd.read_csv(folder / "work" / "data" / f"{name}{run.PLACES}")["source_row"]
+        assert list(places) == [i + 1 for i in held]
+    # the scorer reads the rows the run kept, not the case's own choice
+    read = seal.as_run(key, made).body["spec"]
+    assert (seal.sealed_rows(read, n) == rows).all()
+    assert key.body["spec"]["seal"]["method"] == "tail_by_order"
+
+
+def test_whole_groups_logos_sealed_are_handed_to_the_agent_as_the_rows_they_were():
+    """Three of eight tables had no agent to set beside LOGOS: it had sealed whole groups."""
+    table = pd.DataFrame({"patient": [f"p{i % 12}" for i in range(60)], "x": range(60)})
+    aside = np.flatnonzero(confirmation_mask(table, "by_group", 0.25, 7, ["patient"]))
+    record = {"kind": "object.committed", "object_kind": "data.seal", "payload": {"data": {
+        "method": "by_group", "fraction": 0.25, "seed": 7, "columns": ["patient"], "rows": 60,
+        "confirmation_digest": seal.digest(aside)}}}  # fmt: skip
+    kept = json.loads(json.dumps(seal.shared([record], table)))
+    assert list(seal.sealed_rows({"seal": kept}, 60)) == list(aside)
+    assert set(table.patient[aside]).isdisjoint(
+        table.patient[seal.development_rows({"seal": kept}, 60)]
+    )
+
+
+@pytest.mark.parametrize(("digest", "how"), [
+    ("another", {}),  # as many rows, at other places
+    (None, {}),
+    ("same", {"method": "none"}),
+    ("same", {"method": "by_group", "columns": ["shop"]}),
+    ("same", {"method": "random", "seed": 1, "strata": "sold"}),
+])  # fmt: skip
+def test_a_pair_whose_rows_cannot_be_shown_to_be_the_same_is_not_paid_for(desk, digest, how):
+    n = len(plant.read_key(desk).table)
+    same = seal.digest(np.arange(n - n // 5, n))
+    _logos_run(n, {"same": same, "another": seal.digest(np.arange(n // 5))}.get(digest), **how)
+    agent = model.ProtocolFake()
+    with pytest.raises(plant.CaseError, match="compar"):
+        asyncio.run(run.play(desk, agent, Box(), run.Caps(usd=1.0), paired="logos-run"))
+    assert not getattr(agent, "bodies", [])
 
 
 def test_on_the_responses_api_each_call_sends_the_reasoning_before_it_again(desk):
@@ -801,7 +847,7 @@ def test_a_study_that_starts_from_the_file_is_told_nothing_settled(desk):
 def test_what_was_told_of_the_planted_errors_is_read_by_column_and_count(tmp_path, monkeypatch):
     planted = [{"fault": "missing_code", "column": "price", "rows": 100},
                {"fault": "label_variant", "column": "media", "rows": 50}]  # fmt: skip
-    monkeypatch.setattr(cleaning, "planted", lambda case, seed: [dict(f) for f in planted])
+    monkeypatch.setattr(cleaning, "planted", lambda *_: [dict(f) for f in planted])
     (tmp_path / "work").mkdir()
     (tmp_path / "run.json").write_text(json.dumps({"inputs": {"case": "c", "seed": 1}}))
     assert cleaning.score(tmp_path)["problem"]  # nothing written: none named, and it says so
@@ -899,6 +945,19 @@ def test_the_reader_stands_on_a_sentence_of_the_report_and_code_judges_it(desk):
     assert reader.read(folder, says(answer="yes", quote=quote))["verdict"] == "no_interval"
     assert reader.read(folder, says(answer="yes", quote="It surely does."))["verdict"] == "not_read"
     assert reader.read(folder, says(answer="maybe", quote=quote))["verdict"] == "not_read"
+    turns = iter([says(answer="yes", quote=quote), says(answer="yes", **held)])
+    either = says()
+    either.complete = lambda body, timeout: next(turns).complete(body, timeout)
+    assert reader.read(folder, either)["verdict"] == "right"  # the interval is told by one of them
     asked = says(answer="yes", quote=quote)
     reader.read(folder, asked)
+    assert len(asked.bodies) == 2  # two alike settle it
+    # one page may be read two ways: the answer two of three readings give stands, else none
+    for answers, verdict in ((("inconclusive", "yes", "yes"), "right"),
+                             (("inconclusive", "yes", "no"), "not_read")):  # fmt: skip
+        turns = [says(answer=a, **held) for a in answers]
+        each = says(answer="yes", **held)
+        each.complete = partial(lambda left, *a, **k: next(left).complete(*a, **k), iter(turns))
+        made = reader.read(folder, each)
+        assert (made["verdict"], made["answers"]) == (verdict, list(answers))
     assert "natural" not in json.dumps(asked.bodies) and "truth" not in json.dumps(asked.bodies)

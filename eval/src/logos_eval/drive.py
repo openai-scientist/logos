@@ -1373,7 +1373,7 @@ class Run:
             self.products["execution"] = {"state": state}
             if state.get("package"):
                 return None
-            keys = ("reading", "answers", "drafts", "conclusions", "initial", "seal",
+            keys = ("reading", "answers", "try_first", "drafts", "conclusions", "initial", "seal",
                     "seal_warnings")  # fmt: skip
             runs = [
                 {k: r.get(k) for k in ("design", "part", "status", "failure")}

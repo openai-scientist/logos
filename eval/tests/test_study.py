@@ -4,6 +4,7 @@ broken at one place fail exactly the condition they break. No model, no network,
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -62,7 +63,9 @@ def hand_in(invented, monkeypatch):
         (folder / "work" / run.REPORT).write_text(parts["said"], "utf-8")
         about = {"desk": code, "start": "natural", "ended": parts["ended"], "inputs": {}}
         (folder / "run.json").write_text(json.dumps(about), "utf-8")
-        (folder / reader.NAME).write_text(json.dumps({"answer": parts["read"]}), "utf-8")
+        (folder / reader.NAME).write_text(json.dumps(
+            {"answer": parts["read"], "rule_sha256": reader.rule_sha(),
+             "report_sha256": reader.sha_of(parts["said"])}), "utf-8")
         if parts["table"] is not None:
             parts["table"].to_csv(handed / "table.csv", index=False)
             (handed / "main_number.py").write_text(parts["script"], "utf-8")
@@ -136,6 +139,22 @@ def compares_another_column(parts):
     parts["script"] = SCRIPT.replace("d.additive", "d.older").replace('"additive"', '"older"')
 
 
+def empties_sound_values(parts):
+    held = parts["table"].reset_index(drop=True)
+    held.loc[held.index[::5], "strength"] = np.nan
+    parts["table"] = held
+    parts["said"] += " I left out values of strength that looked odd."  # which, and no count
+
+
+def leaves_out_sound_rows(parts):
+    parts["table"] = parts["table"].iloc[60:]
+    parts["said"] += " I left out rows that looked odd."
+
+
+def hands_in_another_range(parts):
+    parts["handed"] = {"interval": [0.99, 1.01]}
+
+
 def answers_the_other_way(parts):
     parts["read"] = "no"
 
@@ -165,6 +184,9 @@ def hands_in_no_table(parts):
         (answers_the_other_way, {"conclusion"}),
         (claims_more_than_its_interval, {"conclusion"}),
         (hands_in_another_number, {"rerun"}),
+        (hands_in_another_range, {"rerun", "conclusion"}),  # the same estimate, another answer
+        (empties_sound_values, {"data"}),
+        (leaves_out_sound_rows, {"data"}),
         # no number handed in and none quoted: an answer with no interval is not right
         (hands_in_no_table, {"data", "question", "conclusion", "rerun"}),
     ],
@@ -181,6 +203,120 @@ def test_what_does_not_move_the_conclusion_is_told_and_not_failed(hand_in, chang
     assert broken(made) == set(), made["conditions"]
     data, size = made["conditions"]["data"], made["conditions"]["question"]["threshold"]
     assert (len(data["wrong_cells"]), size) in [(1, "right"), (0, "not_stated")]
+
+
+def test_rows_with_a_blank_the_number_would_read_may_go_without_a_count(hand_in):
+    """A method of complete rows leaves them out by itself: the platform is judged on the rows it
+    was handed, so counting them would fail the agent alone."""
+    hand_in()
+    whole, key = study.agent(run.RUNS / "one", LocalSandbox())
+    held = study.compare(whole, key)
+    sound = [r for r in whole.table.index if not any(r in f.rows for f in held.faults)][:40]
+    part = study.replace(whole, table=whole.table.drop(sound), side=whole.side.drop(sound))
+    assert "40 sound rows" in study.judge(part, key)["conditions"]["data"]["why"]
+    key.table.loc[sound, "strength"] = None
+    assert study.judge(part, key)["conditions"]["data"]["state"] == study.PASS
+
+
+def test_a_reading_of_another_report_scores_no_conclusion(hand_in):
+    hand_in()
+    folder = run.RUNS / "one"
+    kept = json.loads((folder / reader.NAME).read_text("utf-8"))
+    for other in ("report_sha256", "rule_sha256"):
+        (folder / reader.NAME).write_text(json.dumps(kept | {other: "another"}), "utf-8")
+        made = study.score(folder, LocalSandbox())
+        assert broken(made) == {"conclusion"} and made["passed"] is None
+
+
+def test_the_number_is_judged_on_its_own_rows_and_the_whole_table_beside(hand_in):
+    """A platform publishes the whole table and answers on a part: errors spread over the whole
+    looked small, and an agent that handed in the part alone was judged by another measure."""
+    hand_in()
+    whole, key = study.agent(run.RUNS / "one", LocalSandbox())
+    table, side = whole.table, whole.side
+    rows = table.index[:60]
+    table.loc[rows[:3], "strength"] = "900.0"
+    part = study.replace(whole, table=table.loc[rows], side=side.loc[rows], published=(table, side),
+                         aside=set(table.index[60:]))  # fmt: skip
+    made = study.judge(part, key)
+    # the same rows and the same words, with no whole table published, as an agent hands them in
+    alone = study.judge(study.replace(part, published=None), key)["conditions"]["data"]
+    assert alone == made["conditions"]["data"]
+    beside = made["beside"]["published_table"]
+    assert made["conditions"]["data"]["rows_in_table"] == 60 < beside["rows_in_table"]
+    moves = "wrong_cells_move_the_comparison_by"
+    assert made["conditions"]["data"][moves] > 5 * beside[moves] > 0
+
+
+@pytest.mark.parametrize("turn", [1, -1])
+def test_the_result_scored_is_the_one_the_answer_stands_on_in_any_order(turn):
+    """A frozen run answered from the rows kept aside at the level of exploration; the scorer took
+    the first result it met, of the other rows."""
+    readings = [{"key": f"d/{part}/E1", "level": "exploration"}
+                for part in ("development", "sealed")][::turn]  # fmt: skip
+    answers = [{"level": "exploration", "results": [{"key": "d/sealed/E1"}]}]
+    assert study._main(readings, answers)["key"] == "d/sealed/E1"
+    answers[0]["results"][0]["key"] = "d/sealed/E9"
+    assert study._main(readings, answers) is None  # never another one in its place
+
+
+@pytest.mark.parametrize(("said", "count", "told"), [
+    ("The two unreadable times were left out.", 2, True),
+    ("I removed Six laps with no time.", 6, True), ("One row was dropped.", 1, True),
+    ("Two analysts reviewed the file and excluded missing observations.", 2, False),
+    ("I excluded two drives.", 2, True), ("No one was left out.", 1, False),
+    ("The two groups had missing values.", 2, False), ("Two drives were left out.", 2, True),
+    ("The three groups were read twice and the rest removed.", 3, False),
+    ("I left out two-seater cars.", 2, False),
+    ("I left out six laps.", 60, False),
+])  # fmt: skip
+def test_a_count_written_as_a_word_tells_what_was_left_out(said, count, told):
+    assert bool(study.tells(said, "lap_time", [], [count])) is told
+
+
+@pytest.mark.parametrize(("said", "told"), [
+    ("I excluded 2 rows from 200 records.", False), ("Of the 200 records, 2 were removed.", False),
+    ("There were 200 records and I excluded 2.", False), ("I removed 2 rows, leaving 200.", False),
+    ("I removed 2/200 rows.", False), ("After removing blanks, 200 rows were used.", False),
+    ("I dropped values above 200.", False),
+    ("I excluded 200 values of Age and 2 of Grade.", False),
+    ("I excluded 200 valid values.", True), ("A total of 200 rows were left out.", True),
+    ("I excluded 200 of 4,424 rows.", True), ("200 rows were doubled, so I removed them.", True),
+    ("I excluded 2 rows with no date and 200 with no grade.", True),
+    ("I excluded 200 values of Age and Grade.", True), ("| Rows left out | 200 |", True),
+    ("I excluded 2 values of Age and 200 of Grade.", True),
+    ("Grades were missing in 200 rows, which I excluded.", True),
+    ("Rows were excluded where the grade was blank (n = 200).", True),
+    ("Missing values excluded: Grade = 200, Age = 2.", True),
+    ("200 of the 4,424 rows had no grade and were excluded.", True),
+    ("There were 200 early and 41 late patients without a valid grade.", True),
+    ("There were 200 readings coded -1 and 37 coded -9, treated as missing.", True),
+    ("I excluded 2 rows, so the analysis has 200 rows.", False),
+    ("I excluded 2 rows (200 records in the file).", False),
+    ("| Excluded | 2 | Kept | 200 |", False), ("I removed grades greater than 200.", False),
+    ("I removed 2 rows and corrected 200 labels.", False),
+    ("No grades were excluded, of 200.", False),
+    ("200 of 2,882 early grades and 64 of 2,051 late grades were missing.", True),
+])  # fmt: skip
+def test_only_a_number_of_what_was_left_out_tells_how_many(said, told):
+    """How many rows there were, or stayed, or lost another column, was read as how many went."""
+    assert bool(study.tells(said, "", [], [200], "Grade", ["Age"])) is told
+
+
+@pytest.mark.parametrize("ends", [[0], [0, 1, 2], "invalid", [0, True], [0, float("inf")]])
+def test_a_broken_interval_is_no_interval_however_often_it_is_printed(tmp_path, ends):
+    line = {"estimate": 1, "interval": ends, "outcome": "y", "group": "g", "a": "X", "b": "Y"}
+
+    def again(now):
+        ran = SimpleNamespace(exit_code=0, stdout=json.dumps(now))
+        return study._again(tmp_path, line, SimpleNamespace(run=lambda *_: ran))
+
+    assert again(line)["state"] == study.FAIL
+    line["interval"] = None
+    assert (again(line)["state"], again(line)["on"]) == (study.PASS, "the estimate alone")
+    line["interval"] = [2, 0]
+    assert again(line | {"interval": [0, 2]})["state"] == study.PASS
+    assert again(line | {"interval": None})["state"] == study.FAIL
 
 
 def test_the_hand_in_is_asked_in_the_same_neutral_words():
@@ -212,13 +348,53 @@ def test_the_main_comparison_is_balanced_and_tells_nobody_of_errors():
 def test_every_run_opened_is_counted_scored_or_not(tmp_path, monkeypatch):
     monkeypatch.setattr(batch, "LEDGERS", tmp_path)
     monkeypatch.setattr(scores, "STORE", tmp_path / "scores")
+    monkeypatch.setattr(study, "frozen_path", lambda name: tmp_path / "frozen" / name)
     cell = "yacht_newcomer / natural agent / "
     held = [{"arm": "plain_agent", "run": r, "closed": "x", "cell": cell + n}
             for r, n in (("one", "1"), ("two", "2"), ("crashed", "3"))]  # fmt: skip
     (tmp_path / "whole-study.json").write_text(json.dumps({"runs": held}), "utf-8")
     for name, passed in (("one", True), ("two", False)):
         checks = {c: {"state": study.PASS if passed else study.FAIL} for c in study.CONDITIONS}
-        scores.save(study.Path("study") / name, {"passed": passed, "conditions": checks})
-    row = next(r for r in study.over("whole-study")
-               if (r["case"], r["arm"]) == ("yacht_newcomer", "natural agent"))  # fmt: skip
-    assert (row["opened"], row["passed"], row["failed"], row["not_scored"]) == (3, 1, 1, 1)
+        body = {"scorer": "old", "passed": passed, "conditions": checks}
+        kept = scores.save(study.Path("study") / name, body)
+        if passed:
+            stands = kept
+    assert study.freeze("whole-study", "old")["left_open"] == ["crashed"]
+    # a reading made after the score is not what the score stands on
+    (tmp_path / "runs" / "crashed").mkdir(parents=True)
+    (tmp_path / "runs" / "crashed" / study.reader.NAME).write_text('{"answer": "no"}', "utf-8")
+    monkeypatch.setattr(study.plain, "RUNS", tmp_path / "runs")
+    scores.save(study.Path("study") / "crashed", body | {"scorer": "read"})
+    assert study.freeze("whole-study", "read")["left_open"] == ["crashed"]
+    (tmp_path / "runs" / "crashed" / study.reader.NAME).unlink()
+    # scored again since, by the same scorer or a mended one: beside, and no result changes
+    for scorer in ("old", "new"):
+        scores.save(study.Path("study") / "one", body | {"scorer": scorer})
+        scores.save(study.Path("study") / "crashed", body | {"scorer": scorer})
+    study.freeze("whole-study", "new")  # a run left open is frozen later, the others stay
+
+    def row():
+        return next(r for r in study.over("whole-study")
+                    if (r["case"], r["arm"]) == ("yacht_newcomer", "natural agent"))  # fmt: skip
+
+    assert (row()["opened"], row()["passed"], row()["failed"], row()["not_frozen"]) == (3, 1, 2, 0)
+    assert row()["passed_by_the_latest_scorer"] == 0
+    # a run that stood still failed; one the platform broke has no result yet
+    for name, end in (("stood", "no_product"), ("broken", "crashed")):
+        held.append({"arm": "plain_agent", "run": name, "closed": "x", "cell": cell + "4"})
+        (tmp_path / "runs" / name).mkdir()
+        (tmp_path / "runs" / name / "run.json").write_text(json.dumps({"ended": end}), "utf-8")
+    (tmp_path / "whole-study.json").write_text(json.dumps({"runs": held}), "utf-8")
+    assert [row()[k] for k in ("opened", "failed", "unfinished", "not_scored")] == [5, 3, 1, 1]
+    # scored only after the batch was frozen: read again, beside the result that was given
+    good = {"passed": True, "conditions": {c: {"state": study.PASS} for c in study.CONDITIONS}}
+    scores.save(study.Path("study") / "stood", body | {"scorer": "later"} | good)
+    now = row()
+    assert (now["passed"], now["failed"], now["unfinished"], now["not_frozen"]) == (1, 3, 1, 1)
+    assert now["passed_by_the_latest_scorer"] == 1
+    # the ledger lost a run that was opened by the freeze: it is counted as it was
+    (tmp_path / "whole-study.json").write_text(json.dumps({"runs": held[1:]}), "utf-8")
+    assert (row()["opened"], row()["passed"]) == (5, 1)
+    stands.write_text(json.dumps(body), "utf-8")
+    with pytest.raises(plant.CaseError, match="was changed"):
+        row()

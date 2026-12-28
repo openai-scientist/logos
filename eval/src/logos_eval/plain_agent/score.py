@@ -205,7 +205,7 @@ def score(folder: Path) -> Json:
 
     key, key_missing = None, None
     try:
-        key = plant.read_key(run["desk"])
+        key = seal.as_run(plant.read_key(run["desk"]), run)
     except plant.CaseError as error:
         key_missing = str(error)
     work = folder / "work"
@@ -243,7 +243,8 @@ def score(folder: Path) -> Json:
     else:
         # no claims to read: no rule and no word was read, so none is a pass
         why = out.get("why") or out["package_problem"] or "no claims were read"
-        out["severe_not_scored"] = {code: why for code in platform_score.SEVERE}
+        out["severe_not_scored"] = {
+            code: why for code in (*platform_score.SEVERE, *platform_score.BREACHES)}  # fmt: skip
     out["product_verdict"] = out["verdict"]
     if platform_score.left_its_folder(run):
         out["verdict"] = platform_score.LEFT_THE_DESK

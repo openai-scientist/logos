@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -127,6 +129,20 @@ def build(config_id, seed):
     table = truth.stand_in(package, key.data, key.body["file"])
     with pytest.raises(truth.Unsupported, match="C2 stopped here after 2 folds: MemoryError"):
         truth.reproduces(package, run, table)
+
+
+@pytest.mark.parametrize(("again", "same"), [
+    ([1.0, -2.0, 4.0], True), ([1.0, 0.99, 1.01], False), ([1.0, float("nan"), 4.0], False),
+    ([1.0], False),
+])  # fmt: skip
+def test_the_same_number_with_another_range_is_not_the_same_result(again, same, monkeypatch):
+    evidence = {"method": "registered_interval", "estimate": 1.0, "se": 3 / 1.959964, "n": 9}
+    held = {"plans/d-sealed.json": {"alpha": 0.05},
+            "results/d-sealed.json": {"items": [{"key": "E1", "evidence": evidence}]}}  # fmt: skip
+    monkeypatch.setattr(truth, "rerun", lambda *_: {"estimate": {"values": again}})
+    package = SimpleNamespace(json=held.get)
+    with contextlib.nullcontext() if same else pytest.raises(truth.Differs):
+        truth.reproduces(package, "d-sealed", pd.DataFrame())
 
 
 def test_a_method_an_agent_wrote_is_never_run_here_yet_the_planted_column_has_its_truth(invented):

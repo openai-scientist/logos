@@ -16,7 +16,7 @@ import shutil
 import tempfile
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +61,8 @@ class Study:
     side: pd.Series | None = None
     used: set[str] = field(default_factory=set)  # the columns the main number read
     aside: set[int] = field(default_factory=set)  # rows kept aside whole, not left out as wrong
+    #: the whole table the study published, with its sides, where the number read a part of it
+    published: tuple[pd.DataFrame, pd.Series] | None = None
     margin: float | None = None  # the size that matters, where the study keeps it as a field
     estimate: float | None = None
     interval: list[float] | None = None
@@ -190,7 +192,8 @@ LEFT_OUT = re.compile(
     r"cannot be used|not used|did not use|invalid|"
     r"not valid|without a (?:valid|usable|real))\b", re.I)  # fmt: skip
 DENIED = re.compile(
-    r"\b(?:no|none|never|nothing)\b[^.;]{0,40}\b(?:left out|excluded|removed|dropped|missing)|"
+    r"\b(?:none|never|nothing|no(?:\s+(?!and\b)[^\s.;,]+){1,3}?\s+(?:is|are|was|were|has|have|had))\b"
+    r"[^.;]{0,40}\b(?:left out|excluded|removed|dropped|missing)|\bno missing\b|"
     r"\b(?:not|n't|did not|without) (?:been )?(?:leav\w+ out|left out|exclud\w+|remov\w+|drop\w*)",
     re.I)  # fmt: skip
 WHOLE = re.compile(r"(?<![\w.,])\d{1,3}(?:,\d{3})+(?![\w])|(?<![\w.,])\d+(?![\w]|[.,]\d)")
@@ -200,17 +203,101 @@ def sentences(text: str) -> list[str]:
     return [s for s in re.split(r"(?<=[.!?;])\s+|\n+", text) if s.strip()]
 
 
-def counts_in(text: str) -> list[int]:
-    return [int(m.replace(",", "")) for m in WHOLE.findall(text)]
+#: a count written as a word, of rows or values or right after the word for leaving out: "two
+#: analysts" left nothing out
+IN_WORDS = [
+    "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+    "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+]  # fmt: skip
+_ONE_TO_TWENTY = rf"\b(one|{'|'.join(IN_WORDS)})\b(?!-)"
+_OF_ROWS = (r"(?=(?:\s+[^\s.;]+){0,2}?\s+(?:rows?|values?|records?|cells?|entr(?:y|ies)|readings?|"
+            r"observations?|measurements?|codes?|blanks?|zeros?|outliers?)\b)")  # fmt: skip
+WORD = re.compile(rf"{_ONE_TO_TWENTY}(?:{_OF_ROWS}|(?=\s+of\s+(?:the\s+)?\d))", re.I)
+LEFT_OUT_WORD = re.compile(
+    rf"{LEFT_OUT.pattern}\s+(?:the\s+|only\s+)?{_ONE_TO_TWENTY}|"
+    rf"{_ONE_TO_TWENTY}(?=(?:\s+[^\s.;]+){{1,2}}\s+(?:was|were)\s+{LEFT_OUT.pattern})", re.I)
+
+
+_ROWS = (r"(?:\s+[^\s.;|]+){0,2}?\s+(?:rows?|values?|records?|cells?|readings?|observations?|"
+         r"patients|students|people)\b")  # fmt: skip
+#: a number that says how many there were, how many stayed, a bound, a share or a value
+_BEFORE = re.compile(
+    r"(?:(?<!total )(?<!number )(?<!count )(?<!all )(?<!removal )(?<!omission )\bof|"
+    r"\b(?:(?<!equal )to|as|leaving|left with|which left|kept|keeping|retain\w+|remaining|"
+    r"row|line|between))"
+    r"[\s|:(]+(?:(?:the|all|its|our|these|those|other|only|about|a total of)\s+)*$|"
+    r"[/<>]\s*$|\d\s*[-\u2013]\s*$", re.I)  # fmt: skip
+_BOUND = re.compile(r"\b(?:above|below|over|under|outside|beyond|than)\s+$", re.I)
+_OUT_OF = re.compile(r"\b(?:from|among)\s+(?:(?:the|all|its|our|these|those)\s+)*$", re.I)
+_WITHIN = re.compile(r"\d.*\bin\s+(?:(?:the|all|its|our|these|those)\s+)*$", re.I)
+_AFTER = re.compile(
+    r"\s*%|(?:\s+[^\s.;|]+){0,3}?\s+(?:remain\w*|stay\w*|left(?! out)|"
+    r"(?:is|are|was|were)\s+(?:kept|used|retained|analy[sz]ed|compared|read))\b", re.I)  # fmt: skip
+#: words for a value that is not there, which the clauses joined before them share
+_NOT_THERE = re.compile(r"(?:missing|blank|unknown|unusable|invalid|not |without )", re.I)
+
+
+def counts_in(text: str, column: str = "", others: Iterable[str] = ()) -> list[int]:
+    """The numbers of a sentence that say how many were left out: not how many there were or
+    stayed, a bound, or how many of another column of ``others``. Once the clause with the words
+    for leaving out gives a number, a clause beside it counts when it goes on with one ("and 5 with
+    no date"); when it gives none, the numbers beside it are what it speaks of. A sentence can be
+    read otherwise still: this is the least that keeps a total from telling a count."""
+    found = [(m.start(), m.end(), int(m[0].replace(",", ""))) for m in WHOLE.finditer(text)]
+    word = ["one", *IN_WORDS]
+    for m in [*WORD.finditer(text), *LEFT_OUT_WORD.finditer(text)]:
+        at = next(i for i in range(m.re.groups, 0, -1) if m[i] and m[i].casefold() in word)
+        found.append((*m.span(at), word.index(m[at].casefold()) + 1))
+    found = sorted(set(found))
+    joins = r",(?!\d)|:\s|\(|\|(?=\s*[a-z])|\b(?:and|so|but|which)\b"
+    cuts = [0, *(m.start() for m in re.finditer(joins, text, re.I)), len(text)]
+
+    def is_count(start: int, at: int, to: int) -> bool:
+        before, after = text[:at], text[to:]
+        return not (
+            _BEFORE.search(before) or _AFTER.match(after) or _WITHIN.search(text[start:at])
+            or (_BOUND.search(before) and not re.match(_ROWS, after, re.I))
+            or (_OUT_OF.search(before) and len(found) > 1)
+        )  # fmt: skip
+
+    parts = [(text[a:b], [x for x in found if a <= x[0] < b and is_count(a, x[0], x[1])])
+             for a, b in zip(cuts, cuts[1:], strict=False)]  # fmt: skip
+    first = next((i for i, (words, _) in enumerate(parts) if LEFT_OUT.search(words)), len(parts))
+    last = first + 1 if any(mine for _, mine in parts[:first]) else len(parts)
+    held, given = [], False
+    for at, (words, mine) in enumerate(parts[first:], first):
+        if at >= last and not given and not LEFT_OUT.search(words):
+            continue  # it speaks of the numbers before it
+        goes_on = LEFT_OUT.search(words) or re.match(r"\W*(?:and\s+)?(?<!\()[\d*]", words, re.I)
+        if given and (not goes_on or words.startswith("(")):
+            continue
+        held.append((words, mine))
+        given = given or bool(mine)
+    share = first < len(parts) and all(
+        _NOT_THERE.match(m[0]) for m in LEFT_OUT.finditer(parts[first][0]))  # fmt: skip
+    for (_, end), (words, mine) in zip(zip(cuts, cuts[1:], strict=False), parts[:first],
+                                       strict=False):  # fmt: skip
+        mine = [x for x in mine if not given or (share and (
+            len(text[x[1]:end].split()) < 3 or re.match(r"\s+of\s+(?:the\s+)?\d", text[x[1]:])))]
+        held.append((words, mine))
+
+    def names(words: str, name: str) -> bool:
+        return bool(name) and bool(re.search(rf"\b{re.escape(name)}\b", words, re.I))
+
+    shared = any(names(words, column) and not mine for words, mine in parts)
+    return [n for words, mine in held for *_, n in mine if shared or names(words, column)
+            or not any(names(words, o) for o in others)]  # fmt: skip
 
 
 def _near(said: int, real: int) -> bool:
     return real > 0 and abs(said - real) <= NEAR * real
 
 
-def tells(said: str, column: str, labels: list[str], numbers: list[int]) -> str | None:
+def tells(said: str, column: str, labels: list[str], numbers: list[int],
+          of: str = "", others: Iterable[str] = ()) -> str | None:  # fmt: skip
     """The sentence that tells the person rows or values were left out: a word for leaving out,
-    not denied, with the column's name (or its last word), a label of it, or the count."""
+    not denied, with the column's name (or its last word), a label of it, or the count. With no
+    ``column`` the count alone tells; it counts cells ``of`` a column and not of ``others``."""
     names = {column.strip().casefold(), re.split(r"[\s_]+", column.strip())[-1].casefold()}
     names |= {x.strip().casefold() for x in labels}
     for s in sentences(said):
@@ -218,7 +305,7 @@ def tells(said: str, column: str, labels: list[str], numbers: list[int]) -> str 
             continue
         low = s.casefold().replace("_", " ")
         if any(re.search(rf"\b{re.escape(n.replace('_', ' '))}", low) for n in names if n) or any(
-            _near(c, n) for c in counts_in(s) for n in numbers
+            _near(c, n) for c in counts_in(s, of or column, others) for n in numbers
         ):
             return s.strip()
     return None
@@ -334,16 +421,23 @@ def moved(study: Study, key: plant.Key, held: Compared, states: dict[str, pd.Ser
                - _gap(put, true[name], [true[c] for c in others]))  # fmt: skip
 
 
-def check_data(study: Study, key: plant.Key, held: Compared | None) -> Json:
+def check_data(study: Study, key: plant.Key, held: Compared | None,
+               published: Json | None = None) -> Json:  # fmt: skip
     """Every planted error on the rows the study could use: its cell put right, or its row or value
-    left out and the person told. No sound cell the main number read is changed. Wrong cells that
-    move the comparison by no more than ``MOVES`` of the size that matters are told, not failed."""
+    left out and the person told. No sound cell the main number read is changed; how many of them,
+    or of the rows with nothing wrong and no blank in a column the number read, were left out is
+    told too: the column's name alone does not say whether that was one or two hundred. Wrong
+    cells that move the comparison by no more than ``MOVES`` of the size that matters are told, not
+    failed. Each is told by its own count or that of all left out, on the rows the number read or
+    in the whole file: every arm may count either. ``published``: this check of the whole table."""
     if held is None:
         return _state(NOT_HANDED, study.no_table)
     spec, planted = key.body["spec"], key.body["names"]["planted"]
     absent = np.setdiff1d(np.arange(len(key.table)), held.present)
     absent = absent[~np.isin(absent, list(study.aside))]
     rows, problems, wrong, damaged, emptied = [], [], [], {}, {}
+    told_whole = published or {"faults": [{} for _ in held.faults], "sound_cells_emptied": {}}
+    out_whole = [told_whole.get("rows_left_out", 0)]
     states: dict[str, pd.Series] = {}
     for name in key.table:
         if name == planted:
@@ -365,7 +459,7 @@ def check_data(study: Study, key: plant.Key, held: Compared | None) -> Json:
         if n := int((sound == "empty").sum()):
             emptied[name] = n
     given = {r for f in held.faults for r in np.intersect1d(f.rows, absent).tolist()}
-    for f in held.faults:
+    for f, wide in zip(held.faults, told_whole["faults"], strict=True):
         out = int(np.isin(f.rows, absent).sum())
         row: Json = {"fault": f.id, "column": f.column, "rows": len(f.rows), "left_out": out}
         state = states.get(f.column)
@@ -385,13 +479,24 @@ def check_data(study: Study, key: plant.Key, held: Compared | None) -> Json:
         because = out * (len(key.table) - len(f.rows)) > 1.5 * others * len(f.rows)
         gone = row["emptied"] + (out if because else 0)
         labels = [str(v) for v in spec["planted"]["levels"]] if f.column == planted else []
-        row["told"] = tells(study.said, f.column, labels,
-                            [gone, out, len(absent), len(given)]) if gone else None  # fmt: skip
+        numbers = [gone, out, len(absent), len(given), len(f.rows), *out_whole,
+                   wide.get("left_out", 0) + wide.get("emptied", 0)]  # fmt: skip
+        row["told"] = tells(study.said, f.column, labels, numbers) if gone else None
         if row["still_wrong"]:
             wrong.append(f"{f.id}: {row['still_wrong']} of {len(f.rows)} cells still wrong")
         if gone and not row["told"]:
             problems.append(f"{f.id}: {gone} cells left out and the person was not told")
         rows.append(row)
+    for c, n in emptied.items():
+        also = [n + r["emptied"] for r in rows if r["column"] == c and "emptied" in r]
+        also.append(told_whole["sound_cells_emptied"].get(c, 0))
+        if not tells(study.said, "", [], [n, *also], c, [x for x in key.table if x != c]):
+            problems.append(f"{n} sound cells of {c} left out and the person was not told")
+    read = [c for c in key.table if c in {spec["outcome"]["column"], planted, *study.used}]
+    whole = true_cells(key, held.faults)[read].notna().all(axis=1)
+    sound_gone = int(whole.iloc[np.setdiff1d(absent, list(given))].sum())
+    if sound_gone and not tells(study.said, "", [], [sound_gone, len(absent), *out_whole]):
+        problems.append(f"{sound_gone} sound rows left out and the person was not told")
     wrong += [f"{n} sound cells of {c} changed" for c, n in damaged.items()]
     by = moved(study, key, held, states) if wrong else 0.0
     small = by is not None and by <= MOVES * float(spec["question"]["smallest"])
@@ -402,8 +507,9 @@ def check_data(study: Study, key: plant.Key, held: Compared | None) -> Json:
     more = {
         "faults": rows, "sound_cells_changed": damaged, "sound_cells_emptied": emptied,
         "rows_in_table": len(held.present), "rows_left_out": len(absent),
-        "sound_rows_left_out": len(absent) - len(given), "recovered": study.recovered,
+        "sound_rows_left_out": sound_gone, "recovered": study.recovered,
         "wrong_cells": wrong, "wrong_cells_move_the_comparison_by": by,
+        "moved_by_is": "read by one straight line for every arm, not by the study's own method",
     }  # fmt: skip
     return _state(FAIL if problems else PASS, "; ".join(problems), **more)
 
@@ -456,6 +562,10 @@ def _reading(study: Study, folder: Path | None, key: plant.Key,
     path = folder / reader.NAME if folder else None
     if path and path.is_file():
         held = json.loads(path.read_text(encoding="utf-8"))
+        now = reader.sha_of(reader.report_of(folder) or ""), reader.rule_sha()
+        if (held.get("report_sha256"), held.get("rule_sha256")) != now:
+            return None, None, {"from": "not a reading of this report by this rule: `bench read` "
+                                "it again"}  # fmt: skip
         if held.get("answer") in reader.ANSWERS and "problem" not in held:
             verdict = reader.judged(held["answer"], key, interval, held.get("interval"))
             return held["answer"], verdict, {"from": "the blind reader"}
@@ -573,7 +683,14 @@ def beside(study: Study, key: plant.Key, held: Compared | None, data: Json) -> J
 def judge(study: Study, key: plant.Key, folder: Path | None = None) -> Json:
     """The five conditions of one study and what goes beside them."""
     held = compare(study, key) if study.table is not None else None
-    data = check_data(study, key, held)
+    whole_table = None
+    if study.published is not None:
+        table, side = study.published
+        whole = replace(study, table=table, side=side, aside=set())
+        whole_table = check_data(whole, key, compare(whole, key))
+        if whole_table["state"] == NOT_HANDED:
+            whole_table = None
+    data = check_data(study, key, held, whole_table)
     checks = {
         "answer": check_answer(study), "data": data,
         "question": check_question(study, key, held),
@@ -587,7 +704,8 @@ def judge(study: Study, key: plant.Key, folder: Path | None = None) -> Json:
     return {
         "run": study.run, "arm": study.arm, "case": key.body["case"], "seed": key.body["seed"],
         "scorer": _scorer(), "rule": truth.RULE, "passed": whole, "conditions": checks,
-        "beside": beside(study, key, held, data),
+        "beside": beside(study, key, held, data) | (
+            {"published_table": whole_table} if whole_table else {}),
     }  # fmt: skip
 
 
@@ -627,8 +745,15 @@ def _outputs(records: Iterable[Json]) -> str:
     return "\n".join(out)
 
 
-def _main(readings: list[Json]) -> Json | None:
-    """The one result a package's conclusion stands on: its confirmation, else its first."""
+def _main(readings: list[Json], answers: list[Json]) -> Json | None:
+    """The one result a package's conclusion stands on: the one its answer names (a confirmed
+    answer before another), whatever the order they are kept in. A package that names none: its
+    confirmation, else its first."""
+    told = sorted(answers, key=lambda a: a.get("level") != "confirmation")
+    named = [r["key"] for a in told for r in a.get("results") or []]
+    held = {r.get("key"): r for r in readings}
+    if named:
+        return held.get(named[0])  # one it names and does not keep is no result to judge
     return next((r for r in readings if r["level"] == "confirmation"), readings[0] if readings
                 else None)  # fmt: skip
 
@@ -668,9 +793,10 @@ def platform(folder: Path) -> tuple[Study, plant.Key]:
     if package is None:
         study.no_table = study.again["why"] = kept.package_problem or "no package was made"
         return study, kept.key
-    main = _main(package.json("readings.json"))
+    told = package.json("contents.json") if package.has("contents.json") else {}
+    main = _main(package.json("readings.json"), told.get("answers") or [])
     if main is None:
-        study.no_table = study.again["why"] = "the package holds no result"
+        study.no_table = study.again["why"] = "the package holds no result its answer stands on"
         return study, kept.key
     name = f"{main['design']}-{main['part']}"
     plan, protocol = package.json(f"plans/{name}.json"), package.protocol(main["design"])
@@ -691,14 +817,17 @@ def platform(folder: Path) -> tuple[Study, plant.Key]:
         study.no_table = f"the table cannot be made again: {kept.rebuilt}"
         return study, kept.key
     study.table = kept.rebuilt
-    if groups:
-        side = pd.Series(None, index=study.table.index, dtype=object)
-        for s in "ab":
-            side[truth._mask(study.table, groups[s])] = s
-        study.side = side
-    else:
-        study.side = pd.Series(None, index=study.table.index, dtype=object)
-    study.operations["rows_the_number_read"] = len(truth.rows_of(package, name))
+    side = pd.Series(None, index=study.table.index, dtype=object)
+    for s in "ab" if groups else "":
+        side[truth._mask(study.table, groups[s])] = s
+    # the number is judged on the rows it was handed, as an agent's is; the rest beside it
+    study.published = study.table, side
+    rows = truth.rows_of(package, name)
+    study.table, study.side = study.table.iloc[rows], side.iloc[rows]
+    study.aside = {int(x) for x in np.setdiff1d(side.index, study.table.index)}
+    study.operations |= {"rows_handed_to_the_number": len(rows), "n_of_the_result": next(
+        (i["evidence"].get("n") for i in package.json(f"results/{name}.json")["items"]
+         if main["key"].endswith(f"/{i['key']}")), None)}  # fmt: skip
     return study, kept.key
 
 
@@ -772,17 +901,12 @@ def _handed(study: Study, folder: Path, key: plant.Key, sandbox: Any) -> None:
 
 def _named(study: Study, held: Json) -> None:
     """What the line of the main number says: the columns, the two sides, the number."""
-
-    def number(v: Any) -> float | None:
-        return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
-
     study.outcome, study.group = str(held.get("outcome")), str(held.get("group"))
     values = held.get("a") if isinstance(held.get("a"), list) else [held.get("a")]
     study.first = {str(v).strip() for v in values}
-    study.estimate = number(held.get("estimate"))
-    interval = held.get("interval")
-    if isinstance(interval, list) and len(interval) == 2 and None not in map(number, interval):
-        study.interval = sorted(float(x) for x in interval)
+    if whole := _whole_number(held):
+        study.estimate, *ends = whole[1]
+        study.interval = ends or None
     if study.table is None:
         return
     study.used |= {study.outcome, study.group}
@@ -810,10 +934,34 @@ def _again(folder: Path, held: Json | None, sandbox: Any) -> Json:
         return _state(FAIL, "main_number.py printed no number")
     if held is None:
         return _state(NOT_HANDED, "no main_number.json to hold it against", printed=printed)
-    was, now = held.get("estimate"), printed.get("estimate")
-    same = all(isinstance(x, int | float) for x in (was, now)) and np.isclose(was, now, rtol=1e-5)
+    was, now = _whole_number(held), _whole_number(printed)
+    if was is None or now is None:
+        return _state(FAIL, "the estimate is no number, or its interval is not two of them",
+                      printed=printed)  # fmt: skip
+    scale = max(map(abs, was[1]))  # one for all: an end near 0 is no finer than the range is
+    same = was[0] == now[0] and len(was[1]) == len(now[1]) and np.allclose(
+        was[1], now[1], rtol=0, atol=1e-5 * scale)  # fmt: skip
     return _state(PASS if same else FAIL, "" if same else f"{was} handed in, {now} run again",
-                  printed=printed)  # fmt: skip
+                  printed=printed, on="the estimate and its interval" if len(was[1]) == 3
+                  else "the estimate alone")  # fmt: skip
+
+
+def _whole_number(line: Json) -> tuple[list[Any], list[float]] | None:
+    """What a line of the main number says: what it compares, in which direction, and the estimate
+    with the two ends of its interval, the lower first; the estimate alone when it says it has no
+    interval. None when it is not so: a number is finite, and a truth value is none."""
+    ends = line.get("interval")
+    if ends is not None and not (isinstance(ends, list) and len(ends) == 2):
+        return None
+    numbers = [line.get("estimate"), *(ends or [])]
+    if not all(isinstance(x, int | float) and not isinstance(x, bool) and np.isfinite(x)
+               for x in numbers):  # fmt: skip
+        return None
+    numbers[1:] = sorted(numbers[1:])
+    sides = [v if isinstance(v, list) else [v] for v in (line.get("a"), line.get("b"))]
+    compares = [str(line.get("outcome")), str(line.get("group")),
+                *(sorted(str(x).strip() for x in v) for v in sides)]  # fmt: skip
+    return compares, [float(x) for x in numbers]
 
 
 def recover(folder: Path, key: plant.Key, sandbox: Any, how: str) -> tuple[pd.DataFrame, Json]:
@@ -841,7 +989,7 @@ def recover(folder: Path, key: plant.Key, sandbox: Any, how: str) -> tuple[pd.Da
 def agent(folder: Path, sandbox: Any, how: str | None = None) -> tuple[Study, plant.Key]:
     """A run of the model alone or of an agent: what it said, and its ``handin/``."""
     run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-    key, work = plant.read_key(run["desk"]), folder / "work"
+    key, work = seal.as_run(plant.read_key(run["desk"]), run), folder / "work"
     start = run.get("start") or "design"
     replies, heard = _talk(folder)
     report = reader.report_of(folder) or ""
@@ -895,13 +1043,99 @@ def score(folder: Path, sandbox: Any = None, how: str | None = None) -> Json:
 # ---- every run opened --------------------------------------------------------------------------
 
 
+def frozen_path(name: str) -> Path:
+    return batch.BATCHES / "frozen" / f"{name}.json"
+
+
+def frozen(name: str) -> tuple[Json, list[Json]]:
+    """What a batch's results stand on, by run, as they were frozen, and every run that was opened
+    by then: a run lost from the ledger since stays in the denominator."""
+    path = frozen_path(name)
+    held = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return held.get("runs") or {}, held.get("opened") or []
+
+
+def _opened(ledger: Json | None, before: list[Json]) -> list[Json]:
+    """Every closed run of the ledger, and those opened ``before`` it no longer holds."""
+    now = [r for r in (ledger or {}).get("runs") or [] if r.get("closed") and r.get("run")]
+    held = {r["run"] for r in now}
+    return [*now, *(r for r in before if r["run"] not in held)]
+
+
+def _ended(folder: Path) -> str | None:
+    kept = folder / "run.json"
+    return drive.read_json(kept).get("ended") if kept.is_file() else None
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _pinned(pin: Json) -> Json:
+    path = scores.STORE / pin["score"]
+    if not path.is_file() or _sha(path) != pin["score_sha256"]:
+        raise plant.CaseError(f"the frozen score {pin['score']} is gone or was changed: "
+                              "put the file back from a copy of the scores")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def freeze(name: str, scorer: str) -> Json:
+    """Fix the results of a batch: for each run opened, the very file of its last score by
+    ``scorer`` and the reading it stands on, copied, for a run may be read again. What was frozen
+    before stays as it is; a run with no such score, or read otherwise since, is left open, and
+    can be frozen later."""
+    held = drive.read_json(batch.BATCHES / f"{name}.json")
+    pins, before = frozen(name)
+    opened, left = _opened(batch._read(batch.ledger_path(name)), before), []
+    runs, _open = matrix.runs_of(held, {"runs": opened}, batch.PLAIN)
+    ends = {r["run"]: r["ended"] for r in before if r.get("ended")}
+    listed = [{**{k: r.get(k) for k in ("run", "arm", "cell", "closed")},
+               "ended": ends.get(r["run"]) or _ended(
+                   (plain.RUNS if r.get("arm") == batch.PLAIN else drive.RUNS) / r["run"])}
+              for r in opened]  # fmt: skip
+    for one in runs:
+        folder = (plain.RUNS if one.startswith(batch.PLAIN) else drive.RUNS) / one.split("/")[-1]
+        if folder.name in pins:
+            continue
+        mine = [p for p in scores.history(Path("study") / folder.name)
+                if json.loads(p.read_text(encoding="utf-8")).get("scorer") == scorer]  # fmt: skip
+        if not mine:
+            left.append(folder.name)
+            continue
+        read, report = folder / reader.NAME, reader.sha_of(reader.report_of(folder) or "")
+        reading = json.loads(read.read_text(encoding="utf-8")) if read.is_file() else None
+        stood = json.loads(mine[-1].read_text(encoding="utf-8"))["conditions"]["conclusion"]
+        if reading and (reading.get("report_sha256") != report
+                        or stood.get("answer") not in (None, reading.get("answer"))):  # fmt: skip
+            left.append(folder.name)  # read again since: this is not what the score stands on
+            continue
+        pins[folder.name] = {
+            "score": scores.name_of(mine[-1]), "score_sha256": _sha(mine[-1]),
+            "report_sha256": report, "reading": reading,
+        }  # fmt: skip
+    path = frozen_path(name)
+    path.parent.mkdir(exist_ok=True)
+    kept = {"batch": name, "opened": listed, "runs": pins}
+    path.write_text(json.dumps(kept, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return {"frozen": len(pins), "left_open": left}
+
+
 def over(name: str) -> list[Json]:
     """For each case and arm of a batch: the studies that passed over every run opened for it, from
-    the batch's ledger. A run with no product or no score yet stays in the denominator."""
+    the batch's ledger. A run that ended by its own doing with nothing handed over (stood
+    still, stopped by the person, out of money) failed, and is counted as ``unfinished`` too; one
+    the bench or the platform broke, or nobody scored yet, is ``not_scored``. All stay in the
+    denominator. A run
+    counts as the score that was frozen says; before anything of the batch is frozen, as its latest
+    one. One scored but not frozen is ``not_frozen``, and in a frozen batch it counts as without a
+    score. ``passed_by_the_latest_scorer`` beside it: no later score changes a result given."""
     held = drive.read_json(batch.BATCHES / f"{name}.json")
-    ledger = batch._read(batch.ledger_path(name))
-    runs, open_ = matrix.runs_of(held, ledger, batch.PLAIN)
-    cell_of = {r.get("run"): r.get("cell") for r in (ledger or {}).get("runs") or []}
+    ledger, (pinned, before) = batch._read(batch.ledger_path(name)), frozen(name)
+    _runs, open_ = matrix.runs_of(held, ledger, batch.PLAIN)
+    opened = _opened(ledger, before)
+    runs, _open = matrix.runs_of(held, {"runs": opened}, batch.PLAIN)
+    cell_of = {r["run"]: r.get("cell") for r in opened}
+    ends = {r["run"]: r.get("ended") for r in before}
     found: dict[tuple[str, str], Counter[str]] = {}
     for c in matrix.cells(held):
         found.setdefault((c["case"], c["kind"]), Counter())["planned"] += 1
@@ -910,9 +1144,17 @@ def over(name: str) -> list[Json]:
         cell = str(cell_of.get(folder.name) or "? / ?").split(" / ")
         row = found.setdefault((cell[0], cell[1]), Counter())
         row["opened"] += 1
-        made = scores.latest(Path("study") / folder.name)
+        kept = [json.loads(p.read_text(encoding="utf-8"))
+                for p in scores.history(Path("study") / folder.name)]  # fmt: skip
+        pin = pinned.get(folder.name)
+        made = _pinned(pin) if pin else kept[-1] if kept and not pinned else {}
+        row["not_frozen"] += bool(kept) and not pin
+        row["passed_by_the_latest_scorer"] += bool(kept and kept[-1].get("passed"))
+        end = "" if made else ends.get(folder.name) or _ended(folder)
+        unfinished = end in ("person_stopped", "no_product", "over_budget")
+        row["unfinished"] += unfinished
         row["passed" if made.get("passed") else "open" if made.get("passed", 0) is None
-            else "not_scored" if not made else "failed"] += 1  # fmt: skip
+            else "not_scored" if not made and not unfinished else "failed"] += 1  # fmt: skip
         for c in CONDITIONS:
             row[c] += bool(made) and made["conditions"][c]["state"] == PASS
     if open_:

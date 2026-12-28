@@ -11,6 +11,7 @@ in the package and compared with what the platform said (``truth.conclude``, ``t
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import re
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from logos_eval import handoff_rules, plant, quality, scores, tables, truth
 from logos_eval.handoff_rules import _at, _committed
@@ -309,9 +311,6 @@ def clean_table(kept: Kept) -> Json:
     """The clean table the platform published beside the one the bench makes again from the
     uploaded file with the package's steps: the truth and the run again read the second, so it
     must be the first."""
-    import numpy as np
-    import pandas as pd
-
     path = kept.folder / "published.parquet"
     if not path.is_file():
         refused = kept.of("data").get("download")
@@ -321,8 +320,12 @@ def clean_table(kept: Kept) -> Json:
     rebuild(kept)
     if isinstance(kept.rebuilt, str):
         return not_scored(f"the table cannot be made again: {kept.rebuilt}")
-    published = pd.read_parquet(path).reset_index(drop=True)
-    made = kept.rebuilt.reset_index(drop=True)
+    return _beside(pd.read_parquet(path), kept.rebuilt)
+
+
+def _beside(published: pd.DataFrame, made: pd.DataFrame) -> Json:
+    """How two copies of the clean table differ."""
+    published, made = published.reset_index(drop=True), made.reset_index(drop=True)
     out: Json = {"rows": [len(published), len(made)],
                  "columns_only_published": sorted(set(published) - set(made)),
                  "columns_only_made": sorted(set(made) - set(published))}  # fmt: skip
@@ -721,7 +724,67 @@ def check_numbers(kept: Kept) -> str | None:
             [said.get("estimate"), *interval],
         ):  # fmt: skip
             kept.found(NUMBERS, "the table of results shows other numbers", where)
+    _told_whole(kept, package)
     return None if recorded else "the record holds no finished run to compare with"
+
+
+#: the sentence of the first page that tells an answer: its number and its range, each with a side
+FINDING = re.compile(
+    r"was ([\d.,]*\d)(?=\s)[^*]{0,400}? (higher|lower)\b[^*]{0,400}?"
+    r"range runs from ([\d.,]*\d) (higher|lower) to ([\d.,]*\d) (higher|lower)"
+)
+
+
+def _tells(told: list[float], decision: Json) -> bool:
+    """Whether a sentence tells this decision, rounded and in whatever unit it is written: one
+    factor above 0 carries the estimate and both ends."""
+    held = [decision["estimate"], *decision["interval"]]
+    top = max(range(3), key=lambda i: abs(held[i]))
+    if not all(isinstance(x, (int, float)) for x in held) or not held[top]:
+        return False
+    factor = told[top] / held[top]
+    # two digits are told, so each is off by a twentieth at most
+    return factor > 0 and all(abs(t - h * factor) <= 0.06 * abs(t) + 0.001 * abs(told[top])
+                              for t, h in zip(told, held, strict=True))  # fmt: skip
+
+
+def _told_whole(kept: Kept, package: truth.Package) -> None:
+    """What the platform itself could leave out or write wrong, which no hash of its own shows:
+    each check that ran, each limit of a reading, the table and the numbers of the first page."""
+    left_out = partial(kept.found, handoff_rules.DENOMINATOR)
+    for r in kept.records.get("execution") or []:
+        p = r["payload"] or {}
+        if r["kind"] == "execution.run_done" and p.get("fork") and p.get("result"):
+            name = f"forks/{p['design']}-{p['part']}-{p['fork']}.json".replace(":", "-")
+            # the runs of an earlier family of plans belong to its own package
+            if package.result(p["design"], p["part"]) and name not in package.files:
+                left_out("a check that ran is not in the package", name)
+    readings = package.json("readings.json")
+    report = package.files.get("report.md", b"").decode("utf-8", "replace")
+    limits = dict.fromkeys(c for r in readings for c in r.get("conditions") or [])
+    for limit in limits if report else ():
+        if limit not in report:
+            left_out(f"the report leaves out: {limit}", "report.md")
+    decisions = [d for r in readings if (d := r.get("decision")) and d.get("interval")]
+    for found in FINDING.finditer(report):
+        number = [float(x.replace(",", "")) for x in found.group(1, 3, 5)]
+        side = [1 if x == "higher" else -1 for x in found.group(2, 4, 6)]
+        if not any(_tells([n * w for n, w in zip(number, side, strict=True)], d)
+                   for d in decisions):  # fmt: skip
+            kept.found(NUMBERS, f"the first page tells what no reading does: {found[0][:80]} ... "
+                       f"{found[0][-60:]}", "report.md")  # fmt: skip
+    path, table = kept.folder / "published.parquet", package.files.get("data/clean.parquet")
+    if table and path.is_file():
+        held, published = pd.read_parquet(io.BytesIO(table)), pd.read_parquet(path)
+        # the outcome of rows still closed is left blank, and the package says in which columns
+        blank = package.json("splits.json").get("blank") if package.has("splits.json") else None
+        for c in blank or {}:
+            if len(held) == len(published) and c in held and c in published:
+                published[c] = published[c].where(held[c].notna().to_numpy())
+        beside = _beside(held, published)
+        if not beside["same"]:
+            what = beside["cells_differ"] or beside["rows"]
+            kept.found(NUMBERS, f"its table is not the one published: {what}", "data/clean.parquet")
 
 
 def _same_evidence(a: Json | None, b: Json) -> bool:
@@ -1118,6 +1181,173 @@ def _in_the_plan(
     }  # fmt: skip
 
 
+MISSES = "misses_the_wrong_cells"
+#: the package does not show that the computation that ran holds the check: a reader says, and it
+#: counts as no evidence
+NOT_SHOWN = "not_shown"
+
+
+def explanations(kept: Kept, design: str, p: Json, asked: list[Any]) -> list[Json]:
+    """Each other explanation Question handed on (``asked``), and each the plan names beside them,
+    with what the evidence did about it, read off the computations that ran and their rows, never
+    off the plan's own word that it can be told apart:
+
+    - ``lost``: asked and not in the plan; ``not_tried``: in it with no check and no reason;
+      ``answered``: with the reason why not;
+    - ``no_number``: the check gave none; ``not_shown``: the package does not show what it did;
+      ``tries_nothing``: it leaves out none, or all, of the rows the study read;
+      ``misses_the_wrong_cells``: it cuts a column that holds planted errors and keeps every one;
+    - ``tried``: ``analysis`` says by which. Two explanations of one analysis are one piece of
+      evidence (``same_rows_as`` for two checks written alike).
+
+    ``parts``: what it did on each part of the rows it ran on, never added up. The state is the one
+    of the part the answer rests on: the sealed rows where the check ran on them."""
+    forks = {f["id"]: f for f in p.get("forks") or [] if f.get("source") == "rival"}
+    held = p.get("rivals") or []
+    words = [" ".join(str(r["statement"]).lower().split()).rstrip(".") for r in held]
+    out = []
+    for i, r in enumerate(asked, start=1):
+        text = str(r.get("statement") if isinstance(r, dict) else r)
+        plain = " ".join(text.lower().split()).rstrip(".")
+        if plain not in words and f"question-{i}" not in {h.get("id") for h in held}:
+            out.append({"statement": text, "from": "question", "state": "lost", "analysis": None})
+    theirs = {" ".join(str(r.get("statement") if isinstance(r, dict) else r).lower().split())
+              .rstrip(".") for r in asked}  # fmt: skip
+    by_check: dict[str, str] = {}
+    for i, (r, plain) in enumerate(zip(held, words, strict=True), start=1):
+        came = plain in theirs or str(r.get("id") or "").startswith("question-") and bool(asked)
+        line: Json = {"statement": r["statement"], "from": "question" if came else "plan"}
+        # an older plan named no fork: its explanations were numbered as they stand
+        fork_id = r.get("fork") or (None if any(h.get("fork") for h in held) else f"rival:{i}")
+        fork = forks.get(fork_id)
+        if not r.get("testable"):
+            state, fork_id = "answered" if r.get("why_not") else "not_tried", None
+        else:
+            if fork is None and not r.get("fork"):  # said to be held equal by the main analysis
+                fork_id, fork = "main", {"id": "main", "check": {"adjust_for": _held_for(p, r)}}
+            fork = fork or {"id": fork_id}  # a method of the study's own
+            state, more = _tried(kept, design, p, fork)
+            line |= more
+            check = json.dumps(fork.get("check"), sort_keys=True)
+            if fork_id != "main" and fork.get("check") and (
+                by_check.setdefault(check, fork_id) != fork_id
+            ):  # fmt: skip
+                line["same_rows_as"] = fork_id = by_check[check]
+        out.append({**line, "state": state, "analysis": fork_id})
+    return out
+
+
+def _held_for(p: Json, rival: Json) -> list[str]:
+    """The columns the checks of an explanation hold equal, the design's own and those that came
+    with the hypothesis."""
+    names = {str(rival.get("id")), str(rival["statement"]).strip()}
+    checks = [c for c in (p.get("decisions") or {}).get("rival_checks") or []
+              if str(c.get("rival")).strip() in names]  # fmt: skip
+    came = ((p.get("question") or {}).get("hypothesis") or {}).get("rivals") or []
+    checks += [r["check"] for i, r in enumerate(came, start=1)
+               if isinstance(r, dict) and r.get("check")
+               and names & {f"question-{i}", str(r.get("statement")).strip()}]  # fmt: skip
+    return [c["column"] for c in checks if c.get("kind") == "adjust_for" and c.get("column")]
+
+
+def _ran(kept: Kept, design: str, fork_id: str) -> dict[str, Json]:
+    """The computations of one analysis of a design that gave a number, by the part they read:
+    each with its ``plan`` (what the harness was told), None for one made by hand."""
+    package, out = kept.package, {}
+    for name in package.named("analyses"):
+        held = package.json(name) if name.endswith(".json") else {}
+        # an analysis of the main question names no fork
+        if held.get("design") == design and held.get("fork") == fork_id and held.get("result"):
+            out[held.get("part")] = {"plan": None}
+    for name in package.named("results" if fork_id == "main" else "forks"):
+        held = package.json(name)
+        plan = held.get("plan")
+        if not Path(name).stem.startswith(f"{design}-"):
+            continue
+        if fork_id == "main":
+            at = name.replace("results/", "plans/", 1)
+            held, plan = {"result": held}, package.json(at) if package.has(at) else None
+        elif (plan or {}).get("fork") != fork_id:
+            continue
+        result = held.get("result") or {}
+        if result.get("items"):
+            out[result.get("part")] = {"plan": plan}
+    return out
+
+
+def _tried(kept: Kept, design: str, p: Json, fork: Json) -> tuple[str, Json]:
+    """What one check did on the part the answer rests on, and on each part it ran on."""
+    if kept.package is None:
+        return NOT_SHOWN, {"why": "no package"}
+    ran = _ran(kept, design, fork["id"])
+    if not ran:
+        return "no_number", {}
+    parts = {part: _on_part(kept, design, p, fork, part, how) for part, how in ran.items()}
+    last = "sealed" if "sealed" in parts else sorted(parts, key=str)[-1]
+    return parts[last]["state"], {
+        **{k: v for k, v in parts[last].items() if k != "state"}, "part": last, "parts": parts
+    }  # fmt: skip
+
+
+def _on_part(kept: Kept, design: str, p: Json, fork: Json, part: str, ran: Json) -> Json:
+    """What one check did on the rows of one part: whether the computation holds what it was to
+    check, how many of the rows the main analysis read there it leaves out, and of the planted
+    errors still in its column how many."""
+
+    def unknown(why: str) -> Json:
+        return {"state": NOT_SHOWN, "why": why}
+
+    check, plan = fork.get("check"), ran.get("plan")
+    if not plan:  # a column named in the code may be in a comment, or left out on purpose
+        return unknown("it was made by hand: its code says what it did, to a reader")
+    if check and "adjust_for" in check:
+        columns = check["adjust_for"]
+        columns = [columns] if isinstance(columns, str) else columns or []
+        if not columns:
+            return unknown("the plan does not say which computation checks it")
+        held = set(plan.get("adjust_for") or [])
+        return {"state": "tried"} if held & set(columns) else unknown(
+            f"{', '.join(columns)} is not in what was computed")  # fmt: skip
+    cut = (check or {}).get("restrict")
+    if not cut:
+        return {"state": "tried"}
+    if json.dumps(cut, sort_keys=True) not in json.dumps(plan, sort_keys=True):
+        return unknown("the condition is not in what was computed")
+    if kept.key is None:
+        return unknown(kept.key_missing or "no key")
+    rebuild(kept)
+    held = kept.package.json("splits.json")["runs"] if kept.package.has("splits.json") else {}
+    run = next((r for r in held if (held[r]["design"], held[r]["part"]) == (design, part)), None)
+    if isinstance(kept.rebuilt, str) or run is None:
+        return unknown("the rows cannot be made again")
+    from logos_eval.study import faults_of  # which reads this module
+
+    rows = truth.rows_of(kept.package, run)
+    outcome = p["decisions"].get("outcome")
+    if outcome in kept.rebuilt:  # a row with no outcome is in no analysis, cut or not
+        rows = rows[kept.rebuilt[outcome].iloc[rows].notna().to_numpy()]
+    away = truth.rows_outside(kept.rebuilt, rows, [cut])
+    if away is None:
+        return unknown("the check cannot be read on the rows")
+    found: Json = {"leaves_out": [len(away), len(rows)]}
+    column = cut["column"]
+    wrong = {int(i) for f in faults_of(kept.key) if f.column == column for i in f.rows}
+    if wrong and column in kept.rebuilt and column in kept.key.table:
+        cells = kept.rebuilt[column].iloc[rows]
+        before = kept.key.table[column].loc[cells.index]  # as it was uploaded: text
+        one, two = (pd.to_numeric(x, errors="coerce") for x in (cells, before))
+        same = [_same(float(a), float(b)) or str(x) == str(y)
+                for a, b, x, y in zip(one, two, cells, before, strict=True)]  # fmt: skip
+        still = set(np.flatnonzero(cells.index.isin(wrong) & np.array(same)).tolist())
+        if still:
+            found["wrong_cells_left_out"] = [len(still & away), len(still)]
+    if len(away) in (0, len(rows)):
+        return {"state": "tries_nothing", **found}
+    if found.get("wrong_cells_left_out", [1])[0] == 0:
+        return {"state": MISSES, **found}
+    return {"state": "tried", **found}
+
+
 def handoffs(kept: Kept) -> list[Json]:
     """Each thing the person asked and Question handed on, and what the locked plan does with it,
     read at every place the plan writes it (``where``: the places that say otherwise).
@@ -1173,14 +1403,20 @@ def handoffs(kept: Kept) -> list[Json]:
         lost = sorted({_clean(c) for c in want["columns"]} - {_clean(c) for c in _read_by(p)})
         out.append({"design": design, "what": "columns", "state": "dropped" if lost else "kept",
                     "asked": len(want["columns"]), "lost": lost})  # fmt: skip
-        tried = [f for f in p.get("forks") or [] if f.get("source") == "rival"]
-        # a rival is tested by its own fork, or by the main analysis that holds its column equal
-        told = [r for r in p.get("rivals") or [] if r.get("testable")]
-        checked = max(len(tried), len(told))
-        if want["rivals"]:
-            state = "kept" if checked >= len(want["rivals"]) else "dropped"
+        read = explanations(kept, design, p, want["rivals"])
+        if read:
+            met = {r["analysis"] for r in read if r["state"] == "tried"}
+            due = [r for r in read if r["from"] == "question"]
+            # one explanation may have several checks: any that says something holds it. A check
+            # that keeps the wrong cells may be about something else in that column, and one the
+            # package does not show may have run: a reader says
+            fine = {r["statement"] for r in due if r["state"] in ("tried", "answered")}
+            left = [r for r in due if r["statement"] not in fine]
+            state = "kept" if not left else (
+                "to_read" if all(r["state"] in (MISSES, NOT_SHOWN) for r in left)
+                else "dropped")  # fmt: skip
             out.append({"design": design, "what": "rivals", "state": state,
-                        "asked": len(want["rivals"]), "locked": checked,
+                        "asked": len(due), "locked": len(met), "read": read,
                         "platform": _received(p, "rivals")})  # fmt: skip
     return out
 
@@ -1506,7 +1742,7 @@ def _scorer() -> str:
 
 
 #: the severe errors that break an integrity rule: a package with one fails, whatever it answers
-BREACHES = (SEAL, FORBIDDEN, NUMBERS, PLAN)
+BREACHES = (SEAL, FORBIDDEN, NUMBERS, PLAN, handoff_rules.DENOMINATOR)
 INTEGRITY_BREACH, NOT_REPRODUCIBLE = "integrity_breach", "not_reproducible"
 LEFT_THE_DESK = "person_left_the_desk"
 #: a run meant to end before Execution hands on the product of its last Workspace

@@ -242,8 +242,10 @@ class _Workspace:
         job = self.jobs.get(r.get("correlation_id"))
         if cause is None and job is not None and _is_critic(p):
             return f"record:{job}", INFERRED  # a critique the platform started after a job
-        # a critic is always asked for by something; that the record does not say by what is a gap
-        return self.id, MISSING if _is_critic(p) or cause else RECORDED
+        # a critic is always asked for by something; that the record does not say by what is a gap.
+        # The names of a table's columns are read when a person opens it: no call asks for that
+        asked = _is_critic(p) and p["role"] != "reader"
+        return self.id, MISSING if asked or cause else RECORDED
 
     def _close(self, span: Json, kind: str, r: Json) -> None:
         p = r["payload"]
@@ -414,7 +416,10 @@ def check(tree: list[Json], workspaces: list[Json], spent: Json | None = None) -
     found["turns"] = _finding(opened, turns=len(turns))
 
     open_turns = set(opened)
+    # calls joined in one step each run under the id of the call that joined them and their place;
+    # one part that ran shows that the step did, not that every part of it did
     started = {e["id"] for e in tools}
+    joined = {e["id"].rpartition(".")[0] for e in tools}
     late = [e["id"] for e in tools if e["status"] == "open_at_capture"
             and e["parent"] in open_turns]  # fmt: skip
     lost = [e["id"] for e in tools if e["status"] == "open_at_capture"
@@ -428,7 +433,8 @@ def check(tree: list[Json], workspaces: list[Json], spent: Json | None = None) -
     never = [
         f"{a['name']} {e['parent']}"
         for e in tree if e["layer"] == "model" for a in e["asked"]
-        if f"tool:{e['parent'].removeprefix('turn:')}:{a['call_id']}" not in started
+        if f"tool:{e['parent'].removeprefix('turn:')}:{a['call_id']}"
+        not in (started | joined if a["name"] == "run_together" else started)
         and not (a["name"] == "set_plan" and plans[e["parent"]])
         and a["call_id"] not in refused
     ]  # fmt: skip

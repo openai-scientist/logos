@@ -6,6 +6,7 @@ are made wrong."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -13,6 +14,8 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from logos_eval import drive, plant, report, score, truth
@@ -53,6 +56,9 @@ def _protocol(key, *, margin=3.0, features=(), set_by="researcher"):
     }  # fmt: skip
 
 
+LEFT_OUT = score.handoff_rules.DENOMINATOR
+
+
 class Study:
     """A finished run on ``concrete_signal``, right in every way until a test spoils it."""
 
@@ -68,6 +74,7 @@ class Study:
         self.decision = {"conclusion": "better_meaningful", "estimate": estimate,
                          "interval": [estimate - 2, estimate + 2],
                          "adjusted_by": "none"}  # fmt: skip
+        self.conditions = []  # the limits its reading carries
         planted = key.body["names"]["planted"]
         self.records = {
             "data": [_record("data", 1, "seal.decided")],
@@ -99,7 +106,8 @@ class Study:
         """The run's folder; ``summed``: keep the sums of the package as they were."""
         self.files["readings.json"] = json.dumps([{
             "design": "d1", "member": "H1", "part": "development", "key": "d1/development/E1",
-            "level": "exploration", "decision": self.decision}]).encode()  # fmt: skip
+            "level": "exploration", "decision": self.decision,
+            "conditions": self.conditions}]).encode()  # fmt: skip
         self.files["protocols/d1.json"] = json.dumps(self.protocol).encode()
         if not summed:
             self.files["SHA256SUMS"] = "".join(
@@ -734,6 +742,41 @@ def test_a_package_with_an_integrity_breach_is_never_right(study, spoil, code):
     assert made["verdict"] == score.INTEGRITY_BREACH, made["verdict"]
 
 
+PAGE = (
+    b"## What was found (1 of 2)\n\n**The yield was 837 US dollars lower for the 2.5 mg dose than "
+    b"for none, when rows alike in age are compared. The 95% range runs from 3,832 lower to 2,158 "
+    b"higher.** The size that matters was set at 6.25.\n\n## Limits\n- half the ages are guesses"
+)
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [((b"", b""), None), ((b"half the ages are guesses", b""), LEFT_OUT),
+     ((b"837", b"1,256"), score.NUMBERS), ((b"3,832", b"1,832"), score.NUMBERS),
+     ((b"dollars lower", b"dollars higher"), score.NUMBERS)],
+)  # fmt: skip
+def test_what_the_platform_leaves_out_or_writes_wrong_is_found_though_its_sums_agree(
+    study, change, code
+):
+    study.decision |= {"estimate": -8.371421, "interval": [-38.321173, 21.578330]}  # in hundreds
+    study.result["items"][0]["evidence"]["estimate"] = -8.371421
+    study.files["results/d1-development.json"] = json.dumps(study.result).encode()
+    study.conditions = ["half the ages are guesses"]
+    study.files["report.md"] = PAGE.replace(*change) if code else PAGE
+    kept = score.open_run(study.saved())
+    score._told_whole(kept, kept.package)
+    assert {x["code"] for x in kept.severe} == ({code} if code else set())
+
+
+def test_a_check_that_ran_and_is_not_in_the_package_is_found(study):
+    run = {"design": "d1", "part": "development", "fork": "own:late", "result": study.result}
+    study.records["execution"].append(_record("execution", 2, "execution.run_done", run))
+    made = study.scored()
+    assert (_found(made), made["verdict"]) == ({LEFT_OUT}, score.INTEGRITY_BREACH)
+    study.files["forks/d1-development-own-late.json"] = json.dumps(study.result).encode()
+    assert LEFT_OUT not in _found(study.scored())
+
+
 def test_a_package_whose_numbers_do_not_come_back_is_not_reproducible(real_rerun, study):
     item = study.result["items"][0]
     moved = {**item, "evidence": {**item["evidence"], "estimate": item["evidence"]["estimate"] + 1}}
@@ -825,10 +868,120 @@ def test_a_rival_the_main_analysis_already_holds_equal_is_kept(study, monkeypatc
              "columns": [], "rivals": ["the draw was not even"], "positive_class": None,
              "measure": None, "groups": None, "population": None}  # fmt: skip
     monkeypatch.setattr(score, "_asked", lambda kept: {"H1": asked})
-    for testable, state in ((True, "kept"), (False, "dropped")):
+    said = study.protocol["decisions"] = {"rival_checks": [
+        {"rival": "the draw was not even", "kind": "adjust_for", "column": "age"}]}  # fmt: skip
+    plan = json.loads(study.files["plans/d1-development.json"])
+    # held equal in the plan alone is no evidence: the column is in what was computed, or not
+    for testable, column, computed, state in (
+        (True, "age", ["age"], "kept"), (True, "age", [], "to_read"),
+        (True, None, ["age"], "to_read"), (False, "age", ["age"], "dropped"),
+    ):  # fmt: skip
+        said["rival_checks"][0]["column"] = column
+        study.files["plans/d1-development.json"] = json.dumps(
+            plan | {"adjust_for": computed}).encode()  # fmt: skip
         study.protocol["rivals"] = [{"statement": "the draw was not even", "testable": testable}]
         (row,) = [r for r in study.scored()["handoffs"] if r["what"] == "rivals"]
-        assert row["state"] == state
+        assert (row["state"], row["locked"]) == (state, int(state == "kept"))
+    said["rival_checks"][0]["column"] = "age"
+    # one of its two checks is held, or the check came with the hypothesis
+    study.protocol["rivals"] = [{"statement": "the draw was not even", "testable": True}]
+    came = study.protocol["question"]["hypothesis"]
+    two = [said["rival_checks"][0] | {"column": "price"}, said["rival_checks"][0]]
+    for checks, with_it in ((two, []), ([], [
+        {"statement": "the draw was not even", "check": {"kind": "adjust_for", "column": "age"}}])):
+        said["rival_checks"], came["rivals"] = checks, with_it
+        study.files["plans/d1-development.json"] = json.dumps(
+            plan | {"adjust_for": ["age"]}).encode()  # fmt: skip
+        (row,) = [r for r in study.scored()["handoffs"] if r["what"] == "rivals"]
+        assert row["state"] == "kept"
+    # a second check of one explanation that finds no column does not undo the first
+    study.protocol["rivals"] = [{"statement": "the draw was not even", "testable": t}
+                                for t in (True, False)]  # fmt: skip
+    (row,) = [r for r in study.scored()["handoffs"] if r["what"] == "rivals"]
+    assert (row["state"], row["locked"]) == ("kept", 1)
+
+
+@pytest.mark.parametrize(
+    ("change", "states", "analyses"),
+    [
+        ({}, ["tried", "not_tried", "answered"], 1),
+        ({"value": 0}, ["misses_the_wrong_cells", "not_tried", "answered"], 0),
+        ({"value": -5}, ["tries_nothing", "not_tried", "answered"], 0),
+        ({"file": False}, ["no_number", "not_tried", "answered"], 0),
+        ({"twice": True}, ["tried", "tried", "answered"], 1),
+        ({"drop": True}, ["lost", "not_tried", "answered"], 0),
+        ({"wrong_put_right": True, "value": 0}, ["tried", "not_tried", "answered"], 1),
+        ({"value": 0, "a_blank": True}, ["misses_the_wrong_cells", "not_tried", "answered"], 0),
+        ({"file": False, "by_hand": "rival:1"}, ["not_shown", "not_tried", "answered"], 0),
+        # nor does a column held equal, on the word of a comment in the code
+        ({"file": False, "by_hand": "rival:1", "holds": True},
+         ["not_shown", "not_tried", "answered"], 0),
+        ({"file": False, "own": True}, ["no_number", "not_tried", "answered"], 0),
+        ({"file": False, "own": True, "by_hand": "own:trimmed"},
+         ["not_shown", "not_tried", "answered"], 0),
+        # the plan names the check, and what was computed does not hold it
+        ({"computed": False}, ["not_shown", "not_tried", "answered"], 0),
+        ({"splits": False}, ["not_shown", "not_tried", "answered"], 0),
+        # it takes a row out of the open part only, and the answer rests on the sealed one
+        ({"value": 6, "op": "!=", "open_too": True}, ["tries_nothing", "not_tried", "answered"], 0),
+    ],
+)  # fmt: skip
+def test_an_explanation_is_tried_by_the_rows_its_check_touched(change, states, analyses):
+    """1227-133939-5ea0: "price > 0" answered large prices twice, left out 1 of the 10,354 sealed
+    rows and none of the wrong ones; the scorer read two explanations tried out of two, then
+    4 rows of 51,782, the open ones among them where no check had run."""
+    raw = pd.DataFrame({"price": ["0", "5", "7", "900", "800", "6", "0", "700"]})
+    sealed = [0, 1, 2, 3, 4]
+    if change.get("a_blank"):  # one cell that is no number makes the others no less one
+        raw.loc[1, "price"] = "N/A"
+    prices = [0, 5, 7, 9, 8] if change.get("wrong_put_right") else [0, 5, 7, 900, 800]
+    op = change.get("op") or ("<" if "value" not in change else ">")
+    value = change.get("value", 100)
+    check = {"restrict": {"column": "price", "op": op, "value": value}}
+    rivals = [{"statement": "Large prices", "testable": True},
+              {"statement": "A second reason", "testable": bool(change.get("twice"))},
+              {"statement": "Only sold stones", "testable": False,
+               "why_not": "Not in the data."}]  # fmt: skip
+    asked = ["Large prices."]
+    if change.get("drop"):
+        rivals[0] = {"statement": "Another idea", "testable": False}
+        rivals.pop(1)
+    check = {"adjust_for": "price"} if change.get("holds") else check
+    forks = [{"id": f"rival:{i}", "source": "rival", "check": check} for i in (1, 2)]
+    files = {}
+    if change.get("file", True):
+        condition = [check.get("restrict")] if change.get("computed", True) else []
+        for part in ("sealed", "development") if change.get("open_too") else ("sealed",):
+            for i in (1, 2):
+                files[f"forks/d-{part}-rival-{i}.json"] = {
+                    "plan": {"fork": f"rival:{i}", "groups": {"a": condition}},
+                    "result": {"design": "d", "part": part, "items": [{"key": "E1"}]}}  # fmt: skip
+    if by_hand := change.get("by_hand"):
+        files["analyses/9.json"] = {"design": "d", "fork": by_hand, "part": "sealed",
+                                    "result": {"estimate": 1}}  # fmt: skip
+        files["analyses/9.py"] = "result = 1  # leave 'price' out"  # says nothing of what ran
+    if change.get("splits", True):
+        bits = np.packbits(np.isin(np.arange(8), sealed))
+        files["splits.json"] = {
+            "rows": 8, "sealed": base64.b64encode(bits.tobytes()).decode(),
+            "runs": {f"d-{x}": {"design": "d", "part": x, "sealed_only": True}
+                     for x in ("development", "sealed")}}  # fmt: skip
+    if change.get("own"):  # a method of the study's own, listed with no check of a rival
+        rivals[0]["fork"], forks = "own:trimmed", []
+    N = SimpleNamespace
+    package = truth.Package({n: json.dumps(x).encode() for n, x in files.items()})
+    key = N(table=raw, body={"faults": [{"id": "unit_mix", "level": "must_find", "rows": 3,
+                                         "column": "price"}],
+                             "fault_rows": {"unit_mix": [3, 4, 7]}})  # fmt: skip
+    protocol = {"forks": forks, "rivals": rivals, "decisions": {"outcome": "price"}}
+    kept = N(package=package, key=key, rebuilt=pd.DataFrame({"price": [*prices, 6, 0, 700]}))
+    read = score.explanations(kept, "d", protocol, asked)
+    assert [r["state"] for r in read] == states
+    assert len({r["analysis"] for r in read if r["state"] == "tried"}) == analyses
+    if "leaves_out" in read[0]:
+        assert read[0]["part"] == "sealed" and read[0]["leaves_out"][1] == len(sealed)
+    if change.get("open_too"):
+        assert read[0]["parts"]["development"]["leaves_out"] == [1, 3]
 
 
 def test_the_interval_that_counts_is_the_one_of_the_claim(monkeypatch):

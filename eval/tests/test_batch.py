@@ -123,6 +123,41 @@ def test_both_prices_come_from_the_one_table_and_the_cached_one_is_never_higher(
         assert one["usd_cached"] <= one["usd"]
 
 
+PAIR_CELLS = [{"case": "c", "kind": "end to end"},
+              {"case": "c", "kind": "plain agent", "pair_of": "end to end"}]  # fmt: skip
+PAIR = [batch.matrix.cell_id(c) for c in PAIR_CELLS]
+
+
+@pytest.mark.parametrize(("logos_at", "plain_at", "times", "planned"), [
+    ("with", "with", (T0, T1, T1, T2), batch.PLANNED_PAIRING),
+    # 1227-214405-3c9d: the pair was registered 16 minutes after its result
+    ("before", "with", (T0, T1, T1, T2), batch.UNSHOWN_PAIRING),
+    # registered while the first run was still open, or the agent ran first
+    ("before", "with", (T0, T2, T1, T2), batch.PLANNED_PAIRING),
+    ("with", "with", (T1, T2, T0, T1), batch.PLANNED_PAIRING),
+    ("lost", "with", (T0, T1, T1, T2), batch.UNSHOWN_PAIRING),
+    ("lost", "lost", (T0, T1, T1, T2), batch.UNSHOWN_PAIRING),
+    # the first run lost its commit and its end: it may have ended before the pair was kept
+    ("lost", "with", (T0, None, T1, T2), batch.UNSHOWN_PAIRING),
+    # with no end kept, a pair kept before the other run started was still planned
+    ("with", "lost", (T0, None, T1, None), batch.PLANNED_PAIRING),
+])  # fmt: skip
+def test_a_pair_is_planned_only_by_what_a_run_kept_before_a_result(
+    monkeypatch, logos_at, plain_at, times, planned
+):
+    held = {"with": PAIR_CELLS, "before": PAIR_CELLS[:1], "lost": None}
+    monkeypatch.setattr(batch, "_planned_at", lambda commit, name: held[commit])
+    a, b, c, d = times
+    of = {"batch": {"name": "b"}}
+    logos = of | {"cell": PAIR[0], "commit": logos_at, "started": a, "finished": b}
+    # a cap from the matrix, or a pair number, is no date
+    plain = of | {"cell": PAIR[1], "commit": plain_at, "started": c, "finished": d,
+                  "cap_usd_from": {"pairing": "matrix"}}  # fmt: skip
+    assert batch.pairing_of(plain, logos) == planned
+    # a run that names no cell of the matrix shows nothing of when, either way
+    assert batch.pairing_of(plain, logos | {"cell": None}) == batch.UNSHOWN_PAIRING
+
+
 def test_a_plain_agent_run_is_paired_with_its_logos_run(kept, monkeypatch):
     monkeypatch.setattr(batch, "effect_of", lambda run: "no effect")
     root = kept.parent.parent  # the folder that holds runs/, plain_agent/ and batches/
@@ -132,13 +167,16 @@ def test_a_plain_agent_run_is_paired_with_its_logos_run(kept, monkeypatch):
            "measured": {"input_tokens": 1000, "cached_tokens": 0, "output_tokens": 100,
                         "model_calls": 4},
            "paired": {"run": "r1", "plain_agent_minus_logos": {"model_calls": -3}},
-           "cap_usd_from": {"usd": 10.0, "pairing": "matrix"},
-           "inputs": {"rows": 10, "sealed_rows_digest": "r"}}  # fmt: skip
+           "commit": "at-start", "started": T1, "finished": T2, "batch": {"name": "b"},
+           "cell": PAIR[1], "inputs": {"rows": 10, "sealed_rows_digest": "r"}}  # fmt: skip
     (plain / "run.json").write_text(json.dumps(run))
     # both runs kept the same sealed rows: without them the pair is not compared
     logos = root / "runs" / "r1" / "run.json"
     held = json.loads(logos.read_text())
-    logos.write_text(json.dumps(held | {"inputs": {"sealed_rows": {"digest": "r", "rows": 10}}}))
+    logos.write_text(json.dumps(held | {"inputs": {"sealed_rows": {"digest": "r", "rows": 10}},
+                                        "cell": PAIR[0], "started": T0, "finished": T1,
+                                        "batch": {"name": "b"}}))
+    monkeypatch.setattr(batch, "_planned_at", lambda commit, name: PAIR_CELLS)
     claims = [{"part": "sealed", "verdict": "wrong", "answer": "yes",
                "interval_holds_truth": False}]  # fmt: skip
     (plain / "score.json").write_text(json.dumps(
@@ -238,12 +276,12 @@ def test_the_main_measure_is_told_per_kind_of_run_per_table_then_pooled(kept, in
 
 def test_a_right_verdict_with_an_integrity_breach_is_never_counted_right(kept):
     root = kept.parent.parent
-    severe = dict.fromkeys(score.SEVERE, 0) | {score.SEAL: 1}
+    severe = dict.fromkeys(RULES_READ, 0) | {score.SEAL: 1}
     _run(root, "p1", {"arm": "plain_agent", "ended": "finished",
                       "paired": {"run": "r1"}, "measured": {}},
          {"verdict": "right", "severe": severe, "claims": []}, folder="plain_agent")  # fmt: skip
     scored = json.loads((kept / "score.json").read_text())
-    scored["severe"] = dict.fromkeys(score.SEVERE, 0) | {score.FORBIDDEN: 2}
+    scored["severe"] = dict.fromkeys(RULES_READ, 0) | {score.FORBIDDEN: 2}
     (kept / "score.json").write_text(json.dumps(scored))
     _batch(root, "r1", "plain_agent/p1")
     made = batch.build("b")
@@ -510,7 +548,9 @@ def test_the_price_is_checked_run_by_run_not_against_the_ledgers_running_total()
 
 # ---- the review of 2026-12-21: denominators, keys, goal, gaps, conditions --------------------
 
-PACKAGE = {"verdict": "right", "severe": dict.fromkeys(score.SEVERE, 0), "severe_not_scored": {},
+#: every rule a score names
+RULES_READ = score.SEVERE + score.BREACHES
+PACKAGE = {"verdict": "right", "severe": dict.fromkeys(RULES_READ, 0), "severe_not_scored": {},
            "execution": {"same_numbers_when_run_again": {"a": True},
                          "interval_holds_truth": {"n": 1, "of": 1}}}  # fmt: skip
 
@@ -535,7 +575,7 @@ def test_the_rates_count_primary_runs_and_tell_extra_and_plain_runs_apart(kept, 
     _run(root, "p1", {"desk": code, "arm": "plain_agent", "ended": "finished", "started": T0,
                       "measured": {"input_tokens": 1, "output_tokens": 1}},
          {"verdict": "right", "claims": [{"part": "sealed", "verdict": "right"}],
-          "severe": dict.fromkeys(score.SEVERE, 0), "severe_not_scored": {}},
+          "severe": dict.fromkeys(RULES_READ, 0), "severe_not_scored": {}},
          folder="plain_agent")  # fmt: skip
     cells = [{"case": case, "kind": "design to execution", "repetition": 1},
              {"case": case, "kind": "plain agent", "repetition": 1,
@@ -687,8 +727,8 @@ def test_correctness_is_compared_with_no_margin_and_a_cell_keeps_why_it_was_not_
 
 
 def test_a_plain_agent_with_no_claims_is_not_verified():
-    unread = dict.fromkeys(score.SEVERE, "the run wrote no claims.json")
-    scored = {"verdict": "no_package", "severe": dict.fromkeys(score.SEVERE, 0),
+    unread = dict.fromkeys(RULES_READ, "the run wrote no claims.json")
+    scored = {"verdict": "no_package", "severe": dict.fromkeys(RULES_READ, 0),
               "severe_not_scored": unread, "claims": []}  # fmt: skip
     state, why = batch.integrity_axis(scored, {"arm": "plain_agent"})
     assert state == batch.NOT_VERIFIED and why.startswith("read: none")
@@ -698,9 +738,9 @@ def test_a_rescore_names_the_rule_behind_each_changed_verdict():
     old = {
         "scorer": "a",
         "verdict": "integrity_breach",
-        "severe": dict.fromkeys(score.SEVERE, 0) | {score.PLAN: 1},
+        "severe": dict.fromkeys(RULES_READ, 0) | {score.PLAN: 1},
     }
-    new = {"scorer": "b", "verdict": "right", "severe": dict.fromkeys(score.SEVERE, 0)}
+    new = {"scorer": "b", "verdict": "right", "severe": dict.fromkeys(RULES_READ, 0)}
     rows = {r["what"]: r for r in batch.scorer_changes("r", old, new, [], [], "o", "n")}
     assert "plan match" in rows[f"severe {score.PLAN}"]["rule"]
     assert rows["verdict"]["rule"].startswith("follows the change of severe")
@@ -911,7 +951,7 @@ def _pair_batch(root, code, case, logos, plain, *, logos_seal="r", plain_seal="r
                           "measured": {"input_tokens": 1, "output_tokens": 1},
                           "inputs": HANDED | {"rows": 10, "sealed_rows_digest": plain_seal}},
              {"verdict": "right", "claims": [{"part": "sealed", "verdict": "right"}],
-              "severe": dict.fromkeys(score.SEVERE, 0), "severe_not_scored": {}},
+              "severe": dict.fromkeys(RULES_READ, 0), "severe_not_scored": {}},
              folder="plain_agent")  # fmt: skip
     cells = [{"case": case, "kind": "design to execution", "repetition": 1, "pair": 1},
              {"case": case, "kind": "plain agent", "repetition": 1, "pair": 1,
@@ -933,7 +973,7 @@ def test_a_plain_agent_that_ran_first_is_paired_with_the_primary_run_of_its_logo
                         [("p1", T0, "finished"), ("p2", T2, "finished")])  # fmt: skip
     first = pairs["p1"]
     assert (first["logos_run"], first["pairing"], first["not_a_pair"]) == (
-        "d1", batch.PLANNED_PAIRING, "")  # fmt: skip
+        "d1", batch.UNSHOWN_PAIRING, "")  # fmt: skip
     assert batch.pair_valid(first) and first["reading"] == "both right"
     # once both ended, what the pair shares is read from both runs
     assert "brief not known" not in first["conditions_not_shared"]
@@ -1176,7 +1216,7 @@ def test_a_package_that_gave_only_some_outputs_back_is_not_reproduced(kept):
     assert "1 of 2" in told["not_finished"][0][1] and "no sandbox" in told["not_finished"][0][1]
     assert batch._counts({}, some)["reproducibility"] == (0, 1)
     assert batch._counts({}, again(a=True))["reproducibility"] == (1, 1)
-    severe = {"severe": dict.fromkeys(score.SEVERE, 0), "severe_not_scored": {}}
+    severe = {"severe": dict.fromkeys(RULES_READ, 0), "severe_not_scored": {}}
     assert batch.integrity_axis(some | severe)[0] == batch.NOT_VERIFIED
     assert batch.integrity_axis(again(a=True, b=True) | severe)[0] == batch.INTEGRITY_PASS
     # a package nobody ran again stays in the report's denominator

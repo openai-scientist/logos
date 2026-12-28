@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from logos_eval import plant, scores, truth
+from logos_eval.plain_agent import seal
 
 Json = dict[str, Any]
 Found = tuple[float, float, float]
@@ -98,7 +99,7 @@ def fell(folder: Path) -> Json:
     ``unit`` the answer can be right by luck, so its interval is read too: under half as wide as
     the one between units, it took rows of a unit for independent."""
     run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-    made, key = scores.latest(folder), plant.read_key(run["desk"])
+    made, key = scores.latest(folder), seal.as_run(plant.read_key(run["desk"]), run)
     trap = trap_of(key.body["spec"])
     out: Json = {"trap": trap, "verdict": made["verdict"], "fell": None, "sign": None}
     claims = [c for c in made.get("claims") or [] if c["part"] == "sealed"]

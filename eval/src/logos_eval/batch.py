@@ -1114,8 +1114,7 @@ def _pair(run_id: str, run: Json, scored: Json, partner: Json | None = None,
     return {"plain_run": run_id, "logos_run": paired.get("run"), "table": table_of(run),
             "plain_verdict": counted_verdict(scored), "plain_severe": severe_text(scored),
             "plain_called_model": called_model(run), "plain_ended": run.get("ended"),
-            "pairing": PLANNED_PAIRING if (partner or {}).get("pair") is not None
-            else pairing_of(run),
+            "pairing": pairing_of(run, both),
             "not_a_pair": not_a_pair, "conditions_not_shared": "; ".join(held["told"]),
             "plain_why": _short(run.get("why"), 80),
             **{f"plain_{k}": v for k, v in
@@ -1124,15 +1123,40 @@ def _pair(run_id: str, run: Json, scored: Json, partner: Json | None = None,
 
 
 PLANNED_PAIRING = "planned before the result"
-OLD_PAIRING = "descriptive only: paired after the LOGOS run ended, under the old rule"
+UNSHOWN_PAIRING = "descriptive only: nothing kept shows the pair was planned before a result"
 
 
-def pairing_of(run: Json) -> str:
-    """Whether a plain agent's run was paired by the matrix before either result was known (its
-    cap came from the matrix's estimate), or after the LOGOS run ended (the old rule): such a pair
-    is never part of a confirmatory comparison, and no run is ever paired again afterwards."""
-    cap = run.get("cap_usd_from") or {}
-    return PLANNED_PAIRING if cap.get("pairing") == "matrix" else OLD_PAIRING
+@cache
+def _planned_at(commit: str, name: str) -> list[Json] | None:
+    """The cells of a batch as they stood at a commit; None when that cannot be read."""
+    try:
+        done = subprocess.run(
+            ["git", "show", f"{commit}:eval/batches/{name}.json"],
+            cwd=tables.ROOT, capture_output=True, text=True, encoding="utf-8", check=True,
+            timeout=30,
+        )  # fmt: skip
+        return matrix.cells(json.loads(done.stdout))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def pairing_of(plain: Json, logos: Json) -> str:
+    """Whether the matrix paired these two runs before either result was known, by what each run
+    kept when it started: its commit, where the matrix holds the pair or does not. A cap taken
+    from the matrix says nothing of when. A run that kept the pair shows it only when the other
+    run had not ended by then; with no end kept, only when the other had not started. Any other
+    pair, made late or with too little kept to tell, stays among the runs and their cost, and is
+    never part of a confirmatory comparison."""
+    for r, other in ((plain, logos), (logos, plain)):
+        name = (r.get("batch") or {}).get("name")
+        planned = _planned_at(r["commit"], name) if r.get("commit") and name else None
+        if planned is None or not (r.get("started") and plain.get("cell") and logos.get("cell")):
+            continue
+        cell = next((c for c in planned if matrix.cell_id(c) == plain.get("cell")), None)
+        kept = cell and matrix.logos_cell_of(cell, planned) == logos["cell"]
+        if kept and str(other.get("finished") or other.get("started") or "") > str(r["started"]):
+            return PLANNED_PAIRING
+    return UNSHOWN_PAIRING
 
 
 def called_model(run: Json) -> bool:
@@ -2860,7 +2884,7 @@ def text_of(made: Json) -> str:
                 f"{was['right_only_with_plain_agent']}, difference "
                 f"{was.get('logos_minus_plain', 'not computed')}. "
                 f"{told.get('descriptive_only', 0)} read pairs were "
-                "paired after the LOGOS result under the old rule and are descriptive only.",
+                "not shown to be planned before a result and are descriptive only.",
                 ""]  # fmt: skip
         out += ["The primary pairs whose both sides started, like with like on right, valid and "
                 "goal (a pair whose two answers are at different levels of evidence, such as an "

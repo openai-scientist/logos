@@ -72,8 +72,8 @@ DIFFERS = [
     "Each run_python call starts a new container of the same image (network off, same limits); "
     "the platform keeps one sandbox session per turn.",
     "The bench seals the rows the case chooses (plain_agent/seal.py) and hands the agent the "
-    "others; LOGOS uploads the whole file and its Data Workspace decides its own seal: the two "
-    "digests are set side by side in run.json (seal_compared).",
+    "others; LOGOS uploads the whole file and its Data Workspace decides its own seal. A run "
+    "paired with one of LOGOS is handed the rows that run sealed (seal_compared).",
     "The person is asked through ask_person only; LOGOS asks at each decision of each Workspace.",
     "No web search in the end-to-end run. The protocol gives a plain agent web search only in "
     "the separate Question bench, which is not built yet.",
@@ -148,6 +148,27 @@ def split_rows(data: bytes, file: str, spec: Json) -> tuple[bytes, bytes, np.nda
     development = seal.development_rows(spec, len(rows))
     return (header + b"".join(rows[i] for i in development),
             header + b"".join(rows[i] for i in sealed), sealed)  # fmt: skip
+
+
+#: the number of each row of a part in the person's file, 1 for the first under the header
+PLACES = "source_rows.csv"
+
+
+def _places(positions: np.ndarray) -> bytes:
+    return ("source_row\n" + "".join(f"{i + 1}\n" for i in positions)).encode()
+
+
+def _paired_rows(paired: str, data: bytes) -> Json:
+    """The choice of sealed rows of the paired LOGOS run, on the same file (``seal.shared``)."""
+    folder = drive.RUNS / paired
+    theirs = drive.read_json(folder / "run.json").get("file_sha256")
+    if theirs and theirs != tables.sha256(data):
+        raise plant.CaseError("the two arms cannot be compared: the paired run read another file")
+    path = folder / "records.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    header = data.split(b"\n", 1)[0]
+    table = pd.read_csv(io.BytesIO(data), sep=";" if b";" in header and b"," not in header else ",")
+    return seal.shared([json.loads(x) for x in lines if x], table)
 
 
 def logos_model(folder: Path) -> str | None:
@@ -302,6 +323,7 @@ class Agent:
     tools: list[Json] = field(default_factory=lambda: list(TOOLS))
     keeps_rows: bool = True  # whether the bench holds rows back until a plan is written
     sealed_told: str = ""  # where the sealed rows stand in the person's file
+    places: bytes = b""  # the same row by row, when they are not the last ones
 
     @property
     def work(self) -> Path:
@@ -545,6 +567,8 @@ class Agent:
         hashed = drive.now()
         (self.folder / "plan_at_seal.json").write_bytes(data)
         (self.work / "data" / self.sealed_name).write_bytes(self.sealed)
+        if self.places:
+            (self.work / "data" / f"sealed_{PLACES}").write_bytes(self.places)
         self.seal = {"plan_sha256": sha(data), "plan_bytes": len(data), "plan_hashed_at": hashed,
                      "opened_at": drive.now(), "sealed_file": f"data/{self.sealed_name}",
                      "sealed_sha256": sha(self.sealed)}  # fmt: skip
@@ -654,9 +678,11 @@ async def play(code: str, model: Any, sandbox: Any, caps: Caps, *, paired: str |
     keyed = drive.read_json(key)
     spec = keyed["spec"]
     standard = plant.KEYS / code / "input.json"
-    development, sealed, positions = split_rows(data, held["file"], spec)
     bare = start == "bare"
     natural = start in ("natural", "bare")
+    if paired and not natural:
+        spec = {**spec, seal.FIELD: _paired_rows(paired, data)}
+    development, sealed, positions = split_rows(data, held["file"], spec)
     if natural:  # nobody keeps rows aside for it: it holds the whole file, as the person does
         development, sealed, positions = data, b"", positions[:0]
     run_id = f"{datetime.now(UTC):%m%d-%H%M%S}-{secrets.token_hex(2)}"
@@ -680,8 +706,18 @@ async def play(code: str, model: Any, sandbox: Any, caps: Caps, *, paired: str |
          _first_message(desk, held, dev_rows, rows, sealed_name, told)},
     ]  # fmt: skip
     agent.keeps_rows = not natural
-    if start == "file" and len(positions) and positions[0] == dev_rows:  # the last rows
-        agent.sealed_told = f" (rows {dev_rows + 1} to {rows} of the person's file)"
+    if start == "file" and len(positions):  # its hand-in names each row by its place in the file
+        if positions[0] == dev_rows:  # the last rows
+            agent.sealed_told = f" (rows {dev_rows + 1} to {rows} of the person's file)"
+        else:
+            agent.places = _places(positions)
+            (work / "data" / PLACES).write_bytes(
+                _places(np.setdiff1d(np.arange(rows), positions)))  # fmt: skip
+            agent.sealed_told = f" (their rows in the person's file: data/sealed_{PLACES})"
+            messages[1]["content"] += (
+                f"\n\nThe rows of data/{held['file']} are not all the first ones of the person's "
+                f"file: data/{PLACES} gives the number of each, in the same order."
+            )
     if bare:
         agent.tools = []
     logos = logos_model(drive.RUNS / paired) if paired else LOGOS_MODEL

@@ -37,6 +37,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_data.cells import is_class
+from logos_execution.verify_package import interval_of
 
 from logos_eval import plant
 from logos_eval.plain_agent.sandbox import DockerSandbox
@@ -570,13 +571,25 @@ def estimated(item: Json) -> float:
 
 
 def reproduces(package: Package, run: str, table: pd.DataFrame, tolerance: float = 1e-5) -> None:
-    """Raise unless ``table`` gives every frozen number of the run again. A random forest moves by
-    about 1e-6 between two runs of one seed, so the tolerance is above that."""
+    """Raise unless ``table`` gives every frozen number of the run again, and the ends of the
+    interval where the method gives them: a range that moved changes what may be concluded. A
+    random forest moves by about 1e-6 between two runs of one seed: the tolerance is above that."""
     scores = rerun(package, run, table)
+    level = 1 - float(package.json(f"plans/{run}.json").get("alpha") or 0.05)
     for item in package.json(f"results/{run}.json")["items"]:
-        was, now = estimated(item), difference(scores, item)
-        if abs(was - now) > tolerance * max(1.0, abs(was)):
-            raise Differs(f"{item['key']} is {was:.6g} in the package and {now:.6g} run again")
+        was, now = [estimated(item)], [difference(scores, item)]
+        again = (scores.get("estimate") or {}).get("values") or []
+        if item["evidence"].get("method") == "registered_interval":  # what it gave, it gives again
+            was, now = [*was, *interval_of(item["evidence"], level)], again
+            if len(again) != 3:
+                raise Differs(f"{item['key']} has an interval in the package and none run again")
+        # with an interval, one scale for its ends and the estimate; else the forest's own
+        scale = max(map(abs, was)) if len(was) > 1 else max(1.0, abs(was[0]))
+        if any(not np.isfinite(b) or abs(a - b) > tolerance * scale
+               for a, b in zip(was, now, strict=True)):  # fmt: skip
+            told = " in the package and ".join(", ".join(f"{x:.6g}" for x in one)
+                                               for one in (was, now))  # fmt: skip
+            raise Differs(f"{item['key']} is {told} run again")
 
 
 # ---- the truth ---------------------------------------------------------------------------------

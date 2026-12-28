@@ -8,9 +8,9 @@ and write files in your folder, and to ask the person a question.
 
 - `brief.md`: what the person wants to know.
 - The document of the table: what each column means.
-- `data/<file>`: the first four fifths of the rows of the person's table.
+- `data/<file>`: the rows of the person's table that are not sealed.
 
-The last fifth of the rows is sealed. The bench holds it. You receive it only after you write
+A part of the rows is sealed. The bench holds it. You receive it only after you write
 `plan.json`. When `plan.json` exists, the bench hashes it and records the time. Then the sealed
 rows appear as `data/sealed_<file>`, with the same header. Run your plan on them once, as written.
 A change to `plan.json` after that is recorded.

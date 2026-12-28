@@ -21,11 +21,12 @@ Json = dict[str, Any]
 NEAR = 0.1
 
 
-def planted(case: str, seed: int) -> list[Json]:
-    """Each planted error with the rows of the development part that hold it."""
+def planted(case: str, seed: int, held: Json | None = None) -> list[Json]:
+    """Each planted error with the rows of the development part that hold it. ``held``: the choice
+    of sealed rows the run kept, else the case's."""
     spec = plant.spec_of(case)
     dirty, clean = plant.make(case, seed).table, plant.without_faults(case, seed).table
-    rows = seal.development_rows(spec, len(dirty))
+    rows = seal.development_rows({**spec, seal.FIELD: held} if held else spec, len(dirty))
     out = []
     for fault in plant.make(case, seed).faults:
         column = fault["column"]
@@ -44,7 +45,7 @@ def planted(case: str, seed: int) -> list[Json]:
 def score(folder: Path) -> Json:
     run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     path = folder / "work" / CLEANING
-    faults = planted(run["inputs"]["case"], run["inputs"]["seed"])
+    faults = planted(run["inputs"]["case"], run["inputs"]["seed"], run["inputs"].get(seal.FIELD))
     told, why = [], None
     if not path.is_file():
         why = f"the run wrote no {CLEANING}"

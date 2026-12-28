@@ -510,7 +510,10 @@ def design(products: Json, scored: Json, key: Json | None = None) -> list[Json]:
         "matrix",
     )
     rivals = [r for p in plans for r in p.get("rivals") or []]
-    told = sum(bool(r.get("testable")) for r in rivals)
+    # by what the checks touched, where the package says it; a draft has only the plan's word
+    read = [x for h in scored.get("handoffs") or [] for x in h.get("read") or []]
+    told = (len({x["analysis"] for x in read if x["state"] == "tried"}) if read
+            else sum(bool(r.get("testable")) for r in rivals))  # fmt: skip
     if rivals and (handed or rival_required(key or {"spec": {}})):
         say("a rival is told apart by the plan", told > 0, f"{told} of {len(rivals)} rivals",
             "rivals")  # fmt: skip

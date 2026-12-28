@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -76,13 +77,23 @@ def judged(answer: str, key: plant.Key, interval: Any = None, quoted: Any = None
     return truth.judge(answer, gap, 0.0, question["smallest"], question["direction"], interval)
 
 
-def read(folder: Path, model: Any, tries: int = 2) -> Json:
-    """Read one run's report and keep the reading beside the run."""
+def sha_of(report: str) -> str:
+    return hashlib.sha256(report.encode()).hexdigest()
+
+
+def rule_sha() -> str:
+    return hashlib.sha256(RULE.read_text(encoding="utf-8").encode()).hexdigest()
+
+
+def read(folder: Path, model: Any, tries: int = 3) -> Json:
+    """Read one run's report and keep the reading beside the run. One page read twice may give two
+    answers (1227-230030-e80d: two of three alike), so an answer stands when two readings give it,
+    whichever arm wrote the page; ``answers`` keeps each."""
     run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     rule = RULE.read_text(encoding="utf-8")
     out: Json = {"run": folder.name, "arm": run.get("arm") or "logos", "start": run.get("start"),
                  "reader": model.about()["model"], "usd": 0.0,
-                 "rule_sha256": hashlib.sha256(rule.encode()).hexdigest()}  # fmt: skip
+                 "rule_sha256": rule_sha()}  # fmt: skip
     report = report_of(folder)
     if not report or not report.strip():
         out |= {"answer": None, "verdict": "no_report"}
@@ -90,7 +101,7 @@ def read(folder: Path, model: Any, tries: int = 2) -> Json:
         key = plant.read_key(run["desk"])
         sent = [{"role": "system", "content": rule},
                 {"role": "user", "content": f"The brief:\n{(plant.DESK / run['desk'] / 'brief.md').read_text(encoding='utf-8')}\n\nThe report:\n{report}"}]  # noqa: E501  # fmt: skip
-        made: Json = {}
+        heard: list[Json] = []
         for _ in range(tries):
             body = model_api.body_for(model.api, model.settings(), sent, [], 4096)
             for unused in ("tools", "parallel_tool_calls"):
@@ -98,11 +109,18 @@ def read(folder: Path, model: Any, tries: int = 2) -> Json:
             response, _how = model.complete(body, timeout=300)
             items, _asked, tokens = model_api.read_reply(model.api, response)
             out["usd"] = round(out["usd"] + trace.usd(tokens), 5)
-            made = parsed(model_api.said(items), report)
-            if "problem" not in made:
+            heard.append(parsed(model_api.said(items), report))
+            clear = Counter(x["answer"] for x in heard if "problem" not in x)
+            if clear and max(clear.values()) == 2:
                 break
+        out["answers"] = [x.get("problem") or x["answer"] for x in heard]
+        said = next((a for a, n in clear.items() if n == 2), None)
+        alike = [x for x in heard if "problem" not in x and x["answer"] == said]
+        # of two that agree, the one that names the interval, whichever came first
+        made = next(iter(sorted(alike, key=lambda x: not x.get("interval"))),
+                    {"problem": f"no two readings agree: {'; '.join(out['answers'])}"})  # fmt: skip
         out |= made
-        out["report_sha256"] = hashlib.sha256(report.encode()).hexdigest()
+        out["report_sha256"] = sha_of(report)
         out["verdict"] = "not_read" if "problem" in made else judged(
             made["answer"], key, quoted=made.get("interval")
         )

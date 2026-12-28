@@ -183,12 +183,10 @@ def _plain(args: argparse.Namespace) -> int:
             f"the paired run {args.paired} names no model of the assistant: give --model"
         )
     # the cap comes from the matrix, fixed for this kind of run before either side ran,
-    # never from the paired run's own cost; a pair the matrix plans was formed before its result
+    # never from the paired run's own cost
     cell = _cell(args, run.kind(args.start))
     planned = _planned_cap(args.batch, args.code, run.kind(args.start))
     cap_from: Any = {"given": "--max-usd"} if args.max_usd is not None else planned
-    if planned.get("usd") is not None:
-        cap_from["pairing"] = "matrix"
     if args.max_usd is None and planned.get("usd") is None:
         raise plant.CaseError(f"{planned['why']}: give --max-usd")
     usd = args.max_usd if args.max_usd is not None else planned["usd"]
@@ -237,6 +235,10 @@ def _study(args: argparse.Namespace) -> None:
               "open" if made["passed"] is None else "not passed", flush=True)  # fmt: skip
         for condition, held in made["conditions"].items():
             print(f"  {condition}: {held['state']} {held['why']}".rstrip())
+    if args.freeze and not args.batch:
+        raise plant.CaseError("--freeze fixes the results of a --batch")
+    if args.freeze:
+        print(study.freeze(args.batch, args.freeze))
     if args.batch:
         _show(study.over(args.batch))
 
@@ -411,6 +413,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     whole.add_argument("run", nargs="*", default=[], help="kept runs, of the platform or an agent")
     whole.add_argument("--batch", help="the studies of this batch that passed, by case and arm")
+    whole.add_argument(
+        "--freeze",
+        metavar="SCORER",
+        help="fix the results of --batch as this scorer version gave them: no later score or "
+        "reading changes them",
+    )
     whole.add_argument("--sandbox", choices=["docker", "local"], default="docker")
     whole.add_argument(
         "--recover",
