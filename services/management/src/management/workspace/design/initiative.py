@@ -34,11 +34,10 @@ GREET = (
 MOVED = ("design.researcher_answered", "design.statement", "approval.decided",
          "design.refreshed", "request.answered", service.DRY_RUN)  # fmt: skip
 CONTINUE = (
-    "[platform] Go on with the plan from the evidence in the Study Record. When something stands "
-    "in the way, or the next step is the researcher's, end the turn and say what it is. When your "
-    "last words asked the researcher something only they can say, put it to them once as a "
-    "question they can answer with one tap (ask_researcher), never in words again. What you can "
-    "decide, decide: say what you assumed and that they may change it, and tell what it showed."
+    "[platform] Go on with the plan from the evidence in the Study Record. The "
+    "researcher answers cards and writes no messages: what only they can say, put to them once as "
+    "a question they can answer with one tap (ask_researcher), never in words. When nothing is "
+    "left but their lock, end the turn. What you can decide, decide: say what you assumed and that they may change it, and tell what it showed."
 )
 #: the first words of a turn that repairs a rehearsal a person started
 MEND = "[platform] The rehearsal of the plan"
@@ -56,6 +55,16 @@ def _mending(design, dry) -> str:
         "run_function, gives the platform's own beside it: going back to that one is often the "
         "fix) or in the plan, or take out the part that cannot run and say so. Then rehearse "
         "again (design_dry_run). Keep it short."
+    )
+
+
+def _stuck(design, dry) -> str:
+    """The repairs are used up: the researcher chooses on a card, they are not left to write."""
+    return (
+        f'{MEND} "{design.title}" (id {design.object_id}) still fails after {_repairs()} repairs: '
+        f"{_failed(dry)}. Do not repair it again yet. Ask the researcher with ask_researcher how to "
+        "go on, in plain words, with options they can tap: what the study loses with each, and "
+        "the one you would take."
     )
 
 
@@ -232,15 +241,17 @@ async def _start(app_state, workspace_id, user_id, *, received: bool, by: runs.S
         if workspace is None:
             return
         await runs.may_work(db, workspace_id, by)
-        go_on, mend = GREET if received else CONTINUE, None
+        go_on, mend, stuck = GREET if received else CONTINUE, None, False
         designs = [] if received else _current(await service.designs_of(db, workspace_id))
         if designs and getattr(app_state, "design_auto_fix", True):
             late = await _not_taken_up(db, workspace_id)
             failed = next((d for d in designs if d.object_id == late), None)
             if failed is not None and (dry := _failing(failed)):
-                if await _still_fails(db, workspace_id, late):
-                    return  # what fails is the person's to know (``stands``)
                 go_on, mend = _mending(failed, dry), late
+                if stuck := await _still_fails(db, workspace_id, late):
+                    if any(r.payload.get("stuck") for r in await _asked_alone(db, workspace_id)):
+                        return  # what fails is the person's to know (``stands``)
+                    go_on = _stuck(failed, dry)
         nudge = not received and mend is None
         if nudge and not any(d.status in service.EDITABLE for d in designs):
             return
@@ -282,6 +293,7 @@ async def _start(app_state, workspace_id, user_id, *, received: bool, by: runs.S
             db, workspace_id, kind=ASKED, actor_kind="platform", actor_user_id=user_id,
             payload={"session_id": str(session.id), "nudge": nudge,
                      **({"mends": mend} if mend is not None else {}),
+                     **({"stuck": True} if stuck else {}),
                      "summary": "Question package received." if received
                      else "Continue Design." if mend is None else "Repair the rehearsal."},
         )  # fmt: skip

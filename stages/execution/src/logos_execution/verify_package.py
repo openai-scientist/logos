@@ -46,7 +46,7 @@ CANNOT = (
     "What this cannot show: the sentences of report.md are held by its hash alone, so read a "
     "number in readings.json before you rely on it. And every hash above is read from this same "
     "folder, so someone who rewrites the files and all their hashes together passes. To rule "
-    "that out, compare this value with the one LOGOS shows for the package, or one you "
+    "that out, compare this value with the one BeyondAI shows for the package, or one you "
     "were sent apart from it:"
 )
 #: two computations of one p-value agree to the rounding of floating point

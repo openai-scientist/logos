@@ -13,7 +13,6 @@ import pyreadstat
 from agents.testing import ScriptedModel, assistant_message
 from httpx import ASGITransport, AsyncClient
 from logos_agent import Role
-from logos_data.objects import Finding
 from logos_dataset.intake import build_intake, mismatches, readable_from_bytes
 from logos_dataset.rebuild import rebuild_table_elsewhere
 from sqlalchemy import select
@@ -24,7 +23,6 @@ from management.main import create_app
 from management.workspace import objects, products, runs
 from management.workspace.data import lifecycle
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import WorkspaceRecord, flush
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 from management.workspace.question import store as question_store
 from management.workspace.record import Actor, study_writes
@@ -856,22 +854,6 @@ async def test_a_step_learning_from_the_sealed_held_out_part_refuses_the_publica
             "learns_from_holdout",
             "verification_broken",
         }
-
-
-async def test_a_read_of_the_outcome_with_no_look_refuses_the_publication(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        intake = await _intake(client, s, await _upload(client, s, SCORES, "Scores"))
-        ws = await _opened(client, s, intake["id"])
-        # a finding that read the outcome, written with no Look beside it
-        record = WorkspaceRecord([], {})
-        record.append(
-            Finding(check="agent:peek", check_version="agent", kind="lead", reads_outcome=True)
-        )
-        async with study_writes(harness.app.state) as db:
-            row = await db.get(Workspace, UUID(ws["id"]))
-            await flush(db, row, record, Actor("agent", None, "test"))
-        assert _blocked(await _publish(harness, client, s, ws, 1)) == {"outcome_read_without_look"}
 
 
 async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(

@@ -97,7 +97,17 @@ async def test_preview_masks_personal_data_when_the_project_asks(harness: Harnes
             f"{dataset['latest_version']['id']}/preview"
         )
 
-        # On by default: pii and mask.
+        # On by default: pii and mask. What reads as an address or a phone number is masked at once,
+        # a name only once somebody said which column holds it.
+        unread = (await client.get(url)).json()["data"]
+        assert unread["rows"][0] == ["Ann Lee", "[REDACTED]", "[REDACTED]", "Hanoi", "S-001", "7"]
+        named = ("full_name", "student_id")
+        reading = await client.put(
+            f"{PROJECTS}/{pid}/datasets/{dataset['id']}/personal-columns",
+            json={"columns": [{"column": n, "personal": True} for n in named]},
+            headers=mutation_headers(session["csrf_token"]),
+        )
+        assert reading.status_code == 200, reading.text
         masked = await client.get(url)
         assert masked.status_code == 200, masked.text
         assert masked.headers["cache-control"] == "private, no-store"

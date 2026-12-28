@@ -36,7 +36,7 @@ DESIGN_REASONS = {
     "power": "Compute the design diagnosis.",
     "sensitivity": "Specify the sensitivity analyses.",
     "rivals": "Account for each rival explanation.",
-    "dry_run": "Pass the dry run on the twin; LOGOS starts it by itself once the plan can run.",
+    "dry_run": "Pass the dry run on the twin; it starts by itself once the plan can run.",
     "aligned": "Build and run the configurations in the plan.",
     "leakage": "Pass the fitted pipeline leakage checks.",
     "own_checked": "Validate each declared method outside the menu.",

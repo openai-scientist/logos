@@ -399,8 +399,8 @@ async def test_a_locked_plan_stays_and_its_next_version_goes_on_with_the_rows_st
         assert [x for x in execution.work(state).limits if x["text"].startswith(NEWER)]
         real = facts.with_current_exposure
 
-        async def run_already(db, project_id, data):  # its Execution opened the kept rows
-            data = await real(db, project_id, data)
+        async def run_already(*args):  # its Execution opened the kept rows
+            data = await real(*args)
             spent = data.sealed and data.sealed.model_copy(update={"spent": True})
             return data.model_copy(update={"sealed": spent})
 

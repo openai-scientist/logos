@@ -259,7 +259,7 @@ def test_a_run_whose_every_route_drops_once_ends_as_one_that_never_did(tmp_path,
 
     with real.platform("blank") as (url, said):
         run = asyncio.run(go(url, said))
-    assert (run["ended"], run["not_read"]) == ("person_stopped", {}), run["why"]
+    assert (run["ended"], run["not_read"]) == ("no_product", {}), run["why"]
     tree = trace.load(tmp_path / "runs" / run["id"])
     lost = [e for e in tree if e["layer"] == "http" and e["status"] == "lost"]
     writes = [e for e in lost if not e["kind"].startswith("GET")]

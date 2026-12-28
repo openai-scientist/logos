@@ -262,7 +262,10 @@ async def test_cancelling_a_turn_waits_for_the_running_tool_and_leaves_nothing_r
         cancelling = asyncio.create_task(
             client.post(f"{s.base}/{ws['id']}/sessions/{sess['id']}/cancel", headers=s.headers)
         )
-        await asyncio.sleep(0.05)
+        (running,) = turns_of(harness.app.state).running.values()
+        async with asyncio.timeout(5):
+            while not running.runtime._turn.cancelled:  # the request is there, however slow
+                await asyncio.sleep(0)
         assert not cancelling.done()  # the running tool finishes first
         s.gate["release"].set()
         response = await asyncio.wait_for(cancelling, 5)

@@ -81,7 +81,14 @@ def row_hash(row: AuditEvent) -> str:
 
 
 def _head(session: Session, chain: str) -> AuditChainHead:
-    query = select(AuditChainHead).where(AuditChainHead.chain == chain).with_for_update()
+    # populate_existing: a head already in the session is read again under the lock, or its cached
+    # ``seq`` is given out a second time after another writer took it
+    query = (
+        select(AuditChainHead)
+        .where(AuditChainHead.chain == chain)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     head = session.execute(query).scalar_one_or_none()
     if head is not None:
         return head

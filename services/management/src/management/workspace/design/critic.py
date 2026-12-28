@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from contextlib import suppress
 from typing import Any
 from uuid import UUID, uuid4
@@ -109,16 +110,19 @@ async def _critic(app_state, workspace_id: UUID) -> Critic:
 def _accept(protocol: Protocol, held: list[float], notes: list[dict[str, Any]]):
     """What makes a point of the reviewer one of the design's: ids no other reading of the plan
     gives, its sources checked, and code's own word beside a doubt on a rule."""
-    parts = {*Protocol.model_fields, *STANDARDS}
+    parts = {*Protocol.model_fields, *STANDARDS, *LEVEL_ONE, "changed", "settled", "standing"}
     parts |= {x.code for x in (protocol.dry_run.leakage if protocol.dry_run else [])}
-    prefix = uuid4().hex[:12]
+    prefix, shown = uuid4().hex[:12], protocol_text(protocol)
 
     def accept(point: dict[str, Any]) -> dict[str, Any]:
         rule, text = point["rule"] or "", point["text"]
         if rule and rule not in LEVEL_ONE:
             raise Refused("rule is one of: " + ", ".join(LEVEL_ONE) + "; or left out")
         cited = point["evidence"]
-        if wrong := [e for e in cited if not {e, e.split()[0], e.split(".")[0]} & parts]:
+        # a name it was shown, at any depth: rivals[0].testable is of rivals, T3 is a row's id
+        first = {e: re.split(r"[\s.,\[]", e)[0] for e in cited}
+        if wrong := [e for e, name in first.items()
+                     if not {e, name} & parts and f'"{name}"' not in shown]:  # fmt: skip
             raise Refused(
                 f"no part of the Protocol is named {', '.join(wrong)}: cite one of "
                 f"{', '.join(sorted(parts))}"

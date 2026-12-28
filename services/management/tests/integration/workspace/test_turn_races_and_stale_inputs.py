@@ -14,6 +14,7 @@ from logos_agent import tool
 from management.core.errors import APIError
 from management.workspace import objects, router
 from management.workspace.models import AgentSession, Workspace, WorkspaceInput
+from management.workspace.phases import ONCE
 from management.workspace.record import append_record, study_reads, study_writes
 from management.workspace.skill_context import ensure_seeded
 from management.workspace.turns import build_runtime, set_running, turns_of
@@ -193,7 +194,7 @@ async def test_auto_mode_counts_only_official_versions_as_evidence(harness: Harn
         assert ran == [dataset["id"]]
         (started,) = [r for r in rows if r.kind == "tool.started"]
         assert started.payload["evidence"] == [finding["id"]]
-        assert "go on with what is yours to do next" in str(s.model.last_call.input)
+        assert ONCE in str(s.model.last_call.input)
         assert finished[-1].payload["status"] == "done"
     else:
         assert ran == []

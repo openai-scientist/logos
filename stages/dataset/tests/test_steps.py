@@ -176,3 +176,50 @@ def test_the_impossible_values_of_the_outcome_are_emptied_and_nothing_else(tmp_p
     assert clean["price"].isna().sum() == 20 and clean["price"].dropna().between(300, 18000).all()
     with pytest.raises(StepRefused, match="another column takes values"):
         cleaning.propose("to_missing", ["x"], {"below": 0, "reason": "invalid"}, reason="r", by="a")
+
+
+def test_values_of_the_outcome_wrong_by_another_column_are_emptied_there_alone(tmp_path):
+    """As in the newcomer's trial of 2026-12-27: the owner names the wrong prices by the weight of
+    the stone, and a large stone may cost as much."""
+    from logos_dataset.cleaning import CleaningError
+    from logos_dataset.handoff import recipe_limitations
+    from logos_dataset.steps import StepRefused
+    from logos_dataset.verify import verify
+
+    rng = np.random.default_rng(5)
+    carat = np.tile([0.3, 0.5, 2.0, 4.0], 100)
+    size = [f"{c * 1000:,.0f}" if c > 1 else str(int(c * 1000)) for c in carat]  # "2,000"
+    price = np.where(carat <= 0.5, 900.0, 25_000.0) + rng.integers(0, 50, 400)
+    price[:40:4], price[1:41:4] = 40_000, 30_000  # ten of each small weight typed in cents
+    path = tmp_path / "t.csv"
+    pd.DataFrame({"carat": carat, "mg": size, "price": price}).to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, outcome="price")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+
+    def propose(column, most=0.5):
+        rule = [{"column": column, "at_most": most}]
+        return cleaning.propose(
+            "to_missing", ["price"], {"above": 20000, "reason": "invalid", "where": rule},
+            reason="the owner: no small stone costs that", by="agent",
+        )  # fmt: skip
+
+    with pytest.raises(StepRefused, match="picks rows by the outcome"):
+        propose("price")
+    # a condition that would reach only the cells written without a mark is refused, not half done
+    assert cleaning.approve(propose("mg", 3000).id, "binh").step.state == "rejected"
+    capped = cleaning.propose("clip", ["carat"], {"upper": 3}, reason="the scale's", by="a")
+    cleaning.approve(capped.id, "binh")
+    step = propose("carat")
+    assert step.step_class == "outcome"  # what the platform leaves to the researcher
+    cleaning.approve(step.id, "binh")
+    clean = cleaning.tier2(cleaning.head())
+    assert clean["price"].isna().sum() == 20 and clean["price"][clean["carat"] > 0.5].notna().all()
+    assert list(clean.columns) == ["carat", "mg", "price"]
+    assert (clean["carat"] == carat.clip(max=3)).all()
+    with pytest.raises(CleaningError, match=step.id):  # it picks its rows by carat
+        cleaning.reject(capped.id, "binh", "no longer")
+    limit = recipe_limitations(cleaning, cleaning.head())[-1]  # after the assumption it rests on
+    assert limit["columns"] == ["price", "carat"] and "carat is at most 0.5" in limit["text"]
+    cleaning.declare_outcome("carat")  # an outcome after all: the step would choose rows by it
+    assert step.id in cleaning.failing() and not verify(cleaning, cleaning.head()).clean

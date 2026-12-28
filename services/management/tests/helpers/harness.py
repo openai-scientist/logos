@@ -92,6 +92,8 @@ class Harness:
         self.settings = settings
         self.emails = FakeEmailSender()
         app.state.email_sender = self.emails
+        # a scripted model holds the turns a test wrote; the tests of ``walk`` turn it on
+        app.state.walks_carry_on = False
         self.google = FakeGoogleOAuth()
         # Only where the settings turn the feature on; elsewhere it stays off.
         if app.state.google_oauth is not None:

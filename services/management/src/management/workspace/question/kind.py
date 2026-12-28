@@ -20,6 +20,7 @@ from management.workspace.question.results import listed as question_files
 from management.workspace.question.routes import prepare_completion
 from management.workspace.question.store import handoff_current as question_handoff_current
 from management.workspace.question.store import read_pinned as question_read_pinned
+from management.workspace.walk import turn_ended
 
 KIND = WorkspaceKind(
     "question",
@@ -40,6 +41,7 @@ KIND = WorkspaceKind(
     prepare_completion=prepare_completion,
     review_gates_completion=True,
     handing_on=handing_on,
+    turn_ended=turn_ended,
     review=ReviewOf(critic.report, critic.answer, critic.critique, critic.current),
     tutor_tools=frozenset(
         {

@@ -4,7 +4,9 @@ chosen by the outcome, and the row-locality test.
 A step is applied to the table with the outcome taken out, so it cannot read it; the outcome's
 cells follow their rows back. The one exception is a step of class ``outcome``, which changes only
 the type or the codes of the outcome itself (``yes``/``no`` to 1/0), or empties the values it
-cannot have (a price of -999), and reads nothing else.
+cannot have (a price of -999). It reads nothing else, but the columns its ``where`` names: fixed
+conditions on other columns that the person who knows the data states (a price above 20000 where
+carat is at most 0.5), never computed from the outcome.
 
 Row locality (from the spike): a step that belongs to layer 2 gives each row the same result
 whatever rows come with it. The test applies the step to a table and to random halves of it and
@@ -145,6 +147,30 @@ def flag_columns(columns: Iterable[Any]) -> set[str]:
     return {f"{c}__{r}" for c in names for r in MISSING_REASONS if f"{c}__{r}" in names}
 
 
+def _kept_to(frame: pd.DataFrame, params: Mapping[str, Any]) -> np.ndarray:
+    """The rows that meet every condition of ``where`` (``column`` with ``at_least``, ``at_most``
+    or ``is``); every row without one. An empty cell meets none; one that is no number refuses a
+    condition on numbers, or the rule would reach only part of the rows it names."""
+    kept = np.ones(len(frame), dtype=bool)
+    for one in params.get("where") or []:
+        cells = frame[one["column"]]
+        if one.get("is"):
+            kept &= map_once(cells, cell_key).isin({cell_key(v) for v in one["is"]}).to_numpy()
+        if one.get("at_least") is None and one.get("at_most") is None:
+            continue
+        numbers = _numbers(cells)
+        if lost := not_numbers(frame, [one["column"]]):
+            raise StepRefused(
+                "condition_not_numbers",
+                f"{sum(lost.values())} cells of {one['column']} are no number: cast it first",
+            )
+        if one.get("at_least") is not None:
+            kept &= numbers.ge(one["at_least"]).to_numpy(dtype=bool, na_value=False)
+        if one.get("at_most") is not None:
+            kept &= numbers.le(one["at_most"]).to_numpy(dtype=bool, na_value=False)
+    return kept
+
+
 def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
     """Cells equal to the code in ``values`` become missing, for ``reason`` (one of
     ``MISSING_REASONS``). A flag beside each column (``missing_flag``) is true where the cell held
@@ -161,6 +187,7 @@ def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
             low, high = params.get("below", -np.inf), params.get("above", np.inf)
             beyond = numbers.lt(low) | numbers.gt(high)
             hit = hit | beyond.to_numpy(dtype=bool, na_value=False)
+        hit = hit & _kept_to(frame, params)
         out[name] = frame[name].mask(hit)
         flag = missing_flag(name, params["reason"])
         flagged = pd.Series(hit, index=frame.index, dtype="boolean")
@@ -394,7 +421,7 @@ CATALOGUE: dict[str, Kind] = {
         "value",
         "values read as missing",
         ("reason",),
-        ("values", "below", "above"),
+        ("values", "below", "above", "where"),
         on_outcome=True,
     ),
     "flag_value": Kind(
@@ -509,6 +536,20 @@ def spec(
         except structured_text.StructureRefused as error:
             raise StepRefused(error.reason, str(error)) from error
     protected = protected_of(outcome)
+    for one in params.get("where") or []:
+        ends = [one[k] for k in ("at_least", "at_most") if one.get(k) is not None]
+        if (
+            kind != "to_missing"
+            or not set(columns) <= set(protected)
+            or one.get("column") not in frame_columns
+            or not (one.get("is") or ends)
+            or not all(isinstance(v, int | float) for v in ends)
+        ):
+            raise StepRefused(
+                "bad_condition",
+                "where is for to_missing on the outcome alone: another column of the table, with "
+                "at_least or at_most (numbers) or is; write any other change as a code step",
+            )
     for name in protected:
         outcome_rule(kind, columns, params, name, derived_from or [])
     step_class: StepClass = (
@@ -539,6 +580,12 @@ def outcome_rule(
         )
     entry = CATALOGUE.get(kind)
     own = {*entry.params, *entry.options} if entry else set()
+    if outcome in [one.get("column") for one in params.get("where") or []]:
+        raise OutcomeUsed(
+            "reads_outcome",
+            f"this {kind} step picks rows by the outcome {outcome}: its conditions are of the "
+            "other columns, and its own bounds are above and below",
+        )
     for name, value in params.items():
         if name not in own and value == outcome:
             raise OutcomeUsed(
@@ -567,7 +614,8 @@ def outcome_rule(
 def apply_step(frame: pd.DataFrame, step: Mapping[str, Any], outcome: Outcomes) -> pd.DataFrame:
     """``step`` (``kind``, ``columns``, ``params``) on ``frame``. A step that is not of class
     ``outcome`` never sees an outcome (every column of ``outcome``); their cells follow their rows
-    back. A step of class ``outcome`` sees only the outcome it changes."""
+    back. A step of class ``outcome`` sees only the outcome it changes and the columns of its
+    ``where``."""
     columns, params = list(step["columns"]), step.get("params", {})
     if step["kind"] == CODE:
         apply: Callable[[pd.DataFrame, list[str], Mapping[str, Any]], pd.DataFrame] = _code
@@ -578,7 +626,10 @@ def apply_step(frame: pd.DataFrame, step: Mapping[str, Any], outcome: Outcomes) 
         return apply(frame, columns, params)
     if step.get("step_class") == "outcome" and step["kind"] != CODE:
         target = [c for c in columns if c in present]
-        changed = apply(frame[target], columns, params)
+        read = [one["column"] for one in params.get("where") or []]
+        if late := set(read) & set(present):  # named as an outcome after the step was approved
+            raise OutcomeUsed("reads_outcome", f"this step picks rows by an outcome: {min(late)}")
+        changed = apply(frame[list(dict.fromkeys([*target, *read]))], columns, params)
         out = frame.copy()
         for name in target:
             out[name] = changed[name]

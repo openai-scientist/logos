@@ -456,14 +456,14 @@ def reviewer_tools(
             now = said | (made if isinstance(made, dict) else {})
             checks[again] |= {"closed": False, "why": said["text"]}
             checks[again]["now"] = {k: now[k] for k in SAID}
-        return Result({"noted": len(notes)})
+        return Result({"noted": {"n": len(notes)}})
 
     @tool(**labels, words=["closed"], title="Close a point of the review")
     async def review_close(point: str, because: str) -> Result:
         """Close a standing point: the work as it is now settles it, or bears out the answer it got
         (a reason alone is no repair). ``because``: what in the work shows it, in one sentence."""
         checks[known(point)] |= {"closed": True, "why": because.strip()}
-        return Result({"closed": sum(c["closed"] for c in checks.values())})
+        return Result({"closed": {"n": sum(c["closed"] for c in checks.values())}})
 
     return [review_point, *([review_close] if checks else [])]
 

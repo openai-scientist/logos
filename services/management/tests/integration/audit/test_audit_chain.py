@@ -1,7 +1,7 @@
 from sqlalchemy import event, func, select, update
 
 from management.audit.chain import write_checkpoint
-from management.audit.models import AuditEvent, Incident
+from management.audit.models import DEFAULT_CHAIN, AuditChainHead, AuditEvent, Incident
 from management.audit.service import record_audit
 from management.projects.models import Project
 from tests.helpers.harness import Harness
@@ -75,6 +75,21 @@ async def test_the_audit_chain_proves_each_range_and_reports_tampering(harness: 
         await client.get(INTEGRITY)
         async with harness.factory() as db:
             assert len((await db.scalars(select(Incident.id))).all()) == 1
+
+
+async def test_a_session_that_commits_twice_goes_on_from_what_another_wrote_between(
+    harness: Harness,
+) -> None:
+    async def commit(db, action: str) -> None:
+        record_audit(db, actor_user_id=None, action=action, resource_type="t", resource_id="1")
+        await db.commit()
+
+    async with harness.factory() as first, harness.factory() as second:
+        await commit(first, "a.one")
+        head = await first.get(AuditChainHead, DEFAULT_CHAIN)  # held, as a longer request may
+        await commit(second, "a.two")
+        await commit(first, "a.three")
+        assert head.seq == 3
 
 
 async def test_a_member_cannot_read_the_integrity_report(harness: Harness) -> None:

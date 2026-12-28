@@ -159,7 +159,7 @@ async def test_no_value_is_sent_before_the_names_are_read_and_none_of_theirs_aft
         critic.model = "critic-model"
         harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
         lead = UUID(s.session["user"]["id"])
-        judged = await critic_module.critique(harness.app.state, UUID(ws["id"]), lead)
+        judged = await critic_module.critique(harness.app.state, UUID(ws["id"]), lead, by="person")
         rows = await records(harness, ws["id"])
         # the person's own results page gives every column with its numbers
         page = await reading.gathered(harness.app.state, await _workspace(harness, ws), ACTOR)

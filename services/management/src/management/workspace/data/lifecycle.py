@@ -41,7 +41,7 @@ from uuid import UUID, uuid4
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Step, Stored
+from logos_data.objects import Finding, Limitation, PurposeView, Seal, Step, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.product import ProductDraft, sha256
 from logos_data.reads import Sealing, lineage, sealing
@@ -55,7 +55,7 @@ from logos_dataset.coverage import (
     unknown_findings,
 )
 from logos_dataset.decisions import treating
-from logos_dataset.findings import CODE_KINDS, SKIPPED
+from logos_dataset.findings import CODE_KINDS
 from logos_dataset.handoff import PHASE_EXIT, carried_conditions
 from logos_dataset.layers import environment
 from logos_dataset.rebuild import (
@@ -466,15 +466,6 @@ def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict
     return errors
 
 
-def _looks_missing(items: list[Stored]) -> list[str]:
-    """The checks that read the outcome with no ``Look`` on record."""
-    looked = {i.check for i in items if isinstance(i, Look)}
-    read = {
-        i.check for i in items if isinstance(i, Finding) and i.reads_outcome and i.kind != SKIPPED
-    }
-    return sorted(read - looked)
-
-
 def _limitations(
     items: list[Stored],
     steps: list[dict[str, Any]],
@@ -674,15 +665,6 @@ async def assess(
     seal = sealing(items, _read_from(items, revision.opened_from_version_id))
     steps = list(revision.steps)
     errors = _integrity_of_steps(steps, seal)
-    missing = _looks_missing(items)
-    if missing:
-        errors.append(
-            {
-                "code": "outcome_read_without_look",
-                "message": ("Outcome reads with no Look recorded: " + ", ".join(missing) + "."),
-                "checks": missing,
-            }
-        )
     output: str | None = revision.output_sha256
     table: bytes | None = None
     child: pd.DataFrame | None = None

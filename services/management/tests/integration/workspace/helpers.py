@@ -155,13 +155,14 @@ async def settle(harness: Harness) -> None:
     from management.workspace.answer_check import checks_of
     from management.workspace.continuity import _tasks as continuing
     from management.workspace.question.phase_hooks import _starting as question_starting
+    from management.workspace.walk import _tasks as walks
 
     turns = turns_of(harness.app.state)
     for _ in range(200):
         tasks = [r.task for r in turns.running.values()] + list(checks_of(harness.app.state))
         # a Design turn the platform starts by itself, when a package arrives or a turn ends
         tasks += list(getattr(harness.app.state, "design_initiative_tasks", {}).values())
-        tasks += [*question_starting, *continuing]
+        tasks += [*question_starting, *continuing, *walks]
         if not tasks:
             return
         await asyncio.gather(*tasks, return_exceptions=True)

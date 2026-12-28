@@ -368,6 +368,8 @@ async def test_the_same_exec_call_twice_runs_twice():
         ]
     )  # fmt: skip
     await collect(make(model, sandbox=sandbox).stream("age?"))
+    # an agent with a sandbox was told first, by the SDK, that it is a coding agent
+    assert "coding agent" not in model.calls[0].system_instructions
     assert len(runs) == 2  # the files it reads may have changed since
 
 

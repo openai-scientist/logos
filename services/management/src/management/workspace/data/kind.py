@@ -22,6 +22,7 @@ from management.workspace.data.service import stale_after_defaults as data_stale
 from management.workspace.data.store import facts_of as data_facts
 from management.workspace.data.tools import data_toolkit
 from management.workspace.kinds import ResultsOf, ReviewOf, RunFilesOf, SandboxOf, WorkspaceKind
+from management.workspace.walk import turn_ended
 
 KIND = WorkspaceKind(
     "data",
@@ -53,6 +54,7 @@ KIND = WorkspaceKind(
     agent_tools=agent_toolkit,
     sandbox=SandboxOf(data_sandbox, INSTRUCTIONS, OPEN_INSTRUCTIONS),
     hanging=hanging_of,
+    turn_ended=turn_ended,
     datasets=datasets_read,
     jobs=held,
     run_files=RunFilesOf(choose, begin, checked),

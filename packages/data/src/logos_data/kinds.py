@@ -123,3 +123,14 @@ def by_attention(finding: Any) -> int:
 def words(kind: str) -> str:
     """``kind`` in words; a kind an assistant named itself is read as it wrote it."""
     return WORDS.get(kind, kind.replace("_", " "))
+
+
+def among(where: list[dict[str, Any]] | None) -> str:
+    """The rows a cleaning step keeps to, in words: " where carat is at most 0.5"; "" for all."""
+    said = []
+    for one in where or []:
+        ends = [f"{w} {one[k]:.15g}" for k, w in (("at_least", "at least"), ("at_most", "at most"))
+                if one.get(k) is not None]  # fmt: skip
+        ends += [" or ".join(map(str, one["is"]))] if one.get("is") else []
+        said.append(f"{one['column']} is {' and '.join(ends)}")
+    return f" where {' and '.join(said)}" if said else ""

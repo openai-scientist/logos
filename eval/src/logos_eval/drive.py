@@ -298,6 +298,9 @@ COLUMNS_ASKED = (
 
 SAY = option("say", "Write to the assistant", "text")
 STOP = option("stop", "Give up here, and say why", "why")
+#: how long a Workspace that asks nothing may rest before the bench calls it stuck: the platform
+#: starts the next turn by itself, a moment after the last one ended
+REST_S = 15.0
 
 
 # ---- the platform ------------------------------------------------------------------------------
@@ -578,9 +581,35 @@ class Space:
     last_seq: int = 0
     #: the turns the bench asked for: one the record does not hold yet is about to start
     asked: set[str] = field(default_factory=set)
+    #: how many of ``records`` were there when the person last read the conversation
+    seen: int = 0
 
     def of(self, kind: str) -> list[Json]:
         return [r["payload"] for r in self.records if r["kind"] == kind]
+
+    def read(self) -> Json:
+        """What the conversation shows the person since they last read it, as the app does: every
+        message of the assistant and every card that asks for nothing. The last message again
+        when nothing came since. The words of the reviewer and of a reader are not its reply."""
+
+        def new(kind: str) -> list[Json]:
+            return [r["payload"] for r in self.records[self.seen:] if r["kind"] == kind]
+
+        def replies(found: list[Json]) -> list[Json]:
+            return [m for m in found if m.get("role") not in ("critic", "reader")]
+
+        told = replies(new("message.done")) or replies(self.of("message.done"))[-1:]
+        terms = {k: v for m in told for k, v in (m.get("terms") or {}).items()}
+        cards = [
+            _unreferenced({k: v for k, v in c.items() if k in SHOWS and v})
+            for c in new("researcher.shown")
+        ]
+        self.seen = len(self.records)
+        return {
+            "assistant_said": "\n\n".join(m.get("text") or m.get("summary") for m in told) or None,
+            **({"terms": terms} if terms else {}),
+            **({"assistant_showed": cards} if cards else {}),
+        }
 
     def open_turns(self) -> set[str]:
         ended = {
@@ -750,6 +779,7 @@ class Run:
         for asked in space.pending():
             question = asked.get("tool") == "ask_researcher"
             steps = [*(((asked.get("preview") or {}).get("steps")) or {})]
+            personal = (asked.get("preview") or {}).get("personal") or []
             options = (
                 [
                     option("choose", "Take an option offered: its label (where pick is "
@@ -763,13 +793,19 @@ class Run:
                     option("approve", "Let the assistant do it"),
                     *([option("approve_but", "Let it do these, except the steps you list by id "
                               "in without", "without", "why")] if steps else []),
+                    *([option("approve_clearing", "Let it do it, and take off the list the "
+                              "columns you name in cleared: they hold no personal data",
+                              "cleared")] if personal else []),
                     option("refuse", "Do not let it, and say why", "why"),
                 ]
             )
-            shown = _card(asked)
+            # the card stands in the conversation: what was said since they last answered is above
+            shown = _card(asked) | space.read()
             about = "question" if question else "approval"
-            got = await self.person.ask(space.kind, about, shown, options)
+            got = await self.person.ask(space.kind, about, shown, [*options, STOP])
             self.person.kept[-1]["call_id"] = asked["call_id"]
+            if got["do"] == "stop":
+                raise Stopped("person_stopped", f"{space.kind}: {got['why']}")
             body: Json = {"call_id": asked["call_id"], "approve": got["do"] != "refuse"}
             if question:
                 # what is not on the card is the person's own words, as the app takes it
@@ -782,6 +818,9 @@ class Run:
                 body |= {"approve": 0 < len(out) < len(steps), "reason": got["why"]}
                 if body["approve"]:
                     body["without"] = out
+            elif got["do"] == "approve_clearing":
+                said = got["cleared"] if isinstance(got["cleared"], list) else [got["cleared"]]
+                body["personal"] = [c for c in personal if c not in map(str, said)]
             elif got["do"] == "refuse":
                 body["reason"] = got.get("why")
             by_session.setdefault(asked.get("session_id") or session, []).append(body)
@@ -925,33 +964,40 @@ class Run:
         self.sent[source.id] = _handed(source)
         return target
 
+    async def _goes_on(self, space: Space) -> bool:
+        """Whether the Workspace at rest starts again by itself, within ``REST_S``."""
+        began = time.monotonic()
+        while time.monotonic() - began < REST_S:
+            await asyncio.sleep(self.poll_s)
+            if await self.refresh(space) and (space.open_turns() or space.pending()):
+                return True
+        return False
+
     async def until(
         self,
         space: Space,
         look: Callable[[], Awaitable[tuple[Json, list[Json]] | None]],
         act: Callable[[Json], Awaitable[None]],
     ) -> None:
-        """Let the Workspace work, then ask the person what to do next, until ``look`` finds
-        what it hands on (None)."""
+        """Let the Workspace work until ``look`` finds what it hands on (None). The person answers
+        its cards (``_decide``) and acts on its screen where there is something to act on
+        (``options``). They write no message to keep it going: a Workspace that rests with work
+        left and asks nothing is stuck, and that is the platform's, not theirs."""
         refused = None
         for _ in range(ROUNDS):
             await self.settle(space)
             found = await look()
             if found is None:
                 return
+            if await self._goes_on(space):
+                continue
             shown, options = found
-            # the words of the reviewer and of a reader are not the assistant's reply
-            told = [m for m in space.of("message.done")
-                    if m.get("role") not in ("critic", "reader")]  # fmt: skip
-            said = [m.get("text") or m.get("summary") for m in told]
+            if not options:
+                raise Stopped("no_product", f"{space.kind} stood still with work left and asked "
+                              "the person nothing")  # fmt: skip
             ends = space.of("turn.finished")
             shown = {
-                "assistant_said": said[-1] if said else None,
-                **({"terms": told[-1]["terms"]} if told and told[-1].get("terms") else {}),
-                # the cards it showed on the way, that ask for nothing
-                **({"assistant_showed": cards} if (cards := [
-                    _unreferenced({k: v for k, v in c.items() if k in SHOWS and v})
-                    for c in space.of("researcher.shown")[-3:]]) else {}),
+                **space.read(),
                 "last_turn": ends[-1].get("status") if ends else None,
                 # the app shows why a turn stopped; an old message alone reads as being ignored
                 **(
@@ -963,12 +1009,10 @@ class Run:
                 "refused": re.sub(r"^\d{3} \w+: ", "", refused) if refused else refused,
                 **shown,
             }
-            got = await self.person.ask(space.kind, "next", shown, [SAY, *options, STOP])
+            got = await self.person.ask(space.kind, "next", shown, [*options, STOP])
             if got["do"] == "stop":
                 raise Stopped("person_stopped", f"{space.kind}: {got['why']}")
-            refused = await self._try(
-                self.say(space, got["text"]) if got["do"] == "say" else act(got)
-            )
+            refused = await self._try(act(got))
         raise Stopped("no_product", f"{space.kind} handed nothing on after {ROUNDS} steps")
 
     # ---- the four Workspaces -------------------------------------------------------------------
@@ -1275,6 +1319,8 @@ class Run:
                 for d in await self.platform.get(f"{base}/designs")
             ]
             self.products["design"] = {"designs": designs}
+            if all(d.get("submit_blockers") for d in designs):  # nothing on the screen to act on
+                return {"designs": [_shown(d) for d in designs]}, []
             return {"designs": [_shown(d) for d in designs]}, [
                 option(
                     "limit", "Keep a point of the review as a limitation",

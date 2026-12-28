@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from management.workspace.exposure import OPEN
-from management.workspace.models import StudyRecord
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import core_id, study_reads
 from management.workspace.turns import NOW_SAYS
 
@@ -33,8 +33,8 @@ class Evidence(BaseModel):
         str,
         Field(
             description="A run, finding or other id of the record; column:<name>; a document's "
-            "sha256; answer:<call_id> of a question the researcher answered; or message, for "
-            "words they wrote."
+            "sha256; answer:<call_id> of a question the researcher answered here; or message, for "
+            "words they wrote, here or in another Workspace of the project."
         ),
     ]
     quote: Annotated[
@@ -81,16 +81,24 @@ class Citations:
     def __init__(self, context, run) -> None:
         self.context, self.run = context, run
 
-    async def _records(self, *kinds: str) -> list[StudyRecord]:
+    async def _records(self, *kinds: str, everywhere: bool = False) -> list[StudyRecord]:
+        """The records of these kinds here, the latest first; ``everywhere``: then those of the
+        project's other Workspaces, for what the person told one is said to the study."""
+        here = StudyRecord.workspace_id == self.context.workspace_id
         async with study_reads(self.context.app_state, self.context.workspace_id) as db:
             return list(
                 await db.scalars(
                     select(StudyRecord)
                     .where(
-                        StudyRecord.workspace_id == self.context.workspace_id,
+                        StudyRecord.study_id
+                        == select(Workspace.project_id)
+                        .where(Workspace.id == self.context.workspace_id)
+                        .scalar_subquery()
+                        if everywhere
+                        else here,
                         StudyRecord.kind.in_(kinds),
                     )
-                    .order_by(StudyRecord.seq.desc())
+                    .order_by(here.desc(), StudyRecord.created_at.desc(), StudyRecord.seq.desc())
                 )
             )
 
@@ -118,7 +126,8 @@ class Citations:
         """The message, or the answer to a question, that holds the words, checked one by one:
         where a line breaks between two of them is no part of what was said."""
         words = re.compile(r"\s+".join(map(re.escape, quote.split()))) if quote.strip() else None
-        for r in await self._records("turn.started", "approval.decided") if words else ():
+        said = ("turn.started", "approval.decided")
+        for r in await self._records(*said, everywhere=True) if words else ():
             p = r.payload or {}
             if p.get("role") != "assistant":
                 continue

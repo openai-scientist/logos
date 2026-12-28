@@ -93,16 +93,19 @@ async def show(db, workspace_id, card: dict[str, Any], user_id) -> None:
     )  # fmt: skip
 
 
-def objection(step: Any, text: str, ref: str) -> dict[str, Any]:
-    """The card of an objection of the independent reviewer to a change they approved."""
-    what = STEP_WORDS.get(step.kind, step.kind)
+def objection(steps: list[Any], text: str, ref: str) -> dict[str, Any]:
+    """The card of one objection of the independent reviewer, with every change they approved that
+    it is about."""
+    what = list(dict.fromkeys(
+        f"{STEP_WORDS.get(s.kind, s.kind)}, on {', '.join(s.columns)}" for s in steps))  # fmt: skip
     said = hashlib.sha256(text.encode()).hexdigest()[:12]
     return {
-        "headline": f"The independent reviewer disagrees with a change you approved: {what}, on "
-        f"{', '.join(step.columns)}.",
+        "headline": f"The independent reviewer disagrees with "
+        f"{'a change' if len(steps) == 1 else 'changes'} you approved: {'; '.join(what)}.",
         "evidence": [{"says": text, "source": "the independent reviewer", "ref": ref}],
         "picture": None,
-        "unsure": "Both sides' evidence held up when it was run again. Should the change stay?",
-        "undo": "Say so, and the change is taken back: your file itself is unchanged.",
-        "key": f"objection:{step.id}:{said}",
+        "unsure": "Both sides' evidence held up when it was run again. Should "
+        f"{'the change' if len(steps) == 1 else 'they'} stay?",
+        "undo": "Say so, and what you do not want is taken back: your file itself is unchanged.",
+        "key": f"objection:{'+'.join(s.id for s in steps)}:{said}",
     }

@@ -620,12 +620,12 @@ def render(
         "table and the locked plan, by code that shares nothing with the harness, and says where "
         "the two differ or what it does not compute.",
         "",
-        "`python verify.py` checks the package without LOGOS (Python with SciPy): the hashes, "
+        "`python verify.py` checks the package without BeyondAI (Python with SciPy): the hashes, "
         "then each tested result's p-values from its frozen evidence under its locked rule, "
         "their adjustment within the set it was read with, its estimate, range, level and "
         "conclusion, and each locked plan and frozen result against its own hash. It reads every "
         "hash from this folder: someone who rewrites all of it passes, so it prints the one value "
-        "to compare with LOGOS.",
+        "to compare with BeyondAI.",
         "",
     ]
     return "\n".join(out)

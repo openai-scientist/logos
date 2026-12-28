@@ -11,6 +11,7 @@ import re
 from html import escape
 from typing import Any
 
+from logos_data.kinds import among
 from logos_design.critique import NOT_INDEPENDENT
 from logos_design.own import MIXED_UP
 from logos_design.parts import UNADJUSTED, drawn
@@ -525,6 +526,7 @@ def _cleaned(step: dict) -> str:
         done += " (no cell changed)"
     return (
         f"- {where}: {count}{done}" + (f" (values {' or '.join(limits)})" if limits else "")
+        + among(p.get("where"))
         + (f"; {rows:,} row{'s' * (rows > 1)} removed" if rows else "") + "."
     )  # fmt: skip
 

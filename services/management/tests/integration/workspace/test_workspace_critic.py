@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.research.models import CostEntry
-from management.workspace import objects
+from management.workspace import objects, sandbox
 from management.workspace.data import critic as critic_module
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
@@ -634,15 +634,19 @@ async def test_the_critique_starts_its_sandbox_again_once_when_docker_loses_a_re
         assert "ExecTransportError" in review["limitations"][0]
 
 
-async def test_a_replayed_command_starts_again_only_when_it_did_not_run():
+async def test_a_sandbox_is_started_again_only_when_no_command_ran():
+    async def run(box):
+        async with sandbox.opened((box, object()), {}) as session:
+            return await session.exec("python3 a.py", timeout=5)
+
     ran = {"result": ExecResult(stdout=b"{}", stderr=b"", exit_code=0)}
     box = _LosesReplies(1, ran)
-    done = await critic_module._run_again((box, object()), {}, "python3 a.py")
+    done = await run(box)
     assert done.exit_code == 0 and len(box.created) == 2 and box.deleted == box.created
     # the reply of the command itself was lost: it may have run, so it is not run again
     box = _LosesReplies(0, {"error": ExecTransportError(command=["python3", "a.py"])})
     with pytest.raises(ExecTransportError):
-        await critic_module._run_again((box, object()), {}, "python3 a.py")
+        await run(box)
     assert len(box.created) == 1 and box.deleted == box.created
 
 

@@ -84,7 +84,10 @@ RECODING = ("to_missing", "flag_value", "map_values")
 
 
 def _taken(step: Step) -> set[str]:
-    """The values a recoding step takes out of its columns: a value mapped to itself stays."""
+    """The values a recoding step takes out of its columns: a value mapped to itself stays, and so
+    does one emptied only ``where`` another column says."""
+    if step.params.get("where"):
+        return set()
     if step.kind == "map_values":
         pairs = (step.params.get("mapping") or {}).items()
         return {_plain(k) for k, v in pairs if _plain(k) != _plain(v)}

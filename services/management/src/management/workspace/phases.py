@@ -200,10 +200,14 @@ ONCE = "What only they can say is put to them once, with ask_researcher; do not 
 #: What the model is told, once in each phase, when it ends a turn before the plan's last phase:
 #: it judges by itself whether what it was asked is done.
 GO_ON_OR_SAY = (
-    "The study is in {phase}, before the last phase. When you were asked for one thing and it is "
-    "delivered, end the turn. When you hold the whole walk, go on with what is yours to do next, "
-    "in this phase or the next one. When something stands in the way, or only the researcher can "
-    "say, end the turn with what it is and what you need: that is a good place to stop. " + ONCE
+    "The study is in {phase}, before the last phase. The researcher already has your last reply: "
+    "write only what is new to them, never that it was given. When they brought a question to "
+    "study, you hold the whole walk: an answer you gave on the way, a first look or a side "
+    "request, does not end it, even when they asked for no more than that number, for nothing "
+    "has checked it yet. Go on with what is yours to do next, in this phase or the next one. When "
+    "all they ever asked is one thing (a paper, a reading of a column) and it is delivered, end "
+    "the turn. When something stands in the way, or only the researcher can say, end the turn "
+    "with what it is and what you need: that is a good place to stop. " + ONCE
 )
 
 
@@ -211,9 +215,10 @@ GO_ON_OR_SAY = (
 WAY_OUT = (
     "The study can end well in any phase. When something you cannot clear stands in the way, or "
     "the researcher says they hold an answer they can act on, tell them once that they may stop "
-    "here: when they finish the Run as stopped, LOGOS writes one page with the best answer so "
-    "far, how sure it is, its numbers and their source, what was not done and what could change "
-    "it. Offer it; only the researcher ends the Run."
+    "here, and what the steps still to come would check. When they finish the Run as stopped, "
+    "BeyondAI writes one page with the best answer so far, how sure it is, its numbers and their "
+    "source, what was not done and what could change it. Offer it; only the researcher ends the "
+    "Run."
 )
 
 

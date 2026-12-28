@@ -1325,6 +1325,13 @@ class Cleaning:
             raise CleaningError(f"this step is {step.state}: nothing to reject")
         if step.state == "approved":
             needing = set(self.failing(without=step.id)) - set(self.failing())
+            # one that picks its rows by a column this step changed would pick others without it
+            steps = self.recipe()
+            after = [e["step"] for e in steps].index(step.id) + 1
+            needing |= set() if step.step_class == "rows" else {
+                e["step"] for e in steps[after:]
+                if {w["column"] for w in e["params"].get("where") or []} & set(step.columns)
+            }  # fmt: skip
             if needing:
                 raise CleaningError(f"reject first what needs this step: {', '.join(needing)}")
         why = reason.strip() or NO_REASON

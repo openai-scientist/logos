@@ -119,25 +119,6 @@ async def _sandbox(
     more: dict | None = None,
     kept: dict[str, bytes | None] | None = None,
 ) -> tuple[dict, dict] | str:
-    """``_sandbox_once``, once more when Docker's exec stream lost a reply while the files were
-    copied in: nothing ran yet, so the second start is the same run."""
-    from agents.sandbox.errors import ExecTransportError
-
-    try:
-        return await _sandbox_once(app_state, files, timeout, step, more=more, kept=kept)
-    except ExecTransportError:
-        return await _sandbox_once(app_state, files, timeout, step, more=more, kept=kept)
-
-
-async def _sandbox_once(
-    app_state,
-    files: dict[str, bytes],
-    timeout: int,
-    step=None,
-    *,
-    more: dict | None = None,
-    kept: dict[str, bytes | None] | None = None,
-) -> tuple[dict, dict] | str:
     """Run the platform's harness, then its scorer, and read what they wrote. ``more``: scripts
     run after them, by name, each mapped to the JSON file it writes; what each wrote replaces its
     entry, or why it did not (a text). A script of ``more`` that fails never fails the run.

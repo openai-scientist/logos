@@ -62,6 +62,7 @@ from management.workspace import (
     products,
     show,
     tutor,
+    walk,
 )
 from management.workspace import context as context_engine
 from management.workspace import phases as phase_service
@@ -936,20 +937,13 @@ def build_runtime(
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
             phase = phase_service.reader(app_state, workspace.id, actor)
             tools += phase_service.toolkit(context)
-            settle = kind.hanging(app_state, workspace.id, actor, phase, until)
+            settle = walk.settle_of(app_state, workspace, actor, phase, until)
     elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)
-        phased = kinds.kind_of(workspace.kind).plan
-        by_code = phased is not None and phased.by_code
-        if not by_code:
+        if kind.plan is None or not kind.plan.by_code:
             tools += phase_service.toolkit(context)
-        if kind.handing_on is not None and phased is not None:
-            settle = phase_service.going_on(
-                phase, phased.keys[-1], kind.handing_on(app_state, workspace.id)
-            )
-        elif phased is not None and not by_code:
-            settle = phase_service.going_on(phase, phased.keys[-1])
+        settle = walk.settle_of(app_state, workspace, actor, phase, until)
 
     if settle is not None:
         settle = continuity.once_answered(app_state, workspace.id, settle)
@@ -1164,6 +1158,8 @@ class Turns:
                     if (
                         ended is not None
                         and (workspace.kind != "design" or not scoped(session))
+                        # the walks carry on from the assistant's own turns, not a reviewer's
+                        and (main or workspace.kind in ("design", "execution"))
                         and (workspace.kind == "execution" or not (cut or stopped))
                     ):
                         ended(app_state, workspace_id, session.created_by)

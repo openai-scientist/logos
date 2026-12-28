@@ -1283,6 +1283,8 @@ class Runtime:
         else:
             self.agent = SandboxAgent(
                 name=name,
+                # ours alone: left out, the SDK puts its prompt of a coding agent before them
+                base_instructions="",
                 instructions=instructions_now,
                 tools=guarded,
                 model=model,

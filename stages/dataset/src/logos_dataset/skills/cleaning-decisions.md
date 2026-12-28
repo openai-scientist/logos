@@ -54,7 +54,8 @@ multiverse and the limitations.
   visits) are structure, not duplicates.
 - A value outside what is possible (an age of 200, a negative count): weigh its readings (an error
   of entry, another unit, a code, a real value the range did not foresee) and take the step the
-  evidence supports. The outcome too, in a step on it alone, before any average. A value that is
+  evidence supports. The outcome too, in a step on it alone, before any average; when another
+  column tells which of its values are wrong, `to_missing` takes that in `where`. A value that is
   only rare is not an error: keep it, and say so.
 
 ## Steps that learn from the data

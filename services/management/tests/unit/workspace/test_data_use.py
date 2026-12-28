@@ -4,6 +4,8 @@ longer matches its hash."""
 from __future__ import annotations
 
 import hashlib
+import json
+import zipfile
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -17,6 +19,7 @@ from management.workspace import data_use, intake, products, results
 from management.workspace.data_use import MOVE, require_usable, use_of
 from management.workspace.design import facts
 from management.workspace.execution import agent
+from management.workspace.execution import service as execution
 
 
 def test_a_replaced_version_is_still_usable_and_a_withdrawn_one_says_how_to_move():
@@ -129,3 +132,22 @@ async def test_data_withdrawn_after_a_run_are_no_longer_usable(monkeypatch):
     assert await agent.data_usable(Db(), state) is True
     version.status = "withdrawn"
     assert await agent.data_usable(Db(), state) is False
+
+
+async def test_a_package_of_withdrawn_data_is_still_handed_out_and_says_so():
+    version = DatasetVersion(status="active", status_reason=None)
+    products = [{"stage": "data", "ref": {"publication_id": str(uuid4())}}]
+    made = {"files": {"products.json": json.dumps(products)}}
+
+    async def get(*_args):
+        return version
+
+    async def handed_out():
+        note = await execution.withdrawn_note(SimpleNamespace(get=get), made)
+        with zipfile.ZipFile(await execution.zipped(None, made, note)) as z:
+            return {name.partition("/")[2]: z.read(name).decode() for name in z.namelist()}
+
+    assert await handed_out() == made["files"]
+    version.status, version.status_reason = "withdrawn", "wrong unit"
+    marked = await handed_out()
+    assert "wrong unit" in marked.pop("DATA-WITHDRAWN.txt") and marked == made["files"]

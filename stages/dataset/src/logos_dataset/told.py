@@ -11,6 +11,7 @@ from typing import Any
 import pandas as pd
 
 from logos_data.harmonise import numbers_of
+from logos_data.kinds import among
 from logos_data.objects import Finding, Look
 from logos_data.reads import UNSEALED, date_orders_of
 from logos_dataset.cleaning import Cleaning
@@ -443,13 +444,16 @@ def step_question(
         if values := params.get("values"):
             held = " or ".join(str(v) for v in values[:4])
             stand = "Do these stand" if len(values) > 1 else "Does it stand"
-            return f"{n} rows of {column} hold {held}. {stand} for no answer, not a real value?"
+            return (
+                f"{n} rows of {column} hold {held}{among(params.get('where'))}. {stand} for no "
+                "answer, not a real value?"
+            )
         ends = [f"{word} {params[k]:g}" for k, word in (("below", "below"), ("above", "above"))
                 if isinstance(params.get(k), int | float)]  # fmt: skip
         if ends:
             return (
-                f"{n} values of {column} are {' or '.join(ends)}. Can a real one be that, or "
-                "are they mistakes?"
+                f"{n} values of {column} are {' or '.join(ends)}{among(params.get('where'))}. "
+                "Can a real one be that, or are they mistakes?"
             )
     if kind == "map_values":
         pairs = list((params.get("mapping") or {}).items())[:3]

@@ -88,6 +88,24 @@ class Pair(BaseModel):
     new: str | None
 
 
+class Condition(BaseModel):
+    """What another column of the row holds: at_least and at_most count their own value."""
+
+    column: str
+    at_least: float | None = None
+    at_most: float | None = None
+    is_: Annotated[list[str | float] | None, Field(alias="is")] = None
+
+
+Where = Annotated[
+    list[Condition],
+    Field(
+        description="On the outcome alone: only the rows that meet every condition, such as carat "
+        "at_most 0.5, as the domain or the person who knows the data says. One step for each rule."
+    ),
+]
+
+
 class ToMissing(BaseModel):
     """Empty the cells that stand for one reason and flag which they were (<column>__<means>)."""
 
@@ -106,6 +124,7 @@ class ToMissing(BaseModel):
         ),
     ] = None
     above: float | None = None
+    where: Where = []
 
 
 class MapValues(BaseModel):
@@ -244,7 +263,9 @@ Change = (
 
 def _params(change: Any) -> dict[str, Any]:
     """The parameters of a step of the catalogue, as the core names them."""
-    given = change.model_dump(exclude={"kind", "columns"}, exclude_none=True)
+    given = change.model_dump(exclude={"kind", "columns"}, exclude_none=True, by_alias=True)
+    if not given.get("where", True):
+        del given["where"]
     if isinstance(change, MapValues):
         return {"mapping": {p.old: p.new for p in change.mapping}}
     if isinstance(change, NormalizeText):

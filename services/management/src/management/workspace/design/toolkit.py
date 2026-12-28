@@ -444,9 +444,9 @@ def design_toolkit(context) -> list[ToolSpec]:
         on one split of the development rows with the outcome shuffled. It shows no result, only
         what fails, what leaks and how often the interval errs where the answer is known. For a
         prediction to be confirmed on sealed rows it also measures, on the real development
-        outcome, how much the score varies, and keeps that spread alone. LOGOS rehearses a plan
-        by itself once your turn ends or its work reaches this phase: a call joins the one under
-        way, and a plan rehearsed already gives what it found. Only the lock needs one that
+        outcome, how much the score varies, and keeps that spread alone. The platform rehearses a
+        plan by itself once your turn ends or its work reaches this phase: a call joins the one
+        under way, and a plan rehearsed already gives what it found. Only the lock needs one that
         passed."""
         design = await _rehearsed(design_id)
         made = _filled(design)

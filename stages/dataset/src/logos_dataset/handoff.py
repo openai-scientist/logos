@@ -40,7 +40,7 @@ import pandas as pd
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from logos_data.kinds import NOT_PROBLEMS, words
+from logos_data.kinds import NOT_PROBLEMS, among, words
 from logos_data.objects import (
     NO_REASON,
     CleanVersion,
@@ -777,6 +777,9 @@ CODE_MEANING_UNKNOWN = "code_meaning_unknown"
 #: A step applied on an assumption (it cites no evidence): what it assumed is a limit of its
 #: columns, however it was approved.
 TREATED_ON_ASSUMPTION = "treated_on_assumption"
+#: Values of the outcome emptied where another column meets a condition: they are missing by that
+#: column, whatever approved it.
+EMPTIED_BY_RULE = "emptied_by_rule"
 #: The limit a version published with timing questions still open carries: the stages after
 #: this one leave those columns out of the main models of a prediction until they are answered.
 TIMING_OPEN = "timing_open"
@@ -785,7 +788,8 @@ TIMING_OPEN = "timing_open"
 def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[str, Any]]:
     """The limitations the steps of ``version``'s recipe carry, worked out from the steps so they
     hold exactly while the steps do: a code taken out for a reason not known
-    (``unknown_codes``), and every step applied on an assumption."""
+    (``unknown_codes``), every step applied on an assumption, and every one that picked the rows
+    it emptied by another column."""
     steps = {s.id: s for s in cleaning.steps()}
     assumed = [
         {
@@ -799,7 +803,20 @@ def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[s
         for entry in version.recipe
         if entry["step"] in steps and steps[entry["step"]].basis == "assumption"
     ]
-    return unknown_codes(version) + assumed
+    picked = [
+        {
+            "id": f"{EMPTIED_BY_RULE}-{entry['step']}",
+            "kind": EMPTIED_BY_RULE,
+            "text": f"{', '.join(entry['columns'])} was emptied ({_emptied(entry['params'])}): by "
+            "this rule how often it is missing differs with "
+            f"{', '.join(w['column'] for w in entry['params']['where'])}, which a comparison "
+            "across that column has to allow for",
+            "columns": [*entry["columns"], *(w["column"] for w in entry["params"]["where"])],
+        }
+        for entry in version.recipe
+        if entry["params"].get("where")
+    ]
+    return unknown_codes(version) + assumed + picked
 
 
 def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, Any]]:
@@ -924,7 +941,7 @@ def _emptied(params: dict[str, Any]) -> str:
     """The cells a ``to_missing`` step empties: its codes, and what lies beyond its bounds."""
     bounds = [f"less than {params['below']}"] if "below" in params else []
     bounds += [f"more than {params['above']}"] if "above" in params else []
-    return _listed([*(params.get("values") or []), *bounds])
+    return _listed([*(params.get("values") or []), *bounds]) + among(params.get("where"))
 
 
 def unknown_codes(version: CleanVersion) -> list[dict[str, Any]]:

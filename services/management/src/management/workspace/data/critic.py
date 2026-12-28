@@ -43,7 +43,6 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
-from agents.sandbox.errors import ExecTransportError
 from logos_agent import (
     Refused,
     Result,
@@ -729,10 +728,10 @@ async def _pass_on(context, actor, judged) -> None:
         approved = {core_id(s.id): s for s in service.cleaning(record).steps()
                     if s.state == "approved" and s.approved_by == "researcher"}  # fmt: skip
         return [
-            told.objection(approved[i], d["text"], object_id(i, context.workspace_id))
+            told.objection(steps, d["text"], object_id(core_id(steps[0].id), context.workspace_id))
             for d in judged if d["status"] == OPEN
-            for i in list(dict.fromkeys(map(core_id, d["evidence"])))
-            if i in approved
+            if (steps := [approved[i] for i in dict.fromkeys(map(core_id, d["evidence"]))
+                          if i in approved])
         ]  # fmt: skip
 
     given = await _work_on(context, actor, of_theirs)
@@ -769,6 +768,13 @@ async def _shown(context, specs: list[ToolSpec]) -> str:
     return json.dumps(parts, ensure_ascii=False)
 
 
+def _with_rest(got: dict[str, Any]) -> str:
+    """A passage of a document, and where the rest of it starts."""
+    more = got["total"] - got["end"]
+    rest = f"\n[{more} characters more: critic_read_document from {got['end']}]" if more > 0 else ""
+    return got["text"] + rest
+
+
 async def _given(context, actor) -> str:
     """The columns, the library's findings and the documents, given to both runs: each asked for
     them again."""
@@ -777,11 +783,8 @@ async def _given(context, actor) -> str:
         (d, service.read_document(r, d.sha256, 0, DOCUMENT_GIVEN)) for d in r.items(Document)
     ])  # fmt: skip
     texts = "".join(
-        f"\n\nDocument {d.name} (sha256 {d.sha256}):\n{got['text']}"
-        + (f"\n[{more} characters more: critic_read_document from {got['end']}]"
-           if (more := got["total"] - got["end"]) > 0 else "")
-        for d, got in docs
-    )  # fmt: skip
+        f"\n\nDocument {d.name} (sha256 {d.sha256}):\n{_with_rest(got)}" for d, got in docs
+    )
     return f"What the library read of the data:\n{read}{texts}"
 
 
@@ -996,7 +999,8 @@ def _read_tool(context, actor) -> ToolSpec:
         got = await _work_on(
             context, actor, lambda r: service.read_document(r, doc.sha256, start, 0)
         )
-        return Result(got, words=[*got, got["text"]])
+        text = _with_rest(got)
+        return Result({"text": text}, words=["text", text])
 
     return critic_read_document
 
@@ -1416,7 +1420,8 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
     files = await _work_on(context, actor, read)
     if any(digest_bytes(files.get(n, b"")) != sha for n, sha in tables.items()):
         return "table_changed"
-    done = await _run_again(found, files, run["command"])
+    async with shared_sandbox.opened(found, files) as session:
+        done = await session.exec(run["command"], timeout=CODE_SECONDS)
     # the two streams joined as the sandbox's own tool joins them, a warning included
     out, err = (x.decode("utf-8", "replace") for x in (done.stdout, done.stderr))
     joined = out + ("" if not out or not err or out.endswith("\n") else "\n") + err
@@ -1428,21 +1433,6 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
     shown = judge(text, run["command"], policy, frozenset(now["columns"]))
     usable = shown.execution_status == "succeeded" and shown.output_status != "withheld"
     return shown.output if usable else None
-
-
-async def _run_again(found: tuple[Any, Any], files: dict[str, bytes], command: str) -> Any:
-    """``command`` in a new session of the sandbox ``found`` that holds ``files``. Docker's exec
-    stream may lose a reply while the files are copied in: nothing ran yet, so a second session is
-    the same start, once. A reply lost by the command itself is raised: it may have run."""
-    for attempt in (1, 2):
-        started = False
-        try:
-            async with shared_sandbox.opened(found, files) as session:
-                started = True
-                return await session.exec(command, timeout=CODE_SECONDS)
-        except ExecTransportError:
-            if started or attempt == 2:
-                raise
 
 
 def digest_bytes(data: bytes) -> str:

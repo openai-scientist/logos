@@ -33,6 +33,7 @@ in the record; the package never holds it."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -756,12 +757,12 @@ async def analyse(
             scope = STRICT
         min_cell = await min_cell_of(app_state, db, UUID(member["data_workspace_id"]))
     columns = [str(c) for c in read.get("columns") or []]
-    first, printed, marked, exit_code = await _run_once(app_state, files, min_cell, scope, columns)
-    runs_marked = [marked]
-    second = None
-    if isinstance(first, dict):
-        second, _, again, _ = await _run_once(app_state, files, min_cell)
-        runs_marked.append(again)
+    # twice, side by side, each in a sandbox of its own: the two must give the same numbers
+    (first, printed, marked, exit_code), (second, _, again, _) = await asyncio.gather(
+        _run_once(app_state, files, min_cell, scope, columns),
+        _run_once(app_state, files, min_cell),
+    )
+    runs_marked = [marked, again]
     read_runs = []
     for one in runs_marked:
         read_runs += [x for x in one if _is_read(x) and x not in read_runs]

@@ -134,7 +134,8 @@ def test_a_run_goes_through_the_public_api_and_keeps_every_branch(tmp_path, monk
 
     with platform("blank") as (url, said):
         run = asyncio.run(go(url, said))
-    assert (run["ended"], run["not_read"]) == ("person_stopped", {}), run
+    # its assistant stops with work left and asks nothing: the platform's fault, not a person's
+    assert (run["ended"], run["not_read"]) == ("no_product", {}), run
     checks = run["checks"]
     # the scripted model names every call by one response id, which no provider does; the check
     # of ids is tested on its own in test_trace
@@ -1098,3 +1099,24 @@ def test_a_card_shows_the_words_of_a_request_and_not_its_bookkeeping():
         "title": "Pass the data on", "why": "It is ready.",
         "arguments": {"summary": "12 prices are unsure"},
     }  # fmt: skip
+
+
+def test_the_person_reads_every_reply_since_they_last_wrote_and_each_card_once():
+    """In a trial of 2026-12-27 the averages were in the first of two replies, and the person, who
+    was shown the second alone, gave up."""
+
+    def record(kind, **payload):
+        return {"kind": kind, "payload": payload}
+
+    card = record("researcher.shown", headline="The reviewer disagrees.")
+    space = drive.Space("w", "data", "/w", [
+        record("message.done", role="assistant", text="Video 15260, photos 9383."),
+        record("message.done", role="critic", text="Mine alone."),
+        card,
+        record("message.done", role="assistant", text="Anything else?"),
+    ])  # fmt: skip
+    first = space.read()
+    assert first["assistant_said"] == "Video 15260, photos 9383.\n\nAnything else?"
+    assert len(first["assistant_showed"]) == 1
+    # nothing came since: what they answer to is still there, the card is not shown as new
+    assert space.read() == {"assistant_said": "Anything else?"}

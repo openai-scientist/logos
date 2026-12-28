@@ -173,7 +173,10 @@ def _view(state: service.State, usable: bool | None) -> dict[str, Any]:
 async def _state(request: Request, workspace: Workspace) -> dict[str, Any]:
     async with study_reads(request.app.state, workspace.id) as db:
         state = await service.state_of(db, workspace)
-        return _view(state, await data_usable(db, state))
+        view = _view(state, await data_usable(db, state))
+        if state.package:
+            view["package"]["withdrawn"] = await service.withdrawn_note(db, state.package)
+        return view
 
 
 @router.get("", response_model=ApiResponse[dict[str, Any]])
@@ -366,6 +369,7 @@ async def download_package(
             if run_id
             else (await service.state_of(reads, workspace)).package
         )
+        withdrawn = package and await service.withdrawn_note(reads, package)
     if package is None:
         raise APIError(404, "NOT_FOUND", "No package was assembled yet")
     if package.get("table"):
@@ -373,7 +377,7 @@ async def download_package(
             db, principal, project_id, "workspace", workspace.id, "research-package.zip"
         )
     return result_files.sent(
-        await service.zipped(request.app.state.file_store, package),
+        await service.zipped(request.app.state.file_store, package, withdrawn),
         "application/zip",
         {"Content-Disposition": 'attachment; filename="research-package.zip"'},
     )

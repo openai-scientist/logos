@@ -67,7 +67,7 @@ def _bib(made: dict[str, Any]) -> bytes:
         fields = {"title": p["title"], "author": " and ".join(
             a.strip() for a in (p.get("authors") or "").split(";") if a.strip()),
                   "year": p.get("year"), "doi": p.get("doi"),
-                  "note": f"LOGOS {p['id']}; {p.get('status')}"}  # fmt: skip
+                  "note": f"BeyondAI {p['id']}; {p.get('status')}"}  # fmt: skip
         body = ",\n".join(f"  {k} = {{{str(v).replace('{', '(').replace('}', ')')}}}"
                           for k, v in fields.items() if v)  # fmt: skip
         out.append(f"@{kind}{{{keys[p['id']]},\n{body}\n}}\n")
@@ -85,7 +85,7 @@ def _ris(made: dict[str, Any]) -> bytes:
         lines += [f"PY  - {p['year']}"] if p.get("year") else []
         lines += [f"DO  - {p['doi']}"] if p.get("doi") else []
         lines += [f"AB  - {p['abstract']}"] if p.get("abstract") else []
-        lines += [f"N1  - LOGOS {p['id']}; {p.get('status')}", "ER  - ", ""]
+        lines += [f"N1  - BeyondAI {p['id']}; {p.get('status')}", "ER  - ", ""]
         out.append("\n".join(lines))
     return "\n".join(out).encode()
 

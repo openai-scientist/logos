@@ -2314,11 +2314,31 @@ def package_names(made: dict[str, Any]) -> list[str]:
     return sorted([*made["files"], *([made["table"]["name"]] if made.get("table") else [])])
 
 
-async def zipped(store, made: dict[str, Any]) -> IO[bytes]:
-    """The assembled package as a zip, on disk past a few megabytes; the caller closes it."""
+async def withdrawn_note(db: AsyncSession, made: dict[str, Any]) -> str | None:
+    """What a reader of an assembled package is told first when the data version it rests on was
+    withdrawn since; None while that version stands. The package itself is never rewritten."""
+    products = json.loads(made["files"].get("products.json", "[]"))
+    ids = [p["ref"].get("publication_id") for p in products if p["stage"] == "data"]
+    if not ids or not ids[0]:
+        return None
+    version = await db.get(DatasetVersion, UUID(str(ids[0])))
+    if use_of(version) != "withdrawn":
+        return None
+    why = version.status_reason if version is not None and version.status_reason else "not said"
+    return (
+        "The data version this package was made from was withdrawn after it was made. "
+        f"Reason given: {why}. Do not rely on its results before asking who withdrew it."
+    )
+
+
+async def zipped(store, made: dict[str, Any], withdrawn: str | None) -> IO[bytes]:
+    """The assembled package as a zip, on disk past a few megabytes; the caller closes it.
+    ``withdrawn``: ``withdrawn_note``, put beside the files its hashes cover."""
     spool = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)  # noqa: SIM115
     try:
         with zipfile.ZipFile(spool, "w") as archive:
+            if withdrawn:
+                archive.writestr("research-package/DATA-WITHDRAWN.txt", withdrawn + "\n")
             for name in package_names(made):
                 info = zipfile.ZipInfo(f"research-package/{name}", date_time=(2026, 1, 1, 0, 0, 0))
                 if name in made["files"]:

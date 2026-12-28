@@ -637,7 +637,7 @@ async def test_the_plan_shows_what_was_asked_for_and_is_not_answered_as_a_limit(
     assert "When was the income measured?" in str(view["brief"])
 
 
-async def test_a_rehearsal_that_still_fails_after_two_repairs_is_told_not_repaired_again(harness):
+async def test_a_rehearsal_that_still_fails_after_two_repairs_is_asked_once_on_a_card(harness):
     async with harness.client() as client:
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None
@@ -653,13 +653,15 @@ async def test_a_rehearsal_that_still_fails_after_two_repairs_is_told_not_repair
 
         for _ in range(4):
             await _rehearsal_fails(harness, at, user, design, by="platform")
-        assert len(await mends()) == 2
+        # two repairs, then one turn to ask the person with options, and no more
+        assert [bool(r.payload.get("stuck")) for r in await mends()] == [False, False, True]
+        assert "with options they can tap" in str(s.model.last_call.input)
         async with study_reads(harness.app.state, at) as db:
             told = await initiative.stands(harness.app.state, db, await db.get(Workspace, at))
         assert told.on == "you" and "still fails after 2 repairs" in told.what
         await turn(harness, client, s, ws["id"], session["id"], "Try the simple one.")
         await _quiet(harness)
-        assert len(await mends()) == 3  # they spoke: it goes on
+        assert len(await mends()) == 4  # they spoke: it goes on
 
 
 async def test_the_platform_rehearses_a_ready_plan_and_asks_to_go_on_only_when_something_moved(

@@ -392,6 +392,8 @@ accepted, with the Run closed if its work had already stopped. A replaced Run ke
 `GET .../execution/package.zip?run_id=` and `.../execution/package/contents?run_id=`. The contents of
 a package list what ran for other versions of the plan under `coverage.earlier`
 (`{plan, version, runs[], analyses[]}`), also said in `limitations`.
+When the data version a package rests on was withdrawn since, `package.withdrawn` of the Execution
+state holds the sentence to show, and the zip holds it as `DATA-WITHDRAWN.txt`; both still open.
 
 ### Stop here: the page a study ends with
 

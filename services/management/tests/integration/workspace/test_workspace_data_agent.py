@@ -404,11 +404,22 @@ async def test_a_meaning_the_researcher_wrote_in_a_message_is_a_sourced_meaning(
         script(harness, w, [
             meaning("unsaid", "previous is a typo"),
             meaning("said", "0 means none"),
+            meaning("elsewhere", "a visit is a day in the shop"),
             [assistant_message("recorded")],
         ])  # fmt: skip
+        # as in the newcomer's trial of 2026-12-27: told in Design, and asked again
+        other = await workspace(client, w.s)
+        async with study_writes(harness.app.state) as db:
+            await append_record(
+                db, UUID(other["id"]), kind="turn.started",
+                payload={"type": "turn.started", "turn_id": "there", "role": "assistant",
+                         "text": "", "said": "Well, a visit is a day in the shop."},
+                actor_kind="user", actor_user_id=None,
+            )  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"], text=said)
         rows = await records(harness, w.ws["id"])
     assert "word for word" in sent(w.s.model, "unsaid")
+    assert json.loads(sent(w.s.model, "elsewhere"))["columns"]["previous"]["sourced"] is True
     assert json.loads(sent(w.s.model, "said"))["columns"]["previous"]["sourced"] is True
     kept = [r.payload["data"] for r in rows if r.object_kind == "data.document"]
     assert any(d["source"] == "researcher_message" and said in d["text"] for d in kept)

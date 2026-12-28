@@ -16,7 +16,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
 from sqlalchemy import text
 
-from management.workspace.data import lifecycle
+from management.workspace.data import lifecycle, lifecycle_routes, routes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.projects import PROJECTS, create_project
@@ -85,6 +85,17 @@ class PerWorkspace(ScriptedModel):
             model.enqueue([assistant_message("done")])
         async for event in model.stream_response(system_instructions, input, *args, **kwargs):
             yield event
+
+
+@pytest.fixture(autouse=True)
+def opened_before(monkeypatch):
+    """Workspaces on a published version with rows kept aside: opened before that was refused."""
+
+    async def nothing(*_):
+        return None
+
+    for module in (lifecycle_routes, routes):
+        monkeypatch.setattr(module, "refuse_kept", nothing)
 
 
 @pytest.fixture

@@ -936,7 +936,7 @@ def remove(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
 def undo(record: WorkspaceRecord, step_id: str) -> list[str]:
     """Take a step out of the Working Revision with the later steps that depend on it: the ids
     taken out, the undone one first. A later step depends on a step taken out when it works on,
-    or derives from, a column that step changed."""
+    derives from, or picks its rows by, a column that step changed."""
     work = _revising(record)
     made = work.step(step_id)
     steps = work.step_dicts()
@@ -944,6 +944,7 @@ def undo(record: WorkspaceRecord, step_id: str) -> list[str]:
     removed, touched = [made.id], set(steps[i].get("columns") or [])
     for step in steps[i + 1 :]:
         uses = set(step.get("columns") or []) | set(step.get("derived_from") or [])
+        uses |= {w["column"] for w in (step.get("params") or {}).get("where") or []}
         if uses & touched:
             removed.append(step["id"])
             touched |= set(step.get("columns") or [])

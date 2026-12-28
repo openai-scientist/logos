@@ -172,9 +172,10 @@ async def filed(
         package = at and await service.package_of(
             db, workspace, lambda r: (r.object_id, r.version) == (at["object_id"], at["version"])
         )
+        withdrawn = package and await service.withdrawn_note(db, package)
     if name == "research-package.zip":
         # none before it is assembled (``take_away`` says how to assemble it)
-        return package and await service.zipped(app_state.file_store, package)
+        return package and await service.zipped(app_state.file_store, package, withdrawn)
     found, _, _, state = await _contents(app_state, workspace)
     plan = made["overview"]["headline"].get("plan")
     if plan and state.family is not None and plan != state.family.ref:
