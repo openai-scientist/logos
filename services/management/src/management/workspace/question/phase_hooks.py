@@ -1,4 +1,4 @@
-"""What the question Workspace starts when a phase is entered (``WorkspaceKind.entered``)."""
+"""What the question Workspace starts by itself."""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def go_on(app_state, workspace_id: UUID, user_id: UUID, text: str) -> None:
 async def finish_refused(app_state, workspace_id: UUID, user_id: UUID, error) -> None:
     """The researcher asked to hand on too early: the assistant does what is missing. The refusal
     stands, and says so only when the assistant did start."""
-    if error.code not in ("REVIEW_REQUIRED", "QUESTION_REFUSED"):
+    if error.code != "QUESTION_REFUSED":
         return
     try:
         started = await _start(
@@ -106,33 +106,12 @@ async def _start(app_state, workspace_id: UUID, user_id: UUID, text: str) -> boo
     return True
 
 
-#: The phase whose entry starts the independent review: the critique, where the research is
-#: complete, so the review runs while the agent repairs and is ready before the handoff.
-REVIEW_FROM = "critique"
-#: The phase whose entry starts the review's blind analysis in the background: it reads the
-#: brief alone (purpose, framing, intake, the data stage's handoff), settled by then.
-BLIND_FROM = "hypothesis"
-
-
-def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
-    """Start the review in the background once the Workspace enters its last phase.
-    Entering the hypotheses starts its blind analysis ahead, which reads the brief alone."""
-    if phase == BLIND_FROM:
-        from management.workspace.question.critic import blind_ahead
-
-        blind_ahead(app_state, workspace_id, user_id)
-        return
-    if phase != REVIEW_FROM:
-        return
-
-    reviews.background_of(app_state).start(
-        workspace_id, lambda: _review(app_state, workspace_id, user_id)
-    )
-
-
 async def restarted(app_state, workspace, rows) -> None:
-    """The server stopped under the review: it starts again, unless one stands."""
-    entered(app_state, workspace.id, rows[-1].actor_user_id, REVIEW_FROM)
+    """The server stopped under a review somebody asked for: it starts again, unless one stands."""
+    user_id = rows[-1].actor_user_id
+    reviews.background_of(app_state).start(
+        workspace.id, lambda: _review(app_state, workspace.id, user_id)
+    )
 
 
 async def _review(app_state, workspace_id: UUID, user_id: UUID) -> None:

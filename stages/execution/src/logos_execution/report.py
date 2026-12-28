@@ -16,11 +16,11 @@ from logos_design.standard import ALPHA, coverage, exact
 from logos_execution.answer import widened
 from logos_execution.decide import Decision
 from logos_execution.family import Reading
-from logos_execution.forks import ForkReading, agrees
+from logos_execution.forks import ForkReading, agrees, names_of
 from logos_execution.label import Deviation
 from logos_execution.package import Product
 from logos_execution.results import Arm
-from logos_execution.words import Scale
+from logos_execution.words import Scale, both
 
 #: the reporting guidelines a reader checks the report against (``contents.GUIDELINES``)
 GUIDELINES = {
@@ -126,15 +126,15 @@ def _ranges(d: Decision, s: Scale) -> str:
     return out + (f"; with the others, {s.range(wide)}" if (wide := widened(d)) else "")
 
 
-def _concluded(r: Reading) -> str:
-    """The rule's conclusion, and, as the plan locked it, that it is fragile with both."""
+def _concluded(r: Reading, held: Mapping) -> str:
+    """The rule's conclusion, and the checks that answer otherwise (``words.both``)."""
     if r.decision is None:
         return r.why_no_conclusion or "—"
-    if not r.fragile:
-        return r.decision.text
-    return (
-        f"{r.decision.text}; fragile, as another locked analysis differs ({'; '.join(r.fragile)})"
-    )
+    said = " ".join(
+        both({**a, "results": [x for x in a["results"] if x["key"] == r.key]})
+        for a in held.get("answers") or []
+    ).strip()
+    return f"{r.decision.text}. {said}" if said else r.decision.text
 
 
 def _models(p: Protocol) -> bool:
@@ -205,6 +205,7 @@ def render(
     ``protocols``: each design's locked Protocol by design id; ``conclusions``: the researcher's
     own conclusion by hypothesis id."""
     said = {d["design"]: Scale(d, held["data"]) for d in held.get("designs") or []}
+    names = {(d, k): name for d, p in protocols.items() for k, name in names_of(p).items()}
     out = [f"# {held['title']}", ""]
     member_of = {r.design: r.member for r in readings}
     stale = [p for p in products if p.stale]
@@ -319,7 +320,7 @@ def render(
                     LEVEL_TEXT.get(r.level, r.level),
                     said.get(r.design, PLAIN).exact(r.decision.estimate) if r.decision else "—",
                     _ranges(r.decision, said.get(r.design, PLAIN)) if r.decision else "—",
-                    _concluded(r),
+                    _concluded(r, held),
                     _tests(r),
                     (
                         f"{r.decision.adjusted_by} with {len(r.decision.read_with)} other(s)"
@@ -449,7 +450,11 @@ def render(
                     "Main conclusion",
                     "Holds",
                 ],
-                (_fork_row(f, said.get(f.design, PLAIN)) for f in forks),
+                (
+                    _fork_row(f.model_copy(update={"name": names.get((f.design, f.fork), f.name)}),
+                              said.get(f.design, PLAIN))
+                    for f in forks
+                ),
             ),  # fmt: skip
             "",
         ]
@@ -553,7 +558,7 @@ def render(
     if last:
         out += ["What the locked rule says on the sealed rows, with what limits it:", ""]
         out += [
-            f"- {r.item}: **{_concluded(r)}** ({LEVEL_TEXT.get(r.level, r.level)})"
+            f"- {r.item}: **{_concluded(r, held)}** ({LEVEL_TEXT.get(r.level, r.level)})"
             + "".join(
                 f" {x}" for x in (*r.notes, *(r.reasons if r.level != "confirmation" else []))
             )

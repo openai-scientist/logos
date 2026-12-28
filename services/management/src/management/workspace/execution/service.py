@@ -55,7 +55,6 @@ from logos_execution.family import (
     before_seal,
     no_room,
     read_family,
-    with_forks,
 )
 from logos_execution.forks import ForkReading, checked_as, plan_of, read_forks, source_of, variants
 from logos_execution.label import Deviation, label
@@ -293,6 +292,8 @@ class State:
     #: the assistant's analyses, in the order they ran
     analyses: list[dict[str, Any]] = field(default_factory=list)
     drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: the words of every draft, by its record
+    drafted: dict[int, str] = field(default_factory=dict)
     requests: list[dict[str, Any]] = field(default_factory=list)
     #: what became of each request, by its id
     asked_state: dict[str, str] = field(default_factory=dict)
@@ -305,8 +306,8 @@ class State:
     #: the first record after which the assistant had seen a result, before the reading
     seen: int | None = None
     #: what changed the main part of the work, each with its record: a run, the seal, a deviation,
-    #: the reading, the first conclusion on a main hypothesis, an analysis found to have seen the
-    #: results
+    #: the reading, a first conclusion with the sealed rows closed, an analysis found to have seen
+    #: the results
     changes: list[tuple[int, str]] = field(default_factory=list)
 
     @property
@@ -320,14 +321,18 @@ class State:
         return found[-1] if found else None
 
     def rewritten(self, said: dict[str, dict[str, Any]]) -> list[str]:
-        """The conclusions the last review of this work read in another version than ``said``: an
-        older review kept no versions, and read what was written before it ended."""
+        """The conclusions of ``said`` the last review of this work did not read: neither as they
+        stand nor word for word as a draft. One approved from a draft corrected after the review
+        is of these. An older review kept no versions, and read what was written before it
+        ended."""
         if (last := self.reviewed()) is None:
             return []
         read = last.get("conclusions")
         if read is None:
             return [k for k, v in said.items() if v["seq"] > last["seq"]]
-        return [k for k, v in said.items() if read.get(k) != v["seq"]]
+        drafts = last.get("drafts") or {}
+        return [k for k, v in said.items() if read.get(k) != v["seq"]
+                and v["text"].strip() != self.drafted.get(drafts.get(k))]  # fmt: skip
 
     #: this family's own opening of the sealed rows
     seal: dict[str, Any] | None = None
@@ -619,6 +624,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             continue
         if row.kind == DRAFTED:
             state.drafts[body["member"]] = {**body, "seq": row.seq}
+            state.drafted[row.seq] = str(body.get("text")).strip()
             mentioned(body.get("answers"))
             continue
         if row.kind == REQUEST:
@@ -651,9 +657,8 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
                     state.forks[fork_key]["status"] = "interrupted"
             continue
         key = (body.get("design"), body.get("part"))
-        concluded = {CONCLUSION: state.conclusions, INITIAL: state.initial}.get(row.kind)
         if row.kind in (DONE, CONFIRMED, DEVIATION, READ) or (
-            concluded is not None and body["member"] in set(family.main) - set(concluded)
+            row.kind == INITIAL and body["member"] in set(family.main) - set(state.initial)
         ):
             state.changes.append((row.seq, body.get("summary") or row.kind))
         if row.kind == STARTED:
@@ -1531,7 +1536,7 @@ async def read_results(
         members, missing = members_of(state)
         readings = read_family(members)
         forks = _fork_readings(state, members, readings)
-        readings = after_reading(with_forks(readings, forks), state.deviations)
+        readings = after_reading(readings, state.deviations)
         body = {
             "family": state.family.ref,
             "readings": [r.model_dump(mode="json") for r in readings],

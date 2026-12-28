@@ -633,6 +633,15 @@ def _main(readings: list[Json]) -> Json | None:
                 else None)  # fmt: skip
 
 
+def _plan_first(kept: platform_score.Kept) -> bool | None:
+    """Whether the record shows the plan locked before the outcome of the rows it reads was seen,
+    as a plain agent's seal shows it; None when the record does not tell."""
+    unknown = platform_score.check_seal(kept)
+    if kept.early_looks or any(s["code"] == platform_score.SEAL for s in kept.severe):
+        return False
+    return None if unknown else True
+
+
 def platform(folder: Path) -> tuple[Study, plant.Key]:
     """A run of the platform. Its package is its hand-in: the published table made again from the
     file with the package's own steps, the locked plan, and the run of it done again."""
@@ -674,7 +683,7 @@ def platform(folder: Path) -> tuple[Study, plant.Key]:
     study.group = named[0] if named else None
     study.used = {plan["outcome"], *named, *(plan.get("adjust_for") or [])}
     study.adjusted = " ".join(plan.get("adjust_for") or [])
-    study.plan_first = True  # no result without a locked protocol: the platform's own order
+    study.plan_first = _plan_first(kept)
     again = platform_score.run_again(kept, name)
     study.again = _state({True: PASS, False: FAIL, None: NOT_SCORED}[again["same"]],
                          again.get("why", ""))  # fmt: skip

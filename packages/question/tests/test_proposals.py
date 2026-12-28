@@ -4,8 +4,9 @@ sets the ceiling and the look, and refuses what the data and the cards cannot ca
 import pytest
 
 from logos_data.objects import DatasetVersion
-from logos_question import data_view, hypothesis_candidates, proposals
-from logos_question.objects import Decision, Sesoi
+from logos_data.statements import Statement, standing
+from logos_question import data_view, handoff, hypothesis_candidates, proposals
+from logos_question.objects import Sesoi
 from tests.test_rules import _record
 
 BY = "person:dat"
@@ -31,6 +32,10 @@ def test_a_change_of_meaning_loses_the_choice_and_a_new_version_is_based_on_the_
     worded = proposals.revise_question(record, data, first.id, why_it_matters="a fund")
     assert worded.chosen_by == BY and worded.based_on == [first.id] and worded.version == 2
     changed = proposals.revise_question(record, data, worded.id, text="Do hours lower grades?")
+    assert changed.chosen_by is None and not changed.main
+    # the same words read on other rows ask another question
+    third = proposals.revise_question(record, data, changed.id, main=True, chosen_by=BY)
+    changed = proposals.revise_question(record, data, third.id, population="second-year students")
     assert changed.chosen_by is None and not changed.main
     with pytest.raises(ValueError, match=f"latest version of this question is {changed.id}"):
         proposals.revise_question(record, data, first.id, text="old")
@@ -229,15 +234,24 @@ def test_code_lists_the_leads_no_question_candidate_or_hypothesis_rests_on():
     assert shown[mined.id]["command"] == "mining.subgroups(...)"
 
 
-def test_the_size_settled_with_the_question_goes_to_its_hypothesis_and_never_to_a_rival():
+def _told(value, unit, status="said"):
+    amount = {"amount": value, "unit": unit}
+    said = Statement("gpa", "size_that_matters", amount, status, "What filming costs", "", "user:d")
+    return standing([said])
+
+
+def test_the_size_told_of_the_study_goes_to_its_hypothesis_and_never_to_a_rival():
     record = _record()
     data = data_view.read(record)
     effect = _effect(record, data)
-    size = Sesoi(value=0.2, metric="GPA points", source="It moves a scholarship")
-    proposals.agree_size(record, effect.id, size, by=BY, known=False)
+    record.known = _told(0.2, "GPA points")  # told in any Workspace, before the question or after
     fields = dict(form="effect", prediction="< 0", question_id=effect.id, proposed_by=BY)
     main = proposals.new_hypothesis(record, data, statement="More hours, lower GPA.", **fields)
-    assert main.sesoi == size
+    assert main.sesoi == Sesoi(value=0.2, metric="GPA points", source="What filming costs")
+    assert handoff._size(record, main, effect.targets)["given_by"] == "researcher"
+    # by its question, by its own name, or with nothing named, a size is about the same column
+    names = (main.id, effect.id, "gpa", "")
+    assert {proposals.outcome_of(record, x, data.columns) for x in names} == {"gpa"}
     rival = proposals.new_hypothesis(
         record, data, statement="Weak students work more.", rival=True,
         rival_prediction="The GPA before the job already differs.", **fields,
@@ -250,9 +264,3 @@ def test_the_size_settled_with_the_question_goes_to_its_hypothesis_and_never_to_
     )  # fmt: skip
     assert reworded.rival and reworded.rival_prediction == rival.rival_prediction
     assert reworded.prediction == rival.prediction and reworded.columns == rival.columns
-    # words about one hypothesis that give no size leave the agreed one
-    record.append(Decision(stop="sesoi", subject=main.id, choice="5% or so", by=BY))
-    assert proposals.agreed_size(record, effect.id) == size
-    # a later answer at the stop takes its place
-    record.append(Decision(stop="sesoi", subject=effect.id, choice="the design sets it", by=BY))
-    assert proposals.agreed_size(record, effect.id) is None

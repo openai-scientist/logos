@@ -3,8 +3,8 @@
 - **Timing questions.** A column may be known only after the outcome (the length of the call that
   sold the deposit). ``timing_questions`` asks, for every column of the table but the outcome,
   whatever its p value, whether it is known before the outcome; the leakage check orders them,
-  the strongest first. ``answer_timing`` records the answer, and a column known only after the
-  outcome becomes a ``forbidden_column`` constraint.
+  the strongest first. The answers are the statements of the project (``answers``); a column known
+  only after the outcome is handed on as a ``forbidden_column`` constraint.
 - **Purpose views** (layer 3): the columns and rows of a clean version chosen for one purpose,
   every row filter with why. A view that holds the outcome may not hold a forbidden column, and no
   filter reads the outcome.
@@ -58,13 +58,20 @@ from logos_data.objects import (
     RaisedQuestion,
     Seal,
     Step,
-    TimingAnswer,
     Verification,
 )
 from logos_data.phase_plan import still_carried
 from logos_data.product import HANDOFF_VERSIONS
 from logos_data.reads import current as newest
 from logos_data.reads import latest_meanings, lineage, sealing
+from logos_data.statements import (
+    KNOWN_LATE,
+    SETTLED,
+    Statement,
+    before_outcome,
+    known_of,
+    timing,
+)
 from logos_dataset.cleaning import LATE_OUTCOME, Cleaning, CleaningError
 from logos_dataset.coverage import touches
 from logos_dataset.decisions import decisions, same_code, still_present
@@ -94,7 +101,7 @@ MINING_IMAGES = frozenset(
     {"logos_data", "logos_data.mining.harness", "logos_dataset", "logos_dataset.mining.harness"}
 )
 SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
-AFTER_OUTCOME = "known only after the outcome"
+AFTER_OUTCOME = KNOWN_LATE
 #: Why another column declared an outcome is handed on as a forbidden predictor.
 OTHER_OUTCOME = "another outcome of the study"
 NAMES_A_UNIT = "names the case a row belongs to, measures nothing of it"
@@ -160,7 +167,7 @@ GOALS: dict[str, str] = {
         "Explore and mine the data for patterns; look at an outcome only after stating what you "
         "expect to see."
     ),
-    "verify": "Rebuild the clean version, verify it and have it critiqued independently.",
+    "verify": "Rebuild the clean version and verify it.",
     "handoff": "Hand the clean version, its constraints and its limits to the next stage.",
 }
 #: What each phase must show before it is done: (key, criterion). Code reads each from the record
@@ -208,6 +215,15 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("critique", "the independent critique is done"),
     ),
     "handoff": (("published", "a version made from this recipe is published"),),
+}
+#: The purpose of a Workspace whose study ends at Data: its table is made for others to use, so
+#: nothing after it is reviewed, and the independent review is its own (the independent check).
+ENDS_AT_DATA = "prepare_for_others"
+#: Why a version goes on without a review elsewhere, by how the last one stands: a limitation.
+UNREVIEWED = {
+    None: "not reviewed independently at this step",
+    "stale": "not reviewed independently as it is now: the review read the table before it changed",
+    "failed": "not reviewed independently: the review that was asked for did not finish",
 }
 #: A criterion's state: met, checked and not met, not enough evidence to say, or not for this
 #: study. ``unknown`` never becomes ``pass``; ``na`` always says why.
@@ -480,16 +496,14 @@ def _mine(cleaning: Cleaning, kind: type) -> list[Any]:
     return [x for x in cleaning.record.items(kind) if own & set(x.based_on)]
 
 
-def answers(cleaning: Cleaning) -> dict[str, TimingAnswer]:
-    """The latest answer on each column."""
-    out: dict[str, TimingAnswer] = {}
-    for a in _mine(cleaning, TimingAnswer):
-        out[a.column] = a
-    return out
+def answers(cleaning: Cleaning) -> dict[str, Statement]:
+    """What is known of when each column was measured, whoever said it and in which Workspace."""
+    return {c: s for c, s in timing(known_of(cleaning.record)).items()
+            if c in cleaning.frame.columns and c not in cleaning.protected}  # fmt: skip
 
 
 def forbidden(cleaning: Cleaning) -> list[str]:
-    return [c for c, a in answers(cleaning).items() if not a.known_before]
+    return [c for c, s in answers(cleaning).items() if before_outcome(s.value) is False]
 
 
 def outcome_open(cleaning: Cleaning) -> bool:
@@ -558,14 +572,16 @@ def _question(column: str, outcome: str | None) -> str:
     return f"Is {column} known before {outcome or 'the outcome'} is observed?"
 
 
-def _answered(answer: TimingAnswer) -> dict[str, Any]:
-    return {
+def _answered(answer: Statement) -> dict[str, Any] | None:
+    """The answer to the question of a column; None while nobody could say: it stays open."""
+    before = before_outcome(answer.value)
+    return None if before is None else {
         "id": answer.id,
-        "known_before": answer.known_before,
-        "reason": answer.reason,
+        "known_before": before,
+        "reason": answer.words,
         "by": answer.by,
-        "sure": answer.sure,
-    }
+        "sure": answer.status in SETTLED,
+    }  # fmt: skip
 
 
 #: The kinds of finding that relate one column to the outcome.
@@ -608,7 +624,7 @@ def timing_questions(cleaning: Cleaning, *, gated: bool = False) -> list[dict[st
     names.sort(key=lambda c: (-size.get(c, 0.0), order[c]))
     given = answers(cleaning)
     if gated and not outcome_open(cleaning):
-        waiting = [c for c in names if c not in given]
+        waiting = [c for c in names if c not in given or given[c].value is None]
         return [
             {
                 "id": f"timing:withheld:{i}",
@@ -639,37 +655,13 @@ def timing_questions(cleaning: Cleaning, *, gated: bool = False) -> list[dict[st
     return out
 
 
-def answer_timing(
-    cleaning: Cleaning, column: str, known_before: bool, reason: str, by: str, sure: bool = True
-) -> tuple[TimingAnswer, Constraint | None]:
-    """Record whether ``column`` is known before the outcome; a column known only after it is
-    handed on as a forbidden predictor."""
+def ask_timing(cleaning: Cleaning, column: str) -> None:
+    """Refused where nothing can be said of when ``column`` was measured: no such column, or the
+    outcome itself."""
     if column not in cleaning.frame.columns:
         raise HandoffError(cleaning.no_column(column))
     if column in cleaning.protected:
         raise HandoffError("the outcome is not asked about")
-    asked = [f.id for f in cleaning.findings() if f.kind in RELATED and f.columns[:1] == [column]]
-    before = answers(cleaning).get(column)
-    answer = TimingAnswer(
-        column=column,
-        known_before=known_before,
-        reason=reason.strip() or NO_REASON,
-        by=by,
-        sure=sure,
-        version=1 if before is None else before.version + 1,
-        based_on=[cleaning.version.id, *asked, *([before.id] if before else [])],
-    )
-    cleaning.record.append(answer)
-    constraint = None
-    if not known_before:
-        constraint = Constraint(
-            kind="forbidden_column",
-            columns=[column],
-            value={"why": AFTER_OUTCOME, "reason": answer.reason},
-            based_on=[cleaning.version.id, answer.id],
-        )
-        cleaning.record.append(constraint)
-    return answer, constraint
 
 
 # ---- purpose views (layer 3) --------------------------------------------------------------------
@@ -1291,8 +1283,8 @@ def readiness(
 
 def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list[dict[str, Any]]:
     """Every constraint on the data version and on the steps of ``version``'s recipe (the head
-    by default), as the stages after this one read them. A forbidden column whose latest answer
-    changed, or a step no longer in the Working Revision, is not handed on."""
+    by default), as the stages after this one read them. A step no longer in the Working Revision
+    is not handed on."""
     given = answers(cleaning)
     version = version or cleaning.head()
     folded = {s.id for s in cleaning.steps() if s.state == "in_fold"}
@@ -1307,10 +1299,8 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
             continue
         if not own & set(c.based_on):  # another data version's, or a step no longer approved
             continue
-        if c.kind == "forbidden_column":
-            latest = given.get(c.columns[0])
-            if latest is None or latest.known_before or latest.id not in c.based_on:
-                continue
+        if c.kind == "forbidden_column":  # of an older study: ``answers`` says what holds now
+            continue
         if c.id in seen or c.kind not in RULES:
             continue
         seen.add(c.id)
@@ -1331,7 +1321,6 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
         binding = c.kind in BINDING
         if c.kind == "learn_in_fold" and isinstance(value, dict):
             binding = bool(value.get("binding", False))
-        answered = given.get(c.columns[0]) if c.kind == "forbidden_column" else None
         out.append(
             {
                 "kind": c.kind,
@@ -1340,9 +1329,21 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
                 "binding": binding,
                 "rule": RULES[c.kind],
                 "based_on": list(c.based_on),
-                **_settled(answered.by if answered is not None else None),
+                **_settled(None),
             }
         )
+    out += [
+        {
+            "kind": "forbidden_column",
+            "columns": [column],
+            "value": {"why": AFTER_OUTCOME, "reason": given[column].words},
+            "binding": True,
+            "rule": RULES["forbidden_column"],
+            "based_on": [cleaning.version.id, given[column].id],
+            **_settled(given[column].by),
+        }
+        for column in forbidden(cleaning)
+    ]
     # an order settled from the sources says why: the seal's own, with no word on it, adds nothing
     if any(_order_settled(c) for c in out):
         out = [c for c in out if c["kind"] != "keep_row_order" or c["columns"] or c["value"]]
@@ -1587,6 +1588,7 @@ def _rows(
     from logos_dataset.dictionary import meanings, roles_of
 
     record = cleaning.record
+    ends_here = getattr(record, "purpose", None) == ENDS_AT_DATA
     version_id = cleaning.version.id
     findings: list[Finding] = cleaning.findings()
     problems = [
@@ -1945,9 +1947,9 @@ def _rows(
                     if critique == "not_independent"
                     else _criterion("na", "the critique failed again: carried as a limitation")
                     if critique == "unavailable"
-                    else _criterion("unknown", "the critique failed: verify again starts it")
-                    if critique == "failed"
                     else _criterion("unknown", f"the critique is {critique or 'not run'}")
+                    if critique == "running" or ends_here
+                    else _criterion("na", UNREVIEWED[critique])
                 ),
             },
             bool(verifications) or critique is not None,

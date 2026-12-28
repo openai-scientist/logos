@@ -39,6 +39,7 @@ from management.datasets.models import DatasetVersion
 from management.datasets.personal_columns import Personal, personal_of
 from management.workspace import kinds
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import study_reads
 
 OPEN, STRICT = "open", "strict"
 UNREAD = "unread"  # open data whose column names nobody has read yet: shown as ``strict`` is
@@ -50,13 +51,6 @@ EXPLORATION = "exploration"  # the exploration rows, with the outcome, after the
 UNSEALED = "unsealed"  # every row, with the outcome, before any seal
 RECIPE = "recipe"  # a data Workspace's recipe, one version per revision
 DATA_VERSION = "data.datasetversion"  # the data core's ``DatasetVersion`` in the record
-#: what the assistant is told while a column is unread, whatever the level
-READ_THE_NAMES = (
-    "Nobody has said yet which columns of this data hold personal data (a person's name, "
-    "contact, an identifier of a person, ...). Say it first, from the column names alone: "
-    "data_describe_columns with personal. No value of a column nobody has spoken of is shown to "
-    "you or handed on."
-)
 
 
 def _named(payload: Mapping[str, Any] | None) -> list[str]:
@@ -69,7 +63,7 @@ def _named(payload: Mapping[str, Any] | None) -> list[str]:
     return [x.partition("#")[0] for x in found if x]
 
 
-async def _versions(db: AsyncSession, named: Iterable[str]) -> list[DatasetVersion]:
+async def versions_named(db: AsyncSession, named: Iterable[str]) -> list[DatasetVersion]:
     """The versions of ``named``, in its order."""
     ids: dict[UUID, None] = {}
     for one in named:
@@ -92,7 +86,7 @@ async def versions_now(db: AsyncSession, workspace_id: UUID) -> list[DatasetVers
             .order_by(StudyRecord.seq.desc())
             .limit(1)
         )
-        if found := await _versions(db, _named(payload)):
+        if found := await versions_named(db, _named(payload)):
             return found
     return []
 
@@ -129,8 +123,8 @@ async def scope_of(db: AsyncSession, workspace: Workspace) -> str:
 
 
 class ScopedDisclosure:
-    """The disclosure of ``context.scope`` as it stands at each call: the scope opens in the middle
-    of a turn, once the column names were read."""
+    """The disclosure of ``context.scope`` as it stands at each call: the scope changes in the
+    middle of a turn, when a new table is taken in."""
 
     def __init__(self, context: Any) -> None:
         self.context = context
@@ -143,12 +137,17 @@ class ScopedDisclosure:
         return CellDisclosure(self.context.min_cell).check(payload, allowed=allowed)
 
 
-async def may_see(app_state, db: AsyncSession, workspace: Workspace) -> dict[str, Any]:
+async def may_see(app_state, workspace: Workspace, user_id: UUID) -> tuple[dict[str, Any], str]:
     """What a context tells its tools and its runtime: the ``scope`` and, where the Workspace holds
-    rows, the fewest a cell may rest on, as its record holds it: the scope may close in a turn."""
+    rows, the fewest a cell may rest on, as its record holds it: the scope may close in a turn.
+    Every model comes to the data through here, so names nobody read are read first
+    (``data.names``); beside it, what the assistant says of that reading, empty when none ran."""
+    read_names = kinds.kind_of("data").read_names
+    note = await read_names(app_state, workspace.project_id, user_id, workspace=workspace)
     rule = kinds.kind_of(workspace.kind).min_cell
-    least = None if rule is None else await rule(app_state, db, workspace.id)
-    return {"scope": await scope_of(db, workspace), "min_cell": least}
+    async with study_reads(app_state, workspace.id) as db:
+        least = None if rule is None else await rule(app_state, db, workspace.id)
+        return {"scope": await scope_of(db, workspace), "min_cell": least}, note
 
 
 def part_of(reads_outcome: bool | None, sealed: bool) -> str | None:
@@ -181,7 +180,7 @@ async def study_columns(db: AsyncSession, study_id: UUID) -> list[str]:
             StudyRecord.study_id == study_id, StudyRecord.object_kind == DATA_VERSION
         )
     )
-    versions = await _versions(db, [n for payload in rows for n in _named(payload)])
+    versions = await versions_named(db, [n for payload in rows for n in _named(payload)])
     return sorted({c for v in versions for c in v.column_names or []})
 
 

@@ -72,3 +72,48 @@ def test_rows_in_an_order_nobody_declared_are_found_and_a_file_sorted_by_group_i
         path[i] = 0.9 * path[i - 1] + steps[i]
     assert _neighbours(pd.Series(path)) > 0.5
     assert _neighbours(pd.Series(steps + 2 * (np.arange(1000) < 500))) == 0
+
+
+def test_the_reviewer_reads_the_spread_of_the_outcome_and_no_number_of_a_group():
+    """One wrong value of 9999 can make a mean difference: the reviewer sees that it is there. How
+    the groups differ, and what the sealed rows hold, it never does."""
+    import json
+    from types import SimpleNamespace as N
+
+    from logos_design.model import Groups
+
+    from management.workspace.design import critic
+
+    arm = np.tile(["new", "old"], 100)
+    days = np.where(arm == "new", 41.137, 17.259) + np.arange(200) * 0.0137
+    days[0] = 9999.0  # an exploration row
+    days[199] = 77777.0  # a sealed row
+    whole = pd.DataFrame({"arm": arm, "days": days, "age": np.arange(200) % 60})
+    groups = Groups.model_validate({
+        "a": [{"column": "arm", "op": "==", "value": "new"}],
+        "b": [{"column": "arm", "op": "==", "value": "old"}], "a_label": "New", "b_label": "Old",
+    })  # fmt: skip
+    protocol = N(
+        strategy=N(part="sealed_part"), validation=N(group_by=[]),
+        decisions=N(outcome="days", groups=groups, exposure=None, exposed=["arm"],
+                    variables=[], rival_checks=[]),
+        data=N(outcome="days", outcome_kind="continuous", positive_class=None, columns=[]),
+        question_type="compare_groups", features=["arm", "age"], adjust_for=["age"], only_beside=[],
+        question=N(hypothesis=None),
+    )  # fmt: skip
+    explore = whole.iloc[:160]
+    counted = aggregates._compute(whole, explore, protocol)
+    seen = {"check": "valid_range", "columns": ["days"], "statistics": {"low": 0, "high": 365},
+            "counts": {"n_rows": 160, "n_outside": 1}}  # fmt: skip
+    shown = {
+        "groups": {k: counted[k] for k in critic.COUNTED if k in counted},
+        "outcome": critic._spread(counted, [seen], "days"),
+    }
+    outcome = shown["outcome"]
+    assert outcome["highest"] == 9999 and outcome["median"] == explore.days.median()
+    assert outcome["outside_range"] == 1 and outcome["range"] == {"low": 0, "high": 365}
+    held = json.dumps(shown)
+    by_arm = explore.groupby("arm").days
+    for number in [*by_arm.mean(), *by_arm.std(), *by_arm.median(), 77777.0]:
+        assert f"{number:.4g}" not in held and str(round(float(number), 6)) not in held
+    assert "days" not in json.dumps(shown["groups"].get("balance"))

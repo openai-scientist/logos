@@ -26,7 +26,6 @@ refusal."""
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -79,7 +78,7 @@ from management.workspace.models import Workspace
 from management.workspace.question import store
 from management.workspace.question.agent import READ_CHARS
 from management.workspace.question.literature import literature_of
-from management.workspace.record import Actor, study_reads, study_writes, work_of
+from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
@@ -416,53 +415,8 @@ async def _blind(
     return blind, output, ""
 
 
-def _ahead_tasks(app_state) -> dict[UUID, asyncio.Task]:
-    tasks = getattr(app_state, "question_blind_ahead", None)
-    if tasks is None:
-        tasks = {}
-        app_state.question_blind_ahead = tasks
-    return tasks
-
-
-def blind_ahead(app_state, workspace_id: UUID, user_id: UUID) -> None:
-    """Start the blind analysis in the background: it reads the brief alone, settled before the
-    hypotheses, so it runs while the assistant works and the review then only compares."""
-    tasks = _ahead_tasks(app_state)
-    if workspace_id in tasks:
-        return
-
-    async def review_when_ready() -> None:
-        try:
-            async with study_reads(app_state, workspace_id) as db:
-                await runs.may_work(db, workspace_id, "code")
-            reviewer = await critic_of(app_state, workspace_id)
-        except APIError:
-            return
-        if reviewer.why or reviewer.model is None:
-            return
-        async with study_reads(app_state, workspace_id) as db:
-            workspace = await db.get(Workspace, workspace_id)
-            record = await store.load(db, workspace)
-        actor = Actor("agent", user_id, f"{Role.CRITIC}:{reviewer.name or 'none'}")
-        context = _critic_context(app_state, workspace, user_id, reviewer.name)
-        await _blind(app_state, workspace, record, reviewer, context, actor)
-
-    task = asyncio.create_task(review_when_ready(), name=work_of(workspace_id))
-    tasks[workspace_id] = task
-
-    def done(t: asyncio.Task) -> None:
-        tasks.pop(workspace_id, None)
-        if not t.cancelled() and t.exception() is not None:
-            logger.warning("blind analysis ahead failed: %s", type(t.exception()).__name__)
-
-    task.add_done_callback(done)
-
-
 async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
     """Run the review of ``workspace`` now and record it; returns the critique."""
-    # the blind analysis started ahead ends first, so the review reuses it
-    if (ahead := _ahead_tasks(app_state).get(workspace.id)) is not None:
-        await asyncio.gather(ahead, return_exceptions=True)
     reviewer = await critic_of(app_state, workspace.id)
     name, reason = reviewer.name, reviewer.why or ""
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")

@@ -9,8 +9,9 @@ from agents.testing import assistant_message, function_call
 from management.core.errors import APIError
 from management.workspace import objects
 from management.workspace.models import Workspace
-from management.workspace.record import study_writes
+from management.workspace.record import RecordMoved, expect, head, study_writes
 from tests.helpers.harness import Harness
+from tests.helpers.projects import PROJECTS, create_project
 from tests.integration.workspace.helpers import (
     agent_session,
     make_object,
@@ -170,6 +171,26 @@ async def test_a_request_back_goes_through_its_life_in_the_target_stream(harness
         ("data_request", a["id"])
     ]
     assert closed_graph["requests"] == []
+
+
+async def test_a_workspace_opens_only_in_its_project_and_a_decision_only_on_its_latest_state(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        a = await workspace(client, s, name="A")
+        other = await create_project(client, s.session, name="Another study")
+        assert (await client.get(f"{s.base}/{a['id']}/sessions")).status_code == 200
+        crossed = await client.get(f"{PROJECTS}/{other['id']}/workspaces/{a['id']}/sessions")
+        assert crossed.status_code == 404
+        here = UUID(a["id"])
+        async with study_writes(harness.app.state) as db:
+            read = await head(db, here)
+            await expect(db, here, read)
+        await make_object(harness, a["id"], "finding")  # what a colleague wrote meanwhile
+        async with study_writes(harness.app.state) as db:
+            with pytest.raises(RecordMoved):
+                await expect(db, here, read)
 
 
 async def test_nothing_overwrites_an_approved_or_committed_object(harness: Harness):

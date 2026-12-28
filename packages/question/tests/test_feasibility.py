@@ -2,6 +2,7 @@
 columns, the time order of the predicting side, and unseen rows for a hypothesis
 stated after looking."""
 
+from logos_data.statements import BEFORE_OUTCOME, Statement
 from logos_question import data_view
 from logos_question.data_view import DataView
 from logos_question.feasibility import confirm_on, feasibility, feasible
@@ -16,6 +17,9 @@ def _data(**extra):
     return DataView(**{**base, **extra})
 
 
+KNOWN = {"work_hours": Statement("work_hours", "timing", BEFORE_OUTCOME, "said", "", "", "user:a")}
+
+
 def _met(items):
     return {i["key"]: i["met"] for i in items}
 
@@ -28,11 +32,10 @@ def test_a_missing_column_is_not_feasible():
 def test_a_hypothesis_stated_after_looking_is_confirmed_only_on_unseen_rows():
     question = _question()
     after = _hypothesis(question, look="after", looked=["look-1"])
-    known = {"work_hours": True}
-    none_left = _data(known_before=known, confirmation_rows=0)
+    none_left = _data(timing=KNOWN, confirmation_rows=0)
     assert _met(feasibility(question, [after], none_left))["unseen"] is False
     assert confirm_on(after, none_left) == "new data or a replication"
-    some_left = _data(known_before=known, confirmation_rows=300, late_seal=False)
+    some_left = _data(timing=KNOWN, confirmation_rows=300, late_seal=False)
     assert feasible(feasibility(question, [after], some_left))
     assert confirm_on(after, some_left) == "unseen rows"
     # rows were sealed for it: a hypothesis stated before looking is confirmed on them too
@@ -44,13 +47,12 @@ def test_a_hypothesis_stated_after_looking_is_confirmed_only_on_unseen_rows():
 def test_rows_held_out_after_a_look_at_the_outcome_are_not_unseen():
     question = _question()
     after = _hypothesis(question, look="after", looked=["look-1"])
-    known = {"work_hours": True}
-    late = _data(known_before=known, confirmation_rows=122, late_seal=True, rows_seen=612)
+    late = _data(timing=KNOWN, confirmation_rows=122, late_seal=True, rows_seen=612)
     (item,) = [i for i in feasibility(question, [after], late) if i["key"] == "unseen"]
     assert item["met"] is False and "612 rows" in item["text"] and "not unseen" in item["text"]
     assert confirm_on(after, late) == "new data or a replication"
     # a package of version 1 does not say: not counted as unseen, and said to be unknown
-    unknown = _data(known_before=known, confirmation_rows=122)
+    unknown = _data(timing=KNOWN, confirmation_rows=122)
     assert _met(feasibility(question, [after], unknown))["unseen"] is None
     assert confirm_on(after, unknown) == "new data or a replication"
 
@@ -59,7 +61,7 @@ def test_rows_opened_under_another_split_are_not_unseen():
     question = _question()
     after = _hypothesis(question, look="after", looked=["look-1"])
     said = "60 of these rows were opened under another split of the same data"
-    data = _data(known_before={"work_hours": True}, confirmation_rows=90, late_seal=False,
+    data = _data(timing=KNOWN, confirmation_rows=90, late_seal=False,
                  seal={"opened": said})  # fmt: skip
     (item,) = [i for i in feasibility(question, [after], data) if i["key"] == "unseen"]
     assert item["met"] is False and said in item["text"] and "rows nobody opened" in item["text"]

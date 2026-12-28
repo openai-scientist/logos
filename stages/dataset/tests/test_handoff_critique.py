@@ -1,11 +1,11 @@
-"""Phase 7 is done only with a clean verification and the independent critique of this data
-version: run, or not run for want of an independent model (a limitation). Without one, or with
-one gone stale, it is not done."""
+"""Phase 7 is done with a clean verification and, where the study ends at Data, the independent
+critique of this data version: run, or not run for want of an independent model (a limitation)."""
 
 import pytest
 
 from logos_data.objects import Verification
 from logos_dataset.cleaning import Cleaning
+from logos_dataset.handoff import ENDS_AT_DATA
 from tests.bank_like import checked_bank
 from tests.phasing import progress
 
@@ -33,15 +33,23 @@ def _verify(phases) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("critique", "decision"),
+    ("purpose", "critique", "decision"),
     [
-        (None, "open"),
-        ("running", "open"),
-        ("stale", "open"),
-        ("done", "complete"),
-        ("not_independent", "complete"),
+        (ENDS_AT_DATA, None, "open"),
+        (ENDS_AT_DATA, "running", "open"),
+        (ENDS_AT_DATA, "stale", "open"),
+        (ENDS_AT_DATA, "done", "complete"),
+        (ENDS_AT_DATA, "not_independent", "complete"),
+        # a later Workspace of the study is reviewed: here nothing waits but a review that runs
+        ("predict_or_test", None, "complete"),
+        ("predict_or_test", "stale", "complete"),
+        ("predict_or_test", "running", "open"),
     ],
 )
-def test_the_verification_waits_for_the_critic_review(tmp_path, critique, decision):
-    phase = _verify(progress(_verified(tmp_path), critique=critique))
+def test_the_verification_waits_for_the_review_where_the_study_ends(
+    tmp_path, purpose, critique, decision
+):
+    cleaning = _verified(tmp_path)
+    cleaning.record.purpose = purpose
+    phase = _verify(progress(cleaning, critique=critique))
     assert phase["decision"] == decision and phase["critique"] == critique

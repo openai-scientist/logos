@@ -12,9 +12,9 @@ from typing import Any
 
 from logos_design import own
 from logos_design.critique import SHOWN
-from logos_design.export import _grid, _pairs, _plain, _section
+from logos_design.export import MOST_UNLIKE, _grid, _pairs, _plain, _section, balance_grid
 from logos_design.model import Protocol, RivalCheck
-from logos_design.parts import drawn, other_metric
+from logos_design.parts import drawn, not_in_main, other_metric
 from logos_design.standard import standard_of
 
 _LABELS = {
@@ -331,6 +331,11 @@ def brief(
         if late := [c for c, role in p.roles.items() if role == "late"]:
             does.append(("Left out", f"{', '.join(late)}: set after the groups were formed, so not "
                          "a reason why a row is in its group"))  # fmt: skip
+    if p.only_beside:
+        does.append(("Not in the main number", str(not_in_main(d, p.only_beside))))
+    if p.no_effect:
+        does.append(("Chosen, but not used", f"{'; '.join(p.no_effect)}. The plan is the "
+                     "same without it."))  # fmt: skip
 
     reads = [f"**{r.conclusion}**: {r.say}" for r in p.readings if r.hypothesis != "qualifies"]
     if p.question_type == "compare_groups" and p.estimand:
@@ -353,8 +358,12 @@ def brief(
         if unasked
         else ""
     )
+    unlike = p.balance.rows if p.balance is not None else []
+    first, others = balance_grid(unlike[:MOST_UNLIKE]), balance_grid(unlike[MOST_UNLIKE:])
     sections = [
         _section("does", "What this plan does", _pairs(does)),
+        _section("balance", "How unlike the two groups are",
+                 *([{"type": "text", "text": p.balance.text}, *first] if first else [])),
         _section("reads", "What would change the answer", {"type": "list", "items": reads}),
         _section("unsure", "Weak points", {"type": "list", "items": unsure[:WEAK_POINTS]}),
         _section(
@@ -375,6 +384,8 @@ def brief(
             ),
             "folded": True,
         },
+        {**_section("balance_more", "How unlike they are on the other columns", *others),
+         "folded": True},
         {**_section("rows", "Which rows it reads, and how sure that makes it", _pairs(rows)),
          "folded": True},
         {

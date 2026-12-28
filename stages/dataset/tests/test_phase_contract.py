@@ -70,7 +70,7 @@ def test_too_little_evidence_is_unknown_never_a_pass(tmp_path):
     assert understand["columns_read"] == "unknown" and understand["unit_settled"] == "unknown"
     assert understand["context_settled"] == "unknown" and understand["outcome_decided"] == "unknown"
     verify = _states(cleaning, "verify")
-    assert verify == {"verified": "unknown", "critique": "unknown"}
+    assert verify == {"verified": "unknown", "critique": "na"}
     assert {p["key"]: p["decision"] for p in progress(cleaning)}["understand"] == "open"
 
 

@@ -113,7 +113,7 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
                     {"columns": ["job"], "meaning": "Job", "rests_on": "source",
                      "evidence": [{"ref": "f" * 64, "quote": "job"}]},
                     {"columns": ["duration"], "meaning": "Length of the call",
-                     "known_before": False, "reason": "known only after the call",
+                     "measured": "after_outcome", "reason": "known only after the call",
                      **says(DURATION)},
                 ]}, call_id="describe")],
                 [assistant_message("done")],
@@ -134,7 +134,7 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
         assert set(said["refused"]) == {"age", "no_such_column", "job"}
         assert "not in the document" in said["refused"]["age"]
         assert said["columns"]["pdays"]["sourced"] and said["columns"]["pdays"]["explains"]
-        assert said["columns"]["duration"]["forbidden"] is True
+        assert said["columns"]["duration"]["kept_as"] == "sourced"
 
         book = (await client.get(f"{w.base}/dictionary")).json()["data"]
         labels = {c["column"]: c["label"] for c in book["columns"]}

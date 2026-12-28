@@ -62,17 +62,21 @@ def _from_workspace(monkeypatch, look: dict, frame: pd.DataFrame = FRAME) -> Dat
     return DataFacts.model_validate(facts._read(None, "ws", True, 1))
 
 
-async def _from_publication(monkeypatch, look: dict, *, split: bool = True) -> DataFacts:
+async def _from_publication(
+    monkeypatch, look: dict, *, split: bool = True, columns=(), constraints=()
+) -> DataFacts:
     workspace, version_id = uuid4(), uuid4()
     part = {"seal_id": "seal-1", "method": "by_group", "source_exploration_digest": "e",
             "source_confirmation_digest": "c"}  # fmt: skip
     version = SimpleNamespace(
         id=version_id, kind="published", status="active", sha256="p", row_count=10,
-        column_names=list(FRAME.columns),
+        column_names=[*FRAME.columns, *columns],
         source_details={"workspace_id": str(workspace), "seal_part": part},
     )  # fmt: skip
     frozen = {"looks": [look]} | ({"seal": dict(SEAL)} if split else {})
-    row = SimpleNamespace(payload={"data": {"research_contract": _document(), "facts": frozen}})
+    row = SimpleNamespace(payload={"data": {
+        "research_contract": _document() | {"constraints": list(constraints)}, "facts": frozen,
+    }})  # fmt: skip
 
     class Db:
         async def get(self, *a, **k):
@@ -85,7 +89,8 @@ async def _from_publication(monkeypatch, look: dict, *, split: bool = True) -> D
         return None
 
     async def rows(*a):
-        return FRAME, FRAME.iloc[:8]
+        whole = FRAME.assign(**dict.fromkeys(columns, 0))
+        return whole, whole.iloc[:8]
 
     monkeypatch.setattr(facts, "data_workspace", done)
     monkeypatch.setattr(data_use, "ensure_publication_use", done)
@@ -104,6 +109,13 @@ async def test_both_reading_paths_say_the_same_of_the_sealed_rows(monkeypatch, r
     assert live.sealed == published.sealed
     assert live.sealed.fraction == 0.2 and live.sealed.columns == ["client"]
     assert live.sealed.spent is (read != "kept to the exploration rows")
+
+
+async def test_a_column_made_from_a_forbidden_one_is_forbidden_too(monkeypatch):
+    look = {"columns": ["y"], "check": "outcome_view", **LOOKS["kept to the exploration rows"]}
+    rule = {"kind": "forbidden_column", "columns": ["age"]}
+    data = await _from_publication(monkeypatch, look, columns=["age__missing"], constraints=[rule])
+    assert data.column("age__missing").forbidden and not data.column("client").forbidden
 
 
 def test_a_plan_follows_corrected_values_but_never_another_split():

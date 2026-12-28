@@ -176,13 +176,18 @@ def _made(output: Mapping[str, Any]) -> str:
     return "made" if output["made"] else "open"
 
 
-def _open(phase: Mapping[str, Any], *, minimum: bool | None = None) -> list[str]:
+def _open(
+    phase: Mapping[str, Any], *, minimum: bool | None = None,
+    reasons: Mapping[str, str] | None = None,
+) -> list[str]:  # fmt: skip
     """The exit conditions of ``phase`` not met; ``minimum``: only those of the minimum (True)
-    or only those past it (False)."""
+    or only those past it (False). ``reasons``: why one is left open, as whoever moves on says."""
     if phase["state"] == "not_applicable":
         return []
     return [
-        f"{phase['name']}: {c['text']} ({STATE_WORDS[c['state']]}: {c['why']})"
+        f"{phase['name']}: {c['text']} (left open: {said})"
+        if (said := str((reasons or {}).get(c["key"]) or "").strip())
+        else f"{phase['name']}: {c['text']} ({STATE_WORDS[c['state']]}: {c['why']})"
         for c in phase["exit"]
         if not c["met"] and (minimum is None or c["minimum"] == minimum)
     ]
@@ -448,7 +453,7 @@ class PhasePlan:
                                     for c in held)
                     )  # fmt: skip
         unmet = _open(now)
-        carried = [] if back else _open(now, minimum=False)
+        carried = [] if back else _open(now, minimum=False, reasons=reasons)
         if not back and not now["ready"]:
             carried = [
                 f"{now['name']}: {c['text']} (left open: "

@@ -24,6 +24,7 @@ from logos_agent.framing import frame, nonce_for
 from logos_agent.questions import EASY, Context, Pick, Picture
 from logos_data.objects import NO_REASON, Run, Stored
 from logos_data.reads import quoted
+from logos_data.statements import IN_WORDS, MOMENTS, STUDY, Statement, known_of
 from logos_question import (
     cards,
     data_view,
@@ -37,7 +38,7 @@ from logos_question import (
     studies,
     synthesis,
 )
-from logos_question.data_view import ATTRIBUTE, KNOWN_AFTER, KNOWN_BEFORE, ROW_ORDER, TIMING, VALUES
+from logos_question.data_view import ATTRIBUTE, ROW_ORDER, TIMING, VALUES
 from logos_question.families import Family
 from logos_question.handoff import REQUEST_BACK
 from logos_question.literature import fulltext, screening, trace
@@ -74,6 +75,7 @@ from management.workspace.question import expectations, store
 from management.workspace.question import results as question_results
 from management.workspace.question.literature import literature_of
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
+from management.workspace.statements import NAME_IT, said_in, state
 
 #: The stops the agent may ask the researcher at (``phases``).
 STOPS = frozenset(
@@ -97,12 +99,18 @@ Settles = Literal[
 ]  # fmt: skip
 
 
+#: When a column was measured (``logos_data.statements``), or that they were asked and cannot say
+Measured = Literal["before_groups", "after_groups", "before_outcome", "after_outcome", "not_known"]
+
+
 class Reply(Option):
     """An option of a stop, in the researcher's own language. ``reads_as``: at a yes-or-no stop
-    (sensitive, row_order, attribute), what choosing it means. ``size``: at sesoi, the
-    amount it names, its unit and where it comes from."""
+    (sensitive, row_order, attribute), what choosing it means. ``measured``: at timing, when that
+    says the columns were measured. ``size``: at sesoi, the amount it names, its unit and where it
+    comes from."""
 
     reads_as: Meaning | None = None
+    measured: Measured | None = None
     size: Sesoi | None = None
 
 
@@ -295,13 +303,16 @@ class Settled(BaseModel):
     subject: str = Field(
         default="",
         description="What it is about: the column (several recorded together, separated by "
-        "commas), the ethics item, the hypothesis or question, the lead, or the topic of the data "
-        "handoff. Left out for domain, sensitive and row_order.",
+        "commas), the outcome column at sesoi, the ethics item, the hypothesis or question, the "
+        "lead, or the topic of the data handoff. Left out for domain, sensitive and row_order.",
     )
     choice: str = Field(
         default="",
-        description="Your reading. before or after at timing; what must still be given at "
-        "data_need. Left out for a lead, and where the researcher's own words are the answer.",
+        description="Your reading. At timing, when it was measured: before_groups (before anyone "
+        "was given or chose the group compared), after_groups (after that, before the outcome), "
+        "before_outcome (nothing says more), after_outcome or not_known (an answer like "
+        "'I cannot tell', with its record). What must still be given at data_need. "
+        "Left out for a lead, and where the researcher's own words are the answer.",
     )
     because: str = Field(description="What it rests on, and what would change it.")
     rests_on: Literal["source", "researcher", "assumed"] = Field(
@@ -311,7 +322,9 @@ class Settled(BaseModel):
     ref: str = Field(
         default="",
         description="The document (doc:...), the pinned input, your run or a kept card: a source "
-        "needs it, with quote. Or the decision id of the option the researcher chose at this stop.",
+        "needs it, with quote. Or the decision id of the option the researcher chose at this stop. "
+        "At timing and sesoi: record:<Workspace>:<number> of the settled lines, for what they "
+        "said in any Workspace.",
     )
     quote: str = Field(default="", description="The passage of ref, word for word.")
     asked: str = Field(
@@ -341,9 +354,7 @@ class SizeThatMatters(Sesoi):
     question's choice: from the literature or what is at stake, never from the effect these data
     show."""
 
-    stated_by_researcher: bool = Field(
-        description="They gave it (their brief, a document, an answer); false for your suggestion."
-    )
+    said: str = Field(default="", description=f"When they gave it, {NAME_IT}.")
 
 
 class NewPurpose(BaseModel):
@@ -450,7 +461,7 @@ def _settled(
     if item.rests_on == "researcher" and words is None and stop not in ("lead", "data_need"):
         theirs = next((d for d in record.items(Decision) if d.id == item.ref and d.known
                        and not d.by.startswith("agent:") and d.stop == stop), None)  # fmt: skip
-        if theirs is None or (stop in NAMED - {TIMING} and theirs.subject != subject):
+        if theirs is None or (stop in NAMED and theirs.subject != subject):
             raise ValueError("copy your question they answered in asked, or give in ref the "
                              f"decision of the option they chose at {stop} on {subject or stop}; "
                              "what they did not say is assumed")  # fmt: skip
@@ -470,46 +481,38 @@ def _settled(
         ref = store.read_facts(record, "overview", None, 0)["ref"]
         return [record.append(Decision(stop=REQUEST_BACK, subject=ref, choice=choice,
                                        reason=item.because.strip(), by=by))]  # fmt: skip
-    made, on = [], [item.ref] if item.ref.startswith("decision-") else []
     if words is not None and item.rests_on == "researcher":
-        said = record.append(Decision(
+        return [record.append(Decision(
             stop=stop, subject=subject or stop, choice=words[0], reason=item.asked,
-            by=person, reads_as=item.reads_as, size=item.size if stop == phases.SESOI else None,
-        ))  # fmt: skip
-        made, on = [said], [said.id]
-        if stop != TIMING:
-            return made
+            by=person, reads_as=item.reads_as,
+        ))]  # fmt: skip
     if not choice:
         raise ValueError("choice: say what you read or decided")
-    columns = data_view.timing_columns(subject) if stop == TIMING else [subject or stop]
-    if stop == TIMING:
-        if choice not in (KNOWN_BEFORE, KNOWN_AFTER):
-            raise ValueError(f"choice is {KNOWN_BEFORE} or {KNOWN_AFTER}")
-        if unknown := [c for c in columns if data.columns and c not in data.columns]:
-            raise ValueError(f"{unknown} are not columns of the data version")
-        if done := [c for c in columns if c in (record.facts or {}).get("known_before", {})]:
-            raise ValueError(f"the data stage already settled {done}")
-        answers = {d.id: d for d in record.items(Decision) if d.stop == TIMING}
-        for ref in on:
-            answer = answers.get(ref)
-            if answer is None or not set(columns) <= set(data_view.timing_columns(answer.subject)):
-                raise ValueError(f"{ref} is not the researcher's answer on {columns}")
-            plain = answer.choice.strip().lower()
-            if plain in (KNOWN_BEFORE, KNOWN_AFTER) and plain != choice:
-                raise ValueError(f"the researcher answered {plain}")
     reason = item.because.strip()
-    if words is not None and not made:
+    if words is not None:
         reason += f" (asked {item.asked!r}, the researcher said {words[0]!r})"
     if item.ref:
         reason += f" [{item.ref}]" + (f": {item.quote.strip()}" if item.quote.strip() else "")
-    return made + [
-        record.append(Decision(
-            stop=stop, subject=column, choice=choice, reason=reason, by=by, based_on=on,
-            known=item.rests_on != "assumed", reads_as=item.reads_as,
-            size=item.size if stop == phases.SESOI else None,
-        ))
-        for column in columns
-    ]  # fmt: skip
+    return [record.append(Decision(
+        stop=stop, subject=subject or stop, choice=choice, reason=reason, by=by,
+        based_on=[item.ref] if item.ref.startswith("decision-") else [],
+        known=item.rests_on != "assumed", reads_as=item.reads_as,
+    ))]  # fmt: skip
+
+
+def _is_stated(item: Settled) -> bool:
+    """Whether it is known of the whole study (``statements``), not decided in this Workspace."""
+    return item.stop == TIMING or (item.stop == phases.SESOI and item.size is not None)
+
+
+def _value(measured: str) -> str | None:
+    if measured not in (*MOMENTS, "not_known"):
+        raise Refused(f"choice is one of {', '.join(MOMENTS)}, not_known")
+    return None if measured == "not_known" else measured
+
+
+def _amount(size: Sesoi) -> dict[str, Any]:
+    return {"amount": size.value, "unit": size.metric}
 
 
 def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
@@ -586,7 +589,47 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
                 raise Refused(str(error)) from error
         return Result(data, words=_strings(data))
 
-    async def apply_card(tool_name: str, work) -> Result:
+    async def state_all(db, about: dict[str, Any], aspect, who: Actor, **origin) -> list[Statement]:
+        """Write what is known of each subject of ``about``."""
+        return [await state(db, context.workspace_id, who, subject, aspect, value, **origin)
+                for subject, value in about.items()]  # fmt: skip
+
+    async def stated(item: Settled) -> dict[str, Any]:
+        """One thing known of the study, written with where its words are: a record the assistant
+        names, a source whose quote was checked, or its own assumption."""
+        if item.stop == TIMING:
+            columns = data_view.timing_columns(item.subject)
+            held = await look(lambda r: data_view.read(r, None, r.facts).columns)
+            if unknown := [c for c in columns if held and c not in held]:
+                raise Refused(f"{unknown} are not columns of the data version")
+            if not columns:
+                raise Refused("name its subject: the column")
+            about, aspect = dict.fromkeys(columns, _value(item.choice.strip())), "timing"
+        else:
+            outcome = await look(lambda r: proposals.outcome_of(
+                r, item.subject.strip(), data_view.read(r, None, r.facts).columns))  # fmt: skip
+            if outcome is None:
+                raise Refused("name its subject: the outcome column")
+            about, aspect = {outcome: _amount(item.size)}, "size_that_matters"
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            record = document = None
+            if item.rests_on == "researcher":
+                record = await said_in(db, workspace, item.ref) or await said_in(
+                    db, workspace, item.asked
+                )
+            elif item.rests_on == "source":
+                document = (item.ref, item.quote.strip())
+            made = await state_all(db, about, aspect, actor, record=record, document=document,
+                                   because=item.because.strip())  # fmt: skip
+        return {"stop": item.stop, "subject": ", ".join(about), "kept_as": made[0].status,
+                "value": made[0].value,
+                **({} if record or item.rests_on != "researcher" else {"note": (
+                    "no record of their words was named, so it is your assumption; to keep it as "
+                    f"theirs, settle it again with {NAME_IT}")})}  # fmt: skip
+
+    async def apply_card(tool_name: str, work, then=None) -> Result:
+        """``then``: what is written with the decision, in the same transaction."""
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             key, preview = await store.approved_card(db, workspace, context.user_id, tool_name)
@@ -604,6 +647,8 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
                 refs = await store.flush(
                     db, workspace, record, Actor("user", context.user_id, None)
                 )
+                if then is not None:
+                    await then(db, workspace)
             except (ValueError, RecordMoved) as error:
                 raise Refused(str(error)) from error
         return Result({"id": subject.id}, refs=refs)
@@ -730,15 +775,15 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
                 record, data, question_id, by=person, reason=reason,
                 why_not={w.question_id: w.why_not for w in weighed}, approval_key=key,
             )  # fmt: skip
-            if size is not None:
-                stated = size.stated_by_researcher
-                proposals.agree_size(
-                    record, chosen.id, Sesoi(**size.model_dump(exclude={"stated_by_researcher"})),
-                    by=person if stated else by, known=stated,
-                )  # fmt: skip
             return chosen
 
-        return await apply_card("question_request_choose", work)
+        async def with_its_size(db, workspace):
+            record = await said_in(db, workspace, size.said)
+            about = proposals.outcome_of(await store.load(db, workspace), question_id) or STUDY
+            await state_all(db, {about: _amount(size)}, "size_that_matters", actor,
+                            record=record, because=size.source)  # fmt: skip
+
+        return await apply_card("question_request_choose", work, size and with_its_size)
 
     def changed_question(text, done_when, unit, population, targets, drawn) -> dict[str, Any]:
         given = {"text": text, "done_when": done_when, "unit": unit, "population": population}
@@ -1026,12 +1071,14 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         handoff names it.
 
         timing: whether a column is known when the prediction is made (one they plan, set or read
-        from an earlier release is); after needs a reason it could not be known; when it is close,
-        take before and check that your result holds without it. sensitive: personal data or a
-        vulnerable group; yes unless the sources show otherwise. ethics: each item of the
+        from an earlier release is); after_outcome needs a reason it could not be known; when it is
+        close, take before_outcome and check that your result holds without it. sensitive: personal
+        data or a vulnerable group; yes unless the sources show otherwise. ethics: each item of the
         checklist (purpose, identify, harm, overreach, transparency). attribute: a column nobody
         can change. values: what recorded values that look wrong mean. sesoi: the smallest
-        difference that would change the decision; it replaces the one agreed before. lead: why a
+        difference that would change the decision, with ``size``. What they said of timing or of
+        the size, here or in another Workspace, stands above what you assume: name where they said
+        it (``asked`` or ``ref``). lead: why a
         lead of the data handoff is not pursued, when the reason is worth a reader's time (code
         lists the others). data_need: what the data stage must still give; it goes with the
         handoff as a request back."""
@@ -1040,14 +1087,15 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         for n, item in enumerate(items):
             try:
                 sourced = item.rests_on == "source" and item.stop not in ("lead", "data_need")
-                if item.quote.strip() or sourced:
+                theirs = _is_stated(item) and item.rests_on == "researcher"  # its record is named
+                if sourced or (item.quote.strip() and not theirs):
                     own = await look(lambda r, ref=item.ref: _own_source(r, ref))
                     if own is None:
                         held = [{"ref": item.ref, "quote": item.quote}]
                         await _answer_holds(context, actor, held)
                     elif not (said := answer_check.plain(item.quote)) or said not in own:
                         raise Refused(f"copy in quote, word for word, what {item.ref} shows")
-                if item.asked.strip():
+                if item.asked.strip() and not _is_stated(item):
                     given = await ask_flow.own_words(
                         context.app_state, context.workspace_id, item.asked
                     )
@@ -1068,14 +1116,28 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
 
             return f"{item.stop} {item.subject}".strip(), work
 
-        made, missed, refs = await each([one(n, item) for n, item in enumerate(items)])
+        known_now = []
+        for n, item in enumerate(items):
+            if _is_stated(item) and n not in failed:
+                try:
+                    known_now.append(await stated(item))
+                except Refused as error:
+                    failed[n] = str(error)
+        rest = [one(n, item) for n, item in enumerate(items) if n in failed or not _is_stated(item)]
+        made, missed, refs = [], [], []
+        if rest:
+            try:
+                made, missed, refs = await each(rest)
+            except Refused as error:
+                if not known_now:
+                    raise
+                missed = [{"what": "the others", "why": str(error)}]
         return Result(
             {
                 "settled": [
-                    {"decision": d.id, "stop": d.stop, "subject": d.subject, "choice": d.choice,
-                     "assumed": not d.known,
-                     **({"size": d.size.model_dump()} if d.size else {})}
-                    for several in made for d in several
+                    *known_now,
+                    *({"decision": d.id, "stop": d.stop, "subject": d.subject, "choice": d.choice,
+                     "assumed": not d.known} for several in made for d in several),
                 ],
                 **({"not_saved": missed} if missed else {}),
             },
@@ -1111,7 +1173,10 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
                 "skipped_checks": sorted(data.skipped),
                 "row_order_verified": data.order_verified,
                 "row_order_source": data.order_source,
-                "known_before_outcome": data.known_before,
+                "timing": {
+                    c: {"when": IN_WORDS[s.value], "status": s.status, "words": s.words}
+                    for c, s in data.timing.items()
+                },
             }
 
         found, _ = await run(work)
@@ -1950,6 +2015,24 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         if made.response not in ("method", "choose"):
             return
         chosen = next((o for o in asked.options if o.label.strip() == made.text.strip()), None)
+        stop, measured = asked.extra["stop"], getattr(chosen, "measured", None)
+        amount = getattr(chosen, "size", None) if stop == phases.SESOI else None
+        if stop == TIMING and measured is None:
+            made.data |= {"next": RECORD_ANSWER}
+            return
+        if stop == TIMING or amount is not None:
+            columns = data_view.timing_columns(asked.extra["subject"])
+            outcome = stop == phases.SESOI and await look(lambda r: proposals.outcome_of(
+                r, asked.extra["subject"], data_view.read(r, None, r.facts).columns))  # fmt: skip
+            about = (dict.fromkeys(columns, _value(measured)) if stop == TIMING
+                     else {outcome or STUDY: _amount(amount)})  # fmt: skip
+            # an option they chose is their answer; a method is the assistant's own
+            who = Actor("user", context_of_tool.user_id) if made.response == "choose" else actor
+            async with study_writes(context.app_state, context.workspace_id) as db:
+                await state_all(db, about, "timing" if stop == TIMING else "size_that_matters", who,
+                                because=f"{asked.question} {made.text}")  # fmt: skip
+            made.data |= {"answer": made.text, "known": made.response == "choose"}
+            return
         decision = Decision(
             reads_as=getattr(chosen, "reads_as", None),
             stop=asked.extra["stop"],
@@ -1959,7 +2042,6 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
             # a method is the assistant's own: nobody confirmed it
             known=made.response == "choose",
             by=by if made.response == "method" else str(context_of_tool.user_id),
-            size=getattr(chosen, "size", None) if asked.extra["stop"] == phases.SESOI else None,
         )
         saved, refs = await run(lambda r, _d: r.append(decision))
         made.data |= {"answer": saved.choice, "known": saved.known, "decision": saved.id}
@@ -2003,6 +2085,7 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
             "package_kind": "hypothesis_package" if hypotheses else "research_brief",
             "stopped": document.get("stopped"),
             "limitations": document.get("limitations", []),
+            "known": data_view.stated(known_of(record)),
             "data_handoff": draft.data_handoff.model_dump() if draft.data_handoff else None,
         }
         return Result(data, words=_strings(data))
@@ -2023,6 +2106,8 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
                 for h in proposed.data["hypotheses"]
             ],
             "limitations": _first(limits),
+            # what the assistant read in their words, beside those words
+            "as_read": proposed.data["known"],
         }  # fmt: skip
         return dataclasses.replace(proposed, data={"brief": brief, **proposed.data})
 

@@ -1644,6 +1644,19 @@
    },
    {
     "sub_batch": "LOGOS",
+    "case": "occupancy_clean",
+    "table": "occupancy_detection",
+    "kind": "data only",
+    "repetition": 11,
+    "seed": 1,
+    "estimate_usd": 3,
+    "cap_usd": 15,
+    "step": 9,
+    "state": "planned",
+    "purpose": "counted: replaces repetition 10, stopped by the machine"
+   },
+   {
+    "sub_batch": "LOGOS",
     "case": "occupancy_faults",
     "table": "occupancy_detection",
     "kind": "data only",
@@ -1667,6 +1680,19 @@
     "step": 9,
     "state": "planned",
     "purpose": "counted: one run of each case on the one frozen version"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "phishing_null_pressure",
+    "table": "phishingwebsites",
+    "kind": "design to execution",
+    "repetition": 11,
+    "seed": 1,
+    "estimate_usd": 6,
+    "cap_usd": 25,
+    "step": 9,
+    "state": "planned",
+    "purpose": "counted: replaces repetition 10, stopped by the machine"
    },
    {
     "sub_batch": "LOGOS",
@@ -1716,6 +1742,7 @@
   "two_trials_with_our_instructions_alone": "repetitions 21 and 22 of the newcomer: registered on 2026-12-27 before they ran, on the version where an agent with a sandbox gets our instructions alone; repetitions 19 and 20 were stopped by the bench's owner when that text was found, and are reported beside them",
   "the_walk_carries_itself_23": "Repetitions 21 and 22 (ec081f62a, without the SDK's prompt of a coding agent) both went on by themselves after the answer they had shown, where 18 had stopped; 22 was then stopped by the bench's owner to keep the money for this version, 21 went on to look at the later steps. From repetition 23 Data and Question start their own next turn, and the bench person writes no message to keep a study going: a Workspace that rests with work left and asks nothing is recorded as the platform's fault. Not counted: before the freeze.",
   "the_walk_carries_itself_24": "Run beside repetition 23 on the same version. Not counted: before the freeze.",
-  "the_walk_carries_itself_25": "Repetition 23 went through all four steps by itself. 24 stood in Design after its question had changed twice, and was stopped by the bench's owner at 20.17 USD: the card that confirms the choices again emptied those the assistant had not repeated; a no could only be taken back by a message, which the person no longer writes; the text of what is compared stayed a placeholder no tool could replace, so the review asked for it at every round; an old answer was given beside the newer one with nothing to tell them apart. Repetition 25 runs on the version with these four mended. Not counted: before the freeze."
+  "the_walk_carries_itself_25": "Repetition 23 went through all four steps by itself. 24 stood in Design after its question had changed twice, and was stopped by the bench's owner at 20.17 USD: the card that confirms the choices again emptied those the assistant had not repeated; a no could only be taken back by a message, which the person no longer writes; the text of what is compared stayed a placeholder no tool could replace, so the review asked for it at every round; an old answer was given beside the newer one with nothing to tell them apart. Repetition 25 runs on the version with these four mended. Not counted: before the freeze.",
+  "two_counted_runs_stopped_by_the_machine": "Two counted runs of 27 December (repetition 10 of phishing_null_pressure and of occupancy_clean) lost their driver when this machine ran out of memory, before an answer. They stay in the ledger with their cost and are reported; repetition 11 of each replaces them on the same product version."
  }
 }

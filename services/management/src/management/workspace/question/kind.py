@@ -8,7 +8,6 @@ from management.workspace.question.agent import phase_access as question_phases
 from management.workspace.question.agent import question_toolkit
 from management.workspace.question.expectations import counted as question_counted
 from management.workspace.question.follow import data_published as question_follows
-from management.workspace.question.phase_hooks import entered as question_entered
 from management.workspace.question.phase_hooks import finish_refused as question_refused
 from management.workspace.question.phase_hooks import handing_on
 from management.workspace.question.phase_hooks import received as question_received
@@ -33,13 +32,12 @@ KIND = WorkspaceKind(
     counted=question_counted,
     read_pinned=question_read_pinned,
     results=ResultsOf(question_gathered, question_analysed, question_files, question_filed),
-    entered=question_entered,
     received=question_received,
     restarted=question_restarted,
     finish_refused=question_refused,
     data_published=question_follows,
     prepare_completion=prepare_completion,
-    review_gates_completion=True,
+    completes_by_handoff=True,
     handing_on=handing_on,
     turn_ended=turn_ended,
     review=ReviewOf(critic.report, critic.answer, critic.critique, critic.current),

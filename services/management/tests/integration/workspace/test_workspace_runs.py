@@ -20,7 +20,6 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from httpx import AsyncClient
 from logos_agent import Refused, Role
 from logos_question.handoff import document_hash
-from logos_question.objects import Decision
 from sqlalchemy import select
 
 from management.datasets.models import DatasetVersion
@@ -293,8 +292,10 @@ async def test_a_link_is_asked_decided_by_the_manager_revised_approved_and_accep
             assert not decision["self_approved"]
             # who may not write there accepts nothing; declining and closing stay with who asked
             # and the managers; any member who may write there accepts
-            async with (AsyncClient(transport=client._transport, base_url=ORIGIN) as ben,
-                        AsyncClient(transport=client._transport, base_url=ORIGIN) as cleo):
+            async with (
+                AsyncClient(transport=client._transport, base_url=ORIGIN) as ben,
+                AsyncClient(transport=client._transport, base_url=ORIGIN) as cleo,
+            ):
                 people = {}
                 for person, name, role in ((ben, "ben", "reviewer"), (cleo, "cleo", "researcher")):
                     people[name] = await login(harness, person, uid=name,
@@ -429,7 +430,7 @@ async def test_an_acceptance_that_falls_through_leaves_no_run_half_stopped(
 
 async def test_a_direct_publication_is_refused_over_an_open_blocker(harness: Harness, monkeypatch):
     async with harness.client() as client:
-        s, _ws, base, _ = await _two_outcome_workspace(harness, client, "explore")
+        s, _ws, base, _ = await _two_outcome_workspace(harness, client, "prepare_for_others")
         await verify(harness, client, s, base)
         blocker = {"id": 0, "text": "the unit is wrong", "clear_when": "it is right"}
         monkeypatch.setattr(data_critic, "open_blockers", lambda *a, **k: [blocker])
@@ -441,11 +442,7 @@ async def test_a_direct_publication_is_refused_over_an_open_blocker(harness: Har
 def _critic(*, objection=None, reviews=1):
     """The independent reviewer, another model: it reads and records ``objection`` if given,
     for ``reviews`` reviews."""
-    finding = (
-        [[function_call("review_point", objection, call_id="finding")]]
-        if objection
-        else []
-    )
+    finding = [[function_call("review_point", objection, call_id="finding")]] if objection else []
     model = ScriptedModel(
         [
             [function_call("critic_read_brief", {}, call_id="brief")],
@@ -466,7 +463,7 @@ def _objection(subject: str, text: str, clear_when: str) -> dict:
             "rule": "claim_above_evidence", "clear_when": clear_when}  # fmt: skip
 
 
-async def test_complete_question_run_hands_on_once_the_review_is_answered(
+async def test_a_review_asked_for_in_question_is_answered_and_goes_with_the_handoff(
     harness: Harness,
 ):
     async with harness.client() as client:
@@ -474,10 +471,6 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
         assert harness.settings.workspace_final_review_max_rounds == 2
         harness.settings.workspace_final_review_max_rounds = 1
         finish = f"{_runs_base(s, ws)}/{run_id}/finish"
-        refused = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
-        assert refused.status_code == 409 and refused.json()["error"]["code"] == "REVIEW_REQUIRED"
-        assert "Critique" in refused.json()["message"]
-        await settle(harness)  # the refusal sends the assistant to what is missing
         subject = chosen["id"]
         objection = _objection(subject, "The question does not say which cities are compared.",
                                "Check whether the question names the cities compared.")  # fmt: skip
@@ -1224,29 +1217,17 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
         assert [x.comparisons for x in looks] == [2, 1, 1, 1]
         assert looks[0].rows_read == ran.data["rows"] and ran.data["run_id"] in looks[0].based_on
         assert data_view.evidence_ids(record)[other.data["run_id"]] == "analyses"
-        timing = record.facts["known_before"]
-    assert timing.get("city") is True
-    entry = question_agent.Settled(stop="timing", subject="city", choice="after", because="guess",
-                                   rests_on="assumed")  # fmt: skip
-    with pytest.raises(Refused, match="already settled"):
-        await tools["question_settle"]([entry])
+        assert record.known["city", "timing"].now.status == "said"
+    # an assistant's guess is kept beside what the person said in Data and never replaces it;
+    # with no record of their words named, "they said" is an assumption too
+    entry = question_agent.Settled(stop="timing", subject="city", choice="after_outcome",
+                                   because="guess", rests_on="assumed")  # fmt: skip
     said = entry.model_copy(update={"subject": "age", "rests_on": "researcher"})
-    with pytest.raises(Refused, match="assumed"):
-        await tools["question_settle"]([said.model_copy(update={"ref": "decision-none"})])
-    # what the researcher did not settle is never recorded as theirs: it stays an assumption
+    made = await tools["question_settle"]([entry, said])
+    assert [x["kept_as"] for x in made.data["settled"]] == ["assumed", "assumed"]
+    assert "record:" in made.data["settled"][1]["note"]
     async with study_writes(harness.app.state, UUID(question_ws["id"])) as db:
-        held = await db.get(Workspace, UUID(question_ws["id"]))
-        record = await store.load(db, held)
-        record.append(Decision(stop="timing", subject="age", choice="does not know",
-                               known=False, by="user:r"))  # fmt: skip
-        await store.flush(db, held, record, Actor("user", None, None))
-        unknown = list(record.items(Decision))[-1].id
-    with pytest.raises(Refused, match="assumed"):
-        await tools["question_settle"]([said.model_copy(update={"ref": unknown})])
-    made = await tools["question_settle"]([entry, said.model_copy(update={"rests_on": "assumed"})])
-    (row,) = made.data["settled"]
-    assert (row["subject"], row["choice"], row["assumed"]) == ("age", "after", True)
-    # one that does not hold costs the others nothing
-    assert "already settled" in made.data["not_saved"][0]["why"]
-
-
+        record = await store.load(db, await db.get(Workspace, UUID(question_ws["id"])))
+        when = data_view.read(record, None, record.facts).timing
+    assert (when["city"].status, when["city"].value) == ("said", "before_outcome")
+    assert (when["age"].status, when["age"].value) == ("assumed", "after_outcome")

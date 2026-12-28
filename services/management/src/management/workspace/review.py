@@ -4,8 +4,10 @@ Each kind's ``critic`` holds only what its reviewer reads and looks for, and how
 (``kinds.ReviewOf``); what a point is and what it stops is ``logos_data.review``.
 
 Every review goes through ``run``: one at a time on a subject, each attempt on the record, given up
-once it failed twice in a row on the same work since the person last wrote. Where the review gates
-the completion of a Run (``WorkspaceKind.review_gates_completion``) the Run has a budget of rounds
+once it failed twice in a row on the same work since the person last wrote. Data and Question start
+none by themselves while the study goes on (``WHEN``): the plan is reviewed in Design and the
+conclusion in Execution. Where a Run completes by its handoff
+(``WorkspaceKind.completes_by_handoff``) it has a budget of rounds
 (``workspace_final_review_max_rounds``) and a round after the first reads work that changed; changed
 work it no longer covers goes on with that as a limitation. The other kinds ask again only when the
 main part of the work changed."""
@@ -17,6 +19,7 @@ import inspect
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -57,6 +60,25 @@ class Background:
     agent's review tools instead of refused while it runs."""
 
     tasks: dict[UUID, asyncio.Task] = field(default_factory=dict)
+    #: what reads the work now in each Workspace, whoever started it: a person's stop ends it
+    reading: dict[UUID, set[asyncio.Task]] = field(default_factory=dict)
+
+    @contextmanager
+    def at_work(self, workspace_id: UUID):
+        task, held = asyncio.current_task(), self.reading.setdefault(workspace_id, set())
+        held.add(task)
+        try:
+            yield
+        finally:
+            held.discard(task)
+
+    async def stop(self, workspace_id: UUID) -> bool:
+        """End the review running in the Workspace; False when none does."""
+        found = [t for t in self.reading.get(workspace_id, ()) if t is not asyncio.current_task()]
+        for task in found:
+            task.cancel()
+        await asyncio.gather(*found, return_exceptions=True)
+        return bool(found)
 
     def running(self, workspace_id: UUID) -> bool:
         return workspace_id in self.tasks
@@ -195,7 +217,7 @@ async def run(
         events = await _events(db, workspace_id, within, subject)
         if _active_attempt(events):
             raise APIError(409, "REVIEW_RUNNING", "The review is already running")
-        gated = kinds.kind_of(workspace.kind).review_gates_completion and not early
+        gated = kinds.kind_of(workspace.kind).completes_by_handoff and not early
         if within is not None and gated:
             used = _rounds_used(events)
             budget = app_state.settings.workspace_final_review_max_rounds
@@ -228,8 +250,9 @@ async def run(
     reading.add(key)
     try:
         try:
-            async with asyncio.timeout(REVIEW_TIMEOUT_SECONDS):
-                result = await perform()
+            with background_of(app_state).at_work(workspace_id):
+                async with asyncio.timeout(REVIEW_TIMEOUT_SECONDS):
+                    result = await perform()
         except TimeoutError as error:
             raise APIError(
                 504, "REVIEW_TIMED_OUT", "The independent review timed out. Retry it."
@@ -331,10 +354,19 @@ def _as_text(name: str, data: Any) -> Result:
     return Result({name: text}, words=[name, text])
 
 
+#: when a Workspace before the plan is reviewed, told to its agent
+WHEN = (
+    "No independent review starts by itself here while the study goes on: the plan is reviewed "
+    "before it is locked, and the conclusion before the researcher approves it. When the "
+    "researcher says their study ends with this Workspace, ask for one once the work is finished "
+    "(read_review_feedback, again), and tell them it takes some minutes. Only a table prepared for "
+    "others to use is reviewed at its verification without being asked. Handed on without a "
+    "review, the work says it was not reviewed independently."
+)
 #: what the agent is told when it asks for the review before the phase it belongs to
 EARLY_NEXT = (
-    "The review reads the finished work once and starts by itself when the study enters its phase. "
-    "Go on with what is open; no round was spent."
+    "The review reads the finished work once. Go on with what is open, then ask again; no round "
+    "was spent."
 )
 #: what the agent is told when it asks to review a version the review already read
 UNCHANGED_NEXT = (
@@ -518,29 +550,18 @@ def toolkit(context) -> list[ToolSpec]:
             return _as_text("review", report)
         return _as_text("review", {"round": asked, "report": report})
 
-    labels = tool(reads_outcome=False, changes_data=False, decision=False, title="Read the review")
-    if kinds.kind_of(context.kind).review_gates_completion:
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the review")
+    async def read_review_feedback(again: bool = False) -> Result:
+        """The independent review, to read before the handoff and answer what it asks; it waits for
+        a running one, and is empty when none ran.
 
-        @labels
-        async def read_review_feedback(again: bool = False) -> Result:
-            """The independent review, to read before the handoff and answer what it asks. Code
-            starts it when the Workspace reaches its review phase; this waits for a running one.
-
-            ``again`` asks for another round, which costs a full review: only when the review
-            failed or never started, or after a real change to what was reviewed (other rows or
-            columns, another comparison, a stronger claim; the report is ``stale`` or shows
-            ``new_since_review``), and you tell the researcher what changed. Clearer words, a
-            narrower claim or a paper added to answer a finding is a repair: answer it as fixed.
-            ``round`` says what came of it: on unchanged work (``current``) or before the review
-            phase (``not_yet``) none runs."""
-            return await _feedback(again)
-
-    else:
-
-        @labels
-        async def read_review_feedback() -> Result:
-            """The independent review, to read before the handoff and answer what it asks. Code
-            starts it when the work is verified; this waits for a running one."""
-            return await _feedback(False)
+        ``again`` asks for a round, which costs a full review: only when the study ends in this
+        Workspace and none ran, when it failed, when the researcher asks for it, or after a real
+        change to what was reviewed (other rows or columns, another comparison, a stronger claim;
+        the report is ``stale`` or shows ``new_since_review``), and you tell the researcher why.
+        Clearer words, a narrower claim or a paper added to answer a finding is a repair: answer it
+        as fixed. ``round`` says what came of it: on unchanged work (``current``) or before the
+        review phase (``not_yet``) none runs."""
+        return await _feedback(again)
 
     return [read_review_feedback, answer_tool(context)]

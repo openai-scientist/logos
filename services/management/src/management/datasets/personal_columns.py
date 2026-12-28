@@ -1,9 +1,9 @@
 """Which columns of a dataset hold personal data: the one owner of what is kept from the models.
 
-The assistant reads the column names, no value, and says which hold personal data; a person confirms
-or changes that. Both are one row per column: with ``decided_at`` it is the person's and
-nothing but a person changes it, without one it is the assistant's reading. A column without a
-row was read by nobody.
+The assistant's model reads the column names once, no value (``workspace.data.names``), and says
+which hold personal data; a person confirms or changes that. Both are one row per column: with
+``decided_at`` it is the person's and nothing but a person changes it, without one it is the
+assistant's reading. A column without a row was read by nobody.
 
 The rule: the names are read first, before any value is shown. From then on no value of a column
 named personal, or of one nobody spoke of (``personal_of``), reaches a model. A column the working
@@ -38,6 +38,15 @@ from management.datasets.models import (
 from management.datasets.service import _get_dataset, require_dataset_reader
 from management.db.session import get_db
 from management.projects.settings_service import effective_section
+
+#: the one definition, told to every model that reads a column's name
+HOLDS_PERSONAL_DATA = (
+    "A column holds personal data when its values say who a person is: a person's name, a way to "
+    "reach them (an address, a phone number, an e-mail), or an identifier of one person (a "
+    "patient, client or staff number). A measurement or a fact about a person does not: age, sex, "
+    "glucose, temperature, a diagnosis, a score, an income, a date of a visit; nor does a row "
+    "number, or the name or code of a place, a product or a group."
+)
 
 router = APIRouter(
     prefix="/projects/{project_id}/datasets/{dataset_id}/personal-columns", tags=["datasets"]

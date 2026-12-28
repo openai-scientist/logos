@@ -843,16 +843,6 @@ async def prepare_completion(
     return runs.PreparedCompletion(publish)
 
 
-def _review_required_message(record: store.QuestionRecord) -> str:
-    key = phases.PLAN.current(record)
-    phase = next(phase for phase in phases.PLAN.phases if phase.key == key)
-    return (
-        f"The Run is at {phase.name} and no independent review read this study: move to Critique "
-        "(propose_phase_change), where it starts by itself, read it (read_review_feedback), then "
-        "hand on."
-    )
-
-
 def publish_handoff(
     record: store.QuestionRecord,
     readiness: str | None,
@@ -862,9 +852,6 @@ def publish_handoff(
     run_id: str,
 ) -> Handed:
     """Use the same publication contract for the finish action and the agent's card."""
-    found = phases.critique_of(record)
-    if phases.critique_state(record) in (None, "failed") or not found.basis_sha256:
-        raise APIError(409, "REVIEW_REQUIRED", _review_required_message(record))
     try:
         previous = phases.handed_of(record)
         if previous is not None and previous.data_handoff == record.data_handoff:

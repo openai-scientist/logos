@@ -8,6 +8,7 @@ import json
 import pytest
 
 from logos_data.objects import Finding
+from logos_data.statements import AFTER_OUTCOME, BEFORE_OUTCOME, Statement, known_of, standing
 from logos_dataset import handoff
 from logos_dataset.cleaning import Cleaning, CleaningError
 from logos_dataset.dictionary import add_document
@@ -17,6 +18,14 @@ from tests.bank_like import checked_bank
 
 def _kinds(document):
     return {c["kind"]: c for c in document["constraints"]}
+
+
+def tell(cleaning, moments, words="documented", status="said", by="user:ana"):
+    """What the project knows of these columns' time, over what it knew."""
+    held = [s.now for s in known_of(cleaning.record).values()]
+    held += [Statement(c, "timing", m, status, words, "", by, id=f"{c}-{by}-{m}")
+             for c, m in moments.items()]  # fmt: skip
+    cleaning.record.known = standing(held)
 
 
 def _related_finding(cleaning, column):
@@ -46,23 +55,20 @@ def test_a_column_known_after_the_outcome_is_handed_on_as_forbidden(tmp_path):
     assert "duration" in [q["column"] for q in before["open_questions"]]
     assert "forbidden_column" not in _kinds(before)
 
-    answer, constraint = handoff.answer_timing(
-        cleaning, "duration", False, "the call's length is known when the call ends", "ana"
-    )
-    assert constraint is not None and constraint.columns == ["duration"]
+    tell(cleaning, {"duration": AFTER_OUTCOME}, "the call's length is known when the call ends")
     document = handoff.handoff(cleaning)
     assert handoff.schema_errors(document) == []
     kinds = _kinds(document)
     assert kinds["forbidden_column"]["columns"] == ["duration"]
     assert kinds["forbidden_column"]["binding"] is True
-    assert answer.id in kinds["forbidden_column"]["based_on"]
+    assert "call ends" in kinds["forbidden_column"]["value"]["reason"]
     assert kinds["keep_row_order"]["binding"] is True  # sealed by the row order: no shuffling
     assert document["positive_class"] == "yes" and document["outcome"] == "y"
     assert "duration" not in [q["column"] for q in document["open_questions"]]
     json.dumps(document)  # plain JSON
 
     # a later answer replaces the earlier one: the column is no longer forbidden
-    handoff.answer_timing(cleaning, "duration", True, "recorded before the call here", "binh")
+    tell(cleaning, {"duration": BEFORE_OUTCOME}, "recorded before the call here")
     assert "forbidden_column" not in _kinds(handoff.handoff(cleaning))
 
 
@@ -80,8 +86,11 @@ def test_open_timing_questions_are_handed_on_as_a_limitation_that_names_their_co
     assert carried["columns"] == [q["column"] for q in before["open_questions"]]
     assert "duration" in carried["columns"] and "duration" in carried["text"]
 
-    for q in handoff.timing_questions(cleaning):
-        handoff.answer_timing(cleaning, q["column"], q["column"] != "duration", "documented", "an")
+    columns = [q["column"] for q in handoff.timing_questions(cleaning)]
+    # nobody could say, or an assistant took it so: still open
+    tell(cleaning, dict.fromkeys(columns, None), status="not_known")
+    assert limit(handoff.handoff(cleaning))[0]["columns"] == columns
+    tell(cleaning, dict.fromkeys(columns, BEFORE_OUTCOME) | {"duration": AFTER_OUTCOME})
     assert limit(handoff.handoff(cleaning)) == []
 
 
@@ -233,7 +242,7 @@ def _verdict(cleaning, clean: bool = True):
 def test_a_constraint_on_the_agents_word_alone_is_handed_on_unconfirmed(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
-    handoff.answer_timing(cleaning, "duration", False, "logged after the call", "agent:assistant")
+    tell(cleaning, {"duration": AFTER_OUTCOME}, "logged after", "assumed", "agent:assistant")
 
     def forbidden():
         made = handoff.constraints(cleaning)
@@ -243,8 +252,8 @@ def test_a_constraint_on_the_agents_word_alone_is_handed_on_unconfirmed(tmp_path
 
     made = forbidden()
     assert (made["settled_by"], made["confirmed"]) == ("agent:assistant", False)
-    handoff.answer_timing(cleaning, "duration", False, "the codebook says so", "person:ana")
-    assert (forbidden()["settled_by"], forbidden()["confirmed"]) == ("person:ana", True)
+    tell(cleaning, {"duration": AFTER_OUTCOME}, "after the call")
+    assert (forbidden()["settled_by"], forbidden()["confirmed"]) == ("user:ana", True)
 
 
 def test_a_look_at_the_outcome_before_the_seal_keeps_the_version_from_confirming(tmp_path):

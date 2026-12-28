@@ -808,9 +808,9 @@ def data_toolkit(context) -> list[ToolSpec]:
     async def data_verify() -> Result:
         """Check the clean version by code: that it can be made again from the file, and what it
         still holds. What does not hold comes back with what was found: treat an error, and tell
-        the researcher the rest as the limitation it is. It also starts the independent critic
-        (about three minutes), who reads the finished recipe once: verify as soon as no step is
-        left to decide, and it reads while you explore."""
+        the researcher the rest as the limitation it is. For a table prepared for others to use,
+        where the study ends, it also starts the one independent review (about three
+        minutes); elsewhere ``critique`` says why none starts."""
         from management.workspace.data import critic, reading  # they import this module
 
         result = await run(lambda r: service.verify(r, None))

@@ -438,6 +438,7 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
     async with harness.client() as client:
         s = await study(harness, client)
         dataset = await _upload(client, s, SCORES, "Scores")
+        await read_names(client, s, dataset["id"])
         intake = await _intake(client, s, dataset)
         ws = await _opened(client, s, intake["id"], "prepare_for_others")
         base = f"{s.base}/{ws['id']}/runs"

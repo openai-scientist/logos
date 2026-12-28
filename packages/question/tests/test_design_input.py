@@ -3,9 +3,10 @@ from datetime import UTC, datetime
 import pytest
 
 from logos_data.record import MemoryRecord
+from logos_data.statements import Statement, standing
 from logos_question import design_input
 from logos_question.handoff import publish
-from logos_question.objects import CausalSketch, Decision, Edge, Sesoi, TestPlan
+from logos_question.objects import CausalSketch, Edge, Sesoi, TestPlan
 
 from .test_handoff import _hypothesis, _question, _ready, _theory_citation
 
@@ -155,9 +156,9 @@ def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
         )
     )
     said = "3 points, that is what I act on"
-    record.append(
-        Decision(stop="sesoi", subject=question.id, choice=said, by="person:d", size=size)
-    )
+    told = Statement("y", "size_that_matters", {"amount": 0.03, "unit": "average precision"},
+                     "said", said, "", "user:d")  # fmt: skip
+    record.known = standing([told])
     _ready(record)
     spec = {
         "id": original.id,
@@ -205,6 +206,15 @@ def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
     )["hypotheses"]
     assert filled["sesoi_suggestion"]["value"] == 0.03 and filled["asked"]["sesoi"] == 0.03
     assert made["asked"]["sesoi_given_by"] == "researcher"
+    # one told where the question stage never saw it comes to a hypothesis that has none, not to
+    # a rival, and one said since takes the place of the copy handed on
+    asked = {"family": "effect", "targets": {"outcome": ["y"]}}
+    copy = {"value": 5, "metric": "average precision", "source": "Before"}
+    for h in ({"id": "h", "sesoi": None}, {"id": "h", "sesoi": copy}):
+        held = design_input._with_size(h, asked, record.known)["sesoi"]
+        assert (held["value"], held["source"], held["given_by"]) == (0.03, said, "researcher")
+    rival = {"id": "h", "sesoi": None, "rival": True}
+    assert design_input._with_size(rival, asked, record.known)["sesoi"] is None
 
 
 def test_what_the_question_handed_on_reaches_the_design_as_asked():

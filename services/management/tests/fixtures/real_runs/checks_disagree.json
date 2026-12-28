@@ -1,0 +1,368 @@
+{
+ "run": "1227-111646-1bcd",
+ "why": "the main comparison says higher, the one with sps does not",
+ "records": [
+  {
+   "seq": 60,
+   "kind": "execution.read",
+   "object_kind": null,
+   "payload": {
+    "family": {
+     "object_id": "755a6a02-7e36-49aa-8099-c0d39e3b461d",
+     "version": 1
+    },
+    "readings": [
+     {
+      "design": "638bddf1-bd77-41d9-aadd-d50fd21e5767",
+      "member": "H1",
+      "part": "development",
+      "key": "638bddf1-bd77-41d9-aadd-d50fd21e5767/development/E1",
+      "item": "early minus usual",
+      "level": "exploration",
+      "reasons": [
+       "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+      ],
+      "conditions": [
+       "Nobody said for sure when this was measured: surv2m, adlp, dzgroup, surv6m, dzclass, scoma, aps, prg2m, sps, hday, prg6m, adlsc, adls, ca, early_palliative, edu, temp, alb, bili, pafi, ph, hrt, num.co, crea, income, wblc, id, age, race, meanbp, sod, bun, resp, glucose, sex, dementia, urine, diabetes",
+       "An independent review sees it another way: It leaves all missing values untreated and records no decision for the documented substantial and non-random missingness. The table contains 1,634 missing education values, 1,649 missing physician 2-month estimates, 2,325 missing oxygen ratios, 3,372 missing albumin values, 4,500 missing glucose values, 4,352 missing blood-urea values, 4,862 missing urine values, 5,641 missing patient ADL values, and 2,867 missing surrogate ADL values; the library also rejects completely-random missingness for education. (no answer) [numbers not in the evidence: 1,634, 2, 2,325, 3,372, 4,500, 4,352, 4,862, 5,641, 2,867]",
+       "An independent review sees it another way: It does not resolve documented nonresponse categories. The source lists `missing` as a level for race and describes absent interviews as the reason for missing sfdm2; the library also identifies missing-word levels in income, race, dnr, and sfdm2. No step or explicit analysis decision preserves these as flagged missingness or justifies treating them as substantive categories. (no answer)"
+      ],
+      "decision": {
+       "key": "638bddf1-bd77-41d9-aadd-d50fd21e5767/development/E1",
+       "conclusion": "equivalent",
+       "text": "Practically equivalent",
+       "interval": [
+        0.00865958758103235,
+        0.047944951603488925
+       ],
+       "estimate": 0.02832173144858788,
+       "p": {
+        "better": 0.004748405376000393,
+        "worse": 1.0,
+        "beyond_margin": 1.0,
+        "beyond_margin_worse": 1.0,
+        "within_margin": 0.0015660481968644373
+       },
+       "p_adjusted": {
+        "better": 0.004748405376000393,
+        "within_margin": 0.0015660481968644373,
+        "beyond_margin_worse": 1.0,
+        "beyond_margin": 1.0,
+        "worse": 1.0
+       },
+       "alpha": 0.05,
+       "adjusted_by": "none",
+       "read_with": [],
+       "why_not_tested": null
+      },
+      "why_no_conclusion": null,
+      "sensitivity": {
+       "true_difference": 0.06,
+       "se": 0.010020292394449635,
+       "alpha": 0.05,
+       "power": 0.9999717647979535,
+       "type_s": 9.552643275357021e-16,
+       "exaggeration": 1.000020045242438,
+       "df": 7271.0,
+       "note": "If the true difference were the smallest that matters (Gelman & Carlin 2014), before any adjustment, under the test the result was read with. It says nothing of an estimate that lies many standard errors beyond the margin: the exaggeration holds only if the truth is the margin itself."
+      },
+      "loss_only": false,
+      "units": null,
+      "fragile": [],
+      "notes": []
+     },
+     {
+      "design": "638bddf1-bd77-41d9-aadd-d50fd21e5767",
+      "member": "H1",
+      "part": "sealed",
+      "key": "638bddf1-bd77-41d9-aadd-d50fd21e5767/sealed/E1",
+      "item": "early minus usual",
+      "level": "confirmation",
+      "reasons": [
+       "Confirmed once on the sealed rows."
+      ],
+      "conditions": [
+       "Nobody said for sure when this was measured: surv2m, adlp, dzgroup, surv6m, dzclass, scoma, aps, prg2m, sps, hday, prg6m, adlsc, adls, ca, early_palliative, edu, temp, alb, bili, pafi, ph, hrt, num.co, crea, income, wblc, id, age, race, meanbp, sod, bun, resp, glucose, sex, dementia, urine, diabetes",
+       "An independent review sees it another way: It leaves all missing values untreated and records no decision for the documented substantial and non-random missingness. The table contains 1,634 missing education values, 1,649 missing physician 2-month estimates, 2,325 missing oxygen ratios, 3,372 missing albumin values, 4,500 missing glucose values, 4,352 missing blood-urea values, 4,862 missing urine values, 5,641 missing patient ADL values, and 2,867 missing surrogate ADL values; the library also rejects completely-random missingness for education. (no answer) [numbers not in the evidence: 1,634, 2, 2,325, 3,372, 4,500, 4,352, 4,862, 5,641, 2,867]",
+       "An independent review sees it another way: It does not resolve documented nonresponse categories. The source lists `missing` as a level for race and describes absent interviews as the reason for missing sfdm2; the library also identifies missing-word levels in income, race, dnr, and sfdm2. No step or explicit analysis decision preserves these as flagged missingness or justifies treating them as substantive categories. (no answer)"
+      ],
+      "decision": {
+       "key": "638bddf1-bd77-41d9-aadd-d50fd21e5767/sealed/E1",
+       "conclusion": "better_size_unclear",
+       "text": "Higher, but the size is unclear",
+       "interval": [
+        0.008126619530026052,
+        0.078781832802295
+       ],
+       "estimate": 0.04345050964682553,
+       "p": {
+        "better": 0.01594509132047429,
+        "worse": 1.0,
+        "beyond_margin": 1.0,
+        "beyond_margin_worse": 1.0,
+        "within_margin": 0.35844357002982835
+       },
+       "p_adjusted": {
+        "better": 0.01594509132047429,
+        "within_margin": 0.35844357002982835,
+        "beyond_margin_worse": 1.0,
+        "beyond_margin": 1.0,
+        "worse": 1.0
+       },
+       "alpha": 0.05,
+       "adjusted_by": "none",
+       "read_with": [],
+       "why_not_tested": null
+      },
+      "why_no_conclusion": null,
+      "sensitivity": {
+       "true_difference": 0.06,
+       "se": 0.018012553872132513,
+       "alpha": 0.05,
+       "power": 0.9145436085484218,
+       "type_s": 6.716359620118436e-08,
+       "exaggeration": 1.0512584336039377,
+       "df": 1808.0,
+       "note": "If the true difference were the smallest that matters (Gelman & Carlin 2014), before any adjustment, under the test the result was read with. It says nothing of an estimate that lies many standard errors beyond the margin: the exaggeration holds only if the truth is the margin itself."
+      },
+      "loss_only": false,
+      "units": null,
+      "fragile": [
+       "Other explanation 4: Practically equivalent"
+      ],
+      "notes": []
+     }
+    ],
+    "forks": [
+     {
+      "design": "638bddf1-bd77-41d9-aadd-d50fd21e5767",
+      "member": "H1",
+      "part": "sealed",
+      "fork": "unadjusted",
+      "name": "Before adjustment",
+      "kind": "run",
+      "key": "E1",
+      "item": "early minus usual",
+      "decision": {
+       "key": "E1",
+       "conclusion": "better_size_unclear",
+       "text": "Higher, but the size is unclear",
+       "interval": [
+        0.05881089451769422,
+        0.134384657814914
+       ],
+       "estimate": 0.09671091126719872,
+       "p": {
+        "better": 5.431127008718045e-07,
+        "worse": 1.0,
+        "beyond_margin": 0.05765836566498212,
+        "beyond_margin_worse": 1.0,
+        "within_margin": 1.0
+       },
+       "p_adjusted": {
+        "better": 5.431127008718045e-07,
+        "within_margin": 1.0,
+        "beyond_margin_worse": 1.0,
+        "beyond_margin": 0.05765836566498212,
+        "worse": 1.0
+       },
+       "alpha": 0.05,
+       "adjusted_by": "none",
+       "read_with": [],
+       "why_not_tested": null
+      },
+      "main": "better_size_unclear",
+      "main_text": "Higher, but the size is unclear",
+      "holds": null,
+      "posterior": null,
+      "why": "The same comparison with nothing held equal."
+     },
+     {
+      "design": "638bddf1-bd77-41d9-aadd-d50fd21e5767",
+      "member": "H1",
+      "part": "sealed",
+      "fork": "missing_handling_alternatives",
+      "name": "Missing values treated in other ways",
+      "kind": "same",
+      "key": null,
+      "item": null,
+      "decision": null,
+      "main": null,
+      "main_text": null,
+      "holds": null,
+      "posterior": null,
+      "why": "No value the plan reads was missing when it was locked: nothing to treat."
+     },
+     {
+      "design": "638bddf1-bd77-41d9-aadd-d50fd21e5767",
+      "member": "H1",
+      "part": "sealed",
+      "fork": "robust_standard_errors",
+      "name": "Without assuming an equal spread",
+      "kind": "run",
+      "key": "E1",
+      "item": "early minus usual",
+      "decision": {
+       "key": "E1",
+       "conclusion": "better_size_unclear",
+       "text": "Higher, but the size is unclear",
+       "interval": [
+        0.007932996353930771,
+        0.07897545597839027
+       ],
+       "estimate": 0.04345050964682553,
+       "p": {
+        "better": 0.016527522566449,
+        "worse": 1.0,
+        "beyond_margin": 1.0,
+        "beyond_margin_worse": 1.0,
+        "within_margin": 0.3610688633643761
+       },
+       "p_adjusted": {
+        "better": 0.016527522566449,
+        "within_margin": 0.3610688633643761,
+        "beyond_margin_worse": 1.0,
+        "beyond_margin": 1.0,
+        "worse": 1.0
+       },
+       "alpha": 0.05,
+       "adjusted_by": "none",
+       "read_with": [],
+       "why_not_tested": null
+      },
+      "main": "better_size_unclear",
+      "main_text": "Higher, but the size is unclear",
+      "holds": null,
+      "posterior": null,
+      "why": "Nothing checked: the change gives the same models on these rows."
+     },
+     {
+      "design": "638bddf1-bd77-41d9-aadd-d50fd21e5767",
+      "member": "H1",
+      "part": "sealed",
+      "fork": "rival:4",
+      "name": "Other explanation 4",
+      "kind": "run",
+      "key": "E1",
+      "item": "early minus usual",
+      "decision": {
+       "key": "E1",
+       "conclusion": "equivalent",
+       "text": "Practically equivalent",
+       "interval": [
+        -0.023400691973631718,
+        0.051032291406470115
+       ],
+       "estimate": 0.013727031402321177,
+       "p": {
+        "better": 0.46665812679736884,
+        "worse": 1.0,
+        "beyond_margin": 1.0,
+        "beyond_margin_worse": 1.0,
+        "within_margin": 0.015034784569352344
+       },
+       "p_adjusted": {
+        "better": 0.46665812679736884,
+        "within_margin": 0.015034784569352344,
+        "beyond_margin_worse": 1.0,
+        "beyond_margin": 1.0,
+        "worse": 1.0
+       },
+       "alpha": 0.05,
+       "adjusted_by": "none",
+       "read_with": [],
+       "why_not_tested": null
+      },
+      "main": "better_size_unclear",
+      "main_text": "Higher, but the size is unclear",
+      "holds": false,
+      "posterior": null,
+      "why": null
+     }
+    ],
+    "not_computed": [],
+    "results": {
+     "638bddf1-bd77-41d9-aadd-d50fd21e5767/development": "f9c77b1cc4918482eb15a0415ccbf84fb81f0d653442a6128695e1b62d98771d",
+     "638bddf1-bd77-41d9-aadd-d50fd21e5767/sealed": "75010d19c15247db32b4af8d92cdad40dc7a99bb9aedffed449766f8d29bb617"
+    },
+    "summary": "The results were read together, by the rules locked before: 2."
+   }
+  }
+ ],
+ "protocol": {
+  "analysis": {
+   "comparisons": 1,
+   "multiplicity": "none_needed",
+   "primary_metric": "risk_difference",
+   "rule": {
+    "groups": true,
+    "sesoi": 0.06,
+    "template": "comparison_min_effect_equivalence",
+    "text": "early is higher by a meaningful amount if the 95% interval of the difference lies wholly beyond 0.06 on the higher side; practically equivalent if it lies wholly within ±0.06; higher with unclear size if it excludes zero but not 0.06; lower if it lies wholly on the other side of zero and not wholly within ±0.06; otherwise inconclusive. The conditions are read in this order and the first that holds is the conclusion. The same interval answers a hypothesis about one side of this amount ('higher by less than 0.06') whatever that conclusion is: it holds if the whole interval lies short of 0.06 on the higher side, fails if it lies wholly beyond, and is open otherwise."
+   },
+   "test": "registered_method_ci"
+  },
+  "ceiling": {
+   "basis": "sealed_part",
+   "level": "confirmation",
+   "reasons": []
+  },
+  "choices": [],
+  "data": {
+   "clean_sha256": "7d83e97552c8db98591818182e38070d7710a986b701999091622aa272f51ab9",
+   "clean_version_id": "8b846f92-2889-467b-ae8d-5b04cc77a924",
+   "columns": [],
+   "data_version_id": "datasetversion-0b3a0ea542f196e9",
+   "handoff_schema_version": "1.3",
+   "outcome": "hospdead",
+   "outcome_kind": "binary",
+   "published": true,
+   "readiness": "confirmation",
+   "rows": 9105,
+   "workspace_id": "3821d1cb-41dd-43c4-a996-020737e5eeb5"
+  },
+  "decisions": {
+   "level": "confirmation"
+  },
+  "estimand": {
+   "claim": "associational",
+   "contrast": "early minus usual",
+   "exposure": "early (early_palliative == early) against usual (early_palliative == usual)",
+   "level": "confirmation",
+   "measure": "risk_difference",
+   "outcome": "hospdead",
+   "population": "The units of the file",
+   "summary": "The difference in the share of rows where hospdead is 1 between the two groups, standardized over age, sex, dzgroup (as if both groups had the population's distribution of them), with its 95% interval",
+   "unit": "one row, one unit: no two rows share id"
+  },
+  "forks": [
+   {
+    "change": "Repeat the main analysis with sps added to the adjustment.",
+    "check": {
+     "adjust_for": "sps"
+    },
+    "id": "rival:4",
+    "kept": true,
+    "name": "Other explanation 4",
+    "reason_off": null,
+    "source": "rival",
+    "why": "Tells the rival apart: Wards may select sicker patients for early care"
+   }
+  ],
+  "level": "confirmation",
+  "matrix": [],
+  "question": {
+   "object_id": "e124c00b-767e-4402-8cf8-f117f1507da3",
+   "question_type": "compare_groups",
+   "status": "committed",
+   "text": "early_palliative = early raises hospdead over early_palliative = usual.",
+   "version": 1
+  },
+  "question_type": "compare_groups",
+  "standard": "ed-1.2",
+  "validation": {
+   "scheme": "sealed_part",
+   "tuning": "none"
+  }
+ }
+}

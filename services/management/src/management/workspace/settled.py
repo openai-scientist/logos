@@ -17,6 +17,7 @@ from typing import Any
 from uuid import UUID
 
 from logos_data.review import Point, counts
+from logos_question.data_view import stated
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +29,7 @@ from management.workspace.evidence import (
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import as_of
+from management.workspace.statements import known
 
 #: the records that hold what was said and decided
 TURN, DECIDED, RESOLVED, METHOD = (
@@ -87,11 +89,14 @@ def _work(rows: Iterable[Any]) -> tuple[int, int]:
     return runs.work_since(own)[own[-1].seq] if own else (0, 0)
 
 
-def lines(rows: Iterable[Any], steps: Iterable[Mapping[str, Any]] = ()) -> list[str]:
+def lines(
+    rows: Iterable[Any], steps: Iterable[Mapping[str, Any]] = (), kind: str = ""
+) -> list[str]:
     """What the records of one Workspace settled, one line each in the order of the records: the
     person's own messages, their answers (the latest to each question, with what the critic found
     of it), what they turned down and why, what the assistant chose for them; then the steps of
-    the table handed on."""
+    the table handed on. ``kind``: of the Workspace, so the name of a record is whole and a tool
+    finds the words behind it (``statements.said_in``)."""
     rows = list(rows)
     began, _ = _work(rows)
     held: dict[Any, str] = {}  # by question, or by place for what answers none
@@ -101,7 +106,7 @@ def lines(rows: Iterable[Any], steps: Iterable[Mapping[str, Any]] = ()) -> list[
         p = row.payload or {}
         asked = _line(p.get("question"))
         key = asked.lower()
-        at = f"record {row.seq}: " + (f"({runs.EARLIER_DATA}) " if row.seq < began else "")
+        at = f"record:{kind}:{row.seq}: " + (f"({runs.EARLIER_DATA}) " if row.seq < began else "")
         if row.kind == TURN and p.get("role") == "assistant" and p.get("said"):
             held[n] = f'{at}the person wrote: "{_line(p["said"])}"'
         elif row.kind == DECIDED:
@@ -221,7 +226,7 @@ async def _upstream(
 async def _sections(
     db: AsyncSession, study_id: UUID, pins: list[tuple[str, str, int]]
 ) -> list[tuple[Workspace, list[str], int]]:
-    return [(w, lines(rows, steps), at) for w, rows, steps, at in
+    return [(w, lines(rows, steps, w.kind), at) for w, rows, steps, at in
             await _upstream(db, study_id, pins)]  # fmt: skip
 
 
@@ -233,10 +238,16 @@ async def _pins(db: AsyncSession, workspace: Workspace) -> list[tuple[str, str, 
     ]
 
 
-async def person_said(db: AsyncSession, workspace: Workspace) -> list[dict[str, Any]]:
-    """The person's own words (``said``) in the Workspaces before ``workspace``."""
-    found = await _upstream(db, workspace.project_id, await _pins(db, workspace))
-    return [{"workspace": w.kind, **x} for w, rows, *_ in found for x in said(rows)]
+async def person_said(
+    db: AsyncSession, workspace: Workspace, *, own: bool = False
+) -> list[dict[str, Any]]:
+    """The person's own words (``said``) in the Workspaces before ``workspace``; with ``own``, in
+    it too."""
+    found = [(w, rows) for w, rows, *_ in
+             await _upstream(db, workspace.project_id, await _pins(db, workspace))]  # fmt: skip
+    if own:
+        found.append((workspace, await _rows(db, workspace.id)))
+    return [{"workspace": w.kind, **x} for w, rows in found for x in said(rows)]
 
 
 async def _requests(db: AsyncSession, workspace: Workspace) -> list[str]:
@@ -259,26 +270,42 @@ def _written(sections: Iterable[tuple[str, list[str]]]) -> str:
     )
 
 
+async def _own(db: AsyncSession, workspace: Workspace) -> list[str]:
+    """The person's messages in this Workspace, by the name a tool takes (``statements.said_in``):
+    the words themselves are in the conversation."""
+    return [
+        f"record:{workspace.kind}:{r.seq}: {_line(r.payload['said'])[:80]}"
+        for r in await _rows(db, workspace.id)
+        if r.kind == TURN and r.payload.get("role") == "assistant" and r.payload.get("said")
+    ]
+
+
 async def note(db: AsyncSession, workspace: Workspace) -> str:
-    """What the assistant of ``workspace`` reads before each call; empty when nothing is pinned."""
+    """What the assistant of ``workspace`` reads before each call; empty when nothing is pinned
+    and nobody wrote here."""
     pins = await _pins(db, workspace)
     sections = [
         (f"In {w.name} ({w.kind}), before the handoff that now stands was approved", held)
         for w, held, _ in await _sections(db, workspace.project_id, pins)
     ]
     written = _written([*sections, ("Your requests", await _requests(db, workspace))])
-    return f"{OPENING}\n{written}" if written else ""
+    own = _written([("Their messages in this Workspace, by record", await _own(db, workspace))])
+    return "\n\n".join(x for x in (f"{OPENING}\n{written}" if written else "", own) if x)
 
 
 async def handed_on(db: AsyncSession, source: Workspace, items: list[dict[str, Any]]) -> list[dict]:
     """The same lines for the items of a link, with the review of each Workspace in one line
-    (``counts``), so whoever approves it reads what goes on with it."""
+    (``counts``), so whoever approves it reads what goes on with it. The source's end with what the
+    assistants read in the person's words, beside those words, for the person to correct."""
     pins = [(str(source.id), str(i["object_id"]), int(i["version"])) for i in items]
-    return [
-        {"workspace": w.name, "kind": w.kind, "lines": held, "review": review}
-        for w, held, at in await _sections(db, source.project_id, pins)
-        if (review := counts(await _points(db, w, at))) or held
-    ]
+    read = [f"the assistant's reading, yours to correct: {x}"
+            for x in stated(await known(db, source.project_id))]  # fmt: skip
+    out = []
+    for w, held, at in await _sections(db, source.project_id, pins):
+        held = held + (read if w.id == source.id else [])
+        if (review := counts(await _points(db, w, at))) or held:
+            out.append({"workspace": w.name, "kind": w.kind, "lines": held, "review": review})
+    return out
 
 
 async def _points(db: AsyncSession, workspace: Workspace, at: int) -> list[Point]:

@@ -236,7 +236,7 @@ def readings(
             add("power_at_size", "The interval crosses zero", power=power)
     kept = [f for f in forks if f.kept]
     if kept and comparison:
-        add("fragile", "The main result and the other analyses disagree", n=len(kept))
+        add("checks", "The main result and the other analyses disagree", n=len(kept))
     open_rivals = [r for r in rivals if not r.testable]
     if open_rivals:
         n = len(open_rivals)

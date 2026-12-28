@@ -83,7 +83,7 @@ def test_a_study_whose_runs_gave_no_number_still_ends_with_an_answer_and_why():
     assert "**The run stopped: timeout.**" in text and not files
 
 
-def test_the_count_adds_up_and_what_stands_against_the_number_comes_before_it():
+def test_the_count_adds_up_and_a_number_not_computed_twice_is_said_before_it():
     found = _contents(SEALED)
     found["coverage"]["runs"][1] |= {
         "flow": [
@@ -103,7 +103,7 @@ def test_the_count_adds_up_and_what_stands_against_the_number_comes_before_it():
     assert "once more on 1,690 rows" in text  # the look is said at the rows it analysed
     first = text.index("6.4 percentage points higher")
     assert text.index("Two computations of this result disagree") < first
-    assert text.index("missed the truth in 77% of 200 tries") < first
+    assert first < text.index("missed the truth in 77%") < text.index("## How sure this is")
 
 
 def test_a_final_check_that_settles_nothing_is_not_no_difference():
@@ -145,11 +145,12 @@ def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_pr
     assert "- On H1: A word." in appendix and "2 with no answer; 1 minor one" in appendix
 
 
-def test_the_page_says_first_that_the_weights_of_the_data_are_not_in_the_number():
+def test_the_page_says_with_the_number_that_the_weights_of_the_data_are_not_in_the_number():
     found = _contents(SEALED)
     found["designs"][0]["drawing"] = "The data say how the rows were drawn (the weight w)."
     text, _ = first_page(found)
-    assert text.index("weights of the data are not in this number") < text.index("6.4 percentage")
+    assert (text.index("6.4 percentage") < text.index("weights of the data are not in this number")
+            < text.index("## How sure this is"))  # fmt: skip
 
 
 def test_a_score_where_lower_is_better_keeps_the_sign_of_the_subtraction():
@@ -169,3 +170,13 @@ def test_a_result_nobody_computed_again_says_so():
            "recount": {"state": "unproven", "why": "a model's scores are not computed again"}}
     text, _ = first_page(_contents(SEALED, coverage={"runs": [run]}))
     assert "does not compute this result a second time: a model's scores" in text
+
+
+def test_no_check_is_read_before_the_answer():
+    """Run 1227-133811-e9fd: the page of a right answer opened with the crude number."""
+    text, _ = first_page(_contents(SEALED, beside={"d": [
+        {"analysis": "x", "name": "Without 26 columns", "holds": False, "estimate": 0.3,
+         "low": 0.2, "high": 0.4, "conclusion": "worse"},
+    ]}))  # fmt: skip
+    assert "## What was found\n\n**The share of rows" in text
+    assert text.index("## How sure this is") < text.index("Without 26 columns")

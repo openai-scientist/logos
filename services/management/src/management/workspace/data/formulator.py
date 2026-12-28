@@ -96,14 +96,14 @@ def left_out(unread: Iterable[str]) -> str | None:
     names = ", ".join(sorted(set(unread)))
     return (
         "Left out until somebody says whether they hold personal data (the dataset's "
-        f"personal-columns setting, or the assistant of a data Workspace): {names}."
+        f"personal-columns setting): {names}."
     ) if names else None  # fmt: skip
 
 
 #: what an answer says when no column of any table may be sent
 NOTHING_TO_READ = (
     "No column could be sent: each holds personal data, or nobody has said yet whether it "
-    "does. Say it on the dataset, or let the assistant of its data Workspace read their names."
+    "does. Say it on the dataset's page."
 )
 
 

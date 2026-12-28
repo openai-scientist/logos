@@ -1,7 +1,11 @@
 """Design phase progress exposed by the Workspace API."""
 
+import json
+from pathlib import Path
 from uuid import UUID
 
+import numpy as np
+import pandas as pd
 import pytest
 from agents.testing import assistant_message, function_call
 from logos_data.objects import PhaseEntered
@@ -10,7 +14,7 @@ from logos_design.critique import PROMISE, checklist, resolve
 from logos_design.lifecycle import lock_hash
 
 from management.workspace import objects, turns
-from management.workspace.design import decision, initiative, service
+from management.workspace.design import aggregates, decision, initiative, service
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import CORE, append_record, study_reads, study_writes
 from tests.integration.workspace.helpers import (
@@ -22,8 +26,10 @@ from tests.integration.workspace.helpers import (
 )
 from tests.integration.workspace.test_workspace_prepare import _approve, _finished, _say
 
+ONLY_BESIDE = Path(__file__).parents[2] / "fixtures" / "real_runs" / "severity_only_beside.json"
 
-async def _draft(harness, s, ws, **question):
+
+async def _draft(harness, s, ws, data=None, decisions=None, **question):
     workspace_id = UUID(ws["id"])
     user_id = UUID(s.session["user"]["id"])
     async with study_writes(harness.app.state, workspace_id) as db:
@@ -46,14 +52,16 @@ async def _draft(harness, s, ws, **question):
                     "data_version_id": "dv", "clean_version_id": "cv", "clean_sha256": "0" * 64,
                     "rows": 800, "outcome": "y", "outcome_kind": "binary", "positive_class": "yes",
                     "columns": [{"name": "income"}, {"name": "y", "role": "outcome"}],
-                    "readiness": "exploration", "published": True,
+                    "readiness": "exploration", "published": True, **(data or {}),
                 },
             },
         )  # fmt: skip
+        if decisions is False:  # nobody chose anything yet
+            return made.object_id
         await append_record(
             db, workspace_id, kind="design.decided", object_id=made.object_id,
             object_kind=service.KIND, actor_kind="user", actor_user_id=user_id,
-            payload={"decisions": {
+            payload={"decisions": decisions or {
                 "level": "exploration", "primary_metric": "average_precision", "outcome": "y",
                 "arms": ["imbalance:none", "imbalance:class_weight"], "sesoi": 0.02,
                 "sesoi_basis": "practical", "sesoi_source": "A two-point gain changes the choice.",
@@ -93,6 +101,67 @@ async def test_decision_shows_impact_then_writes_after_approval(harness):
     assert made.accepted == ["population"] and "primary_metric" in made.alone
     assert made.decisions.population == "Eligible adults"
     assert _finished(after)["approve_design"]["status"] == "ran"
+
+
+async def test_a_decision_says_back_what_only_a_side_comparison_holds(harness, monkeypatch):
+    """Run 1227-111646-1bcd: sps was named by a side comparison alone, and the reply said that
+    nothing was left out."""
+    (kept,) = json.loads(ONLY_BESIDE.read_text(encoding="utf-8"))["records"]
+    decisions = kept["payload"]["decisions"]
+    checks = decisions.pop("rival_checks")
+    rng, early = np.random.default_rng(1), np.arange(400) % 2 == 0
+    rows = pd.DataFrame({
+        "hospdead": rng.integers(0, 2, 400), "sps": rng.normal(25, 8, 400) + 8 * early,
+        "early_palliative": np.where(early, "early", "usual"), "age": rng.normal(60, 10, 400),
+        "sex": rng.choice(["f", "m"], 400), "dzgroup": rng.choice(["a", "b"], 400),
+    })  # fmt: skip
+
+    class Jobs:
+        async def run(self, app_state, workspace_id, work, actor):
+            return work(None)
+
+    monkeypatch.setattr("management.workspace.data.jobs.jobs_of", lambda app_state: Jobs())
+    monkeypatch.setattr(
+        aggregates, "compute", lambda _, p, others: aggregates._compute(rows, rows, p)
+    )
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(
+            harness, s, ws, decisions=decisions, question_type="compare_groups",
+            data={"rows": 400, "outcome": "hospdead", "positive_class": "1",
+                  "readiness": "confirmation", "columns": [{"name": c} for c in rows]},
+        )  # fmt: skip
+        session = await agent_session(client, s, ws["id"])
+        await _in_decision(harness, s, ws)
+        await _say(harness, client, s, ws, session, function_call("design_decide", {
+            "design_id": design, "why_text": "Severity may explain it.", "refs": [],
+            "fields": [{"field": "rival_checks", "value_json": json.dumps(checks)}],
+        }, call_id="beside"))  # fmt: skip
+        ran = _finished(await records(harness, ws["id"]))["beside"]
+    assert ran["status"] == "ran", ran
+    said = json.loads(json.loads(ran["sent_text"])["design"])
+    assert said["held_equal"] == ["age", "sex", "dzgroup"] and said["only_beside"] == ["sps"]
+    assert "Only beside the main comparison: sps" in said["what_that_means"]
+    most = said["most_unlike"][0]
+    assert (most["column"], most["held"], most["timing"]) == ("sps", "beside", "open")
+
+
+async def test_a_statement_can_be_written_before_any_other_decision(harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws, decisions=False)
+        session = await agent_session(client, s, ws["id"])
+        await _say(harness, client, s, ws, session, function_call("design_decide", {
+            "design_id": design, "why_text": "", "refs": [],
+            "fields": [{"field": "statement", "value_json": '"We will compare two methods."'}],
+        }, call_id="words"))  # fmt: skip
+        ran = _finished(await records(harness, ws["id"]))["words"]
+    assert ran["status"] == "ran", ran
+    assert "statement" in ran["sent_text"]
 
 
 async def _in_decision(harness, s, ws):

@@ -471,7 +471,7 @@ exploration = "These rows were looked at or will be: any result is a lead to tes
 not_estimated = "Power was not estimated: an inconclusive result is read as 'not detected with these data', never as 'no difference'."
 power_at_size = "Power at the smallest difference is {power}: an inconclusive result is read as 'not detected with these data', never as 'no difference'."
 power_pending = "Power is known after the dry run: until then an inconclusive result may not be read as 'no difference'."
-fragile = "If the main result holds but one of the {n} other analyses reaches another conclusion, the result is reported as fragile, with both."
+checks = "If the main result holds but one of the {n} other analyses reaches another conclusion, the report shows both."
 rivals_open = "The claim names the {n} {rivals} this table cannot tell apart; it does not rule them out."
 falsified = "The hypothesis stage named the result that would refute it: {falsification}"
 missing_limit = "{limit}"
@@ -517,8 +517,9 @@ limit_mnar = "Values are missing for a reason linked to the missing value itself
 # --- balance of the two groups (Austin 2009) --------------------------------------------------------
 
 [balance.text]
-pending = "The balance of each adjusted column is read on the data host before the plan is complete."
-read = "How unlike the two groups are on each column held equal, the most unlike first. Where few rows of one group are like rows of the other, the answer comes from the method's assumptions and not from rows that can be compared."
+pending = "How unlike the two groups are is read on the data host before the plan is complete."
+drawn = "How unlike the two groups are on each column read here, the most unlike first. A draw made the groups: differences on what was set before it come from chance."
+read = "How unlike the two groups are on each column read here, the most unlike first. Only a column answered as set before the groups shows how they differed at the start. Where the time is not settled, the difference may come from what the groups did. Where few rows of one group are like rows of the other, the answer comes from the method's assumptions and not from rows that can be compared."
 
 # --- unmeasured confounding (VanderWeele & Ding 2017) -----------------------------------------------
 

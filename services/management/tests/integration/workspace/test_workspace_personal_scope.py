@@ -7,18 +7,22 @@ import asyncio
 import base64
 import io
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import httpx
 import pandas as pd
+import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
-from logos_agent import Role
+from logos_agent import Refused, Role
 from logos_dataset.dictionary import add_document
 from logos_dataset.runs import add_run
 from sqlalchemy import select
 
-from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.models import Dataset, DatasetClassification, DatasetVersion
 from management.datasets.personal_columns import (
+    HOLDS_PERSONAL_DATA,
     NOT_SENT_AGAIN,
     personal_of,
     stored_overrides,
@@ -27,8 +31,9 @@ from management.explore import explanations
 from management.workspace import objects
 from management.workspace.data import critic as critic_module
 from management.workspace.data import formulator, reading, service
-from management.workspace.data.jobs import jobs_of
-from management.workspace.exposure import OPEN, READ_THE_NAMES, STRICT, UNREAD, scope_of
+from management.workspace.data.jobs import jobs_of, rows_at
+from management.workspace.design import critic as design_critic
+from management.workspace.exposure import OPEN, STRICT, UNREAD, scope_of
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, object_id
 from tests.helpers.harness import Harness
@@ -43,6 +48,7 @@ from tests.integration.workspace.helpers import (
     study,
     turn,
     verify,
+    workspace,
 )
 from tests.integration.workspace.test_project_explore import (
     REPLY,
@@ -58,6 +64,7 @@ from tests.integration.workspace.test_workspace_prepare import _prepared, _recei
 
 ACTOR = Actor("agent", None, "assistant:test")
 NAMED = ["full_name", "patient_code"]
+REAL_RUNS = Path(__file__).parents[2] / "fixtures/real_runs"
 MARK = "zq"  # in every planted value, and in nothing else
 
 
@@ -97,8 +104,25 @@ async def _classified(client, s) -> dict:
     return {c["column"]: (c["personal"], c["source"]) for c in held}
 
 
-def _name(call_id: str, *personal: str):
-    return function_call("data_describe_columns", {"personal": list(personal)}, call_id=call_id)
+def _names(*personal: str) -> list:
+    """The reading of the names, by the assistant's model before the first turn on the data."""
+    named = function_call("name_personal_columns", {"personal": list(personal)}, call_id="names")
+    return [[named], [assistant_message("Named.")]]
+
+
+async def _confidential(harness: Harness) -> None:
+    async with harness.app.state.session_factory() as db:
+        dataset = await db.scalar(select(Dataset))
+        db.add(
+            DatasetClassification(
+                dataset_id=dataset.id,
+                project_id=dataset.project_id,
+                level="confidential",
+                reason="t",
+                created_by_user_id=dataset.created_by_user_id,
+            )
+        )
+        await db.commit()
 
 
 def _read(call_id: str):
@@ -123,9 +147,9 @@ async def test_no_value_is_sent_before_the_names_are_read_and_none_of_theirs_aft
         note = await _work(harness, ws, lambda r: add_document(r, "notes.txt", said, "upload"))
         assert await _scope(harness, ws["id"]) == UNREAD
         sess = await agent_session(client, s, ws["id"])
-        await _say(harness, client, s, ws, sess, _read("c1"), _overview("o1"), _name("n1", *NAMED),
-                   _read("c2"), _overview("o2"), _overview("o3", "contents"),
-                   function_call("data_eda", {}, call_id="e1"),
+        s.model.extend(_names(*NAMED))
+        await _say(harness, client, s, ws, sess, _read("c2"), _overview("o2"),
+                   _overview("o3", "contents"), function_call("data_eda", {}, call_id="e1"),
                    function_call("data_findings", {}, call_id="f1"),
                    function_call("study_record", {}, call_id="r1"))  # fmt: skip
         found = json.loads(_received(s, "f1"))["findings"]
@@ -164,9 +188,7 @@ async def test_no_value_is_sent_before_the_names_are_read_and_none_of_theirs_aft
 
     contents = next(a for a in page["overview"]["analyses"] if a["key"] == "contents")
     assert {"full_name", "age"} <= {r["column"] for r in contents["rows"]}
-    unread, read = json.loads(_received(s, "c1")), json.loads(_received(s, "c2"))
-    assert unread["first"] == READ_THE_NAMES and "hanoi" not in json.dumps(unread)
-    assert "levels" not in unread["columns"]["age"] and "hanoi" not in _received(s, "o1")
+    read = json.loads(_received(s, "c2"))
     shown = {c["name"]: c for c in read["columns"]}
     assert shown["city"]["levels"][0]["value"] in ("hanoi", "hue", "danang")  # the rest is shown
     assert "income" in read["sample"][0] and "full_name" not in read["sample"][0]
@@ -181,18 +203,109 @@ async def test_no_value_is_sent_before_the_names_are_read_and_none_of_theirs_aft
     assert not [r for r in rows if MARK in str((r.payload or {}).get("sent_text", "")).lower()]
 
 
+async def test_the_first_workspace_that_needs_the_data_has_the_names_read_once(harness: Harness):
+    """The columns of run 1227-133811: the reviewer of Data had named all 50, nobody was told, and
+    each computation of Design was refused. One reader is asked for them, whoever needs them
+    first, and what it hides is said: here it answers as wrongly as the record."""
+    kept = json.loads((REAL_RUNS / "all_columns_hidden.json").read_text("utf-8"))["records"]
+    columns = [r["payload"]["data"]["name"] for r in kept if r["object_kind"] == "data.column"]
+    (named,) = [r["payload"]["columns"] for r in kept if r["kind"] == "personal.named"]
+    (wanted,) = [r["payload"]["arguments"]["columns"] for r in kept if r["kind"] == "tool.started"]
+    frame = pd.read_csv(io.BytesIO(table()))
+    for n, column in enumerate(c for c in columns if c not in frame):
+        frame[column] = [(i * 7 + n) % 5 for i in range(len(frame))]
+    content = frame.to_csv(index=False).encode()
+    async with harness.client() as client:
+        s, ws, _ = await _prepared(harness, client, content=content, personal=None)
+        version = await _work(harness, ws, lambda r: service.latest(r).id)
+
+        async def rows():  # what design_compute asks Data for
+            return await rows_at(harness.app.state, UUID(ws["id"]), version, wanted, 1, ACTOR)
+
+        with pytest.raises(Refused, match="not yet read"):
+            await rows()
+        design = await workspace(client, s, kind="design", name="Design")
+        sess = await agent_session(client, s, design["id"])
+        s.model.extend([*_names(*named), [assistant_message("Hello.")]])
+        await turn(harness, client, s, design["id"], sess["id"])
+        told = str(s.model.calls[-1].system_instructions) + str(s.model.calls[-1].input)
+        assert f"50 of {len(frame.columns)} columns are hidden" in told and "can change it" in told
+        # they change it on the dataset's page, and the computation has its rows
+        await _named(client, s, **dict.fromkeys(set(named) - {"id"}, False))
+        assert await _scope(harness, ws["id"]) == OPEN
+        read = pd.read_parquet(io.BytesIO((await rows())["table"]))
+        s.model.extend([[assistant_message("Again.")]])  # read once: the next turn asks nothing
+        await turn(harness, client, s, design["id"], sess["id"])
+    assert set(wanted) <= set(read)
+    assert sum(HOLDS_PERSONAL_DATA in str(c.system_instructions) for c in s.model.calls) == 2
+
+
+async def test_names_that_could_not_be_read_are_said_with_what_stays_hidden(harness: Harness):
+    async with harness.client() as client:
+        s, ws, _ = await _prepared(harness, client, content=people(), personal=None)
+        sess = await agent_session(client, s, ws["id"])
+        s.model.extend([[assistant_message("I cannot say.")]] * 2)
+        await _say(harness, client, s, ws, sess, _read("c1"), _overview("o1"))
+        assert await _scope(harness, ws["id"]) == UNREAD
+    told = str(s.model.calls[-1].system_instructions) + str(s.model.calls[-1].input)
+    assert "could not be read" in told and "patient_code" in told
+    unread = json.loads(_received(s, "c1"))
+    assert "levels" not in unread["columns"]["age"] and "hanoi" not in _sent(s.model)
+    assert MARK not in _sent(s.model).lower()
+
+
+async def test_the_reviewer_of_a_plan_gets_no_count_or_value_of_guarded_rows(
+    harness: Harness, monkeypatch
+):
+    """A group of two rows and the values a step maps are the rows themselves."""
+    async with harness.client() as client:
+        s, ws, _ = await _prepared(harness, client)
+        step = await add_step(
+            harness, client, s, ws, kind="to_missing", columns=["city"],
+            params={"values": ["hue"], "reason": "not_applicable"}, reason="a test entry",
+        )  # fmt: skip
+        assert step.status_code == 201, step.text
+        counted = {"n_a": 2, "n_b": 400, "balance": [{"column": "age", "mean_a": 77.5}],
+                   "outcome_spread": {"median": 3, "highest": 9}}  # fmt: skip
+
+        async def designs(*_):
+            return [SimpleNamespace(object_id="d", aggregates={"k": counted})]
+
+        monkeypatch.setattr(design_critic.service, "designs_of", designs)
+        monkeypatch.setattr(design_critic, "key_of", lambda _p: "k")
+        protocol = SimpleNamespace(
+            data=SimpleNamespace(workspace_id=ws["id"], published_revision=None, outcome="y"),
+            decisions=SimpleNamespace(outcome=None),
+        )
+
+        async def read():
+            async with harness.app.state.session_factory() as db:
+                own = await db.get(Workspace, UUID(ws["id"]))
+                return await design_critic.rests_on(db, own, "d", protocol)
+
+        shown = await read()
+        await _confidential(harness)
+        guarded = await read()
+    assert shown["groups"]["n_a"] == 2 and shown["outcome"]["highest"] == 9
+    assert "hue" in json.dumps(shown["cleaning"])
+    assert guarded["groups"] == {} and guarded["outcome"] == {}
+    (kept,) = guarded["cleaning"]
+    assert kept["columns"] == ["city"] and "params" not in kept
+
+
 async def test_the_card_of_the_handoff_confirms_adds_and_clears(harness: Harness):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client, content=people(), personal=None)
         await at_phase(harness, ws["id"], "handoff")
         sess = await agent_session(client, s, ws["id"])
+        s.model.extend(_names("full_name", "age"))
         early, ask = (function_call("data_request_handoff", {"summary": "Checked."}, call_id=i)
                       for i in ("early", "h"))  # fmt: skip
         await _say(harness, client, s, ws, sess, early)
         # it would be refused after their yes: told to the assistant, with no card
         assert "not verified" in _received(s, "early")
         await verify(harness, client, s, base)
-        s.model.extend([[_name("n1", "full_name", "age")], [ask], [assistant_message("done")]])
+        s.model.extend([[ask], [assistant_message("done")]])
         await turn(harness, client, s, ws["id"], sess["id"])
         assert (await _classified(client, s))["age"] == (True, "detected")
         rows = await records(harness, ws["id"])
@@ -224,10 +337,9 @@ async def test_the_card_of_the_handoff_confirms_adds_and_clears(harness: Harness
             said = await stored_overrides(db, (await db.scalar(select(Dataset))).id)
         assert said["age"] is False and "city" not in said  # not named is no decision
         assert now["full_name"] == (True, "confirmed") and now["city"] == (False, "detected")
-        # one forgotten by both is named later, and the assistant clears none a person confirmed
-        await _say(harness, client, s, ws, sess, _name("n2", "city", "age"), _read("c3"))
-        later = await _classified(client, s)
-        assert later["city"] == (True, "detected") and later["age"] == (False, "confirmed")
+        # one forgotten by both is named later by a person, and no value of it is shown from then
+        await _named(client, s, city=True)
+        await _say(harness, client, s, ws, sess, _read("c3"))
     last = {c["name"]: c for c in json.loads(_received(s, "c3"))["columns"]}
     assert last["city"].get("personal") and "levels" not in last["city"] and "levels" in last["age"]
 
@@ -237,28 +349,13 @@ async def test_the_level_the_person_chose_is_stronger_and_tells_only_how_far(har
     says how far its furthest value lies, not the value nor its row."""
     async with harness.client() as client:
         s, ws, _ = await _prepared(harness, client, content=people(), personal=None)
-        async with harness.app.state.session_factory() as db:
-            from management.datasets.models import DatasetClassification
-
-            dataset = await db.scalar(select(Dataset))
-            db.add(
-                DatasetClassification(
-                    dataset_id=dataset.id,
-                    project_id=dataset.project_id,
-                    level="confidential",
-                    reason="t",
-                    created_by_user_id=dataset.created_by_user_id,
-                )
-            )
-            await db.commit()
+        await _confidential(harness)
         sess = await agent_session(client, s, ws["id"])
-        await _say(harness, client, s, ws, sess, _read("c1"), _name("n1", *NAMED, "age"),
-                   _read("c2"))  # fmt: skip
+        s.model.extend(_names(*NAMED, "age"))
+        await _say(harness, client, s, ws, sess, _read("c2"))
         assert await _scope(harness, ws["id"]) == STRICT
         whole = await _work(harness, ws, lambda r: service.columns_view(r, 0, 0))
-    before, after = (json.loads(_received(s, i))["columns"] for i in ("c1", "c2"))
-    key = "middle_halves_from_median"
-    assert before["income"][key] == after["income"][key]  # that a value is far is no value
+    after, key = json.loads(_received(s, "c2"))["columns"], "middle_halves_from_median"
     income = next(c for c in whole["columns"] if c["name"] == "income")
     assert after["income"][key] == max(map(abs, income[key].values())) > 1000
     assert key not in after["age"] and key not in after["y"] and key not in after["full_name"]
@@ -283,13 +380,13 @@ async def test_a_question_to_the_explorer_leaves_out_what_nobody_read(
         harness.app.state.settings.explorer_url = "http://explorer"
         harness.app.state.explorer_transport = httpx.MockTransport(explorer)
         ask = {"question": "How much do people earn?"}
+        s.model.extend([[assistant_message("I cannot say.")]] * 2)
         none = await client.post(f"{base}/ask", json=ask, headers=s.headers)
         assert none.status_code == 200 and not sent, none.text
         assert (
             none.json()["data"]["status"] == "error" and "income" in none.json()["data"]["message"]
         )
-        sess = await agent_session(client, s, ws["id"])
-        await _say(harness, client, s, ws, sess, _name("n1", *NAMED))
+        s.model.extend(_names(*NAMED))
         asked = await client.post(f"{base}/ask", json=ask, headers=s.headers)
         assert asked.status_code == 200, asked.text
     (request,) = sent
@@ -297,7 +394,7 @@ async def test_a_question_to_the_explorer_leaves_out_what_nobody_read(
     assert "age" in read and MARK not in (json.dumps(request) + read.to_csv()).lower()
 
 
-async def test_a_yes_on_the_card_reads_the_names_and_the_version_hides_what_was_made_of_them(
+async def test_a_yes_on_the_card_confirms_the_names_and_the_version_hides_what_was_made_of_them(
     harness: Harness,
 ):
     async with harness.client() as client:
@@ -312,12 +409,13 @@ async def test_a_yes_on_the_card_reads_the_names_and_the_version_hides_what_was_
         await at_phase(harness, ws["id"], "handoff")
         sess = await agent_session(client, s, ws["id"])
         ask = function_call("data_request_handoff", {"summary": "Checked."}, call_id="h")
-        s.model.extend([[ask], [assistant_message("done")]])
+        s.model.extend([*_names(*NAMED), [ask], [assistant_message("done")]])
         await turn(harness, client, s, ws["id"], sess["id"])
         (asked,) = [r.payload for r in await records(harness, ws["id"])
                     if r.kind == "approval.requested"]  # fmt: skip
-        assert {"full_name", "age"} <= set(asked["preview"]["unread"])
-        yes = {"call_id": "h", "approve": True, "personal": ["contact", *NAMED]}
+        listed = asked["preview"]["personal"]
+        assert {"contact", *NAMED} < set(listed)  # and the flag the step made of one of them
+        yes = {"call_id": "h", "approve": True, "personal": listed}
         decided = await client.post(
             f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
             json={"decisions": [yes]}, headers=s.headers,
@@ -325,7 +423,7 @@ async def test_a_yes_on_the_card_reads_the_names_and_the_version_hides_what_was_
         assert decided.status_code == 202, decided.text
         await settle(harness)
         now = await _classified(client, s)
-        assert now["full_name"] == (True, "confirmed") and now["age"] == (False, "confirmed")
+        assert now["full_name"] == (True, "confirmed") and now["age"] == (False, "detected")
         async with harness.app.state.session_factory() as db:
             version = await db.scalar(
                 select(DatasetVersion).where(DatasetVersion.kind == "published")
@@ -356,6 +454,7 @@ async def test_project_explore_leaves_out_what_nobody_read_and_says_so(
         s = await study(harness, client)
         version = await _upload(client, s, read=False)
         session = await _session(client, s, [version])
+        s.model.extend([[assistant_message("I cannot say.")]] * 2)
         none = (await _ask(client, s, session, "jobs?")).json()["data"]
         assert none["status"] == "error" and not sent
         assert "personal-columns setting" in none["message"] and "job" in none["message"]
@@ -368,6 +467,26 @@ async def test_project_explore_leaves_out_what_nobody_read_and_says_so(
         await asyncio.gather(*explanations.running.values(), return_exceptions=True)
     assert some["status"] == "ok" and list(_frame(sent[0]).columns) == ["job"]
     assert "age" in some["message"] and " y" not in some["message"].split(":")[-1]
+
+
+async def test_project_explore_has_the_names_read_before_any_workspace_is_open(
+    harness: Harness, monkeypatch
+):
+    monkeypatch.setattr(formulator, "model", _explorer_model)
+    sent: list[dict] = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        session = await _session(client, s, [await _upload(client, s, read=False)])
+        s.model.extend(_names("job"))
+        first = (await _ask(client, s, session, "ages?")).json()["data"]
+        await _ask(client, s, session, "and now?")  # read once
+        await asyncio.gather(*explanations.running.values(), return_exceptions=True)
+        now = await _classified(client, s)
+    assert first["status"] == "ok", first
+    assert "age" in _frame(sent[0]) and "job" not in _frame(sent[0])
+    assert first["tables"][0]["hidden_columns"] == ["job"]  # the person sees what is left out
+    assert now["job"] == (True, "detected") and len(s.model.calls) == 2
 
 
 async def _named(client, s, url=None, **personal: bool):

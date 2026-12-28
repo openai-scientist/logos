@@ -293,7 +293,7 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
     }:
         items.append(
             _item(
-                "Verify the table as it is: the independent critic then reads it while you explore",
+                "Verify the table as it is",
                 "data_verify",
             )
         )

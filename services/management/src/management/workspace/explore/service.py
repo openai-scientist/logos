@@ -286,7 +286,7 @@ async def ask(
 ) -> StudyRecord:
     """Answer ``question`` and keep the answer as a cell of the Workspace. ``missing_values`` and
     ``keep_values``: values of a column the code must treat as missing, or keep."""
-    from management.workspace.data import formulator
+    from management.workspace.data import formulator, names
 
     ensure_explore(workspace)
     settings = app_state.settings
@@ -304,6 +304,9 @@ async def ask(
     handed = (handoff.payload or {}).get("data") or {}
     contract = handed.get("research_contract") or {}
     version, table = await version_table(db, app_state, workspace, handed)
+    await names.read(
+        app_state, workspace.project_id, user_id, workspace=workspace, versions=[version.id]
+    )
     table, frame, part = await readable(db, app_state, workspace, version, contract, table)
     personal = await personal_of(db, workspace.project_id, [version])
     units = rules.units(contract)

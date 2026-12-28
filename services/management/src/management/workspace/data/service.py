@@ -17,6 +17,7 @@ from typing import Any
 from uuid import UUID
 
 from logos_agent.disclosure import FURTHEST
+from logos_data import statements
 from logos_data.harmonise import numbers_of
 from logos_data.masks import dates_of
 from logos_data.objects import (
@@ -209,8 +210,7 @@ def _exchanged(cells: Any) -> Any:
 #: how a withheld column comes to be shown, for whoever a tool turns away from one
 CLEARED = (
     "A person clears one that holds none in the dataset's personal-columns setting, where names "
-    "nobody has read are settled too; the assistant of the data Workspace also reads the names "
-    "(data_describe_columns)"
+    "nobody has read are settled too"
 )
 
 
@@ -1303,7 +1303,7 @@ def outcome(
         if unknown:
             raise CleaningError(f"not a column the chart shows: {', '.join(unknown)}")
     # a column known only after the outcome raises no question to hand on
-    forbidden = frozenset(c for c, a in handoff_core.answers(work).items() if not a.known_before)
+    forbidden = frozenset(handoff_core.forbidden(work))
     view = eda_core.outcome_view(
         prof,
         gate,
@@ -1355,18 +1355,22 @@ def timing_questions(record: WorkspaceRecord) -> list[dict[str, Any]]:
     ]
 
 
-def answer_timing(
-    record: WorkspaceRecord,
-    column: str,
-    known_before: bool,
-    reason: str,
-    by: str,
-    sure: bool = True,
-) -> dict[str, Any]:
-    answer, constraint = handoff_core.answer_timing(
-        cleaning(record), column, known_before, reason, by, sure
-    )
-    return {"answer": dump(answer), "constraint": dump(constraint)}
+def ask_timing(record: WorkspaceRecord, columns: list[str]) -> None:
+    """Refused for a column nothing can be said of (``handoff.ask_timing``)."""
+    for column in columns:
+        handoff_core.ask_timing(cleaning(record), column)
+
+
+def timing_answer(record: WorkspaceRecord, column: str) -> dict[str, Any]:
+    """What stands of one column's time, and the rule it hands on, if any."""
+    work = cleaning(record)
+    [asked] = [q for q in handoff_core.timing_questions(work) if q["column"] == column]
+    rules = [c for c in handoff_core.constraints(work)
+             if (c["kind"], c["columns"]) == ("forbidden_column", [column])]  # fmt: skip
+    return {
+        "answer": asked["answer"] and {"column": column, **asked["answer"]},
+        "constraint": rules[0] if rules else None,
+    }
 
 
 def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
@@ -1473,7 +1477,12 @@ def progress(
         record.derived(
             "progress",
             lambda: record.read(lambda: _progress(record, critique)),
-            key=(published, json.dumps(critique, sort_keys=True, default=str)),
+            # what is known of the columns is said in any Workspace: it moves with no line here
+            key=(
+                published,
+                json.dumps(critique, sort_keys=True, default=str),
+                str(statements.timing(statements.known_of(record))),
+            ),
         )
     )
 

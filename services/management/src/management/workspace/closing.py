@@ -17,7 +17,7 @@ from logos_design.standard import number
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.workspace import research
+from management.workspace import kinds, research
 from management.workspace.drawn import one_level
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.opened import NOT_READ_HERE
@@ -247,4 +247,12 @@ async def page(app_state, db: AsyncSession, workspace: Workspace, run: Run, acto
     )
     if run.end_seq is not None:
         query = query.where(StudyRecord.seq < run.end_seq)
-    return build(run.item(), made, list(await db.scalars(query.order_by(StudyRecord.seq))))
+    out = build(run.item(), made, list(await db.scalars(query.order_by(StudyRecord.seq))))
+    # a study may end where no review was due: the review of the step it ended at, said here
+    review = kinds.kind_of(workspace.kind).review
+    found = await review.report(db, workspace) if review is not None else None
+    if (found or {}).get("state") != "done":
+        name = research.NAMES.get(workspace.kind, workspace.kind)
+        since = " as it is now" if found and found["state"] == "stale" else ""
+        out["not_done"].append(f"{name}: not reviewed independently{since}")
+    return out

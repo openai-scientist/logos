@@ -18,14 +18,14 @@ from logos_design.critique import CHANGED_AFTER
 from logos_design.model import Protocol
 
 #: columns the main number does not read
-_NOT_READ = ("excluded", "unused")
+NOT_READ = ("excluded", "unused")
 
 
 def main_part(p: Protocol) -> dict[str, Any]:
     """What makes the main number, by the words a reader knows each part by."""
     body = p.model_dump(mode="json")
     d, data, estimand = body["decisions"], body["data"], body.get("estimand") or {}
-    used = {v.column: v for v in p.variables if v.use not in _NOT_READ}
+    used = {v.column: v for v in p.variables if v.use not in NOT_READ}
     used_names = {*used, *p.features, *p.adjust_for}
     written = own.estimator(p.decisions)
     in_matrix = {name.removeprefix("own:") for name in own.names(p)}

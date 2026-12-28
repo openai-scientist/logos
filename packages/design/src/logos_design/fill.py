@@ -17,6 +17,7 @@ from logos_design import comparisons as tests
 from logos_design import diagnosis as diagnose
 from logos_design.ceiling import ceiling as compute_ceiling
 from logos_design.ceiling import check_pinnable
+from logos_design.effect import Effect, effect_of
 from logos_design.model import (
     Alternative,
     Analysis,
@@ -99,7 +100,7 @@ class Aggregates:
     missing: dict[str, float] | None = None
     #: The share of the rows of the two groups with a value in every adjusted column.
     complete: float | None = None
-    #: Each adjusted column by group: the standardized difference and a short summary per group.
+    #: Each usable column by group: the standardized difference and a short summary per group.
     balance: dict[str, dict[str, Any]] | None = None
     #: The levels of each categorical column a model reads (its parameters).
     levels: dict[str, int] | None = None
@@ -716,6 +717,14 @@ def _metric(
     return decisions, Choice(field="primary_metric", value=metric, set_by=by, why=why)  # type: ignore[arg-type]
 
 
+def weigh(
+    question: QuestionFacts, data: DataFacts, decisions: Decisions, deviations: list[Deviation]
+) -> Effect:
+    """What the decisions change: many fills the first time, kept after that."""
+    said = (x.model_dump_json() for x in (question, data, decisions))
+    return effect_of(fill, *said, tuple(x.model_dump_json() for x in deviations))
+
+
 def fill(
     question: QuestionFacts,
     data: DataFacts,
@@ -732,6 +741,7 @@ def fill(
     alpha: float | None = None,
     level_asked: Level | None = None,
     level_by: Literal["researcher", "platform"] = "researcher",
+    effect: Effect | None = None,
 ) -> Filled:
     """The Protocol these inputs and decisions give, with every problem found. Raises
     ``DesignError`` for inputs that may not be pinned. ``dry``: the dry run
@@ -740,7 +750,10 @@ def fill(
     handed on with this one are read together, as the researcher set it for the family (the
     standard's default when None), with ``family_reason``. ``alpha``: the level of each primary test
     the study set (``design.alpha``); the standard's when None. ``level_asked``: the level the
-    design's input asked for; ``level_by``: whether a person chose the level of ``decisions``."""
+    design's input asked for; ``level_by``: whether a person chose the level of ``decisions``.
+    ``effect``: what the decisions change, worked out here when None."""
+    if effect is None:
+        effect = weigh(question, data, decisions, deviations or [])
     s = (standard or load()).at_level(alpha)
     decisions = _stepped(decisions, aggregates)
     decisions, metric_choice = _metric(question, data, decisions, s)
@@ -1034,10 +1047,13 @@ def fill(
         )
         + rival_forks
     )  # fmt: skip
+    beside = list(effect.only_beside)
+    if qtype == "compare_groups" and parts.claim_of(question, decisions) != "causal":
+        limits += filter(None, [parts.not_in_main(decisions, beside)])
     compared, reference = sides(question, decisions, s)
     sci, found_problems = _science(
         question, data, decisions, features, adjust_for, analysis, counted,
-        aggregates, s,
+        aggregates, s, beside,
     )  # fmt: skip
     problems += found_problems
     sci["tables"] = science.tables(
@@ -1059,6 +1075,8 @@ def fill(
         level=level,  # type: ignore[arg-type]
         level_asked=level_asked,
         adjust_for=adjust_for,
+        only_beside=beside,
+        no_effect=list(effect.no_effect),
         roles=derived,
         matrix=matrix,
         validation=validation,
@@ -1073,7 +1091,8 @@ def fill(
             question, data, decisions, matrix, validation, level, s, adjust_for
         ),
         variables=parts.variables(
-            question, data, decisions, features, adjust_for, derived, validation, left_out
+            question, data, decisions, features, adjust_for, derived, validation, left_out,
+            beside,
         ),
         strategy=parts.strategy(data, decisions, ceil, level, validation, used),
         if_then=parts.if_then(
@@ -1299,6 +1318,7 @@ def _science(
     diagnosis: Diagnosis,
     agg: Aggregates | None,
     s: Standard,
+    beside: list[str],
 ) -> tuple[dict[str, Any], list[Problem]]:
     """The parts of a statistical analysis plan beyond the core (``science``), and what they
     stop."""
@@ -1316,16 +1336,20 @@ def _science(
     missing = science.missing_plan(
         question, d, uses, agg.missing if agg else None, s, agg.complete if agg else None
     )
-    found_balance = science.balance(question, adjust_for, agg.balance if agg else None, s)
+    drawn = parts.claim_of(question, d) == "causal"
+    found_balance, two = None, question.question_type == "compare_groups" and d.groups is not None
+    if two and (agg is None or agg.balance is not None):
+        held = {c: "beside" for c in beside} | {v.column: "out" for v in d.variables}
+        held |= {c: "main" for c in adjust_for}
+        when = {v.column: {"yes": "before", "no": "after"}.get(v.before) for v in d.variables}
+        found_balance = science.balance(held, when, agg.balance if agg else None, s, drawn=drawn)
     sd = agg.sd if agg else None
     baseline = agg.p_a if agg else None
     e_plan = science.e_value_plan(
         question, data.outcome_kind, d.sesoi, diagnosis.detectable, baseline, sd, s
     )
-    if parts.claim_of(question, d) == "causal":  # no confounder is left to measure
+    if drawn or d.groups is None:  # no confounder is left to measure; no two groups to weigh
         e_plan = None
-    if d.groups is None:  # a relation with an amount has no two groups to weigh
-        e_plan = found_balance = None
     size = science.sample_size(
         question,
         data.outcome_kind,

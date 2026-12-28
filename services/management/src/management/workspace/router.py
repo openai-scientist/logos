@@ -67,6 +67,7 @@ from management.workspace.record import (
     study_writes,
 )
 from management.workspace.research_routes import router as research_router
+from management.workspace.review import background_of
 from management.workspace.runs_routes import router as runs_router
 from management.workspace.screen import Ask
 from management.workspace.turns import (
@@ -860,13 +861,16 @@ async def cancel_turn(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionItem]:
-    """Cancel the running turn. A tool already running finishes and its result is dropped; the
-    answer comes once the turn has ended, with nothing left running."""
+    """Cancel the running turn, and the review of the work the platform runs beside it. A tool
+    already running finishes and its result is dropped; the answer comes once both have ended."""
     await _writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
-    if not await turns_of(request.app.state).cancel(session.id):
+    stopped = await turns_of(request.app.state).cancel(session.id)
+    if session.role != Role.TUTOR:  # a question to the tutor is no work of the study
+        stopped |= await background_of(request.app.state).stop(workspace_id)
+    if not stopped:
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running")
     await db.refresh(session)
     return ok(session_item(session))

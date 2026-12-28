@@ -142,16 +142,24 @@ def model_name(model: Any) -> str:
     return name if isinstance(name, str) else type(model).__name__
 
 
-async def model_config(app_state, workspace_id: UUID, role: Role) -> AgentConfig | None:
+async def model_config(
+    app_state, workspace_id: UUID | None, role: Role, study_id: UUID | None = None
+) -> AgentConfig | None:
     async with study_reads(app_state, workspace_id) as db:
-        used = await in_use(db, await db.get(Workspace, workspace_id))
+        if workspace_id is None:
+            used = InUse((await effective(db, study_id)).values, datetime.now(UTC))
+        else:
+            used = await in_use(db, await db.get(Workspace, workspace_id))
         return await config_of(
             db, getattr(app_state, "secret_box", None), role, used.values, kept=used.kept
         )
 
 
-async def model_of(app_state, workspace_id: UUID, role: Role) -> AgentModel | None:
-    """The model of ``role`` in this Workspace, or None when there is none to use.
+async def model_of(
+    app_state, workspace_id: UUID | None, role: Role, study_id: UUID | None = None
+) -> AgentModel | None:
+    """The model of ``role`` in this Workspace, or, before the project ``study_id`` has one, the
+    project's own; None when there is none to use.
     ``app.state.workspace_models`` (tests) replaces the Platform's. Refused when the model is not
     offered, or its endpoint does not serve the API its profile asks for. No critic under the
     bench's ``no_critic`` ablation."""
@@ -162,7 +170,7 @@ async def model_of(app_state, workspace_id: UUID, role: Role) -> AgentModel | No
         model = factory(role)
         return None if model is None else AgentModel(model)
     try:
-        config = await model_config(app_state, workspace_id, role)
+        config = await model_config(app_state, workspace_id, role, study_id)
         if config is None:
             return None
         await ensure_api(config)
@@ -171,9 +179,11 @@ async def model_of(app_state, workspace_id: UUID, role: Role) -> AgentModel | No
     return AgentModel(build_model(config), config.model_settings())
 
 
-async def agent_model(app_state, workspace_id: UUID, role: Role) -> AgentModel:
+async def agent_model(
+    app_state, workspace_id: UUID | None, role: Role, study_id: UUID | None = None
+) -> AgentModel:
     """``model_of``, refused when there is none: an agent cannot work without one."""
-    found = await model_of(app_state, workspace_id, role)
+    found = await model_of(app_state, workspace_id, role, study_id)
     if found is None:
         raise APIError(503, "AGENT_UNAVAILABLE", "The agent model is not configured")
     return found
@@ -182,7 +192,10 @@ async def agent_model(app_state, workspace_id: UUID, role: Role) -> AgentModel:
 async def critic_of(app_state, workspace_id: UUID) -> Critic:
     if ablation.is_off(ablation.NO_CRITIC):
         return Critic(why="ablation")
-    critic = await model_of(app_state, workspace_id, Role.CRITIC)
+    try:
+        critic = await model_of(app_state, workspace_id, Role.CRITIC)
+    except APIError:  # one that cannot be used reads nothing: the work says so and goes on
+        critic = None
     if critic is None:
         return Critic(why="missing")
     try:

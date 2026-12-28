@@ -21,12 +21,13 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
 
+from fastapi.concurrency import run_in_threadpool
 from logos_data.review import PERSON, Point, as_it_stands
 from logos_dataset.steps import CODE
 from logos_design import Decisions, Deviation, fill, reviewed
 from logos_design import check as dry_check
 from logos_design import critique as review
-from logos_design.fill import Aggregates, Filled
+from logos_design.fill import Aggregates, Filled, weigh
 from logos_design.model import (
     CritiqueItem,
     DataFacts,
@@ -35,7 +36,7 @@ from logos_design.model import (
     Protocol,
     QuestionFacts,
 )
-from logos_design.problems import Problem
+from logos_design.problems import DesignError, Problem
 from logos_design.runfn import source as platform_source
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -522,13 +523,31 @@ async def with_exposure(db: AsyncSession, workspace_id: UUID, designs: list[Desi
             design.outcome_read = await outcome_read(
                 db, project_id, design.data.model_dump(mode="json"), outcome
             )
-    sealed = [d for d in designs if d.data.sealed is not None]
-    if not sealed:
-        return
-    locked, reads = await _locked(db, project_id), await reads_of(db, project_id)
-    for design in sealed:
-        design.data = await with_current_exposure(db, project_id, design.data, reads)
-        design.sealed_held_by = _sealed_holder(locked, design)
+    if sealed := [d for d in designs if d.data.sealed is not None]:
+        locked, reads = await _locked(db, project_id), await reads_of(db, project_id)
+        for design in sealed:
+            design.data = await with_current_exposure(db, project_id, design.data, reads)
+            design.sealed_held_by = _sealed_holder(locked, design)
+    await run_in_threadpool(_weigh, designs)
+
+
+def _weigh(designs: list[Design]) -> None:
+    """The slow part of filling a plan, kept for ``filled``: a family of wide plans takes seconds
+    the first time, so it is done here, off the event loop."""
+    for d in designs:
+        if d.decisions is not None:
+            try:
+                weigh(d.question, _with_looks(d), d.decisions, d.deviations)
+            except DesignError:
+                continue  # ``filled`` says it to whoever asks
+
+
+def _with_looks(design: Design) -> DataFacts:
+    """The data facts a plan is filled with: a look at the outcome elsewhere is one of them."""
+    if not design.outcome_read:
+        return design.data
+    look = LookFact(columns=[], part="all")
+    return design.data.model_copy(update={"looks": [*design.data.looks, look]})
 
 
 async def _with_asked(db: AsyncSession, workspace_id: UUID, design: Design) -> None:
@@ -861,10 +880,7 @@ def filled(design: Design) -> Filled | None:
         return None
     from management.workspace.design.aggregates import key_of
 
-    data = design.data
-    if design.outcome_read:
-        look = LookFact(columns=[], part="all")
-        data = data.model_copy(update={"looks": [*data.looks, look]})
+    data = _with_looks(design)
 
     def filled_with(agg: Aggregates | None, dry: DryRun | None = None) -> Filled:
         return fill(

@@ -65,7 +65,6 @@ from logos_data.objects import (
     Limitation,
     Look,
     Seal,
-    TimingAnswer,
     Verification,
     digest,
 )
@@ -84,7 +83,9 @@ from logos_data.review import (
     standing,
 )
 from logos_data.review import open_blockers as unmet_findings
+from logos_data.statements import before_outcome, timing
 from logos_dataset.cleaning import CleaningError
+from logos_dataset.handoff import ENDS_AT_DATA
 from logos_dataset.numbers import unknown
 from logos_dataset.phases import PLAN
 from logos_dataset.seal import SealGate
@@ -93,7 +94,7 @@ from sqlalchemy import func, or_, select
 
 from management.core.errors import APIError
 from management.datasets.personal_columns import NOT_SENT_AGAIN, Personal
-from management.workspace import answer_check, exposure, objects, runs, settled
+from management.workspace import answer_check, exposure, objects, runs, settled, statements
 from management.workspace import review as reviews
 from management.workspace import sandbox as shared_sandbox
 from management.workspace.configuration import critic_of
@@ -202,6 +203,7 @@ def start(
 
 
 #: why a verification starts no critique, as the assistant reads it
+LATER = "none starts here: this study is reviewed at its plan and at its conclusion"
 UNDECIDED = "steps still wait for a decision: decide them, then verify again to start it"
 IN_TREAT = "the recipe is still being decided in Treat: verify again once you leave it"
 CURRENT = "it already read this table"
@@ -211,15 +213,35 @@ GIVEN_UP = (
 )
 
 
+async def ends_here(db, workspace: Workspace) -> bool:
+    """Whether the study ends at Data, as the person said when they opened it: its one review is
+    then this one. Elsewhere none starts by itself."""
+    revision = await latest_revision(db, workspace)
+    return revision is not None and revision.purpose == ENDS_AT_DATA
+
+
+async def current(db, workspace: Workspace) -> bool:
+    """Whether the review already reads this table: another round would read the same."""
+    found = await latest(db, workspace)
+    return found is not None and found["state"] in ENDED
+
+
 async def _is_current(app_state, workspace_id: UUID) -> bool:
     async with study_reads(app_state, workspace_id) as db:
-        found = await latest(db, await db.get(Workspace, workspace_id))
-    return found is not None and found["state"] in ENDED
+        return await current(db, await db.get(Workspace, workspace_id))
+
+
+async def another(app_state, workspace: Workspace, user_id: UUID, by: runs.Starter):
+    """A review somebody asked for in the conversation (``kinds.ReviewOf``)."""
+    return await critique(app_state, workspace.id, user_id, by=by, asked=True)
 
 
 async def waits_for(app_state, workspace_id: UUID, user_id: UUID) -> str | None:
     """Why the assistant's verification starts no critique, None when it is due: the critique
     reads a recipe with nothing left to decide. In Verify what is left undecided is handed on so."""
+    async with study_reads(app_state, workspace_id) as db:
+        if not await ends_here(db, await db.get(Workspace, workspace_id)):
+            return LATER
     if await _is_current(app_state, workspace_id):
         return CURRENT
 
@@ -257,16 +279,15 @@ async def _read(db, workspace: Workspace) -> dict[str, Any]:
     """What a critique rests on, as the record holds it now: the data version, the table the
     recipe gives (the recipe itself where the table could not be made), the outcomes, the event, the
     seal and when each column is known."""
-    items = await core_items(
-        db, workspace.id, ("datasetversion", "constraint", "seal", "timinganswer")
-    )
+    items = await core_items(db, workspace.id, ("datasetversion", "constraint", "seal"))
+    moments = timing(await statements.known(db, workspace.project_id))
     revision = await latest_revision(db, workspace)
     versions = [x for x in items if isinstance(x, DatasetVersion)]
     seals = [x for x in items if isinstance(x, Seal)]
     known: dict[str, Any] = {
         "version": versions[-1].id if versions else None,
         "seal": seals[-1].id if seals else None,
-        "timing": {x.column: x.known_before for x in items if isinstance(x, TimingAnswer)},
+        "timing": {c: s.value for c, s in moments.items() if s.value},
         "event": next(
             (x.value for x in reversed(items)
              if isinstance(x, Constraint) and x.kind == "positive_class"), None),
@@ -295,8 +316,10 @@ def _changed(read: dict[str, Any], now: dict[str, Any]) -> list[str]:
         # a critique from before the event was kept in what it read does not say which it was
         *(said for k, said in PARTS.items()
           if read.get(k) != now.get(k) and (k != "event" or k in read)),
+        # an older critique kept whether it was before the outcome
         *(f"when {c} is known" for c, known in read["timing"].items()
-          if now["timing"].get(c) != known),
+          if (before_outcome(now["timing"].get(c)) if isinstance(known, bool)
+              else now["timing"].get(c)) != known),
     ]  # fmt: skip
 
 
@@ -585,9 +608,6 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
-        # what the data's own permission lets the assistant see, the critic sees too: with counts
-        # hidden from it alone, it objected to what it could not read
-        sees = await exposure.may_see(app_state, db, workspace)
         read = await _read(db, workspace)
         found = await latest(db, workspace) or {}
         before, goes_on = found.get("critique") or {}, found.get("object_id")
@@ -597,6 +617,9 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
                 "standing": [p.row() for p in left]} if left else {}),
             **({"settled": held} if (held := await settled.points(db, workspace)) else {}),
         }  # fmt: skip
+    # what the data's own permission lets the assistant see, the critic sees too: with counts
+    # hidden from it alone, it objected to what it could not read
+    sees, note = await exposure.may_see(app_state, workspace, user_id)
     reviewer = await critic_of(app_state, workspace_id)
     critic, name, reason = reviewer.model, reviewer.name, reviewer.why
     context = WorkspaceContext(
@@ -625,6 +648,10 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         await context.create_object(object_kind=CRITIQUE, data=data, based_on=based_on)
         return data
 
+    async with study_reads(app_state, workspace_id) as db:
+        unread = (await exposure.personal_now(db, workspace)).unread
+    if unread:  # its tables would hold no such column: that is no review
+        raise APIError(502, "NAMES_UNREAD", note)
     since = await _last_seq(app_state, workspace_id)
     skills = await _platform_skills(app_state, workspace_id, actor)
     given = await brief(app_state, workspace_id, actor)
@@ -797,7 +824,8 @@ def _runtime(
     model, context, tools, instructions, box, *, blind: bool, settings, skills=None
 ) -> Runtime:
     """The critic's run. ``skills``: the platform's Skills only (``_platform_skills``)."""
-    if box.available:
+    boxed = box is not None and box.available
+    if boxed:
         box_of = data_sandbox_module
         strict = context.scope == exposure.STRICT
         shown = box_of.INSTRUCTIONS if strict else box_of.OPEN_INSTRUCTIONS
@@ -806,7 +834,7 @@ def _runtime(
         model=model,
         tools=tools,
         instructions=instructions,
-        sandbox=box.sandbox() if box.available else None,
+        sandbox=box.sandbox() if boxed else None,
         record=StudyRecordPort(context),
         disclosure=context.disclosure,
         role=Role.CRITIC,

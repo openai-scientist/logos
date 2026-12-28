@@ -37,9 +37,9 @@ from logos_data.objects import (
     PurposeView,
     Run,
     Seal,
-    TimingAnswer,
 )
 from logos_data.reads import date_orders_of
+from logos_data.statements import before_outcome
 from logos_dataset import analyses as core_analyses
 from logos_dataset import handoff as core
 from logos_dataset.compare import compare
@@ -116,12 +116,14 @@ class Held:
         self.applied = [s for s in self.steps if s["state"] == "approved"]
         self.meanings = part("meanings", lambda: {m.column: m for m in meanings(work)}, {})
         self.runs = part("runs", lambda: self.mine(Run), [])
-        #: when each column is known, in the latest answer on it
+        #: when each column was measured, as it stands for the whole project
         self.timing = part("timing", lambda: [
-            {**x, "based_on": [i for i in x["based_on"] if i not in self.withheld]}
-            for x in {x["column"]: x for x in self.mine(TimingAnswer)}.values()
+            {"id": s.id, "column": c, "known_before": before_outcome(s.value),
+             "measured": s.value, "status": s.status, "reason": s.words, "by": s.by}
+            for c, s in core.answers(work).items()
         ], [])  # fmt: skip
-        self.known = {t["column"]: t["known_before"] for t in self.timing}
+        self.known = {t["column"]: t["known_before"] for t in self.timing
+                      if t["known_before"] is not None}  # fmt: skip
         self.multiverse = part(
             "multiverse", lambda: next(iter(reversed(self.mine(Multiverse))), None), None
         )

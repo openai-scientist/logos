@@ -38,6 +38,8 @@ from logos_execution.evidence import Evidence
 
 Adjustment = Literal["holm", "benjamini_hochberg", "bonferroni", "none"]
 COMPARISON = ("comparison_sign_only", "comparison_min_effect_equivalence")
+#: what a comparison that settles nothing found (``read_as``)
+OPEN = ("inconclusive", "one_side_open")
 #: the conditions of a comparison rule, in the order the rule reads them
 ORDER: tuple[tuple[str, Conclusion], ...] = (
     ("beyond_margin", "better_meaningful"),

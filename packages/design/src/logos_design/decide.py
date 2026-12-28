@@ -20,7 +20,10 @@ HELD_EQUAL = (
     "came after the groups were set, or that the group or the outcome changes it; one whose time "
     "you cannot tell is 'unknown', not 'no'. Leaving a column out can bend the answer, and so can "
     "holding it: one in doubt stays held, with the comparison without it beside and the doubt "
-    "written as a limitation."
+    "written as a limitation. A column that only a comparison beside the main one holds does not "
+    "reach the main number. `balance` says how unlike the groups are on each column, held or not: "
+    "it shows what to weigh and asks for nothing by itself. One the groups changed is never held, "
+    "however unlike they are on it, and many columns on few rows make the fit unstable."
 )
 
 

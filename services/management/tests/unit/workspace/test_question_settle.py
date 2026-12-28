@@ -4,13 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 from logos_data.record import MemoryRecord
-from logos_question.objects import Decision, Sesoi
+from logos_question.objects import Decision
 from logos_question.phases import sensitive_of
 
 from management.workspace.question.agent import Settled, _settled
 
 AGENT, PERSON = "agent:assistant", "person:1"
-SIZE = Sesoi(value=5, metric="GPA points", source="what a grant costs")
 
 
 def settle(record, words=None, **fields):
@@ -26,9 +25,6 @@ def test_an_assumption_after_i_do_not_know_is_the_assistants_and_unconfirmed():
     assert (made.by, made.known, made.choice) == (AGENT, False, "no")
     assert "I don't know" in made.reason
     assert sensitive_of(record) is True  # the ethics checklist is still asked
-    (size,) = settle(record, "no idea", stop="sesoi", subject="q-1", rests_on="assumed",
-                     choice="5 points", size=SIZE, asked="What size matters?")  # fmt: skip
-    assert (size.by, size.known) == (AGENT, False)
 
 
 def test_the_researchers_ref_is_their_answer_at_the_same_stop_on_the_same_thing():

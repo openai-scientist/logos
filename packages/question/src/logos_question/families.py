@@ -74,6 +74,11 @@ COMPARED_ROLES = ("exposure", "x", "group")
 EXPOSURE_ROLES = ("exposure", "x", "predictors", "group", "features")
 
 
+def outcomes(columns: Mapping[str, list[str]]) -> list[str]:
+    """The columns that are the outcome."""
+    return next((list(columns[r]) for r in OUTCOME_ROLES if columns.get(r)), [])
+
+
 def compared(columns: Mapping[str, list[str]]) -> list[str]:
     """The columns whose groups or amount are compared; none for a prediction."""
     return sorted({c for role in COMPARED_ROLES for c in columns.get(role) or []})

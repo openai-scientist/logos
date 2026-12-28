@@ -113,17 +113,14 @@ def test_an_answer_means_what_was_recorded_with_it_never_what_its_words_look_lik
     assert phases.sensitive_of(record) is sensitive
 
 
-@pytest.mark.parametrize(("state", "holds"), [
-    ("not_independent", True),  # no independent model: carried to the handoff as a limitation
-    ("unavailable", True),  # it failed again: the phase waits no more
-    ("failed", False),
-])  # fmt: skip
-def test_a_critique_holds_the_phase_by_its_state(state, holds):
+@pytest.mark.parametrize("state", [None, "not_independent", "failed"])
+def test_a_question_nobody_reviewed_goes_on_and_says_so(state):
     record = MemoryRecord()
     record.append(_question("describe", {}, "describe"))
-    record.append(Critique(state=state, reason="why", on=phases.subjects(record)))
-    assert phases.critique_state(record) == state
-    assert _exit(record, "critique")["critique"] is holds
+    if state:
+        record.append(Critique(state=state, reason="why", on=phases.subjects(record)))
+    assert _exit(record, "critique")["critique"] is True
+    assert any("ndependent" in x for x in handoff._left_open(record))
 
 
 def test_an_effect_question_needs_its_graph_its_threats_and_a_hypothesis():

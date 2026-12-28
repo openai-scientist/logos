@@ -109,6 +109,8 @@ def why(protocol: Protocol | None, field: str, standard: Standard | None = None)
         texts += [f"{x.replace('_', ' ')}: {s.sensitivity_why(x)}" for x in a.sensitivity]
     if field.startswith("analysis.rule"):
         texts.append(a.rule.said())
+    if field == "balance" and protocol.balance is not None:
+        out["balance"] = protocol.balance.model_dump(mode="json")
     if field == "precision" and protocol.precision is not None:
         texts.append(protocol.precision.note)
     if field.startswith("diagnosis") and protocol.diagnosis is not None:

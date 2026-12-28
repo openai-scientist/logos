@@ -45,6 +45,7 @@ from management.explore.models import (
 )
 from management.infra.file_store import FileStore
 from management.workspace.data import formulator
+from management.workspace.data import names as column_names
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.store import Actor
 from management.workspace.data.tables import ParentUnreadable, parent_table, rows_now
@@ -582,6 +583,9 @@ async def _resource(store, resource) -> pd.DataFrame:
 async def read_all(
     request, db, project_id, versions, user_id, *, hide_outcome=False, selections=None
 ):
+    await column_names.read(
+        request.app.state, project_id, user_id, versions=[v.id for v, _ in versions]
+    )
     held, entries, names = await table_plan(db, project_id, versions, selections=selections)
     reads = []
     for version, _dataset, resource in entries:

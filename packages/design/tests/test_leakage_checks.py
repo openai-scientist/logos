@@ -6,7 +6,14 @@ import pytest
 from logos_design import fill
 from logos_design.check import leakage
 from logos_design.standard import load
-from tests.fixtures import bank_data, bank_decisions, bank_question
+from tests.fixtures import (
+    bank_data,
+    bank_decisions,
+    bank_question,
+    gpa_data,
+    gpa_decisions,
+    gpa_question,
+)
 
 SOUND_SPLIT = {"test": 20, "overlap": 0, "train_before_test": True, "units_on_both_sides": 0}
 
@@ -37,3 +44,9 @@ def _failed_checks(split, group_by):
 def test_a_split_that_leaks_fails_its_own_check(planted, group_by, failed):
     sound = _failed_checks(SOUND_SPLIT, group_by)
     assert _failed_checks({**SOUND_SPLIT, **planted}, group_by) - sound == {failed}
+
+
+def test_a_rule_on_what_a_prediction_reads_is_not_cited_against_a_comparison_of_groups():
+    protocol = fill(gpa_question(), gpa_data(), gpa_decisions()).protocol
+    checks = leakage(protocol, {}, load(), [])
+    assert checks and "L2" not in {i.code for i in checks}

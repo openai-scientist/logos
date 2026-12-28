@@ -460,7 +460,9 @@ def leakage(
         items.append(LeakItem(code=code, text=texts[code], status=status, detail=detail))  # type: ignore[arg-type]
 
     if protocol.question_type in ("compare_groups", "describe"):
-        for code in texts:
+        # what a prediction leaves out for its timing says nothing of what a comparison holds
+        # equal: reviewers cited L2 to push a severity score out of one
+        for code in (c for c in texts if c != "L2"):
             add(
                 code,
                 "not_applicable",

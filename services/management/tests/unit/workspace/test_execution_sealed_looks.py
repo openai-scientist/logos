@@ -67,6 +67,8 @@ def held(monkeypatch):
     [
         ("D", {"seal": None}, "SEAL_CLOSED"),
         ("E", {}, "SEAL_CLOSED"),
+        # opened, and not read by the locked rules yet
+        ("D", {"reading": None, "done": {("D", "sealed"): {}}}, "NOT_READ"),
     ],
 )
 async def test_an_analysis_reads_the_sealed_rows_only_opened(held, design, changes, code):
@@ -90,3 +92,22 @@ async def test_a_run_reads_the_sealed_rows_only_opened_and_only_to_confirm(
     with pytest.raises(APIError) as refused:
         await service.start_runs(None, WORKSPACE, "sealed", [design], user_id=None)
     assert refused.value.code == code
+
+
+@pytest.mark.parametrize(("why", "heard"), [("newer data were published", False), (None, True)])
+async def test_the_assistant_opens_nothing_the_approval_does_not_cover(
+    held, monkeypatch, why, heard
+):
+    """By itself it opens the rows only while the approval covers it and nobody said anything."""
+    held(_state(seal=None, starts=SimpleNamespace(), asks_first=why, done={}))
+
+    async def nothing(*_args):
+        return None
+
+    async def said(*_args):
+        return heard
+
+    monkeypatch.setattr(service, "lock_project_scope", nothing)
+    monkeypatch.setattr(service.runs, "may_work", nothing)
+    monkeypatch.setattr(service, "heard", said)
+    assert await service.open_seal(None, WORKSPACE, "x", user_id=None, by_agent=True) == {}

@@ -1,5 +1,5 @@
 """The counts and spreads the power step reads, and what the analysis plan reports before any result
-(the share missing of each column it reads, the balance of the two groups on what it adjusts for,
+(the share missing of each column it reads, how unlike the two groups are on those it may read,
 the levels of each categorical column a model fits), computed on the data host and kept in the
 design Workspace's record (``design.aggregates``).
 
@@ -26,6 +26,8 @@ from fastapi.concurrency import run_in_threadpool
 from logos_data.cells import is_class, keeps, main_unit, unit_codes
 from logos_design.model import Protocol
 
+from management.datasets.models import DatasetVersion
+from management.datasets.personal_columns import personal_of
 from management.workspace.data import service as data_service
 from management.workspace.design import facts
 
@@ -55,7 +57,9 @@ def key_of(protocol: Protocol) -> str | None:
         **({"exposure": d.exposure.column} if d.exposure is not None else {}),
         "part": protocol.strategy.part if protocol.strategy is not None else protocol.level,
         "columns": sorted(set(protocol.features) | set(protocol.adjust_for)),
-        "version": 4,
+        "named": sorted(_named(protocol)),
+        "controls": sorted(_controls(protocol)),
+        "version": 6,
         # rows that repeat a unit: how alike they are is read too
         **({"units": by} if (by := protocol.validation.group_by) else {}),
     }
@@ -63,16 +67,36 @@ def key_of(protocol: Protocol) -> str | None:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def compute(record, protocol: Protocol) -> dict[str, Any]:
+def _named(protocol: Protocol) -> set[str]:
+    """The columns the plan holds equal, reads beside the main comparison or answers for."""
+    answered = (v.column for v in protocol.decisions.variables)
+    return {*protocol.adjust_for, *protocol.only_beside, *answered}
+
+
+def _controls(protocol: Protocol) -> set[str]:
+    """The outcomes a check of the plan reads to tell a rival apart: results, like its own."""
+    asked = [r.get("check") or {} for r in (protocol.question.hypothesis or {}).get("rivals") or []]
+    asked += [c.model_dump() for c in protocol.decisions.rival_checks]
+    return {c["column"] for c in asked
+            if c.get("kind") == "negative_control_outcome" and c.get("column")}  # fmt: skip
+
+
+def compute(record, protocol: Protocol, others: frozenset[str]) -> dict[str, Any]:
     """On the data host: the counts of the rows answered on and the pooled spread or share of the
-    outcome on the exploration rows."""
+    outcome on the exploration rows. ``others``: the outcomes of the plan's family."""
     work = data_service.cleaning(record)
     version = work.clean_version(protocol.data.clean_version_id)
     whole = work.tier2(version)
-    return _compute(whole, work.exploration(whole), protocol)
+    kept = record.personal.hidden | others, data_service.concealed(record, version.recipe)
+    return _compute(whole, work.exploration(whole), protocol, kept)
 
 
-def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> dict[str, Any]:
+def _compute(
+    whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol,
+    kept: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset()),
+) -> dict[str, Any]:  # fmt: skip
+    """``kept``: the columns the balance leaves out (personal data, the family's outcomes), and
+    every column whose values reach no model, of which it says the size of the difference alone."""
     part = protocol.strategy.part if protocol.strategy is not None else "all_rows"
     if part == "sealed_part":
         answered = whole.loc[~whole.index.isin(explore.index)]
@@ -84,7 +108,7 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
     outcome = d.outcome or protocol.data.outcome
     found: dict[str, Any] = {"rows_answered": int(len(answered))}
     if outcome is None or outcome not in explore.columns:
-        found.update(_plan_facts(protocol, answered, explore, outcome))
+        found.update(_plan_facts(protocol, answered, explore, outcome, kept))
         return found
     values = explore[outcome]
     binary = protocol.data.outcome_kind == "binary"
@@ -104,6 +128,11 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
             levels = (np.arange(k) + 0.5) / k
             found["outcome_quantiles"] = _shaped(read.quantile(levels).to_numpy(), found["sd"])
             found["share_rows"] = int(len(read))  # the rows the shape was read on
+            middle, far = (round(float(q), 6) for q in read.quantile([0.5, 0.99]))
+            # the plan's reviewer sees from these whether a wrong value could make the result
+            found["outcome_spread"] = {
+                "median": middle, "p99": far, "highest": round(float(read.max()), 6),
+            }  # fmt: skip
     amount = d.exposure.column if d.exposure is not None and d.groups is None else None
     if amount in explore.columns and amount != outcome:
         there = pd.to_numeric(explore[amount], errors="coerce").dropna()
@@ -136,7 +165,7 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
                 masks = [a, b & ~a]
             found.update(_repeats(icc, units.loc[answered.index], masks))
     found["outcome_read_on"] = "exploration rows, pooled"
-    found.update(_plan_facts(protocol, answered, explore, outcome))
+    found.update(_plan_facts(protocol, answered, explore, outcome, kept))
     return found
 
 
@@ -216,19 +245,25 @@ def _standardized_mean_difference(a: pd.Series, b: pd.Series) -> tuple[float | N
     if len(a) < 2 or len(b) < 2:
         return None, "", ""
     if _categorical(a) or _categorical(b):
-        largest, label = 0.0, ("", "")
-        for level in pd.unique(pd.concat([a, b])):
-            pa, pb = float((a == level).mean()), float((b == level).mean())
-            spread = np.sqrt((pa * (1 - pa) + pb * (1 - pb)) / 2)
-            value = 0.0 if spread == 0 else (pa - pb) / spread
-            if abs(value) >= abs(largest):
-                largest, label = value, (f"{level}: {pa:.0%}", f"{level}: {pb:.0%}")
-        return round(largest, 4), label[0], label[1]
+        try:
+            both = [x.astype(object).value_counts(normalize=True) for x in (a, b)]
+            shares = pd.concat(both, axis=1, keys=["a", "b"]).fillna(0.0)
+        except TypeError:  # cells that hold lists have no levels to compare
+            return None, "", ""
+        pa, pb, middle = shares["a"], shares["b"], shares.mean(axis=1)
+        spread = np.sqrt((pa * (1 - pa) + pb * (1 - pb)) / 2)
+        # a level that is all of one group and none of the other has no spread in either
+        value = (pa - pb) / spread.where(spread > 0, np.sqrt(middle * (1 - middle)))
+        at = int(np.argmax(value.fillna(0.0).abs()))
+        level = shares.index[at]
+        return (round(float(value.fillna(0.0).iloc[at]), 4),
+                f"{level}: {pa.iloc[at]:.0%}", f"{level}: {pb.iloc[at]:.0%}")  # fmt: skip
     not_applicable, nb = (
         pd.to_numeric(a, errors="coerce").dropna(),
         pd.to_numeric(b, errors="coerce").dropna(),
     )
     spread = np.sqrt((not_applicable.var(ddof=1) + nb.var(ddof=1)) / 2)
+    spread = spread or pd.concat([not_applicable, nb]).std(ddof=1)  # each group has one value
     value = 0.0 if not spread else (not_applicable.mean() - nb.mean()) / spread
     return (
         round(float(value), 4),
@@ -237,10 +272,10 @@ def _standardized_mean_difference(a: pd.Series, b: pd.Series) -> tuple[float | N
     )
 
 
-def _plan_facts(protocol: Protocol, answered, explore, outcome) -> dict[str, Any]:
+def _plan_facts(protocol: Protocol, answered, explore, outcome, kept) -> dict[str, Any]:
     """What the analysis plan reports before any result, never with the outcome beside another
     column: the share missing of each column read (the outcome's on the exploration rows only),
-    the balance of the two groups on the adjusted columns, the levels of each categorical
+    the balance of the two groups on the columns it may read, the levels of each categorical
     column a model fits."""
     d = protocol.decisions
     columns = list(dict.fromkeys([*protocol.features, *protocol.adjust_for]))
@@ -273,18 +308,36 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome) -> dict[str, Any
                 float(answered.loc[among, held].notna().all(axis=1).mean()), 4
             )
     if protocol.question_type == "compare_groups" and d.groups is not None \
-            and protocol.adjust_for and not by_outcome:  # fmt: skip
-        a = answered[keeps(answered, d.groups.a)]
-        b = answered[keeps(answered, d.groups.b)]
+            and not by_outcome:  # fmt: skip
+        # a column may tell the outcome in a way nobody has flagged: every usable one is read on
+        # the open rows of a sealed study alone, and elsewhere only those the plan names
+        part, named = protocol.strategy.part if protocol.strategy else None, _named(protocol)
+        is_open = part in ("sealed_part", "exploration_rows")
+        rows = explore if is_open else answered
+        a, b = rows[keeps(rows, d.groups.a)], rows[keeps(rows, d.groups.b)]
+        hidden, quiet = kept
+        apart = {outcome, protocol.data.outcome, *d.exposed, *hidden, *_controls(protocol)}
         balance: dict[str, Any] = {}
-        for c in protocol.adjust_for:
-            if c not in answered.columns or c == outcome:
+        for c in protocol.data.columns:
+            if c.name in apart or c.name not in rows.columns or c.forbidden \
+                    or c.measured_after_outcome or c.role == "id" \
+                    or (c.name not in named and (c.timing_open or not is_open)):  # fmt: skip
                 continue
-            smd, sa, sb = _standardized_mean_difference(a[c], b[c])
+            smd, sa, sb = _standardized_mean_difference(a[c.name], b[c.name])
             if smd is not None:
-                balance[c] = {"smd": smd, "a": sa, "b": sb}
+                said = ("", "") if c.name in quiet else (sa, sb)
+                balance[c.name] = {"smd": smd, "a": said[0], "b": said[1]}
         found["balance"] = balance
     return found
+
+
+def _outcomes(design, plans) -> frozenset[str]:
+    """The outcomes of the plans of one family, and of the hypotheses that came in one input."""
+    family = [design, *(x for x in plans if x.family_key and x.family_key == design.family_key)]
+    asked = [h.get("outcome") or {} for x in family for h in (x.input or {}).get("hypotheses", [])]
+    named = [*(o.get("column") for o in asked), *(x.data.outcome for x in family),
+             *(x.decisions.outcome for x in family if x.decisions)]  # fmt: skip
+    return frozenset(filter(None, named))
 
 
 async def ensure(app_state, writes, workspace, design, actor) -> None:
@@ -306,15 +359,19 @@ async def ensure(app_state, writes, workspace, design, actor) -> None:
     key = key_of(made.protocol)
     if key is None or key in design.aggregates:
         return
+    others = _outcomes(design, await service.designs_of(writes, workspace.id))
     try:
         if design.data.publication_id is not None:
             whole, explore = await facts.publication_rows(app_state, writes, design.data)
-            found = await run_in_threadpool(_compute, whole, explore, made.protocol)
+            version = await writes.get(DatasetVersion, UUID(design.data.publication_id))
+            spoken = await personal_of(writes, workspace.project_id, [version])
+            kept = spoken.hidden | others, spoken.kept_of(whole.columns)
+            found = await run_in_threadpool(_compute, whole, explore, made.protocol, kept)
         else:
             found = await jobs_of(app_state).run(
                 app_state,
                 UUID(design.data_workspace_id),
-                lambda record: compute(record, made.protocol),
+                lambda record: compute(record, made.protocol, others),
                 actor,
             )
     except Exception as error:  # noqa: BLE001 - an optional count; the log quotes no study data

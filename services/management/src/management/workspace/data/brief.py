@@ -11,8 +11,10 @@ import json
 from typing import Any
 from uuid import UUID
 
-from logos_data.objects import DatasetVersion, Document, TimingAnswer
+from logos_data.objects import DatasetVersion, Document
+from logos_data.statements import IN_WORDS
 from logos_dataset.context import context_of
+from logos_dataset.handoff import answers
 from logos_dataset.seal import split_in_use
 from sqlalchemy import select
 
@@ -66,8 +68,8 @@ def _core(record: WorkspaceRecord) -> dict[str, Any]:
         "documents": [d.name for d in record.items(Document)],  # type: ignore[attr-defined]
         "context": _context(record),
         "timing_answers": [
-            {"column": a.column, "known_before": a.known_before, "reason": a.reason}  # type: ignore[attr-defined]
-            for a in record.items(TimingAnswer)
+            {"column": c, "when": IN_WORDS[s.value], "status": s.status, "reason": s.words}
+            for c, s in answers(work).items()
         ],
     }
 

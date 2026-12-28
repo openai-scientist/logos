@@ -4,6 +4,7 @@ modes, the raw-row barrier, cancelling, rebuilding, the audit chain, and the key
 import asyncio
 import json
 import logging
+from uuid import UUID
 
 import httpx
 from agents.testing import assistant_message, function_call
@@ -19,6 +20,7 @@ from management.workspace.record import (
     _sha256,
     record_content,
 )
+from management.workspace.review import background_of
 from management.workspace.turns import turns_of
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -298,3 +300,23 @@ async def test_the_key_is_in_no_event_record_audit_or_log(harness: Harness, capl
         caplog.text,
     ):
         assert API_KEY not in text
+
+
+async def test_a_stop_ends_the_review_that_runs_beside_the_assistant(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+        sess = await agent_session(client, s, ws["id"])
+        reads = background_of(harness.app.state)
+
+        async def review() -> None:
+            with reads.at_work(UUID(ws["id"])):
+                await asyncio.Event().wait()
+
+        reads.start(UUID(ws["id"]), review)
+        await asyncio.sleep(0)
+        url = f"{s.base}/{ws['id']}/sessions/{sess['id']}/cancel"
+        stopped = await client.post(url, headers=s.headers)
+        assert stopped.status_code == 200, stopped.text
+        assert not reads.running(UUID(ws["id"]))
+        assert (await client.post(url, headers=s.headers)).status_code == 409

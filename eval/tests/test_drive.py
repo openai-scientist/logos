@@ -201,39 +201,24 @@ def test_a_question_run_passes_the_data_critique_before_the_data_is_handed_on(
 
 
 @pytest.mark.slow
-def test_findings_that_block_the_data_step_are_decided_by_the_person_then_published(
-    invented, tmp_path
-):
-    """The Data step by rule, on a platform whose critique raises two findings that block
-    publishing: the person decides each through the platform's route, then it publishes. The
-    step alone: the test database has one connection, which a later Workspace would share with
-    the critique still writing."""
+def test_the_data_step_by_rule_publishes_with_no_review(invented, tmp_path):
     code = plant.write(plant.make("bank_signal", 1))
-    (table,) = (plant.DESK / code).glob("*.csv")
-    rows = table.read_text("utf-8").splitlines()
-    table.write_text("\n".join([*rows, *rows[1:20]]) + "\n", "utf-8")  # a finding to cite
-
-    class Accepts(Scripted):
-        def choose(self, about, shown, offered):
-            if about == "finding":
-                return {"do": "accept", "needs": "I accept it as a limitation."}
-            return super().choose(about, shown, offered)
 
     async def go(url, said):
         async with _client(url, said) as client:
             api = drive.Platform(client)
             await api.sign_in()
-            person = Accepts(tmp_path / "asked")
+            person = Scripted(tmp_path / "asked")
             run = drive.Run(api, person, plant.DESK / code, 1, poll_s=0.2)
             run.project = (await api.post("/projects", name="Study of a test"))["id"]
             space = await run.data_by_rule(drive.given_of(code))
             run.handoff = await api.get(f"{space.path}/data/handoff")
+            run.review = await api.get(f"{space.path}/data/critique")
             return run
 
-    with platform("rechecked") as (url, said):
+    with platform("no_model") as (url, said):
         run = asyncio.run(go(url, said))
-    decided = [k for k in run.person.kept if k["question"]["about"] == "finding"]
-    assert len(decided) == 2, run.person.kept
+    assert run.review is None
     assert run.products["data"]["published"]
     # the table is sealed, so its timing questions are withheld: what is known only after the
     # outcome is handed on as forbidden all the same
@@ -347,7 +332,7 @@ def test_a_question_corrected_while_design_works_is_sent_on_again_once():
         async def post(self, path, **body):
             tried.append(path)
             if len(tried) == 1:
-                raise drive.Refused(409, "REVIEW_REQUIRED", "Complete the independent review.")
+                raise drive.Refused(409, "HANDOFF_STALE", "The question changed.")
             told.append((path, body.get("target_workspace_id")))
             return {"id": "link", "version": 1}
 
@@ -658,7 +643,7 @@ class Critiqued:
     """The platform's Data critique, in the states it is given one read after another."""
 
     def __init__(self, states):
-        self.states, self.posts = list(states), []
+        self.states = list(states)
 
     async def get(self, path, **params):
         if path.endswith("/workspaces"):
@@ -668,27 +653,12 @@ class Critiqued:
     async def records(self, path, last, after):
         return []
 
-    async def post(self, path, **body):
-        self.posts.append(path)
-        return {"state": "running"}
 
-
-def _critique_run(states):
+@pytest.mark.parametrize("states", [[None], ["running", "done"], ["failed"]])
+def test_the_run_waits_for_a_data_critique_only_while_one_runs(states):
     run = drive.Run(Critiqued(states), None, Path("."), 1.0, "project", poll_s=0)
-    space = drive.Space("w", "data", "/projects/project/workspaces/w")
-    return run, space
-
-
-def test_a_failed_data_critique_is_started_again_once_and_then_read():
-    run, space = _critique_run(["running", "failed", "running", "done"])
-    asyncio.run(run.reviewed(space))
-    assert run.platform.posts == [f"{space.path}/data/critique"]
-
-
-def test_a_data_critique_that_fails_twice_lets_the_run_go_on():
-    run, space = _critique_run(["failed", "running", "unavailable"])
-    asyncio.run(run.reviewed(space))
-    assert run.platform.posts == [f"{space.path}/data/critique"]
+    asyncio.run(run.reviewed(drive.Space("w", "data", "/projects/project/workspaces/w")))
+    assert len(run.platform.states) == 1
 
 
 def test_a_case_with_no_seal_is_sealed_as_before():

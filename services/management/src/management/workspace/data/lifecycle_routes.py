@@ -21,7 +21,7 @@ from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import Finding
 from logos_dataset import compare as compare_core
 from logos_dataset import notebook, review_pack
-from logos_dataset.handoff import BROKEN, DECISION_EXITS, NOT_VERIFIED
+from logos_dataset.handoff import BROKEN, DECISION_EXITS, NOT_VERIFIED, UNREVIEWED
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -595,10 +595,8 @@ async def _verified(
         )
     verify = next(p for p in read["phases"] if p["key"] == "verify")
     for c in verify["exit"]:
-        if c["key"] == "critique" and c["state"] == "na":  # no critique was possible
-            assessment.limitations.append(
-                {"code": "verify_critique", "text": f"{c['text']}: {c['why']}"}
-            )
+        if c["key"] == "critique" and c["state"] == "na":  # nobody asked for one, or none could be
+            assessment.limitations.append({"code": "verify_critique", "text": c["why"]})
         if c["met"] or not c["minimum"]:
             continue
         if c["key"] == "verified" and c["why"] == NOT_VERIFIED:
@@ -931,18 +929,30 @@ async def publication_open(app_state, db, workspace: Workspace, number: int) -> 
 
 
 async def reviewed_terms(writes, held, record, restatement: str | None):
-    """The one rule every path that publishes a revision follows: an independent final review is
-    complete, work changed after it is restated with a repair shown, and no open blocker stands.
-    A review started again and failed again (``unavailable``) holds nothing: the version goes on
-    with that as its limitation. Returns what puts the review into the contract: its findings, its
-    state, and its limitations, a review by the agent's own model among them."""
+    """The one rule every path that publishes a revision follows: no open blocker of a review
+    stands, and where the study ends at Data (``critic.ends_here``) an independent review is
+    complete. Elsewhere the plan and the conclusion are reviewed, and a version nobody reviewed
+    says so. A review started again and failed again (``unavailable``) holds nothing: the version
+    goes on with that as its limitation. Returns what puts the review into the contract: its
+    findings, its state, and its limitations, a review by the agent's own model among them."""
     review = await critic.latest(writes, held)
-    if review is None or review["state"] == "failed":
+    if await critic.ends_here(writes, held) and (review is None or review["state"] == "failed"):
         raise APIError(
             409, "REVIEW_REQUIRED",
-            "An independent final review comes first. If it runs, end the turn: its answer comes "
-            "by itself. If not, verify again, which starts it",
+            "This table is made for others to use, so an independent review comes first. If it "
+            "runs, end the turn: its answer comes by itself. If not, verify again, which starts it",
         )  # fmt: skip
+    if review is None:
+
+        def unreviewed(contract: dict[str, Any]) -> None:
+            contract["critic_findings"] = []
+            contract["critic_review"] = {"object_id": None, "version": None,
+                                         "state": "not_reviewed", "repair_note": None}  # fmt: skip
+            contract["limitations"].append(
+                {"id": "critique:0", "kind": "critique", "text": UNREVIEWED[None], "columns": []}
+            )
+
+        return unreviewed
     # a review of the version before still speaks for what it read
     changed = review["object_id"] is not None and review["state"] not in critic.ENDED
     findings = review["points"]

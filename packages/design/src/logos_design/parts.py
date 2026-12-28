@@ -317,6 +317,7 @@ def variables(
     roles: dict[str, str],
     validation: Validation,
     left_out: Sequence[str] = (),
+    beside: Sequence[str] = (),
 ) -> list[VariableRow]:
     outcome = d.outcome or data.outcome
     group_columns = set(d.exposed)
@@ -417,6 +418,15 @@ def variables(
                 ground="Keeps a unit's rows on one side of every split."
                 if name in validation.group_by
                 else "Orders the rows in time: the past trains, the future tests.",
+            )
+        elif name in beside:
+            row = VariableRow(
+                column=name,
+                use="unused",
+                timing=timing,
+                by="researcher",
+                ground="Read only by a comparison beside the main one: the main number does not "
+                "take it into account.",
             )
         else:
             row = VariableRow(
@@ -662,23 +672,44 @@ def forks(
     ]
 
 
+def not_in_main(d: Decisions, beside: Sequence[str]) -> str | None:
+    """What the main number does not take into account, in a sentence for the person; None when
+    it reads every column the plan names and, in a comparison, holds one equal at least."""
+    main = own.estimator(d)
+    if beside:
+        said = (f"Only beside the main comparison: {', '.join(beside)}. The main number does not "
+                "take this into account")  # fmt: skip
+        if not d.exposed or {v.column for v in d.variables}.issuperset(beside):
+            return f"{said}."
+    elif not decide.held(d) and not (main and main.columns):
+        said = "The main comparison holds no column equal"
+    else:
+        return None
+    drew, what = ("made the groups", "groups") if d.groups else ("set the amount", "rows")
+    return (f"{said}: unless a draw {drew}, how the {what} already differed at the start stays in "
+            "the main number and can look like an effect.")  # fmt: skip
+
+
 def _rival_check(
     check: dict[str, Any], names: set[str], arms: frozenset[str] = frozenset()
-) -> tuple[str, str] | None:
-    """(the fork's change, how it tells the rival apart) for a check the data can run. ``names``:
-    the columns a check may read (not forbidden, not known only after the outcome)."""
+) -> tuple[str, str, str] | None:
+    """(the fork's name, its change, how it tells the rival apart) for a check the data can run.
+    ``names``: the columns a check may read (not forbidden, not known only after the outcome)."""
     kind = check.get("kind")
     column = check.get("column")
     if kind == "adjust_for" and column in names:
         return (
+            f"Also holding {column} equal",
             f"Repeat the main analysis with {column} added to the adjustment.",
             f"If the difference shrinks once {column} is held equal, the rival explains it.",
         )
     if kind == "restrict" and isinstance(check.get("filter"), dict):
         f = check["filter"]
         if f.get("column") in names:
+            rows = f"the rows where {RowFilter.model_validate(f).said()}"
             return (
-                f"Repeat the main analysis on the rows where {RowFilter.model_validate(f).said()}.",
+                f"Only {rows}",
+                f"Repeat the main analysis on {rows}.",
                 "If the difference holds where the rival cannot act, the rival does not explain "
                 "it.",
             )
@@ -686,11 +717,13 @@ def _rival_check(
         arm = check["arm"]
         return (
             "",
+            "",
             f"{arm.split(':')[-1].replace('_', ' ')} runs in the matrix on the same folds: if it "
             "does as well, the rival explains the result.",
         )
     if kind == "negative_control_outcome" and column in names:
         return (
+            f"With {column} as the outcome",
             f"Repeat the main analysis with {column} as the outcome: no difference is expected.",
             f"A difference on {column}, which the exposure cannot change, points to the rival.",
         )
@@ -738,8 +771,8 @@ def rivals(
         allowed = outcomes if check.get("kind") == "negative_control_outcome" else names
         made = _rival_check(check, allowed, frozenset(arms or []))
         if made and check["kind"] == "adjust_for" and check["column"] in adjusted:
-            made = ("", f"The main analysis already holds {check['column']} equal: its result is "
-                        "read with this explanation taken out.")  # fmt: skip
+            made = ("", "", f"The main analysis already holds {check['column']} equal: its result "
+                            "is read with this explanation taken out.")  # fmt: skip
         named = {"id": spec.get("id") or None, "why_not": spec.get("why_not") or None}
         if made is None:
             late = check.get("column") or (check.get("filter") or {}).get("column")
@@ -763,14 +796,14 @@ def rivals(
                 )
             )
             continue
-        change, how = made
+        name, change, how = made
         found.append(Rival(statement=statement, testable=True, how=how, **named))
         if not change:
             continue
         forks.append(
             Fork(
                 id=f"rival:{i + 1}",
-                name=f"Other explanation {i + 1}",
+                name=name,
                 change=change,
                 why=f"Tells the rival apart: {statement}",
                 source="rival",

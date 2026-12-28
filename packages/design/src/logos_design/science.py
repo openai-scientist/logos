@@ -3,7 +3,7 @@ result and computed by code alone:
 
 - missing data: how much, why, how the main analysis handles it, what is run the other way
   (Sterne et al. 2009; Gamble et al. 2017);
-- balance of the two groups on what the plan adjusts for (Austin 2009);
+- balance of the two groups on the columns it may read (Austin 2009);
 - unmeasured confounding: the E-value (VanderWeele & Ding 2017);
 - the rows a prediction model needs (Riley et al. 2019; Riley et al. 2020);
 - subgroups declared before any result (Wang et al. 2007; Schandelmaier et al. 2020);
@@ -139,29 +139,27 @@ def missing_plan(
 
 
 def balance(
-    question: QuestionFacts,
-    adjust_for: list[str],
-    found: dict[str, dict[str, Any]] | None,
-    s: Standard,
-) -> Balance | None:
-    """The standardized mean difference of each column adjusted for, between the two groups;
-    None when the question compares no groups or adjusts for nothing."""
-    if question.question_type != "compare_groups" or not adjust_for:
-        return None
+    held: dict[str, str], when: dict[str, str | None], found: dict[str, dict[str, Any]] | None,
+    s: Standard, *, drawn: bool,
+) -> Balance:  # fmt: skip
+    """The standardized mean difference of each column counted between the two groups, the most
+    unlike first. ``held``: what holds each one equal (``BalanceRow.held``); ``when``: what the
+    answers say of its timing; ``drawn``: a draw made the groups."""
     texts: dict[str, str] = _table(s, "balance").get("text", {})
     if found is None:
         return Balance(text=texts.get("pending", ""))
     rows = [
-        BalanceRow(
-            column=c, smd=round(float(v["smd"]), 4), a=str(v.get("a", "")), b=str(v.get("b", ""))
-        )
+        BalanceRow(column=c, smd=round(float(v["smd"]), 4), a=str(v.get("a", "")),
+                   b=str(v.get("b", "")), held=held.get(c, "none"),
+                   timing=when.get(c) or "open")
         for c, v in found.items()
-        if c in adjust_for and v.get("smd") is not None
-    ]
+        if v.get("smd") is not None
+    ]  # fmt: skip
     rows.sort(key=lambda r: -abs(r.smd))
     return Balance(
-        rows=rows, largest=abs(rows[0].smd) if rows else 0.0, text=texts.get("read", "")
-    )
+        rows=rows, largest=abs(rows[0].smd) if rows else 0.0,
+        text=texts.get("drawn" if drawn else "read", ""),
+    )  # fmt: skip
 
 
 # --- unmeasured confounding -----------------------------------------------------------------------

@@ -26,6 +26,7 @@ from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
     make_object,
+    read_names,
     records,
     settle,
     study,
@@ -77,6 +78,7 @@ async def _publish_data(harness, client, s) -> dict:
         row[income] = b"0.0"
         rows[i] = b",".join(row)
     dataset = await _upload(client, s, b"\n".join([header, *rows]), "Bank")
+    await read_names(client, s, dataset["id"])
     intake = await _intake(client, s, dataset)
     ws = await _opened(client, s, intake["id"], "predict_or_test", outcome="y", name="Data")
     await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
@@ -401,6 +403,7 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness,
             await add_member(
                 client, s.session, s.project["id"], "pm2@example.com", "project_manager"
             )
+
         # Data publishes between the submission and the approval: who approves reads it, and so
         # does the locked plan
         async def moved_on(*_):
@@ -935,18 +938,11 @@ async def test_a_rule_code_finds_broken_holds_the_plan_until_the_plan_changes(
         view = (await client.get(url)).json()["data"]
         assert not stops(view)
         assert any("nobody checked it again" in x for x in view["limits"])
-        # the reviewer reads the answer once; settled, it is not asked again
-        critic.extend([
-            [function_call("review_close", {"point": item["id"], "because": "Income is out."},
-                           call_id="v1")],
-            [assistant_message("Checked.")],
-        ])  # fmt: skip
-        for _ in range(2):
-            read = await client.post(f"{url}/critique", headers=s.headers)
-            assert read.status_code == 200, read.text
-        view = read.json()["data"]
-        assert _critic_items(view)[0]["closed"] is True and len(critic.calls) == 4
-        assert not any("income column" in x for x in view["limits"])
+        # an answer starts no review: it goes with the plan as nobody checked it
+        read = await client.post(f"{url}/critique", headers=s.headers)
+        assert read.status_code == 200 and len(critic.calls) == 2, read.text
+        # what the lock rests on was read with the plan: the outcome with no group beside it
+        assert "exploration rows, pooled" in str(critic.calls[0].input)
 
 
 async def test_design_reviews_respect_the_frozen_project_budget(harness: Harness):

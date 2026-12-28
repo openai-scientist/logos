@@ -38,7 +38,7 @@ from logos_design.standard import ALPHA, standard_of
 from logos_execution.answer import answers, widened
 from logos_execution.decide import COMPARISON, answer_of, read_as
 from logos_execution.family import Reading
-from logos_execution.forks import ForkReading, name_of, variants
+from logos_execution.forks import ForkReading, name_of, names_of, variants
 from logos_execution.ids import Reader
 from logos_execution.label import Deviation
 from logos_execution.reporting import checklist
@@ -610,7 +610,6 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "adjusted_by": d.adjusted_by if d else None,
                 "read_with": list(d.read_with) if d else [],
                 "units": x.units,
-                "fragile": list(x.fragile),
                 "notes": list(x.notes),
                 "sensitivity": None
                 if x.sensitivity is None
@@ -645,7 +644,7 @@ def answers_section(work: Work) -> list[dict[str, Any]]:
         for i in run.result.items
     }
     found = answers(work.protocols, work.members, work.readings, evidence, no_number,
-                    rows_opened=work.how_opened is not None)  # fmt: skip
+                    rows_opened=work.how_opened is not None, forks=work.forks)  # fmt: skip
     bends = {
         f"{design}/{part}/{i.key}": i.bend
         for (design, part), run in work.runs.items()
@@ -777,12 +776,13 @@ def _robustness(work: Work, design: str, p: Protocol) -> tuple[list, list]:
         for x in work.readings
         if x.design == design and x.decision is not None
     ]
+    names = names_of(p)
     for f in work.forks:
         if f.design != design:
             continue
         row = {
             "analysis": f.fork,
-            "name": f.name,
+            "name": names.get(f.fork, f.name),
             "part": f.part,
             "result": f.key,
             "kind": f.kind,

@@ -23,9 +23,11 @@ from logos_design import check as dry_check
 from logos_design import critique as review
 from logos_design import own
 from logos_design.brief import label as field_label
-from logos_design.decide import held, roles
+from logos_design.decide import held
 from logos_design.explain import STEP_OF, why
+from logos_design.export import MOST_UNLIKE
 from logos_design.model import OwnMethod
+from logos_design.parts import not_in_main
 from logos_design.problems import DesignError
 from logos_design.standard import load
 from pydantic import BaseModel, Field, ValidationError
@@ -108,10 +110,31 @@ def _result(data: Any) -> Result:
     return Result({"design": text}, words=["design", text])
 
 
-def _adjustment(decisions) -> dict[str, Any]:
-    """The columns the main comparison holds equal, and those its answers leave out."""
-    found = held(decisions)
-    return {"held_equal": found, "left_out": [c for c in roles(decisions) if c not in found]}
+def _effect(p) -> dict[str, Any]:
+    """The decisions that do not reach the main number, or nothing at all."""
+    found = {"only_beside": p.only_beside, "changes_nothing_in_the_plan": p.no_effect}
+    return {k: v for k, v in found.items() if v}
+
+
+def _adjustment(p) -> dict[str, Any]:
+    """What the main comparison holds equal, and the columns the two groups are most unlike on."""
+    said: dict[str, Any] = {"held_equal": p.adjust_for}
+    if note := not_in_main(p.decisions, p.only_beside):
+        said["what_that_means"] = f"{note} A column is answered for in `variables`."
+    if p.balance is not None and p.balance.rows:
+        rows = p.balance.rows
+        said["most_unlike"] = [
+            {
+                "column": r.column,
+                "standardized_difference": r.smd,
+                "held": r.held,
+                "timing": r.timing,
+            }
+            for r in rows[:MOST_UNLIKE]
+        ]
+        if len(rows) > MOST_UNLIKE:
+            said["the_rest"] = f"{len(rows) - MOST_UNLIKE} more: design_read, part balance"
+    return said
 
 
 #: how the platform's code compares two groups with columns held equal (``sandbox/harness.py``):
@@ -123,14 +146,6 @@ HELD_EQUAL_BY = (
     "many times; the other runs beside it. A number enters "
     "as a curve, or a straight line when the rows are few. The platform's code does all this: "
     "Data does not hold it."
-)
-#: said with the assignment and the rivals' checks while the main comparison holds nothing equal
-CRUDE = (
-    "The main comparison, the one the rule reads, holds no column equal. That is right where a "
-    "draw made the groups. Where somebody chose who was in which, the crude difference mixes the "
-    "effect with how the groups differed at the start: hold equal, with `variables`, the columns "
-    "that say how each case looked when it was chosen. The crude comparison is then shown beside "
-    "it, and a rival's check does not take its place: what is read first is the main number."
 )
 
 
@@ -255,9 +270,11 @@ def design_toolkit(context) -> list[ToolSpec]:
 
         ``part`` reads one thing instead: a field (primary_metric, validation.scheme,
         analysis.rule) for who set it, why, what was not allowed and what its step teaches, to
-        answer the researcher from; ``run_function`` for the code of the run, the platform's own
-        beside it; ``overview`` for what the whole design adds up to, to write its report from
-        (its takeaways, and its analyses by key); ``overview:<key>`` for the rows of one."""
+        answer the researcher from; ``balance`` for how unlike the two groups are on each
+        column, when it was set and what holds it equal; ``run_function`` for the code of the
+        run, the platform's own beside it; ``overview`` for what the whole design adds up to, to
+        write its report from (its takeaways, and its analyses by key); ``overview:<key>`` for the
+        rows of one."""
         name, _, analysis = part.partition(":")
         if name == "overview":
             return report.told(await overview(), analysis, design_results.SECTIONS)
@@ -316,7 +333,8 @@ def design_toolkit(context) -> list[ToolSpec]:
                 "matrix": [c.model_dump(mode="json") for c in p.matrix],
                 # what the locked plan computes and compares with the rule, whatever a label says
                 "main_analysis": {
-                    "adjusted_for": list(p.adjust_for),
+                    **_effect(p),
+                    **(_adjustment(p) if p.question_type == "compare_groups" else {}),
                     "estimator": p.estimator.model_dump(mode="json") if p.estimator else None,
                     **({"how": HELD_EQUAL_BY} if p.adjust_for and p.missing is not None else {}),
                 },
@@ -626,7 +644,8 @@ def design_toolkit(context) -> list[ToolSpec]:
           that step; never cut an amount into two groups only to have a comparison
         - variables [{"column", "before": "yes"|"no"|"unknown", "changed_by_exposure":
           "yes"|"no"|"maybe"|"unknown", "changed_by_outcome": "yes"|"no"|"unknown"}];
-          ``main_analysis`` of design_read says back what the main number holds equal
+          the answer says back what the main number holds equal (``held_equal``) and what only a
+          comparison beside it takes into account (``only_beside``)
         - sesoi: the smallest difference that matters, above 0, in the outcome's own unit, its
           reason saying where it comes from; null only when no amount can be justified
         - statement: the plan's one plain sentence, what will be concluded, from which number and
@@ -716,6 +735,8 @@ def design_toolkit(context) -> list[ToolSpec]:
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design.object_id)
             await aggregates.ensure(context.app_state, db, workspace, design, actor)
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            _, design = await _load(db, design.object_id)
         decided = [*choices, *(["statement"] if words is not None else [])]
         said = {"decided": ", ".join(decided)} | opened
         if wrong:
@@ -728,18 +749,20 @@ def design_toolkit(context) -> list[ToolSpec]:
             left = [p["message"] for p in added if not (accepted and p["field"] == review.PROMISE)]
             if left:
                 said["now_to_repair"] = left
+        if made := _filled(design):  # none while only the statement is written
+            plan = made.protocol
+            said |= _effect(plan)
+            told = {"variables", "assignment", "rival_checks", "groups", "subgroups"} & set(choices)
+            if told and plan.question_type == "compare_groups":
+                said |= _adjustment(plan)
         if "variables" in choices:
-            said |= _adjustment(after.decisions)
-            if gone := [c for c in had if c not in said["held_equal"]]:
+            if gone := [c for c in had if c not in held(design.decisions)]:
                 said["no_longer_held_equal"] = gone
             counted = [a.get("held_levels") or {} for a in design.aggregates.values()]
             if many := aggregates.wide(
-                {c: n for a in counted for c, n in a.items() if c in said["held_equal"]}
+                {c: n for a in counted for c, n in a.items() if c in held(design.decisions)}
             ):
                 said["many_values"] = many
-        elif {"assignment", "rival_checks"} & set(choices) and after.decisions.exposed:
-            if not held(after.decisions):
-                said["held_equal"] = CRUDE
         return _result(said)
 
     async def _their_statement(db, design_id: str) -> bool:
@@ -756,7 +779,7 @@ def design_toolkit(context) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Critique the protocol")
     async def design_critique(design_id: str = "") -> Result:
         """Ask the independent reviewer to read the plan: whole the first time; later only what
-        changed in what makes the main number, with the points still standing and your answers.
+        changed in what makes the main number, with the points still standing.
         The plan is rehearsed first when it was not: one whose rehearsal then fails comes back to
         you unread, and is read as it is when you ask again."""
         from management.workspace.design.routes import _filled_or_refused, critique_design
@@ -798,15 +821,15 @@ def design_toolkit(context) -> list[ToolSpec]:
             return _result({
                 "critiqued": design.object_id,
                 "stands": "nothing that makes the main number changed since the reviewer "
-                "read it, and no answer waits for it: no other review is needed",
+                "read it: no other review is needed",
             })  # fmt: skip
         return _result(
             {
                 "critiqued": design.object_id,
                 "points": found["items"],
                 "checked": found["checks"],
-                "next": f"Make the changes the points ask for. {ASKED} Then ask for this once "
-                "more. Only a rule code itself finds broken holds the lock, until the plan "
+                "next": f"Make the changes the points ask for. {ASKED} An answer needs no "
+                "other review. Only a rule code itself finds broken holds the lock, until the plan "
                 "changes; any other point not closed goes with the plan as a limitation.",
             }
         )
@@ -906,9 +929,12 @@ def design_toolkit(context) -> list[ToolSpec]:
                 },
                 actor,
             )  # fmt: skip
-        return _result(
-            {"removed" if remove else "declared": f"own:{id}"} | service.new_version(design)
-        )
+        told = {"removed" if remove else "declared": f"own:{id}"} | service.new_version(design)
+        plan = _filled(proposed).protocol
+        told |= _effect(plan)
+        if kind == "estimator" and plan.question_type == "compare_groups":
+            told |= _adjustment(plan)
+        return _result(told)
 
     return [
         design_read,

@@ -26,6 +26,7 @@ from logos_data.objects import (
     Step,
     Verification,
 )
+from logos_data.statements import IN_WORDS
 from logos_dataset.cleaning import CLASS_METRIC, Cleaning, CleaningError
 from logos_dataset.findings import CODE_KINDS
 from logos_dataset.rebuild import recipe_sha256
@@ -71,10 +72,9 @@ def _timing(cleaning: Cleaning) -> list[dict[str, Any]]:
         if column not in said or column in cleaning.protected:
             continue
         answer = given.get(column)
-        how = None
-        if answer is not None:
-            how = "known before the outcome" if answer.known_before else "known only after it"
-        reason = "" if answer is None else answer.reason
+        guessed = answer is None or (answer.value is None and answer.status == "assumed")
+        how = None if guessed else IN_WORDS[answer.value]
+        reason = "" if answer is None else answer.words
         out.append(_entry("timing", "understand", how, reason=reason, columns=[column]))
     return out
 

@@ -18,6 +18,7 @@ from uuid import UUID
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from logos_data.review import Answer
+from logos_data.statements import AFTER_OUTCOME, BEFORE_OUTCOME
 from logos_dataset.layers import delimiter_of
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -34,7 +35,7 @@ from management.datasets.package import resource_bytes
 from management.db.session import get_db
 from management.workspace import skill_context
 from management.workspace.access import open_workspace
-from management.workspace.data import critic, dossier, evidence, formulator, service
+from management.workspace.data import critic, dossier, evidence, formulator, names, service
 from management.workspace.data.jobs import FINISHED, KNOWN, QUEUED, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.tables import (
@@ -45,8 +46,9 @@ from management.workspace.data.tables import (
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.opened import refuse_kept
-from management.workspace.record import Actor, study_reads
+from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.review import background_of
+from management.workspace.statements import state
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}/workspaces/{workspace_id}/data", tags=["workspace data"])
@@ -813,13 +815,14 @@ async def verify_version(
     """The five conditions on a clean version (the head now by default), with the
     rebuild in a new process, and its label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    review = await critic.ends_here(db, workspace)
     await db.commit()
     answer = await _job(
         request, workspace, principal, "verify", lambda r: service.verify(r, body.version)
     )
-    # the verification starts the independent critique, by code: the assistant cannot skip it
-    verifying = jobs_of(request.app.state).tasks.get(answer.data.id)
-    critic.start(request.app.state, workspace.id, principal.user.id, after=verifying)
+    if review:  # by code: the assistant cannot skip it
+        verifying = jobs_of(request.app.state).tasks.get(answer.data.id)
+        critic.start(request.app.state, workspace.id, principal.user.id, after=verifying)
     return answer
 
 
@@ -1035,6 +1038,7 @@ async def ask_formulator(
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
     model = await formulator.model(db, request.app.state)
+    await names.read(request.app.state, project_id, principal.user.id, workspace=workspace)
     read = await _run(
         request, workspace, principal,
         lambda r: formulator.table(r, allow_unsealed=unsealed, without=r.personal),
@@ -1072,21 +1076,16 @@ async def answer_timing(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Whether a column is known before the outcome; one known only after it is handed on as a
-    forbidden predictor. A later answer on the same column replaces this one."""
+    forbidden predictor. A later answer of the same person replaces this one."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _actor_id(principal)
-    asked = body.model_dump()
-    return ok(
-        await _run(
-            request,
-            workspace,
-            principal,
-            lambda r: service.answer_timing(
-                r, asked["column"], asked["known_before"], asked["reason"], by
-            ),
-        )
-    )
+    column = body.column
+    await _run(request, workspace, principal, lambda r: service.ask_timing(r, [column]))
+    moment = BEFORE_OUTCOME if body.known_before else AFTER_OUTCOME
+    async with study_writes(request.app.state, workspace_id) as writes:
+        actor = Actor("user", principal.user.id)
+        await state(writes, workspace_id, actor, column, "timing", moment, because=body.reason)
+    return ok(await _run(request, workspace, principal, lambda r: service.timing_answer(r, column)))
 
 
 @router.post("/handoff/views", status_code=201, response_model=ApiResponse[dict[str, Any]])

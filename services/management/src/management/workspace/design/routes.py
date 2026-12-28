@@ -1523,9 +1523,10 @@ async def run_critique(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The independent critique: a model of another family reads the Protocol alone (not the
-    assistant's reasoning) and notes what it finds, once. When what makes the main number changed
-    since, or an answer waits for it, it reads that change and the points still open; else the plan
-    comes back as it is. With no independent model it records "not reviewed independently"."""
+    assistant's reasoning) and notes what it finds, once for each version of the plan. When what
+    makes the main number changed since, it reads that change and the points still open; else,
+    answered or not, the plan comes back as it is. With no independent model it records "not
+    reviewed independently"."""
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     async with study_reads(request.app.state, workspace.id) as reads:
@@ -1538,17 +1539,17 @@ async def run_critique(
 
 
 async def critique_design(app_state, workspace, design, made, user_id, by: runs.Starter):
-    """Have the reviewer read the plan: whole the first time, then what changed in the main part,
-    the points still standing and the answers it has not read. With none of these, its last reading
-    is the answer. Returns the reading, or why none was made (``independent`` false)."""
+    """Have the reviewer read the plan: whole the first time, then what changed in the main part
+    beside the points still standing. An answer alone starts no reading: it goes with the plan, and
+    the last reading is what comes back. Returns the reading, or why none was made (``independent``
+    false)."""
     now, change = reviewed.reading(made.protocol), None
     standing = []
     if design.read is not None:
+        if service.read_independently(design, made.protocol, now):
+            return {"items": [], "independent": True, "seq": design.critic["seq"]}
         standing = [p for p in review.points(made.protocol.critique)
                     if str(p.id).startswith("critic:") and not p.closed]  # fmt: skip
-        unread = any(p.answer in ("fixed", "disagree") and p.closed is None for p in standing)
-        if service.read_independently(design, made.protocol, now) and not unread:
-            return {"items": [], "independent": True, "seq": design.critic["seq"]}
         change = service.main_change(design, now)
     try:
         found = await reviews.run(

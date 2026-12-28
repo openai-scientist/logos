@@ -24,14 +24,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field
 
-from logos_data.objects import Run
+from logos_data.objects import NO_REASON, Run
 from logos_data.record import StudyRecord
-from logos_data.review import COMPLETE
+from logos_data.statements import known_of, size
 from logos_question import ethics, framing, hypothesis_candidates, studies, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import (
@@ -42,7 +43,7 @@ from logos_question.data_view import (
     leads,
     standing,
 )
-from logos_question.families import NEEDS_HYPOTHESIS
+from logos_question.families import NEEDS_HYPOTHESIS, outcomes
 from logos_question.feasibility import (
     confirm_on,
     feasibility,
@@ -61,7 +62,6 @@ from logos_question.objects import (
 )
 from logos_question.phases import (
     PLAN,
-    SESOI,
     critique_of,
     critique_state,
     current_hypotheses,
@@ -90,9 +90,6 @@ HANDOFF_VERSION = "1.1.0"
 SCHEMA_ID = f"https://logos.local/schemas/question-handoff/{HANDOFF_VERSION}.json"
 #: The stop at which a person sends a request back to the data stage.
 REQUEST_BACK = "request_back"
-
-#: the kind of the rule that names the columns a person said are known only after the outcome
-KNOWN_AFTER = "known_after_outcome"
 
 
 #: what the document carries of the purpose
@@ -319,22 +316,18 @@ def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
 _SHOWN = ("kind", "description", "columns", "counts", "statistics", "size", "part", "command")
 
 
-def _size(record: StudyRecord, h: Any) -> dict[str, Any] | None:
-    """The size that matters to ``h``, with ``given_by`` when the last decision on it records this
-    amount as the researcher's. One recorded without its amount says nothing of who gave it."""
+def _size(record: StudyRecord, h: Any, columns: Mapping[str, list[str]]) -> dict[str, Any] | None:
+    """The size that matters to ``h``: what the researcher last gave for its outcome, with
+    ``given_by``, in place of the copy ``h`` was written with."""
     if h.sesoi is None:
         return None
-    own = {h.id, *h.based_on}
-    asked = {d.id: d for d in record.items(Decision) if d.stop == SESOI
-             and d.subject in own | framing.lineage(record, h.question)}  # fmt: skip
-    # this amount in this unit, as the assistant's record of an answer and the answer both hold it
-    same = {i for i, d in asked.items() if d.known and d.size
-            and (d.size.value, d.size.metric) == (h.sesoi.value, h.sesoi.metric)}  # fmt: skip
-    # words about the hypothesis alone that give no amount leave the question's standing
-    last = [d for d in asked.values() if d.size or d.subject not in own][-1:]
-    theirs = any(d.id in same and any(i in same and not asked[i].by.startswith("agent")
-                                      for i in (d.id, *d.based_on)) for d in last)  # fmt: skip
-    return h.sesoi.model_dump() | ({"given_by": "researcher"} if theirs else {})
+    held = size(known_of(record), outcomes(columns))
+    if held is None or held.status != "said":
+        return h.sesoi.model_dump()
+    return h.sesoi.model_dump() | {
+        "value": held.value["amount"], "metric": held.value["unit"],
+        "source": held.words or NO_REASON, "given_by": "researcher",
+    }  # fmt: skip
 
 
 def _looked_after(h: Any, data: DataView | None) -> list[str]:
@@ -581,8 +574,10 @@ def _left_open(record: StudyRecord) -> list[str]:
     decides to hand on with them. One kept as a limit, or never answered, is such a limit too (a
     missed study, a screening the reviewer reads otherwise)."""
     review_ = critique_of(record)
-    missing = []
-    if review_ is not None and critique_state(record) == "unavailable":
+    missing = [] if review_ is not None else ["Not reviewed independently at this step."]
+    if review_ is not None and review_.state == "not_independent":
+        missing = ["Not reviewed independently: no other model than the assistant's was available."]
+    if review_ is not None and critique_state(record) in ("unavailable", "failed"):
         why = [c for c in record.items(Critique) if not c.early][-1].reason  # type: ignore[attr-defined]
         new = ", ".join(unreviewed(record)) if review_.state == "done" else ""
         of = f" of what changed since the last one: {new}" if new else ""
@@ -604,25 +599,19 @@ def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
 def readiness(
     record: StudyRecord,
     data: DataView | None = None,
-    *,
-    repair_note: str | None = None,
 ) -> dict[str, Any]:
     """Whether experiment design can take the study over (level ``handoff``), by what only this
     stage owes it: a chosen main question, at least one hypothesis design can test as handed
     (each says which way it goes and what refutes it) unless the question only asks how much or
-    what is there, and an independent review of this version. A stop is a brief, not a design input.
-    Everything else the record shows open (an objection of the review, a gap, a column's timing,
-    the evidence) is not design's
-    gate: it goes with the package as a limitation (``notes``), for design to weigh."""
+    what is there. A stop is a brief, not a design input.
+    Everything else the record shows open (that no reviewer read it, an objection of the review, a
+    gap, a column's timing, the evidence) is not design's gate: it goes with the
+    package as a limitation (``notes``), for design to weigh."""
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
     hypotheses = current_hypotheses(record)
     main = [q for q in questions if q.main and q.chosen_by]
     stop = stopped_of(record)
     mine = [h for h in hypotheses if main and h.question == main[0].id]
-    found = critique_of(record)
-    state = critique_state(record)
-    repaired = bool(repair_note and found and found.state == "done" and found.basis_sha256)
-    unread = unreviewed(record)
     scope = getattr(record, "question_intake", None) or {}
     from_literature = scope.get("mode") == "literature_only"
     conditions = [
@@ -632,19 +621,6 @@ def readiness(
                    "a hypothesis is handed" if mine else "the question is answered as it stands",
                    "; ".join(set_problems(main[0], mine)) if main
                    else "no hypothesis is handed"),
-        _condition("critique", state in COMPLETE or (repaired and not unread),
-                   "no review of this version could be had: a limitation" if state == "unavailable"
-                   else "review and repairs recorded" if repaired
-                   else "read by no other model: a limitation" if state == "not_independent"
-                   else "this version was reviewed",
-                   "the independent review did not read what is handed: "
-                   + (f"{', '.join(unread)}. When the change answers a point of the review, record "
-                      "it as fixed (answer_review); else ask for another review "
-                      "(read_review_feedback, again)" if unread else (
-                       "the study changed after it and no repair is restated: record the finding "
-                       "it answers as fixed, with what you made, then say what changed when you "
-                       "hand on (summary)" if state == "stale"
-                       else "no review of this version"))),
         _condition("data", from_literature or getattr(record, "data_handoff", None) is not None,
                    "this Run reads literature alone: what it hands on waits for data"
                    if from_literature else "the data stage's package is pinned",
@@ -686,24 +662,13 @@ def _notes(record, data, main, mine, stop) -> list[str]:
 def not_ready(record: StudyRecord, data: DataView | None) -> list[str]:
     """What keeps experiment design from taking the study over, by the rules the package itself
     is read with: the last phases show it while it can still be repaired. Feasibility has a row
-    of its own, and so has the critique."""
+    of its own."""
     return [
         condition["why"]
-        for level in readiness(record, data, repair_note="repaired")["levels"]
+        for level in readiness(record, data)["levels"]
         for condition in level["conditions"]
-        if not condition["holds"] and condition["name"] != "critique"
+        if not condition["holds"]
     ]
-
-
-def _known_after(data: DataView) -> list[dict[str, Any]]:
-    """The columns a person said are known only after the outcome, as a rule the design keeps. One
-    the assistant judged so is no rule: the limitations say it (``issues_for``)."""
-    late = [c for c, known in data.known_before.items() if not known]
-    columns = sorted(c for c in late if c not in data.timing_judged)
-    if not columns:
-        return []
-    return [{"kind": KNOWN_AFTER, "columns": columns, "value": None, "binding": True,
-             "rule": "known only after the outcome: never use to predict or adjust"}]  # fmt: skip
 
 
 def handoff(
@@ -790,7 +755,7 @@ def handoff(
                     HandedHypothesis,
                     h,
                     status="proposed, not tested",
-                    sesoi=_size(record, h),
+                    sesoi=_size(record, h, {**(chosen.targets if chosen else {}), **h.columns}),
                     confirm_on=(where := confirm_on(h, data)),
                     looked_after=_looked_after(h, data),
                     **_standing(record, h, where, data),
@@ -813,7 +778,7 @@ def handoff(
         considered=considered,
         requests_back=requests,
         critique=critique,
-        readiness=(ready := readiness(record, data, repair_note=repair_note)),
+        readiness=(ready := readiness(record, data)),
         ready_for_design=ready["levels"][-1]["reached"],
         not_ready=[
             c["why"] for level in ready["levels"] for c in level["conditions"] if not c["holds"]
@@ -842,7 +807,7 @@ def handoff(
                 )
             )
         ),
-        data_constraints=[*data.constraints, *_known_after(data)] if data is not None else [],
+        data_constraints=list(data.constraints) if data is not None else [],
     ).model_dump(mode="json")
     if errors := schema_errors(document):
         raise HandoffRefused(f"the handoff breaks its schema: {errors}")

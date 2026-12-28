@@ -66,5 +66,3 @@ async def test_an_answered_card_is_the_researchers_act_and_the_walk_goes_on(harn
     assert answered.status_code == 202, answered.text
     await settle(harness)
     assert _count(await records(harness, str(rows[0].workspace_id))) > IN_A_PHASE
-
-

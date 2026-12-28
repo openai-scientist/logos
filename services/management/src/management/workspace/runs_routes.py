@@ -300,8 +300,7 @@ async def finish_run(
     (409 ``RUN_BUSY``); one that ends without its reason says so."""
     await _contributes(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
-    # a kind whose review gates its completion hands on once, through the review and handoff
-    gated = kinds.kind_of(workspace.kind).review_gates_completion
+    gated = kinds.kind_of(workspace.kind).completes_by_handoff
     if body.handoff or body.revision is not None or (body.status == "completed" and gated):
         try:
             done = await _complete_handoff(request, db, workspace, run_id, body, principal)

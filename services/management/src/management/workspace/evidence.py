@@ -21,6 +21,7 @@ from management.workspace import objects
 from management.workspace.ask import ASK, CLAIM_LOWERED, METHOD_CHOSEN
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import study_reads
+from management.workspace.statements import STATED
 
 # ---- the critic's check of the researcher's answer: the records it writes ----------------------
 ANSWER_CONTRADICTION = "critic.answer_contradiction"
@@ -43,7 +44,8 @@ CHECKED = {
     ANSWER_CHECK_FAILED: "unchecked",
     ANSWER_UNCHECKED: "unchecked",
 }
-SETTLED = ("role.settled", "timing.settled")
+#: "timing.settled": of studies made before the statements
+SETTLED = ("role.settled", "timing.settled", STATED)
 
 
 async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[dict[str, Any]]]:
@@ -100,7 +102,7 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
                 id=str(r.id), claim=str(p.get("summary")), type="inference",
                 source={"kind": "agent", "by": p.get("by"), "evidence": p.get("evidence"),
                         "seq": r.seq},
-                method=p.get("reason"), verification="unchecked",
+                method=p.get("reason") or p.get("words"), verification="unchecked",
                 limitation="The agent settled it from evidence; you may change it.",
             ))  # fmt: skip
         elif r.kind == METHOD_CHOSEN:

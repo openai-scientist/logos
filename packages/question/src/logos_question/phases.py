@@ -33,7 +33,6 @@ from logos_data.product import sha256
 from logos_data.reads import current as latest
 from logos_data.record import StudyRecord
 from logos_data.review import (
-    COMPLETE,
     ENDED,
     PERSON,
     Point,
@@ -42,10 +41,11 @@ from logos_data.review import (
     standing,
 )
 from logos_data.review import open_blockers as unmet_findings
+from logos_data.statements import known_of, size
 from logos_question import ethics, framing, rules, studies, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView, evidence_ids, leads, meaning
-from logos_question.families import NEEDS_HYPOTHESIS
+from logos_question.families import NEEDS_HYPOTHESIS, outcomes
 from logos_question.feasibility import feasibility, feasible, issues_for
 from logos_question.objects import (
     Appraisal,
@@ -434,8 +434,9 @@ PLAN = PhasePlan(
         Phase(
             "critique",
             "Critique: review and finish",
-            "Have the work read by a reviewer who did not make it, repair what it shows wrong, "
-            "and know what experiment design would receive.",
+            "Read the work once more, repair what is wrong, and know what experiment design would "
+            "receive. A study that ends here is read by a reviewer who did not make it; one that "
+            "goes on is reviewed at its plan and at its conclusion.",
             Roles(
                 code=(
                     "checks each question can be answered on the data, and says when a question "
@@ -474,8 +475,8 @@ PLAN = PhasePlan(
                     "critique",
                     "critique",
                     "a critic on another model, reading only the record, reviewed the questions "
-                    "and hypotheses as they stand",
-                    "Wait for the independent critique, then read its comments.",
+                    "and hypotheses as they stand, where the study ends here",
+                    "If your study ends with this question, ask for the independent review.",
                 ),
                 Exit(
                     "resolved",
@@ -617,6 +618,8 @@ GAP, THEORY, RIVALS = "gap", "theory", "rivals"
 #: The stop where the researcher gives the smallest effect that matters to their decision, on a
 #: hypothesis (or its question); "the design stage sets it" is an answer too.
 SESOI = "sesoi"
+
+
 #: The stop where the researcher says whether the study touches sensitive data or a vulnerable
 #: group: ``choice`` "yes" or "no".
 SENSITIVE = "sensitive"
@@ -765,6 +768,11 @@ def review_basis(record: StudyRecord, *, include_stop: bool = False) -> str:
             "evidence": evidence,
             "framing_decisions": framing_decisions,
             "data_facts": _basis_facts(record),
+            # what an older study was told is among its decisions
+            **({"known": told} if (told := {
+                f"{aspect} of {subject}": x.now.value
+                for (subject, aspect), x in known_of(record).items() if x.now.id != x.now.source
+            }) else {}),
         }
     )
 
@@ -1515,9 +1523,13 @@ def _hypothesis_row(
         over = [h.id for h in hypotheses if h.question in above]
         # the size agreed with the researcher, or left to the design stage by them
         asked = {d.subject for d in decisions if d.stop == SESOI and (d.known or d.size)}
+        by_id = {q.id: q for q in questions}
         for h in hypotheses:
             way = rules.direction_of(h)
             told_apart = h.rival and h.rival_prediction.strip()
+            asked_of = by_id.get(h.question)
+            on = {**(asked_of.targets if asked_of else {}), **h.columns}
+            no_size = h.sesoi is None and size(known_of(record), outcomes(on)) is None
             lacks = {
                 "its mechanism": h.chain is None,
                 "its columns": not h.columns and not planned,
@@ -1525,11 +1537,11 @@ def _hypothesis_row(
                 "a direction": h.form != "structure" and way is None and not told_apart,
                 "its test": h.test is None,
                 "what would refute it": not h.refuted_if.strip()
-                or (h.sesoi is None and (h.form == "equivalence" or way in ("< size", "> -size"))),
+                or (no_size and (h.form == "equivalence" or way in ("< size", "> -size"))),
             }
             if left := [what for what, lacking in lacks.items() if lacking]:
                 missing[h.id] = left
-            if (h.form != "structure" and way is not None and h.sesoi is None
+            if (h.form != "structure" and way is not None and no_size
                     and not {h.id, h.question} & asked):  # fmt: skip
                 sizeless.append(h.id)
         said = "; ".join(f"{k}: {', '.join(v)}" for k, v in missing.items())
@@ -1607,19 +1619,23 @@ def _critique_row(
     stopped = stopped_of(record)
     found = critique_of(record)
     if critique is None:
-        critiqued = failed("no critique ran")
+        critiqued = not_applicable(
+            "not reviewed independently here, which the handoff says: the plan and the conclusion "
+            "of the study are reviewed later"
+        )
     elif critique == "stale":
         unread = unreviewed(record)
-        critiqued = check(
-            bool(repairs(record)) and not unread,
-            "the critique ran, and what changed since repairs what it found",
-            "changed since the critique: "
-            + ", ".join(unread)
-            + " (cite it as the repair of the objection it answers with answer_review, "
-            "or have the review read it: read_review_feedback, again)",
+        critiqued = (
+            passed("the critique ran, and what changed since repairs what it found")
+            if repairs(record) and not unread
+            else not_applicable(
+                f"changed since the critique, a limitation: {', '.join(unread)} (cite it as the "
+                "repair of the objection it answers with answer_review)"
+            )
         )
     elif critique == "failed":
-        critiqued = failed(found.reason if found else "the independent review failed")
+        why = found.reason if found else "the independent review failed"
+        critiqued = not_applicable(f"not reviewed independently: {why}")
     elif critique == "not_independent":
         critiqued = passed("no independent model is set: carried to the handoff as a limitation")
     elif critique == "unavailable":
@@ -1628,10 +1644,8 @@ def _critique_row(
         assert found is not None
         critiqued = passed(f"the critique ran on {found.model or 'another model'}")
     reviewed = found is not None and found.state == "done" or bool(review_left(record))
-    if critique in COMPLETE and not reviewed:
+    if not reviewed:
         resolved = not_applicable("no independent critique ran: there is no objection to answer")
-    elif not reviewed:
-        resolved = unknown("no independent critique of the current version to answer yet")
     else:
         unanswered = review_left(record)
         resolved = check(
@@ -1662,10 +1676,6 @@ def _critique_row(
             "experiment design would refuse the package: " + "; ".join(refused),
         )
     work = []
-    if critiqued.state == "fail":
-        work.append(_work("the independent review starts by itself in this phase: read it "
-                          "(read_review_feedback waits while it runs) and recheck what it asks",
-                          "read_review_feedback"))  # fmt: skip
     if resolved.state == "fail":
         work.append(_work("repair in the study what each objection shows wrong, the question's "
                           "own words included, or say why it does not hold; limit is for what "

@@ -2,6 +2,8 @@
 had not seen the notes before, and came back to the plan it had."""
 
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace as N
 
 import pytest
@@ -14,7 +16,7 @@ from logos_design.critique import (
 )
 from logos_design.model import Critique, CritiqueItem
 
-from management.workspace.design import critic, service
+from management.workspace.design import critic, routes, service
 
 RAW = [{"id": f"critic:{k}", "source": "critic", "ref": "SAP 12", "text": f"about {k}",
         "harm": "Too sure.", "verdict": "fix"} for k in "abc"]  # fmt: skip
@@ -94,6 +96,9 @@ def test_a_change_of_the_main_number_goes_to_the_critic_which_can_still_stop_it(
     async def nothing(*_):
         return []
 
+    async def rests(*_):
+        return {"person_said": [{"text": "Held 77 days."}]}
+
     class Reads:
         def __init__(self, *_):
             pass
@@ -105,10 +110,11 @@ def test_a_change_of_the_main_number_goes_to_the_critic_which_can_still_stop_it(
             return None
 
     monkeypatch.setattr(critic, "Runtime", Runtime)
-    monkeypatch.setattr(critic, "_critic", reviewer)
+    monkeypatch.setattr(critic, "critic_of", reviewer)
     monkeypatch.setattr(critic.guidance, "for_review", reviewed)
     monkeypatch.setattr(critic.reviews, "ran", ran)
     monkeypatch.setattr(critic.settled, "points", nothing)
+    monkeypatch.setattr(critic, "rests_on", rests)
     monkeypatch.setattr(critic, "study_reads", Reads)
     monkeypatch.setattr(critic, "protocol_text", lambda _p: "{}")
     monkeypatch.setattr(critic, "WorkspaceContext", lambda **given: N(**given))
@@ -122,9 +128,52 @@ def test_a_change_of_the_main_number_goes_to_the_critic_which_can_still_stop_it(
         critic.read(None, N(id="w", project_id="s"), "D", protocol, None, standing, change)
     )
     assert '"now": "income"' in seen["text"] and critic.CHANGED in seen["instructions"]
+    assert "Held 77 days." in seen["text"]  # what the lock rests on goes with the plan
     assert found["checks"]["critic:a"]["closed"]
     (item,) = found["items"]
     assert item["rule"] == "time_order" and "read late" in item["text"]
     # a number of an earlier point is still not the Protocol's
     assert "not in the Protocol: 4242" in item["text"]
     CritiqueItem.model_validate(item)
+
+
+def test_answering_a_point_starts_no_review_only_a_changed_plan_does(monkeypatch):
+    """Run 1227-111646-1bcd: seven reviews, three of them of a plan already read, each after the
+    assistant had answered the points of the one before."""
+    path = Path(__file__).parents[2] / "fixtures/real_runs/reviewed_again.json"
+    asked = [r["payload"]["work"] for r in json.loads(path.read_text("utf-8"))["records"]
+             if r["kind"] == "final_review.started"]  # fmt: skip
+    answered = CritiqueItem.model_validate(RAW[0] | {"resolution": "fixed", "reason": "Done."})
+    design = N(object_id="d", read=None, critic=None, rounds=[])
+    read = []
+
+    async def run(*_args, work, **_more):
+        read.append(work)
+        design.read = design.critic = {"main_sha256": work, "seq": len(read)}
+        return {"items": [], "independent": True, "model": "other"}
+
+    async def same(*_args, **_kwargs):
+        return design
+
+    class Writes:
+        def __init__(self, *_):
+            pass
+
+        async def __aenter__(self):
+            return N(get=same)
+
+        async def __aexit__(self, *_):
+            return None
+
+    monkeypatch.setattr(routes.reviewed, "reading", lambda p: {"main_sha256": p.work, "main": {}})
+    monkeypatch.setattr(routes.reviews, "run", run)
+    monkeypatch.setattr(routes, "study_writes", Writes)
+    monkeypatch.setattr(routes, "append_record", same)
+    monkeypatch.setattr(routes, "_design", same)
+    monkeypatch.setattr(routes, "_ensure_editable", lambda _d: None)
+    for work in asked:
+        made = N(protocol=N(work=work, critique=Critique(plan_hash="p", by_point=True,
+                                                         items=[answered])))  # fmt: skip
+        asyncio.run(routes.critique_design(None, N(id="w"), design, made, None, "code"))
+    print("asked", len(asked), "read", len(read))
+    assert len(asked) == 7 and read == list(dict.fromkeys(asked))

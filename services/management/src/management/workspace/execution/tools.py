@@ -21,6 +21,7 @@ from logos_data.objects import NO_REASON
 from logos_execution.contents import answers_section, papers_of
 from logos_execution.forks import variants
 from logos_execution.plan import run_plan
+from logos_execution.words import verdict
 from pydantic import BaseModel
 
 from management.core.errors import APIError
@@ -291,7 +292,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
         rules = {d: p.analysis.rule.said() for d, p in f.protocols.items()}
         return _result({
             "read": True,
-            "answers": answers_section(service.work(state)),
+            "answers": [{**a, "in_words": verdict(a)}
+                        for a in answers_section(service.work(state))],
             "readings": [{**r, "rule": rules.get(r["design"])} for r in readings],
             "not_computed": state.reading.get("not_computed", []),
         })  # fmt: skip
@@ -322,9 +324,10 @@ def execution_toolkit(context) -> list[ToolSpec]:
           parts, each read in full by its name (data, designs, figures, explorations ...);
         - ``reading``: each result with its level and why, its rule, its interval, its p-values
           before and after the family's adjustment, and in ``answers`` the answer to each
-          hypothesis (yes, more_unclear_size, no, inconclusive, not_answerable), why an open one
-          is open and the draft of its second round. Before the family is read: the frozen
-          results, not yet concluded;
+          hypothesis (yes, more_unclear_size, no, inconclusive, not_answerable), in ``otherwise``
+          the planned checks that answer otherwise (tell both, with what each changed), why an
+          open one is open and the draft of its second round. Before the family is read: the
+          frozen results, not yet concluded;
         - ``overview``: what the study adds up to, to write its report from.
 
         ``name``: only what it names there: a paper ("paper 2", with the passage quoted from it),

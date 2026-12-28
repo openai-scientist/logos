@@ -138,12 +138,14 @@ class WorkspaceKind:
     #: the fewest rows a figure made from those rows may rest on: ``min_cell(app_state, db,
     #: workspace_id)``, the rule of the Workspace that holds them
     min_cell: Callable[..., Any] | None = None
+    #: reads the column names of the project nobody read, before any model works on them, and gives
+    #: what its assistant says of it: ``read_names(app_state, project_id, user_id, workspace=)``
+    read_names: Callable[..., Any] | None = None
     handoff_current: Callable[..., Any] | None = None
     prepare_completion: Callable[..., Any] | None = None
-    #: a completed Run hands on only through the kind's completion, after its independent review
-    #: (``review``: one round per Run, only open blockers stop it); False: the kind gates
-    #: its review in a phase of its own (the data Workspace's Verify) and publishes as before
-    review_gates_completion: bool = False
+    #: a completed Run hands on only through the kind's completion, and a review somebody asks for
+    #: in it spends a round of the Run (``review``)
+    completes_by_handoff: bool = False
     review: ReviewOf | None = None
     #: what the kind starts once a phase is entered: ``entered(app_state, workspace_id,
     #: user_id, phase)``, run after the move is written (work that may begin early)

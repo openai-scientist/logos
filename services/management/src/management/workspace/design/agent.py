@@ -48,7 +48,7 @@ The main number. Quantify trade-offs on this study's data with design_compute an
 refs. Record in `assignment` how the units came to be in their group, whether it was drawn, and \
 for each row or for whole blocks: it decides which doubts hold. Where somebody chose the group, \
 they leaned on how the case looked then: the main comparison itself holds equal the columns that \
-say it (`variables`), not only a check beside it. """
+say it (`variables`), not only a check beside it. Tell the person which it does not, and why. """
     + HELD_EQUAL
     + """ \
 The rule the result is read by comes from the direction of the approved hypothesis: when it is \
@@ -69,8 +69,8 @@ researcher in one line what changed, and ask them for nothing.
 Review. Ask for the independent review (design_critique) once the plan you mean to lock is whole. \
 An important point is settled by the plan: give the value it lacks, write beside the main \
 method the analysis it asks for, or drop a secondary output nobody will use; it changes the main \
-number only on evidence, as above. Then answer_review, and one design_critique has the reviewer \
-read what changed. A point code:promise says the plan drifted from the approved \
+number only on evidence, as above. Then answer_review: an answer needs no other \
+review. A point code:promise says the plan drifted from the approved \
 question: restore what it names, or answer it (disagree) with why the data do not allow it, and \
 the researcher decides.
 
@@ -236,6 +236,8 @@ def standing(designs) -> str:
                 "decisions": decisions,
                 "columns": columns,
                 "held_equal": p.adjust_for,
+                "only_beside": p.only_beside,
+                "changes_nothing": p.no_effect,
                 "compared": [c.id for c in p.matrix],
                 "rule": p.analysis.rule.text,
                 "checks_beside": [f.name for f in p.forks if f.kept],

@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.kinds import words
+from logos_data.statements import before_outcome
 from logos_question.data_view import DataView
 from logos_question.families import OUTCOME_ROLES
 from logos_question.objects import Hypothesis, Question
@@ -78,8 +79,9 @@ def issues_for(
     for role in TIME_ORDERED.get(question.family, ()):
         judged: dict[str, list[str]] = {}
         for column in question.targets.get(role, []):
-            if data.known_before.get(column) and column in data.timing_judged:
-                judged.setdefault(data.timing_judged[column], []).append(column)
+            said = data.timing.get(column)
+            if said and said.status == "assumed" and before_outcome(said.value):
+                judged.setdefault(said.words, []).append(column)
         out += [
             f"{', '.join(sorted(columns))}: taken as known before the outcome on the assistant's "
             f"judgement ({why}); design compares the result with and without them"
@@ -111,8 +113,9 @@ def feasibility(
     ]
     for role in TIME_ORDERED.get(question.family, ()):
         for column in question.targets.get(role, []):
-            known = data.known_before.get(column)
-            why = data.timing_judged.get(column)
+            said = data.timing.get(column)
+            known = before_outcome(said.value) if said else None
+            why = said.words if said and said.status == "assumed" else None
             text = {
                 True: f"{column} is known before the outcome"
                 + (f", on the assistant's judgement: {why}" if why else ""),

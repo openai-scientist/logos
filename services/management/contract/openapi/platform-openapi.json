@@ -6211,6 +6211,14 @@
             "title": "Base Seq",
             "type": "integer"
           },
+          "confirmed": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 40,
+            "title": "Confirmed",
+            "type": "array"
+          },
           "decisions": {
             "additionalProperties": true,
             "title": "Decisions",
@@ -35308,7 +35316,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/handoff/answers": {
       "post": {
-        "description": "Whether a column is known before the outcome; one known only after it is handed on as a\nforbidden predictor. A later answer on the same column replaces this one.",
+        "description": "Whether a column is known before the outcome; one known only after it is handed on as a\nforbidden predictor. A later answer of the same person replaces this one.",
         "operationId": "answer_timing_api_v1_projects__project_id__workspaces__workspace_id__data_handoff_answers_post",
         "parameters": [
           {
@@ -38625,7 +38633,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/critique": {
       "post": {
-        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds, once. When what makes the main number changed\nsince, or an answer waits for it, it reads that change and the points still open; else the plan\ncomes back as it is. With no independent model it records \"not reviewed independently\".",
+        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds, once for each version of the plan. When what\nmakes the main number changed since, it reads that change and the points still open; else,\nanswered or not, the plan comes back as it is. With no independent model it records \"not\nreviewed independently\".",
         "operationId": "run_critique_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__critique_post",
         "parameters": [
           {
@@ -44407,7 +44415,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/approvals": {
       "post": {
-        "description": "Approve or reject the waiting calls; the turn goes on in the background.",
+        "description": "Approve or reject the waiting calls; the turn goes on in the background, once the budget\nallows it: a decision is recorded whatever is left to spend.",
         "operationId": "decide_approvals_api_v1_projects__project_id__workspaces__workspace_id__sessions__session_id__approvals_post",
         "parameters": [
           {
@@ -44481,7 +44489,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/cancel": {
       "post": {
-        "description": "Cancel the running turn. A tool already running finishes and its result is dropped; the\nanswer comes once the turn has ended, with nothing left running.",
+        "description": "Cancel the running turn, and the review of the work the platform runs beside it. A tool\nalready running finishes and its result is dropped; the answer comes once both have ended.",
         "operationId": "cancel_turn_api_v1_projects__project_id__workspaces__workspace_id__sessions__session_id__cancel_post",
         "parameters": [
           {

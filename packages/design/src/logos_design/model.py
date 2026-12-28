@@ -893,11 +893,17 @@ class BalanceRow(_Strict):
     smd: float
     a: str
     b: str
+    #: what holds it equal: the ``main`` comparison, only one ``beside`` it, or ``none``; ``out``:
+    #: the answers say it came later, or that the groups or the outcome change it (older plans: no
+    #: word, all were held)
+    held: Literal["main", "beside", "none", "out"] | None = Field(default=None, exclude_if=_none)
+    #: when the plan's answers say it was set, against the groups; ``open``: nobody settled it
+    timing: Literal["before", "after", "open"] | None = Field(default=None, exclude_if=_none)
 
 
 class Balance(_Strict):
     """How alike the two groups are before any result (Austin 2009): the standardized mean
-    difference of each column adjusted for, read on the rows answered, never with the outcome."""
+    difference of each column it may read, the most unlike first, never with the outcome."""
 
     rows: list[BalanceRow] = []
     largest: float | None = None
@@ -1048,6 +1054,10 @@ class Protocol(_Strict):
     level_asked: Level | None = Field(default=None, exclude_if=_none)
     features: list[str] = []
     adjust_for: list[str] = []
+    #: the columns that reach a comparison beside the main one and not the main number, and the
+    #: decisions that change nothing in the plan (``effect``)
+    only_beside: list[str] = Field(default=[], exclude_if=_empty)
+    no_effect: list[str] = Field(default=[], exclude_if=_empty)
     roles: dict[str, Role] = {}
     matrix: list[Config]
     validation: Validation

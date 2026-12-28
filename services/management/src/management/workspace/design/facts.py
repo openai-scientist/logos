@@ -28,6 +28,7 @@ import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.cells import is_class
 from logos_data.objects import Look
+from logos_data.statements import SETTLED, before_outcome, lifted
 from logos_dataset.dictionary import confirmed_roles
 from logos_design import ceiling, inputs
 from logos_design.model import (
@@ -459,14 +460,20 @@ async def published_input(
     frozen = payload.get("facts") or document.get("facts") or {}
     if strange := {c.name for c in spec.dictionary} - set(version.column_names):
         raise _input_mismatch(f"Not columns of the table: {', '.join(sorted(strange))}")
+    # what was said of a column's time since the publication, as the input holds it
+    when = {c.name: c.timing for c in spec.dictionary if c.timing is not None}
+    told = {c: before_outcome(t.value) for c, t in when.items() if t.status in SETTLED}
     constraints = [
         HandedRule(kind=c["kind"], columns=c.get("columns", []), value=c.get("value"))
         for c in document["constraints"]
+        if not lifted(c, when)
     ]
     forbidden = {
         col for rule in constraints if rule.kind == "forbidden_column" for col in rule.columns
     }
+    forbidden |= {c for c, before in told.items() if before is False}
     timing = {q["column"] for q in document.get("open_questions", [])}
+    timing -= {c for c, before in told.items() if before is not None}
     forbidden = _inherited(version.column_names, forbidden)
     timing = _inherited(version.column_names, timing)
     try:
@@ -735,9 +742,11 @@ async def newer_publication(
     if newer is None:
         require_usable(version, "design")  # withdrawn: says so, and how to go on
         raise APIError(409, "INPUT_DATA_STALE", "Data published no version in place of this one.")
+    doc = inputs.DesignInput.model_validate(design.input) if design.input else None
     spec = SimpleNamespace(
-        clean_version_id=str(newer.id), sha256=newer.sha256, rows=newer.row_count, dictionary=[]
-    )
+        clean_version_id=str(newer.id), sha256=newer.sha256, rows=newer.row_count,
+        dictionary=[c for c in doc.data.dictionary if c.name in newer.column_names] if doc else [],
+    )  # fmt: skip
     data = await published_input(db, app_state, project_id, UUID(old.workspace_id), spec)
     ensure_same_split(version, newer)
     if old.outcome is not None and data.column(old.outcome) is None:
@@ -746,8 +755,8 @@ async def newer_publication(
             f"The new version has no column {old.outcome}, the outcome of this plan: go on with "
             "the version it reads.",
         )  # fmt: skip
-    if design.input:
-        data = inputs.tightened(data, inputs.DesignInput.model_validate(design.input))
+    if doc:
+        data = inputs.tightened(data, doc)
     kind, event = await _event(app_state, db, old, data)
     # the outcome Data declared stays out of a plan that is on another one (``with_outcome``)
     columns = [

@@ -13,9 +13,11 @@ from collections import Counter
 from typing import Any
 
 from management.workspace.continuity import REVIEW_ENDED, REVIEW_STARTED
+from management.workspace.statements import STATED
 
 #: something settled, by the assistant or the person: each can be changed later
-SETTLED = ("seal.decided", "order.settled", "unit.unknown", "metric.settled", "timing.settled",
+SETTLED = ("seal.decided", "order.settled", "unit.unknown", "metric.settled", STATED,
+           "timing.settled",  # of studies made before the statements
            "finding.classified", "personal.named")  # fmt: skip
 #: objects that are work done, and the kind of entry each is
 MADE = {
@@ -135,7 +137,7 @@ def visits(
                 )
         elif kind in SETTLED:
             here.append(
-                _entry(row, "decision", text, about=kind, why=p.get("reason"),
+                _entry(row, "decision", text, about=kind, why=p.get("reason") or p.get("words"),
                        evidence=p.get("evidence"))
             )  # fmt: skip
         elif kind == "message.done":

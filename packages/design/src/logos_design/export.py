@@ -16,7 +16,7 @@ from logos_data.cells import is_class
 
 from logos_design.check import sandbox_files, splits_total
 from logos_design.critique import points
-from logos_design.model import Protocol
+from logos_design.model import BalanceRow, Protocol
 from logos_design.runfn import tuned
 from logos_design.standard import exact, standard_of
 
@@ -240,6 +240,29 @@ _FIT_WORDS = {
 }
 
 
+#: how many of the columns the groups are most unlike on are shown first
+MOST_UNLIKE = 5
+_TIMING = {"before": "before the groups", "after": "after the groups", "open": "not settled"}
+_HELD = {
+    "main": "yes",
+    "beside": "only beside the main comparison",
+    "none": "no",
+    "out": "no: it came later, or the groups or the outcome change it",
+}
+
+
+def balance_grid(rows: list[BalanceRow]) -> list[Block]:
+    """How unlike the two groups are, a row for each column; no table with no row."""
+    if not rows:
+        return []
+    head = ["Column", "First group", "Second group", "Standardized difference", "Set",
+            "Held equal"]  # fmt: skip
+    said = [[r.column, r.a or _DASH, r.b or _DASH, f"{r.smd:+.2f}",
+             _TIMING.get(r.timing or "", _DASH), _HELD[r.held or "main"]]
+            for r in rows]  # fmt: skip
+    return [_grid(head, said, "llllll")]
+
+
 def _science_sections(p: Protocol) -> list[dict[str, Any]]:
     """Missing data, balance, unmeasured confounding, the rows a model needs, subgroups and the
     tables of the report."""
@@ -271,15 +294,7 @@ def _science_sections(p: Protocol) -> list[dict[str, Any]]:
         out.append(_section("missing", "Missing data", *blocks))
     b = p.balance
     if b is not None:
-        blocks = [{"type": "text", "text": b.text}]
-        if b.rows:
-            blocks.append(
-                _grid(
-                    ["Column", "First group", "Second group", "Standardized difference"],
-                    [[r.column, r.a, r.b, f"{r.smd:+.2f}"] for r in b.rows],
-                    "llll",
-                )
-            )
+        blocks = [{"type": "text", "text": b.text}, *balance_grid(b.rows)]
         out.append(_section("balance", "Balance of the two groups", *blocks))
     e = p.e_value
     if e is not None:

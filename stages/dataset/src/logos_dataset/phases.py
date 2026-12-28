@@ -66,7 +66,7 @@ ROLES: dict[str, Roles] = {
     "verify": Roles(
         code="reruns the checks on layer 2, rebuilds from the raw file and reports before and "
         "after",
-        agent="reads the independent critique and rechecks what it asks",
+        agent="settles what the verification finds",
         researcher="reads the quality card",
     ),
     "handoff": Roles(
@@ -128,7 +128,7 @@ HINTS: dict[str, str] = {
     "fits best; record it again with what came out.",
     "verified": "Verify the current recipe: it must rebuild and its steps hold; what stays "
     "unclean is carried to the handoff as a limitation.",
-    "critique": "Have the independent critique run on this version.",
+    "critique": "If your study ends with this table, ask for the independent review.",
     "published": "Publish a version made from this recipe.",
 }
 

@@ -13,6 +13,7 @@ id with the Workspace's mark; the core line is kept in ``payload.core``.
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from typing import Any
 from uuid import UUID
 
@@ -20,6 +21,7 @@ from logos_agent import Refused
 from logos_data.objects import Look, PhaseEntered, PhaseSummary, Stored
 from logos_data.product import ProductDraft, sha256
 from logos_data.record import MemoryRecord
+from logos_data.statements import IN_WORDS, Known, timing
 from logos_question import data_view, feasibility
 from logos_question.objects import (
     Appraisal,
@@ -71,6 +73,7 @@ from management.workspace.record import (
     study_writes,
 )
 from management.workspace.record import head as record_head
+from management.workspace.statements import known
 
 KIND_PREFIX = "question."
 
@@ -117,6 +120,8 @@ class QuestionRecord(MemoryRecord):
 
     data_handoff: DataHandoffRef | None = None
     question_intake: dict[str, Any] | None = None
+    #: what is known of the study beside its rows (``statements``), from every Workspace of it
+    known: Known = {}
     pin_status: str = "na"
     pin_reason: str | None = None
     run_id: str | None = None
@@ -336,6 +341,7 @@ async def load(db: AsyncSession, workspace: Workspace) -> QuestionRecord:
         scoped = []
         own = await replay(db, workspace.id, KIND_PREFIX)
     record = QuestionRecord(own, data, facts, pinned, await record_head(db, workspace.id))
+    record.known = await known(db, workspace.project_id)
     record.run_id = run.id if run else None
     record.object_ids = {
         parse(row.payload[CORE]).id: row.object_id
@@ -372,15 +378,18 @@ async def read_pinned(
 def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: int) -> dict:
     """Page the data publication's recorded observations. Every item stays with its source ref."""
     facts = record.facts or {}
-    ref = record.data_handoff
+    ref, when = record.data_handoff, timing(record.known)
     sections = {
-        "dictionary": facts.get("dictionary", []) + facts.get("timing", []),
+        "dictionary": [
+            {**d, **({"timing": asdict(when[d["column"]])} if d["column"] in when else {})}
+            for d in facts.get("dictionary", [])
+        ],  # fmt: skip
         "profile": [
             {
                 "column": c,
                 "role": facts.get("roles", {}).get(c),
                 "distinct": facts.get("distinct", {}).get(c),
-                "known_before": facts.get("known_before", {}).get(c),
+                "when_measured": IN_WORDS[when[c].value] if c in when else None,
             }
             for c in facts.get("columns", [])
         ],

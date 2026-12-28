@@ -17,7 +17,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.personal_columns import NOT_SENT_AGAIN, read_with
 from management.db.session import get_db
-from management.workspace.data import formulator, threads
+from management.workspace.data import formulator, names, threads
 from management.workspace.data.lifecycle import opening
 from management.workspace.data.routes import _data_workspace, _run
 
@@ -146,6 +146,7 @@ async def ask_in_thread(
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
     model = await formulator.model(db, request.app.state)
+    await names.read(request.app.state, project_id, principal.user.id, workspace=workspace)
     read, personal = await _run(
         request, workspace, principal,
         lambda r: (formulator.table(r, allow_unsealed=unsealed, without=r.personal), r.personal),

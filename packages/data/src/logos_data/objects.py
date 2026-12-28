@@ -577,9 +577,8 @@ TOO_LATE = ("after_time_zero", "at_outcome")
 
 
 class TimingAnswer(Stored):
-    """The researcher's answer to "is this column known before the outcome?". A column known only
-    after the outcome is a forbidden predictor; the latest answer on a column is the one kept.
-    ``sure``: false when the agent filled it in and nothing says when the value is written."""
+    """An answer of a study made before the statements (``logos_data.statements``): nothing writes
+    it now, and only the platform's reader of older studies reads it."""
 
     column: str
     known_before: bool

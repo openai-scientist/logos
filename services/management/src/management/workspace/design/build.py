@@ -78,7 +78,9 @@ def _summary(key: str, p: Protocol) -> str:
         out = len([v for v in p.variables if v.use == "excluded"])
         feats = len(p.features)
         if p.question_type == "compare_groups":
-            return f"{adjust} held equal, {out} left out"
+            named = ", ".join(p.only_beside)
+            more = f", only beside the main comparison: {named}" if named else ""
+            return f"{adjust} held equal, {out} left out{more}"
         return f"{feats} columns the models read, {out} left out"
     if key == "missing":
         m = p.missing
@@ -91,7 +93,9 @@ def _summary(key: str, p: Protocol) -> str:
         b = p.balance
         if b is None or b.largest is None:
             return "Reading the groups on the data host"
-        return f"Largest standardized difference {exact(b.largest)}"
+        if not b.rows:
+            return "No other column to compare them on"
+        return f"Most unlike on {b.rows[0].column}: standardized difference {exact(b.largest)}"
     if key == "rows":
         return p.strategy.split if p.strategy else p.validation.scheme.replace("_", " ")
     if key == "analysis":

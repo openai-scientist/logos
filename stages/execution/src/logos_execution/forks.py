@@ -26,18 +26,18 @@ conclusion holds when one reasonable choice changes, never a second chance at a 
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from logos_design import own, survey
 from logos_design.model import Fork, Protocol
 from logos_design.parts import PLATFORM_METHOD, STRAIGHT, UNADJUSTED, WITH_OPEN
-from logos_design.reading import predicts
 from logos_design.rules import text_of
 from logos_design.runfn import source, tuned
 from pydantic import BaseModel, ConfigDict
 from scipy import stats
 
-from logos_execution.decide import Claimed, Decision, answer_of, decide
+from logos_execution.decide import Claimed, Decision, decide, read_as
 from logos_execution.evidence import registered
 from logos_execution.results import Item, Result
 
@@ -100,9 +100,29 @@ def _blanks_held(protocol: Protocol) -> bool:
     return any(r.use == "adjust" and r.share for r in m.rows)
 
 
+#: how the plan words a check that changes one thing of the main analysis
+REPEATED = "Repeat the main analysis "
+#: more columns than this are counted in a sentence, not named
+MANY = 4
+#: plans locked before named a rival's check by its number alone
+_NUMBERED = re.compile(r"(Other explanation|Rival) \d+")
+
+
 def name_of(fork: Fork) -> str:
-    """The name a reader knows a check by: a plan locked before named one by its limit's id."""
-    return fork.change.rstrip(".") if fork.id.startswith("limit:") else fork.name
+    """The name a reader knows a check by: the plan's, or what it changed where a plan locked
+    before named it by its limit's id or by a number. Many columns are counted, not listed."""
+    for key, word in (("without", "Without"), ("features", "With")):
+        if len(columns := (fork.check or {}).get(key) or []) > MANY:
+            return f"{word} {len(columns)} columns"
+    if not (fork.id.startswith("limit:") or _NUMBERED.fullmatch(fork.name)):
+        return fork.name
+    said = fork.change.removeprefix(REPEATED).replace("added to the adjustment", "also held equal")
+    return said[:1].upper() + said[1:].rstrip(".")
+
+
+def names_of(protocol: Protocol) -> dict[str, str]:
+    """``name_of`` by id: a reading frozen before holds the name of its day."""
+    return {f.id: name_of(f) for f in protocol.forks}
 
 
 def variants(protocol: Protocol) -> list[Variant]:
@@ -342,21 +362,6 @@ def agrees(fork: str, holds: bool | None) -> bool | None:
     return None if fork in (UNADJUSTED, UNWEIGHTED) else holds
 
 
-def contradicts(
-    fork: str, holds: bool | None, conclusion: str | None, interval: tuple[float, float],
-    main: str | None, estimate: float,
-) -> bool:  # fmt: skip
-    """Whether a check speaks against the main result: it does not give the same answer
-    (``agrees``), concludes on another side, and its interval leaves the main estimate out. One that
-    only settles less (the size, or nothing, with the main estimate still possible) differs in what
-    it can show, not in what it says. The first page warns by it; the level never moves by it."""
-    if agrees(fork, holds) is not False or conclusion is None:
-        return False
-    if conclusion.split("_")[0] == (main or "").split("_")[0]:
-        return False  # better by how much is not another answer
-    return apart(interval, (estimate, estimate))
-
-
 def correlated_t(estimate: float, se: float, df: int, rope: float) -> dict[str, float]:
     """The posterior of the mean difference under the Bayesian correlated t-test (Benavoli et
     al. 2017, eq. 8): a Student t with ``df`` degrees of freedom, centred on the mean of the fold
@@ -446,15 +451,15 @@ def read_forks(
             within={}, family=None, level="exploration", alpha=alpha,
         )  # fmt: skip
         first = {i.key: i.evidence.estimate for i in main.items}
-        # a claim on the size that matters is not the rule's conclusion: both are read as answers
-        on_size = predicts(protocol.question, rule).startswith("short")
-        answered = {d.key: answer_of(d, protocol) for d in decide(
+        # a check is read alone: beside other results the main one is adjusted, and a difference
+        # that comes from that alone is no other answer
+        alone = {d.key: d for d in decide(
             [Claimed(key=i.key, design=design, member=member, rule=rule, evidence=i.evidence)
              for i in main.items if i.evidence.tested],
             within={}, family=None, level="exploration", alpha=alpha,
-        )} if on_size else {}  # fmt: skip
+        )}  # fmt: skip
         for item, decision in zip(tested, decisions, strict=True):
-            was = main_conclusions.get(item.key)
+            was, one = main_conclusions.get(item.key), alone.get(item.key)
             if agrees(v.id, True) is None:  # another number on purpose: no doubt on the main one
                 out.append(ForkReading(
                     **base, key=item.key, item=item.label, decision=decision, main=was,
@@ -471,8 +476,8 @@ def read_forks(
             out.append(ForkReading(
                 **base, key=item.key, item=item.label, decision=decision, main=was,
                 holds=None if was is None
-                else answer_of(decision, protocol) == answered.get(item.key) if on_size
-                else decision.conclusion == was,
+                else one is not None and read_as(decision, protocol) == read_as(one, protocol)
+                or decision.conclusion == was and (one is None or one.conclusion != was),
             ))  # fmt: skip
         if got.not_computed:
             out.append(ForkReading(**base, why="; ".join(got.not_computed)))

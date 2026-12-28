@@ -85,10 +85,11 @@ async def test_a_turn_that_starts_while_the_checks_run_does_not_touch_their_reco
             seen.append((record.opened_from, len(record.new_lines()) > 0))
             return found
 
-        async def beside(app_state, db, workspace):
+        async def beside(app_state, workspace, user_id):
             assert await asyncio.to_thread(begun.wait, 30)
-            sees = await may_see(app_state, db, workspace)
-            record = await store.load(db, app_state, workspace)
+            sees = await may_see(app_state, workspace, user_id)
+            async with study_reads(app_state, workspace.id) as db:
+                record = await store.load(db, app_state, workspace)
             seen.append(len(record.new_lines()) + record.count(CoreVersion))
             read.set()
             return sees

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -93,6 +94,10 @@ def test_dedup_keeps_distinct_reports_with_the_same_title():
         year=2020,
         pub_type="journal-article",
     )
+    # retracted in one source is retracted, whichever is listed first
+    noted = replace(journal, is_retracted=True)
+    for listed in ([journal, noted], [noted, journal]):
+        assert [p.is_retracted for p in deduplicate(listed)] == [True]
     copies = deduplicate([first, second])
     assert len(copies) == len({p.paper_id for p in copies}) == 2
     reports = deduplicate(

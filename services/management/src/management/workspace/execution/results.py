@@ -266,7 +266,7 @@ def _none_yet(h: Held, absent: str = "its runs keep no such rows") -> str:
 def _answers(h: Held) -> dict[str, Any]:
     rows = [{"hypothesis": h.name_of(a.get("member"), a.get("design")), "member": a.get("member"),
              "design": a.get("design"), "answer": a.get("answer"),
-             "in_words": verdict(a),
+             "in_words": verdict(a), "otherwise": a.get("otherwise") or [],
              "level": a.get("level") or NO_LEVEL, "part": a.get("part"),
              "size_that_matters": a.get("size_that_matters"),
              "causes": a.get("causes") or [], "conditions": a.get("conditions") or [],
@@ -300,7 +300,7 @@ def _effect(h: Held) -> dict[str, Any]:
             "conclusion": r.get("conclusion"), "rule_says": r.get("rule_says"),
             "plan_says": r.get("plan_says"), "level": r.get("level") or NO_LEVEL,
             "level_reasons": r.get("level_reasons") or [],
-            "fragile": r.get("fragile") or [], "why_no_conclusion": r.get("why_no_conclusion"),
+            "why_no_conclusion": r.get("why_no_conclusion"),
         })  # fmt: skip
     return _analysis(
         "effect", "How large is each difference, how sure, against the size that matters?", rows,
@@ -1039,6 +1039,8 @@ def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]
             if lead else None, level=a["level"], causes=a["causes"],
             conditions=a["conditions"], reasons=a["reasons"], results=a["results"],
             basis=[_basis("answers", "answer", member=a["member"]),
+                   _basis("answers", "results", member=a["member"]),
+                   _basis("answers", "otherwise", member=a["member"]),
                    _basis("answers", "level", member=a["member"])],
             figure=_shown("answers", member=a["member"]), ids=[a["member"], a["design"]],
         ))  # fmt: skip

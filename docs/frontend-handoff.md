@@ -940,6 +940,20 @@ the input document proposed. A study made before keeps its `design.review_starte
   the limitation `too_weak_for_its_margin` is now `chance_at_the_margin`.
 - A critique item blocks only where code's own check failed. `FORK_IS_THE_MAIN` and `FORK_IS_CODES`
   are gone: such an analysis is kept as an exploration. `balance` has no reference lines.
+- `no_effect` (optional) lists the decisions that change nothing in the plan, in words, and
+  `only_beside` the columns that reach a comparison beside the main number alone, for every kind
+  of question. `brief` says both.
+- `balance.rows` holds the columns that may be read before the lock, the most unlike first: every
+  usable one on the open rows of a sealed study, elsewhere only those the plan names. `timing` says
+  when the answers place it: `before` or `after` the groups, or `open` (not settled); only `before`
+  is a difference at the start. `held` says what
+  holds it equal: `main`, `beside` (only a comparison beside the main one), `none`, or `out` (it came
+  later, or the groups or the outcome change it). Older plans have no `held`: all their rows were
+  held. `a` and `b` are empty for a column whose values reach no model. Show the first few, the rest
+  on demand: `brief` does, in its sections `balance` and `balance_more`.
+- `forks[].name` of a rival's check says what it changes ("Also holding sps equal"), not "Other
+  explanation 4"; the ids stay `rival:4`. `dry_run.leakage` of a comparison of groups or of a
+  description has no `L2`: it is about predictions.
 - `forks[]` of a prediction may hold `with_open_timing` or `without_open_timing`: the models with, or
   without, the columns nobody confirmed are known in time. One of a comparison may hold
   `without_columns_in_doubt`: the main number holds these columns equal though the group may change
@@ -985,17 +999,20 @@ the option it recommends, the decision has `known: false` and `by` the assistant
 lists it among its `limitations`. A phase move does not wait for an approval, and it may pass over
 phases: `over` maps each phase passed over to why, and `carried_over` lists their open conditions,
 carried as limitations. Only an open condition of integrity holds a move.
-The preview of `question_request_choose` may hold `size` `{value, metric, source,
-stated_by_researcher}`, the smallest difference that matters, or null: show it on the same card as
-the question. When `stated_by_researcher` is false, label it the assistant's suggestion and say
-that a person may let it stand: it stays recorded as the assistant's.
+The preview of `question_request_choose` may hold `size` `{value, metric, source, said}`, the
+smallest difference that matters, or null: show it on the same card as the question. `said` names
+the record of the researcher's words it was read from. When it is empty, label the size the
+assistant's suggestion and say that a person may let it stand: it stays recorded as the assistant's.
 
 The previews of `question_request_choose` and `question_request_handoff` hold `brief`, the card in
 plain words. Show that, and keep the rest of the preview (the package, the review, the run code)
 behind "see everything". `brief` of the choice: `question`, `why_it_matters`, `reason`, `weighed`
 `[{question, why_not}]`, `size`, `doubts_of_the_reviewer` and
 `limitations` below are `{count, first}`: how many, and the first three in words. `brief` of the
-handoff: `question`, `why_it_matters`, `expects` `[{statement, wrong_if, size}]`, `limitations`.
+handoff: `question`, `why_it_matters`, `expects` `[{statement, wrong_if, size}]`, `limitations`, and
+`as_read`: lines that give when each column was measured and the size that matters, each beside the
+researcher's words the assistant read it from, so they can correct a misreading. The `settled` lines
+of a link's source end with the same.
 `brief` of `question_request_change`: `what_was_wrong`, and of what changes `question` (as it will
 read), `columns` `{role: names}`, `given_at_random` (`yes` or `no`), `purpose_now` and `purpose_after`. Each `brief` opens with
 `if_you_agree` and `if_you_do_not`: show the two sentences first. So does the preview of
@@ -1073,11 +1090,11 @@ and its `preview.brief` holds `now`, `reason`, `if_you_agree` and `if_you_do_not
 
 | Route | Returns |
 |---|---|
-| `GET /workspaces/{w}/execution` | `data_readable` is whether the data may be used now, also after a run read them. `{family, data_readable, runs[], seal, seal_warnings[], deviations[], reading, conclusions, drafts, analyses[], requests[], reviews[], asked[], package}`. A run with `fork` is an analysis locked beside the main one. `seal_warnings[]`: `{design, text}`, what the sealed rows cannot show, known once the development runs end: show it beside the button that opens the seal. `drafts`: the assistant's draft per hypothesis, never the researcher's conclusion. `analyses[]`: the assistant's own, always `exploration`, with `result` or `failure` and `reproduced`. `requests[]`: what it asked of the design or data Workspace. `reviews[]`: each independent review `{state, model, points[]}`, with points as in "One review in every Workspace"; `state` may be `unavailable`. The package contents add `review_counts`, one line for whoever approves. `answers[]` (also in the package contents): one answer per hypothesis, by code, empty before the reading: `{member, design, answer, level, part, results[], size_that_matters, size_unconfirmed, conditions[], causes[], round_two, round_two_approved, why_no_result}`. `answer` is `yes`, `more_unclear_size`, `no`, `inconclusive` or `not_answerable`; always show `level` beside it, and `size_unconfirmed` when it is set: the sentence that says the size is the assistant's own choice. `causes[].code`: `changes_across_folds`, `one_fold_carries_it`, `too_imprecise`, `adjusted_for_many_tests`, `close_to_the_limit`, `comparisons_disagree`. `round_two`: `{because, changes[], keeps[], rows, sealed_rows, may_confirm}`, a draft that waits for the researcher. `rounds`: the approved ones. `asked[]`: the turns the platform asked of the assistant (`moment`: `developed`, `held`, `failed`, `read`, `reviewed`; `turn_id`, `session_id`): the text of such a turn starts with `[platform]`, so do not show it as the researcher's words. An analysis may hold `result.tables[]`: `{title, columns, rows[], x?, y?}`, a curve to draw when it names `x` and `y` (each row carries `n`). `family`: `object_id`, `version`, `key`, `combine`, `data`, `members[]`, `confirms[]` (design ids that confirm on the sealed rows), `parts` (per design: `development`, and `sealed` for a confirmation). Before a link: `{family: null, note}`. |
+| `GET /workspaces/{w}/execution` | `data_readable` is whether the data may be used now, also after a run read them. `{family, data_readable, runs[], seal, seal_warnings[], deviations[], reading, conclusions, drafts, analyses[], requests[], reviews[], asked[], package}`. A run with `fork` is an analysis locked beside the main one. `seal_warnings[]`: `{design, text}`, what the sealed rows cannot show, known once the development runs end: show it beside the button that opens the seal. `drafts`: the assistant's draft per hypothesis, never the researcher's conclusion. `analyses[]`: the assistant's own, always `exploration`, with `result` or `failure` and `reproduced`. `requests[]`: what it asked of the design or data Workspace. `reviews[]`: each independent review `{state, model, points[]}`, with points as in "One review in every Workspace"; `state` may be `unavailable`. The package contents add `review_counts`, one line for whoever approves. `answers[]` (also in the package contents): one answer per hypothesis, by code, empty before the reading: `{member, design, answer, level, part, results[], otherwise[], size_that_matters, size_unconfirmed, conditions[], causes[], round_two, round_two_approved, why_no_result}`. `answer` is `yes`, `more_unclear_size`, `no`, `inconclusive` or `not_answerable`; always show `level` beside it, and `size_unconfirmed` when it is set: the sentence that says the size is the assistant's own choice. `otherwise[]`: the locked checks that answer otherwise, `{result, label, name, analysis, main_found, found, estimate, share, leaves_out[], holds_too[], rows}`; show `answer_text`, which already says them in words. `causes[].code`: `changes_across_folds`, `one_fold_carries_it`, `too_imprecise`, `adjusted_for_many_tests`, `close_to_the_limit`, `comparisons_disagree`. `round_two`: `{because, changes[], keeps[], rows, sealed_rows, may_confirm}`, a draft that waits for the researcher. `rounds`: the approved ones. `asked[]`: the turns the platform asked of the assistant (`moment`: `developed`, `held`, `failed`, `read`, `reviewed`; `turn_id`, `session_id`): the text of such a turn starts with `[platform]`, so do not show it as the researcher's words. An analysis may hold `result.tables[]`: `{title, columns, rows[], x?, y?}`, a curve to draw when it names `x` and `y` (each row carries `n`). `family`: `object_id`, `version`, `key`, `combine`, `data`, `members[]`, `confirms[]` (design ids that confirm on the sealed rows), `parts` (per design: `development`, and `sealed` for a confirmation). Before a link: `{family: null, note}`. |
 | `POST /workspaces/{w}/execution/runs` `{part, designs?}` | 202 `{started[]}`. `part` is `development` (default) or `sealed`; empty `designs` means every design that runs this part. The designs run in parallel; a frozen result is never run again (an empty `started`). A `running` run carries its `deadline`: past it with no end, it shows `interrupted` and may be started again. |
 | `POST /workspaces/{w}/execution/seal` `{reason}` | The opening `{seal_id, designs, reason, approved[], opened_before}` (`approved[]`: `{design, version, said, by, name, at}`, the approval of the plan it rests on); needed only while `waiting` asks for it, as the assistant starts it otherwise. Then every confirmation runs on the sealed rows. Once per family. |
 | `POST /workspaces/{w}/execution/deviations` `{design, what, why, changes_test}` | 201 the deviation, with `after_results` read from the record (not asked). |
-| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], forks[], not_computed[], results}`, once every run and fork run is in. `forks[]` says whether the main conclusion `holds`. Show `main_text`, never the code in `main` (`main_text` is absent in a reading made before it existed). In the state, `answers[]` has `answer_text` beside the code `answer`. A reading carries `units` (independent units scored on the sealed rows), `fragile[]` (locked analyses that reach another conclusion: show both) and `notes[]` (what limits this result). |
+| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], forks[], not_computed[], results}`, once every run and fork run is in. `forks[]` says whether the main conclusion `holds`. Show `main_text`, never the code in `main` (`main_text` is absent in a reading made before it existed). In the state, `answers[]` has `answer_text` beside the code `answer`. A reading carries `units` (independent units scored on the sealed rows), `notes[]` (what limits this result). |
 | `POST /workspaces/{w}/execution/conclusions` `{member, text}` | 201 the researcher's conclusion for one hypothesis. |
 | `POST /workspaces/{w}/execution/round-two` `{member, note?}` | 201 the researcher approves the draft of a second round; 404 when the hypothesis has none. It starts nothing: the next plan is a new design. |
 | `POST /workspaces/{w}/execution/package` `{title}` | 201 `{object_id, version, stale[], sha256, files[]}`. When the conclusions were not reviewed yet, the reviewer reads them first, so it can take minutes. |
@@ -1123,7 +1140,7 @@ and its `preview.brief` holds `now`, `reason`, `if_you_agree` and `if_you_do_not
   - `results[]`: each tested result with `estimate`, `low`, `high`, `conclusion`, `plan_says`
     (the plan's prepared sentence for it), `level` and `level_reasons`, `p`, `p_adjusted`,
     `alpha` (only when the plan's level is not 0.05: `low` to `high` is the 1 - `alpha` interval),
-    `units`, `fragile`, `sensitivity`. `loss_only` of a reading (`reading.readings[]`): no gain of
+    `units`, `sensitivity`. `loss_only` of a reading (`reading.readings[]`): no gain of
     the margin could exist on these rows, so show no power for a gain.
   - `coverage.runs[]` lists each locked run slot with `member`, `part`, `status` (`not_run`,
     `running`, `interrupted`, `failed`, `finished`), and `record_seq` for its Study Record
@@ -1217,8 +1234,8 @@ that reached the model is one line of the ledger.
 |---|---|
 | `GET /workspaces/{w}/exposures` | `{scope, n, reads_outcome, by, exposures[]}`: `scope` now (`open`, `unread` or `strict`); each line `{seq, at, turn_id, call_id, tool, status, scope, part, reads_outcome, refs, rows_shown, sent_sha256, sent_bytes, result_sha256, discarded}`, oldest first. `part`: `features` (every row, outcome out), `exploration`, `unsealed` (every row with the outcome, before any seal) or null (code in the sandbox: not known). `rows_shown` is null when the tool cannot know it. Never a value of the data. |
 
-- Personal columns: the assistant names them from the column names (`data_describe_columns`,
-  `personal`; the record `personal.named`, `{summary, columns}`), the person confirms them on the
+- Personal columns: the assistant's model reads them once from the column names, before any
+  Workspace or explorer first needs the data (the record `personal.named`, `{summary, columns}`), the person confirms them on the
   card of `data_request_handoff`: `preview.personal` is the list, `preview.derived` those of it a
   step made from another one, `preview.unread` the columns nobody has spoken of (hidden too). A
   yes on the card answers for these: those added to the list are personal, the others are not. A

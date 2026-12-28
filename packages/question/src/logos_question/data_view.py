@@ -18,6 +18,15 @@ from logos_data.facts import facts as facts_of
 from logos_data.kinds import NOT_PROBLEMS
 from logos_data.objects import Look, Run
 from logos_data.record import StudyRecord
+from logos_data.statements import (
+    Known,
+    Statement,
+    before_outcome,
+    in_words,
+    known_of,
+    lifted,
+    timing,
+)
 from logos_question.objects import Decision, Meaning
 
 #: The stop where the researcher gives the domain (``phases.DOMAIN``).
@@ -29,7 +38,6 @@ ROW_ORDER = "row_order"
 #: The stop where it is settled whether a column is known before the outcome, for a column the data
 #: stage left open and a question of this stage uses.
 TIMING = "timing"
-KNOWN_BEFORE, KNOWN_AFTER = "before", "after"
 #: The stop where the researcher says what recorded values mean or how they were entered, when
 #: they look wrong and the answer turns on them.
 VALUES = "values"
@@ -285,7 +293,7 @@ def package_map(record: StudyRecord) -> dict[str, Any]:
         "limitations": facts.get("limitations") or [],
         "constraints": facts.get("data_constraints") or [],
         "transformations": facts.get("transformations") or [],
-        "timing": facts.get("timing") or [],
+        "timing": stated(known_of(record)),
         "directions_left": facts.get("candidates") or [],
     }
 
@@ -406,13 +414,8 @@ class DataView:
     #: The level the data stage's clean version reaches (exploration, analysis, confirmation),
     #: None while it has no clean version: the platform reads it from the data stage's handoff.
     readiness: str | None = None
-    #: The researcher's latest answer per column to "is it known before the outcome?".
-    known_before: dict[str, bool] = field(default_factory=dict)
-    #: The columns of ``known_before`` the assistant settled by its own judgement, the researcher
-    #: not knowing and no source saying, each with its reason.
-    timing_judged: dict[str, str] = field(default_factory=dict)
-    #: The columns whose timing nobody settled.
-    timing_unknown: frozenset[str] = frozenset()
+    #: When each column was measured, with whose words say it, from any Workspace of the project.
+    timing: Mapping[str, Statement] = field(default_factory=dict)
     #: The distinct values the data stage counted per column (none for the outcome before the seal).
     distinct: dict[str, int] = field(default_factory=dict)
     #: The rows of the data, and those set aside for confirmation; None with no seal.
@@ -441,6 +444,12 @@ class DataView:
     quotes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     #: How the data stage drew the part set aside (``facts["seal"]``), None with no seal.
     seal: Mapping[str, Any] | None = None
+
+    @property
+    def known_before(self) -> dict[str, bool]:
+        """Whether each column is known before the outcome, of those anything is said of."""
+        return {c: known for c, s in self.timing.items()
+                if (known := before_outcome(s.value)) is not None}  # fmt: skip
 
     @property
     def domain_known(self) -> bool:
@@ -528,19 +537,7 @@ def settled(record: StudyRecord, data: DataView) -> list[str]:
             + (f" ({', '.join(c['columns'])})" if c.get("columns") else "")
             + (f": {why}" if why else "")
         )
-    if data.known_before:
-        before = sorted(c for c, known in data.known_before.items() if known)
-        after = sorted(c for c, known in data.known_before.items() if not known)
-        lines.append(
-            f"known before the outcome: {', '.join(before) or 'none settled'}; known only "
-            f"after: {', '.join(after) or 'none settled'}"
-        )
-    if data.timing_unknown:
-        lines.append(
-            f"nobody settled whether these are known before the outcome: "
-            f"{', '.join(sorted(data.timing_unknown))}. Judge each at the moment the prediction is "
-            "made (question_settle, stop timing)"
-        )
+    lines += stated(known_of(record))
     if out := left_out(record, data):
         unsettled = [c for c, known in out.items() if known is None]
         lines.append(
@@ -636,29 +633,20 @@ def timing_columns(subject: str) -> list[str]:
     return [c.strip() for c in subject.split(",") if c.strip()]
 
 
-def _known_before(facts: Mapping[str, Any], decisions: list[Any]) -> dict[str, bool]:
-    """The data stage's timing answers, with what this stage settled for the columns it left
-    open; its answer is never replaced here, and what is known replaces what was judged."""
-    settled = {
-        column: d.choice == KNOWN_BEFORE
-        for known in (False, True)
-        for d in decisions
-        if d.stop == TIMING and d.known is known and d.choice in (KNOWN_BEFORE, KNOWN_AFTER)
-        for column in timing_columns(d.subject)
-    }
-    return {**settled, **facts.get("known_before", {})}
-
-
-def _timing_judged(facts: Mapping[str, Any], decisions: list[Any]) -> dict[str, str]:
-    """The columns whose timing is the assistant's judgement, each with its reason."""
-    timed = [
-        (column, d)
-        for d in decisions
-        if d.stop == TIMING and d.choice in (KNOWN_BEFORE, KNOWN_AFTER)
-        for column in timing_columns(d.subject)
-    ]
-    known = {column for column, d in timed if d.known} | set(facts.get("known_before", {}))
-    return {column: d.reason for column, d in timed if column not in known}
+def stated(known: Known) -> list[str]:
+    """What is known of the study beside its rows, each beside the words it was read from, and
+    what another person or a source says against it."""
+    whose = {"said": "read from what the researcher said", "sourced": "a source says",
+             "assumed": "nobody confirmed it; the assistant's reason",
+             "not_known": "asked, they said"}  # fmt: skip
+    together: dict[str, list[str]] = {}  # the same words of several columns are told once
+    for (subject, _), held in sorted(known.items(), key=lambda x: x[0]):
+        told = "; against it, ".join(
+            f"{in_words(s)} ({whose[s.status]}: {s.words or 'nothing more'})"
+            for s in (held.now, *held.against)
+        )
+        together.setdefault(told, []).append(subject)
+    return [f"{', '.join(subjects)}: {told}" for told, subjects in together.items()]
 
 
 def read(
@@ -689,6 +677,7 @@ def read(
     unsettled = ordered is not None and meaning(ordered) == "open"  # type: ignore[arg-type]
     seal = facts.get("seal")
     issues, skipped = issues_of(facts)
+    moments = timing(known_of(record))
     return DataView(
         issues=issues,
         order_verified=bool(
@@ -712,16 +701,8 @@ def read(
             for c in facts.get("candidates", [])
         ),
         readiness=facts.get("readiness", readiness),
-        constraints=tuple(facts.get("data_constraints", [])),
-        known_before=(known := _known_before(facts, decisions)),
-        timing_judged=_timing_judged(facts, decisions),
-        timing_unknown=frozenset(
-            column
-            for d in decisions
-            if d.stop == TIMING and not d.known  # type: ignore[attr-defined]
-            for column in timing_columns(d.subject)  # type: ignore[attr-defined]
-            if column not in known
-        ),
+        constraints=tuple(c for c in facts.get("data_constraints", []) if not lifted(c, moments)),
+        timing=moments,
         distinct=dict(facts.get("distinct", {})),
         quotes=_quotes(facts),
         seal=seal,

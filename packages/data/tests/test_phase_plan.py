@@ -65,6 +65,10 @@ def test_a_move_forward_carries_what_the_phases_it_leaves_did_not_meet():
     # a condition past the minimum left open is carried to the handoff as a limitation
     on = PLAN.change(PLAN.progress(_rows(x=passed("ok"), y=passed("ok")), "b"), "c")
     assert on["carried"] == ["Second: z holds (not met: not yet)"]
+    # why it is left open, in the words of whoever moves on, past the minimum too
+    said = PLAN.change(PLAN.progress(_rows(x=passed("ok"), y=passed("ok")), "b"), "c",
+                       {"z": "nobody here can say"})  # fmt: skip
+    assert said["carried"] == ["Second: z holds (left open: nobody here can say)"]
     # a phase that does not apply is passed over
     over = PLAN.change(PLAN.progress(_rows(x=passed("ok"), b_applies=False), "a"), "c")
     assert over["to"] == "c"

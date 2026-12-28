@@ -30,7 +30,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from logos_data.review import COMPLETE
 from logos_dataset.steps import STEP_WORDS
 
 from logos_eval import plant, tables, trace, usage
@@ -674,12 +673,10 @@ class Run:
         return bool(new)
 
     async def reviewed(self, space: Space) -> None:
-        """Until the platform's independent critique of the Data step by rule is complete, as
-        publishing needs. One that failed is started again once through the platform's own
-        route, as its message asks. Failed again it reads ``unavailable``: the platform publishes
-        with the missing review as a limitation, so the run goes on. One that never completes
-        ends the run with its reason."""
-        url, again, moved = f"{space.path}/data/critique", False, time.monotonic()
+        """Until a critique of the Data step at work now ended: the platform publishes
+        with a missing one as a limitation. None starts by itself while the study goes on, so
+        there is most often nothing to wait for."""
+        url, moved = f"{space.path}/data/critique", time.monotonic()
         while True:
             if await self.refresh(space):
                 moved = time.monotonic()
@@ -687,14 +684,9 @@ class Run:
                 if spent > self.max_usd:
                     raise Stopped("over_budget", f"{spent:.2f} USD spent, in {space.kind}")
             state = ((await self.platform.get(url)) or {}).get("state")
-            if state in COMPLETE:
+            if state != "running":
                 return
-            if state in ("failed", "stale") and not again:
-                await self.platform.post(url)
-                again, moved = True, time.monotonic()
-            elif state in ("failed", "stale"):
-                raise Stopped("critique_failed", f"the Data critique ended {state} twice")
-            elif time.monotonic() - moved > self.patience_s:
+            if time.monotonic() - moved > self.patience_s:
                 raise Stopped("critique_failed", f"the Data critique stayed {state}")
             await asyncio.sleep(self.poll_s)
 
@@ -771,8 +763,7 @@ class Run:
         new, read = _handed(source), len(source.records)
         if new is None or new == self.sent.get(source.id, new) or read == self.refused_at:
             return
-        # one refused (its review is still to do, which the assistant then does) is sent again
-        # once the Workspace has moved
+        # one refused is sent again once the Workspace has moved
         if await self._try(self.hand_on(source, target.kind, "The question was corrected")):
             self.refused_at = read
 
@@ -1076,8 +1067,7 @@ class Run:
         """The Data step with no assistant: the file checked, sealed as the case says
         (``seal_asked``), each possible unit settled as the document of the table says
         (``units_by_document``) and an unknown unit as the case says, published as it is. What
-        another Workspace needs to be run alone. The platform starts its critic after the
-        verification when it holds one is needed: the only model of this step."""
+        another Workspace needs to be run alone."""
         versions, intake = await self.upload()
         space = await self.workspace("data")
         await self.platform.post(

@@ -11,22 +11,28 @@ right? ``answers`` gives one answer per hypothesis, by code, never by an agent:
   of a second round that runs only if the researcher approves it;
 - ``not_answerable``: no result came out, with why.
 
+The answer is the main comparison's. ``otherwise`` holds the locked comparisons beside it that
+answer otherwise when the same rule reads them.
+
 An answer keeps its level beside it: a lead is a lead whatever it says. Everything is codes and
 numbers; the words belong to who shows them."""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any
 
 from logos_design.diagnosis import detectable
-from logos_design.model import Protocol
+from logos_design.model import Protocol, RowFilter
+from logos_design.own import PREFIX
 from logos_design.reading import predicts
 from logos_design.standard import ALPHA, standard_of
 
-from logos_execution.decide import Decision, Kind, answer_of
+from logos_execution.decide import COMPARISON, OPEN, Decision, Kind, answer_of, read_as
 from logos_execution.evidence import Evidence
 from logos_execution.family import Reading
+from logos_execution.forks import STRAIGHT, ForkReading, agrees, variants
 from logos_execution.label import size_unconfirmed
 from logos_execution.sensitivity import spread_of
 
@@ -60,6 +66,57 @@ def _numbers(reading: Reading, p: Protocol) -> dict[str, Any]:
     low, high = d.interval_together or d.interval
     if side in ("better", "worse") and (high < 0 if (side == "better") == up else low > 0):
         out["opposite"] = True
+    return out
+
+
+def _found(d: Decision, p: Protocol) -> str:
+    """The row of the rule a result falls in, by its side: "higher" or "lower" of two groups,
+    "better" or "worse" of two models."""
+    row, rule = read_as(d, p), p.analysis.rule
+    if rule.groups:
+        up, down = ("higher", "lower") if rule.higher_is_better else ("lower", "higher")
+        row = row.replace("better", up).replace("worse", down)
+    return row.removesuffix("_size_unclear") if rule.sesoi is None else row
+
+
+def _differs(main: str, found: str, more: bool) -> bool:
+    """Whether what a check found is another answer than the main one's. One that settles nothing
+    shows less and says nothing else, nor does one on the same side; but where the check holds
+    ``more`` equal, a claim it no longer shows rests on what the main one leaves out."""
+    side = main.partition("_")[0]
+    same = found == main or found.partition("_")[0] == side in ("higher", "lower", "better",
+                                                                "worse")  # fmt: skip
+    if more and main not in OPEN:
+        return not same or main == f"{side}_meaningful" != found
+    return not same and found not in OPEN
+
+
+def otherwise(r: Reading, p: Protocol, forks: list[ForkReading]) -> list[dict[str, Any]]:
+    """The locked comparisons beside this result that answer otherwise by the same rule, with what
+    the plan says each changed: ``leaves_out`` and ``holds_too``, columns held equal by one of the
+    two only, and ``rows``, those it is read on. A method of the study's own does not say what it
+    changed, and the parts of a relation that bends are said by the bend: both are in the list of
+    checks alone."""
+    if r.decision is None or p.analysis.rule.template not in COMPARISON:
+        return []
+    main, out = _found(r.decision, p), []
+    run, groups = {v.id: v for v in variants(p)}, p.question_type == "compare_groups"
+    for f in forks:
+        v = run.get(f.fork)
+        if v is None or f.decision is None or f"{f.design}/{f.part}/{f.key}" != r.key:
+            continue
+        found, more = _found(f.decision, p), list(v.adjust) if groups else []
+        if f.fork == STRAIGHT or f.fork.startswith(PREFIX) or not (
+            agrees(f.fork, f.holds) is False and _differs(main, found, bool(more))
+        ):  # fmt: skip
+            continue
+        out.append({
+            "result": r.key, "label": r.item, "main_found": main, "analysis": f.fork,
+            "name": v.name, "leaves_out": list(v.drop) if groups else [], "holds_too": more,
+            "rows": RowFilter.model_validate(v.restrict).said() if v.restrict else None,
+            "estimate": f.decision.estimate, "found": found,
+            "share": bool(p.estimand and p.estimand.measure == "risk_difference"),
+        })  # fmt: skip
     return out
 
 
@@ -138,13 +195,15 @@ def answers(
     no_number: dict[tuple[str, str], str] | None = None,
     *,
     rows_opened: bool,
+    forks: Iterable[ForkReading] = (),
 ) -> list[dict[str, Any]]:
     """One answer per hypothesis (``members``: the hypothesis of each design): from the sealed
     rows when they were scored, else a lead from the development rows. ``evidence``: what each
     result was read from, by its key. ``no_number``: why a run gave none, by
     design and part: a final check that gave none is said beside the first look that answers in
-    its place. ``rows_opened``: whether anybody in the project read the sealed rows by now."""
-    out, no_number = [], no_number or {}
+    its place. ``rows_opened``: whether anybody in the project read the sealed rows by now.
+    ``forks``: the analyses locked beside the main ones, as read."""
+    out, no_number, forks = [], no_number or {}, list(forks)
     for design, p in protocols.items():
         mine = [r for r in readings if r.design == design]
         sealed = [r for r in mine if r.part == "sealed"]
@@ -166,6 +225,7 @@ def answers(
                     {"key": r.key, "answer": k, **_numbers(r, p)}
                     for r, k in zip(used, kinds, strict=True)
                 ],
+                "otherwise": [x for r in used for x in otherwise(r, p, forks)],
                 "size_that_matters": p.analysis.rule.sesoi,
                 "size_unconfirmed": size_unconfirmed(p),
                 "conditions": list(dict.fromkeys(c for r in used for c in r.conditions)),

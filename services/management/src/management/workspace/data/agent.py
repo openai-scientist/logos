@@ -28,11 +28,12 @@ from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi.concurrency import run_in_threadpool
-from logos_agent import Option, Refused, Result, Role, ToolSpec, tool
+from logos_agent import Option, Refused, Result, ToolSpec, tool
 from logos_agent.disclosure import FURTHEST
 from logos_agent.questions import EASY, Context, Pick, Picture
 from logos_data.objects import NO_REASON, Document, PhaseSummary
 from logos_data.params import SETTABLE, Params
+from logos_data.statements import Moment
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.context import OUT_OF_RANGE, UNDERSTANDING
 from logos_dataset.coverage import CATALOGUE
@@ -56,7 +57,6 @@ from management.core.sessions import Principal
 from management.datasets.dataset_ingest import create_dataset_with_version, upload_target
 from management.datasets.intake import raw_bytes
 from management.datasets.models import DatasetVersion as PlatformVersion
-from management.datasets.personal_columns import columns_of, record_reading
 from management.datasets.service import receive_csv
 from management.identity.models import User
 from management.workspace import answer_check, objects, report
@@ -79,6 +79,8 @@ from management.workspace.ask import (  # noqa: F401 - names other modules read 
 from management.workspace.data import critic, fetch, service
 from management.workspace.data.brief import brief
 from management.workspace.data.cite import (
+    ANSWER,
+    MESSAGE,
     Citations,
     Evidence,
     RestsOn,
@@ -105,12 +107,9 @@ from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.data.tools import range_source
 from management.workspace.exposure import (
     OPEN,
-    READ_THE_NAMES,
     STRICT,
+    may_see,
     personal_now,
-    scope_of,
-    versions_now,
-    versions_published,
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.phases import PhaseAccess, once_a_phase
@@ -121,6 +120,7 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
+from management.workspace.statements import NAME_IT, RECORD, said_in, state, their_words
 from management.workspace.turns import STUDY_RECORD
 
 ASK_DESCRIPTION = """Ask the researcher what only they can say.
@@ -179,11 +179,14 @@ class ColumnItem(BaseModel):
     day_first: Annotated[
         bool | None, Field(description="Of a date in figures: whether the day comes first.")
     ] = None
-    known_before: Annotated[
-        bool | None,
+    measured: Annotated[
+        Moment | Literal["not_known"] | None,
         Field(
-            description="Whether the value is known before the outcome happens; false makes it a "
-            "forbidden predictor, so it needs a sign (its meaning, a document)."
+            description="When it was measured. before_groups: before anyone was given or chose the "
+            "group compared. after_groups: after that, before the outcome. before_outcome: before "
+            "the outcome, and nothing says more. after_outcome makes it a forbidden predictor, so "
+            "it needs a sign (its meaning, a document). not_known: they cannot say; an answer like "
+            "'I cannot tell' is this, with its record."
         ),
     ] = None
     codes: Annotated[
@@ -191,16 +194,31 @@ class ColumnItem(BaseModel):
     ] = []
     evidence: Annotated[
         list[Evidence],
-        Field(description="What you read it in."),
+        Field(
+            description="What you read it in. When it was measured is kept as theirs only with "
+            f"{NAME_IT}."
+        ),
     ] = []
     rests_on: Annotated[
         RestsOn,
         Field(
-            description="Who says the meaning, day_first and known_before: a document or their own "
+            description="Who says the meaning, day_first and measured: a document or their own "
             "words, quoted; or nobody (you infer it, or they did not know): kept as your "
             "assumption."
         ),
     ] = "assumed"
+    reason: str = ""
+
+
+class SizeSaid(BaseModel):
+    """The smallest difference that would change their decision."""
+
+    outcome: Annotated[str, Field(description="The outcome column it is a difference in.")]
+    amount: Annotated[float, Field(gt=0)]
+    unit: Annotated[str, Field(description="Its unit in their words, such as minutes per visit.")]
+    evidence: Annotated[
+        list[Evidence], Field(description=f"The passage of a document, or {NAME_IT}.")
+    ] = []
     reason: str = ""
 
 
@@ -405,9 +423,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 }
                 for c in made["columns"]
             }
-            unread = await run(lambda r: r.personal.unread)
-            first = {"first": READ_THE_NAMES} if unread and context.role == Role.ASSISTANT else {}
-            return Result({**first, "columns": counts}, words=["first", READ_THE_NAMES, *counts])
+            return Result({"columns": counts}, words=list(counts))
         made = await run(lambda r: service.columns_view(r, max(0, levels), max(0, rows), only))
         return Result(made, rows=len(made["sample"]))
 
@@ -538,11 +554,45 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def told(what: str, text: str, **more: Any) -> None:
         await note(what, f"The agent settled: {text}; you may change it.", by=by, **more)
 
+    async def cited_in(given: list[Evidence]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """The evidence as the record keeps it, and what a statement resting on it rests on
+        (``statements.state``): the record that holds the person's words, if an item names one,
+        and the passage of a source."""
+        items, record, source = [], None, None
+        for one in given:
+            named = one.ref.strip()
+            theirs = named.startswith((ANSWER, RECORD))
+            if theirs:
+                async with study_reads(context.app_state, context.workspace_id) as db:
+                    workspace = await db.get(Workspace, context.workspace_id)
+                    held = await said_in(db, workspace, named)
+                    row = await db.get(StudyRecord, held) if held else None
+                record = record or held
+                if named.startswith(RECORD):
+                    if row is None or row.workspace_id != workspace.id:
+                        continue  # words of another Workspace: the record is their proof
+                    one = Evidence(ref=MESSAGE, quote=one.quote or their_words(row))
+            items.append(await cites.one(one))
+            if not theirs and named != MESSAGE and source is None and items[-1].get("quote"):
+                source = items[-1]["ref"], items[-1]["quote"]
+        return items, {"record": record, "document": source}
+
+    async def keep(subjects: list[str], aspect, value, on: dict[str, Any], because: str) -> str:
+        """Write what is known of ``subjects``; how it stands (``statements.Status``)."""
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            made = [
+                await state(db, context.workspace_id, actor, subject, aspect, value,
+                            because=because, **on)
+                for subject in subjects
+            ]  # fmt: skip
+        return made[-1].status if made else ""
+
     async def describe(item: ColumnItem) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """One item written down: what each of its columns came to, and what it touched."""
-        evidence = await cites.all(item.evidence)
+        evidence, on = await cited_in(item.evidence)
         said = next((e for e in evidence if e.get("quote")), {})
-        sure = vouched(item.rests_on, evidence)
+        sure = item.rests_on == "researcher" and on["record"] is not None
+        sure = sure or vouched(item.rests_on, evidence)
         if item.codes and not said:
             raise Refused(
                 "a code needs the words of a document or of the researcher that explain it"
@@ -550,14 +600,16 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
         def write(r) -> tuple[dict[str, Any], list[Any]]:
             work = service.cleaning(r)
+            if item.measured is not None:
+                service.ask_timing(r, item.columns)
             held = {m.column: m for m in meanings(work)}
             out, made = {}, []
             for column in item.columns:
                 old = held.get(column)
                 other = item.role and not evidence and old and item.role != old.role
-                if (
-                    item.meaning or item.unit or item.day_first is not None or old is None or other
-                ):  # fmt: skip
+                # its time alone may be all there is to say of a column yet
+                new = old is None and (item.role or item.measured is None)
+                if item.meaning or item.unit or item.day_first is not None or new or other:
                     made.append(propose_meaning(
                         work, column=column, by=by, day_first=item.day_first,
                         meaning=item.meaning or (old.meaning if old else item.reason),
@@ -568,19 +620,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
                     ))  # fmt: skip
                 if item.role and evidence:
                     made.append(confirm_role(work, column, item.role, by, item.reason))
-                now = {m.column: m for m in meanings(work)}[column]
-                out[column] = {"role": now.role, "sourced": now.sourced}
-                if item.known_before is not None:
-                    given = service.answer_timing(
-                        r,
-                        column,
-                        item.known_before,
-                        item.reason or item.meaning,
-                        by,
-                        sure,
-                    )
-                    out[column]["known_before"] = item.known_before
-                    out[column]["forbidden"] = given["constraint"] is not None
+                now = {m.column: m for m in meanings(work)}.get(column)
+                out[column] = {"role": now.role, "sourced": now.sourced} if now else {}
                 for code in item.codes:
                     kept = service.extract_from_document(
                         r,
@@ -596,54 +637,20 @@ def agent_toolkit(context) -> list[ToolSpec]:
             return out, made
 
         out, made = await run(write)
-        for what, value in (
-            ("role.settled", item.role if evidence else None),
-            ("timing.settled", item.known_before),
-        ):
-            if value is None:
-                continue
-            words = (
-                f"the role of {', '.join(item.columns)} is {value}"
-                if what == "role.settled"
-                else f"{', '.join(item.columns)} {'is' if value else 'is not'} known before "
-                "the outcome"
-            )
+        if item.role and evidence:
             for column in item.columns:
                 await told(
-                    what,
-                    words,
-                    column=column,
-                    evidence=evidence,
-                    reason=item.reason,
-                    **(
-                        {"role": value}
-                        if what == "role.settled"
-                        else {"known_before": value, "sure": sure}
-                    ),
-                )
+                    "role.settled",
+                    f"the role of {', '.join(item.columns)} is {item.role}",
+                    column=column, evidence=evidence, reason=item.reason, role=item.role,
+                )  # fmt: skip
+        if item.measured is not None:
+            moment = None if item.measured == "not_known" else item.measured
+            on = on if sure or moment is None else {}  # words beside an assumption confirm nothing
+            stands = await keep(item.columns, "timing", moment, on, item.reason or item.meaning)
+            for column in item.columns:
+                out[column] |= {"measured": item.measured, "kept_as": stands}
         return out, [ref("columnmeaning", m.id) for m in made]
-
-    async def name_personal(personal: list[str]) -> dict[str, Any]:
-        """The agent's reading of the column names, written down: from here on the scope is that
-        of the data's own permission, without the columns named."""
-        async with study_writes(context.app_state, context.workspace_id) as db:
-            workspace = await db.get(Workspace, context.workspace_id)
-            published = await versions_published(db, workspace.id)
-            versions = [*await versions_now(db, workspace.id), *published]
-            known = {c for v in versions for c in await columns_of(db, v)}
-            if unknown := [c for c in personal if c not in known]:
-                raise Refused(f"no column named {', '.join(unknown)} in the data as it was read")
-            await record_reading(db, versions, personal)
-            hidden = sorted((await personal_now(db, workspace)).hidden)
-            context.scope = await scope_of(db, workspace)
-        if published:  # what the steps made of these columns is told by the recipe, not by name
-            made = await run(service.concealed)
-            async with study_writes(context.app_state, context.workspace_id) as db:
-                await record_reading(db, published, made)
-        listed = ", ".join(hidden)
-        said = f"{listed} hold personal data" if hidden else "no column holds personal data"
-        await told("personal.named", f"{said}, read from the column names", columns=hidden)
-        return {"personal": hidden, "sandbox": STARTS_AGAIN}
 
     @tool(
         reads_outcome=False,
@@ -652,32 +659,18 @@ def agent_toolkit(context) -> list[ToolSpec]:
         title="Write down what the columns mean",
     )
     async def data_describe_columns(
-        items: list[ColumnItem] | None = None,
-        personal: Annotated[
-            list[str] | None,
-            Field(
-                description="The columns that hold personal data (they name, reach or identify a "
-                "person), read from the column names alone; empty when none does. The values "
-                "are shown to you once it is said, all but those of these columns. Name one you "
-                "find later the same way. The researcher confirms them at the handoff, and only "
-                "they can clear one."
-            ),
-        ] = None,
+        items: list[ColumnItem],
     ) -> Result:
-        """Write down what the columns are: first ``personal`` alone, then, with the table and its
-        documents read, every column in one call: its meaning, role, unit and codes, and whether
-        it is known before the outcome. Every stage after reads this in place of guessing from
-        the names. The structural roles set how rows are split and
-        checked, so the checks run again. The researcher reads the whole table once and corrects
-        it: do not ask them column by column. When two columns could each name the case (a
-        patient, a visit), which one must stay independent is their question. An item that is
-        wrong is refused alone."""
+        """Write down what the columns are, once the table and its documents are read, every
+        column in one call: its meaning, role, unit and codes, and when it was
+        measured. Every stage after reads this in place of guessing from the names. The
+        structural roles set how rows are split and checked, so the checks run again. The
+        researcher reads the whole table once and corrects it: do not ask them column
+        by column. When two columns could each name the case (a patient, a visit), which one must
+        stay independent is their question. An item that is wrong is refused alone."""
         before = await run(lambda r: roles_of(r, service.cleaning(r).version.id))
         columns, refused, refs = {}, {}, []
-        named = {} if personal is None else await name_personal(personal)
-        if named and not items:
-            return open_result(context, named)
-        for item in items or []:
+        for item in items:
             try:
                 made, touched = await describe(item)
             except Refused as error:
@@ -695,7 +688,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             )
         return open_result(
             context,
-            {**named, "columns": columns, **({"refused": refused} if refused else {})},
+            {"columns": columns, **({"refused": refused} if refused else {})},
             refs=refs,
         )
 
@@ -832,12 +825,15 @@ def agent_toolkit(context) -> list[ToolSpec]:
         ] = None,
         rows: RowsSaid | None = None,
         score: Score | None = None,
+        size_that_matters: SizeSaid | None = None,
         reason: str = "",
     ) -> Result:
         """Settle where the data come from and what they are, from the columns, the documents and
         what the researcher said; what you conclude here says what a value can be and what the
         results hold for. It takes no confirmation. A part left out stays as it was, and a topic
-        given again replaces that topic. A part that does not hold is refused alone. What nobody can
+        given again replaces that topic. A part that does not hold is refused alone. The size that
+        matters to them (``size_that_matters``) is kept for the whole study, from the first time
+        they say it. What nobody can
         say is concluded so (``unknowns``, low confidence) and goes on as a limitation."""
         refused: dict[str, str] = {}
 
@@ -910,6 +906,18 @@ def agent_toolkit(context) -> list[ToolSpec]:
             ),
         }  # fmt: skip
         made = {k: m for k, w in work.items() if w and (m := await holds(k, run(w))) is not None}
+        if size_that_matters is not None:
+            size = size_that_matters
+
+            async def size_kept() -> str:
+                if size.outcome not in await run(lambda r: list(service.cleaning(r).frame.columns)):
+                    raise Refused(f"{size.outcome!r} is not a column: name the outcome column")
+                _, on = await cited_in(size.evidence)
+                amount = {"amount": size.amount, "unit": size.unit}
+                return await keep([size.outcome], "size_that_matters", amount, on, size.reason)
+
+            if (held := await holds("size_that_matters", size_kept())) is not None:
+                made["size_that_matters"] = held
         if not made:
             raise Refused("; ".join(f"{k}: {v}" for k, v in refused.items())
                           or "nothing to settle: give at least one part")  # fmt: skip
@@ -918,6 +926,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         if twice := sorted({t for t in named if named.count(t) > 1}):
             out["given_twice_the_last_is_kept"] = twice
         refs = []
+        if "size_that_matters" in made:
+            out["size_that_matters"] = {"kept_as": made["size_that_matters"]}
         if "context" in made:
             settled = made["context"]["context"]
             await service.mark_stale_after_context(
@@ -1449,10 +1459,18 @@ def agent_toolkit(context) -> list[ToolSpec]:
             lambda r: _checked(r, data, filename, str(version_id), found, description, page)
         )
         async with study_reads(context.app_state, context.workspace_id) as db:
-            context.scope = await scope_of(db, await db.get(Workspace, context.workspace_id))
+            workspace = await db.get(Workspace, context.workspace_id)
+        sees, note = await may_see(context.app_state, workspace, context.user_id)
+        context.scope = sees["scope"]
         return open_result(
             context,
-            {"version": str(version_id), "table": filename, "tables": tables, **checks},
+            {
+                "version": str(version_id),
+                "table": filename,
+                "tables": tables,
+                **checks,
+                **({"personal_columns": note} if note else {}),
+            },
             refs=[choice, objects.ref("dataset_version", str(version_id), 1)],
         )
 

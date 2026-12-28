@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
-from management.workspace.execution import initiative, service, tools
+from management.core.errors import APIError
+from management.workspace.execution import critic, initiative, service, tools
 from management.workspace.execution.initiative import due, standing
 from management.workspace.execution.service import State
 from management.workspace.opened import Opened
@@ -225,3 +228,67 @@ def test_a_check_two_computations_disagree_on_counts_for_neither_side(monkeypatc
     x, y = service._fork_readings(state, [member], [])
     assert x.holds is None and "0.2 against 0.4" in x.why
     assert y.holds is False
+
+
+async def test_a_step_cut_off_by_the_database_is_done_again(monkeypatch):
+    tried = []
+
+    async def step(*_args):
+        tried.append(1)
+        if len(tried) < 3:
+            raise OperationalError("select", {}, Exception("connection reset"))
+
+    monkeypatch.setattr(initiative, "_step", step)
+    monkeypatch.setattr(initiative, "DATABASE_LOST", (0, 0))
+    here = uuid4()
+    initiative.go_on(None, here, uuid4())
+    await initiative.quiet(None, here)
+    assert len(tried) == 3
+
+
+def test_a_conclusion_on_a_draft_corrected_after_the_review_was_not_reviewed():
+    """The review kept which draft it read; the latest one is another."""
+    rows = [
+        _row(1, service.DRAFTED, member="H1", text="It is higher."),
+        _row(2, service.CRITIQUE, state="done", points=[], conclusions={}, drafts={"H1": 1}),
+        _row(3, service.DRAFTED, member="H1", text="It may be higher."),
+    ]
+    held = _folded(rows)
+    assert held.rewritten({"H1": {"seq": 4, "text": "It is higher. "}}) == []
+    assert held.rewritten({"H1": {"seq": 4, "text": "It may be higher."}}) == ["H1"]
+    assert held.rewritten({"H1": {"seq": 4, "text": "My own words."}}) == ["H1"]
+
+
+async def test_the_person_is_asked_to_conclude_when_the_review_cannot_run(monkeypatch):
+    """The provider refused the review: it stayed due, and nobody was asked for anything."""
+    drafts = {"H1": {"seq": 11, "text": "It is higher."}}
+    state = _state(reading=READING, drafts=drafts, changes=[(10, "read")],
+                   asked=_asked("developed", "read"), done={("d", "development"): FINISHED_RUN},
+                   seal={"seq": 9})  # fmt: skip
+    assert initiative.review_due(state) and standing(state, False) is None
+
+    async def refused(*_args, **_kwargs):
+        raise APIError(503, "MODEL_UNAVAILABLE", "The provider is down")
+
+    async def given(value=None):
+        return value
+
+    async def save(_app, _workspace, _actor, made):
+        state.reviews.append(made | {"seq": 12})
+        return made
+
+    @asynccontextmanager
+    async def reads(*_):
+        yield None
+
+    reviewer = SimpleNamespace(name="other", why=None, model=object(), settings=None)
+    monkeypatch.setattr(critic, "critic_of", lambda *_: given(reviewer))
+    monkeypatch.setattr(critic, "study_reads", reads)
+    monkeypatch.setattr(critic.runs, "may_work", lambda *_: given())
+    monkeypatch.setattr(critic.service, "state_of", lambda *_: given(state))
+    monkeypatch.setattr(critic.reviews, "run", refused)
+    monkeypatch.setattr(critic, "_save", save)
+    state.family.ref = "f"
+    made = await critic.review(None, SimpleNamespace(id=uuid4()), user_id=uuid4(), by_code=True)
+    assert made["state"] == "failed" and "provider is down" in made["reason"]
+    assert "approve the drafted conclusion" in standing(state, False).what

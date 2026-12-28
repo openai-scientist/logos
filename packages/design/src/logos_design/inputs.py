@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from logos_data.objects import TOO_LATE
+from logos_data.statements import SETTLED, Moment, Status, before_groups, before_outcome
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logos_design.model import (
@@ -60,6 +61,16 @@ ColumnRole = Literal[
 Measured = Literal["before_time_zero", "at_time_zero", "after_time_zero", "at_outcome", "unknown"]
 
 
+class Timing(_Doc):
+    """When a column was measured, as it was known when the plan was made
+    (``logos_data.statements``): a copy, so what is said later changes no plan."""
+
+    value: Moment | None
+    status: Status
+    words: str
+    source: str
+
+
 class ColumnSpec(_Doc):
     name: str = Field(min_length=1)
     meaning: str = Field(description="What the column measures, in plain words")
@@ -68,6 +79,8 @@ class ColumnSpec(_Doc):
     levels: list[str] = Field(default=[], description="The levels of a categorical column")
     role: ColumnRole
     measured: Measured
+    #: what is known of its time, with whose words say it; ``measured`` is read off it
+    timing: Timing | None = Field(default=None, exclude_if=lambda value: value is None)
     forbidden_reason: str | None = Field(
         default=None, description="Why the column may not be used (leaks the outcome, law, consent)"
     )
@@ -254,7 +267,7 @@ class QuestionAsked(_Doc):
     )
     #: the columns whose groups or amount the question compares
     compared: list[str] = Field(default=[], exclude_if=lambda value: not value)
-    #: the columns a person said are known only after the outcome
+    #: of an input made before ``ColumnSpec.timing``: the columns said to be known too late
     known_after: list[str] = Field(default=[], exclude_if=lambda value: not value)
     #: for an effect question whose data source says the exposure was assigned at random: each
     #: exposure column with the source's own words (``parts.claim_of``)
@@ -452,12 +465,22 @@ def question_of(doc: DesignInput, hid: str, object_id: str | None = None, versio
     )
 
 
+def _time(spec: ColumnSpec) -> tuple[bool, bool]:
+    """Whether a column is known too late, and whether its time is settled. A time somebody said
+    or a source shows settles it; one an assistant took for granted leaves it open."""
+    if spec.timing is None:  # typed in, or of an older input
+        return spec.measured in TOO_LATE, spec.measured != "unknown"
+    before = before_outcome(spec.timing.value)
+    settled = spec.timing.status in SETTLED and before is not None
+    return settled and not before, settled
+
+
 def tightened(data: Any, doc: DesignInput) -> Any:
-    """The data facts with what the input's dictionary adds: a column known after time zero is
-    measured after the outcome, a column with a reason not to use it is forbidden, a column whose
-    time is unknown has an open timing question. A column a person told the question stage is known
-    only after the outcome is measured after it, whatever the dictionary says. The input only
-    tightens: it never frees a column the data stage held back."""
+    """The data facts with what the input's dictionary adds: a column known too late is measured
+    after the outcome, a column with a reason not to use it is forbidden, a column whose time is
+    not settled has an open timing question. A time the dictionary settles closes the question
+    the data stage left open, in its limitation too; a column the data stage held back is never
+    freed."""
     columns = []
     outcome = data.outcome
     late = {c for h in doc.hypotheses if h.asked for c in h.asked.known_after}
@@ -468,18 +491,44 @@ def tightened(data: Any, doc: DesignInput) -> Any:
         if spec is None or c.name == outcome:
             columns.append(c)
             continue
+        too_late, settled = _time(spec)
         columns.append(
             c.model_copy(
                 update={
                     "measured_after_outcome": c.measured_after_outcome
-                    or (spec.measured in TOO_LATE and spec.role != "outcome"),
+                    or (too_late and spec.role != "outcome"),
                     "forbidden": c.forbidden or spec.forbidden_reason is not None,
-                    "timing_open": c.timing_open
-                    or (spec.measured == "unknown" and spec.role not in ("id", "other")),
+                    "timing_open": not settled
+                    and (c.timing_open or spec.role not in ("id", "other")),
                 }
             )
         )
-    return data.model_copy(update={"columns": columns})
+    limits = []
+    for x in data.limitations:
+        if x.kind == "timing_open":
+            left = [c for c in x.columns if not ((s := doc.data.column(c)) and _time(s)[1])]
+            if not left:
+                continue
+            said = f"{x.text.partition(': ')[0]}: {', '.join(left)}"
+            x = x if left == x.columns else x.model_copy(update={"columns": left, "text": said})
+        limits.append(x)
+    return data.model_copy(update={"columns": columns, "limitations": limits})
+
+
+def _answer_of(spec: ColumnSpec) -> Any:
+    """What is known of a covariate's time, and no more: one there before the groups were set is
+    not changed by them; of any other nobody said whether it is."""
+    from logos_design.model import VariableAnswer
+
+    if spec.timing is None:
+        before = "yes" if spec.measured == "before_time_zero" else "unknown"
+        before = "no" if spec.measured in TOO_LATE else before
+    else:
+        before = before_groups(spec.timing.value) if _time(spec)[1] else "unknown"
+    return VariableAnswer(
+        column=spec.name, before=before,
+        changed_by_exposure="no" if before == "yes" else "unknown",
+    )  # fmt: skip
 
 
 def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list[dict[str, Any]]]:
@@ -497,9 +546,9 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
         "confirmation" if h.origin.kind != "exploration" or sealed else "exploration"
     )
     variables = [
-        VariableAnswer(column=c.name, before="yes", changed_by_exposure="no")
+        _answer_of(spec)
         for c in h.confounders
-        if c.measured and doc.data.column(c.name) is not None
+        if c.measured and (spec := doc.data.column(c.name)) is not None
     ]
     variables += [
         VariableAnswer(column=m, before="no", changed_by_exposure="yes")

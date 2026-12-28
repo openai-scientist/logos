@@ -2,7 +2,7 @@
 
 from logos_dataset.phases import PLAN as DATA_PLAN
 
-from management.workspace.data import critic
+from management.workspace.data import critic, names
 from management.workspace.data.agent import agent_toolkit, hanging_of
 from management.workspace.data.agent import phase_access as data_phases
 from management.workspace.data.files import listed as data_files
@@ -38,6 +38,7 @@ KIND = WorkspaceKind(
     mine=data_mine,
     rows=data_rows,
     min_cell=data_min_cell,
+    read_names=names.read,
     restarted=data_restarted,
     prepare_completion=prepare_completion,
     tutor_tools=frozenset(
@@ -58,5 +59,5 @@ KIND = WorkspaceKind(
     datasets=datasets_read,
     jobs=held,
     run_files=RunFilesOf(choose, begin, checked),
-    review=ReviewOf(critic.report, critic.answer),
+    review=ReviewOf(critic.report, critic.answer, critic.another, critic.current),
 )

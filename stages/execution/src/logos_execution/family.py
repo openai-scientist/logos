@@ -67,8 +67,8 @@ class Reading(_Frozen):
     loss_only: bool = False
     #: how many independent units (or rows, when each row is one) the sealed rows were scored on
     units: int | None = None
-    #: the locked analyses beside the main one that reach another conclusion: the plan's rule
-    #: reports such a result as fragile, with both
+    #: read by nothing here: ``answer.otherwise`` says which locked analyses answer otherwise. It
+    #: stays for the readings frozen with it
     fragile: list[str] = []
     #: what bears on this one result and is read with it
     notes: list[str] = []

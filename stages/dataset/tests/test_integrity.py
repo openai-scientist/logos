@@ -258,14 +258,15 @@ def _visits(n_patients: int = 150, visits: int = 4, seed: int = 4) -> pd.DataFra
 
 
 def test_a_random_seal_over_repeated_units_is_a_limitation_and_never_confirmation(tmp_path):
+    from logos_data.statements import BEFORE_OUTCOME
     from logos_dataset.dictionary import propose_meaning
+    from tests.test_handoff import tell
 
     record, cleaning = _checked(tmp_path, _visits(), seal="random:0.2")
     (limited,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
     assert "patient" in limited.columns
     propose_meaning(cleaning, column="patient", meaning="the patient", role="unit", by="ana")
-    for q in handoff.timing_questions(cleaning):
-        handoff.answer_timing(cleaning, q["column"], True, "known before", "ana")
+    tell(cleaning, {q["column"]: BEFORE_OUTCOME for q in handoff.timing_questions(cleaning)})
     state = handoff.readiness(cleaning, _clean_verdict(cleaning))
     assert state["level"] != "confirmation"
     kept = _condition(state, "confirmation", "units_kept_together")

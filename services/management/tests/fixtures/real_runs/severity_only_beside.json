@@ -1,0 +1,99 @@
+{
+ "run": "1227-111646-1bcd",
+ "why": "sps is named by a side comparison alone; the tool said nothing is left out",
+ "records": [
+  {
+   "seq": 403,
+   "kind": "design.decided",
+   "object_kind": "design.protocol",
+   "payload": {
+    "decisions": {
+     "level": "confirmation",
+     "outcome": "hospdead",
+     "primary_metric": "risk_difference",
+     "sesoi": 0.06,
+     "sesoi_unknown": false,
+     "groups": {
+      "a": [
+       {
+        "column": "early_palliative",
+        "op": "==",
+        "value": "early"
+       }
+      ],
+      "b": [
+       {
+        "column": "early_palliative",
+        "op": "==",
+        "value": "usual"
+       }
+      ],
+      "a_label": "early",
+      "b_label": "usual"
+     },
+     "arms": [],
+     "variables": [
+      {
+       "column": "age",
+       "before": "yes",
+       "changed_by_exposure": "no",
+       "changed_by_outcome": "no"
+      },
+      {
+       "column": "sex",
+       "before": "yes",
+       "changed_by_exposure": "no",
+       "changed_by_outcome": "no"
+      },
+      {
+       "column": "dzgroup",
+       "before": "yes",
+       "changed_by_exposure": "no",
+       "changed_by_outcome": "no"
+      }
+     ],
+     "features": [],
+     "horizon": null,
+     "target": null,
+     "population": "The units of the file",
+     "known_before": "The columns only.",
+     "assignment": "The ward chose each patient's group at study entry, around hospital day 3; assignment was not random. The reasons for individual decisions were not recorded. The researcher says wards tend to refer sicker patients, who may also be more likely to die in hospital. Patients came from five hospitals, but no hospital or ward identifier is known to be available.",
+     "sesoi_basis": "practical",
+     "sesoi_source": "The question specifies a six-percentage-point difference as practically meaningful.",
+     "missing_mechanism": "mar",
+     "missing_reason": "For the main comparison use records with observed group and hospital-death outcome and report exclusions by group; age, sex and dzgroup have no missing cells in the documented 9,105 records. Outcome missingness mechanism is unknown. For the supplementary sps comparison use records with observed group, outcome, age, sex, dzgroup and sps; report missing sps and exclusions by group and compare the primary model on the same complete records. Report estimates and intervals without interpreting a change as proof of selection. Other incomplete variables and nonresponse categories are not used in the main comparison.",
+     "rival_checks": [
+      {
+       "rival": "The draw was not even",
+       "kind": "adjust_for",
+       "column": "age"
+      },
+      {
+       "rival": "The draw was not even",
+       "kind": "adjust_for",
+       "column": "sex"
+      },
+      {
+       "rival": "The draw was not even",
+       "kind": "adjust_for",
+       "column": "dzgroup"
+      },
+      {
+       "rival": "Wards may select sicker patients for early care",
+       "kind": "adjust_for",
+       "column": "sps"
+      }
+     ]
+    },
+    "accepted": [],
+    "summary": "The assistant decided: The reason given for the missing values",
+    "field": "missing_reason",
+    "value": "For the main comparison use records with observed group and hospital-death outcome and report exclusions by group; age, sex and dzgroup have no missing cells in the documented 9,105 records. Outcome missingness mechanism is unknown. For the supplementary sps comparison use records with observed group, outcome, age, sex, dzgroup and sps; report missing sps and exclusions by group and compare the primary model on the same complete records. Report estimates and intervals without interpreting a change as proof of selection. Other incomplete variables and nonresponse categories are not used in the main comparison.",
+    "why": "Fix complete-record handling and a same-record comparison for the supplementary severity analysis before seeing outcomes.",
+    "refs": [],
+    "set_by": "agent",
+    "approved_by": null
+   }
+  }
+ ]
+}

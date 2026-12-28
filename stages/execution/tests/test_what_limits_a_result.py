@@ -6,17 +6,18 @@ from __future__ import annotations
 import pytest
 from test_family_run import _protocols
 
+from logos_execution.answer import answers
 from logos_execution.evidence import bootstrap, registered
 from logos_execution.family import (
     Member,
     after_reading,
     read_family,
-    with_forks,
 )
 from logos_execution.forks import ForkReading
 from logos_execution.label import Deviation, label
 from logos_execution.report import render
 from logos_execution.results import Arm, Item, Result
+from logos_execution.words import verdict
 
 
 def _result(units: int, reference: float) -> Result:
@@ -52,24 +53,34 @@ def test_too_few_independent_units_never_confirm(units, level):
     assert ("independent units" in " ".join(one.reasons)) == (level == "exploration")
 
 
-def test_a_locked_analysis_that_disagrees_makes_the_result_fragile_wherever_it_is_said():
-    p, _, readings = _read(100)
-    other = readings[0].decision.model_copy(
-        update={"conclusion": "inconclusive", "text": "Inconclusive"}
-    )
+def test_rows_already_opened_or_a_second_computation_that_disagrees_confirm_nothing():
+    protocol, result, (sound,) = _read(6)
+    assert protocol.question.looked == "before" and sound.level == "confirmation"
+    assert label(protocol, "sealed", seal_opened_before=True).level == "exploration"
+    (apart,) = read_family([Member(
+        design="D-H1", protocol=protocol, result=result, label=label(protocol, "sealed"),
+        second={"state": "mismatch", "why": "0.2 against 0.4"},
+    )])  # fmt: skip
+    assert apart.level == "exploration" and "gave another answer" in " ".join(apart.reasons)
+
+
+def test_a_locked_analysis_that_answers_otherwise_is_said_with_the_answer_and_in_the_table():
+    p, _, (one,) = _read(100)
+    other = one.decision.model_copy(update={"conclusion": "worse", "text": "Worse"})
     fork = ForkReading(
         design="D-H1", member="H1", part="sealed", fork="unseen_seeds_recheck",
         name="unseen seeds", kind="run", key="C2-C1", decision=other, main="equivalent",
         holds=False,
     )  # fmt: skip
-    (one,) = with_forks(readings, [fork])
-    assert one.fragile == ["unseen seeds: Inconclusive"]
+    found = answers({"D-H1": p}, {"D-H1": "H1"}, [one], {}, rows_opened=True, forks=[fork])
+    said = "the planned check “Run again with new random draws” found"
+    assert said in verdict(found[0])
     text = render(
-        held={"title": "T"}, products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
-        conclusions={}, not_computed=[], forks=[fork],
+        held={"title": "T", "answers": found}, products=[], protocols={"D-H1": p}, readings=[one],
+        deviations=[], conclusions={}, not_computed=[], forks=[fork],
     )  # fmt: skip
-    results, ours = text.split("## 3. Results")[1], text.split("## 6. ")[1]
-    assert "fragile" in results.split("## 4.")[0] and "fragile" in ours
+    table = text.split("## 3. Results")[1].split("## 4.")[0]
+    assert said in table
 
 
 def _group_item(a: int, b: int) -> Item:

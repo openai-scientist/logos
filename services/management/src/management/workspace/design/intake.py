@@ -5,6 +5,13 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from logos_data.statements import (
+    AFTER_GROUPS,
+    AFTER_OUTCOME,
+    BEFORE_GROUPS,
+    Statement,
+    timing,
+)
 from logos_design import fill as fill_design
 from logos_design import inputs, load
 from logos_design.critique import NEWER, NOT_INDEPENDENT
@@ -30,6 +37,7 @@ from management.datasets.models import DatasetVersion
 from management.workspace import links, objects, products, runs
 from management.workspace.data_use import usable, use_of
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.statements import known
 
 HANDED = "question.handed"
 #: said in the input of a plan that moves for what the shape asks and nobody chose yet
@@ -87,8 +95,9 @@ async def build_input(
     fields = await _with_pinned_data(db, workspace, snapshot, fields)
     try:
         result = design_input.build(
-            snapshot, fields, at=datetime.fromisoformat(transfer["response"]["at"])
-        )
+            snapshot, fields, at=datetime.fromisoformat(transfer["response"]["at"]),
+            known=await known(db, workspace.project_id),
+        )  # fmt: skip
     except design_input.InputRefused as error:
         status = 409 if error.code == "INPUT_INCOMPLETE" else 422
         raise APIError(status, error.code, str(error)) from error
@@ -132,7 +141,9 @@ def first_choices(
     question: QuestionFacts, data: DataFacts, doc: inputs.DesignInput, hid: str, *, agent: bool
 ) -> tuple[Decisions, list[dict[str, Any]], str]:
     """The choices a plan takes from its input, the proposals beside them, and the level asked
-    for. ``agent``: whoever goes on is to say the size that matters, with its source."""
+    for. ``agent``: whoever goes on is to say the size that matters, with its source, unless the
+    researcher gave it in the unit the plan measures: then it is theirs already. In another unit
+    it stays a proposal, its unit beside it."""
     standard = load()
     offered = [
         *standard.metrics(data.outcome_kind).get("offered", []),
@@ -141,9 +152,15 @@ def first_choices(
     ]
     decisions, proposals = inputs.prefilled(doc, hid, offered)
     if agent:
+        given = doc.hypothesis(hid).asked
+        theirs = (
+            given is not None
+            and given.sesoi_given_by == "researcher"
+            and _same_unit(given, doc, decisions.primary_metric)
+        )
         decisions = decisions.model_copy(
-            update={"sesoi": None, "sesoi_basis": None, "sesoi_source": None,
-                    "sesoi_unknown": False}
+            update={"sesoi": given.sesoi, "sesoi_unknown": False} if theirs else
+            {"sesoi": None, "sesoi_basis": None, "sesoi_source": None, "sesoi_unknown": False}
         )  # fmt: skip
     # the level starts where the data allow it: confirmation only under the ceiling. The level
     # asked for is kept, and the lowered one is the platform's, not a decision of the person
@@ -156,6 +173,14 @@ def first_choices(
         if ceiling is not None and ceiling.level == "exploration":
             decisions = decisions.model_copy(update={"level": "exploration"})
     return decisions, proposals, asked
+
+
+def _same_unit(asked: inputs.QuestionAsked, doc: inputs.DesignInput, metric: str | None) -> bool:
+    """Whether the size is in what the plan measures: its metric, or for a difference of averages
+    the outcome's own unit, as written."""
+    outcome = doc.data.column(asked.outcome or "")
+    units = [metric, outcome.unit if outcome and metric == "mean_difference" else None]
+    return asked.sesoi_unit is not None and asked.sesoi_unit in units
 
 
 def with_conditions(data: DataFacts, approved: ApprovedInput) -> DataFacts:
@@ -203,22 +228,34 @@ async def pinned_data(
         "source": (contract.get("context") or {}).get("domain")
         or (contract.get("dataset_version") or {}).get("source"),
         "columns": list(version.column_names),
-        "dictionary": _dictionary(row.payload["data"], version.column_names),
+        "dictionary": _dictionary(
+            row.payload["data"], version.column_names, timing(await known(db, workspace.project_id))
+        ),
         "status": use_of(version),
     }
 
 
-def _dictionary(handed: dict[str, Any], names: list[str]) -> list[dict[str, Any]]:
-    """The published columns in Data's own words. What each may be used for, and its type, the
-    plan reads from the publication itself (``facts.published_input``)."""
+#: each moment relative to time zero, where the groups are set; before the outcome alone does
+#: not say on which side of it
+SINCE_START = {BEFORE_GROUPS: "before_time_zero", AFTER_GROUPS: "after_time_zero",
+               AFTER_OUTCOME: "at_outcome"}  # fmt: skip
+
+
+def _dictionary(
+    handed: dict[str, Any], names: list[str], when: dict[str, Statement]
+) -> list[dict[str, Any]]:
+    """The published columns in Data's own words, each with what the project knows of its time.
+    What each may be used for, and its type, the plan reads from the publication itself
+    (``facts.published_input``)."""
     contract = handed.get("research_contract") or {}
-    known = (handed.get("facts") or contract.get("facts") or {}).get("known_before") or {}
     said = {m["column"]: m for m in contract.get("dictionary") or []}
     return [
         {"name": n, "meaning": said.get(n, {}).get("meaning") or "Not recorded by Data",
          "unit": said.get(n, {}).get("unit"), "kind": "unknown",
          "role": "other",
-         "measured": "after_time_zero" if known.get(n) is False else "unknown"}
+         "measured": SINCE_START.get(when[n].value, "unknown") if n in when else "unknown",
+         **({"timing": {k: getattr(when[n], k) for k in ("value", "status", "words", "source")}}
+            if n in when else {})}
         for n in names
     ]  # fmt: skip
 
@@ -228,13 +265,22 @@ async def _with_pinned_data(
 ) -> dict[str, Any]:
     """``fields`` with what the platform's records hold where they are left out, so nobody types
     it again: the data version, hash and rows, the source, the unit and the columns. A value
-    given is kept, and an id or hash is checked against the records like the rest."""
+    given is kept, and an id or hash is checked against the records like the rest; when a column
+    was measured is always the project's."""
     pinned = await pinned_data(db, workspace, snapshot)
     given = fields.get("data", {})
     if pinned is None or not isinstance(given, dict):
         return fields
     unit = ((snapshot.document or {}).get("question") or {}).get("unit") or None
     held = {k: pinned[k] for k in PLATFORM_DATA} | {"unit": unit}
+    if isinstance(typed := given.get("dictionary"), list):
+        when = {c["name"]: {k: c[k] for k in ("measured", "timing")}
+                for c in pinned["dictionary"] if "timing" in c}  # fmt: skip
+        given = given | {"dictionary": [
+            {k: v for k, v in c.items() if k != "timing"} | when.get(c.get("name"), {})
+            if isinstance(c, dict) else c
+            for c in typed
+        ]}  # fmt: skip
     return {**fields, "data": {**{k: v for k, v in held.items() if v is not None}, **given}}
 
 

@@ -107,6 +107,17 @@
           "title": "Measured",
           "type": "string"
         },
+        "timing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "forbidden_reason": {
           "anyOf": [
             {
@@ -1617,6 +1628,55 @@
         }
       },
       "title": "TestAsked",
+      "type": "object"
+    },
+    "Timing": {
+      "additionalProperties": false,
+      "description": "When a column was measured, as it was known when the plan was made\n(``logos_data.statements``): a copy, so what is said later changes no plan.",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "enum": [
+                "before_groups",
+                "after_groups",
+                "before_outcome",
+                "after_outcome"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        },
+        "status": {
+          "enum": [
+            "said",
+            "sourced",
+            "assumed",
+            "not_known"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "words": {
+          "title": "Words",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "words",
+        "source"
+      ],
+      "title": "Timing",
       "type": "object"
     }
   },

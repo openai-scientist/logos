@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from fixtures import SHA, gpa_data
 
 from logos_design import fill
@@ -17,6 +18,7 @@ from logos_design.inputs import (
     schema,
     tightened,
 )
+from logos_design.model import DataLimit
 from logos_design.parts import not_applied
 
 AGG = Aggregates(n_a=120, n_b=300, sd=0.6)
@@ -201,6 +203,49 @@ def test_a_column_the_question_learned_is_known_too_late_stays_out_of_the_plan()
     data = tightened(gpa_data(), DesignInput.model_validate(doc))
     assert data.column("nganh").measured_after_outcome
     assert not data.column("nam_hoc").measured_after_outcome
+
+
+@pytest.mark.parametrize(("value", "status", "before", "changed", "late"), [
+    ("before_groups", "said", "yes", "no", False),
+    ("before_groups", "assumed", "unknown", "unknown", False),
+    ("after_groups", "sourced", "no", "unknown", False),
+    ("before_outcome", "said", "unknown", "unknown", False),
+    ("after_outcome", "said", "no", "unknown", True),
+    (None, "not_known", "unknown", "unknown", False),
+])  # fmt: skip
+def test_a_covariate_starts_with_what_is_known_of_its_time_and_no_more(
+    value, status, before, changed, late
+):
+    doc = gpa_input()
+    column = next(c for c in doc["data"]["dictionary"] if c["name"] == "nganh")
+    said = {"value": value, "status": status, "words": "w", "source": "r"}
+    column |= {"measured": "unknown", "timing": said}
+    _, _, data, decisions, _ = _design(doc)
+    answer = next(v for v in decisions.variables if v.column == "nganh")
+    assert (answer.before, answer.changed_by_exposure) == (before, changed)
+    assert data.column("nganh").measured_after_outcome is late
+
+
+def test_when_a_column_was_measured_stated_in_the_input_is_not_an_open_question_again():
+    facts = gpa_data()
+    asked = [c.model_copy(update={"timing_open": True}) for c in facts.columns]
+    doc = gpa_input()
+    columns = {c["name"]: c for c in doc["data"]["dictionary"]}
+    columns["nganh"]["measured"] = "unknown"
+    # what an assistant took for granted leaves the question open; what a person said closes it
+    said = {"value": "before_groups", "words": "Set on entry.", "source": "r"}
+    columns["nam_hoc"] |= {"measured": "before_time_zero", "timing": {**said, "status": "assumed"}}
+    columns["gpa_nam_truoc"] |= {"measured": "unknown", "timing": {**said, "status": "said"}}
+    limit = DataLimit(id="t", kind="timing_open", text="Nobody said for sure: gpa_nam_truoc, nganh",
+                      columns=["gpa_nam_truoc", "nganh"])  # fmt: skip
+    data = tightened(facts.model_copy(update={"columns": asked, "limitations": [limit]}),
+                     DesignInput.model_validate(doc))  # fmt: skip
+    (kept,) = data.limitations  # what is said since is no longer told as unknown
+    assert (kept.text, kept.columns) == ("Nobody said for sure: nganh", ["nganh"])
+    assert not data.column("thu_nhap_gd").timing_open  # stated: before time zero
+    assert data.column("nganh").timing_open and data.column("nam_hoc").timing_open
+    assert not data.column("gpa_nam_truoc").timing_open
+    assert data.column("gio_tu_hoc").measured_after_outcome
 
 
 def test_the_question_stage_validates_against_this_schema():

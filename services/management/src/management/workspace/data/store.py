@@ -65,6 +65,7 @@ from management.workspace.record import (
     object_id,
     replay,
 )
+from management.workspace.statements import known
 
 KIND_PREFIX = "data."
 Computed = TypeVar("T")
@@ -331,6 +332,7 @@ async def load(
     held.record.begin()
     held.record.in_use = await splits_beside(db, workspace)
     held.record.personal = await personal_now(db, workspace)
+    held.record.known = await known(db, workspace.project_id)
     return held.record
 
 
@@ -527,6 +529,7 @@ async def facts_of(db: AsyncSession, workspace: Workspace, until: int | None = N
     up to ``until``: what a Workspace downstream reads when no package of it is frozen yet."""
     record = MemoryRecord()
     record.lines = await replay(db, workspace.id, KIND_PREFIX, until=until)
+    record.known = await known(db, workspace.project_id)
     return shown_facts(record, (await personal_now(db, workspace)).withheld)
 
 

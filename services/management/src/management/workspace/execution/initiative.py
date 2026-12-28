@@ -15,9 +15,10 @@ restart:
 2. once every run the family needs ended, the family is read. A run that failed is first looked
    into by the assistant, once, who may run it again; then what did end is read;
 3. the assistant is asked, once for each ``due`` moment, to look at what just came in;
-4. once the researcher concluded on every main hypothesis, the independent review reads the work,
-   once, and again only when its main part changed. The assistant answers the points that ask
-   for it, once.
+4. once the assistant drafted a conclusion for every main hypothesis, the independent review reads
+   the work, once, and again only when its main part changed. The assistant answers the points that
+   ask for it, once, and corrects its drafts. Only then does the researcher get them, to approve or
+   write in their own words, once.
 
 Approvals are the researcher's."""
 
@@ -30,7 +31,8 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from logos_data import review
-from logos_execution.forks import apart
+from logos_execution.forks import agrees, apart
+from sqlalchemy.exc import DBAPIError
 
 from management.core.errors import APIError
 from management.workspace import phases, plain, runs
@@ -74,19 +76,21 @@ READ = (
     "The family was read by its locked rules. Read the result, then do the research that gives "
     "it meaning: carry out the locked analyses that are yours (forks with by: assistant), look "
     "for what could break the conclusion or explain it, and set it beside the papers the "
-    "question rests on. Then draft a conclusion for each hypothesis, and tell the researcher, "
-    "shortly, what was found, how far it can be trusted and what would settle the rest."
+    "question rests on. Then draft a conclusion for each hypothesis, and "
+    "tell the researcher, shortly, what was found, how far it can be trusted and what would settle "
+    "the rest. An independent reviewer reads your drafts next, before the researcher is asked for "
+    "their conclusion: do not ask them for it now."
 )
 REVIEWED = (
-    "An independent reviewer read the results and the researcher's conclusions. "
+    "An independent reviewer read the results and your drafts of the conclusions. "
     f"{review.ASKED} Take up each point below on its merits: settle it with an analysis where one "
-    "can; where a conclusion says more than the results, or something wrong, draft it again "
-    "corrected. The conclusions are the researcher's: a corrected draft waits beside theirs, for "
-    "them to take or not. Then write "
+    "can; where a draft says more than the results, or something wrong, draft it again "
+    "corrected. The conclusion is the researcher's: they get your corrected draft now, to approve "
+    "as it is or write in their own words. Then write "
     "the researcher the message they will act on, whole in itself: the answer to their question "
     "first, with the number, its interval and the rows it comes from; what it means for their "
-    "decision; the one or two doubts that could change it; which sentence of their conclusion you "
-    "would change, to what, and why. They never saw the review: name no point or run by its "
+    "decision; the one or two doubts that could change it; what the draft now says otherwise than "
+    "before, if anything. They never saw the review: name no point or run by its "
     "number. The points:\n"
 )
 
@@ -128,8 +132,12 @@ def _disagreements(state: service.State) -> str:
     rows = [r for r in state.reading.get("readings", []) if r.get("decision")]
     first = {(r["design"], r["item"]): r["decision"]["interval"] for r in rows
              if r["part"] == "development"}  # fmt: skip
-    found = [f"{r['key']}: another locked analysis gives {x}" for r in rows
-             for x in r.get("fragile") or []]  # fmt: skip
+    found = [
+        f"{f['design']}/{f['part']}/{f['key']}: the planned check “{f['name']}” gives "
+        f"{f['decision']['text']}"
+        for f in state.reading.get("forks") or []
+        if f.get("decision") and agrees(f["fork"], f["holds"]) is False
+    ]
     for r in rows:
         was = first.get((r["design"], r["item"]))
         if r["part"] == "sealed" and was and apart(r["decision"]["interval"], was):
@@ -188,12 +196,13 @@ def concluded(state: service.State) -> bool:
 
 
 def review_due(state: service.State) -> bool:
-    """Whether the independent review runs now: the conclusions are written, and no review read
-    the work since its main part last changed."""
-    return (
-        state.reading is not None and state.package is None
-        and concluded(state) and state.reviewed() is None
-    )  # fmt: skip
+    """Whether the independent review runs now: every main hypothesis has a draft on what was read
+    (or the researcher's own conclusion), and no review read the work since its main part last
+    changed."""
+    if state.reading is None or state.package is not None or state.reviewed() is not None:
+        return False
+    drafted = {k for k, d in state.drafts.items() if d["seq"] > state.reading["seq"]}
+    return set(state.family.main) <= drafted | set(state.conclusions)
 
 
 # ---- the assistant's turn ----------------------------------------------------------------------
@@ -294,6 +303,8 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
             go_on(app_state, workspace_id, user_id)
 
 
+#: how long the next step waits, in seconds, each time the database was lost under one
+DATABASE_LOST = (2, 10, 60)
 _running: dict[UUID, asyncio.Task] = {}
 _again: dict[UUID, UUID] = {}
 
@@ -307,10 +318,19 @@ def go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
 
     async def steps() -> None:
         by: UUID | None = user_id
+        waits = iter(DATABASE_LOST)
         try:
             while by is not None:
                 try:
                     await _step(app_state, workspace_id, by)
+                except (DBAPIError, OSError) as error:
+                    # each step reads where the study stands anew, so it is safe to do again
+                    if (wait := next(waits, None)) is None:
+                        logger.warning("execution did not go on by itself", exc_info=True)
+                    else:
+                        logger.info("the database was lost, again in %ss: %s", wait, error)
+                        await asyncio.sleep(wait)
+                        continue
                 except APIError as error:
                     logger.info("execution did not go on by itself: %s", error.code)
                 except Exception:  # noqa: BLE001 - the Workspace still goes on by hand
@@ -430,7 +450,7 @@ def standing(
         return Stand(
             "you",
             "read the result, then ask for the package" if part == "package"
-            else "read the result and write what you conclude, in your own words",
+            else "read the result, then approve the drafted conclusion or write your own",
             next="the research package is assembled",
             answer=[{"by": "screen", "part": part}],
         )  # fmt: skip

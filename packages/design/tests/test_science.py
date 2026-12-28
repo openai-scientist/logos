@@ -6,10 +6,11 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import pytest
 from fixtures import bank_data, bank_decisions, bank_question, gpa_data
 from test_inputs import gpa_input
 
-from logos_design import check, fill
+from logos_design import check, fill, precision
 from logos_design.fill import Aggregates
 from logos_design.inputs import DesignInput, prefilled, question_of, tightened
 from logos_design.model import Decisions
@@ -95,3 +96,14 @@ def test_rileys_criteria_for_a_binary_outcome():
 def test_a_subgroup_measured_after_time_zero_is_refused():
     late = _gpa(subgroups=[{"column": "gio_tu_hoc", "reason": "Study hours change the effect"}])
     assert "SUBGROUP_INVALID" in _codes(late)
+
+
+@pytest.mark.parametrize("groups", [
+    lambda effect: precision.mean_difference(1.0, 100, 100, design_effect=effect),
+    lambda effect: precision.risk_difference(100, 100, design_effect=effect),
+    lambda effect: precision.mean(1.0, 100, effect),
+    lambda effect: precision.proportion(100, design_effect=effect),
+])  # fmt: skip
+def test_rows_that_repeat_their_units_promise_a_wider_interval(groups):
+    """A design effect of 4 leaves a quarter of the information: twice the half-width."""
+    assert groups(4.0) == pytest.approx(2 * groups(1.0))

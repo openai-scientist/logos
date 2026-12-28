@@ -235,7 +235,8 @@ async def test_what_the_agent_assumes_stays_an_assumption_whatever_it_quotes(har
         await _say(
             harness, client, s, ws, sess,
             function_call("data_describe_columns", {"items": [
-                {"columns": ["age"], "meaning": "the age", "known_before": True, **unknown},
+                {"columns": ["age"], "meaning": "the age", "measured": "before_groups",
+                 **unknown},
                 {"columns": ["income"], "meaning": "the income", "role": "measure"},
             ]}, call_id="first"),
             function_call("data_describe_columns", {"items": [
@@ -248,8 +249,8 @@ async def test_what_the_agent_assumes_stays_an_assumption_whatever_it_quotes(har
         rows = await records(harness, ws["id"])
     first = json.loads(_received(s, "first"))["columns"]
     assert first["age"]["sourced"] is False
-    (timing,) = [r.payload for r in rows if r.kind == "timing.settled"]
-    assert timing["sure"] is False
+    (timing,) = [r.payload for r in rows if r.kind == "fact.stated"]
+    assert (timing["subject"], timing["status"]) == ("age", "assumed")
     role = json.loads(_received(s, "role"))
     assert role["columns"]["income"]["role"] == "weight"  # a role given alone is kept
     assert "nothing cited says it" in role["refused"]["city"]

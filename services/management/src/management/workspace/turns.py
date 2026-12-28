@@ -71,7 +71,6 @@ from management.workspace.ask import blocked_of
 from management.workspace.configuration import EXPLAIN, agent_model, in_use
 from management.workspace.exposure import (
     EXPOSURE,
-    READ_THE_NAMES,
     STRICT,
     ScopedDisclosure,
     columns_read,
@@ -787,18 +786,16 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         if tutor
         else await plan_of(app_state, workspace.id, own_session_id=session.id if own else None)
     )
+    sees, names_note = await may_see(app_state, workspace, user_id)
     async with study_reads(app_state, workspace.id) as db:
         active_run = await open_run(db, workspace.id)
         run_note = None if own else instructions_for(active_run)
         in_run = active_run is not None
         until = (active_run.data.get("plan") or {}).get("until") if in_run and not own else None
-        if session.role == Role.ASSISTANT and workspace.kind == "data":
-            if (await personal_now(db, workspace)).unread:  # whatever the level
-                run_note = "\n\n".join(x for x in (run_note, READ_THE_NAMES) if x)
-        sees = await may_see(app_state, db, workspace)
         environment = (active_run.data.get("environment") or {}) if in_run else {}
         used = await in_use(db, workspace)
         explanation = used["agent.explanation"]
+    run_note = "\n\n".join(x for x in (run_note, names_note) if x) or None
     role = Role(session.role)
     kind = kinds.kind_of(workspace.kind)
     chosen = await agent_model(app_state, workspace.id, role)
@@ -906,19 +903,11 @@ def build_runtime(
     kind = kinds.kind_of(workspace.kind)
     if kind.instructions and kit is kind.toolkit:
         instructions = f"{instructions}\n\n{kind.instructions}"
-    if in_run and role != Role.CRITIC and kind.review_gates_completion:
+    if role != Role.CRITIC and (
+        (in_run and kind.completes_by_handoff) or (workspace.kind == "data" and kit is kind.toolkit)
+    ):
         tools += reviews.toolkit(context)
-        instructions += (
-            "\nThe Run ends with an independent review, on another model, that code starts by "
-            "itself in the background; read its feedback (read_review_feedback) before the "
-            f"handoff, and {RECHECK} The review is there to make the study better, not longer."
-        )
-    if workspace.kind == "data" and kit is kind.toolkit and role != Role.CRITIC:
-        # the handoff refuses a blocker of the independent critique nobody rechecked: the agent
-        # holds the tools that read and recheck them (its critique is started by verification)
-
-        tools += reviews.toolkit(context)
-        instructions += f"\nBefore the handoff, read the independent critique and {RECHECK}"
+        instructions += f"\n{reviews.WHEN} When one ran, {RECHECK}"
     if in_run and role != Role.CRITIC and workspace.kind != "explore":
         tools += configuration_proposal.toolkit(context)
     if role == Role.ASSISTANT and in_run:

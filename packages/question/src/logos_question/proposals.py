@@ -4,10 +4,12 @@ and refuses with the reasons (``ValueError``). A change is a new version based o
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from logos_data.objects import NO_REASON
 from logos_data.record import StudyRecord
+from logos_data.statements import known_of, size
 from logos_question import (
     cards,
     framing,
@@ -19,8 +21,9 @@ from logos_question import (
 )
 from logos_question.data_view import DataView, evidence_ids
 from logos_question.falsification import PAIRS, falsification, pair
+from logos_question.families import outcomes
 from logos_question.objects import Decision, EvidenceFinding, Hypothesis, Question, Sesoi
-from logos_question.phases import SESOI, current_hypotheses, current_questions
+from logos_question.phases import current_hypotheses, current_questions
 
 
 def questions(record: StudyRecord) -> list[Question]:
@@ -118,39 +121,32 @@ def choose(
     return chosen
 
 
-def agree_size(record: StudyRecord, question_id: str, size: Sesoi, *, by: str, known: bool):
-    """The smallest difference that matters to the question, settled with its choice. ``known``
-    False: the assistant's own suggestion, which the researcher saw and may not have judged."""
-    return record.append(
-        Decision(
-            stop=SESOI,
-            subject=question_id,
-            choice=f"{size.value:g} {size.metric}",
-            reason=size.source,
-            known=known,
-            by=by,
-            size=size,
-        )
+def agreed_size(record: StudyRecord, columns: Mapping[str, list[str]]) -> Sesoi | None:
+    """The size that matters on the outcome of ``columns`` as it stands, from whichever Workspace
+    it was told in."""
+    held = size(known_of(record), outcomes(columns))
+    return held and Sesoi(
+        value=held.value["amount"], metric=held.value["unit"], source=held.words or NO_REASON
     )
 
 
-def agreed_size(record: StudyRecord, question_id: str) -> Sesoi | None:
-    """The size settled with the choice of the question, unless a later answer took its place; a
-    question corrected since keeps it while it reads the same columns."""
-    by_id = {q.id: q for q in record.items(Question)}
-    asked = question = by_id.get(question_id)
-    while question is not None and question.targets == asked.targets:
-        # a size given for one of its hypotheses is the question's too
-        members = {h.id for h in record.items(Hypothesis) if h.question == question.id}
-        said = [
-            d
-            for d in record.items(Decision)
-            if d.stop == SESOI and (d.subject == question.id or (d.subject in members and d.size))
-        ]
-        if said:
-            return said[-1].size
-        question = by_id.get(question.based_on[0]) if question.based_on else None
-    return None
+def outcome_of(record: StudyRecord, named: str = "", columns: Iterable[str] = ()) -> str | None:
+    """The outcome column a size is about: ``named`` itself where it is one of ``columns``, that
+    of the question or hypothesis ``named``, else that of the question the study is on."""
+    if named in columns:
+        return named
+    items = {x.id: x for kind in (Question, Hypothesis) for x in record.items(kind)}
+    one = items.get(named)
+    if one is None:
+        open_ = questions(record)
+        chosen = [q for q in open_ if q.main and q.chosen_by] or open_
+        one = chosen[0] if len(chosen) == 1 else None
+    if isinstance(one, Hypothesis):
+        found = outcomes(one.columns)
+        if found:
+            return found[0]
+        one = items.get(one.question)
+    return next(iter(outcomes(one.targets)), None) if one is not None else None
 
 
 def _framed(fields: dict[str, Any], data: DataView | None) -> Question:
@@ -453,10 +449,12 @@ def new_hypothesis(
     if not sized and not fields.get("sesoi") and replaced is not None and replaced.sesoi:
         fields["sesoi"] = replaced.sesoi
     if sized and not fields.get("sesoi"):
-        # settled with the question or given to the version this one replaces: never lost
-        size = agreed_size(record, question_id) or (replaced.sesoi if replaced else None)
-        if size is not None:
-            fields["sesoi"] = size
+        # told in any Workspace or given to the version this one replaces: never lost
+        agreed = agreed_size(record, {**question.targets, **columns}) or (
+            replaced.sesoi if replaced else None
+        )
+        if agreed is not None:
+            fields["sesoi"] = agreed
     prediction = fields.get("prediction")
     if prediction is not None:
         sides = pair(question.family, columns)

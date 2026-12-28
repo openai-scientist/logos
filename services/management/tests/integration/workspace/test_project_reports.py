@@ -199,5 +199,3 @@ async def test_report_request_id_is_idempotent_across_concurrent_and_terminal_re
         fresh_task = reports.running.get(UUID(fresh.json()["data"]["id"]))
         if fresh_task:
             await asyncio.wait_for(fresh_task, 10)
-
-

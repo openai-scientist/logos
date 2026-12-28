@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from logos_design import rules
 
-from logos_execution import recount, rerun_package, verify_package
+from logos_execution import package, recount, rerun_package, verify_package
 from logos_execution.decide import Claimed, adjust, behind, conclude, decide
 from logos_execution.evidence import bootstrap, corrected_t, registered
 
@@ -89,6 +89,16 @@ def test_the_check_reads_each_cleaning_step_written_as_code_against_its_hash(tmp
     assert found["left_out"][1] is True and "not rechecked" in found["left_out"][0][0]
 
 
+def test_a_table_kept_apart_is_listed_with_the_packages_other_files():
+    made = package.assemble(
+        title="t", description="d", created_at="2026-12-13", files={"report.md": b"0.05"},
+        products=[], actions=[], apart={"data/clean.parquet": ("a" * 64, 9)},
+    )  # fmt: skip
+    assert f"{'a' * 64}  data/clean.parquet" in made["SHA256SUMS"].decode().splitlines()
+    crate = json.loads(made["ro-crate-metadata.json"])
+    assert "data/clean.parquet" in {e["@id"] for e in crate["@graph"]}
+
+
 def test_a_package_changed_after_the_fact_is_found(tmp_path):
     """Every hash of the list is made again after each change, as a careful forger would."""
     rule, ev = RULES[0], registered(0.05, 0.03, 0.07, n=200)
@@ -128,3 +138,10 @@ def test_a_package_changed_after_the_fact_is_found(tmp_path):
     assert not check(lambda f: f["readings.json"][0]["decision"].update(interval=[0.04, 0.06]))
     assert not check(lambda f: f["readings.json"][0].update(level="confirmation"))
     assert not check(lambda f: f["protocols/D0.json"]["analysis"]["rule"].update(sesoi=0.021))
+
+    def unread(files):  # a result nobody reads, its hash made again
+        held = files["results/D0-development.json"]
+        held["items"].append(held["items"][0] | {"key": "E2"})
+        files["products.json"][1]["sha256"] = verify_package._canonical(held)
+
+    assert not check(unread)

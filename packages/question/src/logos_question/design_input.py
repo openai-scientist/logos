@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import datetime
 from importlib.resources import files
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from logos_data.objects import TOO_LATE
-from logos_question.families import EXPOSURE_ROLES, OUTCOME_ROLES, compared
+from logos_data.objects import NO_REASON, TOO_LATE
+from logos_data.statements import Known, size
+from logos_question.families import EXPOSURE_ROLES, OUTCOME_ROLES, compared, outcomes
 from logos_question.feasibility import NEW_DATA
-from logos_question.handoff import KNOWN_AFTER, read_snapshot
+from logos_question.handoff import read_snapshot
 from logos_question.objects import Handed
 
 SCHEMA = json.loads(files("logos_question").joinpath("design-input.schema.json").read_text("utf-8"))
 Draft202012Validator.check_schema(SCHEMA)
 #: the words of the hypothesis's test that go with it as they are
 ASKED = ("quantity", "supports", "undecided", "decision")
+#: the kinds of question a smallest difference that matters is about
+COMPARING = ("compare", "associate", "effect", "predict")
 #: the direction of the question stage in the words of the design input
 DIRECTIONS = {"> 0": "increase", "< 0": "decrease", "!= 0": "differ", "≈ 0": "no_difference",
               "< size": "below_size", "> -size": "above_minus_size"}  # fmt: skip
@@ -59,7 +63,26 @@ def targets(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }  # fmt: skip
 
 
-def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str, Any]:
+def _with_size(h: dict[str, Any], question: Mapping[str, Any], known: Known) -> dict[str, Any]:
+    """``h`` with the size that matters on its outcome: what a person said in place of the copy it
+    was handed on with, for they may have changed it since; any other only where it has none. A
+    rival is told apart by the others' plans, and a description compares nothing."""
+    held = size(known, outcomes({**(question.get("targets") or {}), **(h.get("columns") or {})}))
+    if held is None or h.get("rival") or question.get("family") not in COMPARING:
+        return h
+    if h["sesoi"] and held.status != "said":
+        return h
+    return h | {"sesoi": {
+        "value": held.value["amount"], "metric": held.value["unit"],
+        "source": held.words or NO_REASON,
+        **({"given_by": "researcher"} if held.status == "said" else {}),
+    }}  # fmt: skip
+
+
+def build(
+    snapshot: Handed, fields: dict[str, Any], *, at: datetime, known: Known | None = None
+) -> dict[str, Any]:
+    """``known``: what is known of the study as it stands, from any Workspace of it."""
     document = read_snapshot(snapshot)
     approved = targets(document)
     specs = fields.get("hypotheses")
@@ -88,7 +111,7 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
                 f"{', '.join(approved)} at most once"
             )
         seen.add(hypothesis_id)
-        original = approved[hypothesis_id]
+        original = _with_size(approved[hypothesis_id], document.get("question") or {}, known or {})
         after = original["look"] == "after"
         origin = spec.get("origin", {"kind": "exploration"} if after else None)
         if after and (not isinstance(origin, dict) or origin.get("kind") != "exploration"):
@@ -112,11 +135,11 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
             model["prediction"] = given
         if test.get("against"):
             model["contrast"] = _against(test["against"], original["columns"]["predictors"])
-        if size := original["sesoi"]:  # settled: another amount is a change the plan shows
+        if given_size := original["sesoi"]:  # settled: another amount is a change the plan shows
             model["sesoi_suggestion"] = {
-                "value": size["value"],
+                "value": given_size["value"],
                 "basis": "practical",
-                "source": f"{size['source']} (in {size['metric']})",
+                "source": f"{given_size['source']} (in {given_size['metric']})",
             }
         names = {c.get("name") for c in (fields.get("data") or {}).get("dictionary") or []}
         if edges := (document.get("question") or {}).get("dag"):
@@ -128,9 +151,7 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
         model["asked"] = asked_of(document, original)
         _amount(model, document.get("question") or {}, original, fields)
         if model.get("question_type") == "compare_groups":
-            late = model["asked"].get("known_after") or []
-            wanted = _adjusted(original, document.get("question") or {})
-            _adjust(model, [c for c in wanted if c not in late], fields)
+            _adjust(model, _adjusted(original, document.get("question") or {}), fields)
         if (column := model["asked"].get("outcome")) in names:
             model["outcome"] = {"column": column, **(model.get("outcome") or {})}
         _defaults(model, model["asked"])
@@ -236,14 +257,6 @@ def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
         "sesoi_given_by": (h.get("sesoi") or {}).get("given_by"),
         # a hypothesis that names its own comparison is not held to its question's
         "compared": compared(h.get("columns") or {}) or compared(q.get("targets") or {}),
-        "known_after": sorted(
-            {
-                c
-                for rule in document.get("data_constraints") or []
-                if rule.get("kind") == KNOWN_AFTER
-                for c in rule["columns"]
-            }
-        ),
         # the source's own words, checked by the question stage before it lets a question be causal
         "assigned": dict.fromkeys(compared(q.get("targets") or {}), q["assigned"])
         if q.get("ceiling") == "causal" and q.get("assigned")

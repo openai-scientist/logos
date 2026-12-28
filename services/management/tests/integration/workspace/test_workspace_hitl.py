@@ -15,10 +15,11 @@ from logos_dataset.dictionary import add_document
 from logos_dataset.runs import add_run
 from sqlalchemy import select
 
+from management.workspace import settled as upstream
 from management.workspace.answer_check import open_text
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.models import AgentMemoryItem
+from management.workspace.models import AgentMemoryItem, Workspace
 from management.workspace.record import Actor
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -344,28 +345,34 @@ async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(ha
 async def test_the_agent_settles_role_and_timing_with_evidence_and_the_researcher_corrects(
     harness: Harness,
 ):
-    given = {"columns": ["pdays"], "role": "measure", "known_before": True}
+    given = {"columns": ["pdays"], "role": "measure", "measured": "before_outcome"}
     steps = [
         [function_call("data_describe_columns", {"items": [
             {**given, "meaning": "days since the last contact"}]}, call_id="bare")],
         [function_call("data_describe_columns", {"items": [
             {**given, "evidence": [{"ref": "column:pdays"}],
              "reason": "counted from an earlier contact"}]}, call_id="role")],
+        [function_call("data_describe_columns", {"items": [
+            {"columns": ["age"], "measured": "before_outcome", "rests_on": "researcher",
+             "evidence": [{"ref": "message", "quote": "go"}]}]}, call_id="quoted")],
         [assistant_message("settled")],
     ]  # fmt: skip
     async with harness.client() as client:
         w = await ready(harness, client, steps)
         await at_phase(harness, w.ws["id"], "understand")
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        settled = {"role": "measure", "sourced": False, "known_before": True, "forbidden": False}
+        settled = {"role": "measure", "sourced": False, "measured": "before_outcome",
+                   "kept_as": "assumed"}  # fmt: skip
         for call in ("bare", "role"):
             assert json.loads(sent(w.s.model, call))["columns"] == {"pdays": settled}
+        # words quoted name no record: a guess is never filed as theirs
+        assert json.loads(sent(w.s.model, "quoted"))["columns"]["age"]["kept_as"] == "assumed"
         rows = await records(harness, w.ws["id"])
         assert _payloads(rows, "approval.requested") == []  # the agent settles; nobody waits
         (role,) = _payloads(rows, "role.settled")
         assert role["by"] == "agent:assistant" and role["evidence"] == [{"ref": "column:pdays"}]
         # with nobody's words cited the time is the agent's reading, and says so
-        assert [x["sure"] for x in _payloads(rows, "timing.settled")] == [False, False]
+        assert [x["status"] for x in _payloads(rows, "fact.stated")][:2] == ["assumed"] * 2
 
         corrected = await client.post(
             f"{w.base}/handoff/answers",
@@ -373,11 +380,25 @@ async def test_the_agent_settles_role_and_timing_with_evidence_and_the_researche
             headers=w.s.headers,
         )
         assert corrected.status_code == 201, corrected.text
-        rows = [r for r in await records(harness, w.ws["id"]) if r.kind == "object.committed"]
-        answers = [r.payload["data"] for r in rows if r.object_kind == "data.timinganswer"]
-        assert [a["by"] for a in answers][0] == "agent:assistant"
-        assert answers[-1]["by"] not in ("agent:assistant", None)
-        assert answers[-1]["known_before"] is False
+        made = corrected.json()["data"]
+        assert made["answer"]["known_before"] is False and made["constraint"]["confirmed"]
+        rows = await records(harness, w.ws["id"])
+        said = _payloads(rows, "fact.stated")[-1]
+        assert (said["status"], said["value"]) == ("said", "after_outcome")
+
+        # the assistant is told the name of each message, and with it the words are theirs
+        (wrote,) = [r for r in rows if r.kind == "turn.started" and r.payload.get("said") == "go"]
+        async with harness.factory() as db:
+            told = await upstream.note(db, await db.get(Workspace, wrote.workspace_id))
+        assert f"record:data:{wrote.seq}: go" in told
+        w.s.model.extend([
+            [function_call("data_describe_columns", {"items": [
+                {"columns": ["age"], "measured": "before_outcome", "rests_on": "researcher",
+                 "evidence": [{"ref": f"record:data:{wrote.seq}"}]}]}, call_id="named")],
+            [assistant_message("settled")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        assert json.loads(sent(w.s.model, "named"))["columns"]["age"]["kept_as"] == "said"
 
 
 # ---- memory and a message during a turn ----------------------------------------------
@@ -449,5 +470,3 @@ async def test_a_message_sent_during_a_turn_reaches_its_next_call(
 
 
 # ---- undo, and the researcher's own words before publishing ------------------------------------
-
-

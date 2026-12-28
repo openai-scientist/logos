@@ -7,6 +7,7 @@ from logos_agent import Refused, Result, ToolSpec, tool
 from logos_design import inputs
 from logos_design.model import Exposure, QuestionType
 from logos_question import design_input
+from logos_question.data_view import stated
 from pydantic import BaseModel, ValidationError
 
 from management.core.errors import APIError
@@ -14,6 +15,7 @@ from management.workspace import links
 from management.workspace.design import intake, service
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
+from management.workspace.statements import known
 
 #: what the snapshot records of how the question was reached, read by name: sent whole at every
 #: phase it was 2.4 million characters in 15 minutes of a live run
@@ -103,10 +105,14 @@ def toolkit(context) -> list[ToolSpec]:
         literature was searched and screened, the pilots, the critique's record and the looks are
         named in ``apart`` with their length: ``part`` (such as ``evidence.screening``) gives one of
         them whole. A draft in ``hypothesis_candidates`` is an idea nobody tested: a rival to tell
-        apart or an exploratory look, never a confirmed one."""
+        apart or an exploratory look, never a confirmed one. ``known``: when each column was
+        measured and the size that matters, as they stand in the project, each beside the
+        words it was read from. Take it as said; where you doubt that reading of their words, ask
+        once."""
         found = []
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
+            here = await known(db, workspace.project_id)
             for link in await links.links_of(db, context.study_id):
                 if link["status"] != links.ACCEPTED or link["target"]["workspace_id"] != str(
                     context.workspace_id
@@ -130,7 +136,8 @@ def toolkit(context) -> list[ToolSpec]:
         if part and not found:
             raise Refused(f"no part {part}: one of {', '.join(APART)}")
         text = json.dumps(found, ensure_ascii=False, default=str)
-        return Result({"inputs": text}, words=["inputs", text])
+        told = "" if part else "\n".join(stated(here))
+        return Result({"inputs": text, "known": told}, words=["inputs", "known", text, told])
 
     @tool(
         # a draft binds nothing: the researcher reads it whole and decides when the plan is fixed
