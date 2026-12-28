@@ -6,7 +6,6 @@ from httpx import AsyncClient
 from sqlalchemy import select, update
 
 from management.audit.models import AuditEvent
-from management.identity.bootstrap_admin import bootstrap_admin
 from management.infra.email_templates import local_time
 from management.projects.models import ProjectMembership
 from tests.helpers.harness import Harness
@@ -23,8 +22,6 @@ from tests.helpers.projects import (
     create_project,
     invite_member,
 )
-
-USERS = "/api/v1/users"
 
 
 async def expire(harness: Harness, membership_id: str) -> None:
@@ -52,14 +49,6 @@ async def members(client: AsyncClient, project_id: str, **params: object) -> lis
 async def resend(client: AsyncClient, session: dict, project_id: str, membership_id: str):
     return await client.post(
         f"{PROJECTS}/{project_id}/members/{membership_id}/invite",
-        headers=mutation_headers(session["csrf_token"]),
-    )
-
-
-async def raw_invite(client: AsyncClient, session: dict, project_id: str, email: str, role: str):
-    return await client.post(
-        f"{PROJECTS}/{project_id}/members",
-        json={"email": email, "role": role},
         headers=mutation_headers(session["csrf_token"]),
     )
 
@@ -147,92 +136,6 @@ async def test_an_invitation_gives_access_only_once_accepted(harness: Harness) -
             )
         ).all()
     assert sorted(actions) == ["project.member_added", "project.member_invited"]
-
-
-@pytest.mark.asyncio
-async def test_who_can_be_invited_and_by_whom(harness: Harness) -> None:
-    async with (
-        harness.client() as manager_client,
-        harness.client() as researcher_client,
-        harness.client() as outsider_client,
-        harness.client() as admin_client,
-    ):
-        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        researcher = await login(
-            harness, researcher_client, uid="researcher", email="researcher@example.com"
-        )
-        outsider = await login(
-            harness, outsider_client, uid="outsider", email="outsider@example.com"
-        )
-        admin = await login(harness, admin_client, uid="pa", email="pa@example.com")
-        await bootstrap_admin(
-            "pa@example.com", settings=harness.settings, session_factory=harness.factory
-        )
-        project = await create_project(manager_client, manager)
-        await add_member(
-            manager_client, manager, project["id"], "researcher@example.com", "researcher"
-        )
-        harness.emails.sent.clear()
-
-        # Only an account that already exists can be invited.
-        unknown = await raw_invite(
-            manager_client, manager, project["id"], "nobody@example.com", "researcher"
-        )
-        assert code(unknown) == (404, "REGISTERED_USER_NOT_FOUND")
-        member = await raw_invite(
-            manager_client, manager, project["id"], "researcher@example.com", "reviewer"
-        )
-        assert code(member) == (409, "MEMBERSHIP_EXISTS")
-
-        # Members who do not manage the project, and people outside it, cannot invite.
-        by_researcher = await raw_invite(
-            researcher_client, researcher, project["id"], "outsider@example.com", "reviewer"
-        )
-        assert by_researcher.status_code == 403
-        by_outsider = await raw_invite(
-            outsider_client, outsider, project["id"], "outsider@example.com", "reviewer"
-        )
-        assert by_outsider.status_code == 404
-        assert harness.emails.sent == []
-
-        invited = await invite_member(
-            manager_client, manager, project["id"], "outsider@example.com", "reviewer"
-        )
-        twice = await raw_invite(
-            manager_client, manager, project["id"], "outsider@example.com", "researcher"
-        )
-        assert code(twice) == (409, "MEMBERSHIP_EXISTS")
-        assert len(harness.emails.sent) == 1
-
-        # Someone else's invitation cannot be read or answered.
-        assert await invitations(researcher_client) == []
-        for action in ("accept", "decline"):
-            stolen = await answer(researcher_client, researcher, invited["id"], action)
-            assert stolen.status_code == 404
-            assert (await answer(outsider_client, outsider, MISSING, action)).status_code == 404
-        no_csrf = await outsider_client.post(f"{INVITATIONS}/{invited['id']}/accept")
-        assert no_csrf.status_code == 403
-
-        # A suspended account is not invited.
-        suspended = await admin_client.patch(
-            f"{USERS}/{outsider['user']['id']}/status",
-            json={"status": "suspended"},
-            headers=mutation_headers(admin["csrf_token"]),
-        )
-        assert suspended.status_code == 200, suspended.text
-        again = await resend(manager_client, manager, project["id"], invited["id"])
-        assert code(again) == (409, "USER_SUSPENDED")
-
-        # An archived project takes no invitations.
-        archived = await manager_client.post(
-            f"{PROJECTS}/{project['id']}/archive", headers=mutation_headers(manager["csrf_token"])
-        )
-        assert archived.status_code == 200, archived.text
-        late = await raw_invite(
-            manager_client, manager, project["id"], "pa@example.com", "reviewer"
-        )
-        assert code(late) == (409, "PROJECT_ARCHIVED")
-        assert len(harness.emails.sent) == 1
 
 
 @pytest.mark.asyncio

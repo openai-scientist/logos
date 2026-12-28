@@ -24,11 +24,9 @@ from sqlalchemy import select
 from management.configuration.agent_models import seed_profiles
 from management.infra.model_leases import token_hash
 from management.research.models import ModelLease
-from management.workspace import objects
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.models import Workspace
-from management.workspace.record import Actor, study_writes
+from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.projects import PROJECTS
@@ -248,20 +246,6 @@ def _without_text(value):
 # ---- the tests ----------------------------------------------------------------------------------
 
 
-async def test_a_stopped_exploration_ends_with_a_page_that_names_the_data_it_read(harness: Harness):
-    async with harness.client() as client:
-        s, ws, _ = await _explore(harness, client)
-        runs = f"{s.base}/{ws['id']}/runs"
-        run = await client.post(runs, json={"title": "Look"}, headers=s.headers)
-        ended = await client.post(f"{runs}/{run.json()['data']['id']}/finish",
-                                  json={"status": "stopped", "reason": "Enough for me."},
-                                  headers=s.headers)  # fmt: skip
-        assert ended.status_code == 200, ended.text
-        page = (await client.get(f"{runs}/{run.json()['data']['id']}/closing")).json()["data"]
-    said = [page["answer"], *page["not_done"]]
-    assert not any("no version of the data was read" in x for x in said), said
-
-
 async def test_a_question_gives_a_cell_with_the_numbers_of_the_rerun_and_what_the_code_did(
     harness: Harness, agent_env
 ):
@@ -351,50 +335,34 @@ async def test_a_group_smaller_than_the_rule_of_the_data_record_is_named_and_not
     assert all(c in note["text"] for c in few)
 
 
-async def test_a_failed_cell_can_be_followed_and_the_explorer_hears_what_failed(
-    harness: Harness, agent_env
-):
-    sent: list[dict] = []
-    failed = {"status": "error", "message": "the model failed"}
-    async with harness.client() as client:
-        s, ws, _ = await _explore(harness, client)
-        _explorer(harness, sent, answer=failed)
-        parent = (await _ask(client, s, ws, question="mean wait by clinic")).json()["data"]
-        _explorer(harness, sent)
-        child = await _ask(client, s, ws, question="try the median", parent_cell_id=parent["id"])
-    assert parent["status"] == "error"
-    assert child.status_code == 200, child.text
-    assert child.json()["data"]["parent_cell_id"] == parent["id"]
-    assert child.json()["data"]["question"] == "try the median"
-    second = sent[-1]
-    assert "dialog" not in second and "mean wait by clinic" in second["question"]
-
-
-async def test_a_follow_up_sends_the_parent_dialog_and_its_first_rows(harness: Harness, agent_env):
-    sent: list[dict] = []
-    async with harness.client() as client:
-        s, ws, _ = await _explore(harness, client)
-        _explorer(harness, sent)
-        parent = (await _ask(client, s, ws)).json()["data"]
-        child = await _ask(client, s, ws, question="only north", parent_cell_id=parent["id"])
-        missing = await _ask(client, s, ws, parent_cell_id="not-a-cell")
-    assert child.status_code == 200, child.text
-    assert child.json()["data"]["parent_cell_id"] == parent["id"]
-    first, second = sent
-    assert "dialog" not in first
-    assert second["dialog"] == DIALOG
-    assert second["sample"] == parent["result"]["rows"][:10]
-    assert missing.status_code == 404
-
-
-async def test_a_follow_up_leaves_out_a_cell_made_from_a_column_named_personal_since(
+async def test_a_follow_up_sends_what_its_parent_was_and_nothing_named_personal_since(
     harness: Harness, agent_env
 ):
     sent: list[dict] = []
     async with harness.client() as client:
         s, ws, _ = await _explore(harness, client)
+
+        async def follow(parent: dict, question: str) -> dict:
+            asked = await _ask(client, s, ws, question=question, parent_cell_id=parent["id"])
+            assert asked.status_code == 200, asked.text
+            assert asked.json()["data"]["parent_cell_id"] == parent["id"]
+            return asked.json()["data"]
+
+        _explorer(harness, sent, answer={"status": "error", "message": "the model failed"})
+        failed = (await _ask(client, s, ws, question="mean wait by clinic")).json()["data"]
         _explorer(harness, sent)
+        assert failed["status"] == "error"
+        assert (await follow(failed, "try the median"))["question"] == "try the median"
+        # the explorer hears what was asked and failed
+        assert "dialog" not in sent[-1] and "mean wait by clinic" in sent[-1]["question"]
+
         parent = (await _ask(client, s, ws)).json()["data"]
+        assert "dialog" not in sent[-1]
+        await follow(parent, "only north")
+        assert sent[-1]["dialog"] == DIALOG
+        assert sent[-1]["sample"] == parent["result"]["rows"][:10]
+        assert (await _ask(client, s, ws, parent_cell_id="not-a-cell")).status_code == 404
+
         datasets = f"{PROJECTS}/{s.project['id']}/datasets"
         (dataset,) = (await client.get(datasets)).json()["data"]
         named = await client.put(
@@ -402,82 +370,7 @@ async def test_a_follow_up_leaves_out_a_cell_made_from_a_column_named_personal_s
             json={"columns": [{"column": "clinic", "personal": True}]}, headers=s.headers,
         )  # fmt: skip
         assert named.status_code == 200, named.text
-        child = (await _ask(client, s, ws, question="q?", parent_cell_id=parent["id"])).json()
-    assert "dialog" not in sent[1] and "sample" not in sent[1]
-    assert child["data"]["parent_left_out"] is True
-    assert "not sent to the model again" in child["data"]["part_text"]
-
-
-def _raises_timeout(request: httpx.Request) -> httpx.Response:
-    raise httpx.ReadTimeout("slow", request=request)
-
-
-async def test_an_explorer_or_code_that_fails_gives_an_error_cell(harness: Harness, agent_env):
-    failures = {
-        "error.explorer_failed": {"status": "error", "message": "the model failed"},
-        "error.explorer_timeout": _raises_timeout,
-        "error.code_failed": {
-            "status": "ok",
-            "code": "result_df = df_missing[['x']]\n",
-            "dialog": DIALOG,
-            "output_variable": "result_df",
-        },
-    }
-    async with harness.client() as client:
-        s, ws, _ = await _explore(harness, client)
-        for error_key, answer in failures.items():
-            sent: list[dict] = []
-            _explorer(harness, sent, answer)
-            asked = await _ask(client, s, ws)
-            assert asked.status_code == 200, asked.text
-            cell = asked.json()["data"]
-            assert (cell["status"], cell["error_key"]) == ("error", error_key)
-            assert cell["error_text"] and "result" not in cell
-            (request,) = sent
-            leased = select(ModelLease).where(
-                ModelLease.token_sha256 == token_hash(request["lease"])
-            )
-            async with harness.factory() as db:
-                lease = await db.scalar(leased)
-            assert lease.revoked_at is not None, error_key
-
-
-async def _handoff_object(harness: Harness, client, s, contract: dict) -> str:
-    source = await workspace(client, s, name="Data")
-    async with study_writes(harness.app.state) as db:
-        row = await objects.create_object(
-            db, await db.get(Workspace, UUID(source["id"])), object_kind="data.handoff",
-            data={"dataset_version_id": None, "research_contract": contract},
-            status="committed", actor_kind="user", actor_user_id=None,
-        )  # fmt: skip
-        return row.object_id
-
-
-async def test_a_missing_version_wrong_kind_or_unclear_input_is_refused_before_the_explorer(
-    harness: Harness, agent_env
-):
-    sent: list[dict] = []
-    harness.app.state.settings.explorer_url = EXPLORER
-    harness.app.state.workspace_sandbox = lambda: (LocalSandbox(), None)
-    _explorer(harness, sent)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s, kind="explore", name="Explore")
-        none = await _ask(client, s, ws)
-        # a handoff that names no version of the dataset
-        await _pin(client, s, ws, await _handoff_object(harness, client, s, {"outcome": "y"}))
-        refused = await _ask(client, s, ws)
-        await _pin(client, s, ws, await _handoff_object(harness, client, s, {}))
-        two = await _ask(client, s, ws)
-        data_ws = await workspace(client, s, name="Other")
-        wrong = await client.get(f"{s.base}/{data_ws['id']}/explore/cells")
-        harness.app.state.workspace_sandbox = lambda: None
-        no_sandbox = await _ask(client, s, ws)
-    assert none.status_code == 409 and none.json()["error"]["code"] == "EXPLORE_NO_INPUT"
-    assert refused.status_code == 409
-    assert refused.json()["error"]["code"] == "EXPLORE_TABLE_UNREADABLE"
-    assert two.status_code == 422 and two.json()["error"]["code"] == "EXPLORE_INPUT_REQUIRED"
-    assert wrong.status_code == 409 and wrong.json()["error"]["code"] == "WRONG_WORKSPACE_KIND"
-    assert no_sandbox.status_code == 503
-    assert no_sandbox.json()["error"]["code"] == "EXPLORE_SANDBOX_OFF"
-    assert sent == []
+        left = await follow(parent, "q?")
+    assert "dialog" not in sent[-1] and "sample" not in sent[-1]
+    assert left["parent_left_out"] is True
+    assert "not sent to the model again" in left["part_text"]

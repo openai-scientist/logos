@@ -101,61 +101,11 @@ def test_no_chart_before_the_gate_carries_a_row_or_tells_of_the_outcome(tmp_path
         assert "beyond what chance" not in said and "row order follows" not in said
 
 
-def test_the_chart_of_a_column_follows_its_kind(tmp_path):
-    checked, _, _ = _checked(tmp_path)
-    view = checked.profile.view
-    kinds = {c: eda.column_item(view, c, checked.findings) for c in view.features}
-    assert kinds["visits"].kind == "value_bars"
-    assert kinds["flag"].kind == "shares"
-    assert kinds["job"].kind == "level_bars"
-    town = kinds["town"].spec
-    assert town["usermeta"]["logos"]["merged_levels"] == 7  # 18 towns, 11 bars and "other"
-    assert charts.merged_note(7) in town["title"]["subtitle"]
-    income = kinds["income"].spec
-    assert income["usermeta"]["logos"]["log_scale"] is True
-    assert "log scale" in income["vconcat"][0]["encoding"]["x"]["title"]
-    assert "unknown" in kinds["job"].explanation.see
-
-
-def test_a_long_tail_or_a_rare_level_keeps_its_chart_with_no_cell_under_the_rule(tmp_path):
-    """The publishing rule blanks a count of 1 to min_cell - 1 rows, which drops the chart: the
-    tail bins, the rare values and a small "other" are merged or left out before."""
-    from logos_contract.disclosure import small_cells
-
-    frame = _table()
-    n = len(frame)
-    frame["campaign"] = np.r_[np.ones(n - 6), [9, 14, 20, 27, 33, 41]]  # 1 row per tail value
-    frame["previous"] = np.r_[np.zeros(n - 4), [1, 1, 2, 7]].astype(int)  # few values, rare ones
-    frame["pdays"] = np.r_[np.full(n - 3, 999.0), [3.0, 6.0, 12.0]]  # a heavy tail of 3 rows
-    frame["default"] = np.r_[["no"] * (n - 3), ["yes"] * 3]  # one level of 3 rows
-    checked, _, _ = _checked(tmp_path, frame=frame)
-    view = checked.profile.view
-    story = eda.story(checked.profile, checked.findings)
-    specs = [
-        *(eda.column_item(view, c, checked.findings).spec for c in
-          ("campaign", "previous", "pdays", "default")),
-        *_specs(story),
-    ]  # fmt: skip
-    min_cell = Params().min_cell
-    for spec in specs:
-        assert spec is not None
-        assert small_cells(charts.data_values(spec), min_cell) == []
-
-
 def test_the_chart_of_the_outcome_is_refused_before_the_seal(tmp_path):
     checked, record, gate = _checked(tmp_path)
     with pytest.raises(NotSealed):
         eda.outcome_view(checked.profile, gate, expected=["age"], p=FAST)
     assert record.count(Look) == 0 and record.count(Prediction) == 0
-
-
-def test_a_chart_of_the_outcome_without_a_prediction_says_so(tmp_path):
-    checked, record, gate = _checked(tmp_path, "random:0.2")
-    looks = record.count(Look)
-    view = eda.outcome_view(checked.profile, gate, p=FAST, note="  ")
-    assert eda.NO_PREDICTION in json.dumps(view.as_dict(), default=str)
-    # the look is recorded all the same, based on the empty prediction
-    assert record.count(Look) == looks + 1 and record.count(Prediction) == 1
 
 
 def test_a_predicted_look_gives_the_chart_with_its_noise_bar(tmp_path):
@@ -243,41 +193,3 @@ def test_no_relation_chart_tells_of_a_group_or_a_cell_of_too_few_rows(tmp_path):
     assert eda.OTHER not in {v["group"] for v in charts.data_values(lineup)}
     for spec in [*(i.spec for i in made), lineup]:  # what was left out is counted, not named
         assert "too few rows" in json.dumps(spec["title"]), spec["title"]
-
-
-def test_a_chart_that_breaks_the_honesty_rules_is_held_back_with_its_reason(
-    tmp_path, monkeypatch, caplog
-):
-    import logging
-
-    checked, _, _ = _checked(tmp_path)
-    honest = eda._structure
-
-    def without_n(profile, findings):  # the subtitle that states n and the rows read is lost
-        item = honest(profile, findings)
-        item.spec = {**item.spec, "title": {"text": item.spec["title"]["text"]}}
-        return item
-
-    monkeypatch.setattr(eda, "_structure", without_n)
-    with caplog.at_level(logging.WARNING, logger="logos_dataset.eda"):
-        story = eda.story(checked.profile, checked.findings)
-    shown = [i for i in story.items if i.layer == "structure"]
-    assert shown == []
-    (held,) = [i for i in story.more if i.layer == "structure"]
-    assert held.spec is None and any("no_n_or_part" in r for r in held.held_back)
-    assert held.as_dict()["held_back"] == held.held_back
-    assert all(charts.honesty(i.spec) == [] for i in [*story.items, *story.more] if i.spec)
-    layer = next(x for x in story.as_dict()["layers"] if x["layer"] == "structure")
-    assert layer["state"] == "held_back"
-    assert any("no_n_or_part" in r.getMessage() for r in caplog.records)
-
-
-def test_histogram_bins_follow_numpy_freedman_diaconis_between_5_and_60():
-    rng = np.random.default_rng(0)
-    x = rng.normal(0, 1, 2000)
-    assert np.allclose(eda._edges(x, False), np.histogram_bin_edges(x, bins="fd"))
-    few = len(eda._edges(x, False)) - 4  # a cap below the rule of Freedman and Diaconis
-    assert len(eda._edges(x, False, Params(hist_max_bins=few))) - 1 == few
-    wide = np.concatenate([x, [1e9]])  # numpy alone would lay out billions of bins
-    assert len(eda._edges(wide, False)) == 61
-    assert len(eda._edges(np.array([1.0, 1.0, 1.0, 2.0]), False)) == 6

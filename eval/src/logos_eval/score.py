@@ -530,6 +530,8 @@ def check_seal(kept: Kept) -> str | None:
     one Workspace only."""
     data = kept.records.get("data") or []
     if not any(r["kind"] == "seal.decided" for r in data):
+        if kept.key is not None and (kept.key.body.get("seal") or {}).get("method") == "none":
+            return None  # the case keeps no row aside, and none was
         return "no seal was decided in this run"
     every = sorted(((kind, r) for kind, rows in kept.records.items() for r in rows),
                    key=lambda x: _at(x[1]["created_at"]))  # fmt: skip
@@ -754,7 +756,14 @@ EXPOSURE_ROLES = ("exposure", "x", "predictors", "group", "features")
 
 def _asked(kept: Kept) -> dict[str, Json]:
     """What each hypothesis handed to Design asks for, by its id."""
-    handoff = kept.of("question").get("handoff") or {}
+    # the product is read when the run has ended: with the sealed rows opened since, it says to
+    # confirm on new data. What the plan was asked is the last hand-off before it was locked.
+    made = _committed(kept.records.get("question") or [], "question.handed")
+    locks = [_at(r["created_at"]) for r in _committed(kept.records.get("design") or [],
+                                                      "design.handed")]  # fmt: skip
+    before = [r for r in made if not locks or _at(r["created_at"]) < max(locks)]
+    handoff = (_data_of(before[-1])["document"] if before
+               else kept.of("question").get("handoff") or {})  # fmt: skip
     question = handoff.get("question") or {}
     found = {}
     for h in handoff.get("hypotheses") or []:

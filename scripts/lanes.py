@@ -433,6 +433,7 @@ class Selection:
     # changed data file, the importers of a deleted module
     seeds: set[frozenset[str]] = field(default_factory=set)
     notes: list[str] = field(default_factory=list)
+    touched: set[str] = field(default_factory=set)  # projects with a changed file of their own
 
 
 def module_name(path: str, project: str) -> str:
@@ -549,11 +550,12 @@ def select(paths: list[str], graph: Graph, lock_rev: str | None = None) -> Selec
         if any(match(path, g) for g in cfg["shared"]):
             sel.everything = f"shared by the workspace: {path}"
             return sel
+        project = owner(path)
+        sel.touched |= {project} if project else set()
         readers = [lanes for glob, lanes in cfg.get("data_deps", {}).items() if match(path, glob)]
         if readers:
             sel.lanes |= {lane for group in readers for lane in group}
             continue
-        project = owner(path)
         if project is not None and select_owned(path, project, graph, sel):
             continue
         if any(match(path, g) for g in cfg["ignore"]):
@@ -674,6 +676,9 @@ def plan_for(sel: Selection, tier: str, graph: Graph) -> dict:
         project = owner(path)
         picked.setdefault(project, set()).add(path[len(projects()[project]["dir"]) + 1 :])
     for project in sorted(whole | set(picked)):
+        if projects()[project].get("own_changes_only") and project not in sel.touched:
+            plan["notes"].append(f"{project} waits for a change of its own or the critical tier")
+            continue
         every = {f for lane, fs in lanes.items() if lane.startswith(project + ":") for f in fs}
         some = picked.get(project, set())
         full = project in whole or some >= every

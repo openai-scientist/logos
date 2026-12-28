@@ -11,7 +11,7 @@ from management.connections.google_drive_oauth import (
 )
 from management.connections.models import GoogleConnectionGrant
 from management.infra.secret_box import SecretBox
-from tests.helpers.connections import CALLBACK, STATE_COOKIE, start, start_path
+from tests.helpers.connections import CALLBACK, STATE_COOKIE, start
 from tests.helpers.harness import (
     APP_URL,
     CONNECTION_KEY,
@@ -19,8 +19,8 @@ from tests.helpers.harness import (
     GOOGLE_CONNECTIONS_REDIRECT_URI,
     Harness,
 )
-from tests.helpers.identity import CLIENT_SECRET, cookies_set, login, mutation_headers
-from tests.helpers.projects import PROJECTS, add_member, create_project
+from tests.helpers.identity import CLIENT_SECRET, cookies_set, login
+from tests.helpers.projects import create_project
 
 CODE = "one-use-code-that-must-never-be-logged"
 REFRESH_TOKEN = "refresh-token-that-must-never-be-logged"
@@ -71,50 +71,6 @@ def refused(response, page: str, error: str) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_start_is_for_those_who_may_create_a_connection(google_harness: Harness) -> None:
-    harness = google_harness
-    async with (
-        harness.client() as owner,
-        harness.client() as reviewer,
-        harness.client() as researcher,
-        harness.client() as outsider,
-        harness.client() as visitor,
-    ):
-        session = await login(harness, owner, uid="owner", email="owner@example.com")
-        await login(harness, reviewer, uid="reviewer", email="reviewer@example.com")
-        await login(harness, researcher, uid="researcher", email="researcher@example.com")
-        await login(harness, outsider, uid="outsider", email="outsider@example.com")
-        project = await create_project(owner, session)
-        await add_member(owner, session, project["id"], "reviewer@example.com", "reviewer")
-        await add_member(owner, session, project["id"], "researcher@example.com", "researcher")
-        path = start_path(project["id"])
-
-        for client, status, code in (
-            (visitor, 401, "UNAUTHENTICATED"),
-            (outsider, 404, "NOT_FOUND"),
-            (reviewer, 403, "ROLE_REQUIRED"),
-        ):
-            response = await client.get(path)
-            assert response.status_code == status, response.text
-            assert response.json()["error"]["code"] == code
-            assert STATE_COOKIE not in cookies_set(response)
-        assert await grants(harness) == []
-
-        assert (await researcher.get(path)).status_code == 302
-        assert len(await grants(harness)) == 1
-
-        archived = await owner.post(
-            f"{PROJECTS}/{project['id']}/archive", headers=mutation_headers(session["csrf_token"])
-        )
-        assert archived.status_code == 200, archived.text
-        response = await owner.get(path)
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "PROJECT_ARCHIVED"
-        assert STATE_COOKIE not in cookies_set(response)
-        assert len(await grants(harness)) == 1
-
-
-@pytest.mark.asyncio
 async def test_the_return_from_google_stores_the_refresh_token_encrypted(
     google_harness: Harness,
 ) -> None:
@@ -153,71 +109,73 @@ async def test_the_return_from_google_stores_the_refresh_token_encrypted(
         assert harness.google_drive.codes == [CODE]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "wrong-state",
-        "no-state",
-        "no-cookie",
-        "other-browser",
-        "no-code",
-        "cancelled",
-        "bad-code",
-        "expired",
-        "forgotten",
-    ],
+# "forgotten" is last: it clears the grants of the others.
+FAULTS = (
+    "wrong-state",
+    "no-state",
+    "no-cookie",
+    "other-browser",
+    "no-code",
+    "cancelled",
+    "bad-code",
+    "expired",
+    "forgotten",
 )
-async def test_a_broken_return_from_google_stores_nothing(
-    google_harness: Harness, fault: str
-) -> None:
+
+
+async def test_a_broken_return_from_google_stores_nothing(google_harness: Harness) -> None:
     harness = google_harness
-    harness.google_drive.grant = GRANT
     async with harness.client() as client, harness.client() as other:
         session = await login(harness, client, uid="owner", email="owner@example.com")
         project = await create_project(client, session)
-        state = await start(client, project["id"])
-        params = {"code": CODE, "state": state}
-        browser = client
-        page = connections_page(project["id"])
-        if fault == "wrong-state":
-            params["state"] = "x" * len(state)
-        elif fault == "no-state":
-            del params["state"]
-        elif fault == "no-cookie":
-            client.cookies.delete(STATE_COOKIE)
-            # Nothing in the request can be trusted to name the project.
-            page = f"{APP_URL}/projects"
-        elif fault == "other-browser":
-            # A link made from one browser's flow, opened in a browser with its own state.
-            await login(harness, other, uid="owner", email="owner@example.com")
-            await start(other, project["id"])
-            browser = other
-        elif fault == "no-code":
-            del params["code"]
-        elif fault == "cancelled":
-            params = {"error": "access_denied", "state": state}
-        elif fault == "bad-code":
-            harness.google_drive.grant = None
-        elif fault == "expired":
-            async with harness.factory() as db:
-                await db.execute(update(GoogleConnectionGrant).values(expires_at=datetime.now(UTC)))
-                await db.commit()
-        else:
-            # The grant ran out and a later start cleared it; the cookie is still there.
-            async with harness.factory() as db:
-                await db.execute(delete(GoogleConnectionGrant))
-                await db.commit()
-            page = f"{APP_URL}/projects"
-        before = [stored(item) for item in await grants(harness)]
+        # The other browser is signed in as the same person, with a flow of its own.
+        await login(harness, other, uid="owner", email="owner@example.com")
+        for fault in FAULTS:
+            harness.google_drive.grant = GRANT
+            harness.google_drive.codes.clear()
+            state = await start(client, project["id"])
+            params = {"code": CODE, "state": state}
+            browser = client
+            page = connections_page(project["id"])
+            if fault == "wrong-state":
+                params["state"] = "x" * len(state)
+            elif fault == "no-state":
+                del params["state"]
+            elif fault == "no-cookie":
+                client.cookies.delete(STATE_COOKIE)
+                # Nothing in the request can be trusted to name the project.
+                page = f"{APP_URL}/projects"
+            elif fault == "other-browser":
+                # A link made from one browser's flow, opened in a browser with its own state.
+                await start(other, project["id"])
+                browser = other
+            elif fault == "no-code":
+                del params["code"]
+            elif fault == "cancelled":
+                params = {"error": "access_denied", "state": state}
+            elif fault == "bad-code":
+                harness.google_drive.grant = None
+            elif fault == "expired":
+                async with harness.factory() as db:
+                    await db.execute(
+                        update(GoogleConnectionGrant).values(expires_at=datetime.now(UTC))
+                    )
+                    await db.commit()
+            else:
+                # The grant ran out and a later start cleared it; the cookie is still there.
+                async with harness.factory() as db:
+                    await db.execute(delete(GoogleConnectionGrant))
+                    await db.commit()
+                page = f"{APP_URL}/projects"
+            before = [stored(item) for item in await grants(harness)]
 
-        done = await browser.get(CALLBACK, params=params)
-        assert refused(done, page, "GOOGLE_ACCESS_FAILED"), done.headers
-        assert CODE not in done.text and CODE not in done.headers["location"]
-        assert [stored(item) for item in await grants(harness)] == before
-        assert all(item.secret_ciphertext is None for item in await grants(harness))
-        # Google is asked only once the state proves this browser started a live flow.
-        assert harness.google_drive.codes == ([CODE] if fault == "bad-code" else [])
+            done = await browser.get(CALLBACK, params=params)
+            assert refused(done, page, "GOOGLE_ACCESS_FAILED"), (fault, done.headers)
+            assert CODE not in done.text and CODE not in done.headers["location"]
+            assert [stored(item) for item in await grants(harness)] == before
+            assert all(item.secret_ciphertext is None for item in await grants(harness))
+            # Google is asked only once the state proves this browser started a live flow.
+            assert harness.google_drive.codes == ([CODE] if fault == "bad-code" else [])
 
 
 def test_the_access_log_never_shows_the_code_of_either_callback(

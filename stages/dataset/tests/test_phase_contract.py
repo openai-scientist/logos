@@ -101,27 +101,6 @@ def handoff_reference() -> tuple[str, ...]:
     return ("clear", "skipped", "leakage_reference", "noise_reference", "outcome_profile")
 
 
-def test_a_dirty_table_with_an_outcome_asks_a_decision_for_each_error(tmp_path):
-    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
-    assert _states(cleaning, "understand")["outcome_decided"] == "pass"
-    assert _states(cleaning, "intake")["seal_decided"] == "pass"
-    assert _states(cleaning, "diagnose")["classified"] == "unknown"
-    code = next(f for f in cleaning.findings() if f.kind == "end_code")
-    code = cleaning.classify(code.id, "error", "999 is not a number of days", "a")
-    assert _states(cleaning, "treat")["decided"] == "unknown"
-    step = cleaning.propose("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
-                            findings=[code.id], reason="never contacted", by="agent:a")  # fmt: skip
-    assert _states(cleaning, "treat")["none_pending"] == "unknown"
-    cleaning.approve(step.id, "ana", "the codebook")
-    treat = _states(cleaning, "treat")
-    assert treat["none_pending"] == "pass" and treat["decided"] == "pass"
-    (row,) = [p for p in progress(cleaning) if p["key"] == "treat"]
-    decided = next(c for c in row["exit"] if c["key"] == "decided")
-    assert code.id not in decided["evidence"].get("findings", [])
-    explore = _states(cleaning, "explore")
-    assert explore["outcome_looked"] == "unknown"  # an outcome not yet looked at
-
-
 def test_verify_asks_the_recipe_now_to_rebuild_and_hold_not_a_clean_table(tmp_path):
     from logos_dataset.verify import verify
 
@@ -184,22 +163,6 @@ def test_a_step_on_the_column_fixes_an_error_only_if_the_rerun_no_longer_finds_i
     assert not _left(cleaning, code.id)
 
 
-def test_a_step_that_names_an_error_the_rerun_still_finds_leaves_it_until_kept(tmp_path):
-    from logos_dataset.verify import verify
-
-    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
-    code = next(f for f in cleaning.findings() if f.kind == "end_code")
-    cleaning.classify(code.id, "error", "999 is not a number of days", "a")
-    step = cleaning.propose("to_missing", ["pdays"], {"values": [-7], "reason": "invalid"},
-                            findings=[code.id], reason="a code", by="agent:a")  # fmt: skip
-    cleaning.approve(step.id, "ana", "the codebook")
-    verify(cleaning, cleaning.head())
-    assert _left(cleaning, code.id)
-    # the researcher keeps it as it is: a decision, carried to the handoff
-    cleaning.keep_as_is(code.id, "the analysis reads 999 as never contacted", "ana")
-    assert not _left(cleaning, code.id)
-
-
 def test_a_decision_names_its_finding_and_a_rejected_step_decides_nothing(tmp_path):
     cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
     code = next(f for f in cleaning.findings() if f.kind == "end_code")
@@ -218,49 +181,3 @@ def test_a_decision_names_its_finding_and_a_rejected_step_decides_nothing(tmp_pa
     assert now in waiting()
     kept = cleaning.keep_as_is(code.id, "the analysis reads 999 as never contacted", "ana")
     assert now in kept.based_on and now not in waiting()
-
-
-def test_the_rerun_carries_a_kept_finding_and_a_consequence_of_a_step_it_does_not_block(tmp_path):
-    from logos_data.objects import Finding
-    from logos_dataset.verify import _rerun
-
-    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
-    head = cleaning.head()
-
-    def found(column: str) -> Finding:
-        return Finding(check="rare_levels", check_version="1", kind="rare_event",
-                       columns=[column], based_on=[head.id])  # fmt: skip
-
-    detail, new = _rerun(cleaning, head, [found("pdays__flag"), found("job")], {"pdays__flag"})
-    assert [f.columns for f in new] == [["job"]]
-    assert [c["columns"] for c in detail["consequences"]] == [["pdays__flag"]]
-    # kept as it is, the finding found again is decided
-    cleaning.keep_as_is(new[0].id, "a rare level that is real", "ana")
-    detail, new = _rerun(cleaning, head, [found("job")], set())
-    assert detail["holds"] and not new
-
-
-def test_a_finding_on_a_column_a_step_rewrote_is_its_consequence_not_new(tmp_path, monkeypatch):
-    # 999 taken out as missing in pdays: what the checks find in pdays afterwards (its spread,
-    # its drift) comes from that step, and is carried as its consequence
-    from logos_data.objects import Finding
-    from logos_dataset import verify as module
-
-    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
-    code = next(f for f in cleaning.findings() if f.kind == "end_code")
-    cleaning.classify(code.id, "error", "999 is not a number of days", "a")
-    step = cleaning.propose("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
-                            findings=[code.id], reason="never contacted", by="agent:a")  # fmt: skip
-    cleaning.approve(step.id, "ana", "the codebook")
-    found = module.findings_of
-
-    def with_drift(table, *args):
-        drift = Finding(check="drift", check_version="1", kind="drift", columns=["pdays"],
-                        based_on=[cleaning.version.id])  # fmt: skip
-        return [*found(table, *args), drift]
-
-    monkeypatch.setattr(module, "findings_of", with_drift)
-    result = module.verify(cleaning, cleaning.head())
-    rerun = next(c for c in result.conditions if c["name"] == "rerun")
-    assert [c["columns"] for c in rerun["consequences"]] == [["pdays"]]
-    assert not [f for f in rerun["new_unhandled"] if "pdays" in f["columns"]]

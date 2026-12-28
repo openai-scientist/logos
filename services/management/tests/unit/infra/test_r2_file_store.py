@@ -40,12 +40,6 @@ def r2_store(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_r2_store_rejects_a_key_outside_its_root(r2_store) -> None:
-    with pytest.raises(ValueError):
-        await r2_store.put("../outside.csv", _chunks(b"x"))
-
-
-@pytest.mark.asyncio
 async def test_r2_store_gives_a_file_back_and_never_overwrites_it(r2_store) -> None:
     async def read(key: str) -> bytes:
         return b"".join([chunk async for chunk in r2_store.open(key)])

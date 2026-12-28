@@ -370,7 +370,7 @@ def _kept(old: Hypothesis, fields: dict[str, Any]) -> dict[str, Any]:
     out["form"] = out.get("form") or old.form
     if out.get("rival") is None:
         out["rival"] = old.rival
-    for key in ("reasoning", "rival_prediction", "limits", "test", "columns"):
+    for key in ("statement", "reasoning", "rival_prediction", "limits", "test", "columns"):
         if not out.get(key):
             out[key] = getattr(old, key)
     chain, before = out.get("chain") or {}, old.chain.model_dump() if old.chain else {}

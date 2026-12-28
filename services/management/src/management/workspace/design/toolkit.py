@@ -561,7 +561,7 @@ def design_toolkit(context) -> list[ToolSpec]:
 
     def _set(design, choices):
         values = {k: v for given, _ in choices.values() for k, v in given.items()}
-        after = decision.changed(design, values) if values else design
+        after = decision.carried(design, values) if values or design.opened_again else design
         if "statement" in choices:  # shown on the card beside the one before
             after = replace(after, statement=choices["statement"][1])
         return after

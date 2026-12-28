@@ -14,9 +14,6 @@ def _columns(outcomes):
     return list(pd.read_parquet(io.BytesIO(given["table"])).columns)
 
 
-def test_an_outcome_no_plan_studies_is_taken_out_of_the_rows():
+def test_only_the_outcome_a_plan_studies_stays_in_the_rows():
     assert _columns({"spend"}) == ["age", "spend"]
-
-
-def test_the_outcome_of_a_plan_stays_in_the_rows():
     assert _columns({"churn"}) == _columns({"churn", "spend"}) == ["age", "spend", "churn"]

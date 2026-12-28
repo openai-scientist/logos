@@ -37,6 +37,6 @@ KIND = WorkspaceKind(
     instructions=DESIGN_AGENT_INSTRUCTIONS,
     jobs=held,
     preview=preview,
-    tutor_tools=frozenset({"read_input", "design_inputs", "design_read"}),
+    tutor_tools=frozenset({"read_input", "design_inputs", "design_read", "read_review"}),
     on_screen=on_screen,
 )

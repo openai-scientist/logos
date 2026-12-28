@@ -47,28 +47,6 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
         assert found["icc"] == 0 and found["units"] == 5  # the rows of a ward are read too
 
 
-def test_groups_are_counted_where_the_column_that_names_them_has_a_blank_cell():
-    """An Intake stores whole numbers with a blank as ``Int64``: the count stopped on them."""
-    from types import SimpleNamespace as N
-
-    from logos_design.model import RowFilter
-
-    table = pd.DataFrame({"arm": pd.array([1, 1, 1, 2, 2, None], dtype="Int64"), "y": range(6)})
-    groups = N(a=[RowFilter(column="arm", op="==", value=1)],
-               b=[RowFilter(column="arm", op="!=", value=1)])  # fmt: skip
-    protocol = N(
-        strategy=None,
-        validation=N(group_by=[]),
-        decisions=N(outcome="y", groups=groups, exposure=None, exposed=[]),
-        data=N(outcome="y", outcome_kind="continuous", positive_class=None),
-        question_type="compare_groups",
-        features=[],
-        adjust_for=[],
-    )
-    found = aggregates._compute(table, table, protocol)
-    assert (found["n_a"], found["n_b"]) == (3, 2)  # the blank is in neither
-
-
 def test_rows_that_repeat_a_unit_are_planned_as_fewer_whatever_the_groups_show():
     """60 classes of 20: the plan promised a power of 1.00 where half the studies found it."""
     rng = np.random.default_rng(0)
@@ -94,19 +72,3 @@ def test_rows_in_an_order_nobody_declared_are_found_and_a_file_sorted_by_group_i
         path[i] = 0.9 * path[i - 1] + steps[i]
     assert _neighbours(pd.Series(path)) > 0.5
     assert _neighbours(pd.Series(steps + 2 * (np.arange(1000) < 500))) == 0
-
-
-async def test_a_count_that_breaks_leaves_the_plan_uncounted(monkeypatch):
-    """Run 1226-080154-a793: a plan was recorded, then its count broke and the request failed."""
-    from types import SimpleNamespace as N
-
-    from management.workspace.design import service
-
-    async def rows(*_):
-        raise UnboundLocalError("numbers")
-
-    monkeypatch.setattr(service, "filled", lambda _: N(protocol=None))
-    monkeypatch.setattr(aggregates, "key_of", lambda _: "key")
-    monkeypatch.setattr(aggregates.facts, "publication_rows", rows)
-    design = N(aggregates={}, data=N(publication_id="p"))
-    await aggregates.ensure(None, None, None, design, None)

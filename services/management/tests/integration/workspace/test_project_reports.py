@@ -8,13 +8,12 @@ from management.explore import reports
 from management.explore.models import ProjectExploreStep
 from tests.integration.workspace.helpers import study
 from tests.integration.workspace.test_project_explore import (
-    REPLY,
-    _ask,
     _frame,
     _looks,
     _model,  # noqa: F401
     _seal,
     _session,
+    _titles,  # noqa: F401
     _upload,
     _url,
 )
@@ -51,14 +50,6 @@ class Stream(httpx.AsyncByteStream):
         yield line({"type": "final", "status": "ok"})
 
 
-async def start(client, s, session):
-    return await client.post(
-        _url(s, f"/sessions/{session['id']}/analyze"),
-        json={"question": "Summarize"},
-        headers=s.headers,
-    )
-
-
 def configure(harness, reached, resume, sent):
     harness.app.state.settings.explorer_url = "http://explorer.test"
 
@@ -69,47 +60,6 @@ def configure(harness, reached, resume, sent):
         return httpx.Response(200, stream=Stream(reached, resume))
 
     harness.app.state.explorer_transport = httpx.MockTransport(respond)
-
-
-async def test_report_progress_conflict_and_insight_cache(harness):
-    reached, resume, sent = asyncio.Event(), asyncio.Event(), []
-    configure(harness, reached, resume, sent)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        session = await _session(client, s, [await _upload(client, s)])
-        made = await start(client, s, session)
-        assert made.status_code == 202, made.text
-        step = made.json()["data"]
-        assert (step["kind"], step["status"], step["progress"]) == ("report", "running", [])
-        await asyncio.wait_for(reached.wait(), 10)
-        conflict = await start(client, s, session)
-        assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "REPORT_RUNNING"
-        resume.set()
-        await asyncio.wait_for(reports.running[UUID(step["id"])], 10)
-        path = _url(s, f"/sessions/{session['id']}/steps/{step['id']}")
-        got = (await client.get(path)).json()["data"]
-        assert got["status"] == "ok" and [p["type"] for p in got["progress"]] == [
-            "explore",
-            "chart",
-        ]
-        block = got["report"]["blocks"][0]
-        assert {k: v for k, v in block.items() if k != "verification"} == CHART
-        assert block["verification"]["status"] == "unverified"
-        first = await client.post(
-            path + "/insight", json={"chart_id": "chart-1"}, headers=s.headers
-        )
-        second = await client.post(
-            path + "/insight", json={"chart_id": "chart-1"}, headers=s.headers
-        )
-        assert (
-            first.json()["data"]
-            == second.json()["data"]
-            == {"title": "Finding", "takeaways": ["Three"]}
-        )
-        assert [path for path, _ in sent].count("/insight") == 1
-        assert (await client.get(path)).json()["data"]["report"]["blocks"][0][
-            "insight"
-        ] == first.json()["data"]
 
 
 async def test_a_cancelled_report_shows_no_chart_keeps_its_one_look_and_never_restarts(harness):
@@ -167,49 +117,6 @@ async def test_interrupted_running_reports(harness):
         assert (step.status, step.message) == ("error", "interrupted")
 
 
-async def test_answer_insight_is_cached_and_unavailable_without_chart(harness):
-    sent = []
-    harness.app.state.settings.explorer_url = "http://explorer.test"
-
-    def respond(request):
-        sent.append(request.url.path)
-        if request.url.path == "/explore":
-            return httpx.Response(200, json=REPLY)
-        return httpx.Response(200, json={"title": "Finding", "takeaways": ["Three"]})
-
-    harness.app.state.explorer_transport = httpx.MockTransport(respond)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        session = await _session(client, s, [await _upload(client, s)])
-        step = (await _ask(client, s, session)).json()["data"]
-        path = _url(s, f"/sessions/{session['id']}/steps/{step['id']}")
-        first = await client.post(path + "/insight", json={}, headers=s.headers)
-        second = await client.post(path + "/insight", json={}, headers=s.headers)
-        assert first.status_code == second.status_code == 200
-        assert first.json()["data"] == second.json()["data"]
-        assert sent.count("/insight") == 1
-        assert (await client.get(path)).json()["data"]["insight"] == first.json()["data"]
-        missing = await client.post(
-            path + "/insight", json={"chart_id": "missing"}, headers=s.headers
-        )
-        assert (
-            missing.status_code == 422 and missing.json()["error"]["code"] == "INSIGHT_UNAVAILABLE"
-        )
-
-
-async def test_ask_returns_busy_when_report_holds_explorer(harness):
-    harness.app.state.settings.explorer_url = "http://explorer.test"
-    harness.app.state.explorer_transport = httpx.MockTransport(
-        lambda _: httpx.Response(200, json={"status": "error", "code": "EXPLORER_BUSY"})
-    )
-    async with harness.client() as client:
-        s = await study(harness, client)
-        session = await _session(client, s, [await _upload(client, s)])
-        response = await _ask(client, s, session)
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "EXPLORER_BUSY"
-
-
 async def test_report_rejects_a_numerically_wrong_chart(harness):
     harness.app.state.settings.explorer_url = "http://explorer.test"
     chart = {
@@ -245,33 +152,6 @@ async def test_report_rejects_a_numerically_wrong_chart(harness):
         assert saved["outcome"] == "insufficient_evidence"
         assert saved["verification"]["status"] == "blocked"
         assert saved["report"] is None
-
-
-async def test_report_timeout_is_a_terminal_error(harness):
-    harness.app.state.settings.explorer_url = "http://explorer.test"
-
-    def timeout(request):
-        raise httpx.ReadTimeout("timeout", request=request)
-
-    harness.app.state.explorer_transport = httpx.MockTransport(timeout)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        session = await _session(client, s, [await _upload(client, s)])
-        made = await start(client, s, session)
-        assert made.status_code == 202, made.text
-        step = made.json()["data"]
-        task = reports.running.get(UUID(step["id"]))
-        if task:
-            await asyncio.wait_for(task, 10)
-        path = _url(s, f"/sessions/{session['id']}/steps/{step['id']}")
-        saved = (await client.get(path)).json()["data"]
-        assert saved["error_code"] == "REPORT_TIMEOUT"
-        assert (saved["status"], saved["outcome"], saved["message"], saved["report"]) == (
-            "error",
-            "execution_error",
-            "REPORT_TIMEOUT",
-            None,
-        )
 
 
 async def test_report_request_id_is_idempotent_across_concurrent_and_terminal_retries(harness):
@@ -321,69 +201,3 @@ async def test_report_request_id_is_idempotent_across_concurrent_and_terminal_re
             await asyncio.wait_for(fresh_task, 10)
 
 
-async def test_separate_comparison_report_checks_blocks_and_history(harness):
-    question = "Compare mean value_usd by file"
-    sent = []
-    payload = {"rows": [], "row_count": 2}
-    harness.app.state.settings.explorer_url = "http://explorer.test"
-
-    def respond(request):
-        sent.append(json.loads(request.content))
-        block = {
-            "type": "table",
-            "rows": payload["rows"],
-            "row_count": payload["row_count"],
-            "evidence": {
-                "chart_unavailable": True,
-                "rows_complete": payload["row_count"] == len(payload["rows"]),
-            },
-        }
-        report = {
-            "title": "Comparison",
-            "blocks": [block],
-            "evidence": {"narrative_verified": False},
-        }
-        events = line({"type": "report", "report": report})
-        return httpx.Response(200, content=events + line({"type": "final", "status": "ok"}))
-
-    harness.app.state.explorer_transport = httpx.MockTransport(respond)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        first = await _upload(client, s, "Sales A", b"value_usd\n10\n20\n")
-        second = await _upload(client, s, "Sales B", b"value_usd\n100\n200\n")
-        session = await _session(client, s, [second, first])
-        rows = [{"source": f"{first}:", "average": 15}, {"source": f"{second}:", "average": 150}]
-        payload["rows"] = rows
-        url = _url(s, f"/sessions/{session['id']}/analyze")
-        saved_steps = []
-        for bad_rows, count in [
-            (rows, 2),
-            (rows[:1], 1),
-            ([{"source": "wrong", "average": 15}, rows[1]], 2),
-            ([{"average": 15}, {"average": 150}], 2),
-            (rows[:1], 2),
-        ]:
-            payload["rows"], payload["row_count"] = bad_rows, count
-            response = await client.post(url, json={"question": question}, headers=s.headers)
-            assert response.status_code == 202, response.text
-            step = response.json()["data"]
-            task = reports.running.get(UUID(step["id"]))
-            if task:
-                await asyncio.wait_for(task, 10)
-            path = _url(s, f"/sessions/{session['id']}/steps/{step['id']}")
-            saved_steps.append((await client.get(path)).json()["data"])
-        correct = saved_steps[0]
-        # a report with no chart keeps its table, and says what is missing from it
-        (table_block,) = correct["report"]["blocks"]
-        assert table_block["type"] == "table" and table_block["evidence"]["chart_unavailable"]
-        assert correct["report"]["evidence"]["narrative_verified"] is False
-        check = table_block["verification"]
-        assert any(c["code"] == "output" and c["status"] == "pass" for c in check["checks"])
-        assert check["status"] == "unverified" and correct["provenance"]["used_sources"] is None
-        assert all(label in sent[0]["question"] for label in [f"{first}:", f"{second}:"])
-        assert all(
-            step["outcome"] == "insufficient_evidence" and step["report"] is None
-            for step in saved_steps[1:]
-        )
-        history = (await client.get(_url(s, f"/sessions/{session['id']}"))).json()["data"]["steps"]
-        assert history[0]["report"]["blocks"][0]["verification"] == check

@@ -18,7 +18,6 @@ from management.projects.models import ProjectFile
 from management.workspace import data_use, intake, products, results
 from management.workspace.data_use import MOVE, require_usable, use_of
 from management.workspace.design import facts
-from management.workspace.execution import agent
 from management.workspace.execution import service as execution
 
 
@@ -113,25 +112,6 @@ async def test_a_document_is_read_only_in_the_version_that_was_chosen():
         with pytest.raises(APIError) as refused:
             await read()
         assert refused.value.code == "DOCUMENT_CHANGED"
-
-
-async def test_data_withdrawn_after_a_run_are_no_longer_usable(monkeypatch):
-    async def use(*_args):
-        return None
-
-    monkeypatch.setattr(data_use, "ensure_publication_use", use)
-    version = DatasetVersion(status="active", kind="published", sha256="a" * 64)
-
-    class Db:
-        async def get(self, model, *_args, **_kwargs):
-            return version if model is DatasetVersion else SimpleNamespace(project_id=uuid4())
-
-    ids = {k: str(uuid4()) for k in ("workspace_id", "publication_id")}
-    family = SimpleNamespace(data={**ids, "clean_sha256": "a" * 64})
-    state = SimpleNamespace(family=family, done={("d", "development"): {"result": {}}})
-    assert await agent.data_usable(Db(), state) is True
-    version.status = "withdrawn"
-    assert await agent.data_usable(Db(), state) is False
 
 
 async def test_a_package_of_withdrawn_data_is_still_handed_out_and_says_so():

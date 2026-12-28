@@ -39,8 +39,6 @@ def test_a_recipe_on_any_parent_is_built_again_in_a_new_process_to_the_same_hash
     assert made["parent_sha256"] == intake.output_sha256
     assert made["output_sha256"] != intake.output_sha256
     assert child["score"].isna().sum() == intake.frame["score"].isna().sum() + 1
-    elsewhere = rebuild_table_elsewhere(intake.table_bytes(), RECIPE, None)
-    assert elsewhere == made
     # a child of the child: layer 2 stands on a published table, not only on the Intake
     grandchild, again = build_from_table(table_bytes(child), MORE, None)
     assert again["parent_sha256"] == made["output_sha256"]

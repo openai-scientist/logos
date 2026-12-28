@@ -213,8 +213,9 @@ def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
         contrast += f" (against: {', '.join(against)})"
     asked = {
         "claim_kind": q.get("family") or None,
+        # stated after a look, it is still confirmed where rows nobody saw are left
         "level": "exploratory"
-        if h.get("look") == "after" or h.get("confirm_on") == NEW_DATA
+        if (h.get("confirm_on") or (NEW_DATA if h.get("look") == "after" else None)) == NEW_DATA
         else "confirmatory",
         "ceiling": "explore" if q.get("ceiling") == "explore" else None,
         "confirm_on": h.get("confirm_on") or None,

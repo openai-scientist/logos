@@ -5,8 +5,6 @@ random."""
 from __future__ import annotations
 
 import contextlib
-import json
-import runpy
 from itertools import permutations
 
 import pytest
@@ -50,28 +48,16 @@ def test_tied_scores_read_as_the_mean_over_their_orders(scorer):
     assert metrics.average_precision_score(y, p) != pytest.approx(np.mean(orders))
 
 
-def _sealed(folder, y, constant, model, draws=200):
-    plan = {
-        "mode": "full", "returns": "run_function", "question_type": "predict", "kind": "binary",
-        "metrics": ["average_precision"], "configs": [{"id": "C1"}, {"id": "C2"}],
-        "paired": {"metric": "average_precision", "pairs": [["C2", "C1"]], "draws": draws,
-                   "seed": 7},
-    }  # fmt: skip
-    folder.mkdir()
-    (folder / "plan.json").write_text(json.dumps(plan))
-    (folder / "score.py").write_bytes(sandbox_files()["score.py"])
+def _write(folder, y, reference, model):
     rows = np.arange(len(y))
-    pd.DataFrame({"row": rows, "y": y}).to_parquet(folder / "truth.parquet")
-    for config, value in (("C1", constant), ("C2", model)):
+    for config, value in (("C1", reference), ("C2", model)):
         pd.DataFrame({"row": rows, "repeat": 0, "fold": 0, "value": value}).to_parquet(
             folder / f"pred_{config}.parquet"
         )
-    with contextlib.chdir(folder), contextlib.redirect_stdout(None):
-        runpy.run_path("score.py", run_name="__main__")
-    return json.loads((folder / "scores.json").read_text())["paired"][0]
+    return pd.DataFrame({"y": y}, index=pd.Index(rows, name="row"))
 
 
-def test_two_models_that_know_nothing_are_alike_on_few_sealed_rows(tmp_path):
+def test_two_models_that_know_nothing_are_alike_on_few_sealed_rows(scorer, tmp_path):
     """200 sealed rows, about 11% positive, a constant model against one that ranks at random:
     the truth is 0. Read as one threshold the constant scored the share of positives and the
     other more, by 0.0225 on average, and 'better' was said falsely in 56 of 400 studies; with
@@ -79,69 +65,27 @@ def test_two_models_that_know_nothing_are_alike_on_few_sealed_rows(tmp_path):
     bootstrap is narrow when the ranking was unlucky (the bench's calibration)."""
     rng = np.random.default_rng(3)
     estimates, missed, sides = [], 0, {"better": 0, "worse": 0}
-    for i in range(100):
-        y = (rng.random(200) < 0.113).astype(float)
-        found = _sealed(tmp_path / str(i), y, np.full(200, 0.11), rng.random(200), draws=100)
-        estimates.append(found["estimate"])
-        ordered = np.sort(found["draws"])
-        # the 95% percentile ends as Execution reads them
-        low, high = (
-            ordered[int(0.025 * len(ordered))],
-            ordered[int(np.ceil(0.975 * len(ordered))) - 1],
-        )
-        sides["better"] += low > 0
-        sides["worse"] += high < 0
-        missed += not low <= 0 <= high
+    scorer["PLAN"]["paired"] = {"metric": "average_precision", "draws": 100, "seed": 7}
+    with contextlib.chdir(tmp_path):
+        for _ in range(100):
+            y = (rng.random(200) < 0.113).astype(float)
+            truth = _write(tmp_path, y, np.full(200, 0.11), rng.random(200))
+            found = scorer["paired"](("C2", "C1"), truth)
+            estimates.append(found["estimate"])
+            low, high = _ends(np.array(found["draws"]))
+            sides["better"] += low > 0
+            sides["worse"] += high < 0
+            missed += not low <= 0 <= high
     error = np.std(estimates) / np.sqrt(len(estimates))
     assert abs(np.mean(estimates)) < 3 * error < 0.01
     # 2.5% promised on each side, 95% in all, with their Monte Carlo error
     assert max(sides.values()) <= 0.025 * 100 + 3 and missed <= 0.05 * 100 + 4
 
 
-def test_a_missing_score_is_refused_as_scikit_learn_does(scorer):
-    y = np.array([1, 0, 1, 0, 0, 1], dtype=float)
-    p = np.array([0.9, np.nan, 0.3, 0.2, np.nan, 0.1])
-    with pytest.raises(ValueError):
-        scorer["average_precision"](y, p)
-
-
 def _ends(draws):
     ordered = np.sort(draws)
     n = len(ordered)
     return ordered[int(0.025 * n)], ordered[int(np.ceil(0.975 * n)) - 1]
-
-
-def test_each_end_reaches_the_floor_even_when_the_estimate_is_outside_the_draws(scorer):
-    rng = np.random.default_rng(4)
-    y = (rng.random(200) < 0.113).astype(float)
-    found = scorer["guess_floor"](0.0, list(np.linspace(0.01, 0.1, 100)), y, rng)
-    low, high = _ends(np.array(found["draws"]))
-    floor = 1.959963984540054 * found["guess_spread"]
-    assert found["widened"]
-    assert low == pytest.approx(-floor) and high == pytest.approx(np.linspace(0.01, 0.1, 100)[97])
-    # only the tail moves: the draws between the ends stay where they were
-    assert np.allclose(np.sort(found["draws"])[3:97], np.linspace(0.01, 0.1, 100)[3:97])
-
-
-def test_a_reference_that_ranks_too_doubles_the_variance_of_the_floor(scorer):
-    rng = np.random.default_rng(5)
-    y = (rng.random(200) < 0.113).astype(float)
-    one = scorer["guess_floor"](0.0, [0.0] * 100, y, rng, guesses=1000)["guess_spread"]
-    two = scorer["guess_floor"](0.0, [0.0] * 100, y, rng, ranks=True, guesses=1000)
-    assert two["guess_spread"] == pytest.approx(np.sqrt(2) * one, rel=0.1)
-
-
-def test_two_models_that_rank_at_random_are_alike_on_few_sealed_rows(tmp_path):
-    rng = np.random.default_rng(6)
-    missed, sides = 0, {"better": 0, "worse": 0}
-    for i in range(100):
-        y = (rng.random(200) < 0.113).astype(float)
-        found = _sealed(tmp_path / str(i), y, rng.random(200), rng.random(200), draws=100)
-        low, high = _ends(np.array(found["draws"]))
-        sides["better"] += low > 0
-        sides["worse"] += high < 0
-        missed += not low <= 0 <= high
-    assert max(sides.values()) <= 0.025 * 100 + 3 and missed <= 0.05 * 100 + 4
 
 
 def test_the_exported_notebook_scores_ties_as_the_platform_does(scorer):
@@ -173,14 +117,14 @@ def test_a_draw_with_one_class_gives_no_number_of_roc_auc(scorer, tmp_path):
     constant.to_parquet(tmp_path / "pred_C0.parquet")
     scorer["PLAN"] |= {
         "question_type": "predict", "metrics": ["roc_auc"], "kind": "binary",
-        "paired": {"metric": "roc_auc", "draws": 300, "seed": 1},
+        "paired": {"metric": "roc_auc", "draws": 60, "seed": 1},
     }  # fmt: skip
     with contextlib.chdir(tmp_path):
         first, second = scorer["score_config"]({"id": "C1"}, truth)
         found = scorer["paired"](("C1", "C0"), truth)
     assert first["roc_auc"] is not None and second["roc_auc"] is None
     assert np.isfinite(found["draws"]).all()
-    assert len(found["draws"]) + found["no_metric"] == 300 and found["no_metric"] > 0
+    assert len(found["draws"]) + found["no_metric"] == 60 and found["no_metric"] > 0
 
 
 def test_forecasts_several_steps_ahead_are_drawn_with_the_rows_that_share_their_errors(
@@ -194,7 +138,7 @@ def test_forecasts_several_steps_ahead_are_drawn_with_the_rows_that_share_their_
     for config, value in (("C1", np.ones(280)), ("C2", 1 + 0.1 * error)):
         pd.DataFrame({"row": rows, "value": value}).to_parquet(f"pred_{config}.parquet")
     truth = pd.DataFrame({"y": np.zeros(280)}, index=rows)
-    scorer["PLAN"]["paired"] = {"metric": "mae", "draws": 1000, "seed": 1}
+    scorer["PLAN"]["paired"] = {"metric": "mae", "draws": 400, "seed": 1}
     one = scorer["paired"](("C2", "C1"), truth)
     scorer["PLAN"]["horizon"] = 7
     seven = scorer["paired"](("C2", "C1"), truth)

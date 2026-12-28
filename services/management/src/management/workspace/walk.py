@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 GOES_ON = "walk.goes_on"
 WALK = (GOES_ON, "phase.entered", "tool.finished", "turn.started")
+#: a card the researcher answered
+ANSWERED = "approval.decided"
 #: the turns in a row the platform starts in one phase with no act of the researcher: a study that
 #: does not move by then waits for them instead of spending
 IN_A_PHASE = 3
@@ -74,9 +76,12 @@ def turn_ended(app_state, workspace_id: UUID, user_id: UUID) -> None:
 
 
 def _acted(r: StudyRecord) -> bool:
-    """Whether the researcher did it: a turn the platform started is written under their name."""
+    """Whether the researcher did it: a turn the platform started is written under their name, and
+    the answer to a card under the assistant's, whose turn waited for it."""
     if r.kind == "turn.started":
         return not str(r.payload.get("text")).startswith("[platform]")
+    if r.kind == ANSWERED:
+        return True
     return r.actor_kind == "user" and r.kind not in ("run.started", *WALK)
 
 
@@ -116,7 +121,7 @@ async def _go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
         rows = await db.scalars(
             select(StudyRecord).where(
                 StudyRecord.workspace_id == workspace_id,
-                (StudyRecord.actor_kind == "user") | StudyRecord.kind.in_(WALK),
+                (StudyRecord.actor_kind == "user") | StudyRecord.kind.in_((*WALK, ANSWERED)),
             ).order_by(StudyRecord.seq.desc())
         )  # fmt: skip
         if not _moves(list(takewhile(lambda r: not _acted(r), rows))):

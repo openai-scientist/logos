@@ -467,7 +467,7 @@ def _settled(
     if stop == "data_need":
         if record.data_handoff is None:
             raise ValueError("no data handoff is pinned: there is no data stage to ask")
-        ref = store.read_facts(record, subject, choice, 0)["ref"]
+        ref = store.read_facts(record, "overview", None, 0)["ref"]
         return [record.append(Decision(stop=REQUEST_BACK, subject=ref, choice=choice,
                                        reason=item.because.strip(), by=by))]  # fmt: skip
     made, on = [], [item.ref] if item.ref.startswith("decision-") else []

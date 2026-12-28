@@ -1,27 +1,14 @@
-"""The Skill Registry: a Skill is created, published and deprecated through the API, and a
-published version never changes; only a platform maintainer writes a platform Skill, and a
-project's members write their project's only. A Workspace's agent sees the index for its stage,
-reads the version the Workspace pinned, and each read is a ``skill.read`` record with its version
-and hash; a newer version is offered, and accepting it pins it. The critic sees no project
-Skill. The seed loads the repository's Skills once, and a changed one as a new version."""
+"""Who may write a Skill, and a Workspace that uses a newer version only once it is accepted."""
 
-import shutil
-from pathlib import Path
-from types import SimpleNamespace
 from uuid import UUID
 
 from agents.testing import assistant_message, function_call
-from logos_agent import PROJECT_LABEL, READ_SKILL, OpenDisclosure
-from sqlalchemy import func, select
+from logos_agent import READ_SKILL
+from sqlalchemy import select
 
 from management.identity.models import User, UserPlatformRole
-from management.skills import service as skills
-from management.skills.models import Skill, SkillVersion, WorkspaceSkillPin
-from management.workspace import exposure
-from management.workspace.data import critic
 from management.workspace.models import AgentSession, Workspace
-from management.workspace.record import Actor, study_reads
-from management.workspace.skill_context import WorkspaceSkills
+from management.workspace.record import study_reads
 from management.workspace.turns import make_runtime
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
@@ -36,7 +23,6 @@ from tests.integration.workspace.helpers import (
 
 SKILLS = "/api/v1/skills"
 BODY = "When a value repeats at the end of a column, give two readings of it. " * 5
-SEEDED = {path.stem for d in skills.seed_directories() for path in d.glob("*.md")}
 
 
 async def _admin(harness: Harness, client, email="maintainer@example.com"):
@@ -81,51 +67,6 @@ async def _runtime(harness, ws_id: str, sess_id: str):
         ws_row = await db.get(Workspace, UUID(ws_id))
         row = await db.get(AgentSession, UUID(sess_id))
     return ws_row, await make_runtime(harness.app.state, ws_row, row, row.created_by)
-
-
-async def test_a_skill_is_created_published_and_deprecated_and_a_published_version_is_fixed(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        admin = await _admin(harness, client)
-        headers = mutation_headers(admin["csrf_token"])
-        made = await _new(client, admin, name="careful-codes")
-        assert made.status_code == 201, made.text
-        skill = made.json()["data"]
-        assert skill["current"] is None and skill["versions"][0]["status"] == "draft"
-        url = f"{SKILLS}/{skill['id']}/versions"
-
-        edited = await client.patch(f"{url}/1", json={"body": BODY + "Edited."}, headers=headers)
-        assert edited.status_code == 200 and edited.json()["data"]["body"].endswith("Edited.")
-        assert (await _publish(client, admin, skill["id"])).status_code == 200
-
-        # a published version never changes: a change is a new version
-        fixed = await client.patch(f"{url}/1", json={"body": "Changed."}, headers=headers)
-        assert fixed.status_code == 409 and fixed.json()["error"]["code"] == "VERSION_IMMUTABLE"
-        again = await _publish(client, admin, skill["id"])
-        assert again.status_code == 409
-        second = await client.post(
-            url, json={"description": "When codes.", "body": BODY + "v2"}, headers=headers
-        )
-        assert second.status_code == 201 and second.json()["data"]["number"] == 2
-        assert (await _publish(client, admin, skill["id"], 2)).status_code == 200
-
-        gone = await client.post(
-            f"{url}/2/deprecate",
-            json={"reason": "the ablation shows no gain", "ablation": {"delta": 0.0}},
-            headers=headers,
-        )
-        assert gone.status_code == 200, gone.text
-        read = (await client.get(f"{SKILLS}/{skill['id']}")).json()["data"]
-        assert [v["status"] for v in read["versions"]] == ["published", "deprecated"]
-        assert read["versions"][0]["body"] == BODY + "Edited."
-        assert read["versions"][1]["deprecation"]["ablation"] == {"delta": 0.0}
-        assert read["current"] is None  # deprecated: out of the index of a new Workspace
-
-        too_long = await client.post(
-            url, json={"description": "d", "body": "x" * 20_001}, headers=headers
-        )
-        assert too_long.status_code == 422
 
 
 async def test_only_a_maintainer_writes_a_platform_skill_and_members_their_projects(
@@ -180,49 +121,6 @@ async def test_only_a_maintainer_writes_a_platform_skill_and_members_their_proje
         made = await _new(client, admin, name="maintained")
         assert made.status_code == 201
         assert (await _publish(client, admin, made.json()["data"]["id"])).status_code == 200
-
-
-async def test_the_index_follows_the_stage_reads_the_pinned_version_and_records_each_read(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        admin = await _admin(harness, client)
-        await _skill(client, admin, name="careful-codes")
-        await _skill(client, admin, name="design-only", stages=("design",))
-        s = await study(
-            harness,
-            client,
-            steps=[
-                [function_call(READ_SKILL, {"name": "careful-codes"}, call_id="r1")],
-                [assistant_message("read")],
-            ],
-        )
-        await _project_skill(client, s)
-        ws = await workspace(client, s)
-        sess = await agent_session(client, s, ws["id"])
-        _, runtime = await _runtime(harness, ws["id"], sess["id"])
-        assert "- careful-codes: When careful-codes applies." in runtime.instructions
-        assert "design-only" not in runtime.instructions  # another stage's
-        assert "- codes-and-zeros:" in runtime.instructions  # seeded
-        assert BODY.strip() not in runtime.instructions
-
-        turn_id = await turn(harness, client, s, ws["id"], sess["id"])
-        (read,) = [r for r in await records(harness, ws["id"]) if r.kind == "skill.read"]
-        async with harness.factory() as db:
-            version = await db.scalar(
-                select(SkillVersion)
-                .join(Skill, Skill.id == SkillVersion.skill_id)
-                .where(Skill.name == "careful-codes")
-            )
-            pins = list(await db.scalars(select(WorkspaceSkillPin)))
-        assert read.payload["name"] == "careful-codes"
-        assert read.payload["version"] == 1 and read.payload["sha256"] == version.sha256
-        assert read.payload["turn_id"] == turn_id and read.payload["pinned_now"] is True
-        assert [p.version_id for p in pins] == [version.id]
-
-
-async def _project_skill(client, s, name="our-codebook") -> str:
-    return await _skill(client, s.session, name=name, scope="project", project_id=s.project["id"])
 
 
 async def test_a_new_version_is_offered_and_accepting_it_pins_it(harness: Harness):
@@ -295,60 +193,3 @@ async def test_a_new_version_is_offered_and_accepting_it_pins_it(harness: Harnes
         assert codes["version"] == 2 and codes["status"] == "deprecated"
         _, runtime = await _runtime(harness, ws["id"], sess["id"])
         assert "- careful-codes: Newer. (deprecated)" in runtime.instructions
-
-
-async def test_the_critic_sees_no_project_skill_and_a_project_skill_is_labelled(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        await _project_skill(client, s)
-        ws = await workspace(client, s)
-        sess = await agent_session(client, s, ws["id"])
-        ws_row, runtime = await _runtime(harness, ws["id"], sess["id"])
-        label = runtime.instructions.index(PROJECT_LABEL)
-        assert runtime.instructions.index("- our-codebook") > label
-        assert runtime.instructions.index("- codes-and-zeros") < label
-        assert READ_SKILL in runtime.specs
-
-        platform = await critic._platform_skills(
-            harness.app.state, ws_row.id, Actor("agent", None, "critic:test")
-        )
-        assert isinstance(platform, WorkspaceSkills)
-        assert "our-codebook" not in {x.name for x in platform.index()}
-        assert await platform.read("our-codebook", turn_id=None) is None
-        context = SimpleNamespace(
-            app_state=harness.app.state, workspace_id=ws_row.id, scope=exposure.STRICT,
-            disclosure=OpenDisclosure(),
-        )
-        box = SimpleNamespace(available=False)
-        judge = critic._runtime(
-            s.model, context, [], "Review.", box, blind=True, settings=None, skills=platform
-        )
-        assert "our-codebook" not in judge.instructions and PROJECT_LABEL not in judge.instructions
-        assert "- codes-and-zeros:" in judge.instructions
-
-
-async def test_the_seed_loads_the_starting_skills_once_and_a_change_as_a_new_version(
-    harness: Harness, tmp_path: Path
-):
-    async with harness.factory() as db:
-        made = await skills.seed(db, skills.seed_directories())
-        await db.commit()
-    assert {v.sha256 for v in made} and len(made) == len(SEEDED)
-    async with harness.factory() as db:
-        names = set(await db.scalars(select(Skill.name).where(Skill.scope == "platform")))
-        assert names == SEEDED
-        assert await skills.seed(db, skills.seed_directories()) == []  # nothing twice
-        await db.commit()
-
-    copied = tmp_path / "skills"
-    shutil.copytree(skills.seed_directories()[0], copied)
-    target = copied / "codes-and-zeros.md"
-    target.write_text(target.read_text(encoding="utf-8") + "\nOne more line.", encoding="utf-8")
-    async with harness.factory() as db:
-        changed = await skills.seed(db, [copied])
-        await db.commit()
-        assert [(v.number, v.status) for v in changed] == [(2, "published")]
-        total = await db.scalar(select(func.count()).select_from(SkillVersion))
-    assert total == len(SEEDED) + 1

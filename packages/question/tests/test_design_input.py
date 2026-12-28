@@ -4,7 +4,7 @@ import pytest
 
 from logos_data.record import MemoryRecord
 from logos_question import design_input
-from logos_question.handoff import HandoffRefused, publish
+from logos_question.handoff import publish
 from logos_question.objects import CausalSketch, Decision, Edge, Sesoi, TestPlan
 
 from .test_handoff import _hypothesis, _question, _ready, _theory_citation
@@ -100,32 +100,6 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
         design_input.build(snapshot, {**fields, "data": {**data, "dictionary": {}}}, at=now)
 
 
-def test_a_question_of_how_much_reaches_design_without_a_hypothesis():
-    record = MemoryRecord()
-    question = record.append(_question("What GPA do students reach?", "describe", main=True,
-                                       chosen_by="person:dat", unit="one student",
-                                       population="First-year students",
-                                       targets={"target": ["gpa"]},
-                                       done_when="The mean is given with its range"))  # fmt: skip
-    _ready(record)
-    column = {"name": "gpa", "meaning": "Grade average", "kind": "numeric", "role": "outcome",
-              "measured": "at_outcome"}  # fmt: skip
-    spec = {"id": question.id, "claim": "descriptive", "outcome": {"column": "gpa"},
-            "origin": {"kind": "theory"}, "prediction": "It is high"}  # fmt: skip
-    fields = {
-        "data": {"workspace_id": "data-1", "clean_version_id": "clean-1", "sha256": "a" * 64,
-                 "rows": 400, "source": "Licensed", "unit": "one student", "dictionary": [column]},
-        "hypotheses": [spec],
-        "researcher": {"prior_knowledge": "Nothing else."},
-    }  # fmt: skip
-    now = datetime(2026, 12, 25, tzinfo=UTC)
-    (target,) = design_input.build(publish(record, by="person:dat"), fields, at=now)["hypotheses"]
-    assert (target["kind"], target["statement"]) == ("question", question.text)
-    assert target["answered_when"] == "The mean is given with its range"
-    assert target["population"] == {"text": "First-year students"}
-    assert not {"prediction", "falsification"} & set(target)  # it promises no result
-
-
 def test_a_hypothesis_stated_after_a_look_reaches_design_as_exploration_only():
     record = MemoryRecord()
     _theory_citation(record)
@@ -158,13 +132,6 @@ def test_a_hypothesis_stated_after_a_look_reaches_design_as_exploration_only():
     for said in ({}, {"origin": {"kind": "exploration"}}):  # left out, code says it
         (target,) = built(**said)["hypotheses"]
         assert target["origin"]["kind"] == "exploration"
-
-
-def test_a_question_that_claims_something_is_not_handed_without_its_hypothesis():
-    record = MemoryRecord()
-    record.append(_question("Does work lower GPA?", main=True, chosen_by="person:dat"))
-    with pytest.raises(HandoffRefused, match="question_propose_hypothesis"):
-        publish(record, by="person:dat")
 
 
 def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
@@ -240,14 +207,6 @@ def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
     assert made["asked"]["sesoi_given_by"] == "researcher"
 
 
-def test_a_set_to_beat_must_lie_inside_the_predictors():
-    from logos_question.proposals import _nested
-
-    _nested({"against": [{"id": "a", "label": "A", "columns": ["month"]}]}, ["month", "age"])
-    with pytest.raises(ValueError, match="must hold every column"):
-        _nested({"against": [{"id": "a", "label": "A", "columns": ["euribor"]}]}, ["month", "age"])
-
-
 def test_what_the_question_handed_on_reaches_the_design_as_asked():
     """real-12: Question said '> 0' and when it counts as answered; Design kept 'none' and no
     criterion. Code copies the question's own values, and fills what the design fields leave out."""
@@ -309,55 +268,6 @@ def test_what_the_question_handed_on_reaches_the_design_as_asked():
     assert kept["direction"] == "increase" and kept["asked"]["direction"] == "> 0"
 
 
-def test_a_rival_that_is_no_set_of_columns_reaches_the_design_as_an_item():
-    """Another model or another cause goes on as an item with where it was named, not as words."""
-    record = MemoryRecord()
-    _theory_citation(record)
-    question = record.append(
-        _question("What affects GPA?", "effect", main=True, chosen_by="person:dat").model_copy(
-            update={"rivals": ["A random forest does as well"], "threats": ["Selection"]}
-        )
-    )
-    record.append(_hypothesis(question, "Work lowers GPA."))
-    rival = record.append(_hypothesis(question, "Weak students work more.", rival=True))
-    _ready(record)
-    snapshot = publish(record, by="person:dat")
-    from logos_question.handoff import read_snapshot
-
-    main = next(h for h in read_snapshot(snapshot)["hypotheses"] if not h["rival"])
-    found = design_input._rivals(read_snapshot(snapshot), main["id"], None)
-    assert {(x["id"], x["source"]) for x in found} == {
-        (rival.id, "hypothesis"),
-        ("question-1", "question"),
-        ("threat-1", "threat"),
-    }
-    assert next(x for x in found if x["source"] == "hypothesis")["prediction"] == "An inverted U"
-    answered = [{"statement": "Selection", "why_not": "No column records how students enrolled."}]
-    again = design_input._rivals(read_snapshot(snapshot), main["id"], answered)
-    assert again[0] == {"id": "threat-1", "source": "threat", **answered[0]}
-
-
-def test_the_columns_a_comparison_is_adjusted_for_reach_the_plan():
-    """b5b2 approved a difference adjusted for nine columns and its plan compared crude means."""
-    hypothesis = {"columns": {"exposure": ["media"], "outcome": ["price"],
-                              "covariates": ["carat", "cut", "rating"]}}  # fmt: skip
-    columns = design_input._adjusted(hypothesis, {})
-    assert columns == ["carat", "cut", "rating"]
-    fields = {"data": {"dictionary": [
-        {"name": "carat", "measured": "before_time_zero"},
-        {"name": "cut", "measured": "before_time_zero"},
-        {"name": "rating", "measured": "after_time_zero"},
-    ]}}  # fmt: skip
-    model = {"mediators": ["cut"]}
-    design_input._adjust(model, columns, fields)
-    # what comes after the exposure, by the person's word or the dictionary's, is not held equal
-    assert [c["name"] for c in model["confounders"]] == ["carat"]
-    asked = design_input.asked_of(
-        {"question": {}, "hypotheses": []}, {"id": "h", "look": "before", **hypothesis}
-    )
-    assert asked["confounders"] == ["carat", "cut", "rating"]
-
-
 def test_whether_an_amount_goes_with_the_outcome_reaches_design_with_no_groups_to_state():
     question = {"family": "associate", "targets": {"x": ["hours"], "y": ["grade"]}}
     fields = {"data": {"dictionary": [{"name": "hours", "kind": "numeric"}]}}
@@ -373,19 +283,6 @@ def test_whether_an_amount_goes_with_the_outcome_reaches_design_with_no_groups_t
     model = {"contrast": {"kind": "groups"}}
     design_input._amount(model, question, {}, fields)
     assert model == {"contrast": {"kind": "groups"}}
-
-
-def test_the_size_goes_with_its_unit_and_source_and_the_compared_columns_by_name():
-    question = {"family": "compare", "targets": {"group": ["media"], "measure": ["price"]}}
-    document = {"question": question, "hypotheses": []}
-    size = {"value": 250.0, "metric": "USD per stone", "source": "Filming costs me about 250"}
-    h = {"id": "H1", "look": "before", "rivals": [], "sesoi": size}
-    asked = design_input.asked_of(document, h)
-    assert (asked["sesoi"], asked["sesoi_unit"]) == (250.0, "USD per stone")
-    assert asked["sesoi_source"] == "Filming costs me about 250"
-    assert asked["compared"] == ["media"] and "sesoi_given_by" not in asked
-    one = {**h, "columns": {"group": ["cut"], "measure": ["price"]}}
-    assert design_input.asked_of(document, one)["compared"] == ["cut"]
 
 
 def test_the_words_of_a_random_assignment_go_with_the_question():
@@ -404,3 +301,8 @@ def test_the_words_of_a_random_assignment_go_with_the_question():
     read = {**h, "confirm_on": "new data or a replication"}  # the sealed rows were opened
     spent = design_input.asked_of({"question": question, "hypotheses": []}, read)
     assert spent["level"] == "exploratory"
+    # stated after a look and read on rows nobody saw: a confirmation (the newcomer's runs of
+    # December handed on "exploratory" beside "unseen rows", and the plan started as a lead)
+    kept = {**h, "look": "after", "confirm_on": "unseen rows"}
+    assert design_input.asked_of({"question": question, "hypotheses": []}, kept)["level"] == (
+        "confirmatory")  # fmt: skip

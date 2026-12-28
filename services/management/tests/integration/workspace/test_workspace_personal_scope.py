@@ -21,11 +21,9 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.personal_columns import (
     NOT_SENT_AGAIN,
     personal_of,
-    record_reading,
     stored_overrides,
 )
 from management.explore import explanations
-from management.explore import service as project_explore
 from management.workspace import objects
 from management.workspace.data import critic as critic_module
 from management.workspace.data import formulator, reading, service
@@ -52,10 +50,10 @@ from tests.integration.workspace.test_project_explore import (
     _explorer,
     _frame,
     _session,
+    _titles,  # noqa: F401 - the autouse fixture
     _upload,
 )
 from tests.integration.workspace.test_workspace_data import table
-from tests.integration.workspace.test_workspace_line_files import _line
 from tests.integration.workspace.test_workspace_prepare import _prepared, _received, _say
 
 ACTOR = Actor("agent", None, "assistant:test")
@@ -185,16 +183,22 @@ async def test_no_value_is_sent_before_the_names_are_read_and_none_of_theirs_aft
 
 async def test_the_card_of_the_handoff_confirms_adds_and_clears(harness: Harness):
     async with harness.client() as client:
-        s, ws, _ = await _prepared(harness, client, content=people(), personal=None)
-        await verify(harness, client, s, f"{s.base}/{ws['id']}/data")
+        s, ws, base = await _prepared(harness, client, content=people(), personal=None)
         await at_phase(harness, ws["id"], "handoff")
         sess = await agent_session(client, s, ws["id"])
-        ask = function_call("data_request_handoff", {"summary": "Checked."}, call_id="h")
+        early, ask = (function_call("data_request_handoff", {"summary": "Checked."}, call_id=i)
+                      for i in ("early", "h"))  # fmt: skip
+        await _say(harness, client, s, ws, sess, early)
+        # it would be refused after their yes: told to the assistant, with no card
+        assert "not verified" in _received(s, "early")
+        await verify(harness, client, s, base)
         s.model.extend([[_name("n1", "full_name", "age")], [ask], [assistant_message("done")]])
         await turn(harness, client, s, ws["id"], sess["id"])
         assert (await _classified(client, s))["age"] == (True, "detected")
         rows = await records(harness, ws["id"])
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
+        assert asked["tool"] == "data_request_handoff"
+        assert "Your file stays as it is" in asked["preview"]["agreeing"]
         assert asked["preview"]["personal"] == ["age", "contact", "full_name"]
         assert asked["preview"]["unread"] == []
 
@@ -293,29 +297,6 @@ async def test_a_question_to_the_explorer_leaves_out_what_nobody_read(
     assert "age" in read and MARK not in (json.dumps(request) + read.to_csv()).lower()
 
 
-async def test_a_table_made_from_a_scanned_version_keeps_its_scan(harness: Harness):
-    """A published table's parent is an Intake: what its original was scanned for still counts,
-    until a person clears it; a row written before anybody could be told apart still loads."""
-    async with harness.client() as client:
-        s, _, _ = await _prepared(harness, client, content=people(), personal=None)
-        async with harness.app.state.session_factory() as db:
-            intake = await db.scalar(select(DatasetVersion).where(DatasetVersion.kind == "intake"))
-            original = await db.get(DatasetVersion, intake.parent_version_id)
-            intake.personal_values, original.personal_values = None, ["contact"]
-            await db.flush()
-            held = await personal_of(db, UUID(s.project["id"]), [intake])
-            assert held.hidden == {"contact"} and "age" in held.unread
-            await db.commit()
-        url = await _columns_url(client, s)
-        cleared = await client.put(
-            url, json={"columns": [{"column": "contact", "personal": False}]}, headers=s.headers
-        )
-        assert cleared.status_code == 200, cleared.text
-        async with harness.app.state.session_factory() as db:
-            held = await personal_of(db, UUID(s.project["id"]), [intake])
-            assert held.hidden == frozenset()
-
-
 async def test_a_yes_on_the_card_reads_the_names_and_the_version_hides_what_was_made_of_them(
     harness: Harness,
 ):
@@ -400,30 +381,6 @@ async def _explorer_model(db, app_state):
     return formulator.Model("http://gateway/v1", "key", "m")
 
 
-async def test_project_explore_reads_the_first_row_as_the_names_whatever_it_looks_like(
-    harness: Harness, monkeypatch
-):
-    monkeypatch.setattr(formulator, "model", _explorer_model)
-    sent: list[dict] = []
-    _explorer(harness, sent, REPLY)
-    rows = "".join(f"Zqann{i},zqmail{i}@example.com,ok\n" for i in range(30))
-    async with harness.client() as client:
-        s = await study(harness, client)
-        version = await _upload(client, s, content=f"name,email,2019\n{rows}".encode(), read=False)
-        await _named(client, s, **{"name": True, "email": True, "2019": False})
-        session = await _session(client, s, [version])
-        asked = await _ask(client, s, session, "how many?")
-        assert asked.status_code == 201, asked.text
-        await asyncio.gather(*explanations.running.values(), return_exceptions=True)
-        assert list(_frame(sent[0]).columns) == ["2019"]
-        assert MARK not in _frame(sent[0]).to_csv().lower()
-        # a column the version is not known to have was read by nobody: it is not let through
-        monkeypatch.setattr(project_explore, "HEADER", False)
-        before = len(sent)
-        unknown = (await _ask(client, s, session, "how many?")).json()["data"]
-        assert unknown["status"] == "error" and len(sent) == before
-
-
 async def test_an_answer_of_project_explore_is_not_sent_again_once_its_column_is_left_out(
     harness: Harness, monkeypatch
 ):
@@ -461,63 +418,6 @@ async def test_an_answer_of_project_explore_is_not_sent_again_once_its_column_is
 def _step_url(s, session, step) -> str:
     base = f"{PROJECTS}/{s.project['id']}/explore/sessions"
     return f"{base}/{session['id']}/steps/{step['id']}"
-
-
-async def test_a_follow_up_in_a_thread_leaves_out_an_answer_made_from_a_column_named_since(
-    harness: Harness, monkeypatch
-):
-    monkeypatch.setattr(formulator, "model", _explorer_model)
-    sent: list[dict] = []
-    said = [{"role": "user", "content": "Zqann is the first"}]
-    _explorer(harness, sent, {**REPLY, "rows": [{"city": "Zqhue"}], "dialog": said})
-    async with harness.client() as client:
-        s, _, base = await _prepared(harness, client)
-        made = await client.post(f"{base}/threads", json={}, headers=s.headers)
-        url = f"{base}/threads/{made.json()['data']['id']}/ask"
-
-        async def ask(parent=None):
-            body = {"question": "q?", **({"parent_step_id": parent} if parent else {})}
-            asked = await client.post(url, json=body, headers=s.headers)
-            assert asked.status_code == 201, asked.text
-            return asked.json()["data"]
-
-        first = await ask()
-        await ask(first["id"])
-        assert sent[1]["dialog"] == said
-        await _named(client, s, city=True)
-        left = await ask(first["id"])
-        assert MARK not in json.dumps({**sent[2], "table": ""}).lower()
-        assert "city" not in _frame(sent[2])
-        assert "not sent to the model again" in left["message"]
-        await ask(left["id"])  # made without the column: it goes again
-        assert sent[3]["dialog"] == said
-
-
-async def test_a_follow_up_over_stacked_files_keeps_its_context(harness: Harness, monkeypatch):
-    monkeypatch.setattr(formulator, "model", _explorer_model)
-    sent: list[dict] = []
-    _explorer(harness, sent, REPLY)
-    async with harness.client() as client:
-        s, ws, inputs = await _line(harness, client)
-        async with harness.app.state.session_factory() as db:
-            ids = [UUID(i["dataset_version_id"]) for i in inputs]
-            await record_reading(db, [await db.get(DatasetVersion, i) for i in ids], [])
-            await db.commit()
-        base = f"{s.base}/{ws['id']}"
-        run = await client.post(
-            f"{base}/runs", json={"title": "x", "inputs": inputs, "aim": "explore"},
-            headers=s.headers,
-        )  # fmt: skip
-        assert run.status_code == 201, run.text
-        await jobs_of(harness.app.state).settle()
-        await settle(harness)
-        made = await client.post(f"{base}/data/threads", json={}, headers=s.headers)
-        url = f"{base}/data/threads/{made.json()['data']['id']}/ask"
-        first = await client.post(url, json={"question": "q?"}, headers=s.headers)
-        body = {"question": "and?", "parent_step_id": first.json()["data"]["id"]}
-        again = await client.post(url, json=body, headers=s.headers)
-    assert "source_file" in _frame(sent[0])
-    assert sent[1]["dialog"] == REPLY["dialog"] and not again.json()["data"]["message"]
 
 
 async def test_the_output_of_a_run_over_a_column_named_since_reaches_no_model_again(

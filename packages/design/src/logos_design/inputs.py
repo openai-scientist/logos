@@ -224,7 +224,8 @@ class QuestionAsked(_Doc):
     """What the question stage handed on for this hypothesis, copied by code from its snapshot,
     never by whoever fills in the design fields: the plan is read against it before it is locked
     (``parts.received``). ``claim_kind``: the question's family; ``level``: ``exploratory`` when
-    the hypothesis was stated after looking; ``confirm_on``: the rows its answer is read on;
+    the hypothesis was stated after looking and no unseen row is left for it;
+    ``confirm_on``: the rows its answer is read on;
     ``direction``: which way it predicts (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``,
     ``< size``, ``> -size``); ``answered_when``:
     the question's criterion of done; ``confounders``: the causes of the question's causal sketch
@@ -491,6 +492,7 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
     h = doc.hypothesis(hid)
     assert h is not None
     sealed = doc.data.sealed is not None and doc.data.sealed.rows > 0 and not doc.data.sealed.opened
+    sealed = sealed or (h.asked is not None and h.asked.confirm_on == "unseen rows")
     level = doc.constraints.level_required or (
         "confirmation" if h.origin.kind != "exploration" or sealed else "exploration"
     )

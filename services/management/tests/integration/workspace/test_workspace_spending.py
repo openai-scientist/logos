@@ -131,7 +131,9 @@ async def alerts(harness: Harness, kind: str) -> int:
         return await db.scalar(select(func.count(Notification.id)).where(Notification.kind == kind))
 
 
-async def test_a_project_past_its_monthly_limit_gets_no_new_turn_and_an_alert(harness: Harness):
+async def test_a_frozen_account_or_a_project_past_its_monthly_limit_gets_no_new_turn_and_an_alert(
+    harness: Harness,
+):
     async with harness.client() as client:
         s = await study(
             harness,
@@ -141,45 +143,28 @@ async def test_a_project_past_its_monthly_limit_gets_no_new_turn_and_an_alert(ha
         await limit(harness, s.project["id"], s.session["user"]["id"], 1000)
         ws = await workspace(client, s)
         sess = await agent_session(client, s, ws["id"])
+        turns = f"{s.base}/{ws['id']}/sessions/{sess['id']}/turns"
+        async with harness.factory() as db:
+            account = BudgetAccount(
+                project_id=UUID(s.project["id"]), state="frozen", purged_credits=0, kept_credits=0
+            )
+            db.add(account)
+            await db.commit()
+            frozen = await client.post(turns, json={"text": "go"}, headers=s.headers)
+            await db.delete(account)
+            await db.commit()
+        assert frozen.status_code == 409, frozen.text
+        assert frozen.json()["error"]["code"] == "ACCOUNT_FROZEN"
+        assert not s.model.calls
         await turn(harness, client, s, ws["id"], sess["id"])
         assert await alerts(harness, "budget_exceeded") == 1
 
-        refused = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{sess['id']}/turns",
-            json={"text": "again"},
-            headers=s.headers,
-        )
+        refused = await client.post(turns, json={"text": "again"}, headers=s.headers)
 
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"]["code"] == "PROJECT_BUDGET_EXCEEDED"
     kinds = [r.kind for r in await records(harness, ws["id"])]
     assert kinds.count("turn.started") == 1  # the refused turn never began
-
-
-async def test_a_frozen_budget_account_gets_no_new_turn(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client, steps=[[assistant_message("hi")]])
-        ws = await workspace(client, s)
-        sess = await agent_session(client, s, ws["id"])
-        async with harness.factory() as db:
-            db.add(
-                BudgetAccount(
-                    project_id=UUID(s.project["id"]),
-                    state="frozen",
-                    purged_credits=0,
-                    kept_credits=0,
-                )
-            )
-            await db.commit()
-
-        refused = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{sess['id']}/turns",
-            json={"text": "go"},
-            headers=s.headers,
-        )
-
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["error"]["code"] == "ACCOUNT_FROZEN"
 
 
 async def test_a_card_decided_with_the_budget_spent_is_kept_and_its_turn_goes_on_later(

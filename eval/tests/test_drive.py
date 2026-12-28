@@ -169,7 +169,8 @@ def test_a_design_run_starts_from_the_standard_input_with_no_assistant_in_data(
 
     with platform("blank") as (url, said):
         run = asyncio.run(go(url, said))
-    assert run["ended"] == "person_stopped", run["why"]
+    # its assistant leaves a plan that cannot be submitted and asks nothing: not the person's stop
+    assert run["ended"] == "no_product", run["why"]
     assert set(run["used"]) == {"design"}  # its assistant starts by itself from the input
     assert [w["kind"] for w in run["workspaces"]] == ["data", "design"]
     products = json.loads((invented / "runs" / run["id"] / "products.json").read_text("utf-8"))
@@ -381,6 +382,32 @@ def test_a_question_corrected_while_design_works_is_sent_on_again_once():
     assert told == [
         (sent, "d"), (f"{sent}/link/decision", None), (f"{sent}/link/response", None),
     ]  # fmt: skip
+
+
+def test_the_person_may_say_what_is_wrong_in_a_plan_before_it_is_locked():
+    """support2 of 26 December was right because of such a sentence: the day-3 scores."""
+    told, offered = [], []
+
+    class Platform:
+        async def get(self, path):
+            if path.endswith("/designs"):
+                return [] if told else [{"id": "d1"}]
+            return {"id": "d1", "submit_blockers": []}
+
+    run = drive.Run(Platform(), None, None, 1.0, project="p")
+
+    async def say(space, text):
+        told.append(text)
+
+    async def until(space, look, act):
+        _, options = await look()
+        offered.extend(o["do"] for o in options)
+        await act({"do": "say", "text": "Hold the day-3 scores equal too."})
+
+    run.say, run.until = say, until
+    asyncio.run(run.design(drive.Space("d", "design", "/d")))
+    assert told == ["Hold the day-3 scores equal too."]
+    assert offered == ["limit", "state", "submit", "say"]
 
 
 def test_the_person_is_not_given_the_turn_while_another_workspace_works():

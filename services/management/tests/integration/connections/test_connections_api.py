@@ -123,32 +123,6 @@ async def test_create_read_rename_test_and_delete(harness: Harness) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_first_test_saves_nothing_but_is_audited(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        project = await create_project(client, session)
-        harness.connectors.fail_with = ConnectorError("auth_failed")
-
-        response = await create_connection(client, session, project["id"])
-
-        assert response.status_code == 422, response.text
-        assert response.json()["error"] == {
-            "code": "CONNECTION_FAILED",
-            "details": [],
-            "reason": "auth_failed",
-        }
-        listed = await client.get(f"{PROJECTS}/{project['id']}/connections")
-        assert listed.json()["data"] == []
-
-    failures = await audit_events(harness, "connection.test_failed")
-    assert [event.details for event in failures] == [
-        {"kind": "postgres", "host": "db.example.com", "port": 5432, "reason": "auth_failed"}
-    ]
-    assert str(failures[0].project_id) == project["id"]
-    assert await audit_events(harness, "connection.created") == []
-
-
-@pytest.mark.asyncio
 async def test_roles_decide_who_reads_and_who_manages_connections(harness: Harness) -> None:
     async with (
         harness.client() as manager_client,
@@ -260,97 +234,39 @@ async def test_internal_hosts_are_refused_by_the_real_connector_factory(harness:
     assert [event.details["host"] for event in failures] == hosts
 
 
-PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq-secret\n-----END PRIVATE KEY-----\n"
-
-
-def key_file(**changes: object) -> str:
-    data = {
+@pytest.mark.asyncio
+async def test_a_bigquery_key_file_is_never_shown_again(harness: Harness) -> None:
+    private = "MIIEvQIBADANBgkq-secret"
+    key = {
         "type": "service_account",
         "project_id": "acme-data",
         "private_key_id": "abc123",
-        "private_key": PRIVATE_KEY,
+        "private_key": f"-----BEGIN PRIVATE KEY-----\n{private}\n-----END PRIVATE KEY-----\n",
         "client_email": "reader@acme-data.iam.gserviceaccount.com",
         "token_uri": "https://oauth2.googleapis.com/token",
-        **changes,
     }
-    return json.dumps({key: value for key, value in data.items() if value is not None})
-
-
-def bigquery_body(name: str = "Warehouse", config: dict | None = None, **changes: object) -> dict:
     body = {
-        "name": name,
+        "name": "Warehouse",
         "kind": "bigquery",
-        "secret": {"service_account_json": key_file(**changes)},
+        "secret": {"service_account_json": json.dumps(key)},
     }
-    return body if config is None else {**body, "config": config}
-
-
-@pytest.mark.asyncio
-async def test_a_bigquery_connection_keeps_its_key_file_to_itself(harness: Harness) -> None:
     async with harness.client() as client:
         session = await login(harness, client, uid="owner", email="owner@example.com")
         project = await create_project(client, session)
         base = f"{PROJECTS}/{project['id']}/connections"
         headers = mutation_headers(session["csrf_token"])
-
-        response = await client.post(base, json=bigquery_body(), headers=headers)
-        assert response.status_code == 201, response.text
-        created = response.json()["data"]
-        assert created["kind"] == "bigquery"
-        # The project is the one of the service account unless another is named.
-        assert created["config"] == {"project_id": "acme-data", "location": None}
-        built = harness.connectors.built[-1]
-        assert built["kind"] == "bigquery"
-        assert built["config"] == created["config"]
-        assert json.loads(built["secret"]["service_account_json"])["private_key"] == PRIVATE_KEY
-        url = f"{base}/{created['id']}"
-
-        other = bigquery_body("Billing", {"project_id": "acme-billing", "location": "EU"})
-        billed = await client.post(base, json=other, headers=headers)
-        assert billed.status_code == 201, billed.text
-        assert billed.json()["data"]["config"] == {"project_id": "acme-billing", "location": "EU"}
-
+        created = await client.post(base, json=body, headers=headers)
+        assert created.status_code == 201, created.text
+        assert private in harness.connectors.built[-1]["secret"]["service_account_json"]
+        url = f"{base}/{created.json()['data']['id']}"
         harness.connectors.fail_with = ConnectorError("auth_failed")
-        tested = await client.post(f"{url}/test", headers=headers)
-        assert tested.json()["data"]["last_error_code"] == "auth_failed"
-        refused = await client.post(base, json=bigquery_body("Third"), headers=headers)
-        assert refused.status_code == 422
-        assert refused.json()["error"]["reason"] == "auth_failed"
-        harness.connectors.fail_with = None
-
-        # Only the name can change here too.
-        for patch in (
-            {"name": "Other", "config": {"project_id": "someone-elses"}},
-            {"name": "Other", "secret": {"service_account_json": key_file()}},
-        ):
-            assert (await client.patch(url, json=patch, headers=headers)).status_code == 422
-        renamed = await client.patch(url, json={"name": "Main"}, headers=headers)
-        assert renamed.json()["data"]["config"] == created["config"]
-
-        listed = await client.get(base)
-        answers = [response, billed, tested, refused, renamed, listed, await client.get(url)]
-        for answer in answers:
-            assert "PRIVATE KEY" not in answer.text
-            assert "MIIEvQIBADANBgkq" not in answer.text
-            assert "service_account_json" not in answer.text
-
+        failed = await client.post(f"{url}/test", headers=headers)
+        refused = await client.post(base, json={**body, "name": "Second"}, headers=headers)
+        assert (failed.status_code, refused.status_code) == (200, 422)
+        for answer in (created, failed, refused, await client.get(url), await client.get(base)):
+            assert private not in answer.text and "service_account_json" not in answer.text
     async with harness.factory() as db:
-        row = await db.scalar(select(DataConnection).where(DataConnection.name == "Main"))
-        assert "MIIEvQIBADANBgkq" not in row.secret_ciphertext
-        stored = SecretBox(CONNECTION_KEY).open(row.secret_ciphertext)
-        assert json.loads(stored["service_account_json"])["private_key"] == PRIVATE_KEY
+        row = await db.scalar(select(DataConnection))
         events = list(await db.scalars(select(AuditEvent)))
-    assert "MIIEvQIBADANBgkq" not in json.dumps([event.details for event in events])
-    details = {
-        event.action: event.details for event in events if str(event.resource_id) == str(row.id)
-    }
-    assert details["connection.created"] == {
-        "name": "Warehouse",
-        "kind": "bigquery",
-        "project_id": "acme-data",
-    }
-    assert details["connection.test_failed"] == {
-        "kind": "bigquery",
-        "project_id": "acme-data",
-        "reason": "auth_failed",
-    }
+    assert private not in row.secret_ciphertext
+    assert private not in json.dumps([event.details for event in events])

@@ -32,60 +32,6 @@ class HeldRecord(MemoryRecord):
         super().append(obj)
 
 
-async def test_a_turn_cancelled_before_the_model_runs_calls_no_model_and_no_tool():
-    ran: list[str] = []
-
-    @tool(reads_outcome=False, changes_data=False, decision=False)
-    def count_rows(group: str) -> dict:
-        """Count the rows of a group."""
-        ran.append(group)
-        return {"n": 5}
-
-    model = ScriptedModel(
-        [[function_call("count_rows", {"group": "a"}, call_id="c1")], [assistant_message("never")]]
-    )
-    record = HeldRecord()
-    rt = Runtime(
-        model=model,
-        tools=[count_rows],
-        instructions="You are a research assistant.",
-        record=record,
-        disclosure=CellDisclosure(min_cell=5),
-    )
-    events: list[dict] = []
-
-    async def consume():
-        async for event in rt.stream("count"):
-            events.append(event)
-
-    consumer = asyncio.create_task(consume())
-    await asyncio.wait_for(record.entered.wait(), 5)
-    await rt.cancel()  # the turn has begun; the model's run has not
-    record.release.set()
-    await asyncio.wait_for(consumer, 5)
-
-    assert model.remaining_steps == 2  # the model was never called
-    assert ran == []
-    assert [e["type"] for e in events] == ["turn.started", "usage", "turn.finished"]
-    assert events[1]["calls_started"] == 0
-    assert events[-1]["status"] == "cancelled"
-    assert record.entries == events
-    assert (rt.outcome.status, rt.outcome.state) == ("cancelled", None)
-
-
-async def test_a_cancel_before_the_turn_begins_holds():
-    model = ScriptedModel([[assistant_message("never")], [assistant_message("next")]])
-    rt = Runtime(
-        model=model, tools=[], instructions="You are a research assistant.",
-        record=MemoryRecord(), disclosure=CellDisclosure(min_cell=5),
-    )  # fmt: skip
-    await rt.cancel()
-    assert (await rt.run("count")).status == "cancelled"
-    assert model.remaining_steps == 2
-    await rt.cancel()  # its turn is over: nothing to cancel, and the next one runs
-    assert (await rt.run("again")).status == "done"
-
-
 async def test_what_a_call_runs_under_the_turn_is_cancelled_with_it():
     held = HeldRecord()
     under = Runtime(

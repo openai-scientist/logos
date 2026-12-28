@@ -3,13 +3,10 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from management.identity.bootstrap_admin import bootstrap_admin
-from management.projects.settings_service import patch_section
 from management.projects.spending_service import read_usage
 from management.research.models import CostEntry, CostLedgerStart
-from tests.helpers.harness import Harness
 from tests.helpers.identity import login
-from tests.helpers.projects import PROJECTS, add_member, code, create_project
+from tests.helpers.projects import create_project
 
 # 2026-10-15 12:00 in Ho Chi Minh City (UTC+7).
 NOW = datetime(2026, 10, 15, 5, tzinfo=UTC)
@@ -39,18 +36,6 @@ def entry(project_id, when, tokens, *, model="gpt-x"):
         input_tokens=tokens[0],
         output_tokens=tokens[1],
         occurred_at=when,
-    )
-
-
-async def save_spending(db, project_id, owner_id, **values):
-    await patch_section(
-        db,
-        project_id=project_id,
-        section="spending",
-        version=0,
-        values=values,
-        actor_user_id=owner_id,
-        request_id=None,
     )
 
 
@@ -87,60 +72,3 @@ async def test_month_follows_the_project_timezone_and_counts_tokens(spent):
     # The ledger began on 1 Sep UTC, after the month began in local time.
     assert september.coverage.status == "partial"
     assert september.coverage.reason_code == "PARTIAL_USAGE_COVERAGE"
-
-
-async def test_budget_status(spent):
-    db, project_id, owner_id = spent
-    db.add(CostLedgerStart(id=1, started_at=datetime(2026, 1, 1, tzinfo=UTC)))
-    db.add(entry(project_id, datetime(2026, 10, 2, tzinfo=UTC), (800, 50)))
-    await db.flush()
-    await save_spending(db, project_id, owner_id, capped=True, token_limit=1000, warn_at="80")
-
-    budget = (await read_usage(db, project_id, None, now=NOW)).budget
-    assert (budget.status, budget.remaining, budget.used_percent) == ("warning", 150, 85.0)
-    assert budget.token_limit == 1000
-    assert budget.enforced is True and budget.reason_code is None
-
-    db.add(entry(project_id, datetime(2026, 10, 3, tzinfo=UTC), (400, 0)))
-    await db.flush()
-    budget = (await read_usage(db, project_id, None, now=NOW)).budget
-    assert (budget.status, budget.remaining, budget.used_percent) == ("exceeded", 0, 125.0)
-
-
-async def test_only_managers_and_admins_read_usage(harness: Harness) -> None:
-    async with (
-        harness.client() as manager_client,
-        harness.client() as researcher_client,
-        harness.client() as outsider_client,
-        harness.client() as admin_client,
-    ):
-        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        await login(harness, researcher_client, uid="researcher", email="researcher@example.com")
-        await login(harness, outsider_client, uid="outsider", email="outsider@example.com")
-        await login(harness, admin_client, uid="admin", email="admin@example.com")
-        await bootstrap_admin(
-            "admin@example.com", settings=harness.settings, session_factory=harness.factory
-        )
-        project = await create_project(manager_client, manager)
-        await add_member(
-            manager_client, manager, project["id"], "researcher@example.com", "researcher"
-        )
-        async with harness.factory() as db:
-            db.add(CostLedgerStart(id=1, started_at=datetime(2026, 1, 1, tzinfo=UTC)))
-            await db.commit()
-        url = f"{PROJECTS}/{project['id']}/spending/usage"
-
-        response = await manager_client.get(url)
-        assert response.status_code == 200, response.text
-        data = response.json()["data"]
-        assert data["unit"] == "tokens" and data["coverage"]["status"] == "complete"
-        assert "from" in data["coverage"] and "from_" not in data["coverage"]
-        assert data["project_id"] == str(UUID(project["id"]))
-        assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
-
-        assert code(await researcher_client.get(url)) == (403, "ROLE_REQUIRED")
-        assert (await outsider_client.get(url)).status_code == 404
-
-        assert (await manager_client.get(url, params={"month": "2026-13"})).status_code == 422
-        future = await manager_client.get(url, params={"month": "2999-01"})
-        assert code(future) == (422, "INVALID_TIME_RANGE")

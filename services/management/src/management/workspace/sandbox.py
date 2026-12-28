@@ -69,6 +69,8 @@ LIMITS: dict[str, Any] = {
     "memswap_limit": "4g",
     "nano_cpus": 2_000_000_000,
     "pids_limit": 256,
+    # its first process sleeps and ignores a polite stop: without this every close waits for it
+    "stop_signal": "SIGKILL",
 }
 
 

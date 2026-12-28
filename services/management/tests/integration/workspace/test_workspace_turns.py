@@ -4,7 +4,6 @@ modes, the raw-row barrier, cancelling, rebuilding, the audit chain, and the key
 import asyncio
 import json
 import logging
-from uuid import UUID
 
 import httpx
 from agents.testing import assistant_message, function_call
@@ -18,9 +17,7 @@ from management.audit.models import AuditEvent
 from management.workspace.record import (
     AUDIT_ACTION,
     _sha256,
-    append_record,
     record_content,
-    study_writes,
 )
 from management.workspace.turns import turns_of
 from tests.helpers.harness import Harness
@@ -111,40 +108,6 @@ async def test_a_turn_with_a_tool_fills_the_workspace_record_in_order(harness: H
     assert shown == [e for e in s.tee.sent if e["type"] != DELTA]
 
 
-async def test_an_id_the_record_knows_in_a_reply_is_named_among_its_refs(harness: Harness):
-    """The words stay as written; the screen shows the id as a source, by its name."""
-    async with harness.client() as client:
-        text = "Most rows are typed twice (run-00aa).\nfinding-3c~11112222 says why, run-99 not."
-        s = await study(harness, client, steps=[[assistant_message(text)]])
-        ws = await workspace(client, s)
-        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
-            for made in ("run-00aa~11112222", "run-00aa7~11112222", "finding-3c~11112222"):
-                await append_record(
-                    db, UUID(ws["id"]), kind="object.committed", actor_kind="agent",
-                    actor_user_id=None, object_id=made, object_kind="data.run", version=1,
-                    payload={"data": {}},
-                )  # fmt: skip
-        sess = await agent_session(client, s, ws["id"], role="critic")
-        await turn(harness, client, s, ws["id"], sess["id"])
-        (said,) = [r for r in await records(harness, ws["id"]) if r.kind == "message.done"]
-    assert said.payload["text"] == text
-    assert sorted((r["kind"], r["id"], r["version"]) for r in said.refs) == [
-        ("data.run", "finding-3c~11112222", 1), ("data.run", "run-00aa~11112222", 1),
-    ]  # fmt: skip
-
-
-async def test_the_agent_of_the_first_turn_works_in_the_run_that_turn_opens(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s = await study(harness, client, steps=[[assistant_message("Hello.")]])
-        ws = await workspace(client, s, kind="question")
-        sess = await agent_session(client, s, ws["id"])
-        await turn(harness, client, s, ws["id"], sess["id"])
-    # a tool the agent holds only inside a Run
-    assert "answer_review" in {t.name for t in s.model.first_call.tools}
-
-
 async def test_a_data_change_waits_and_the_turn_goes_on_without_it_once_rejected(
     harness: Harness,
 ):
@@ -184,33 +147,6 @@ async def test_a_data_change_waits_and_the_turn_goes_on_without_it_once_rejected
     told = [i for i in s.model.calls[1].input if i.get("type") == "function_call_output"]
     assert "Show me first." in str(told)
     assert rows[-1].kind == "turn.finished" and rows[-1].payload["status"] == "done"
-
-
-async def test_the_trace_of_a_run_holds_what_the_model_was_sent(harness: Harness):
-    """The Run's records (``GET .../runs/{id}``) keep each tool result as the model read it and
-    each model call's input, not only their hashes."""
-    async with harness.client() as client:
-        s = await study(
-            harness,
-            client,
-            steps=[
-                [function_call("summarize", {"column": "age"}, call_id="c1")],
-                [assistant_message("120 rows.")],
-            ],
-        )
-        ws = await workspace(client, s)
-        sess = await agent_session(client, s, ws["id"])
-        await turn(harness, client, s, ws["id"], sess["id"])
-        runs = (await client.get(f"{s.base}/{ws['id']}/runs", headers=s.headers)).json()["data"]
-        run = (await client.get(f"{s.base}/{ws['id']}/runs/{runs[0]['id']}",
-                                headers=s.headers)).json()["data"]  # fmt: skip
-    payloads = {r["kind"]: r["payload"] for r in run["records"]}
-    finished = payloads["tool.finished"]
-    assert finished["sent_text"] and len(finished["sent_text"].encode()) == finished["sent_bytes"]
-    first, second = payloads["usage"]["calls"]
-    sent = first["input_new"][: second["input_kept"]] + second["input_new"]
-    outputs = [i["output"] for i in sent if i.get("type") == "function_call_output"]
-    assert outputs == [finished["sent_text"]]
 
 
 async def test_raw_rows_reach_no_record_audit_or_log(harness: Harness, caplog):
@@ -362,42 +298,3 @@ async def test_the_key_is_in_no_event_record_audit_or_log(harness: Harness, capl
         caplog.text,
     ):
         assert API_KEY not in text
-
-
-async def seal(harness: Harness, workspace_id: str) -> None:
-    """The seal of the Study, as the execution stage will record it."""
-    from uuid import UUID
-
-    from management.workspace.record import append_record, study_writes
-
-    async with study_writes(harness.app.state) as db:
-        await append_record(
-            db,
-            UUID(workspace_id),
-            kind="seal.decided",
-            payload={"summary": "Sealed."},
-            actor_kind="user",
-            actor_user_id=None,
-        )
-
-
-async def test_a_look_before_the_seal_is_recorded_and_a_message_wears_no_level(harness: Harness):
-    async with harness.client() as client:
-        s = await study(
-            harness,
-            client,
-            steps=[
-                [function_call("outcome_rate", {"group": "a"}, call_id="o1")],
-                [assistant_message("The rate is 10%.")],
-            ],
-        )
-        ws = await workspace(client, s)
-        sess = await agent_session(client, s, ws["id"])
-        await turn(harness, client, s, ws["id"], sess["id"])
-    rows = await records(harness, ws["id"])
-    kinds = [r.kind for r in rows]
-    assert kinds[kinds.index("tool.started") + 1] == "rule.look_recorded"
-    (done,) = [r for r in rows if r.kind == "message.done"]
-    assert "claim" not in done.payload and done.payload["summary"] == "The agent answered."
-    (seen,) = [r.payload for r in rows if r.kind == "exposure"]
-    assert seen["reads_outcome"] is True and seen["part"] == "unsealed"

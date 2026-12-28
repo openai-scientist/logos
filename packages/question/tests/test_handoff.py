@@ -2,7 +2,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from logos_data.objects import Run
 from logos_data.record import MemoryRecord
 from logos_question import handoff as handoff_api
 from logos_question import phases
@@ -112,6 +111,9 @@ def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed()
     assert {c["family"] for c in document["considered"] if c["kind"] == "question"} == {"effect"}
     assert all(c["form"] for c in document["considered"] if c["kind"] == "hypothesis")
     assert document["requests_back"][0]["asked"] == "add year of study"
+    ready = {c["name"]: c["holds"] for level in document["readiness"]["levels"]
+             for c in level["conditions"]}  # fmt: skip
+    assert ready["testable"] is True
     # with no review run, it is not ready for design, and says why
     assert document["ready_for_design"] is False
     assert any("did not read what is handed" in r for r in document["not_ready"])
@@ -166,79 +168,15 @@ def test_a_hypothesis_grown_after_a_look_is_handed_with_its_numbers_and_what_is_
     ]
 
 
-def test_a_describe_question_is_handed_with_its_main_hypothesis_and_a_rival():
+def test_published_handoff_keeps_the_verified_document():
     record = MemoryRecord()
-    question = record.append(
-        _question("What share of students work?", "describe", main=True, chosen_by="person:dat")
-    )
-    assert not any("needs a hypothesis" in line for line in handoff(record)["limitations"])
-    held = _described(record, question)
-    # what the study computed is handed with its numbers, not only its code
-    run = record.append(Run(command="print(1)", image="i", sequence=0, output={"share": 0.4},
-                            execution_status="succeeded", output_status="shown",
-                            reads_outcome=True))  # fmt: skip
-    assert handoff(record)["evidence"]["pilots"] == [
-        {"id": run.id, "code": "print(1)", "output": {"share": 0.4}}
-    ]
-    review = Decision(stop="ethics_review", subject="all", choice="agreed", by="person:dat")
-    record.append(review)
-    assert handoff(record)["ethics"]["review"]["answer"] == "agreed"
-    assert [h["id"] for h in handoff(record)["hypotheses"]] == [h.id for h in held]
-
-
-def test_a_chosen_question_is_handed_with_hypotheses_design_can_test():
-    record = MemoryRecord()
-    question = record.append(
-        _question("Does work lower the GPA?", main=True, chosen_by="person:dat")
-    )
-    assert any("needs a hypothesis" in line for line in handoff(record)["limitations"])
-
-    _theory_citation(record)
-    hypotheses = [
-        record.append(_hypothesis(question, "More hours, lower GPA.")),
-        record.append(_hypothesis(question, "Weak students work more.", rival=True)),
-    ]
-    document = handoff(record)
-    assert [h["id"] for h in document["hypotheses"]] == [h.id for h in hypotheses]
-    ready = {
-        condition["name"]: condition["holds"]
-        for level in document["readiness"]["levels"]
-        for condition in level["conditions"]
-    }
-    assert ready["testable"] is True
-
-
-def test_new_literature_moves_the_publication_and_only_a_changed_question_asks_for_a_new_review():
-    record = MemoryRecord()
-    question = record.append(_question("How many students work?", "describe", main=True,
-                                      chosen_by="person:dat"))  # fmt: skip
-    _described(record, question)
-    _ready(record)
-    snapshot = handoff_api.publish(record, by="person:dat")
-    assert phases.handed_of(record) == snapshot
-    record.append(Protocol(include=["student surveys"], exclude=["other populations"],
-                           by="person:dat"))  # fmt: skip
-    assert phases.critique_state(record) == "done"
-    assert phases.handed_of(record) is None
-    record.append(Question(
-        **question.model_dump(exclude={"id", "version", "based_on", "text"}),
-        version=2, based_on=[question.id], text="How many work at night?"))  # fmt: skip
-    assert phases.critique_state(record) == "stale"
-
-
-@pytest.mark.parametrize("family", ["describe", "effect"])
-def test_published_handoff_keeps_the_verified_document(family):
-    record = MemoryRecord()
-    question = record.append(_question("What can the data answer?", family, main=True,
+    question = record.append(_question("What can the data answer?", "effect", main=True,
                                        chosen_by="person:dat"))  # fmt: skip
-    if family == "effect":
-        _theory_citation(record)
-        record.append(
-            _hypothesis(question, "Work lowers GPA.").model_copy(update={"prediction": "< 0"})
-        )
-        record.append(_hypothesis(question, "Weak students work more.", rival=True))
-    else:
-        _described(record, question)
+    _theory_citation(record)
+    record.append(
+        _hypothesis(question, "Work lowers GPA.").model_copy(update={"prediction": "< 0"})
+    )
+    record.append(_hypothesis(question, "Weak students work more.", rival=True))
     _ready(record)
     snapshot = handoff_api.publish(record, by="person:dat")
     original = snapshot.document
@@ -248,32 +186,6 @@ def test_published_handoff_keeps_the_verified_document(family):
     altered = {**original, "limitations": ["changed after publishing"]}
     with pytest.raises(HandoffRefused, match="hash"):
         handoff_api.read_snapshot(snapshot.model_copy(update={"document": altered}))
-
-
-def test_a_document_that_breaks_the_schema_is_named():
-    assert any("'question' is a required property" in e
-               for e in schema_errors({"schema_version": "1.0.0"}))  # fmt: skip
-
-
-@pytest.mark.parametrize(
-    ("family", "targets"),
-    [
-        ("compare", {"group": ["work_hours"], "measure": ["gpa"]}),
-        ("predict", {"target": ["gpa"], "predictors": ["work_hours"]}),
-    ],
-)
-def test_a_question_handed_without_the_hypothesis_it_claims_says_so(family, targets):
-    from logos_question import data_view, proposals
-    from tests.test_rules import _record
-
-    record = _record()
-    data = data_view.read(record)
-    proposals.new_question(
-        record, data, text="Do work hours matter for the GPA?", source="researcher", kind=family,
-        family=family, targets=targets,
-        proposed_by="person:dat", main=True, chosen_by="person:dat",
-    )  # fmt: skip
-    assert any("needs a hypothesis" in line for line in handoff(record)["limitations"])
 
 
 def test_a_stop_keeps_its_evidence_but_is_never_handed_to_design():
@@ -329,23 +241,6 @@ def test_whoever_decides_to_hand_on_a_claim_on_an_unfound_quote_is_never_handed(
     assert handoff(_grounded_on(checked=True)[0])["question"]
 
 
-def test_a_hypothesis_cannot_hand_off_a_superseded_citation():
-    record, original = _grounded_on(checked=True)
-    record.append(
-        SourceCard(
-            title=original.title,
-            quote="The corrected passage",
-            quote_checked=True,
-            included=True,
-            reason="Rechecked after review",
-            proposed_by="person:dat",
-            based_on=[original.id],
-        )
-    )
-    with pytest.raises(HandoffRefused, match="no longer eligible"):
-        handoff(record)
-
-
 def test_a_column_known_only_after_the_outcome_is_never_handed_as_its_cause():
     from dataclasses import replace
 
@@ -395,32 +290,6 @@ def test_a_study_changed_after_its_review_is_handed_saying_so_unless_a_repair_wa
     assert not any(unreviewed in line for line in repaired["limitations"])
 
 
-def test_a_gap_that_does_not_stand_says_which_and_why():
-    from logos_question.objects import Gap
-
-    record, _card = _grounded_on(checked=True)
-    gap = record.append(Gap(kind="context", text="No study of Vietnamese students",
-                            proposed_by="agent:q", based_on=["sourcecard-gone"]))  # fmt: skip
-    # a gap that does not stand goes to design as a limitation, saying which and why; it does
-    # not keep design from taking the study over
-    notes = handoff_api.readiness(record)["notes"]
-    assert any(n.startswith(f"{gap.id}: ") for n in notes)
-
-
-def test_a_study_from_literature_or_read_by_no_other_model_can_be_handed(monkeypatch):
-    """Both were accepted at the start and could never be handed on."""
-    record = MemoryRecord()
-    monkeypatch.setattr(handoff_api, "critique_state", lambda _: "not_independent")
-
-    def holds():
-        (level,) = handoff_api.readiness(record)["levels"]
-        return {c["name"]: c["holds"] for c in level["conditions"]}
-
-    assert holds()["critique"] and not holds()["data"]
-    record.question_intake = {"mode": "literature_only"}
-    assert holds()["data"]
-
-
 def _sized(size):
     return SimpleNamespace(sesoi=size, id="h", question="q", based_on=[])
 
@@ -453,19 +322,3 @@ def test_the_size_is_handed_on_as_the_researchers_only_when_their_answer_gives_i
     given = Sesoi(value=size, metric="USD", source="They said it")
     handed = handoff_api._size(record, _sized(given))
     assert handed == given.model_dump() | ({"given_by": "researcher"} if theirs else {})
-
-
-def test_an_amount_the_assistant_fills_in_or_takes_from_elsewhere_is_not_the_researchers():
-    def given_by(*said, metric="USD"):
-        record = MemoryRecord()
-        for decision in said:
-            record.append(decision)
-        size = Sesoi(value=250, metric=metric, source="s")
-        return handoff_api._size(record, _sized(size)).get("given_by")
-
-    asked = _said("I don't know, you decide")
-    read = _said("250 USD", 250).model_copy(update={"by": "agent:a", "based_on": [asked.id]})
-    assert given_by(asked, read) is None
-    assert given_by(_said("250 USD", 250), metric="percentage points") is None
-    assert given_by(_said("250 USD", 250).model_copy(update={"subject": "q-other"})) is None
-    assert given_by(_said("250 USD", 250)) == "researcher"

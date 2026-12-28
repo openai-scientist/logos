@@ -731,8 +731,7 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
         out += [text, ""]
         for a in answers:
             if a.get("member") == member:
-                level = {"confirmation": " It is a confirmed result.",
-                         "exploration": " It is a lead."}.get(a["level"], "")  # fmt: skip
+                level = " It is a lead." if a["level"] == "exploration" else ""
                 out += [f"Beside these words, what the results say: {said[a["design"]]}{level}", ""]
         if wrong := (found.get("numbers_not_in_results") or {}).get(member):
             out += [f"Not found among this study's results: {', '.join(wrong)}. If it is meant "

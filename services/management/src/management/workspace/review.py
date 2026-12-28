@@ -124,14 +124,17 @@ def _rounds_used(events):
 
 
 async def _failures(db, workspace_id: UUID, events, work: str) -> int:
-    """How many attempts at ``work`` failed in a row since the person last wrote."""
+    """How many attempts at ``work`` failed in a row since the person last said something: in a
+    message, or in the answer to a question put to them."""
     wrote = await db.scalar(
         select(func.max(StudyRecord.seq)).where(
             StudyRecord.workspace_id == workspace_id,
-            StudyRecord.kind == "turn.started",
-            StudyRecord.payload["said"].as_string().is_not(None),
+            ((StudyRecord.kind == "turn.started")
+             & StudyRecord.payload["said"].as_string().is_not(None))
+            | ((StudyRecord.kind == "ask.resolved")
+               & StudyRecord.payload["answer"].as_string().is_not(None)),
         )
-    )
+    )  # fmt: skip
     since = [e for e in events if e.seq > (wrote or 0) and e.payload.get("work", "") == work]
     return failures(_ends(since))
 

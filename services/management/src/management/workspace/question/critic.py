@@ -983,8 +983,8 @@ async def answer(context, actor: Actor, workspace: Workspace, given, on: str) ->
                 "is a limit, with a reason naming the design"
             )
         phases.resolve(
-            record, objection=index, outcome=given.answer, why=given.reason, by=actor.label,
-            evidence=evidence,
+            record, objection=index, outcome=given.answer, why=given.reason,
+            by=f"agent:{actor.label.split(':')[0]}", evidence=evidence,
         )  # fmt: skip
         await store.flush(db, workspace, record, actor)
     return {}

@@ -74,6 +74,7 @@ dir = "packages/contract"
 
 [projects.logos-eval]
 dir = "eval"
+own_changes_only = true      # the benchmark is not the product: a product change does not wait for it
 
 [projects.logos-data]
 dir = "packages/data"

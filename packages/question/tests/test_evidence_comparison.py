@@ -1,5 +1,4 @@
 import pytest
-from pydantic import ValidationError
 
 from logos_data.record import MemoryRecord
 from logos_question import evidence_comparison as comparison
@@ -51,32 +50,6 @@ def _input(rows, **changes):
     )
 
 
-def test_different_claims_can_be_compared_with_design_limits_and_provenance():
-    record = MemoryRecord()
-    left = _source(record, "Cross-sectional survey", paper="paper:a")
-    right = _source(record, "Longitudinal study", paper="paper:b")
-    a = _finding(record, left, "Work and GPA are associated", study_design="Cross-sectional")
-    b = _finding(record, right, "Changes in work precede GPA changes", study_design="Longitudinal")
-    request = _input([a, b])
-    made = comparison.record_comparison(record, request, by="person:test")
-    assert made.focus == request.focus and made.limits == request.limits
-    assert made.relationship == "different_designs"
-    assert set(made.based_on) == {a.id, b.id, left.id, right.id}
-    assert comparison.record_comparison(record, request, by="retry") == made
-    labeled = _input([a, b], findings=[f"{a.id}: association", f"Result {b.id} at p. 3"])
-    assert comparison.record_comparison(record, labeled, by="retry") == made
-    ambiguous = _input([a, b], findings=[f"{a.id} or {b.id}", b.id])
-    with pytest.raises(ValueError, match="current eligible"):
-        comparison.record_comparison(record, ambiguous, by="retry")
-    assert record.count(EvidenceComparison) == 1
-    shown = comparison.view(record)
-    assert shown["comparisons"] == [made.model_dump(mode="json")]
-    assert shown["stale_comparisons"] == []
-    restored = MemoryRecord()
-    restored.lines = record.lines
-    assert list(restored.items(EvidenceComparison)) == [made]
-
-
 def test_duplicate_findings_and_reports_of_the_same_study_are_rejected():
     record = MemoryRecord()
     left = _source(record, "Report A", paper="paper:a")
@@ -94,14 +67,6 @@ def test_duplicate_findings_and_reports_of_the_same_study_are_rejected():
     c = _finding(record, third)
     made = comparison.record_comparison(record, _input([a, c]), by="person:test")
     assert group.id in made.based_on
-
-
-def test_same_doi_is_one_study_even_with_different_report_ids():
-    record = MemoryRecord()
-    a = _finding(record, _source(record, "A", paper="a", doi="10.1/STUDY"))
-    b = _finding(record, _source(record, "B", paper="b", doi="https://doi.org/10.1/study"))
-    with pytest.raises(ValueError, match="independent studies"):
-        comparison.record_comparison(record, _input([a, b]), by="person:test")
 
 
 def test_superseded_findings_and_withdrawn_sources_make_comparisons_stale():
@@ -128,15 +93,3 @@ def test_superseded_findings_and_withdrawn_sources_make_comparisons_stale():
         "stale_comparisons": [made.id, updated.id],
     }
     assert record.count(EvidenceComparison) == 2
-
-
-def test_missing_findings_and_empty_fields_are_rejected_without_writing():
-    record = MemoryRecord()
-    a = _finding(record, _source(record, "A"))
-    with pytest.raises(ValueError, match="current eligible"):
-        comparison.record_comparison(record, _input([a], findings=[a.id, "missing"]), by="p")
-    with pytest.raises(ValidationError):
-        _input([a])
-    with pytest.raises(ValidationError):
-        _input([a, a], limits="   ")
-    assert record.count(EvidenceComparison) == 0

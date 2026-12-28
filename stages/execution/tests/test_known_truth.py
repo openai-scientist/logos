@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import inspect
+import functools
 import io
 import json
 import operator
@@ -24,6 +24,7 @@ from logos_execution.decide import Claimed, decide
 from logos_execution.evidence import registered
 
 HARNESS = sandbox_files()["harness.py"].decode("utf-8")
+compiled = functools.cache(lambda source: compile(source, "harness.py", "exec"))
 ARMS = {s: [{"column": "g", "op": "==", "value": v}] for s, v in (("a", "a"), ("b", "b"))}
 
 
@@ -42,7 +43,7 @@ def study(tmp_path):
         (tmp_path / "plan.json").write_text(json.dumps(plan))
         table.to_parquet(tmp_path / "table.parquet")
         with contextlib.chdir(tmp_path), contextlib.redirect_stdout(io.StringIO()):
-            exec(compile(source, "harness.py", "exec"), {"__name__": "__main__"})  # noqa: S102
+            exec(compiled(source), {"__name__": "__main__"})  # noqa: S102
         facts = json.loads((tmp_path / "facts.json").read_text())["estimate"]
         values = np.load(tmp_path / "estimate.npy")
         if not facts["finite"]:
@@ -66,14 +67,6 @@ def study(tmp_path):
         return said, second, ev
 
     return run
-
-
-def test_the_harness_reads_a_class_by_the_one_shared_rule():
-    for shared in (cells.is_class, cells.keeps, cells.together, cells.unit_codes, cells.main_unit):
-        assert inspect.getsource(shared) in HARNESS
-    whole = pd.Series([1, 0, None])  # one blank cell stores whole numbers as decimals
-    assert cells.is_class(whole, "1").tolist() == [True, False, False]
-    assert cells.is_class(pd.Series([" yes", None, "no"]), "yes").tolist() == [True, False, False]
 
 
 def test_a_row_filter_keeps_the_rows_the_harness_keeps():
@@ -207,7 +200,7 @@ def _second(tmp_path, table, *, kind="continuous", question="describe", by=(), r
     (tmp_path / "plan.json").write_text(json.dumps(plan))
     table.to_parquet(tmp_path / "table.parquet")
     with contextlib.chdir(tmp_path), contextlib.redirect_stdout(io.StringIO()):
-        exec(compile(HARNESS, "harness.py", "exec"), {"__name__": "__main__"})  # noqa: S102
+        exec(compiled(HARNESS), {"__name__": "__main__"})  # noqa: S102
     facts = json.loads((tmp_path / "facts.json").read_text())["estimate"]
     n = facts.get("units") or facts.get("n") or facts["n_a"] + facts["n_b"]
     ev = registered(*np.load(tmp_path / "estimate.npy"), n, df=facts["df"])

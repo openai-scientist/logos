@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import dataclasses
+import inspect
 import io
 import json
 import os
@@ -60,10 +61,22 @@ else:
 def _sandboxes_of_this_run_are_removed():
     """A test that runs a real data sandbox (Docker on this machine) may end with its turn still
     holding it: when the session ends, every data sandbox this process made goes, found by the
-    labels it carries (here Docker is reached directly, not through the proxy)."""
-    yield
+    labels it carries (here Docker is reached directly, not through the proxy). A process that
+    created none does not ask Docker, which takes up to 20 s to answer: every turn makes a client
+    where Docker runs, few create a container."""
     from management.workspace import sandbox
 
+    made, create = [], sandbox._LimitedContainers.create
+
+    def counted(self, **kwargs):
+        made.append(1)  # before the call: one that fails halfway may leave its container
+        return create(self, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sandbox._LimitedContainers, "create", counted)
+        yield
+    if not made:
+        return
     try:
         import docker
 
@@ -106,7 +119,13 @@ def _few_null_tables():
     held, analyses.MINING = (
         analyses.MINING,
         analyses.MINING.model_copy(
-            update={"nulls": 5, "sample": 200, "component_nulls": 19, "resamples": 5}
+            update={
+                "nulls": 5,
+                "sample": 200,
+                "component_nulls": 19,
+                "resamples": 5,
+                "k_max": 3,
+            }  # fmt: skip
         ),
     )
     yield
@@ -160,6 +179,28 @@ def _light_outlier_models():
             "IsolationForest",
             lambda n_estimators, random_state: forest(n_estimators=10, random_state=random_state),
         )
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _share_tool_schemas():
+    """Read the schema of each tool once: every turn builds its agent, whose fifty tools each make
+    a pydantic model, about a second a turn on a busy machine. A tool is known by its code, its
+    signature and its words, so one that differs in any has a schema of its own."""
+    from logos_agent import runtime
+
+    read, known = runtime.function_schema, {}
+
+    def shared(fn, name_override=None):
+        if not inspect.isfunction(fn):
+            return read(fn, name_override=name_override)
+        key = (fn.__code__, name_override, str(inspect.signature(fn)), fn.__doc__)
+        if key not in known:
+            known[key] = read(fn, name_override=name_override)
+        return known[key]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(runtime, "function_schema", shared)
         yield
 
 

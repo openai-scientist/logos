@@ -5,6 +5,7 @@ decision waits for them only when it would make the plan answer another question
 chose."""
 
 import json
+from contextlib import suppress
 from dataclasses import replace
 
 from logos_agent import Refused, Result
@@ -56,6 +57,36 @@ def changed(design, values):
         if wrong := f.misfit():
             raise Refused(f"Invalid decision: {field}: {f.column}: {wrong}")
     return replace(design, decisions=made)
+
+
+#: a choice made for one outcome, which another outcome does not take over
+_OF_THE_OUTCOME = {"sesoi", "sesoi_basis", "sesoi_source", "missing_mechanism", "missing_reason"}
+
+
+def carried(design, values):
+    """``values`` on a plan whose question changed, with each choice they do not name as it was:
+    one card confirms all of them, and approving it emptied what the assistant had not repeated
+    (the person's 250 dollars and the groups they compare, 27 December). What the newer question
+    itself says stays, and a choice that no longer fits it is left open."""
+    opened, now = design.opened_again, design.decisions
+    if not opened or now is None:
+        return changed(design, values)
+    another = (opened.get("outcome") or {}).get("was") != now.outcome
+    was = {
+        f: x["was"] for f, x in opened.items()
+        if f in Decisions.model_fields and f not in values
+        and (f == "level" or getattr(now, f) in (None, [], {}, False))
+        and not (another and f in _OF_THE_OUTCOME)
+        and not (f in ("groups", "exposure") and (now.groups or now.exposure))
+    }  # fmt: skip
+    try:
+        return changed(design, {**was, **values})
+    except Refused:
+        after = changed(design, values)
+        for f, value in was.items():
+            with suppress(Refused):
+                after = changed(after, {f: value})
+        return after
 
 
 def _shape(field: str) -> str:
@@ -234,18 +265,22 @@ def declined_text(made: dict, opened: bool = False) -> str:
     kept = "; ".join(f"{c['what']}: {c['from']}" for c in made["changes"])
     return (
         f"The researcher declined this change: put back what they asked ({kept}). It is asked "
-        "again only after they bring it up themselves."
+        "again only after the question changes or they bring it up: where something new speaks "
+        "for it, ask them first with ask_researcher."
     )
 
 
 async def declined(db, workspace_id, made: dict) -> bool:
-    """Whether the researcher declined this very change and wrote nothing since."""
+    """Whether the researcher declined this very change and nothing reopened it since: a newer
+    question under the plan, or their own word. They answer cards and write no messages, so an
+    answer to a question is their word too: counting messages alone made a no last for ever."""
     rows = await db.execute(
         select(StudyRecord.kind, StudyRecord.payload)
         .where(
             StudyRecord.workspace_id == workspace_id,
             StudyRecord.kind.in_(("approval.requested", "approval.decided", "turn.started",
-                                  "user.message.delivered")),
+                                  "user.message.delivered", "ask.resolved",
+                                  "design.refreshed")),
         )
         .order_by(StudyRecord.seq)
     )  # fmt: skip
@@ -258,8 +293,9 @@ async def declined(db, workspace_id, made: dict) -> bool:
             if body.get("call_id") in asked:
                 no = body.get("decision") == "rejected"
         elif body.get("role") != "tutor" and (
-            kind == "user.message.delivered" or body.get("said")
-        ):  # the researcher wrote to the assistant
+            kind in ("user.message.delivered", "design.refreshed")
+            or body.get("said" if kind == "turn.started" else "answer")
+        ):
             no = False
     return no
 

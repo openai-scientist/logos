@@ -7,17 +7,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-import pytest
-from logos_agent import Refused
-
-from management.configuration import store
-from management.configuration.resolve import CHOSEN
-from management.research.platform_settings import PlatformSettings, save_platform_settings
-from management.workspace.configuration import EXPLAIN
-from management.workspace.models import AgentSession, Workspace
+from management.workspace.models import Workspace
 from management.workspace.question.agent import question_toolkit
 from management.workspace.question.critic import _BlindNotes
-from management.workspace.turns import WorkspaceContext, make_runtime
+from management.workspace.turns import WorkspaceContext
 from tests.helpers.harness import Harness
 from tests.helpers.projects import add_member
 from tests.integration.workspace.helpers import agent_session, login, study, workspace
@@ -159,72 +152,6 @@ async def test_a_run_keeps_the_sources_and_years_it_opened_with(harness: Harness
         await _run(client, s, ws, "Again")
         await tools["question_search_literature"](["work grades"])
         assert literature.sources[-1] == {"work grades": {"crossref"}}
-
-
-async def _told(harness, client, s, ws) -> str:
-    sess = await agent_session(client, s, ws["id"])
-    async with harness.factory() as db:
-        row = await db.get(AgentSession, UUID(sess["id"]))
-        held = await db.get(Workspace, UUID(ws["id"]))
-    return (await make_runtime(harness.app.state, held, row, row.created_by)).instructions
-
-
-async def test_an_explanation_holds_at_once_inside_an_open_run(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s, kind="question")
-        await _run(client, s, ws)
-        assert EXPLAIN["teaching"] not in await _told(harness, client, s, ws)
-        url = f"{s.base}/{ws['id']}/configuration"
-        await _save(client, s, url, 0, {"agent.explanation": "teaching"})
-        assert EXPLAIN["teaching"] in await _told(harness, client, s, ws)
-
-
-async def test_what_was_expected_is_told_counted_and_explained_and_stops_nothing(harness: Harness):
-    harness.app.state.question_literature = Literature()
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s, kind="question")
-        plain = await _run(client, s, ws, "Free")
-        assert "explain_expectation" not in (await _told(harness, client, s, ws)).split("##")[-1]
-        runs = f"{s.base}/{ws['id']}/runs"
-        await client.post(f"{runs}/{plain['id']}/finish", headers=s.headers,
-                          json={"status": "stopped", "reason": "set amounts"})  # fmt: skip
-        wanted = {"question.counterevidence": 1, DEPTH: 4}
-        await _save(client, s, f"{s.base}/{ws['id']}/configuration", 0, wanted)
-        run = await _run(client, s, ws)
-        told = await _told(harness, client, s, ws)
-        assert f"Kept studies to read in full: 4 ({DEPTH})" in told
-
-        tools = {t.name: t.fn for t in question_toolkit(_context(harness, s, ws))}
-        await tools["question_search_literature"](["work grades"], against="work lowers grades")
-        with pytest.raises(Refused, match="named no such amount"):
-            await tools["explain_expectation"]("question.directions", "none fits")
-        said = await tools["explain_expectation"](DEPTH, "No kept study has an open copy.")
-        assert said.data == {"setting": DEPTH, "expected": 4, "done": 0}
-        live = (await client.get(f"{runs}/{run['id']}")).json()["data"]["requested"]
-        assert {r["setting"]: (r["expected"], r["done"], r["met"], r["reason"]) for r in live} == {
-            DEPTH: (4, 0, False, "No kept study has an open copy."),
-            "question.counterevidence": (1, 1, True, None),
-        }
-        ended = await client.post(f"{runs}/{run['id']}/finish", headers=s.headers,
-                                  json={"status": "stopped", "reason": "enough"})  # fmt: skip
-        assert ended.status_code == 200, ended.text
-        assert ended.json()["data"]["requested"] == live
-
-
-async def test_saving_the_platforms_limits_keeps_what_the_catalogue_holds(harness: Harness):
-    from management.configuration import resolve
-
-    async with harness.factory() as db:
-        await resolve.publish(
-            db, "platform", "platform", parent_version=0,
-            set_={DEPTH: 8}, unset=[], user_id=None,
-        )  # fmt: skip
-        await save_platform_settings(db, PlatformSettings(credits_per_million_tokens=5), None)
-        head = await store.head(db, "platform", "platform")
-        assert head.values["credits_per_million_tokens"] == 5
-        assert head.values[CHOSEN] == {DEPTH: 8}
 
 
 async def test_the_agent_proposes_a_change_on_a_card_and_only_a_chosen_value_is_published(

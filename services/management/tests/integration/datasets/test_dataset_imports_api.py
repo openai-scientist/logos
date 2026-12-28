@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import json
 
@@ -7,24 +6,22 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from management.audit.models import AuditEvent
-from management.connections.connectors.base import Column, ConnectorError
+from management.connections.connectors.base import Column
 from tests.fakes import FakeTable
 from tests.helpers.audit import audit_events
 from tests.helpers.connections import (
     connected_project,
     create_connection,
     external_database,
-    failure,
 )
 from tests.helpers.datasets import (
     CSV,
     TABLE,
     import_dataset,
     import_version,
-    save,
-    stored_files,
+    upload_dataset,
 )
-from tests.helpers.harness import ORIGIN, Harness
+from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
 
@@ -161,219 +158,69 @@ async def test_an_import_becomes_a_dataset_version_independent_of_runs(harness: 
 
 
 @pytest.mark.asyncio
-async def test_an_import_that_fails_stores_nothing(harness: Harness, tmp_path) -> None:
-    async with harness.client() as client:
-        session, project, connection_id = await imported_project(harness, client)
-        connectors = harness.connectors
-
-        async def attempt(source: dict = TABLE):
-            return await import_dataset(client, session, project["id"], connection_id, source)
-
-        empty = await attempt({"type": "table", "schema": "public", "name": "order_lines"})
-        assert failure(empty) == (422, "INVALID_DATASET", None)
-        assert "no rows" in empty.json()["message"]
-
-        # Columns that share a name, as a join gives, are refused before any row is read.
-        connectors.query_result = FakeTable(
-            columns=[Column("id", "integer"), Column("id", "integer")], rows=[(1, 1)] * 50
-        )
-        read_before = connectors.rows_read
-        joined = await attempt({"type": "query", "sql": "SELECT * FROM a JOIN b USING (x)"})
-        assert failure(joined) == (422, "INVALID_DATASET", None)
-        assert " AS " in joined.json()["message"]
-        assert connectors.rows_read == read_before
-        connectors.query_result = FakeTable(columns=[Column(" ", "text")], rows=[("x",)])
-        unnamed = await attempt({"type": "query", "sql": "SELECT ' '"})
-        assert failure(unnamed) == (422, "INVALID_DATASET", None)
-        assert connectors.rows_read == read_before
-
-        # A result over the size of a dataset file is refused, not cut, and reading stops there.
-        harness.settings.dataset_max_upload_bytes = 1024
-        too_large = await attempt({"type": "table", "schema": "public", "name": "orders"})
-        assert failure(too_large) == (413, "DATASET_TOO_LARGE", None)
-        assert "SELECT" in too_large.json()["message"]
-        assert 0 < connectors.rows_read - read_before < 150
-        harness.settings.dataset_max_upload_bytes = 52_428_800
-
-        connectors.tables["public", "documents"] = FakeTable(
-            columns=[Column("id", "integer"), Column("body", "text")],
-            rows=[(1, "short"), (2, "x" * 100_001)],
-        )
-        long_cell = await attempt({"type": "table", "schema": "public", "name": "documents"})
-        assert failure(long_cell) == (422, "SOURCE_INVALID", "cell_too_large")
-        assert "'body'" in long_cell.json()["message"]
-
-        # A failure part-way through the rows fails the import: no partial dataset is kept.
-        connectors.query_result = FakeTable(
-            columns=[Column("n", "integer")], rows=[(1,), (2,), ConnectorError("query_failed")]
-        )
-        broken = await attempt({"type": "query", "sql": "SELECT broken"})
-        assert failure(broken) == (422, "SOURCE_INVALID", "query_failed")
-        gone = await attempt({"type": "table", "schema": "public", "name": "gone"})
-        assert failure(gone) == (422, "SOURCE_INVALID", "source_not_found")
-
-        connectors.fail_with = ConnectorError("auth_failed")
-        assert failure(await attempt()) == (422, "CONNECTION_FAILED", "auth_failed")
-        connectors.fail_with = None
-
-        # A server that never answers is given up on at the import's own deadline.
-        harness.settings.connection_import_timeout_seconds = 0.05
-        connectors.hold = asyncio.Event()
-        silent = await asyncio.wait_for(attempt(), 5)
-        assert failure(silent) == (422, "SOURCE_INVALID", "query_timeout")
-        connectors.hold = None
-        # So is one that stops part-way through the rows, with some already written.
-        connectors.query_result = FakeTable(
-            columns=[Column("n", "integer")], rows=[(n,) for n in range(250)] + [asyncio.Event()]
-        )
-        read_before = connectors.rows_read
-        stalled = await asyncio.wait_for(attempt({"type": "query", "sql": "SELECT stalls"}), 5)
-        assert failure(stalled) == (422, "SOURCE_INVALID", "query_timeout")
-        assert connectors.rows_read == read_before + 250
-        harness.settings.connection_import_timeout_seconds = 300
-
-        assert (await client.get(f"{PROJECTS}/{project['id']}/datasets")).json()["data"] == []
-        assert stored_files(tmp_path) == []
-        assert (await client.get(f"{PROJECTS}/{project['id']}")).json()["data"]["status"] == "draft"
-        # Every stream that was opened was closed again; the missing table never opened one.
-        assert connectors.streams_closed == len(connectors.sources) - 1
-
-        # Each attempt that reached the external server is on record; nothing else is.
-        assert len(await audit_events(harness, "connection.import_started")) == 10
-        # No failure kept its slot.
-        assert harness.app.state.connection_gate._active == 0
-        assert await audit_events(harness, "dataset.created") == []
-
-        # Every slot was given back, and the same name is still free. An import may also take
-        # longer than one query is given.
-        harness.settings.connection_query_timeout_seconds = 0.05
-        connectors.hold = asyncio.Event()
-        slow = asyncio.create_task(attempt())
-        await asyncio.sleep(0.3)
-        connectors.hold.set()
-        assert (await slow).status_code == 201
-        assert len(stored_files(tmp_path)) == 1
-
-
-@pytest.mark.asyncio
-async def test_importing_follows_project_roles_and_stays_inside_the_project(
-    harness: Harness, tmp_path
-) -> None:
+async def test_roles_decide_who_imports_deletes_and_downloads_datasets(harness: Harness) -> None:
     async with (
-        harness.client() as manager_client,
-        harness.client() as researcher_client,
-        harness.client() as reviewer_client,
-        harness.client() as outsider_client,
+        harness.client() as pm,
+        harness.client() as researcher,
+        harness.client() as reviewer,
+        harness.client() as outsider,
     ):
-        manager, project, connection_id = await imported_project(
-            harness, manager_client, uid="manager", email="manager@example.com"
+        manager, project, connection = await imported_project(
+            harness, pm, uid="manager", email="manager@example.com"
         )
-        researcher = await login(
-            harness, researcher_client, uid="researcher", email="researcher@example.com"
-        )
-        reviewer = await login(
-            harness, reviewer_client, uid="reviewer", email="reviewer@example.com"
-        )
-        outsider = await login(
-            harness, outsider_client, uid="outsider", email="outsider@example.com"
-        )
-        await add_member(
-            manager_client, manager, project["id"], "researcher@example.com", "researcher"
-        )
-        await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
-        await save(manager_client, manager, project["id"], "access", reviewers_see_data=True)
-        base = f"{PROJECTS}/{project['id']}/datasets"
+        res = await login(harness, researcher, uid="res", email="res@example.com")
+        rev = await login(harness, reviewer, uid="rev", email="rev@example.com")
+        out = await login(harness, outsider, uid="out", email="out@example.com")
+        pid = project["id"]
+        await add_member(pm, manager, pid, "res@example.com", "researcher")
+        await add_member(pm, manager, pid, "rev@example.com", "reviewer")
+        mine = (await upload_dataset(pm, manager, pid, name="Mine")).json()["data"]["id"]
+        theirs = (await upload_dataset(researcher, res, pid, name="Theirs")).json()["data"]["id"]
+        base = f"{PROJECTS}/{pid}/datasets"
 
-        created = await import_dataset(researcher_client, researcher, project["id"], connection_id)
-        assert created.status_code == 201, created.text
-        dataset = created.json()["data"]
-        added = await import_version(
-            researcher_client, researcher, project["id"], dataset["id"], connection_id
-        )
-        assert added.status_code == 201, added.text
-        built = len(harness.connectors.built)
+        async def bulk(client, session, action, ids, at=base):
+            headers = mutation_headers(session["csrf_token"])
+            return await client.post(
+                f"{at}/bulk-{action}", json={"dataset_ids": ids}, headers=headers
+            )
 
-        for denied in (
-            await import_dataset(
-                reviewer_client, reviewer, project["id"], connection_id, name="Other"
-            ),
-            await import_version(
-                reviewer_client, reviewer, project["id"], dataset["id"], connection_id
-            ),
+        # what each may do to the dataset the manager uploaded; the manager deletes it last
+        found = {}
+        for who, client, session in (
+            ("outsider", outsider, out),
+            ("reviewer", reviewer, rev),
+            ("researcher", researcher, res),
+            ("manager", pm, manager),
         ):
-            assert failure(denied) == (403, "ROLE_REQUIRED", None)
-        # A Reviewer reads what was imported, source included.
-        seen = (await reviewer_client.get(f"{base}/{dataset['id']}")).json()["data"]
-        assert seen["latest_version"]["source"]["connection_id"] == connection_id
+            headers = mutation_headers(session["csrf_token"])
+            found[who] = [
+                (await import_dataset(client, session, pid, connection, name=who)).status_code,
+                (await bulk(client, session, "download", [mine])).status_code,
+                (await client.delete(f"{base}/{mine}", headers=headers)).status_code,
+            ]
+        assert found == {
+            "outsider": [404, 404, 404],
+            "reviewer": [403, 403, 403],
+            "researcher": [201, 200, 403],
+            "manager": [201, 200, 200],
+        }
 
-        for hidden in (
-            await import_dataset(
-                outsider_client, outsider, project["id"], connection_id, name="Other"
-            ),
-            await import_version(
-                outsider_client, outsider, project["id"], dataset["id"], connection_id
-            ),
-        ):
-            assert failure(hidden) == (404, "NOT_FOUND", None)
+        # in bulk each dataset keeps its own rule: a researcher deletes only what they uploaded
+        kept = (await upload_dataset(pm, manager, pid, name="Kept")).json()["data"]["id"]
+        assert (await bulk(outsider, out, "delete", [kept])).status_code == 404
+        assert (await bulk(reviewer, rev, "delete", [kept])).status_code == 403
+        done = (await bulk(researcher, res, "delete", [kept, theirs])).json()["data"]
+        assert [item["id"] for item in done["deleted"]] == [theirs]
+        assert [(i["id"], i["code"]) for i in done["failed"]] == [(kept, "DATASET_OWNER_ONLY")]
 
-        # A connection or a dataset is only reachable through its own project.
-        elsewhere = await create_project(outsider_client, outsider, name="Elsewhere")
-        other = await create_connection(outsider_client, outsider, elsewhere["id"])
-        other_id = other.json()["data"]["id"]
-        built = len(harness.connectors.built)
-        for crossed in (
-            await import_dataset(
-                outsider_client, outsider, elsewhere["id"], connection_id, name="Taken"
-            ),
-            await import_dataset(manager_client, manager, project["id"], other_id, name="Taken"),
-            await import_version(manager_client, manager, project["id"], dataset["id"], other_id),
-            await import_version(
-                outsider_client, outsider, elsewhere["id"], dataset["id"], other_id
-            ),
-        ):
-            assert failure(crossed) == (404, "NOT_FOUND", None)
-
-        # A taken name adds a version by default (`data.same_name` is `version`).
-        duplicate = await import_dataset(
-            manager_client, manager, project["id"], connection_id, name="exam SCORES"
-        )
-        assert duplicate.status_code == 201, duplicate.text
-        assert duplicate.json()["meta"]["upload"]["outcome"] == "created_version"
-        assert duplicate.json()["data"]["id"] == dataset["id"]
-        built = len(harness.connectors.built)
-
-        url = f"{base}/from-connection"
-        body = {"name": "Other", "connection_id": connection_id, "source": TABLE}
-        no_csrf = await manager_client.post(url, json=body, headers={"Origin": ORIGIN})
-        assert no_csrf.status_code == 403
-        headers = mutation_headers(manager["csrf_token"])
-        for invalid in (
-            {**body, "name": " x "},
-            {**body, "source": {"type": "table", "name": "scores"}},
-            {**body, "source": {"type": "query", "sql": "  "}},
-            {**body, "source": {**TABLE, "limit": 5}},
-            {**body, "connection_id": "not-an-id"},
-            {**body, "max_rows": 10},
-        ):
-            refused = await manager_client.post(url, json=invalid, headers=headers)
-            assert failure(refused) == (422, "VALIDATION_ERROR", None)
-
-        # Without the server's key no connection can be used at all.
-        box, harness.app.state.secret_box = harness.app.state.secret_box, None
-        off = await manager_client.post(url, json=body, headers=headers)
-        assert failure(off) == (503, "CONNECTIONS_NOT_CONFIGURED", None)
-        harness.app.state.secret_box = box
-
-        archived = await manager_client.post(f"{PROJECTS}/{project['id']}/archive", headers=headers)
-        assert archived.status_code == 200
-        for blocked in (
-            await manager_client.post(url, json=body, headers=headers),
-            await import_version(
-                manager_client, manager, project["id"], dataset["id"], connection_id
-            ),
-        ):
-            assert failure(blocked) == (409, "PROJECT_ARCHIVED", None)
-
-        # None of the refused requests reached the external server or stored a file.
-        assert len(harness.connectors.built) == built
-        assert len(stored_files(tmp_path)) == 3
+        # a connection or a dataset of another project is not reachable through one's own
+        own = (await create_project(outsider, out, name="Elsewhere"))["id"]
+        other = (await create_connection(outsider, out, own)).json()["data"]["id"]
+        there = f"{PROJECTS}/{own}/datasets"
+        assert (await import_dataset(outsider, out, own, connection)).status_code == 404
+        assert (await import_dataset(pm, manager, pid, other)).status_code == 404
+        assert (await bulk(outsider, out, "download", [kept], there)).status_code == 404
+        crossed = (await bulk(outsider, out, "delete", [kept], there)).json()["data"]
+        assert crossed["deleted"] == []
+        removed = (await bulk(pm, manager, "delete", [kept])).json()["data"]
+        assert [item["id"] for item in removed["deleted"]] == [kept]

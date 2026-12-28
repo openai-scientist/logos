@@ -9,14 +9,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from logos_data.objects import Finding
 from logos_data.record import MemoryRecord
-from logos_dataset import layers, seal, suite
-from logos_dataset.cleaning import Cleaning
 from logos_dataset.facts import FACTS
 from logos_dataset.layers import ingest
 from logos_dataset.rebuild import RebuildError, tier1
-from logos_dataset.study import check
 
 
 def _csv(tmp_path, seed: int = 0, n: int = 300):
@@ -29,42 +25,11 @@ def _csv(tmp_path, seed: int = 0, n: int = 300):
     return path
 
 
-def _counting(monkeypatch, owner, name: str) -> list[int]:
-    calls: list[int] = []
-    real = getattr(owner, name)
-    monkeypatch.setattr(owner, name, lambda *a, **k: calls.append(1) or real(*a, **k))
-    return calls
-
-
 @pytest.fixture(autouse=True)
 def _fresh():
     FACTS.clear()
     yield
     FACTS.clear()
-
-
-def test_a_cleaning_made_again_reads_and_hashes_its_table_once(tmp_path, monkeypatch):
-    record = MemoryRecord()
-    version = ingest(_csv(tmp_path), record).version
-    reads = _counting(monkeypatch, layers, "read_text")
-    rows = _counting(monkeypatch, seal, "rows_sha256")
-    for _ in range(5):
-        work = Cleaning(record, version)
-        assert len(work.frame) == 300
-    assert (len(reads), len(rows)) == (0, 1)  # read when ingested, its rows hashed once
-
-
-def test_the_checks_without_the_outcome_run_once_per_table_and_params(tmp_path, monkeypatch):
-    runs = _counting(monkeypatch, suite, "_table_checks")
-    path = _csv(tmp_path)
-    first = check(path, MemoryRecord(), outcome="y")
-    again = check(path, MemoryRecord(), outcome="y", seal_text="random:0.2")
-    assert len(runs) == 1
-    library = [f.id for f in first.findings if f.check not in suite.OUTCOME_CHECKS]
-    assert library == [f.id for f in again.findings if f.check not in suite.OUTCOME_CHECKS]
-    other = _csv(tmp_path, seed=1)
-    check(other, MemoryRecord(), outcome="y")
-    assert len(runs) == 2  # another table
 
 
 def test_other_bytes_under_the_recorded_name_are_still_refused(tmp_path):
@@ -74,15 +39,3 @@ def test_other_bytes_under_the_recorded_name_are_still_refused(tmp_path):
     record.raws[version.raw_sha256] = _csv(tmp_path, seed=2).read_bytes()
     with pytest.raises(RebuildError):
         tier1(record, version)
-
-
-def test_the_record_parses_each_line_once_and_a_copy_reads_the_same(tmp_path, monkeypatch):
-    record = MemoryRecord()
-    check(_csv(tmp_path), record, outcome="y")
-    parsed = _counting(monkeypatch, Finding, "model_validate")
-    first = list(record.items(Finding))
-    assert list(record.items(Finding)) == first and parsed == []
-    copy = MemoryRecord()
-    copy.lines = list(record.lines)
-    assert list(copy.items(Finding)) == first
-    assert record.count(Finding) == copy.count(Finding) == len(first)

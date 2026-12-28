@@ -296,7 +296,10 @@ COLUMNS_ASKED = (
     "once and correct what is wrong. A column that is not sure needs your look most."
 )
 
-SAY = option("say", "Write to the assistant", "text")
+#: the person's own words beside the options, where a plan is put before them to lock
+SAY = option(
+    "say", "Something in the plan is wrong or not clear: tell the assistant before you lock", "text"
+)
 STOP = option("stop", "Give up here, and say why", "why")
 #: how long a Workspace that asks nothing may rest before the bench calls it stuck: the platform
 #: starts the next turn by itself, a moment after the last one ended
@@ -1331,9 +1334,12 @@ class Run:
                     "design_id", "statement",
                 ),
                 option("submit", "Submit a design to be locked", "design_id"),
+                SAY,
             ]  # fmt: skip
 
         async def act(got: Json) -> None:
+            if got["do"] == "say":
+                return await self.say(space, got["text"])
             url = f"{base}/designs/{got['design_id']}"
             view = await self.platform.get(url)
             if got["do"] == "limit":

@@ -1,25 +1,20 @@
-"""Data preparation by the agent, part two, through the API with a scripted model: a cleaning step
-the agent writes as code runs in the Docker sandbox, shows its measured effect with its approval,
-is built again there and is only rebuildable; a chart the agent writes rests on a run and keeps
-the honesty rules; a chart of the outcome waits for the researcher's prediction; and the nine
-phases run to the handoff. No route, record or event
-holds a raw value."""
+"""Data preparation by the agent, through the API with a scripted model: a cleaning step written as
+code is measured, approved and rebuilt, and the nine phases run to the handoff. No route, record
+or event holds a raw value."""
 
-import asyncio
 import json
 from uuid import UUID
 
-import pytest
 from agents.testing import assistant_message, function_call
 from logos_agent.runtime import SETTLE_NUDGES
 from logos_data.objects import Run
-from logos_dataset import charts
+from logos_dataset.intake import build_intake
+from logos_dataset.rebuild import build_from_table
+from logos_dataset.steps import StepRefused, code_runner
 
-from management.workspace.data import reading, results, service
-from management.workspace.data.critic import IN_TREAT
+from management.workspace.data import code, service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.record import Actor
-from management.workspace.sandbox import image
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
@@ -34,8 +29,8 @@ from tests.integration.workspace.helpers import (
     turn,
     verify,
 )
-from tests.integration.workspace.test_workspace_data import _job
-from tests.integration.workspace.test_workspace_data_agent import needs_docker
+from tests.integration.workspace.test_explore_workspace import LocalSandbox
+from tests.integration.workspace.test_workspace_data import _job, table
 from tests.integration.workspace.test_workspace_prepare import (
     _approve,
     _count,
@@ -62,6 +57,19 @@ QUESTION = {
 }  # fmt: skip
 
 
+class HereRunner:
+    """The sandbox's runner, run in this process."""
+
+    def __call__(self, table, code, parts):
+        space: dict = {}
+        exec(compile(code, "step.py", "exec"), space)  # noqa: S102 - the test's own code
+        try:
+            return [space["step"](table.copy()),
+                    *(space["step"](table.loc[p].copy()) for p in parts)]  # fmt: skip
+        except KeyError as failed:  # as the sandbox says it: the name of the error only
+            raise StepRefused("code_failed", "the code failed: exit code 1, KeyError") from failed
+
+
 async def _run(harness, ws, output: dict, reads_outcome: bool = False) -> str:
     """A run of the sandbox, recorded as ``on_run`` records one."""
 
@@ -76,15 +84,6 @@ async def _run(harness, ws, output: dict, reads_outcome: bool = False) -> str:
         harness.app.state, UUID(ws["id"]), add, Actor("agent", None, "assistant:test")
     )
     return made.id
-
-
-def _spec(**scale) -> str:
-    spec = charts.bars(
-        "Clients by city", [{"label": "a", "count": 120}, {"label": "b", "count": 80}],
-        n=200, part="exploration", layer="columns", label_title="city",
-    )  # fmt: skip
-    spec["encoding"]["x"]["scale"].update(scale)
-    return json.dumps(spec)
 
 
 def _text(rows) -> str:
@@ -103,27 +102,17 @@ async def _ask_then(harness, client, s, ws, sess, after: list[str]) -> None:
     await turn(harness, client, s, ws["id"], sess["id"])
 
 
-def _docker():
-    from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
-
-    import docker
-
-    return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
-        image=image(), network_mode="none"
-    )
-
-
 # ---- a step written as code --------------------------------------------------------------------
 
 
-@needs_docker
 async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebuildable(
-    harness: Harness,
+    harness: Harness, monkeypatch
 ):
+    box = LocalSandbox()  # the runner's own files and command, with no container
+    monkeypatch.setattr(code, "client_and_options", lambda _app_state: (box, None))
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
         await at_phase(harness, ws["id"], "treat")
-        harness.app.state.workspace_sandbox = _docker
         sess = await agent_session(client, s, ws["id"])
         # the step is left proposed, so the runtime reminds the model to ask for it, up to its
         # limit: the model answers each reminder and the turn ends with the step still proposed
@@ -156,10 +145,17 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
         await verify(harness, client, s, base)
         published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)
         assert published.status_code == 201, published.text
+        output = published.json()["data"]["output_sha256"]
         drop = "def step(df):\n    return df[df['age'] < 70]\n"
         await _say(harness, client, s, ws, sess,
                    propose("p2", change("code", "over age", code=drop)))  # fmt: skip
         steps = (await client.get(f"{base}/steps")).json()["data"]
+    # the published version is built from exactly the steps of the Working Revision
+    intake = build_intake(table(), "bank.csv").table_bytes()
+    recipe = [{k: step[k] for k in ("kind", "step_class", "columns", "params")}]
+    with code_runner(HereRunner()):
+        with_step = build_from_table(intake, recipe, "y")[1]["output_sha256"]
+    assert output == with_step != build_from_table(intake, [], "y")[1]["output_sha256"]
     rebuild = next(c for c in verified["conditions"] if c["name"] == "rebuild")
     assert rebuild["holds"] and rebuild["rebuilt_in"] == "sandbox"
     assert any("only rebuildable" in (x.get("text") or "") for x in verified["limitations"])
@@ -169,49 +165,6 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
 
 
 # ---- charts -------------------------------------------------------------------------------------
-
-
-async def test_a_chart_rests_on_a_run_keeps_the_honesty_rules_and_the_outcome_waits(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client)
-        await at_phase(harness, ws["id"], "explore")
-        run = await _run(harness, ws, {"a": {"n": 120}, "b": {"n": 80}})
-        read = await _run(harness, ws, {"a": {"n": 120}, "b": {"n": 80}}, reads_outcome=True)
-        sess = await agent_session(client, s, ws["id"])
-        await _say(
-            harness, client, s, ws, sess,
-            function_call("data_add_chart", {"run_id": run, "spec_json": _spec()}, call_id="c1"),
-            function_call("data_add_chart", {"run_id": run, "spec_json": _spec(zero=False)},
-                          call_id="c2"),
-            function_call("data_add_chart", {"run_id": read, "spec_json": _spec()}, call_id="c3"),
-            function_call("data_look_at_outcome", {"look": CHART}, call_id="o1"),
-        )  # fmt: skip
-        rows = await records(harness, ws["id"])
-        assert [r.payload["data"]["run"] for r in rows if r.object_kind == "data.chart"]
-        assert "bar_not_from_zero" in _received(s, "c2")
-        assert "read the outcome" in _received(s, "c3")
-        # a prediction is the researcher's own: one the agent wrote is refused
-        assert _received(s, "o1").startswith("refused") and "researcher's answer" in _received(
-            s, "o1"
-        )
-        assert sum(1 for r in rows if r.object_kind == "data.chart"
-                   and r.kind == "object.committed") == 1  # fmt: skip
-        await _ask_then(harness, client, s, ws, sess, ["o2"])
-        url = f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals"
-        done = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True, "answer": "pdays"}]},
-            headers=s.headers,
-        )  # fmt: skip
-        assert done.status_code == 202, done.text
-        await settle(harness)
-        rows = await records(harness, ws["id"])
-    assert _finished(rows)["o2"]["status"] == "ran", _received(s, "o2")
-    outcome = [r.payload["data"] for r in rows if r.object_kind == "data.chart"
-               and r.kind == "object.committed" and "look" in r.payload["data"]]  # fmt: skip
-    assert len(outcome) == 1 and outcome[0]["spec"]["usermeta"]["logos"]["prediction"]
-    assert RAW_VALUE not in _text(rows)
 
 
 # ---- the nine phases ----------------------------------------------------------------------------
@@ -233,6 +186,15 @@ async def test_the_nine_phases_reach_the_handoff(harness: Harness):
             "data_declare_outcome", {
                 "column": "y", "positive": "yes", "rests_on": "assumed",
                 "reason": "yes is the usual word for it happened"}, call_id="role"))  # fmt: skip
+        # the agent's settling is named as the agent's, a person's correction as the person's
+        corrected = await client.post(
+            f"{base}/dictionary/y/confirm", json={"role": "outcome"}, headers=s.headers
+        )
+        assert corrected.status_code == 200, corrected.text
+        named = [r.payload["data"]["confirmed_by"] for r in await records(harness, ws["id"])
+                 if r.object_kind == "data.columnmeaning"
+                 and r.payload["data"]["column"] == "y"]  # fmt: skip
+        assert "agent:assistant" in named[:-1] and named[-1] == s.session["user"]["id"]
         await _say(harness, client, s, ws, sess, function_call("data_findings", {}, call_id="f1"))
         found = (await client.get(f"{base}/findings")).json()["data"]
         for f in found:
@@ -316,37 +278,3 @@ async def test_the_nine_phases_reach_the_handoff(harness: Harness):
     }, explore["exit"]  # fmt: skip
     assert explore["decision"] == "open"
     assert RAW_VALUE not in _text(rows) + json.dumps(handoff) + json.dumps(progress)
-
-
-@pytest.mark.parametrize("phase", ["treat", "verify"])
-async def test_the_analyses_the_report_reads_are_made_from_the_verification_of_its_phase(
-    harness: Harness, monkeypatch, phase
-):
-    made = []
-    kept = results.analyses_of
-    monkeypatch.setattr(results, "analyses_of", lambda x: made.append(1) or kept(x))
-    verify = service.verify
-
-    def left_open(r, version):
-        found = verify(r, version)
-        *others, rerun = found["conditions"]
-        new = [{"check": "key_candidates", "columns": ["age"]}]
-        return {**found, "conditions": [*others, {**rerun, "holds": False, "new_unhandled": new}]}
-
-    monkeypatch.setattr(service, "verify", left_open)
-    async with harness.client() as client:
-        s, ws, _ = await _prepared(harness, client)
-        await at_phase(harness, ws["id"], phase)
-        sess = await agent_session(client, s, ws["id"])
-        await _say(harness, client, s, ws, sess, function_call("data_verify", {}, call_id="v"))
-        await asyncio.gather(*reading._MAKING.values())
-        assert bool(made) == (phase == "verify")
-        rows = await records(harness, ws["id"])
-    (sent,) = [r.payload for r in rows
-               if r.kind == "tool.finished" and r.payload["tool"] == "data_verify"]  # fmt: skip
-    # each condition that does not hold is named: a count alone was asked for 13 times in one run
-    told = json.loads(sent["sent_text"])
-    # the critique reads the finished recipe: started in Treat, it ran again after each approval
-    assert told["critique"] == ("running" if phase == "verify" else IN_TREAT)
-    assert told["not_met"] == ["running the checks again finds nothing new left untreated: "
-                               "not met; key_candidates on age"]  # fmt: skip

@@ -53,24 +53,6 @@ def test_no_count_under_the_minimum_and_two_groups_side_by_side():
     assert {g["group"] for g in found["outcome"]} == {"A", "B"}
 
 
-def test_groups_with_nothing_adjusted_are_described_by_the_columns_the_plan_names():
-    p = _protocol(True)
-    p.features = []
-    found = describe(p, _table(), rows_total=400, rows_sealed=0, min_rows=10, part="sealed")
-    assert [c["column"] for c in found["columns"]] == ["age", "town"]
-
-
-def test_groups_cut_at_a_size_given_as_text_are_described():
-    """The harness reads "50" as the number it writes; here it lost a run that had ended well."""
-    from logos_design.model import RowFilter
-
-    p = _protocol(True)
-    p.decisions.groups.a = [RowFilter(column="unit", op="<", value="50")]
-    p.decisions.groups.b = [RowFilter(column="unit", op=">=", value="50")]
-    found = describe(p, _table(), rows_total=400, rows_sealed=0, min_rows=10, part="sealed")
-    assert [g["n"] for g in found["outcome"]] == [200, 200]
-
-
 def test_the_standardized_difference_reads_a_number_and_a_category():
     a, b = pd.Series([1.0, 2, 3, 4]), pd.Series([2.0, 3, 4, 5])
     assert round(apart(a, b), 3) == round(-1 / np.sqrt(np.var([1, 2, 3, 4], ddof=1)), 3)

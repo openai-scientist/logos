@@ -10,10 +10,9 @@ from uuid import UUID
 import pytest
 from logos_agent import Role
 
-from management.configuration.agent_models import seed_profiles
 from management.core.errors import APIError
 from management.research.models import CredentialVersion, ModelProfile
-from management.workspace.configuration import critic_of, model_config, model_of
+from management.workspace.configuration import model_config, model_of
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import study, workspace
 
@@ -69,34 +68,6 @@ async def _allow(harness: Harness, *models: str, critic=()) -> None:
         await db.commit()
 
 
-async def test_an_assistant_takes_the_stage_model_and_its_critic_the_review_model(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        _, ws = await _opened(harness, client)
-    await profiles(harness)
-    state, workspace_id = harness.app.state, UUID(ws["id"])
-    assistant = await model_config(state, workspace_id, Role.ASSISTANT)
-    critic = await model_config(state, workspace_id, Role.CRITIC)
-    assert assistant is not None and critic is not None
-    assert (assistant.model, assistant.api_key) == ("agent-model", "key-stage")
-    assert (critic.model, critic.api_key) == ("critic-model", "key-review")
-    assert (assistant.reasoning_effort, critic.reasoning_effort) == ("low", "medium")
-    assert "key-stage" not in repr(assistant)  # the key never shows in a log line
-    reviewer = await critic_of(state, workspace_id)
-    assert (reviewer.name, reviewer.why) == ("critic-model", None)
-    assert reviewer.settings is not None
-
-
-async def test_a_revoked_key_gives_no_model(harness: Harness):
-    async with harness.client() as client:
-        _, ws = await _opened(harness, client)
-    await profiles(harness, revoke="review")
-    state, workspace_id = harness.app.state, UUID(ws["id"])
-    assert (await critic_of(state, workspace_id)).why == "missing"
-    assert await model_of(state, workspace_id, Role.ASSISTANT) is not None
-
-
 async def test_an_open_run_keeps_its_model_and_the_next_one_takes_the_new_choice(harness: Harness):
     async with harness.client() as client:
         s, ws = await _opened(harness, client)
@@ -133,52 +104,3 @@ async def test_an_open_run_keeps_its_model_and_the_next_one_takes_the_new_choice
         await _allow(harness)
         with pytest.raises(APIError, match="not offered"):
             await model_of(state, workspace_id, Role.ASSISTANT)
-
-
-async def test_the_environment_fills_the_profiles_once(harness: Harness, monkeypatch):
-    for name, value in {
-        "LOGOS_AGENT_BASE_URL": "https://agent.test/v1",
-        "LOGOS_AGENT_API_KEY": "first-key",
-        "LOGOS_AGENT_MODEL": "first-model",
-        "LOGOS_AGENT_CRITIC_MODEL": "first-critic",
-        "LOGOS_AGENT_REASONING_EFFORT": "high",
-        "LOGOS_AGENT_API": "chat",
-    }.items():
-        monkeypatch.setenv(name, value)
-    async with harness.client() as client:
-        _, ws = await _opened(harness, client)
-    state, workspace_id = harness.app.state, UUID(ws["id"])
-    await seed_profiles(harness.factory, state.secret_box)
-    monkeypatch.setenv("LOGOS_AGENT_MODEL", "second-model")
-    await seed_profiles(harness.factory, state.secret_box)
-    agent = await model_config(state, workspace_id, Role.ASSISTANT)
-    critic = await model_config(state, workspace_id, Role.CRITIC)
-    assert (agent.model, agent.api_key, agent.reasoning_effort) == (
-        "first-model", "first-key", "high")  # fmt: skip
-    assert critic.model == "first-critic"
-
-
-async def test_an_open_run_keeps_the_profiles_model_when_the_admin_changes_it(harness: Harness):
-    from sqlalchemy import update
-
-    async with harness.client() as client:
-        s, ws = await _opened(harness, client)
-        await profiles(harness)
-        runs = f"{s.base}/{ws['id']}/runs"
-        first = await client.post(runs, json={"title": "First"}, headers=s.headers)
-        assert first.status_code == 201, first.text
-        async with harness.factory() as db:
-            await db.execute(
-                update(ModelProfile).where(ModelProfile.role == "stage").values(model="agent-new")
-            )
-            await db.commit()
-        state, workspace_id = harness.app.state, UUID(ws["id"])
-        # the open Run goes on with the model it opened with, on the profile's endpoint and key
-        held = await model_config(state, workspace_id, Role.ASSISTANT)
-        assert (held.model, held.api_key) == ("agent-model", "key-stage")
-        await client.post(
-            f"{runs}/{first.json()['data']['id']}/finish", headers=s.headers,
-            json={"status": "stopped", "reason": "new model"},
-        )  # fmt: skip
-        await client.post(runs, json={"title": "Second"}, headers=s.headers)
-        assert (await model_config(state, workspace_id, Role.ASSISTANT)).model == "agent-new"

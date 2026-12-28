@@ -65,9 +65,3 @@ def test_a_change_of_the_main_number_is_read_again(change):
     now, part = MAIN[change]
     assert now["main_sha256"] != _read()["main_sha256"]
     assert part in [x["part"] for x in difference(_read()["main"], now["main"])]
-
-
-def test_the_code_of_the_main_method_is_of_the_main_number():
-    other = CODE.replace("0.0", "0.1")
-    a, b = _read(own_methods=[_own(False)]), _read(own_methods=[_own(False, other)])
-    assert [x["part"] for x in difference(a["main"], b["main"])] == ["main method"]

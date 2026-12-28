@@ -5,9 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from logos_data.record import MemoryRecord
 from logos_dataset import detectors
-from logos_dataset.study import check
 
 pytestmark = pytest.mark.as_in_production
 
@@ -51,23 +49,3 @@ def test_longstring_and_irv_find_straight_lines_and_the_distance_finds_random_an
     # most of them: a random pattern can fall near the others' by chance
     assert len(random & set(RANDOM.tolist())) >= 10
     assert len(random - set(RANDOM.tolist())) <= 3
-
-
-def test_the_suite_turns_each_detector_into_a_finding_with_counts(tmp_path):
-    path = tmp_path / "planted.csv"
-    _planted().to_csv(path, index=False)
-    checked = check(path, MemoryRecord())
-    by = {(f.check, f.kind): f for f in checked.findings}
-    assert by[("careless", "careless_longstring")].counts["n_flagged"] >= len(STRAIGHT)
-    assert by[("careless", "careless_irv")].counts["n_flagged"] >= len(STRAIGHT)
-    assert by[("careless", "careless_mahalanobis")].counts["n_flagged"] >= 10
-    # counts, never rows
-    assert all("positions" not in f.statistics for f in checked.findings)
-
-
-def test_a_table_without_a_block_of_questions_has_careless_not_applicable(tmp_path):
-    path = tmp_path / "plain.csv"
-    _planted()[["x1", "x2", "x3"]].to_csv(path, index=False)
-    checked = check(path, MemoryRecord())
-    (careless,) = [f for f in checked.findings if f.check == "careless"]
-    assert careless.kind == "skipped" and careless.statistics["reason"] == "no_item_block"

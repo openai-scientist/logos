@@ -20,6 +20,16 @@ Before adding, answer: "what does this make unnecessary?" The same change remove
 its tests. When nothing goes, the commit body says why in one line starting `Grows:`. Two ways to do
 one thing are a fault, also when both work.
 
+## Never wait for tests
+
+Go from small to large, and go on working while each step runs in the background:
+- each edit: the one test of the behaviour you changed, then `task test:light`;
+- a finished change: `task test:impact`;
+- a version to release or freeze: `task test:critical`, once, after every review and mend is in.
+Never run everything to see whether a small change works, and never run it again for a change to
+tests alone: run those tests. A test over about 10 seconds is made faster or marked `slow`.
+A test outside the product (`eval`, `scripts`) runs when its own code changes and holds nothing up.
+
 ## Commit messages
 
 Use Conventional Commits for every commit: `<type>(<scope>): <short description>`.

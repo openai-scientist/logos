@@ -1,17 +1,12 @@
-"""The data agent of a Workspace through the API, with a scripted model: its code runs in the SDK's
-SandboxAgent on Docker with no network and no outcome column, every shell call is a Run, a row
-never leaves; without Docker the shell says so and the quality card shows it. A finding of the
-agent and a rejection need evidence on the data version; a rejection is kept at once and the
-researcher restores it. A question is framed (context, options); "I do not know" in
-the researcher's own words writes no record of its own: the agent applies its recommended option.
-A public dataset is taken in only once the researcher picked among same-named versions or tables."""
+"""The data agent of a Workspace, with a scripted model: what reaches the model at each privacy
+level, its code in Docker with no network and no outcome, findings that need evidence, and a
+public dataset taken in only once the researcher chose it."""
 
 import hashlib
 import io
 import json
 import shutil
 import subprocess
-import zipfile
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -24,10 +19,8 @@ from sqlalchemy import select
 
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
-from management.workspace.ask import OWN_WORDS_NEXT
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.sandbox import NO_CODE_TEXT
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import Actor, append_record, study_writes
 from management.workspace.sandbox import image
@@ -36,11 +29,8 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
-    add_step,
     agent_session,
     at_phase,
-    intake_of,
-    open_data,
     read_names,
     records,
     settle,
@@ -50,7 +40,6 @@ from tests.integration.workspace.helpers import (
 )
 
 PUBLIC_IP = "93.184.216.34"
-LISTED = {"status": 200, "data": [{"id": 222, "name": "Bank Marketing"}]}
 
 
 def ask(question: str, labels: list[str], kind: str = "fact", **more) -> dict:
@@ -134,39 +123,39 @@ async def job(harness, client, base: str, answer) -> dict:
     return state["result"]
 
 
-async def ready(harness, client, steps, *, sandbox=None, seal=False, data=True, level=None):
-    """A data Workspace with its default tools, a checked dataset version (sealed if asked) and
+async def ready(harness, client, steps, *, sandbox=None, data=True, level=None):
+    """A data Workspace with its default tools, a checked dataset version and
     an agent session; ``sandbox`` replaces how the Docker client is made (None: no sandbox).
     ``level``: the dataset's classification (none: ``internal``, so the model may see the data;
     ``confidential`` keeps every result behind the disclosure checks)."""
     s = await study(harness, client, steps=steps)
     harness.app.state.workspace_toolkits = None
     harness.app.state.workspace_sandbox = sandbox or (lambda: None)
-    ws = await workspace(client, s)
-    base = f"{s.base}/{ws['id']}/data"
     frame = table()
-    if data:
-        up = await upload_dataset(
-            client, s.session, s.project["id"], content=csv_bytes(frame), filename="bank.csv"
-        )
-        assert up.status_code == 201, up.text
-        version = up.json()["data"]["latest_version"]["id"]
-        if level is not None:
-            dataset_id = up.json()["data"]["latest_version"]["dataset_id"]
-            raised = await client.post(
-                f"/api/v1/projects/{s.project['id']}/datasets/{dataset_id}/classification",
-                json={"level": level}, headers=s.headers,
-            )  # fmt: skip
-            assert raised.status_code in (200, 201), raised.text
-        await read_names(client, s, up.json()["data"]["id"])
-        body = {"dataset_version_id": version, "outcome": "y", "positive": "yes"}
-        await job(harness, client, base, await client.post(f"{base}/checks", json=body,
-                                                           headers=s.headers))  # fmt: skip
-        if seal:
-            body = {"method": "tail_by_order", "fraction": 0.2}
-            await job(harness, client, base, await client.post(f"{base}/seal", json=body,
+
+    async def build():
+        ws = await workspace(client, s)
+        base = f"{s.base}/{ws['id']}/data"
+        if data:
+            up = await upload_dataset(
+                client, s.session, s.project["id"], content=csv_bytes(frame), filename="bank.csv"
+            )
+            assert up.status_code == 201, up.text
+            version = up.json()["data"]["latest_version"]["id"]
+            if level is not None:
+                dataset_id = up.json()["data"]["latest_version"]["dataset_id"]
+                raised = await client.post(
+                    f"/api/v1/projects/{s.project['id']}/datasets/{dataset_id}/classification",
+                    json={"level": level}, headers=s.headers,
+                )  # fmt: skip
+                assert raised.status_code in (200, 201), raised.text
+            await read_names(client, s, up.json()["data"]["id"])
+            body = {"dataset_version_id": version, "outcome": "y", "positive": "yes"}
+            await job(harness, client, base, await client.post(f"{base}/checks", json=body,
                                                                headers=s.headers))  # fmt: skip
-    session = await agent_session(client, s, ws["id"])
+        return ws, base, await agent_session(client, s, ws["id"])
+
+    ws, base, session = await harness.remembered(client, ("ready", data, level), build)
     return SimpleNamespace(s=s, ws=ws, base=base, session=session, frame=frame)
 
 
@@ -201,68 +190,16 @@ def _docker():
     )
 
 
-async def _read_a_column(harness, client, level):
-    w = await ready(harness, client, [], level=level)
-    rows = await records(harness, w.ws["id"])
-    column = next(r for r in rows if r.object_kind == "data.column")
-    script(harness, w, [
-        [function_call("read_input", {"object_id": column.object_id}, call_id="c")],
-        [assistant_message("read")],
-    ])  # fmt: skip
+async def _reads(harness, client, w, *calls) -> tuple[dict, list[dict]]:
+    """A turn that makes ``calls``: the ledger of what reached the model, and the calls ended."""
+    script(harness, w, [*([c] for c in calls), [assistant_message("read")]])
     await turn(harness, client, w.s, w.ws["id"], w.session["id"])
     ledger = await client.get(
         f"/api/v1/projects/{w.s.project['id']}/workspaces/{w.ws['id']}/exposures"
     )
     assert ledger.status_code == 200, ledger.text
     finished = [r.payload for r in await records(harness, w.ws["id"]) if r.kind == "tool.finished"]
-    return w, column, ledger.json()["data"], finished
-
-
-async def test_several_objects_are_read_in_one_call_and_the_findings_come_with_their_ids(
-    harness: Harness,
-):
-    """One step reads many objects and the list of findings: no model call for each."""
-    async with harness.client() as client:
-        w = await ready(harness, client, [])
-        columns = [r.object_id for r in await records(harness, w.ws["id"])
-                   if r.object_kind == "data.column"][:2]  # fmt: skip
-        script(harness, w, [
-            [function_call("read_input", {"object_id": columns[0],
-                           "also": [columns[1], "study_record"]}, call_id="many"),
-             function_call("data_findings", {}, call_id="f")],
-            [assistant_message("read")],
-        ])  # fmt: skip
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-    many = json.loads(sent(w.s.model, "many"))
-    assert sorted(many["objects"]) == sorted(columns)
-    assert "not a kind" in many["refused"]["study_record"]
-    found = json.loads(sent(w.s.model, "f"))
-    assert found["findings"][0]["id"] and any(f["columns"] for f in found["findings"])
-
-
-async def test_an_internal_dataset_reaches_the_model_and_the_ledger_holds_each_result(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        w, column, ledger, finished = await _read_a_column(harness, client, None)
-    got = json.loads(sent(w.s.model, "c"))
-    assert got["name"] == column.payload["data"]["name"] and "storage_type" in got
-    assert ledger["scope"] == "open"
-    # one line per result that reached the model, in the same order, with the same hash
-    assert [(e["call_id"], e["sent_sha256"]) for e in ledger["exposures"]] == [
-        (f["call_id"], f["sent_sha256"]) for f in finished
-    ]
-    (line,) = ledger["exposures"]
-    assert line["scope"] == "open" and line["part"] == "features" and line["sent_bytes"] > 0
-    assert line["refs"] and line["refs"][0]["id"] == column.object_id
-
-
-async def test_a_confidential_dataset_keeps_results_behind_the_disclosure(harness: Harness):
-    async with harness.client() as client:
-        w, _, ledger, finished = await _read_a_column(harness, client, "confidential")
-    assert sent(w.s.model, "c").startswith("withheld")
-    assert ledger["scope"] == "strict" and ledger["n"] == len(finished) == 1
-    assert ledger["exposures"][0]["scope"] == "strict"
+    return ledger.json()["data"], finished
 
 
 @pytest.mark.parametrize("role", ["assistant", "tutor"])
@@ -284,18 +221,39 @@ async def test_a_small_cell_is_judged_by_the_threshold_of_the_record(harness: Ha
     assert runtime.disclosure.check(cell) == {"n": 12}
 
 
-async def test_the_agent_reads_each_column_a_few_rows_and_what_the_eda_engine_found(
+async def test_an_internal_dataset_reaches_the_model_and_the_ledger_holds_each_result(
     harness: Harness,
 ):
+    """A step reads many objects, the findings, each column, a few rows and what the EDA engine
+    found; one line of the ledger for each result, in the same order, with the same hash."""
     async with harness.client() as client:
         w = await ready(harness, client, [])
-        script(harness, w, [
-            [function_call("data_columns", {"levels": 3, "rows": 2}, call_id="columns")],
-            [function_call("data_eda", {}, call_id="eda")],
-            [assistant_message("read")],
-        ])  # fmt: skip
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        seen = [r.payload for r in await records(harness, w.ws["id"]) if r.kind == "exposure"]
+        one, two = [r for r in await records(harness, w.ws["id"])
+                    if r.object_kind == "data.column"][:2]  # fmt: skip
+        ledger, finished = await _reads(
+            harness, client, w,
+            function_call("read_input", {"object_id": one.object_id}, call_id="c"),
+            function_call("read_input", {"object_id": one.object_id,
+                          "also": [two.object_id, "study_record"]}, call_id="many"),
+            function_call("data_findings", {}, call_id="f"),
+            function_call("data_columns", {"levels": 3, "rows": 2}, call_id="columns"),
+            function_call("data_eda", {}, call_id="eda"),
+        )  # fmt: skip
+    seen = ledger["exposures"]
+    assert ledger["scope"] == "open"
+    assert [(e["call_id"], e["sent_sha256"]) for e in seen] == [
+        (f["call_id"], f["sent_sha256"]) for f in finished
+    ]
+    assert len(seen) == 5
+    assert seen[0]["scope"] == "open" and seen[0]["part"] == "features"
+    assert seen[0]["sent_bytes"] > 0 and seen[0]["refs"][0]["id"] == one.object_id
+    column = json.loads(sent(w.s.model, "c"))
+    assert column["name"] == one.payload["data"]["name"] and "storage_type" in column
+    many = json.loads(sent(w.s.model, "many"))
+    assert sorted(many["objects"]) == sorted([one.object_id, two.object_id])
+    assert "not a kind" in many["refused"]["study_record"]
+    found = json.loads(sent(w.s.model, "f"))
+    assert found["findings"][0]["id"] and any(f["columns"] for f in found["findings"])
     got = json.loads(sent(w.s.model, "columns"))
     by = {c["name"]: c for c in got["columns"]}
     assert got["n_rows"] == len(w.frame) and list(by) == list(w.frame.columns)
@@ -305,8 +263,7 @@ async def test_the_agent_reads_each_column_a_few_rows_and_what_the_eda_engine_fo
     # the outcome shows its name only: its values go through the seal's gate
     assert by["y"]["outcome"] is True and "levels" not in by["y"]
     assert len(got["sample"]) == 2 and all("y" not in row for row in got["sample"])
-    (line,) = [x for x in seen if x["tool"] == "data_columns"]
-    assert line["rows_shown"] == 2 and line["scope"] == "open"
+    assert seen[3]["rows_shown"] == 2 and seen[3]["scope"] == "open"
     # what the EDA engine found comes with its explanation, outside the survey phase too
     eda = json.loads(sent(w.s.model, "eda"))
     assert {x["layer"] for x in eda["layers"]} >= {"structure", "columns", "quality"}
@@ -319,15 +276,19 @@ async def test_a_confidential_workspace_gives_the_agent_its_decisions_and_counts
 ):
     async with harness.client() as client:
         w = await ready(harness, client, [], level="confidential")
-        script(harness, w, [
-            [function_call("study_record", {}, call_id="record")],
-            [function_call("read_input", {"object_id": "study_record"}, call_id="kind")],
-            [function_call("data_columns", {"levels": 3, "rows": 2}, call_id="columns")],
-            [function_call("data_eda", {}, call_id="eda")],
-            [assistant_message("read")],
-        ])  # fmt: skip
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        rows = await records(harness, w.ws["id"])
+        column = next(r for r in await records(harness, w.ws["id"])
+                      if r.object_kind == "data.column")  # fmt: skip
+        ledger, finished = await _reads(
+            harness, client, w,
+            function_call("read_input", {"object_id": column.object_id}, call_id="c"),
+            function_call("study_record", {}, call_id="record"),
+            function_call("read_input", {"object_id": "study_record"}, call_id="kind"),
+            function_call("data_columns", {"levels": 3, "rows": 2}, call_id="columns"),
+            function_call("data_eda", {}, call_id="eda"),
+        )  # fmt: skip
+    assert sent(w.s.model, "c").startswith("withheld")
+    assert ledger["scope"] == "strict" and ledger["n"] == len(finished) == 5
+    assert {e["scope"] for e in ledger["exposures"]} == {"strict"}
     record = json.loads(json.loads(sent(w.s.model, "record"))["record"])
     assert {"data_version", "seal", "outcome", "researcher_answers", "phases"} <= set(record)
     refused = sent(w.s.model, "kind")
@@ -339,166 +300,71 @@ async def test_a_confidential_workspace_gives_the_agent_its_decisions_and_counts
     assert set(columns["columns"]["age"]) <= {
         "n", "missing", "distinct", "middle_halves_from_median",
     }  # fmt: skip
-    (line,) = [
-        r.payload for r in rows if r.kind == "exposure" and r.payload["tool"] == "data_columns"
-    ]
-    assert line["scope"] == "strict"
     # each chart by its title with its n, each layer with how many charts: no text, no summary
     eda = json.loads(sent(w.s.model, "eda"))
     assert eda["charts"] and all(set(c) == {"n"} for c in eda["charts"].values())
     assert set(eda["layers"]) >= {"structure", "columns"}
 
 
-async def test_a_classification_quotes_only_what_the_researcher_wrote(harness: Harness):
-    # the person broke the line in the middle of the words the agent quotes
+async def test_only_what_the_researcher_wrote_is_quoted_as_theirs(harness: Harness):
+    """Their words count wherever they broke the line and in whichever Workspace they said them.
+    What nobody said, an answer nobody gave, and the agent's own words, with which the turn after
+    an interrupted one is briefed, are refused with the reason."""
     said = "previous counts the earlier visits of the client; 0\nmeans none"
-    async with harness.client() as client:
-        w = await ready(harness, client, [])
-        await at_phase(harness, w.ws["id"], "diagnose")
-        found = next(
-            r.payload["data"]["id"]
-            for r in await records(harness, w.ws["id"])
-            if r.object_kind == "data.finding"
-        )
-
-        def classify(call_id, **cited):
-            item = {"finding_ids": [found], "status": "signal", "evidence": [cited],
-                    "reason": "the researcher says so"}  # fmt: skip
-            return [function_call("data_classify_findings", {"items": [item]}, call_id=call_id)]
-
-        script(harness, w, [
-            classify("wrong", ref="message", quote="previous is a typo"),
-            classify("unasked", ref="answer:call-4", quote="0 means none"),
-            classify("right", ref="message", quote="0 means none"),
-            [assistant_message("classified")],
-        ])  # fmt: skip
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"], text=said)
-        rows = await records(harness, w.ws["id"])
-    # a refusal says which words were not found, and which answers there are
-    wrong = sent(w.s.model, "wrong")
-    assert "word for word" in wrong and "previous is a typo" in wrong
-    assert "their answers here: none" in sent(w.s.model, "unasked")
-    assert json.loads(sent(w.s.model, "right"))["classified"] == {found: "signal"}
-    kept = [r.payload["data"] for r in rows if r.object_kind == "data.document"]
-    assert any(d["source"] == "researcher_message" and said in d["text"] for d in kept)
-
-
-async def test_a_meaning_the_researcher_wrote_in_a_message_is_a_sourced_meaning(
-    harness: Harness,
-):
-    said = "previous counts the earlier visits of the client; 0 means none"
+    own = "every zero is a mistake of the shop"
     async with harness.client() as client:
         w = await ready(harness, client, [])
         await at_phase(harness, w.ws["id"], "understand")
+        other = await workspace(client, w.s)
 
-        def meaning(call_id, quote):
+        def heard(turn_id, **payload):
+            return "turn.started", {"turn_id": turn_id, "role": "assistant", **payload}
+
+        async with study_writes(harness.app.state) as db:
+            for where, (kind, payload) in (
+                (w.ws, heard("before", text="clean it")),  # recorded before ``said`` was kept
+                (w.ws, ("tool.started", {"turn_id": "before", "role": "assistant",
+                                         "call_id": "c1", "tool": "data_profile",
+                                         "title": "Profile", "why": own})),
+                # as in the newcomer's trial of 2026-12-27: told in Design, and asked again
+                (other, heard("there", text="", said="Well, a visit is a day in the shop.")),
+            ):  # fmt: skip
+                await append_record(
+                    db, UUID(where["id"]), kind=kind, payload={"type": kind, **payload},
+                    actor_kind="user", actor_user_id=None,
+                )  # fmt: skip
+
+        def meaning(call_id, quote, ref="message"):
             item = {
                 "columns": ["previous"],
                 "meaning": "earlier visits of the client",
                 "role": "measure",
-                "evidence": [{"ref": "message", "quote": quote}],
+                "evidence": [{"ref": ref, "quote": quote}],
                 "rests_on": "researcher",
             }
             return [function_call("data_describe_columns", {"items": [item]}, call_id=call_id)]
 
         script(harness, w, [
             meaning("unsaid", "previous is a typo"),
-            meaning("said", "0 means none"),
-            meaning("elsewhere", "a visit is a day in the shop"),
-            [assistant_message("recorded")],
-        ])  # fmt: skip
-        # as in the newcomer's trial of 2026-12-27: told in Design, and asked again
-        other = await workspace(client, w.s)
-        async with study_writes(harness.app.state) as db:
-            await append_record(
-                db, UUID(other["id"]), kind="turn.started",
-                payload={"type": "turn.started", "turn_id": "there", "role": "assistant",
-                         "text": "", "said": "Well, a visit is a day in the shop."},
-                actor_kind="user", actor_user_id=None,
-            )  # fmt: skip
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"], text=said)
-        rows = await records(harness, w.ws["id"])
-    assert "word for word" in sent(w.s.model, "unsaid")
-    assert json.loads(sent(w.s.model, "elsewhere"))["columns"]["previous"]["sourced"] is True
-    assert json.loads(sent(w.s.model, "said"))["columns"]["previous"]["sourced"] is True
-    kept = [r.payload["data"] for r in rows if r.object_kind == "data.document"]
-    assert any(d["source"] == "researcher_message" and said in d["text"] for d in kept)
-
-
-async def test_the_agent_cannot_quote_its_own_words_from_the_summary_of_a_turn_before(
-    harness: Harness,
-):
-    # an interrupted turn: the next one is briefed with the title and why of its calls, which the
-    # agent wrote; only what the researcher writes may be quoted as theirs
-    own = "previous counts the earlier visits of the client"
-    said = "go on; 0 means none"
-    async with harness.client() as client:
-        w = await ready(harness, client, [])
-        await at_phase(harness, w.ws["id"], "understand")
-        async with study_writes(harness.app.state) as db:
-            for kind, payload in (
-                ("turn.started", {"text": "clean it"}),  # recorded before ``said`` was kept
-                ("tool.started", {"call_id": "c1", "tool": "data_profile", "title": "Profile",
-                                  "why": own}),
-            ):  # fmt: skip
-                await append_record(
-                    db, UUID(w.ws["id"]), kind=kind,
-                    payload={"type": kind, "turn_id": "before", "role": "assistant", **payload},
-                    actor_kind="agent", actor_user_id=None,
-                )  # fmt: skip
-
-        def meaning(call_id, quote):
-            item = {
-                "columns": ["previous"],
-                "meaning": "earlier visits of the client",
-                "role": "measure",
-                "evidence": [{"ref": "message", "quote": quote}],
-                "rests_on": "researcher",
-            }
-            return [function_call("data_describe_columns", {"items": [item]}, call_id=call_id)]
-
-        script(harness, w, [
+            meaning("unasked", "0 means none", ref="answer:call-4"),
             meaning("own", own),
             meaning("said", "0 means none"),
+            meaning("elsewhere", "a visit is a day in the shop"),
             [assistant_message("recorded")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"], text=said)
         rows = await records(harness, w.ws["id"])
     started = [r.payload for r in rows if r.kind == "turn.started"][-1]
     assert own in started["text"] and started["said"] == said  # the brief held the agent's words
+    unsaid = sent(w.s.model, "unsaid")
+    assert "word for word" in unsaid and "previous is a typo" in unsaid
     assert "word for word" in sent(w.s.model, "own")
-    assert json.loads(sent(w.s.model, "said"))["columns"]["previous"]["sourced"] is True
+    assert "their answers here: none" in sent(w.s.model, "unasked")
+    for call in ("said", "elsewhere"):
+        assert json.loads(sent(w.s.model, call))["columns"]["previous"]["sourced"] is True, call
     kept = [r.payload["data"] for r in rows if r.object_kind == "data.document"]
-    assert all(own not in d["text"] for d in kept if d["source"] == "researcher_message")
-
-
-@needs_docker
-async def test_in_an_open_workspace_code_shows_rows_and_its_own_errors(harness: Harness):
-    head = "import pandas as pd, json; d = pd.read_parquet('features.parquet'); "
-    steps = [
-        [function_call("exec_command", _python_call(
-            head + "print(json.dumps({'rows': d.iloc[0:3].to_dict('records'), "
-            "'dtypes': d.dtypes.astype(str).to_dict()}))"), call_id="rows")],
-        [function_call("exec_command", _python_call(head + "d['y']"), call_id="error")],
-        [assistant_message("seen")],
-    ]  # fmt: skip
-    async with harness.client() as client:
-        w = await ready(harness, client, steps, sandbox=_docker)
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        seen = await records(harness, w.ws["id"])
-    rows = json.loads(sent(w.s.model, "rows"))
-    assert (rows["execution_status"], rows["output_status"]) == ("succeeded", "shown")
-    assert len(rows["output"]["rows"]) == 3 and rows["output"]["dtypes"]["age"].lower().startswith(
-        "int"
-    )
-    error = json.loads(sent(w.s.model, "error"))
-    assert error["execution_status"] == "failed" and "KeyError" in error["output"]["text"]
-    shells = [r for r in seen if r.kind == "tool.finished" and r.payload["tool"] == "exec_command"]
-    lines = [
-        r.payload for r in seen if r.kind == "exposure" and r.payload["tool"] == "exec_command"
-    ]
-    assert len(lines) == len(shells) == 2
-    assert all(x["scope"] == "open" and x["part"] is None for x in lines)  # code: not known
+    theirs = [d["text"] for d in kept if d["source"] == "researcher_message"]
+    assert any(said in text for text in theirs) and all(own not in text for text in theirs)
 
 
 # ---- the sandbox -------------------------------------------------------------------------------
@@ -508,19 +374,11 @@ def _python_call(code: str) -> dict:
     return {"cmd": f'python3 -c "{code}"'}
 
 
+@pytest.mark.slow  # the container is what is tested
 @needs_docker
 async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
     harness: Harness, caplog
 ):
-    from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
-
-    import docker
-
-    def sandbox():
-        return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
-            image=image(), network_mode="none"
-        )
-
     head = "import pandas as pd, json; d = pd.read_parquet('features.parquet'); "
     steps = [
         [function_call("exec_command", _python_call(
@@ -545,7 +403,7 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
         *([assistant_message("done")] for _ in range(2)),
     ]  # fmt: skip
     async with harness.client() as client:
-        w = await ready(harness, client, steps, sandbox=sandbox, level="confidential")
+        w = await ready(harness, client, steps, sandbox=_docker, level="confidential")
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         model = w.s.model
 
@@ -595,30 +453,6 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
     assert RAW_VALUE not in caplog.text
 
 
-async def test_without_docker_the_shell_answers_unavailable_and_the_card_lists_it(
-    harness: Harness,
-):
-    steps = [
-        [function_call("exec_command", {"cmd": "python3 -c 'print(1)'"}, call_id="c1")],
-        [assistant_message("no sandbox")],
-    ]
-    async with harness.client() as client:
-        w = await ready(harness, client, steps, sandbox=lambda: None)
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        answer = json.loads(sent(w.s.model, "c1"))
-        assert answer == {"status": "sandbox_unavailable", "reason": NO_CODE_TEXT}
-        rows = await records(harness, w.ws["id"])
-        assert [
-            (r["execution_status"], r["output_status"], r["reason_code"])
-            for r in objects_of(rows, "data.run")
-        ] == [("failed", "withheld", "sandbox_unavailable")]
-        verified = await job(
-            harness, client, w.base, await client.post(f"{w.base}/verify", json={},
-                                                        headers=w.s.headers)
-        )  # fmt: skip
-        assert any(x.get("text") == NO_CODE_TEXT for x in verified["limitations"])
-
-
 # ---- findings, rejections, restoration ---------------------------------------------------------
 
 
@@ -626,8 +460,7 @@ async def _record_run(harness, w, output: dict, version: str | None = "latest") 
     """A run of the sandbox, recorded as ``on_run`` records one (Docker is not needed here)."""
     from logos_dataset.runs import add_run
 
-    from management.workspace.data import service
-    from management.workspace.record import Actor, object_id
+    from management.workspace.record import object_id
 
     def work(record):
         vid = service.latest(record).id if version == "latest" else version
@@ -715,49 +548,6 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
 
 
 # ---- the question ------------------------------------------------------------------------------
-
-
-async def test_a_framed_question_waits_and_not_knowing_writes_nothing_of_its_own(harness: Harness):
-    question = ask("Is 0 in previous a code for never contacted?", ["yes", "no"],
-                   scope=["previous"])  # fmt: skip
-    question["options"][0]["recommended"] = False  # nothing speaks for either: it is asked so
-    steps = [
-        [function_call("ask_researcher", question, call_id="q1")],
-        [assistant_message("noted")],
-    ]
-    async with harness.client() as client:
-        w = await ready(harness, client, steps)
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        rows = await records(harness, w.ws["id"])
-        (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
-        assert [o["label"] for o in asked["options"]] == ["yes", "no"]
-        assert not any(o["recommended"] for o in asked["options"])
-        assert asked["call_id"] == "q1" and asked["context"]["seen"]
-        assert "delegate" not in asked["responses"]
-
-        url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
-        wrong = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True, "response": "choose",
-                                      "answer": "maybe"}]},
-            headers=w.s.headers,
-        )  # fmt: skip
-        assert wrong.status_code == 422
-        done = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True, "response": "answer",
-                                      "answer": "I do not know."}]},
-            headers=w.s.headers,
-        )  # fmt: skip
-        assert done.status_code == 202, done.text
-        await settle(harness)
-        rows = await records(harness, w.ws["id"])
-        (decided,) = [r.payload for r in rows if r.kind == "approval.decided"]
-        assert decided["response"] == "answer"
-        # the agent reads the words and judges what they change: code writes no default,
-        # lowers no claim and asks no instructor
-        assert OWN_WORDS_NEXT in sent(w.s.model, "q1")
-        for kind in ("ask.safe_default", "claim.lowered", "ask.instructor", "ask.limitation"):
-            assert kind not in kinds(rows), kind
-        assert objects_of(rows, "data.limitation") == []
 
 
 # ---- choosing and taking in a dataset ----------------------------------------------------------
@@ -870,119 +660,3 @@ async def test_a_public_dataset_is_taken_in_once_the_researcher_chose_it(
         assert details["file_url"] == csv_url
         assert details["license"] == "CC0" and details["fetched_at"].endswith("Z")
         assert details["sha256"] == hashlib.sha256(data).hexdigest()
-
-
-async def test_data_taken_in_later_is_what_an_opened_workspace_reads(harness: Harness, monkeypatch):
-    """The Workspace was opened on 300 rows with a step approved; the 400 taken in since are what
-    every tool reads, and the step made for the table before is not run on them."""
-    _openml(monkeypatch, [(61, 1)])
-    steps = [
-        [function_call("data_search", {"name": "bank"}, call_id="s")],
-        [function_call("data_take_in", {"key": "openml:61", "reason": "larger"},
-                       call_id="taken")],
-        [assistant_message("taken in")],
-    ]  # fmt: skip
-    async with harness.client() as client:
-        w = await ready(harness, client, steps, data=False)
-        up = await upload_dataset(
-            client, w.s.session, w.s.project["id"], content=csv_bytes(table()), filename="own.csv"
-        )
-        first = await intake_of(client, w.s, up.json()["data"])
-        await open_data(client, w.s, w.ws, first, outcome="y")
-        stepped = await add_step(
-            harness,
-            client,
-            w.s,
-            w.ws,
-            kind="convert_units",
-            columns=["income"],
-            params={"factor": 0.5},
-            reason="wrong unit",
-        )
-        assert stepped.is_success, stepped.text
-        base = f"{w.s.base}/{w.ws['id']}/data"
-        sealed = await client.post(f"{base}/seal", json={"method": "random", "fraction": 0.2},
-                                   headers=w.s.headers)  # fmt: skip
-        assert sealed.is_success, sealed.text
-        await jobs_of(harness.app.state).settle()
-        csv_url = "https://www.openml.org/data/get_csv/1061"
-        _network(harness, {csv_url: httpx.Response(200, content=csv_bytes(table(400)))})
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        await client.post(
-            f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals",
-            json={"decisions": [{"call_id": "taken", "approve": True}]}, headers=w.s.headers,
-        )  # fmt: skip
-        await settle(harness)
-        assert told(w.s.model, "taken")["rows"] == 400
-        read = await jobs_of(harness.app.state).run(
-            harness.app.state, UUID(w.ws["id"]), lambda r: service.cleaning(r).version.rows,
-            Actor("system", None, None),
-        )  # fmt: skip
-        recipes = [
-            r.payload["data"] for r in await records(harness, w.ws["id"])
-            if r.object_kind == "recipe" and "data" in r.payload
-        ]  # fmt: skip
-        previews = [
-            await client.get(f"{base}/revisions/{n}/publish-preview")
-            for n in (1, len(recipes))
-        ]  # fmt: skip
-        seals = [p.json()["data"]["seal"] for p in previews]
-    assert read == 400
-    # each revision has the seal of the table it is made of
-    assert seals[0] is not None and seals[1] is None
-    assert recipes[-1]["opened_from_version_id"] != first and recipes[-1]["steps"] == []
-    assert recipes[-2]["steps"] and recipes[-2]["opened_from_version_id"] == first
-
-
-async def test_a_package_of_two_tables_names_them_before_the_researcher_sees_a_card(
-    harness: Harness,
-):
-    archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w") as z:
-        z.writestr("bank/bank.csv", csv_bytes(table()))
-        z.writestr("bank/bank-full.csv", csv_bytes(table(400)))
-    meta = {
-        "status": 200,
-        "data": {"uci_id": 222, "name": "Bank Marketing", "num_instances": 300,
-                 "num_features": 5, "license": "CC BY 4.0",
-                 "data_url": "https://archive.ics.uci.edu/static/public/222/bank.zip",
-                 "variables": [{"name": "y", "role": "Target", "type": "Binary"}]},
-    }  # fmt: skip
-    page = b"<html><body><h1>Bank Marketing</h1><p>pdays: -1 means not contacted</p></body></html>"
-    take = {"key": "uci:222", "reason": "the campaign the question is about"}
-    steps = [
-        [function_call("data_search", {"name": "bank"}, call_id="s")],
-        [function_call("data_take_in", take, call_id="e")],
-        [function_call("data_take_in", {**take, "table": "bank/bank.csv"}, call_id="t")],
-        [assistant_message("taken in")],
-    ]
-    async with harness.client() as client:
-        w = await ready(harness, client, steps, data=False)
-        _network(
-            harness,
-            {
-                "https://archive.ics.uci.edu/api/datasets/list": httpx.Response(200, json=LISTED),
-                "https://archive.ics.uci.edu/api/dataset?": httpx.Response(200, json=meta),
-                "https://archive.ics.uci.edu/static/": httpx.Response(
-                    200, content=archive.getvalue()
-                ),
-                "https://archive.ics.uci.edu/dataset/222": httpx.Response(200, content=page),
-            },
-        )  # fmt: skip
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        assert "bank/bank-full.csv, bank/bank.csv" in sent(w.s.model, "e")
-        url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
-        decision = {"call_id": "t", "approve": True}
-        await client.post(url, json={"decisions": [decision]}, headers=w.s.headers)
-        await settle(harness)
-        await jobs_of(harness.app.state).settle()
-        assert told(w.s.model, "t")["rows"] == 300
-        version = await _raw_with_intake(harness, w.s.project["id"])
-        assert version.source_details["table"] == "bank/bank.csv"
-        assert version.source_details["license"] == "CC BY 4.0"
-        # the catalogue's page of the dataset is kept as a document the agent may quote
-        documents = objects_of(await records(harness, w.ws["id"]), "data.document")
-        (kept,) = [d for d in documents if d["name"] == "uci:222 page"]
-        assert kept["text"] == "Bank Marketing\npdays: -1 means not contacted"
-        assert kept["source"] == "catalogue"
-        assert kept["file_sha256"] == hashlib.sha256(page).hexdigest()

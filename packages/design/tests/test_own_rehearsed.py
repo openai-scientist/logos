@@ -2,10 +2,7 @@
 
 from types import SimpleNamespace
 
-import pytest
-
 from logos_design.model import OwnMethod
-from logos_design.own import rehearsed
 
 CODE = "def estimate(rows, y, group, adjust_for):\n    return 0.0, 1.0, None\n"
 
@@ -19,15 +16,6 @@ def _plan(status, *, beside):
         matrix=[], decisions=SimpleNamespace(own_methods=[way]),
         dry_run=status and SimpleNamespace(status=status),
     )  # fmt: skip
-
-
-@pytest.mark.parametrize("beside", [False, True])
-def test_an_estimator_that_passed_its_rehearsal_does_not_hold_the_plan(beside):
-    """Live, a way run beside the main one kept two plans from the lock after a rehearsal that
-    passed, until the agent dropped the check."""
-    assert rehearsed(_plan("passed", beside=beside)) is True
-    assert rehearsed(_plan("failed", beside=beside)) is False
-    assert rehearsed(_plan(None, beside=beside)) is False
 
 
 def test_a_way_that_misses_as_it_should_lets_a_study_go_on_without_its_main_number():

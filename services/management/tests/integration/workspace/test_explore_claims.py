@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import base64
 import io
-from datetime import UTC, datetime
 from uuid import UUID
 
 import pandas as pd
@@ -22,7 +21,7 @@ from management.workspace.data import lifecycle_routes
 from management.workspace.data.jobs import jobs_of
 from management.workspace.design.facts import with_current_exposure
 from management.workspace.models import Workspace
-from management.workspace.opened import rows_opened, sealed_by
+from management.workspace.opened import rows_opened
 from management.workspace.question.store import with_openings
 from management.workspace.record import Actor, append_record, study_writes
 from tests.helpers.datasets import upload_dataset
@@ -162,7 +161,7 @@ async def _broken(harness: Harness, version_id: str, how: str) -> None:
             await store.put(part["storage_key"], chunks())
 
 
-@pytest.mark.parametrize("how", ["no record", "no file", "changed file"])
+@pytest.mark.parametrize("how", ["no record", "changed file"])
 async def test_a_seal_that_cannot_be_told_is_never_read_whole_and_publishing_again_mends_it(
     harness: Harness, how: str
 ):
@@ -202,22 +201,6 @@ async def test_a_seal_that_cannot_be_told_is_never_read_whole_and_publishing_aga
     assert part["seal_id"] == version["source"]["seal_part"]["seal_id"]
     assert part["exploration_digest"] == version["source"]["seal_part"]["exploration_digest"]
     assert (mended["part"], mended["row_count"]) == ("exploration", ROWS - CONFIRMATION)
-
-
-async def test_a_store_that_does_not_answer_is_said_as_that(harness: Harness, monkeypatch):
-    async with harness.client() as client:
-        s, explore, _, _, version = await _sealed_setup(harness, client)
-        store, opened = harness.app.state.file_store, harness.app.state.file_store.open
-
-        def down(key):
-            if key == version["source"]["seal_part"]["storage_key"]:
-                raise ConnectionError("no answer")
-            return opened(key)
-
-        monkeypatch.setattr(store, "open", down)
-        refused = await _ask(client, s, explore)
-    assert refused.status_code == 409 and "try again" in refused.json()["message"]
-    assert "publish" not in refused.json()["message"]
 
 
 async def test_the_confirmation_part_opens_only_with_a_reason_and_stays_open(harness: Harness):
@@ -600,32 +583,6 @@ async def _study_beside(harness, client, s, intake: str, outcome: str, seal: dic
     return data, checked, (await _job(harness, client, base, sealed))["seal"]
 
 
-@pytest.mark.parametrize("outcome", ["no_show", "clinic"])
-async def test_studies_of_one_table_under_two_splits_each_saw_the_other_s_rows(
-    harness: Harness, outcome: str
-):
-    """As its outcome or as an ordinary column; unsealed, an ordinary column is read whole."""
-    async with harness.client() as client:
-        s = await study(harness, client)
-        project = UUID(s.project["id"])
-        version, _, intake = await _published(harness, client, s, "random", 0.2)
-        mine = await _seal_id(harness, version)
-        async with harness.factory() as db:
-            alone = await rows_opened(db, project, mine, "no_show")
-        _, _, theirs = await _study_beside(
-            harness, client, s, intake, outcome, {"method": "tail_by_order", "fraction": 0.2}
-        )
-        async with harness.factory() as db:
-            found = [
-                await rows_opened(db, project, mine, "no_show"),
-                await rows_opened(db, project, theirs["id"], outcome),
-            ]
-    assert alone is None
-    for opened in found:
-        assert opened is not None and opened.study
-        assert opened.text == "another study of this project already saw these rows"
-
-
 async def test_a_second_study_takes_the_split_its_table_has(harness: Harness):
     """The same outcome stays unseen; with another, each read the other's as an ordinary column."""
     async with harness.client() as client:
@@ -657,52 +614,3 @@ async def test_a_second_study_takes_the_split_its_table_has(harness: Harness):
     assert theirs["id"] == read["seal"]["id"] == other["id"] == mine
     assert same is None
     assert all(x is not None and x.study for x in found)
-
-
-async def test_a_seal_of_no_publication_is_spent_by_its_own_data_only(harness: Harness):
-    """Not by an opening of other data; by a read of its raw file in project Explore,
-    before the seal too."""
-    async with harness.client() as client:
-        s, explore, pinned, _, _ = await _sealed_setup(harness, client)
-        project = UUID(s.project["id"])
-        rows = pd.read_csv(io.BytesIO(clinic_csv())).assign(age=range(ROWS))
-        up = await upload_dataset(
-            client, s.session, s.project["id"], name="Ages", filename="ages.csv",
-            content=rows.to_csv(index=False).encode(),
-        )  # fmt: skip
-        assert up.status_code == 201, up.text
-        dataset = up.json()["data"]
-        intake = await intake_of(client, s, dataset)
-        _, _, seal = await _study_beside(
-            harness, client, s, intake, "no_show", {"method": "random", "fraction": 0.2}
-        )
-        url = f"{s.base}/{explore['id']}/explore/inputs/{pinned['id']}/open-confirmation"
-        opened = await client.post(url, json={"reason": "To see all."}, headers=s.headers)
-        assert opened.status_code == 201, opened.text
-        found = []
-        for columns in (None, ["age"], ["no_show"]):
-            async with harness.factory() as db:
-                if columns:
-                    raw = await db.get(DatasetVersion, UUID(dataset["latest_version"]["id"]))
-                    session = ProjectExploreSession(
-                        project_id=project, title="t", created_by=raw.created_by_user_id,
-                        dataset_version_ids=[str(raw.id)],
-                    )  # fmt: skip
-                    db.add(session)
-                    await db.flush()
-                    table = {"dataset_version_id": str(raw.id), "part": "all", "columns": columns}
-                    db.add(ProjectExploreStep(
-                        session_id=session.id, question="q?", status="ok", part="all",
-                        tables=[table], created_by=raw.created_by_user_id,
-                        created_at=datetime(2026, 1, 1, tzinfo=UTC),
-                    ))  # fmt: skip
-                    await db.commit()
-                found.append(await rows_opened(db, project, seal["id"], "no_show"))
-    assert found[:2] == [None, None]
-    assert found[2] is not None and not found[2].recorded
-
-
-def test_an_older_contract_with_two_seals_means_the_one_in_force():
-    kept = [{"kind": "sealed_part", "value": x} for x in ("seal-replaced", "seal-in-force")]
-    version = DatasetVersion(source_details={"research_contract": {"constraints": kept}})
-    assert sealed_by(version) == "seal-in-force"

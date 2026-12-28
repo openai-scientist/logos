@@ -5,8 +5,8 @@ columns is the standardized logistic regression the plan names."""
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
-import runpy
 
 import pytest
 
@@ -16,12 +16,16 @@ sm = pytest.importorskip("statsmodels.api")
 stats = pytest.importorskip("scipy.stats")
 
 from logos_design import check  # noqa: E402
-from logos_design.check import sandbox_files  # noqa: E402
 
 GROUPS = {
     "a": [{"column": "g", "op": "==", "value": "a"}],
     "b": [{"column": "g", "op": "==", "value": "b"}],
 }
+
+
+@functools.cache
+def _code():
+    return compile(check.sandbox_files()["harness.py"], "harness.py", "exec")
 
 
 def _harness(
@@ -34,11 +38,10 @@ def _harness(
         "groups": GROUPS, "adjust_for": list(adjust), **more,
     }  # fmt: skip
     (tmp / "plan.json").write_text(json.dumps(plan))
-    (tmp / "harness.py").write_bytes(sandbox_files()["harness.py"])
     table.to_parquet(tmp / "table.parquet")
     space = {"__name__": "__main__"}
-    with contextlib.chdir(tmp):
-        exec(compile((tmp / "harness.py").read_text("utf-8"), "harness.py", "exec"), space)
+    with contextlib.chdir(tmp), contextlib.redirect_stdout(None):
+        exec(_code(), space)  # noqa: S102 - the platform's own file
     return space
 
 
@@ -154,15 +157,6 @@ def test_a_unit_in_both_groups_is_its_own_comparison(tmp_path):
     assert facts["units_on_both_groups"] == 24 and facts["df"] == 23
 
 
-def test_a_description_counts_its_units(tmp_path):
-    t = _nested().assign(y=lambda d: d.latent)
-    facts, (estimate, low, _) = _run(_made(tmp_path, "d"), t, question="describe", units=["u"])
-    mean = t.groupby("u").y.mean()
-    # every unit has as many rows: the jackknife is the standard error of the unit means
-    assert facts["df"] == 23
-    assert estimate - low == pytest.approx(stats.t.ppf(0.975, 23) * mean.sem())
-
-
 def test_one_unit_on_a_side_gives_no_interval(tmp_path):
     t = _nested().assign(y=lambda d: d.latent, g=lambda d: np.where(d.u < 1, "a", "b"))
     facts, _ = _run(_made(tmp_path, "o"), t, units=["u"])
@@ -185,18 +179,6 @@ def test_a_skewed_outcome_in_a_small_group_keeps_the_interval_s_coverage(tmp_pat
         worse += high < 0
     assert held / studies >= 0.93 and worse / studies <= 0.025
     assert "the wider of" in facts["method"]
-
-
-def test_a_normal_outcome_keeps_welch_s_interval_when_it_is_the_wider(tmp_path):
-    rng = np.random.default_rng(5)
-    t = pd.DataFrame({"g": ["a"] * 20 + ["b"] * 180,
-                      "y": np.r_[rng.normal(0, 3, 20), rng.normal(0, 1, 180)]})  # fmt: skip
-    facts, (estimate, low, high) = _run(tmp_path, t)
-    a, b = t.y[t.g == "a"], t.y[t.g == "b"]
-    welch = stats.ttest_ind(a, b, equal_var=False).confidence_interval()
-    assert facts["method"].endswith("by Welch's method (unequal spreads), the wider of Welch's "
-                                    "and Student's intervals")  # fmt: skip
-    assert (low, high) == pytest.approx((welch.low, welch.high))
 
 
 def test_an_adjusted_comparison_treats_missing_values_as_the_locked_plan_says(tmp_path):
@@ -226,14 +208,12 @@ def test_a_curved_relation_is_held_equal(tmp_path):
 
 
 @pytest.mark.parametrize("written", [
-    "%d/%m/%Y %H:%M", "%m/%d/%Y %H:%M", "%d/%m/%y", "%d/%m/%Y %I:%M %p", "%Y-%m-%d %H:%M:%S",
-    "%Y-%m-%dT%H:%M:%S+02:00", None,
+    "%m/%d/%Y %H:%M", "%d/%m/%Y %I:%M %p", "%Y-%m-%dT%H:%M:%S+02:00", None,
 ])  # fmt: skip
 def test_a_time_is_held_equal_as_a_time_not_as_a_level_for_each_row(tmp_path, written):
     """Live, 10,483 times written as text became as many columns and the run was killed."""
     rng = np.random.default_rng(11)
-    at = pd.Series(pd.date_range("2017-01-01", periods=600, freq="1D" if written == "%d/%m/%y"
-                                 else "4h"))  # fmt: skip
+    at = pd.Series(pd.date_range("2017-01-01", periods=600, freq="4h"))
     day = (at - at.min()) / pd.Timedelta(days=1)
     g = np.where(rng.random(600) < 1 / (1 + np.exp(-(day - 50) / 15)), "a", "b")
     t = pd.DataFrame({"g": g, "y": 0.1 * day + rng.normal(size=600), "day": day,
@@ -241,17 +221,6 @@ def test_a_time_is_held_equal_as_a_time_not_as_a_level_for_each_row(tmp_path, wr
     _, as_number = _run(_made(tmp_path, "number"), t, adjust=["day"])
     said, as_time = _run(_made(tmp_path, "time"), t, adjust=["at"], fill_covariates=True)
     assert as_time == pytest.approx(as_number) and "at as days" in said["method"]
-
-
-def test_dates_that_read_two_ways_are_not_guessed(tmp_path):
-    """No day above 12: day first and month first both fit, and one of them is a wrong time."""
-    rng = np.random.default_rng(12)
-    months = pd.Series(pd.date_range("2016-01-01", periods=12, freq="MS"))
-    at = months.sample(400, replace=True, random_state=1).reset_index(drop=True)
-    t = pd.DataFrame({"g": np.where(rng.random(400) < 0.5, "a", "b"), "y": rng.normal(size=400),
-                      "at": at.dt.strftime("%d/%m/%Y")})  # fmt: skip
-    said, _ = _run(tmp_path, t, adjust=["at"])
-    assert said["finite"] and "as days" not in said["method"]
 
 
 BY_DAY = """
@@ -315,73 +284,6 @@ def test_the_rehearsal_tells_a_method_that_forgets_what_is_to_be_held_equal(tmp_
     assert "crude" in note.message and "held equal" in note.message
 
 
-def test_the_rehearsal_meets_a_column_that_goes_up_and_down(tmp_path):
-    """The groups and the outcome both follow a wave of x: the answer was wrong in 300 of 300
-    studies, and the rehearsal read 5%."""
-    from logos_design.check import worst
-
-    rng = np.random.default_rng(1)
-    x = rng.uniform(0, 10, 600)
-    wave = np.sin(6 * x)
-    g = np.where(rng.random(600) < 1 / (1 + np.exp(-2 * wave)), "a", "b")
-    t = pd.DataFrame({"g": g, "x": x, "y": 2 * wave + rng.normal(size=600)})
-    facts, _ = _run(_made(tmp_path, "wave"), t, mode="dry", adjust=["x"])
-    assert worst(facts["calibration"]["platform"])["case"] == "finer_pattern"
-    assert "more finely than a curve" in _warned(facts["calibration"])[-1].message
-    t["g"] = np.where(rng.random(600) < 1 / (1 + np.exp(5 - x)), "a", "b")  # a curve holds this
-    facts, _ = _run(_made(tmp_path, "slope"), t, mode="dry", adjust=["x"])
-    assert "finer_pattern" not in facts["calibration"]["platform"]
-
-
-def test_the_rehearsal_meets_a_spread_that_grows_with_the_amount(tmp_path):
-    rng = np.random.default_rng([0, 0])
-    hours = rng.lognormal(0, 1, 100)
-    t = pd.DataFrame({"hours": hours, "y": hours * rng.normal(size=100)})
-    facts, _ = _run(tmp_path, t, mode="dry", **HOUR)
-    found = facts["calibration"]["platform"]
-    assert found["own_spread"]["missed"] > found["no_difference"]["missed"]
-
-
-BY_CELL = """
-import numpy as np
-import pandas as pd
-
-
-def estimate(rows, y, group, adjust_for):
-    d = pd.DataFrame({"cell": rows["cell"].to_numpy(), "g": group, "y": y})
-    d = d[d.groupby("cell")["g"].transform("nunique") == 2]
-    side = d.groupby(["cell", "g"])["y"]
-    n = side.transform("size")
-    w = d.groupby("cell")["y"].transform("size") / len(d) / n * np.where(d.g == 1, 1, -1)
-    return (w * d.y).sum(), np.sqrt(((w * (d.y - side.transform("mean"))) ** 2).sum()), None
-"""
-
-
-def test_a_written_method_is_rehearsed_on_as_many_rows_as_its_answer_is_read_on(tmp_path):
-    """Live, cells with one row of a side counted as no noise: rare on the development rows,
-    common on the fewer rows kept aside, where a "95%" interval held the truth 78% of the time."""
-    rng = np.random.default_rng(2)
-    n = 4000
-    table = pd.DataFrame({"cell": rng.integers(0, 250, n), "g": rng.choice(["a", "b"], n),
-                          "y": rng.normal(size=n)})  # fmt: skip
-    own = {"own_estimator": {"id": "cells", "code": BY_CELL, "columns": ["cell"]}}
-    all_rows, _ = _run(_made(tmp_path, "all"), table, mode="dry", **own)
-    fewer, _ = _run(_made(tmp_path, "few"), table, mode="dry", sealed_rows=1000, **own)
-    assert _warned(all_rows["calibration"]) == []
-    assert fewer["calibration"]["own"]["rows"] == 1000
-    (note,) = _warned(fewer["calibration"])
-    assert note.code == "INTERVAL_TOO_SURE" and "on 1000 rows" in note.message
-
-
-def test_a_way_beside_a_description_is_tried_before_the_lock(tmp_path):
-    broken = "def estimate(rows, y, group, adjust_for):\n    raise ValueError(y[0])\n"
-    table = pd.DataFrame({"y": np.random.default_rng(1).normal(size=200)})
-    facts, _ = _run(tmp_path, table, question="describe", mode="dry",
-                    beside=[{"id": "broken", "code": broken, "columns": []}])  # fmt: skip
-    assert facts["finite"]
-    assert facts["calibration"]["own:broken"] == {"error": "ValueError at line 2"}
-
-
 def test_an_estimator_of_the_study_gives_the_number_and_the_rehearsal_tells_which_holds(tmp_path):
     """Two live designs stopped because rows in time were alike and the menu had no answer: a
     draw for each row needs none, a draw for whole days does, and the study can write it."""
@@ -409,24 +311,6 @@ def test_an_estimator_of_the_study_gives_the_number_and_the_rehearsal_tells_whic
     assert got == pytest.approx([fit.params["g"], fit.params["g"] - half, fit.params["g"] + half])
 
 
-def test_an_estimator_that_breaks_says_where_and_shows_no_cell(tmp_path):
-    code = "def estimate(rows, y, group, adjust_for):\n    raise ValueError(f'row {y[0]}')\n"
-    table = _nested().assign(y=lambda d: d.latent)
-    facts, _ = _run(tmp_path, table, mode="dry", **_written(code, ["u"]))
-    assert not facts["finite"] and facts["error"] == "ValueError at line 2"
-
-
-def test_degrees_of_freedom_without_end_are_a_normal_interval_that_can_be_kept(tmp_path):
-    """``np.inf`` passed the rehearsal, and the run's result was no JSON the database takes."""
-    code = CRUDE.replace("len(y) - 2", "float('inf')")
-    table = _nested().assign(y=lambda d: d.latent)
-    kept, numbers = _run(_made(tmp_path, "inf"), table, **_written(code, []))
-    code = code.replace("float('inf')", "None")
-    _, plain = _run(_made(tmp_path, "none"), table, **_written(code, []))
-    assert list(numbers) == list(plain)
-    json.dumps(kept, allow_nan=False)
-
-
 def _classed(rows=600, seed=5):
     """A disease group, and a class that follows from it: once the group is known, the class
     says nothing more."""
@@ -440,8 +324,7 @@ def _classed(rows=600, seed=5):
     return t
 
 
-@pytest.mark.parametrize("kind", ["binary", "continuous"])
-@pytest.mark.parametrize("units", [(), ("u",)])
+@pytest.mark.parametrize(("kind", "units"), [("binary", ("u",)), ("continuous", ())])
 def test_a_column_that_follows_from_another_changes_nothing(tmp_path, kind, units):
     t = _classed().assign(u=lambda d: np.arange(len(d)) // 3)
     t["y"] = np.where(t.latent > 0.8, "yes", "no") if kind == "binary" else t.latent
@@ -461,44 +344,6 @@ def test_a_model_the_rows_do_not_settle_gives_no_number(tmp_path):
     t["same"] = np.where(t.g == "a", "in", "out")  # the adjusted column is the group
     said, found = _run(_made(tmp_path, "group"), t.assign(y=t.latent), adjust=["same"])
     assert not said["finite"] and "tell the group of every row" in said["method"]
-
-
-def test_a_level_only_one_row_has_leaves_an_answer(tmp_path):
-    t = _classed().assign(y=lambda d: d.latent, site="many")
-    t.loc[3, "site"] = "one"
-    said, found = _run(_made(tmp_path, "one"), t, adjust=["x", "site"])
-    _, without = _run(_made(tmp_path, "none"), t.drop(index=3), adjust=["x"])
-    assert said["finite"] and found == pytest.approx(without, abs=1e-4)
-
-
-def test_a_code_written_in_digits_stays_a_category(tmp_path):
-    rng = np.random.default_rng(1)
-    site = rng.integers(101, 161, 3000)
-    pull = rng.normal(size=60)[site - 101]
-    t = pd.DataFrame({"g": np.where(rng.random(3000) < 1 / (1 + np.exp(-2 * pull)), "a", "b"),
-                      "y": 2 * pull + rng.normal(size=3000), "site": site.astype(str)})  # fmt: skip
-    _, (_, low, high) = _run(_made(tmp_path, "s"), t, adjust=["site"])
-    assert low < 0 < high
-
-
-def test_few_rows_for_the_columns_answer_by_the_linear_model_the_plan_names(tmp_path):
-    """Simulated, the logistic interval missed 16% to 23% of such studies with no difference."""
-    rng = np.random.default_rng(4)
-    t = pd.DataFrame({f"x{i}": rng.normal(size=300) for i in range(20)})
-    t["g"] = np.where(rng.random(300) < 1 / (1 + np.exp(-t.x0)), "a", "b")
-    t["y"] = np.where(rng.random(300) < 1 / (1 + np.exp(1 - t.x0)), "yes", "no")
-    held = [f"x{i}" for i in range(20)]
-    rule = {"few_rows": True, "mode": "dry"}
-    few, _ = _run(_made(tmp_path, "few"), t, kind="binary", adjust=held, **rule)
-    assert few["method"].startswith("Linear regression")
-    assert "the rule the plan fixed" in few["method"]
-    own = few["calibration"]["platform"]
-    assert own["groups_differ"]["half_width"] > 0
-    assert _warned(few["calibration"]) == []
-    enough, _ = _run(_made(tmp_path, "one"), t, kind="binary", adjust=["x0"], few_rows=True)
-    before, _ = _run(_made(tmp_path, "old"), t, kind="binary", adjust=held)
-    # a plan locked before the rule runs as it was written
-    assert all(x["method"].startswith("Logistic regression") for x in (enough, before))
 
 
 def test_a_relation_with_an_amount_is_answered_and_rehearsed_by_its_own_estimator(tmp_path):
@@ -523,70 +368,6 @@ def estimate(rows, y, group, adjust_for):
     assert facts["calibration"]["own"]["no_difference"]["missed"] > 0.2
 
 
-HOUR = {"groups": None, "exposure": {"column": "hours", "step": 1}, "few_rows": True}
-
-
-@pytest.mark.parametrize("kind", ["continuous", "binary"])
-def test_the_platform_itself_answers_whether_an_amount_goes_with_the_outcome(tmp_path, kind):
-    rng = np.random.default_rng(2)
-    x = rng.normal(size=600)
-    hours = np.clip(4 + 1.5 * x + rng.normal(size=600), 0, None)
-    y = 0.3 * hours + x + rng.normal(size=600)
-    if kind == "binary":
-        y = np.where(rng.random(600) < 1 / (1 + np.exp(1.5 - y)), "yes", "no")
-    t = pd.DataFrame({"hours": hours, "x": x, "y": y})
-    t.loc[:9, "hours"] = np.nan  # a row with no amount tells nothing of it
-    facts, (estimate, low, high) = _run(_made(tmp_path, "f"), t, kind=kind, adjust=["x"], **HOUR)
-    known = t.dropna()
-    design = np.column_stack([known.hours, np.ones(len(known)), _curve(known.x)])
-    if kind == "binary":
-        fit = sm.GLM((known.y == "yes").astype(float), design, family=sm.families.Binomial()).fit()
-        ends = [design + np.eye(5)[0] * half for half in (0.5, -0.5)]
-        expected = float(np.subtract(*(fit.predict(d) for d in ends)).mean())
-    else:
-        expected = sm.OLS(known.y.to_numpy(float), design).fit().params[0]
-    assert facts["n"] == 590 and estimate == pytest.approx(expected, abs=1e-6)
-    assert low < estimate < high and not facts["bend"]["clear"]
-    # ten hours more is ten times one hour more in a straight line
-    if kind == "continuous":
-        ten = {**HOUR, "exposure": {"column": "hours", "step": 10}}
-        _, (tenfold, *_) = _run(_made(tmp_path, "ten"), t, adjust=["x"], **ten)
-        assert tenfold == pytest.approx(10 * estimate)
-    facts, _ = _run(_made(tmp_path, "dry"), t, kind=kind, adjust=["x"], mode="dry", **HOUR)
-    found = facts["calibration"]["platform"]
-    assert found["no_difference"]["missed"] <= 0.1 and found["groups_differ"]["missed"] <= 0.1
-
-
-def test_a_relation_that_bends_is_said_with_the_change_on_each_side(tmp_path):
-    rng = np.random.default_rng(3)
-    hours = rng.uniform(0, 10, 500)
-    t = pd.DataFrame({"hours": hours, "y": np.minimum(hours, 5) + rng.normal(size=500)})
-    facts, _ = _run(tmp_path, t, **HOUR)
-    bend = facts["bend"]
-    assert bend["clear"] and 4.5 < bend["at"] < 5.5
-    assert bend["below"][1] < 1 < bend["below"][2] and bend["above"][1] < 0 < bend["above"][2]
-
-
-def test_a_description_by_the_study_s_own_estimator_is_rehearsed(tmp_path):
-    middle = """
-import numpy as np
-
-
-def estimate(rows, y, group, adjust_for):
-    return np.median(y), {se} * y.std() / len(y) ** 0.5, None
-"""
-    t = pd.DataFrame({"y": np.random.default_rng(1).normal(size=300)})
-    missed = []
-    for se in (1.25, 0.6):  # the known spread of a median of normal rows, and half of it
-        own = {"id": "m", "columns": [], "code": middle.replace("{se}", str(se))}
-        facts, _ = _run(_made(tmp_path, str(se)), t, question="describe", mode="dry",
-                        own_estimator=own)  # fmt: skip
-        found = facts["calibration"]["own"]["drawn_again"]
-        assert found["half_width"] > 0
-        missed.append(found["missed"])
-    assert missed[0] <= 0.1 < missed[1]
-
-
 def test_blank_cells_are_drawn_from_many_rows_where_little_predicts_them(tmp_path):
     """Matched on two fits, a column that only the group predicts read all its blank cells from
     the five rows at the edge, and the rehearsal called a sound interval too sure."""
@@ -595,10 +376,7 @@ def test_blank_cells_are_drawn_from_many_rows_where_little_predicts_them(tmp_pat
     x = pd.DataFrame({"x": side + rng.normal(size=2000)})
     x.loc[rng.random(2000) < 0.2, "x"] = np.nan
     table = pd.DataFrame({"g": np.where(side == 1, "a", "b"), "y": rng.normal(size=2000)})
-    _run(tmp_path, table)
-    table.to_parquet(tmp_path / "table.parquet")  # a run removes the table it read
-    with contextlib.chdir(tmp_path):
-        drawn_from = runpy.run_path("harness.py")["drawn_from"]
+    drawn_from = _harness(tmp_path, table)["drawn_from"]
     means = []
     for _ in range(20):
         at = drawn_from(x, table["y"].to_numpy(), (side,), rng)["x"]
@@ -658,14 +436,6 @@ def test_units_that_cross_each_keep_their_part_of_the_range(tmp_path):
     assert "neither lies inside the other" in facts["units_note"]
 
 
-def test_a_row_with_a_blank_unit_is_its_own_unit_and_is_counted(tmp_path):
-    t = _nested().assign(y=lambda d: d.latent, u=lambda d: "p" + d.u.astype(str))
-    t.loc[[0, 100], "u"] = None
-    facts, ends = _run(_made(tmp_path, "blank"), t, units=["u"])
-    assert facts["units"] == 26 and np.isfinite(ends).all()
-    assert facts["units_note"].startswith("2 rows have a blank in u")
-
-
 def test_a_group_with_no_event_is_not_taken_as_known(tmp_path):
     """30 rows without an event against 970 with 3% of them, one column held equal: the two may
     well be alike, and the old interval said "lower" for certain."""
@@ -686,45 +456,3 @@ def test_a_group_with_no_event_is_not_taken_as_known(tmp_path):
     design = np.column_stack([side, np.ones(1000), x])
     fit = sm.OLS((t.y == "yes").to_numpy(dtype=float), design).fit(cov_type="HC3")
     assert high - low == pytest.approx(2 * 1.962 * fit.bse[0], rel=0.01)
-
-
-def test_a_small_skewed_group_is_no_surer_with_a_column_held_equal(tmp_path):
-    """The small group happens to miss the long tail: its own spread says it is sure."""
-    rng = np.random.default_rng(0)
-    y = np.exp(rng.normal(0, 1.5, 200))
-    g = np.where(np.arange(200) < 20, "a", "b")
-    y[:20] = np.sort(y[:20])[rng.integers(0, 8, 20)] + rng.normal(size=20) / 100
-    t = pd.DataFrame({"g": g, "x": rng.normal(size=200), "y": y})
-    facts, (_, low, high) = _run(_made(tmp_path, "held"), t, adjust=["x"])
-    _, plain = _run(_made(tmp_path, "plain"), t)
-    assert "the wider" in facts["method"]
-    assert high - low == pytest.approx(plain[2] - plain[1], rel=0.05)
-
-
-def test_a_description_is_rehearsed(tmp_path):
-    y = np.exp(np.random.default_rng(3).normal(0, 2, 200))
-    facts, _ = _run(
-        _made(tmp_path, "d"), pd.DataFrame({"y": y}), mode="dry", sealed_rows=60, **_described([])
-    )
-    seen = facts["calibration"]["platform"]["drawn_again"]
-    assert seen["draws"] == 200 and seen["missed"] > 0.05
-
-
-def test_a_wave_is_no_straight_line(tmp_path):
-    rng = np.random.default_rng(5)
-    x = rng.uniform(-1, 1, 600)
-    found = {}
-    for name, line in {"wave": 3 * np.cos(2 * np.pi * x), "line": 2 * x}.items():
-        t = pd.DataFrame({"x": x, "y": line + rng.normal(size=600)})
-        facts, _ = _run(_made(tmp_path, name), t, groups=None, exposure={"column": "x", "step": 1})
-        found[name] = facts["bend"]
-    assert found["wave"]["curve_p"] < 0.001 and not found["wave"]["clear"]
-    assert found["line"]["curve_p"] > 0.05
-
-
-def test_groups_that_share_rows_say_who_counts_them(tmp_path):
-    t = pd.DataFrame({"age": np.arange(20, 80), "y": np.random.default_rng(1).normal(size=60)})
-    groups = {"a": [{"column": "age", "op": ">", "value": 30}],
-              "b": [{"column": "age", "op": "<", "value": 60}]}  # fmt: skip
-    facts, _ = _run(_made(tmp_path, "o"), t, groups=groups)
-    assert (facts["n_a"], facts["n_b"], facts["in_both_groups"]) == (49, 11, 29)

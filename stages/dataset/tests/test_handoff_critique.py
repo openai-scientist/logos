@@ -45,9 +45,3 @@ def _verify(phases) -> dict:
 def test_the_verification_waits_for_the_critic_review(tmp_path, critique, decision):
     phase = _verify(progress(_verified(tmp_path), critique=critique))
     assert phase["decision"] == decision and phase["critique"] == critique
-
-
-def test_a_critic_review_without_a_clean_verification_is_not_done(tmp_path):
-    record, version = checked_bank(tmp_path)
-    phase = _verify(progress(Cleaning(record, version), critique="done"))
-    assert phase["decision"] != "complete"

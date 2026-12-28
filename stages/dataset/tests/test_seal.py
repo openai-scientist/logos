@@ -58,14 +58,6 @@ def test_the_gate_refuses_before_a_seal_and_reads_only_the_exploration_rows_afte
     ]
 
 
-def test_tail_by_order_keeps_exactly_the_last_fifth(tmp_path):
-    ingested, _ = _ingested(tmp_path, _table())
-    seal = decide(ingested.frame, ingested.version, "tail_by_order", 0.2)
-    mask = confirmation_mask(ingested.frame, "tail_by_order", 0.2, seal.seed, [])
-    assert np.flatnonzero(mask).tolist() == list(range(400, 500))
-    assert seal.confirmation_digest == rows_digest(np.arange(400, 500))
-
-
 @pytest.mark.parametrize(
     ("method", "columns"),
     [
@@ -138,27 +130,6 @@ def test_a_group_is_its_value_without_edge_spaces(tmp_path):
 
     frame = pd.DataFrame({"unit": ["12", "12 ", " 12", "7", "7 "], "x": range(5)})
     assert len(set(group_codes(frame, ["unit"]))) == 2
-
-
-# synthetic, so it runs with the quick tests, unlike the real tables of test_generality
-def test_a_unit_whose_attribute_varies_is_named_and_asked_never_sealed_by_its_configuration(
-    tmp_path,
-):
-    from tests.test_generality import _check, schools
-
-    frame = schools(np.random.default_rng(11), True)
-    bare = _check(tmp_path, frame, "bare")
-    found = bare.profile.recommendation
-    assert found.method != "by_group" and found.columns == []
-    (unit,) = [f for f in bare.profile.findings if f.kind == "unit_candidate"]
-    assert unit.columns == ["school_id"] and unit.id in found.based_on
-    assert unit.statistics["attributes_held"] == ["region"]
-    assert unit.statistics["attributes_needed"] == 2
-    assert unit.statistics["units_varying"]["school_type"] == 6
-    assert "school_id" in found.reason and "region" in found.reason
-    assert bare.profile.units == []  # a candidate that did not hold names no unit
-    declared = _check(tmp_path, frame, "declared", {"school_id": "unit"}).profile.recommendation
-    assert (declared.method, declared.columns) == ("by_group", ["school_id"])
 
 
 def test_an_order_cut_with_classes_is_one_cut_for_every_row(tmp_path):

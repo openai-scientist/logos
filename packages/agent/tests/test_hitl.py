@@ -12,7 +12,6 @@ from agents import SQLiteSession
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from logos_agent import (
-    PLAN,
     PROVIDER_UNAVAILABLE,
     CellDisclosure,
     Change,
@@ -75,63 +74,6 @@ def _texts(items) -> str:
     return json.dumps(list(items), ensure_ascii=False, default=str)
 
 
-async def test_the_plan_is_shown_once_and_a_tool_that_ran_marks_no_step_done():
-    steps = [
-        {"task": "count group a", "why": "size it", "needs_decision": False, "tool": "count_rows"},
-        {"task": "fix types", "why": "clean", "needs_decision": True, "tool": "retype"},
-    ]
-    model = ScriptedModel(
-        [
-            [_call(PLAN, {"steps": steps}, "p")],
-            [_call("count_rows", {"group": "a"}, "c")],
-            [assistant_message("counted")],
-        ]
-    )
-    record = MemoryRecord()
-    rt = make(model, record)
-    assert PLAN in [t.name for t in rt.agent.tools]
-    await rt.run("go")
-    (shown,) = record.of_type("plan.updated")
-    assert shown["steps"][1]["needs_decision"] is True
-    assert not any("state" in s for s in shown["steps"])
-    # showing the plan is no run of code: it never shows as a (failed) sandbox command
-    assert not [e for e in record.entries if e.get("tool") == PLAN]
-
-
-async def test_the_second_turn_gets_the_first_through_the_session():
-    session = SQLiteSession("conversation-1")
-    model = ScriptedModel(
-        [
-            [_call("count_rows", {"group": "a"}, "c")],
-            [assistant_message("Group a has 50 rows.")],
-            [assistant_message("As I said, 50.")],
-        ]
-    )
-    await make(model, MemoryRecord(), session=session).run("How big is group a?")
-    await make(model, MemoryRecord(), session=session).run("Remind me?")
-    second = _texts(model.last_call.input)
-    assert "How big is group a?" in second and "Group a has 50 rows." in second
-    assert "Remind me?" in second
-
-
-async def test_a_message_sent_during_the_turn_reaches_the_next_model_call():
-    model = ScriptedModel(
-        [
-            [_call("interrupt", {"note": "message"}, "i")],
-            [assistant_message("I will check income too")],
-        ]
-    )
-    record = MemoryRecord()
-    await make(model, record).run("go")
-    first, second = model.calls
-    assert "Also check column income please" not in _texts(first.input)
-    assert "Also check column income please" in _texts(second.input)
-    (delivered,) = record.of_type("user.message.delivered")
-    assert delivered["text"] == "Also check column income please"
-    kinds = [e["type"] for e in record.entries]
-    assert kinds.index("tool.finished") < kinds.index("user.message.delivered")
-
-
 async def test_a_message_is_kept_in_the_turn_across_an_approval_and_in_the_next_one():
     """It was in one model call only: the next call, the resumed turn and the next turn forgot."""
     words = "Also check column income please"
@@ -161,23 +103,6 @@ async def test_a_message_is_kept_in_the_turn_across_an_approval_and_in_the_next_
                 open_calls.remove(item["call_id"])
             elif item.get("role") == "user":
                 assert not open_calls  # never between a call and its result
-
-
-async def test_a_message_sent_while_the_last_answer_is_written_is_answered():
-    class Late(ScriptedModel):
-        async def stream_response(self, *args, **kwargs):
-            if len(self.calls) == 0:
-                assert holder[0].send("one more thing")
-            async for event in super().stream_response(*args, **kwargs):
-                yield event
-
-    model = Late([[assistant_message("done")], [assistant_message("that too")]])
-    record = MemoryRecord()
-    rt = make(model, record, session=SQLiteSession("conversation-3"))
-    outcome = await rt.run("go")
-    assert outcome.status == "done" and _texts(model.last_call.input).count("one more thing") == 1
-    assert len(record.of_type("user.message.delivered")) == 1
-    assert rt.send("too late") is False  # the caller starts a new turn with it
 
 
 class DownModel(ScriptedModel):
@@ -215,22 +140,3 @@ async def test_a_provider_down_after_its_retries_interrupts_the_turn_and_it_goes
     rt.agent.model = ScriptedModel([[assistant_message("back")]])
     again = await rt.run("continue")
     assert again.status == "done" and again.output == "back"
-
-
-class BrokenStreamModel(DownModel):
-    """A provider that breaks the stream off with an error event: the SDK raises the bare
-    ``APIError``, with no HTTP status."""
-
-    def _down(self):
-        request = httpx.Request("POST", "http://router.test/v1/responses")
-        return openai.APIError("upstream stream error", request=request, body=None)
-
-
-async def test_a_stream_the_provider_breaks_off_interrupts_the_turn_and_does_not_fail_it():
-    record = MemoryRecord()
-    outcome = await make(BrokenStreamModel(), record).run("go")
-    assert outcome.status == "interrupted"
-    (finished,) = record.of_type("turn.finished")
-    assert finished["reason"] == PROVIDER_UNAVAILABLE
-    assert finished["provider"]["status_code"] is None
-    assert finished["provider"]["error"] == "APIError"

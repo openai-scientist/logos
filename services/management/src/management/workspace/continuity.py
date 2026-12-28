@@ -96,6 +96,13 @@ SINCE_TEXT = (
     "not open again because a source is silent on it."
 )
 
+#: Several answers that waited for one turn to end. A live design read the answer about a
+#: hypothesis since replaced beside the one about its successor, with nothing to tell them apart.
+LATER_TEXT = (
+    "[platform] These answers waited while you worked and stand in the order they were written: "
+    "where two of them differ, the later one stands."
+)
+
 #: the Workspaces whose cut turn goes on by itself in this process, and why one did not: who is
 #: waited for is read here, never guessed from the time that passed (``waiting.on_cut``)
 going_on: set[UUID] = set()
@@ -704,6 +711,9 @@ async def _waits_here(
             asks.append((row, item))
         out.append((row.kind, item))
     items = [item for _, item in out]
+    if sum(kind == ANSWERED for kind, _ in out) > 1:
+        record, text, user_id = items[-1]
+        items[-1] = (record, f"{text}\n\n{LATER_TEXT}", user_id)
     if since:
         record, text, user_id = items[-1]
         items[-1] = (record, f"{text}\n\n{SINCE_TEXT.format(said=chr(10).join(since))}", user_id)

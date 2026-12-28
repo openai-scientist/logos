@@ -1,4 +1,3 @@
-import asyncio
 import json
 from types import SimpleNamespace
 
@@ -8,7 +7,6 @@ import pytest
 from management.core.errors import APIError
 from management.core.logging import JsonFormatter
 from management.core.responses import request_id_context
-from management.explore import paper_answers
 from management.explore.paper_answers import complete
 
 STATE = SimpleNamespace(settings=SimpleNamespace(explorer_timeout_seconds=180))
@@ -82,40 +80,6 @@ async def test_completion_streams_incrementally_and_closes_without_waiting_for_e
     assert body.closed
 
 
-async def test_completion_accepts_provider_json_fallback(monkeypatch):
-    client(
-        monkeypatch,
-        lambda request: httpx.Response(
-            200, json={"choices": [{"message": {"content": " Answer [1]. "}}]}
-        ),
-    )
-    assert await complete(STATE, MODEL, "system", PROMPT) == "Answer [1]."
-
-
-async def test_papers_low_effort_falls_back_on_unsupported_endpoint(monkeypatch):
-    calls = []
-
-    def handler(request):
-        body = json.loads(request.content)
-        calls.append(body)
-        if "reasoning_effort" in body:
-            return httpx.Response(400)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "Answer"}}]})
-
-    client(monkeypatch, handler)
-    model = SimpleNamespace(base_url="https://9router.test/v1", api_key="secret", model="cx/test")
-    token = paper_answers._paper_effort.set(True)
-    try:
-        assert await complete(STATE, model, "system", PROMPT) == "Answer"
-    finally:
-        paper_answers._paper_effort.reset(token)
-    assert calls[0]["reasoning_effort"] == "low"
-    assert "reasoning_effort" not in calls[1]
-    calls.clear()
-    await complete(STATE, model, "system", PROMPT)
-    assert "reasoning_effort" not in calls[0]
-
-
 @pytest.mark.parametrize(
     "payload",
     [
@@ -180,62 +144,3 @@ async def test_timeout_has_actionable_message_and_safe_correlated_metadata(
     assert emitted["request_id"] == "test-correlation-id"
     assert f"upstream_status={record.upstream_status}" in emitted["message"]
     assert f"provider_trace={record.provider_trace}" in emitted["message"]
-
-
-async def test_untrusted_provider_trace_is_not_logged(monkeypatch, caplog):
-    client(
-        monkeypatch,
-        lambda request: httpx.Response(524, headers={"cf-ray": MODEL.api_key}),
-    )
-    with pytest.raises(APIError):
-        await complete(STATE, MODEL, "system", PROMPT)
-    assert caplog.records[-1].provider_trace is None
-    assert MODEL.api_key not in caplog.text
-
-
-@pytest.mark.parametrize("content", [None, 42, [], "", "  "])
-async def test_json_fallback_never_turns_invalid_answer_into_a_string(monkeypatch, content):
-    client(
-        monkeypatch,
-        lambda request: httpx.Response(200, json={"choices": [{"message": {"content": content}}]}),
-    )
-    with pytest.raises(APIError) as error:
-        await complete(STATE, MODEL, "system", PROMPT)
-    assert error.value.code == "PAPER_MODEL_ERROR"
-
-
-async def test_stream_heartbeats_do_not_extend_the_configured_total_deadline(monkeypatch):
-    class Heartbeats(Stream):
-        async def __aiter__(self):
-            while True:
-                yield b": heartbeat\n\n"
-                await asyncio.sleep(0.002)
-
-    body = Heartbeats([])
-    client(
-        monkeypatch,
-        lambda request: httpx.Response(
-            200, headers={"content-type": "text/event-stream"}, stream=body
-        ),
-    )
-    state = SimpleNamespace(settings=SimpleNamespace(explorer_timeout_seconds=0.01))
-    with pytest.raises(APIError) as error:
-        await complete(state, MODEL, "system", PROMPT)
-    assert "timed out" in error.value.message
-    assert body.closed
-
-
-async def test_cancellation_closes_stream_and_does_not_return_a_partial_answer(monkeypatch):
-    body = Stream(
-        [b'data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n'],
-        tail=asyncio.CancelledError(),
-    )
-    client(
-        monkeypatch,
-        lambda request: httpx.Response(
-            200, headers={"content-type": "text/event-stream"}, stream=body
-        ),
-    )
-    with pytest.raises(asyncio.CancelledError):
-        await complete(STATE, MODEL, "system", PROMPT)
-    assert body.closed

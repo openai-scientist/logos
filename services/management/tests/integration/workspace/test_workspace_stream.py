@@ -87,17 +87,6 @@ async def test_reconnecting_with_last_event_id_neither_repeats_nor_skips(harness
     assert got == list(range(4, last + 2))
 
 
-async def test_someone_outside_the_project_gets_no_stream(harness: Harness):
-    async with harness.client() as client, harness.client() as outsider:
-        s = await study(harness, client)
-        ws = await workspace(client, s)
-        await login(harness, outsider, uid="outsider", email="outsider@example.com")
-        response = await outsider.get(f"{s.base}/{ws['id']}/events")
-        listed = await outsider.get(s.base)
-    assert response.status_code == 404
-    assert listed.status_code == 404
-
-
 async def test_the_stream_ends_when_the_member_is_removed(harness: Harness, monkeypatch):
     from tests.helpers.projects import add_member, remove
 

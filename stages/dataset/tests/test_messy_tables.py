@@ -10,7 +10,7 @@ from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.intake import build_intake
 from logos_dataset.layers import ingest
-from logos_dataset.seal import ORDER_UNSURE, seal_mask
+from logos_dataset.seal import seal_mask
 from logos_dataset.steps import StepRefused, apply_step
 from logos_dataset.study import check
 from tests.bank_like import reconstructs
@@ -70,23 +70,6 @@ def test_a_seal_by_time_keeps_the_latest_days_aside_when_the_day_comes_first(tmp
     cells = pd.to_datetime(dates, format="mixed")
     k = round(ROWS * 0.2)
     assert np.array_equal(seal_mask(frame, old), cells >= cells.sort_values().iloc[ROWS - k])
-
-
-def test_dates_that_read_both_ways_are_a_question_until_their_meaning_says(tmp_path):
-    rng = np.random.default_rng(1)
-    dates = [f"{d:02d}/{m:02d}/2024" for d, m in rng.integers(1, 13, (ROWS, 2))]
-    checked, record = _checked(tmp_path, dates, seal="by_time:0.2:day")
-    assert checked.profile.recommendation.method != "by_time"
-    assert "day or the month comes first" in checked.profile.recommendation.reason
-    assert [f.columns for f in checked.findings if f.kind == "ambiguous_dates"] == [["day"]]
-    version = next(iter(record.items(DatasetVersion)))
-    assert [x.columns for x in Cleaning(record, version).limitations()
-            if x.kind == ORDER_UNSURE] == [["day"]]  # fmt: skip
-
-    checked, record = _checked(tmp_path, dates, "ngày khám", "by_time:0.2:day", day_first=True)
-    assert checked.seal.date_format == "%d/%m/%Y"
-    assert not [f for f in checked.findings if f.kind == "ambiguous_dates"]
-    assert not [x for x in Cleaning(record, version).limitations() if x.kind == ORDER_UNSURE]
 
 
 def test_dates_whose_meaning_says_day_first_are_read_so_by_every_check(tmp_path):

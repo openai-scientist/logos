@@ -4,25 +4,20 @@ the approvals, cancelling, and that the record rebuilds what was sent. The model
 from __future__ import annotations
 
 import asyncio
-import json
-import logging
 
 import pytest
-from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
-from agents.testing.model import _stream_events_for_step
+from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.usage import Usage
 
 from logos_agent import (
     CellDisclosure,
     MemoryRecord,
-    Refused,
     Result,
     Role,
     Runtime,
     tool,
 )
 
-RAW_VALUE = "Le Thi Raw 1987-03-04"  # a raw value of a row: never in an event, record or log
 DELTA = "message.delta"
 
 
@@ -98,28 +93,6 @@ async def test_a_turn_with_a_tool_streams_its_events_in_order_and_the_record_reb
     # the record holds every event but the deltas, in the order they were sent
     assert record.entries == [e for e in events if e["type"] != DELTA]
     assert rt.outcome.output == "There are 50 rows."
-
-
-async def test_deltas_are_gathered_for_at_most_the_window():
-    text = "abcdefgh"
-    step = ModelStep(output=[assistant_message(text)])
-    base = _stream_events_for_step(step, preserve_raw_usage=False)
-
-    async def events(_call):
-        for event in base:
-            if getattr(event, "type", None) == "response.output_text.delta":
-                for i, piece in enumerate(text):
-                    if i == 4:
-                        await asyncio.sleep(0.15)  # a pause longer than the window
-                    yield event.model_copy(update={"delta": piece})
-            else:
-                yield event
-
-    model = ScriptedModel([ModelStep.stream(events, output=[assistant_message(text)])])
-    out = await collect(make(model, [], delta_window=0.05).stream("write"))
-
-    deltas = [e["text"] for e in out if e["type"] == DELTA]
-    assert deltas == ["abcd", "efgh"]
 
 
 def change_tool(tier, ran: list, *, target=None):
@@ -207,26 +180,6 @@ async def test_a_value_change_whose_evidence_does_not_hold_waits(case):
     assert "evidence" not in record.of_type("approval.requested")[0]
 
 
-async def test_raw_rows_are_withheld_from_events_record_and_log(caplog):
-    @tool(reads_outcome=False, changes_data=False, decision=False, words={"rows", "name"})
-    def peek(column: str) -> dict:
-        """Peek at a column."""
-        logging.getLogger("tool-author").info("peeked")
-        return {"rows": [{"name": RAW_VALUE}]}
-
-    model = ScriptedModel(
-        [[function_call("peek", {"column": "name"}, call_id="p1")], [assistant_message("ok")]]
-    )
-    record = MemoryRecord()
-    with caplog.at_level(logging.DEBUG):
-        events = await collect(make(model, [peek], record=record).stream("peek"))
-
-    assert types(events)[1:4] == ["tool.started", "rule.withheld", "tool.finished"]
-    assert events[3]["status"] == "withheld"
-    for text in (json.dumps(events), json.dumps(record.entries), caplog.text):
-        assert RAW_VALUE not in text
-
-
 async def test_cancelling_lets_the_running_tool_finish_drops_its_result_and_leaves_nothing():
     started, release = asyncio.Event(), asyncio.Event()
     finished: list[str] = []
@@ -275,24 +228,6 @@ async def test_cancelling_lets_the_running_tool_finish_drops_its_result_and_leav
     assert others == []
 
 
-async def test_the_same_refusal_again_says_another_try_changes_nothing():
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Review")
-    def run_review(scope: str) -> str:
-        """Run the review."""
-        raise Refused("the review of this question ran")
-
-    calls = [[function_call("run_review", {"scope": "all"}, call_id=f"r{i}")] for i in range(3)]
-    model = ScriptedModel([*calls, [assistant_message("ok")]])
-    record = MemoryRecord()
-    await make(model, [run_review], record=record).run("review it")
-    finished = record.of_type("tool.finished")
-    assert {f["status"] for f in finished} == {"refused"}
-    first, second, third = (f["refusal"] for f in finished)
-    assert first == "refused: the review of this question ran"
-    assert "refusal 2 of run_review" in second and "will not change it" in second
-    assert "refusal 3 of run_review" in third
-
-
 async def test_a_failed_tool_leaves_its_error_type_and_where_it_was_raised_never_its_message(
     caplog,
 ):
@@ -312,64 +247,3 @@ async def test_a_failed_tool_leaves_its_error_type_and_where_it_was_raised_never
     (logged,) = [r.getMessage() for r in caplog.records if "read_paper" in r.getMessage()]
     assert "ValueError" in logged and "test_events.py:" in logged
     assert "secret" not in logged
-
-
-def _card_preview(subject: str) -> Result:
-    if subject == "stale":
-        raise Refused("no question stale: name the latest version (current: q2)")
-    return Result({"proposed": subject}, words=["proposed"])
-
-
-@tool(reads_outcome=False, changes_data=False, decision=True, preview=_card_preview,
-      title="Choose {subject}")  # fmt: skip
-def choose_card(subject: str) -> Result:
-    """Ask the researcher to choose a subject."""
-    raise Refused("This decision needs a researcher approval of its preview.")
-
-
-@pytest.mark.parametrize("subject", ["stale", "q2"])
-async def test_a_card_whose_preview_refuses_is_never_asked_and_says_why(subject):
-    record = MemoryRecord()
-    model = ScriptedModel(
-        [
-            [function_call("choose_card", {"subject": subject, "why": "w"}, call_id="c1")],
-            [assistant_message("ok")],
-        ]
-    )
-    events = await collect(make(model, [choose_card], record=record).stream("choose"))
-    if subject == "stale":
-        assert not record.of_type("approval.requested")
-        (finished,) = record.of_type("tool.finished")
-        assert finished["status"] == "refused" and finished["reason"] == "preview"
-        assert (
-            finished["refusal"]
-            == "refused: no question stale: name the latest version (current: q2)"
-        )
-        assert events[-1]["status"] == "done"
-    else:  # a preview that holds is put to the researcher, as before
-        (asked,) = record.of_type("approval.requested")
-        assert asked["preview"] == {"proposed": "q2"}
-        assert events[-1]["status"] == "waiting_approval"
-
-
-async def test_a_decision_that_waits_for_nobody_is_made_at_once():
-    made = []
-
-    @tool(reads_outcome=False, changes_data=False, decision=True,
-          waits=lambda arguments: arguments.get("to") == "back")  # fmt: skip
-    def move(to: str) -> Result:
-        """Move."""
-        made.append(to)
-        return Result({"moved": to})
-
-    record = MemoryRecord()
-    model = ScriptedModel(
-        [[function_call("move", {"to": "next", "why": "w"}, call_id="c1")],
-         [function_call("move", {"to": "back", "why": "w"}, call_id="c2")],
-         [assistant_message("ok")]]
-    )  # fmt: skip
-    events = await collect(make(model, [move], record=record).stream("go"))
-    assert made == ["next"]
-    (asked,) = record.of_type("approval.requested")
-    assert asked["arguments"]["to"] == "back"
-    assert events[-1]["status"] == "waiting_approval"

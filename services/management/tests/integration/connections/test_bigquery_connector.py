@@ -2,7 +2,6 @@ import json
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -30,13 +29,6 @@ def cells(*values: Any) -> dict:
     return {"f": [{"v": value} for value in values]}
 
 
-@dataclass
-class StoredTable:
-    schema: list[dict]
-    rows: list[dict] = field(default_factory=list)
-    kind: str = "TABLE"
-
-
 class BigQueryApi:
     """Stands in for BigQuery's REST API, as far as the connector uses it.
 
@@ -47,29 +39,12 @@ class BigQueryApi:
     def __init__(self) -> None:
         # Every request received: (operation, query parameters, JSON body).
         self.calls: list[tuple[str, dict[str, str], dict | None]] = []
-        self.datasets: dict[str, dict[str, StoredTable]] = {
-            "sales": {"orders": StoredTable(ORDERS, [cells(str(n), f"c{n}") for n in range(5)])}
-        }
         # What a dry run says of any statement.
         self.statement_type = "SELECT"
         self.estimate = 1234
-        # What any query returns, and how its job ends when it does not return.
-        self.result = StoredTable(ORDERS, [cells(str(n), f"c{n}") for n in range(5)])
-        self.job_error: dict | None = None
-        # Answers to give instead, by operation: (status, reason, message), in turn. The last
-        # one is given for ever when `forever` holds the operation.
-        self.failures: dict[str, list[tuple[int, str, str]]] = {}
-        self.forever: set[str] = set()
-        # Set to keep every request without an answer until the event is set.
-        self.hold: threading.Event | None = None
-        # The operations that are kept waiting; all of them when empty.
-        self.held: set[str] = set()
+        # The rows any query returns.
+        self.rows = [cells(str(n), f"c{n}") for n in range(5)]
         self.url = ""
-
-    def fail(self, operation: str, status: int, reason: str, message: str, *, times: int = 0):
-        self.failures[operation] = [(status, reason, message)] * max(times, 1)
-        if not times:
-            self.forever.add(operation)
 
     def operations(self) -> list[str]:
         return [operation for operation, _, _ in self.calls]
@@ -82,23 +57,10 @@ class BigQueryApi:
         assert parts[:2] == ["projects", PROJECT], path
         operation = {
             ("POST", ("jobs",)): "jobs.insert",
-            ("GET", ("jobs", "*")): "jobs.get",
             ("GET", ("queries", "*")): "jobs.getQueryResults",
-            ("GET", ("datasets",)): "datasets.list",
-            ("GET", ("datasets", "*", "tables")): "tables.list",
-            ("GET", ("datasets", "*", "tables", "*")): "tables.get",
-            ("GET", ("datasets", "*", "tables", "*", "data")): "tabledata.list",
         }[method, tuple("*" if n % 2 else part for n, part in enumerate(parts[2:]))]
         self.calls.append((operation, params, body))
-        if self.hold is not None and (not self.held or operation in self.held):
-            self.hold.wait()
-        if planned := self.failures.get(operation):
-            status, reason, message = planned[0] if operation in self.forever else planned.pop(0)
-            return status, _error(status, reason, message)
-        return 200, getattr(self, "_" + operation.replace(".", "_"))(parts[2:], params, body)
-
-    def _table(self, parts: list[str]) -> StoredTable | None:
-        return self.datasets.get(parts[1], {}).get(parts[3])
+        return getattr(self, "_" + operation.replace(".", "_"))(parts[2:], params, body)
 
     def _jobs_insert(self, parts, params, body):
         job = {"jobReference": body["jobReference"], "configuration": body["configuration"]}
@@ -110,17 +72,7 @@ class BigQueryApi:
                 "status": {"state": "DONE"},
                 "statistics": {"totalBytesProcessed": str(self.estimate), "query": statistics},
             }
-        status: dict[str, Any] = {"state": "DONE"}
-        if self.job_error:
-            status |= {"errorResult": self.job_error, "errors": [self.job_error]}
-        return {**job, "status": status, "statistics": {"query": statistics}}
-
-    def _jobs_get(self, parts, params, body):
-        return {
-            "jobReference": {"projectId": PROJECT, "jobId": parts[1]},
-            "configuration": {"query": {"query": "?"}},
-            "status": {"state": "DONE"},
-        }
+        return {**job, "status": {"state": "DONE"}, "statistics": {"query": statistics}}
 
     def _page(self, rows: list[dict], params: dict[str, str]) -> tuple[list[dict], str | None]:
         start = int(params.get("pageToken", 0))
@@ -128,50 +80,12 @@ class BigQueryApi:
         return rows[start:end], str(end) if end < len(rows) else None
 
     def _jobs_getQueryResults(self, parts, params, body):
-        rows, token = self._page(self.result.rows, params)
+        rows, token = self._page(self.rows, params)
         return {
             "jobComplete": True,
             "jobReference": {"projectId": PROJECT, "jobId": parts[1]},
-            "schema": {"fields": self.result.schema},
-            "totalRows": str(len(self.result.rows)),
-            "rows": rows,
-            **({"pageToken": token} if token else {}),
-        }
-
-    def _datasets_list(self, parts, params, body):
-        return {
-            "datasets": [
-                {"datasetReference": {"projectId": PROJECT, "datasetId": name}}
-                for name in self.datasets
-            ]
-        }
-
-    def _tables_list(self, parts, params, body):
-        if parts[1] not in self.datasets:
-            return _error(404, "notFound", f"Not found: Dataset {PROJECT}:{parts[1]}")
-        listed = [
-            {
-                "tableReference": {"projectId": PROJECT, "datasetId": parts[1], "tableId": name},
-                "type": table.kind,
-            }
-            for name, table in self.datasets[parts[1]].items()
-        ]
-        tables, token = self._page(listed, params)
-        return {"tables": tables, **({"nextPageToken": token} if token else {})}
-
-    def _tables_get(self, parts, params, body):
-        table = self._table(parts)
-        return {
-            "tableReference": {"projectId": PROJECT, "datasetId": parts[1], "tableId": parts[3]},
-            "type": table.kind,
-            "schema": {"fields": table.schema},
-        }
-
-    def _tabledata_list(self, parts, params, body):
-        table = self._table(parts)
-        rows, token = self._page(table.rows, params)
-        return {
-            "totalRows": str(len(table.rows)),
+            "schema": {"fields": ORDERS},
+            "totalRows": str(len(self.rows)),
             "rows": rows,
             **({"pageToken": token} if token else {}),
         }
@@ -192,23 +106,12 @@ class _Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         params = {key: values[0] for key, values in parse_qs(url.query).items()}
         api: BigQueryApi = self.server.api  # type: ignore[attr-defined]
-        if url.path.endswith("/tables/missing") or "/tables/missing/" in url.path:
-            status, answer = 404, _error(404, "notFound", "Not found: Table missing")
-            api.calls.append(("tables.get", params, body))
-        else:
-            status, answer = api.answer(method, url.path, params, body)
-            if "error" in answer:
-                status = answer["error"]["code"]
-        data = json.dumps(answer).encode()
-        try:
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-        except OSError:
-            # The client had gone by the time the answer was ready.
-            pass
+        data = json.dumps(api.answer(method, url.path, params, body)).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_GET(self) -> None:
         self._handle("GET")
@@ -226,8 +129,6 @@ def api() -> Iterator[BigQueryApi]:
     stand_in.url = f"http://127.0.0.1:{server.server_port}"
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     yield stand_in
-    if stand_in.hold is not None:
-        stand_in.hold.set()
     server.shutdown()
     server.server_close()
 

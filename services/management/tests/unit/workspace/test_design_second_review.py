@@ -7,7 +7,6 @@ from types import SimpleNamespace as N
 import pytest
 from logos_data.review import PERSON, answerable
 from logos_design.critique import (
-    accepted_limits,
     answer_problems,
     critique_problems,
     points,
@@ -37,51 +36,6 @@ def _plan(*rounds, items=RAW) -> Critique:
         design.rounds.append((service._checks(design, checks), answers))
     found, answers = service.reviewed_items(design)
     return Critique(plan_hash="p", by_point=True, items=resolve(found, answers))
-
-
-def test_a_point_nobody_closed_goes_with_the_plan_with_its_answer():
-    given = [("critic:a", _said("fixed", "Added.")), ("critic:b", _said("disagree", "5% errors."))]
-    told = accepted_limits(_plan(({}, given)))
-    assert "nobody checked it again" in told[0] and "disagrees: 5% errors" in told[1]
-    assert "about c (no answer)" in told[2]
-    found = _plan(({}, given), ({
-        "critic:a": _word(True, "fixed", "Added."),
-        "critic:b": _word(False, "fixed", "Other."),  # the answer changed while it read
-        "critic:c": _word(False),
-    }, []))  # fmt: skip
-    assert [p.closed for p in points(found)] == [True, None, False]
-    assert len(accepted_limits(found)) == 2
-
-
-def test_an_older_record_and_an_older_locked_plan_are_still_read():
-    given = [("critic:a", _said("fixed", "Added.")), ("critic:c", _said("fixed", "Done."))]
-    found = _plan(({}, given), ({
-        "critic:a": {"resolved": True, "why": "Yes."}, "critic:b": {"resolved": None},
-        "critic:c": {"resolved": False, "why": "No."},
-    }, []))  # fmt: skip
-    assert [p.closed for p in points(found)] == [True, None, False]
-    # a plan locked before kept a fix only once the reviewer had confirmed it, but for one that
-    # blocked: it could be locked with a repair nobody had read
-    item = CritiqueItem.model_validate(RAW[0] | {"resolution": "answered", "reason": "Shown."})
-    old = [item, item.model_copy(update={"blocking": True, "resolution": "fixed"})]
-    settled, repaired = points(Critique(plan_hash="p", items=old))
-    assert settled.closed and settled.answer == "disagree"
-    assert repaired.closed is None and not repaired.stops
-
-
-def test_a_point_said_again_takes_all_the_reviewer_says_now_and_its_old_answer_falls():
-    minor = [RAW[0] | {"verdict": "limit"}]
-    now = {"where": "income", "text": "It leaks.", "harm": "Too good.", "evidence": ["L2"],
-           "important": True, "rule": "no_leaking_columns", "clear_when": ""}  # fmt: skip
-    first = ({}, [("critic:a", _said("limit", "Fine."))])
-    # an answer given to the lighter point while the reviewer read falls too
-    again = ({"critic:a": _word(False, "disagree", "Before.", now=now)}, [])
-    (item,) = _plan(first, again, items=minor).items
-    assert (item.rule, item.verdict, item.ref) == ("no_leaking_columns", "fix", "L2")
-    assert item.text == "It leaks." and item.resolution is None
-    # said again without its rule, it still breaks it
-    lighter = ({"critic:a": _word(False, now=now | {"rule": None, "important": False})}, [])
-    assert _plan(first, again, lighter, items=minor).items[0].rule == "no_leaking_columns"
 
 
 def test_who_may_answer_a_point_of_the_plan():

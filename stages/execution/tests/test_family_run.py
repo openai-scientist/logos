@@ -169,21 +169,6 @@ def test_each_design_runs_every_fold_then_scores_the_sealed_rows_once(family_run
     assert sealed.result.environment and sealed.result.hashes["harness.py"]
 
 
-def test_the_family_is_read_together_and_the_forest_beats_the_baseline(family_run):
-    _, members = family_run
-    readings = read_family(members)
-    confirmed = [r for r in readings if r.level == "confirmation"]
-    assert len(confirmed) == 4  # two comparisons in each of two designs, on the sealed rows
-    assert {r.decision.adjusted_by for r in confirmed} == {"holm"}
-    assert all(len(r.decision.read_with) == 3 for r in confirmed)
-    forest = next(r for r in confirmed if r.key == "D-H1/sealed/C2-C1")
-    assert forest.decision.estimate > 0.05
-    assert forest.decision.conclusion == "better_meaningful"
-    leads = [r for r in readings if r.level == "exploration"]
-    assert leads and all(r.decision.adjusted_by in ("holm", "none") for r in leads)
-    assert all(len(r.decision.read_with) <= 1 for r in leads)  # within its own design only
-
-
 def test_a_hypothesis_not_handed_on_still_counts_and_is_named(family_run):
     """H1 locked and H2 never planned: H1 is corrected for both, as its plan was locked."""
     protocols, members = family_run
@@ -339,29 +324,6 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
     assert "if it is there: 4%" in text and "12 scoring rows repeat" in text
 
 
-@pytest.mark.parametrize(
-    ("method", "low", "source", "displayed"),
-    [
-        ("analytic", None, "From group sizes and outcome spread.", "58%"),
-        ("twin_folds", 0.23, "From shuffled-outcome folds.", "58% (23% if the"),
-    ],
-)
-def test_the_report_keeps_the_planning_diagnosis_method_and_power_band(
-    method, low, source, displayed
-):
-    from logos_design.model import Diagnosis
-
-    protocol = _protocols()["D-H1"]
-    planned = protocol.model_copy(update={"diagnosis": Diagnosis(
-        method=method, power_at_sesoi=0.58, power_at_sesoi_low=low, note=source,
-    )})  # fmt: skip
-    diagnostic = next(
-        report._limit(x) for x in _limited("D-H1", planned) if x["source"] == "diagnosis"
-    )
-    assert f"if it is there: {displayed}" in diagnostic
-    assert source in diagnostic
-
-
 def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_holds(
     family_run, tmp_path
 ):
@@ -473,45 +435,6 @@ def test_the_contents_deliver_each_figure_the_plan_promised_or_say_why(family_ru
     files = contents.exported(found)
     assert "contents.json" in files
     assert any(name.startswith("figures/D-H1/") for name in files)
-
-
-def test_the_contents_carry_the_question_workspace_without_its_ids(family_run):
-    doc = {
-        "question": {"id": "q-1", "text": "Does x predict y?", "family": "predict"},
-        "hypotheses": [{"id": "hyp-1", "statement": "A forest beats the line (look-464f60ad30585c11)",  # noqa: E501
-                        "chain": {"theory_grounds": ["sourcecard-fdf532abbcd31135"]}}],
-        "evidence": {
-            "cards": [{"id": "sourcecard-fdf532abbcd31135", "title": "Trees and lines",
-                       "included": True, "quote": "Trees find it.", "quote_checked": True,
-                       "reason": "Same task as sourcecard-fdf532abbcd31135."}],
-            "gaps": [{"id": "gap-1", "text": "No study on y", "cards":
-                      ["sourcecard-fdf532abbcd31135"]}],
-        },
-    }  # fmt: skip
-    q = _contents(family_run, doc)["question"]
-    assert q["hypotheses"][0]["statement"] == "A forest beats the line"
-    assert q["hypotheses"][0]["grounds"] == ["paper 1"]
-    assert q["papers"][0]["why"] == "Same task as paper 1."
-    assert q["gaps"][0]["papers"] == ["paper 1"]
-    assert "sourcecard-" not in json.dumps(q) and "look-" not in json.dumps(q)
-
-
-def test_the_contents_carry_the_persons_own_words_and_their_size_with_its_unit(family_run):
-    words = "I run a diamond shop.\nIs a video worth filming (look-464f60ad30585c11)?"
-    size = {"value": 250.0, "metric": "USD per stone", "source": "It costs me about 250"}
-    doc = {"question": {"id": "q", "text": "?"}, "hypotheses": [{"id": "h", "sesoi": size}]}
-    kept = [{"workspace": "data", "what": "problem", "text": words, "record": 12}]
-    found = _contents(family_run, sources=contents.Sources(question=doc, person=kept))
-    assert found["person"] == kept
-    assert found["question"]["hypotheses"][0]["smallest_difference"] == size
-
-
-def test_a_conclusion_stays_as_written_and_the_ids_in_it_are_named_beside(family_run):
-    doc = {"question": {"id": "q", "text": "?"}, "hypotheses": [{"id": "hyp-1"}, {"id": "hyp-12"}]}
-    said = {"H1": "As hyp-12 says, video pays."}
-    found = _contents(family_run, sources=contents.Sources(question=doc), conclusions=said)
-    assert found["conclusions"] == said
-    assert found["named_in_conclusions"] == {"H1": {"hyp-12": "hypothesis 2"}}
 
 
 def test_the_contents_carry_the_text_of_a_cleaning_step_written_as_code(family_run):

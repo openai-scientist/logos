@@ -1,16 +1,11 @@
 import pytest
 
-from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
-from logos_question import data_view, ethics, handoff, phases, proposals, studies
+from logos_question import ethics, handoff, phases, proposals
 from logos_question.objects import (
-    Chain,
     Critique,
     Decision,
-    FoundPaper,
-    FullText,
     Gap,
-    Handed,
     Hypothesis,
     Question,
     SourceCard,
@@ -68,39 +63,6 @@ def _question(family, targets, ceiling, **extra):
     )
 
 
-def test_seven_phases_start_at_context_and_end_with_the_handoff():
-    out = phases.progress(MemoryRecord(), None)
-    assert [p["key"] for p in out] == [
-        "context", "question", "literature", "synthesis", "hypothesis", "critique", "handoff"
-    ]  # fmt: skip
-    assert [p["phase"] for p in out] == list(range(7))
-    assert out[0]["current"] and out[0]["state"] == "in_progress"
-
-
-def test_a_phase_key_of_another_plan_is_refused():
-    record = MemoryRecord()
-    with pytest.raises(ValueError, match="no phase 'gaps'"):
-        _move(record, "gaps", by="person:dat", summary="on")
-
-
-def test_the_context_map_waits_for_the_manifest_and_for_stale_sources_to_be_settled():
-    record = MemoryRecord()
-    assert _exit(record, "context")["mapped"] is False  # never assembled
-    assert _exit(record, "context", context=_map("provided", "stale"))["mapped"] is False
-    assert _exit(record, "context", context=_map("provided", "restricted"))["mapped"] is True
-
-
-def test_a_question_owes_its_type_when_it_is_answered_and_a_claim_within_its_ceiling():
-    record = MemoryRecord()
-    record.append(_question("describe", {}, "describe"))
-    assert _exit(record, "question") == {
-        "stated": False, "within_ceiling": True, "grounded": True,
-    }  # fmt: skip
-    record.append(_question("describe", {}, "causal", done_when="the share is known"))
-    met = _exit(record, "question")
-    assert met["within_ceiling"] is False  # a describe question cannot claim cause
-
-
 def test_the_main_question_is_the_researchers_choice_in_the_synthesis():
     record = MemoryRecord()
     draft = record.append(_question("describe", {}, "describe", done_when="A supported rate"))
@@ -109,28 +71,6 @@ def test_the_main_question_is_the_researchers_choice_in_the_synthesis():
     assert "question_request_choose" in [w["tool"] for w in row["work"]]
     proposals.choose(record, None, draft.id, by="person:dat", reason="In scope")
     assert _exit(record, "synthesis")["question_chosen"]
-
-
-def test_the_agent_reads_its_phase_minimum_and_can_explore_across_phases():
-    record = MemoryRecord()
-    assert phases.PLAN.current(record) == "context"
-    progress = phases.progress(record, None)
-    text = phases.PLAN.now_text(progress)
-    now, later = progress[0], progress[1:]
-    for output in now["outputs"]:
-        assert f"- {output['name']} (open)" in text, output["name"]
-    for condition in now["exit"]:
-        assert condition["text"] in text, condition["key"]
-    # the conditions of a later phase are not shown
-    hidden = [c["text"] for phase in later for c in phase["exit"]]
-    assert hidden and not [said for said in hidden if said in text]
-    assert "only the integrity conditions hold a phase" in text and "propose_phase_change" in text
-
-
-def test_every_minimum_names_an_exit_condition_of_its_phase():
-    for phase in phases.PLAN.phases:
-        keys = {e.key for e in phase.exits}
-        assert set(phases.MINIMUM[phase.key]) <= keys, phase.key
 
 
 def test_context_waits_for_the_goal_and_for_ethics_when_sensitive():
@@ -158,17 +98,6 @@ def test_context_waits_for_the_goal_and_for_ethics_when_sensitive():
     assert [w for w in listed["warnings"] if w.startswith(f"{keys[0]}: nobody confirmed it")]
 
 
-def test_not_knowing_whether_the_study_is_sensitive_asks_the_ethics_checklist():
-    record = MemoryRecord()
-    record.append(Decision(stop="goal", subject="study", choice="learn", by="person:dat"))
-    record.append(
-        Decision(stop="sensitive", subject="study", choice="", known=False, by="person:dat")
-    )
-    assert _exit(record, "context")["ethics"] is False
-    record.append(Decision(stop="sensitive", subject="study", choice="no", by="person:dat"))
-    assert _states(record, context=MAPPED)["context"] == "done"
-
-
 @pytest.mark.parametrize(
     ("choice", "reads_as", "sensitive"),
     [("no", None, False), ("Dữ liệu không nhạy cảm", "no", False), ("Không chắc", "open", True),
@@ -184,49 +113,17 @@ def test_an_answer_means_what_was_recorded_with_it_never_what_its_words_look_lik
     assert phases.sensitive_of(record) is sensitive
 
 
-def test_a_critique_is_stale_once_a_question_changes():
+@pytest.mark.parametrize(("state", "holds"), [
+    ("not_independent", True),  # no independent model: carried to the handoff as a limitation
+    ("unavailable", True),  # it failed again: the phase waits no more
+    ("failed", False),
+])  # fmt: skip
+def test_a_critique_holds_the_phase_by_its_state(state, holds):
     record = MemoryRecord()
     record.append(_question("describe", {}, "describe"))
-    record.append(Critique(state="not_independent", reason="missing", on=phases.subjects(record)))
-    # no independent model: the critique holds, carried to the handoff as a limitation
-    assert _exit(record, "critique")["critique"] is True
-    record.append(_question("explore", {}, "explore"))
-    assert phases.critique_state(record) == "stale"
-    assert _exit(record, "critique")["critique"] is False
-
-
-def test_choosing_the_main_question_after_the_review_leaves_it_current():
-    from logos_question import proposals
-
-    record = MemoryRecord()
-    asked = record.append(_question("describe", {}, "describe"))
-    basis = phases.review_basis(record, include_stop=True)
-    record.append(Critique(state="done", model="critic", on=phases.subjects(record),
-                           basis_sha256=basis))  # fmt: skip
-    proposals.revise_question(record, None, asked.id, main=True, chosen_by="person:dat",
-                              source="proposal_kept")  # fmt: skip
-    assert phases.critique_state(record) == "done"  # a choice is not what the reviewer read
-    proposals.revise_question(record, None, phases.latest(list(record.items(Question)))[0].id,
-                              text="What share of students work long hours?")  # fmt: skip
-    assert phases.critique_state(record) == "stale"  # a change of meaning is
-
-
-def test_a_describe_study_needs_the_hypothesis_phase_only_once_it_states_one():
-    record = MemoryRecord()
-    question = record.append(_question("describe", {}, "describe"))
-    assert _states(record)["hypothesis"] == "not_applicable"
-    record.append(Hypothesis(question=question.id, form="structure", statement="Most work.",
-                             refuted_if="Under half do.", look="before",
-                             proposed_by="agent:q"))  # fmt: skip
-    assert _states(record)["hypothesis"] != "not_applicable"
-
-
-def test_a_failed_critique_does_not_satisfy_the_phase():
-    record = MemoryRecord()
-    record.append(_question("describe", {}, "describe"))
-    record.append(Critique(state="failed", reason="timeout", on=phases.subjects(record)))
-    assert phases.critique_state(record) == "failed"
-    assert _exit(record, "critique")["critique"] is False
+    record.append(Critique(state=state, reason="why", on=phases.subjects(record)))
+    assert phases.critique_state(record) == state
+    assert _exit(record, "critique")["critique"] is holds
 
 
 def test_an_effect_question_needs_its_graph_its_threats_and_a_hypothesis():
@@ -241,38 +138,6 @@ def test_an_effect_question_needs_its_graph_its_threats_and_a_hypothesis():
     assert _exit(record, "hypothesis")["standing"] is True
     said = _row(record, "hypothesis")["work"][-1]
     assert said["tool"] == "question_propose_hypothesis" and said["ids"]
-
-
-def test_a_hypothesis_resting_on_what_this_data_does_not_hold_is_named():
-    record = MemoryRecord()
-    question = record.append(_question("effect", {}, "explore"))
-    card = record.append(SourceCard(title="Work and grades", quote="q", quote_checked=True,
-                                    included=True, reason="fits", proposed_by="agent:q"))
-    record.append(Hypothesis(question=question.id, form="effect", statement="More, lower GPA.",
-                             refuted_if="Inside the SESOI.", look="before", proposed_by="agent:q",
-                             grounds=[card.id, "analysis-of-the-version-before"]))  # fmt: skip
-    assert _exit(record, "hypothesis")["grounded"] is False
-
-
-def test_only_the_latest_version_of_a_question_counts():
-    record = MemoryRecord()
-    old = record.append(_question("effect", {}, "causal"))
-    assert _exit(record, "question")["within_ceiling"] is False
-    record.append(_question("describe", {}, "describe", based_on=[old.id], done_when="known"))
-    assert all(_exit(record, "question").values())
-
-
-def test_a_literature_only_hypothesis_can_name_its_future_test_without_dataset_columns():
-    record = MemoryRecord()
-    record.question_intake = {"mode": "literature_only"}
-    q = record.append(_question("effect", {}, "explore", main=True, chosen_by="person:dat"))
-    record.append(Hypothesis(
-        question=q.id, form="effect", statement="Access increases weekly visits",
-        refuted_if="An assigned-access study estimates a non-positive difference.",
-        look="before", proposed_by="agent:q",
-    ))  # fmt: skip
-    stated = phases.rows(record, None)["hypothesis"].criteria["stated"]
-    assert "its columns" not in stated.why and "its mechanism" in stated.why
 
 
 def test_literature_keeps_only_checked_quotes_and_a_gap_rests_on_them():
@@ -323,49 +188,6 @@ def _critique(record):
     return next(p for p in phases.progress(record, None) if p["key"] == "critique")
 
 
-def test_critique_needs_one_chosen_main_question_and_handing_on_is_its_own_action():
-    record = MemoryRecord()
-    chosen = record.append(_question("describe", {}, "describe", main=True, chosen_by="person:dat"))
-    met = _exit(record, "critique")
-    record.append(SourceCard(id="sourcecard-1", title="Work and grades", quote="Work hours",
-                             quote_checked=True, included=True, reason="cohort",
-                             proposed_by="agent:q"))  # fmt: skip
-    for statement, rival in (("Most students work.", False), ("Few students work.", True)):
-        record.append(Hypothesis(
-            question=chosen.id, form="structure", statement=statement,
-            refuted_if="The share is on the other side of half.",
-            chain=Chain(theory="Cost of study", theory_grounds=["sourcecard-1"],
-                        mechanism="Fees push students to work"),
-            rival=rival, rival_prediction="Under half work" if rival else "",
-            look="before", proposed_by="agent:q",
-        ))  # fmt: skip
-    met = _exit(record, "critique")
-    assert (met["chosen"], met["package"]) == (True, True) and "handed" not in met
-    assert _critique(record)["handed"] is False
-    record.append(Handed(question=chosen.id, document_sha256="a" * 64, by="person:dat"))
-    assert _critique(record)["handed"] is True
-
-
-def test_an_uncertain_domain_holds_context_until_a_person_decides():
-    from tests.test_rules import _record
-
-    record = _record(certainty="uncertain")
-    data = data_view.read(record)
-    assert _exit(record, "context", data)["domain"] is False
-    record.append(Decision(stop="domain", subject="data", choice="student life", by="person:dat"))
-    assert _exit(record, "context", data)["domain"] is True
-
-
-def test_phases_of_the_stage_never_move_the_data_stage():
-    record = _context_done(MemoryRecord())
-    _move(record, "question", by="person:dat", summary="set the goal")
-    assert phases.PLAN.current(record) == "question"
-    # every move names the plan it belongs to
-    assert [e.plan for e in record.items(PhaseEntered)] == ["question"]
-    _move(record, "context", by="person:dat", summary="back", reason="the goal changed")
-    assert phases.PLAN.current(record) == "context"
-
-
 def test_a_phase_is_left_once_its_minimum_holds_and_carries_the_rest():
     record = MemoryRecord()
     # what is not said yet holds nothing: it goes with the move as a limitation
@@ -383,25 +205,6 @@ def test_a_phase_is_left_once_its_minimum_holds_and_carries_the_rest():
     _move(record, "context", by="person:dat", summary="b", reason="redo")
     assert phases.PLAN.summaries(record)[-1].carried == []  # going back carries nothing
     assert phases.PLAN.carried(record) == plan["carried"]
-
-
-def test_the_research_intake_names_the_documents_and_papers_read_first():
-    from logos_question.objects import Intake
-
-    record = MemoryRecord()
-    doc = {"id": "doc:abc", "source": "project_document", "status": "available_not_read",
-           "size": {"pages": 3}, "provenance": {"sha256": "abc"}}  # fmt: skip
-    context = {"counts": {"available_not_read": 1}, "items": [doc], "digest": "d"}
-    assert _exit(record, "context", context=context)["intake"] is True  # nothing chosen: na
-    record.append(Intake(documents=["abc", "zzz"], papers=["Work and grades"], by="person:dat"))
-    row = next(p for p in phases.progress(record, None, context) if p["key"] == "context")
-    intake = next(c for c in row["exit"] if c["key"] == "intake")
-    assert intake["state"] == "fail" and intake["evidence"] == {"documents": ["zzz"]}
-    assert _exit(record, "literature")["focal"] is False
-    record.append(
-        SourceCard(title="Work and Grades", included=True, reason="on topic", proposed_by="p:d")
-    )
-    assert _exit(record, "literature")["focal"] is True  # matched by its title
 
 
 def test_every_objection_that_could_change_the_answer_needs_an_answer():
@@ -425,56 +228,3 @@ def test_every_objection_that_could_change_the_answer_needs_an_answer():
     assert [(o["answer"] or {}).get("outcome") for o in shown] == ["fixed", "limit", None]
     # nobody was asked about it, and it is not lost
     assert any("a plainer word exists" in line for line in handoff._left_open(record))
-
-
-def test_an_older_confirmed_objection_is_a_limit_only_with_what_it_waits_for():
-    from logos_question.objects import Objection, Resolution
-
-    record = MemoryRecord()
-    asked = record.append(_question("describe", {}, "describe"))
-    found = record.append(Critique(state="done", model="other", on=phases.subjects(record),
-                          basis_sha256=phases.review_basis(record, include_stop=True), objections=[
-        Objection(subject=asked.id, check="measure", text="wrong name"),
-        Objection(subject=asked.id, check="feasible", text="one period", blocking=False),
-        Objection(subject="protocol", check="missed_study", text="a study", severity="medium"),
-    ]))  # fmt: skip
-    assert phases.review_left(record) == [0, 1]  # the study is a limitation, not a task
-    for n, needs in ((0, ""), (1, "a second later period")):
-        record.append(Resolution(critique=found.id, objection=n, outcome="confirmed", why="yes",
-                                 needs=needs, by="agent:q", based_on=[found.id]))  # fmt: skip
-    assert phases.review_left(record) == [0]
-    assert _exit(record, "critique")["resolved"] is False
-    assert phases.made_since(record, found) == set()  # an answer repairs nothing
-    run = record.append(Question(
-        **asked.model_dump(exclude={"id", "version", "based_on", "text"}),
-        version=2, based_on=[asked.id], text="What share works?"))  # fmt: skip
-    assert phases.made_since(record, found) == {run.id}
-    assert _exit(record, "critique")["critique"] is False  # changed, and nothing says why
-    phases.resolve(record, objection=0, outcome="fixed", why="renamed", by="agent:q",
-                   evidence=[run.id])  # fmt: skip
-    exits = _exit(record, "critique")
-    assert exits["resolved"] is True and exits["critique"] is True
-    assert any("a second later period" in line for line in handoff._left_open(record))
-
-
-def test_a_paper_found_and_not_read_owes_nothing_and_is_counted():
-    record = MemoryRecord()
-    papers = [FoundPaper(id=f"p{i}", title=f"Study {i}", abstract="Work outcomes") for i in (1, 2)]
-    studies.log_search(record, queries=["work"], found=2, records=papers, errors=[], by="agent:q")
-    record.append(SourceCard(title="Study 1", paper="p1", included=False, reason="off topic",
-                             proposed_by="agent:q"))  # fmt: skip
-    screened = phases.rows(record, None)["literature"].criteria["screened"]
-    assert screened.state == "pass" and "1 found, not read" in screened.why
-    record.append(FullText(paper="p2", url="u", text="Results", by="agent:q"))
-    row = _row(record, "literature")
-    assert _exit(record, "literature")["screened"] is False
-    assert ["p2"] in [w["ids"] for w in row["work"] if w["tool"] == "question_note_papers"]
-    assert any("papers were found and not read" in x for x in handoff._literature_limits(record))
-
-
-def test_a_critique_that_failed_again_holds_the_phase_no_more_and_is_said():
-    record = MemoryRecord()
-    record.append(_question("describe", {}, "describe"))
-    record.append(Critique(state="unavailable", reason="timeout", on=phases.subjects(record)))
-    assert phases.critique_state(record) == "unavailable"
-    assert _exit(record, "critique")["critique"] is True

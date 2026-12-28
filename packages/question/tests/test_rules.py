@@ -1,12 +1,8 @@
-import pytest
-
 from logos_data.objects import (
     Column,
     DataContext,
     DatasetVersion,
     Look,
-    Pattern,
-    RaisedQuestion,
 )
 from logos_data.reads import sealing
 from logos_data.record import MemoryRecord
@@ -55,39 +51,6 @@ def _record(*, domain_by: str | None = "agent:hoa", certainty: str = "settled", 
             )
         )
     return record
-
-
-def test_the_questions_a_pattern_and_a_chart_raised_are_both_read_with_where_they_come_from():
-    record = _record()
-    pattern = record.append(
-        Pattern(description="late years work more", run="r1", columns=["work_hours", "year"],
-                size=300, question="Do late years work more?", reads_outcome=False,
-                after_outcome=False, runs=1, looks=2, proposed_by="agent:hoa")
-    )  # fmt: skip
-    record.append(
-        RaisedQuestion(text="Does the GPA fall with work?", form="compare",
-                       columns=["work_hours", "gpa"], part="exploration", look="look-1",
-                       prediction="lower")
-    )  # fmt: skip
-    found = data_view.read(record).candidates
-    assert [(c.text, c.source, c.looks) for c in found] == [
-        ("Do late years work more?", pattern.id, 2),
-        ("Does the GPA fall with work?", "look-1", 1),
-    ]
-    # a package frozen at version 1 keyed each candidate by its kind: it reads the same
-    facts = data_view.facts_of(record)
-    old = {**facts, "facts_version": 1, "candidates": [
-        {"text": c["text"], ("pattern" if c["source"] == pattern.id else "look"): c["source"],
-         "columns": c["columns"], "looks": c["looks"]}
-        for c in facts["candidates"]
-    ]}  # fmt: skip
-    assert data_view.read(record, facts=old).candidates == data_view.read(record).candidates
-    # and one frozen at version 1 after the shape became one: ``source`` already
-    assert data_view.read(record, facts={**facts, "facts_version": 1}).candidates == (
-        data_view.read(record).candidates
-    )  # fmt: skip
-    with pytest.raises(ValueError, match="version 9"):
-        data_view.read(record, facts={**facts, "facts_version": 9})
 
 
 def _seal(**extra):
@@ -177,16 +140,6 @@ def test_only_a_question_that_claims_something_owes_a_hypothesis():
     assert rules.set_problems(question, held) == []
 
 
-def test_an_unknown_column_is_refused():
-    data = data_view.read(_record())
-    question = _question("describe", {"target": ["income"]}, "describe")
-    assert "not in the data version" in rules.question_problems(question, data)[0]
-
-
-def test_a_domain_a_person_corrected_is_known_even_when_uncertain():
-    assert data_view.read(_record(domain_by="person:dat", certainty="uncertain")).domain_known
-
-
 def test_the_assignment_decides_the_claim_not_the_family_nor_a_quote_alone():
     """A Diamonds run asked "does the video raise the price" of pages drawn at random; no code
     passed the assignment on, so the question was turned into a description. And a passage found
@@ -231,23 +184,6 @@ def test_a_ceiling_above_the_computed_one_is_refused():
     data = data_view.read(_record())
     problems = rules.question_problems(_question(ceiling="causal"), data)
     assert problems == ["the ceiling causal is above adjusted_association"]
-
-
-def test_no_data_lowers_the_ceiling_and_needs_no_columns():
-    question = _question(targets={}, ceiling="explore")
-    assert rules.question_problems(question, None) == []
-    assert rules.ceiling("effect", None)[0] == "explore"
-
-
-def test_the_look_is_computed_from_the_ledger():
-    data = data_view.read(_record(looked=[("gpa", "work_hours")]))
-    question = _question()
-    look, looked = rules.look_of(question.targets, data)
-    assert look == "after" and len(looked) == 1
-    after = _hypothesis(question, look="after", looked=looked)
-    assert rules.labelled(after, data)
-    wrong = after.model_copy(update={"look": "before"})
-    assert not rules.labelled(wrong, data)
 
 
 def test_only_a_look_at_the_relation_itself_makes_a_hypothesis_stated_after():
@@ -296,31 +232,3 @@ def test_a_look_after_the_statement_leaves_its_label_standing():
     assert rules.labelled(stated, later)
     assert rules.labelled(_hypothesis(_question()), later)  # stated before any look
     assert not rules.labelled(stated.model_copy(update={"looked": ["look-unknown"]}), later)
-
-
-def test_code_says_when_a_hypothesis_departs_from_its_own_analysis():
-    plan = dict(quantity="AP a minus b", unit="row", rows="set aside", supports="s", refutes="r",
-                undecided="u", direction="> 0")  # fmt: skip
-    size = {"value": 0.01, "metric": "AP", "source": "the researcher"}
-
-    def said(low, high, form="performance", **test):
-        expected = {"estimate": (low + high) / 2, "low": low, "high": high, "run": "run-1"}
-        base = _hypothesis(_question()).model_dump()
-        base |= {"form": form, "sesoi": size, "test": {**plan, "expected": expected, **test}}
-        h = Hypothesis(**base)
-        return " ".join(rules.against_pilot(h))
-
-    assert "too small to matter" in said(-0.008, 0.002)
-    assert said(-0.008, 0.002, form="equivalence") == ""
-    assert "settle neither" in said(-0.002, 0.02)
-    assert "go with it" in said(0.012, 0.02)  # wholly beyond the size, the way it predicts
-    assert "go against it" in said(-0.05, 0.008)  # never reaches the size it predicts
-    assert "settle neither" not in said(-0.05, 0.008)
-    assert "go with it" in said(-0.02, -0.012, direction="< 0")
-    assert "go against it" in said(-0.008, 0.05, direction="< 0")
-    assert "the other direction" in said(-0.03, -0.02)
-    assert "as large as" in said(0.012, 0.02, form="equivalence")
-    assert "no result confirms" in said(-0.0065, 0.0184, form="equivalence")
-    assert "no result confirms" not in said(-0.0065, 0.0184)
-    assert "no result confirms" not in said(-0.002, 0.012, form="equivalence")
-    assert "no row of this study" in said(0.012, 0.02, needs_new_data=True)

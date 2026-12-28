@@ -206,6 +206,7 @@ source_modules = [
     "management.workspace.turns",
     "management.workspace.tutor",
     "management.workspace.waiting",
+    "management.workspace.walk",
 ]
 forbidden_modules = [
     "management.workspace.data",

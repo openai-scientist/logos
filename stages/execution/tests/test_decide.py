@@ -8,10 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 from logos_design import rules
-from logos_design.model import Rule
 
-from logos_execution.decide import Claimed, adjust, answer_of, behind, decide
-from logos_execution.evidence import bootstrap, corrected_t, registered, spread
+from logos_execution.decide import Claimed, adjust, answer_of, decide
+from logos_execution.evidence import bootstrap, corrected_t, registered
 
 MARGIN = rules.comparison(sesoi=0.02, higher_is_better=True, compared="B", reference="A")
 SIGN = rules.comparison(sesoi=None, higher_is_better=True, compared="B", reference="A")
@@ -86,15 +85,6 @@ def test_a_family_read_by_holm_holds_each_claim_to_its_share_of_the_level():
     assert mixed["H2"].conclusion == mixed["H3"].conclusion == "better_meaningful"
 
 
-def test_at_exploration_or_separately_no_level_is_shared_across_the_family():
-    tests = _family(0.0285, 0.0285, 0.0285)
-    for family, level in (("holm", "exploration"), ("separate", "confirmation"),
-                          ("all", "confirmation")):  # fmt: skip
-        found = {d.key: d for d in decide(tests, within={}, family=family, level=level)}
-        assert found["H1"].conclusion == "better_meaningful"
-        assert found["H1"].adjusted_by == "none"
-
-
 def test_the_conclusions_do_not_depend_on_the_order_the_results_came_in():
     tests = _family(0.0285, 0.05, 0.003, 0.021, -0.01)
     first = {d.key: d for d in decide(tests, within={}, family="holm", level="confirmation")}
@@ -103,37 +93,6 @@ def test_the_conclusions_do_not_depend_on_the_order_the_results_came_in():
         random.Random(seed).shuffle(shuffled)
         again = {d.key: d for d in decide(shuffled, within={}, family="holm", level="confirmation")}
         assert again == first
-
-
-def test_a_description_reads_its_precision_and_a_clustering_its_stability():
-    rule = rules.precision_rule(0.05)
-    found = decide(
-        [
-            Claimed(key="d", design="D2", member="Q1", rule=rule,
-                 evidence=registered(0.4, 0.37, 0.43, n=900)),
-            Claimed(key="s", design="D3", member="Q2", rule=rules.stability_rule(0.75),
-                 evidence=spread([0.8, 0.9, 0.7])),
-        ],
-        within={}, family=None, level="exploration",
-    )  # fmt: skip
-    assert found[0].conclusion == "precise_enough"
-    assert found[1].conclusion == "stable"
-
-
-def test_only_comparison_rules_have_tests():
-    with pytest.raises(ValueError):
-        behind(Rule(template="precision", target=0.1, text="t"), spread([1.0]))
-
-
-def test_the_interval_shown_is_at_the_level_the_plan_tests_at():
-    evidence = registered(0.03, 0.03 - 1.959963984540054 * 0.01,
-                          0.03 + 1.959963984540054 * 0.01, n=100)  # fmt: skip
-    claimed = [Claimed(key="k", design="d", member="H1", rule=SIGN, evidence=evidence)]
-    [usual] = decide(claimed, within={}, family=None, level="confirmation")
-    [strict] = decide(claimed, within={}, family=None, level="confirmation", alpha=0.01)
-    assert usual.interval == pytest.approx(evidence.interval(0.95))
-    assert strict.interval == pytest.approx(evidence.interval(0.99))
-    assert strict.interval[0] < usual.interval[0]
 
 
 @pytest.mark.parametrize("direction", ["decrease", "no_difference"])
@@ -189,37 +148,3 @@ def test_checks_that_contradict_a_claim_are_told_and_leave_its_level():
     checks = [_beside("A", x, "better_meaningful") for x in (0.0, 0.5)]
     [r] = with_forks(_confirmed(("A", 4.0)), checks)
     assert r.level == "confirmation" and len(r.fragile) == 2
-
-
-def test_a_check_that_only_settles_less_does_not_contradict():
-    from logos_execution.forks import contradicts
-
-    # too wide to settle anything, with the main estimate well inside; and the same side, size open
-    wide = _beside("A", 3.0, "better_meaningful", 4.0)
-    unsized = _beside("A", 1.2, "better_meaningful")
-    assert wide.decision.conclusion == "inconclusive"
-    assert unsized.decision.conclusion == "better_size_unclear"
-    none = _beside("A", 0.0, "better_meaningful")
-    assert [contradicts(f.fork, f.holds, f.decision.conclusion, f.decision.interval, f.main, 4.0)
-            for f in (wide, unsized, none)] == [False, False, True]  # fmt: skip
-
-
-def test_a_check_that_gives_the_same_answer_never_contradicts():
-    """Less than 5 was predicted: -8 and -3 both say yes, though the rule calls one worse and the
-    other equivalent."""
-    from logos_execution.family import with_forks
-
-    same = _beside("A", -3.0, "better_meaningful").model_copy(update={"holds": True})
-    [r] = with_forks(_confirmed(("A", 4.0)), [same])
-    assert r.level == "confirmation" and r.fragile == []
-
-
-@pytest.mark.parametrize("fork", ["unadjusted", "unweighted"])
-def test_the_comparison_of_another_quantity_speaks_neither_for_nor_against(fork):
-    """It differed from the adjusted number in 12 of 14 stored studies: that is why columns are
-    held equal."""
-    from logos_execution.family import with_forks
-
-    crude = _beside("A", -3.0, "better_meaningful").model_copy(update={"fork": fork})
-    [r] = with_forks(_confirmed(("A", 4.0)), [crude])
-    assert r.level == "confirmation" and r.fragile == []

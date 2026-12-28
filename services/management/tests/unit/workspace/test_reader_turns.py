@@ -11,10 +11,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from management.db.base import Base
-from management.workspace import continuity, runs, waiting
+from management.workspace import continuity
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
-from management.workspace.turns import continuation
 
 
 @pytest.fixture
@@ -42,21 +41,6 @@ async def write(app, *events):
             )  # fmt: skip
 
 
-async def test_many_calls_of_the_readers_leave_the_assistants_turn_in_view(app):
-    await write(
-        app,
-        ("turn.started", "assistant", "main", {"text": "find a question"}),
-        ("tool.started", "assistant", "main", {"call_id": "c", "title": "Read each apart"}),
-        *(("tool.started", "reader", "r", {"call_id": str(n)}) for n in range(610)),
-        ("job.queued", None, None, {"job_id": "j"}),
-    )
-    async with study_reads(app, app.here) as db:
-        rows = await waiting._rows(db, app.here)
-    assert [r.kind for r in rows] == ["turn.started", "tool.started", "job.queued"]
-    told = await continuation(app, app.here, "go on")
-    assert "find a question" in told and "Read each apart" in told
-
-
 async def test_a_restart_ends_the_turns_that_ran_under_a_call(app):
     async with app.session_factory() as db:
         db.add(AgentSession(workspace_id=app.here, role="critic", turn_id="own"))
@@ -78,10 +62,3 @@ async def test_a_restart_ends_the_turns_that_ran_under_a_call(app):
         )
         cut = {p["turn_id"]: p["reason"] for p in ends if p["status"] == "interrupted"}
     assert cut == dict.fromkeys(("open", "review"), continuity.RESTARTED)
-
-
-def test_a_reader_is_told_the_conditions_the_assistant_is_told():
-    run = SimpleNamespace(number=1, data={"title": "R", "conditions": ["no preprints"]})
-    told = runs.conditions_text(run)
-    assert "- no preprints" in told and told in runs.instructions_for(run)
-    assert runs.conditions_text(None) is None

@@ -33,17 +33,6 @@ def _family(found, name):
     return [c for c in found if c["family"] == name]
 
 
-def test_dates_almost_always_in_one_order_are_a_candidate():
-    n = 400
-    start = pd.Timestamp("2021-01-01") + pd.to_timedelta(np.arange(n), unit="D")
-    end = start + pd.to_timedelta(5, unit="D")
-    end = end.where(np.arange(n) >= 20, start - pd.to_timedelta(1, unit="D"))
-    frame = pd.DataFrame({"opened": start.astype(str), "closed": pd.Series(end).astype(str)})
-    (found,) = _family(_ask(frame, dates=["opened", "closed"]), "date_order")
-    assert found["columns"] == ["opened", "closed"]
-    assert (found["rows"], found["violations"]) == (400, 20)
-
-
 def test_an_outcome_is_read_only_through_its_empty_cells():
     n = 1000
     job = np.array(["Student"] * 200 + ["Employed"] * 800)

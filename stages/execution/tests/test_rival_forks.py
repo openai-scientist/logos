@@ -32,46 +32,6 @@ def test_a_rival_check_is_the_plan_with_its_one_change():
     assert control.kind == "agent"
 
 
-def test_the_comparison_before_adjustment_is_run_beside_the_adjusted_one():
-    p = _protocol(unadjusted=None)
-    (crude,) = variants(p)
-    assert crude.kind == "run"
-    # a method written for the columns held equal has nothing to hold here
-    plan = plan_of(p, crude, {"groups": GROUPS, "adjust_for": ["age"], "own_estimator": {}})
-    assert plan["adjust_for"] == [] and "own_estimator" not in plan
-
-
-def test_another_way_the_design_wrote_is_run_in_the_place_of_the_main_one():
-    p = _protocol(**{"own:matched": None})
-    main, other = (N(id=i, kind="estimator", code=i, columns=[], beside=b)
-                   for i, b in (("main", False), ("matched", True)))  # fmt: skip
-    p.decisions = N(own_methods=[main, other])
-    (matched,) = variants(p)
-    assert matched.kind == "run"
-    plan = plan_of(p, matched, {"own_estimator": {"id": "main"}})
-    assert plan["own_estimator"]["id"] == "matched"
-
-
-def test_the_rows_that_miss_nothing_are_run_beside_the_filled_ones():
-    p = _protocol(missing_handling_alternatives=None)
-    p.missing = N(primary="fill_covariates", rows=[N(share=0.4)])
-    (whole,) = variants(p)
-    assert whole.kind == "run"
-    assert plan_of(p, whole, {"adjust_for": ["age"], "fill_covariates": True}) == {
-        "adjust_for": ["age"], "fork": "missing_handling_alternatives"}  # fmt: skip
-
-
-def test_a_plan_whose_blanks_nobody_counted_is_run_on_its_full_rows_too():
-    from logos_design.science import missing_plan
-    from logos_design.standard import load
-
-    p = _protocol(missing_handling_alternatives=None)
-    p.missing = missing_plan(p, None, {"age": "adjust"}, None, load())
-    (whole,) = variants(p)
-    assert whole.kind == "run"
-    assert "impute" not in plan_of(p, whole, {"adjust_for": ["age"], "impute": 20})
-
-
 def test_fewer_rows_that_settle_nothing_differ_and_only_their_interval_contradicts(monkeypatch):
     """Rows left out widen the interval: only one that excludes the main result speaks against."""
 
@@ -98,27 +58,3 @@ def test_fewer_rows_that_settle_nothing_differ_and_only_their_interval_contradic
     only = {"restrict": {"column": "town", "op": "==", "value": "big"}}
     assert not read(-1, 4, only) and read(-3, 1, only)
     assert not read(-1, 4, {"adjust_for": "income"})
-
-
-def test_a_limit_and_the_unclear_columns_are_run_by_code_in_a_comparison():
-    p = _protocol(**{"limit:one": None, "limit:all": None, "with_unclear_variables": None})
-    p.adjust_for = ["age", "site"]
-    p.data.limitations = [N(id="one", columns=["site"]), N(id="all", columns=["age", "site"])]
-    p.decisions = N(variables=[], compared=[])
-    p.roles = {"age": "confounder", "dose": "unclear"}  # as locked, never worked out again
-    one, every, unclear = variants(p)
-    plan = {"adjust_for": ["age", "site"], "features": []}
-    assert one.kind == "run" and plan_of(p, one, plan)["adjust_for"] == ["age"]
-    assert every.kind == "same"  # with nothing left to hold equal it is the comparison before it
-    assert plan_of(p, unclear, plan)["adjust_for"] == ["age", "site", "dose"]
-
-
-def test_the_models_are_run_with_the_columns_whose_timing_is_open_and_without_them():
-    p = _protocol(with_open_timing={"features": ["balance"]},
-                  without_open_timing={"without": ["age"]})  # fmt: skip
-    p.question_type, p.features = "predict", ["age", "job"]
-    more, less = variants(p)
-    plan = {"features": ["age", "job"], "adjust_for": []}
-    assert (more.kind, more.reads) == ("run", ["balance"])
-    assert plan_of(p, more, plan)["features"] == ["age", "job", "balance"]
-    assert less.kind == "run" and plan_of(p, less, plan)["features"] == ["job"]

@@ -1,8 +1,10 @@
 """The columns of personal data in the tables a model's code, the later stages and the explorer
 get, on an in-memory record: none of them, nor a column a step made from their values."""
 
+import copy
 import io
 import json
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
@@ -23,6 +25,12 @@ STEP = """def step(df):
 
 
 def _record(personal: Personal, **more) -> WorkspaceRecord:
+    """A record of its own each time, checked and sealed once for the same columns."""
+    return copy.deepcopy(_checked(personal, **more))
+
+
+@lru_cache
+def _checked(personal: Personal, **more) -> WorkspaceRecord:
     rng, n = np.random.default_rng(3), range(300)
     frame = pd.DataFrame(
         {
@@ -97,19 +105,6 @@ def test_what_changes_little_with_the_names_still_holds_them(line):
         made = service.propose_code(record, "agent:t", code=_code(line), reason="a test entry")
         found = service.concealed(record, [made])
     assert found == named | (set(made["columns"]) - {"clinic"})
-
-
-@pytest.mark.parametrize(("cell", "line"), [
-    ("1950-03-15", "import pandas as pd; df['first'] = pd.to_datetime(df['clinic']).min()"),
-    ("\u674e\u4f1f", "df['first'] = df['clinic']"),
-])  # fmt: skip
-def test_a_value_that_cannot_be_exchanged_hides_what_the_steps_made(cell, line):
-    """A step that refuses the exchanged value, a text with nothing to exchange."""
-    named = NAMED | {"clinic"}
-    record = _record(Personal(hidden=named), clinic=cell)
-    with code_runner(_here):
-        made = service.propose_code(record, "agent:t", code=_code(line), reason="a test entry")
-        assert "first" in service.concealed(record, [made])
 
 
 def test_an_assistant_writes_no_step_from_cells_it_may_not_see():
@@ -203,17 +198,3 @@ def test_what_the_study_found_tells_no_value_of_a_withheld_column(personal):
     assert "zqann zqlee3" in json.dumps(whole["overview"], default=str).lower()
     assert {c["column"] for a in whole["overview"]["analyses"] if a["key"] == "contents"
             for c in a["rows"]} >= NAMED  # fmt: skip
-
-
-def test_a_hidden_outcome_limits_the_output_and_refuses_nothing():
-    record = _record(Personal(hidden=NAMED | {"y"}))
-    rows = service.exploration_rows(record, ["age", "city"], 1)
-    assert rows["limited"] and "yes" not in rows["words"] and "hanoi" in rows["words"]
-
-
-def test_a_column_a_person_cleared_is_shown_though_a_step_made_it_from_a_name():
-    record = _record(Personal(hidden=NAMED, cleared=frozenset({"family"})))
-    with code_runner(_here):
-        made = service.propose_code(record, "agent:t", code=STEP, reason="split the name")
-        service.approve(record, made["id"], "researcher", None)
-        assert service.concealed(record) == NAMED

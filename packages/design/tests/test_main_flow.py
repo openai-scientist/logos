@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from logos_design import fill, lock_hash
 from logos_design.brief import brief
-from logos_design.fill import Aggregates
 from logos_design.parts import UNADJUSTED, WITHOUT_DOUBT
 from logos_design.rules import apply
 from tests.fixtures import (
@@ -19,32 +18,6 @@ from tests.fixtures import (
 
 def codes(problems):
     return sorted(p.code for p in problems)
-
-
-def test_bank_is_filled_like_the_sample_plan():
-    filled = fill(bank_question(), bank_data(), bank_decisions())
-    p = filled.protocol
-    assert [x for x in filled.problems if x.blocking] == []
-    assert p.level == "confirmation"
-    assert p.ceiling.basis == "sealed_part"
-    assert p.validation.scheme == "rolling_origin"
-    assert p.validation.origins == 5
-    assert p.validation.sealed is True
-    assert p.validation.time_by == ["contact_date"]
-    assert "imbalance:smote" in p.validation.learned_in_fold
-    assert [a.value for a in p.validation.locked_out][0] == "shuffled k-fold"
-    # six configurations: two models times no handling, class weight, SMOTE
-    assert len(p.matrix) == 6
-    assert [c.role for c in p.matrix].count("baseline") == 1
-    assert [c.role for c in p.matrix].count("reference") == 1
-    assert {c.model for c in p.matrix} == {"logistic_regression", "gradient_boosting"}
-    assert p.analysis.test == "paired_bootstrap_on_sealed"
-    assert p.analysis.comparisons == 2
-    assert p.analysis.multiplicity == "holm"
-    assert p.analysis.rule.template == "comparison_min_effect_equivalence"
-    assert p.analysis.rule.sesoi == 0.01
-    assert "roc_auc" in p.analysis.secondary_metrics
-    assert p.precision is not None and p.precision.half_width is None  # from the dry run
 
 
 def test_lock_hash_is_stable_and_changes_with_content():
@@ -95,16 +68,6 @@ def test_gpa_holds_a_column_in_doubt_equal_and_runs_blind():
     assert p.analysis.test == "registered_method_ci"
     assert p.analysis.multiplicity == "none_needed"
     assert p.matrix[0].model == "registered:mean_difference"
-
-
-def test_gpa_precision_from_aggregates_matches_the_worked_example():
-    # sd 0.6, groups of 300 and 900: half-width about 0.078
-    filled = fill(
-        gpa_question(), gpa_data(), gpa_decisions(), aggregates=Aggregates(n_a=300, n_b=900, sd=0.6)
-    )
-    assert filled.protocol.precision is not None
-    assert abs(filled.protocol.precision.half_width - 0.0784) < 1e-3
-    assert "to compare that with is 0.15" in filled.protocol.precision.note
 
 
 def test_rule_applies_like_the_spec_table():

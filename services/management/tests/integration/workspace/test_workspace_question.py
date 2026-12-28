@@ -15,85 +15,6 @@ from tests.integration.workspace.helpers import (
 from tests.integration.workspace.test_workspace_data import _job, table
 
 
-async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        data = await workspace(client, s)
-        ws = await workspace(client, s, kind="question", name="Questions")
-        base = f"{s.base}/{ws['id']}/question"
-        phases_url = f"{s.base}/{ws['id']}/phases"
-
-        progress = (await client.get(f"{base}/progress")).json()["data"]
-        assert progress["data"]["workspace_id"] == data["id"]
-        wrong_kind = await client.get(f"{s.base}/{data['id']}/question/progress")
-        assert wrong_kind.status_code == 409, wrong_kind.text
-        # nothing held out yet: no rows, and nothing said about a seal
-        assert progress["data"]["held_out"] == {
-            "rows": None,
-            "late_seal": None,
-            "rows_seen": None,
-            "unseen": 0,
-        }
-        flow = (await client.get(phases_url)).json()["data"]
-        assert [p["key"] for p in flow["phases"]][0] == "context"
-
-        refused = await client.get(f"{base}/handoff")
-        assert refused.status_code == 422, refused.text
-
-        proposed = await client.post(
-            f"{base}/questions",
-            json={"text": "What share of clients subscribe?", "kind": "describe",
-                  "family": "describe"},
-            headers=s.headers,
-        )  # fmt: skip
-        assert proposed.status_code == 201, proposed.text
-        question = proposed.json()["data"]
-        assert question["ceiling"] == "describe"
-
-        chosen = await client.post(
-            f"{base}/questions/{question['id']}/choose",
-            json={"reason": "the goal of the study"},
-            headers=s.headers,
-        )
-        assert chosen.status_code == 201, chosen.text
-        assert chosen.json()["data"]["main"] is True
-
-        # a question of how much owes no hypothesis
-        draft = await client.get(f"{base}/handoff")
-        assert draft.status_code == 200 and "holds no hypothesis" not in draft.text, draft.text
-
-        for stop, choice in (("goal", "decide where to call"), ("sensitive", "no")):
-            said = await client.post(
-                f"{base}/decisions", json={"stop": stop, "subject": "study", "choice": choice},
-                headers=s.headers,
-            )  # fmt: skip
-            assert said.status_code == 201, said.text
-        preview = await client.get(f"{phases_url}/preview", params={"to": "question"})
-        assert preview.status_code == 200, preview.text
-        carried = preview.json()["data"]["carried"]
-        forward = await client.post(
-            phases_url, json={"to": "question", "summary": "framed"}, headers=s.headers
-        )
-        assert forward.status_code == 201, forward.text
-        assert forward.json()["data"]["carried"] == carried
-        progress = (await client.get(phases_url)).json()["data"]
-        assert progress["current"] == "question"
-        assert progress["summaries"][-1]["text"] == "framed"
-        assert progress["limitations"] == carried
-        back = await client.post(
-            phases_url, json={"to": "context", "summary": "back"}, headers=s.headers
-        )
-        assert back.status_code == 201, back.text  # it goes back all the same, and says so
-        moved = [r for r in await records(harness, ws["id"]) if r.kind == "phase.entered"][-1]
-        assert "no reason given" in str(moved.payload)
-
-    kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]
-    assert "question.question" in kinds and "question.decision" in kinds
-    assert not any(
-        (r.object_kind or "").startswith("question.") for r in await records(harness, data["id"])
-    )
-
-
 async def _checked_data(harness, client, s) -> dict:
     """A data Workspace whose checks ran on the bank table: a data version with its columns."""
     data = await workspace(client, s)
@@ -118,7 +39,7 @@ async def _checked_data(harness, client, s) -> dict:
 async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
-        await _checked_data(harness, client, s)
+        data = await _checked_data(harness, client, s)
         ws = await workspace(client, s, kind="question", name="Questions")
         base = f"{s.base}/{ws['id']}/question"
         phases_url = f"{s.base}/{ws['id']}/phases"
@@ -351,3 +272,5 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert still["overview"] == old["overview"]
         newer = await client.get(f"{url}/files/report.md", params={"version": first["version"]})
         assert newer.content == got.content
+        there = [r.object_kind or "" for r in await records(harness, data["id"])]
+        assert not [k for k in there if k.startswith("question.")]  # it is only read

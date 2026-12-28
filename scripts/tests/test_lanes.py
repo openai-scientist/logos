@@ -274,6 +274,13 @@ def test_the_import_cache_sees_an_edited_file(ws):
     assert "core|tests.test_clock" in lanes.Graph.build().importers["core.money"]
 
 
+def test_a_project_beside_the_product_runs_for_its_own_changes_only(ws, monkeypatch):
+    monkeypatch.setitem(lanes.projects()["web"], "own_changes_only", True)
+    assert set(plan("libs/core/src/core/money.py")["projects"]) == {"core"}
+    assert "web" in plan("apps/web/src/web/billing/api.py")["projects"]
+    assert "web" in plan("docs/guide.md", tier="critical")["projects"]
+
+
 def test_critical_runs_everything_even_for_a_docs_change(ws):
     assert plan("README.md", tier="critical")["projects"] == EVERY
 

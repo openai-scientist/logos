@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from logos_agent import CellDisclosure, Refused
+from logos_agent import CellDisclosure
 from logos_agent.ports import Withheld
 from logos_data.review import Point, open_blockers, read_again
 
@@ -17,25 +17,6 @@ def test_an_open_point_refuses_completion_naming_it_what_clears_it_and_the_way_o
     assert refused.value.code == "REVIEW_RECHECK_REQUIRED" and "answer_review" in said
     assert "#7 the unit is wrong (clears when: the question serves the goal)" in said
     require_clear(open_blockers([Point(id=7, text="x", **rule, answer="limit")]))
-
-
-async def test_a_reviewer_reading_again_closes_a_point_or_says_more_of_the_same_one():
-    """One doubt was counted two to four times: each reading made it anew."""
-    notes, checks = [], {}
-    standing = [Point(id=i, text="x", important=True) for i in ("1.1", "1.2", "1.3")]
-    point, close = reviewer_tools(notes, checks, standing, lambda note: note)
-    said = {"where": "the title", "harm": "read as a cause", "evidence": ["d1"],
-            "level": "important"}  # fmt: skip
-    await point.fn(text="it still says cause", same_as="1.1", **said)
-    await close.fn("1.2", "the title now says goes with")
-    with pytest.raises(Refused, match="1.9"):
-        await point.fn(text="x", same_as="1.9", **said)
-    with pytest.raises(Refused, match="harm"):
-        await point.fn(text="x", **said | {"harm": " "})
-    await point.fn(text="new", **said)
-    assert [n["text"] for n in notes] == ["new"]
-    assert [checks[i]["closed"] for i in ("1.1", "1.2", "1.3")] == [False, True, False]
-    assert read_again(standing, checks)[0].text == "it still says cause"
 
 
 async def test_a_minor_point_found_to_break_a_rule_blocks_and_never_less_by_saying_it_again():

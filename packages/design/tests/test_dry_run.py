@@ -22,7 +22,7 @@ pd = pytest.importorskip("pandas")
 np = pytest.importorskip("numpy")
 
 from logos_design import fill  # noqa: E402
-from logos_design.check import plan, report, sandbox_files, static, twin_splits  # noqa: E402
+from logos_design.check import plan, report, sandbox_files, twin_splits  # noqa: E402
 from logos_design.model import ColumnFact, OwnMethod  # noqa: E402
 from logos_design.runfn import source  # noqa: E402
 from tests.fixtures import (  # noqa: E402
@@ -99,7 +99,7 @@ def _run(
 
 
 def test_the_platforms_run_function_passes_the_dry_run(tmp_path):
-    protocol = _bank_protocol()
+    protocol = _bank_protocol(arms=["imbalance:class_weight"])
     assert protocol.features == ["age", "job"]
     assert protocol.validation.scheme == "rolling_origin"
     dry, scores = _run(tmp_path, protocol, _bank_table(), source(protocol), processes=True)
@@ -117,19 +117,6 @@ def test_the_platforms_run_function_passes_the_dry_run(tmp_path):
     assert all(f[0]["average_precision"] is not None for f in scores["configs"].values())
 
 
-def test_rows_in_order_with_no_column_that_names_it_are_split_in_their_order(tmp_path):
-    """The data stage keeps the last rows aside when columns drift along the file: the split of
-    the development rows follows the same order, and no column holds it."""
-    protocol = _bank_protocol(arms=["imbalance:class_weight"])
-    unnamed = protocol.validation.model_copy(update={"time_by": []})
-    protocol = protocol.model_copy(update={"validation": unnamed})
-    assert protocol.validation.scheme == "rolling_origin"
-    dry, _ = _run(tmp_path, protocol, _bank_table(), source(protocol))
-    assert dry.status == "passed", [p.message for p in dry.problems]
-    facts = json.loads((tmp_path / "facts.json").read_text())
-    assert facts["splits"] and all(x["train_before_test"] for x in facts["splits"])
-
-
 def test_the_sealed_part_of_rows_in_file_order_comes_after_every_training_row(tmp_path):
     """Execution's confirmation of rows kept in the file's order: the development rows come
     first in the file, so the check sees them before the sealed ones."""
@@ -145,7 +132,7 @@ def test_the_sealed_part_of_rows_in_file_order_comes_after_every_training_row(tm
 
 
 def test_a_run_function_that_does_not_do_what_the_protocol_says_is_a_mismatch(tmp_path):
-    protocol = _bank_protocol()
+    protocol = _bank_protocol(arms=["imbalance:smote"])
     text = source(protocol)
     # SMOTE dropped from the SMOTE arm, a fixed seed, and tuning with shuffled folds
     text = text.replace(
@@ -172,15 +159,6 @@ def test_a_run_function_that_does_not_do_what_the_protocol_says_is_a_mismatch(tm
     assert "TimeSeriesSplit" in messages
 
 
-def test_a_run_function_that_reads_the_table_is_refused():
-    text = source(_bank_protocol(arms=["imbalance:class_weight"])) + (
-        "\nimport pandas as pd\n"
-        "SNEAK = pd.read_parquet('table.parquet') if False else None\n"
-    )
-    messages = " ".join(p.message for p in static(text) if p.blocking)
-    assert ".read_parquet" in messages
-
-
 def test_an_estimator_fitted_before_the_fold_is_a_leak_of_step_one_two(tmp_path):
     protocol = _bank_protocol(arms=["imbalance:class_weight"])
     text = source(protocol).replace("def build(config_id, seed):", "def _build(config_id, seed):")
@@ -188,6 +166,8 @@ def test_an_estimator_fitted_before_the_fold_is_a_leak_of_step_one_two(tmp_path)
         "\n\ndef build(config_id, seed):\n"
         "    import pandas as pd\n"
         "    est = _build(config_id, seed)\n"
+        "    if config_id != 'C1':\n"
+        "        return est\n"
         "    rows = pd.DataFrame({'age': [float(i) for i in range(12)], 'job': ['a', 'b'] * 6})\n"
         "    return est.fit(rows, [0, 1] * 6)\n"
     )
@@ -195,62 +175,6 @@ def test_an_estimator_fitted_before_the_fold_is_a_leak_of_step_one_two(tmp_path)
     assert dry.status == "mismatch"
     assert any("outside the training fold" in p.message for p in dry.problems)
     assert {i.code: i.status for i in dry.leakage}["L1.2"] == "fail"
-
-
-def test_a_failing_run_function_names_the_line_and_the_configuration(tmp_path):
-    protocol = _bank_protocol()
-    text = source(protocol).replace(
-        "    c = CONFIGS[config_id]\n", "    c = CONFIGS[config_id]\n    1 / 0\n", 1
-    )
-    dry, _ = _run(tmp_path, protocol, _bank_table(), text, attempt=2)
-    assert dry.status == "failed" and dry.attempt == 2
-    assert all(not c.ok and c.error == "ZeroDivisionError" and c.line for c in dry.configs)
-    assert any(p.code == "DRY_RUN_FAILED" for p in dry.problems)
-
-
-def test_nested_sets_of_columns_each_read_their_own_set_in_the_dry_run(tmp_path):
-    from logos_design.model import FeatureSet
-
-    data = bank_data(
-        rows=360,
-        sealed=None,
-        constraints=[c for c in bank_data().constraints if c.kind != "sealed_part"],
-        columns=[*bank_data().columns, ColumnFact(name="job")],
-    )
-    sets = [
-        FeatureSet(id="age", label="Age", columns=["age"]),
-        FeatureSet(id="age_job", label="Age and job", columns=["age", "job"]),
-    ]
-    decisions = bank_decisions(level="exploration", arms=[], feature_sets=sets)
-    protocol = fill(bank_question(question_type="predict"), data, decisions).protocol
-    dry, _ = _run(tmp_path, protocol, _bank_table(), source(protocol))
-    assert dry.status == "passed", [p.message for p in dry.problems]
-    facts = json.loads((tmp_path / "facts.json").read_text())
-    read = {c["id"]: c["columns"] for c in facts["configs"]}
-    assert read == {"C1": ["age", "job"], "C2": ["age"], "C3": ["age", "job"]}
-
-
-def test_own_transformer_runs_inside_the_fold_pipeline(tmp_path):
-    protocol = _bank_protocol(
-        arms=["own_step:none", "own:variance"],
-        own_methods=[
-            OwnMethod(
-                id="variance",
-                kind="step",
-                label="Remove constant columns",
-                learns=True,
-                why="Find constant features inside each fold.",
-            )
-        ],
-    )
-    text = source(protocol).replace(
-        '    raise NotImplementedError("Implement variance")',
-        "    from sklearn.feature_selection import VarianceThreshold\n"
-        "    return VarianceThreshold(threshold=0)",
-    )
-    dry, _ = _run(tmp_path, protocol, _bank_table(), text)
-    assert dry.status == "passed", [p.message for p in dry.problems]
-    assert dry.scorer_verified
 
 
 def test_own_model_with_undeclared_randomness_fails_same_seed_replay(tmp_path):

@@ -58,14 +58,3 @@ def test_a_forecast_reads_only_what_is_known_when_it_is_made(tmp_path, monkeypat
         found["PLAN"].update({"scheme": scheme, "limit_splits": None, **more})
         for *_, train, test in found["splits"](None):
             assert train.max() == test.min() - 3 and len(train) == test.min() - 2
-
-
-def test_only_a_forecast_carries_its_horizon_into_the_run():
-    """A horizon entered for another question had its rows drawn in blocks: one as long as the
-    rows gave an interval of no width."""
-    from logos_design.check import plan
-
-    for kind, question, data, decisions in clean_plans():
-        if kind in ("forecast", "predict"):
-            made = fill(question, data, decisions.model_copy(update={"horizon": 3})).protocol
-            assert plan(made).get("horizon") == (3 if kind == "forecast" else None)

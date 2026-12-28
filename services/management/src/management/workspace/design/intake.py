@@ -436,9 +436,13 @@ async def moved_fields(
     pinned, target = await pinned_data(db, workspace, found.snapshot) or {}, found.target or {}
     document = found.snapshot.document or {}
     question, held = document.get("question") or {}, doc["data"]
+    # what the newer question compares, in its own words: no tool sets this text later, so with a
+    # placeholder the reviewer asked for it at every round and nobody could answer
+    said = [(target.get("test") or {}).get("quantity"), target.get("statement"), AGAIN]
+    compared = next(x for x in said if len(x or "") >= 3)
     fields = {k: spec[k] for k in ("question_type", "claim", "primary") if k in spec} | {
         "id": target["id"], "direction": "none",
-        "contrast": {"kind": spec["contrast"]["kind"], "text": AGAIN},
+        "contrast": {"kind": spec["contrast"]["kind"], "text": compared},
     }  # fmt: skip
     if target.get("look") != "after":  # never taken for untouched when the one before was not
         fields["origin"] = {"kind": spec["origin"]["kind"]}

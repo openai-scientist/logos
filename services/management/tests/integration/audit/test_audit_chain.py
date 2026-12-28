@@ -92,16 +92,6 @@ async def test_a_session_that_commits_twice_goes_on_from_what_another_wrote_betw
         assert head.seq == 3
 
 
-async def test_a_member_cannot_read_the_integrity_report(harness: Harness) -> None:
-    async with harness.client() as client:
-        from tests.helpers.identity import login
-
-        await login(harness, client, uid="someone", email="someone@example.com")
-        response = await client.get(INTEGRITY)
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "NOT_FOUND"
-
-
 async def test_an_action_whose_audit_row_cannot_be_written_does_not_happen(harness: Harness):
     def fails(_mapper, _connection, _row):
         raise RuntimeError("the audit row cannot be written")

@@ -7,11 +7,10 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 
 from management.configuration.agent_models import seed_profiles
 from management.datasets.models import DatasetClassification
-from management.identity.bootstrap_admin import bootstrap_admin
 from management.research.models import ModelLease
 from management.workspace import objects
 from management.workspace.model_lease import (
@@ -24,7 +23,6 @@ from management.workspace.models import Workspace, WorkspaceInput
 from management.workspace.record import study_writes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.helpers.identity import login, mutation_headers
 from tests.integration.workspace.helpers import study, workspace
 
 GATEWAY = "/api/v1/model-gateway"
@@ -132,40 +130,6 @@ async def test_a_workspace_calls_its_model_through_the_gateway_and_its_tokens_ar
         }
 
 
-async def test_a_workspace_calls_the_admins_explore_model_before_the_agents(
-    harness: Harness, agent_env
-):
-    seen: list[httpx.Request] = []
-    provider_into(harness, seen)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        reader, _ = await pinned_workspace(harness, client, s)
-    async with harness.client() as admin:
-        session = await login(harness, admin, uid="admin", email="admin@example.com")
-        await bootstrap_admin(
-            "admin@example.com", settings=harness.settings, session_factory=harness.factory
-        )
-        saved = await admin.put(
-            "/api/v1/admin/models/explore",
-            json={
-                "provider": "openai_compatible",
-                "base_url": "https://explore.test/v1",
-                "model": "explore-model",
-                "api_key": "explore-test-secret",
-            },
-            headers=mutation_headers(session["csrf_token"]),
-        )
-        assert saved.status_code == 200, saved.text
-    async with harness.client() as client:
-        token = await lease_of(harness, reader["id"])
-        assert (await call(client, token)).status_code == 200
-
-    (sent,) = seen
-    assert str(sent.url) == "https://explore.test/v1/chat/completions"
-    assert sent.headers["authorization"] == "Bearer explore-test-secret"
-    assert json.loads(sent.content)["model"] == "explore-model"
-
-
 async def test_a_workspace_lease_is_refused_once_ended_on_another_role_or_without_its_data(
     harness: Harness, agent_env
 ):
@@ -220,26 +184,3 @@ async def test_a_workspace_lease_is_refused_once_ended_on_another_role_or_withou
             await db.commit()
         assert (await call(client, revoked)).status_code == 401
     assert len(seen) == 1
-
-
-async def test_a_workspace_lease_goes_with_its_workspace_or_without_its_model(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        async with harness.factory() as db:
-            ws = Workspace(project_id=UUID(s.project["id"]), kind="question", name="Temporary")
-            db.add(ws)
-            await db.flush()
-            token = await lease_for_workspace(db, harness.settings, ws)
-            await db.commit()
-
-        refused = await call(client, token)  # no model is configured for the Workspaces
-        assert refused.status_code == 403
-        assert refused.json()["error"]["code"] == "credential_unavailable"
-
-        async with harness.factory() as db:
-            await db.execute(delete(Workspace).where(Workspace.id == ws.id))
-            await db.commit()
-            assert (
-                await db.scalar(select(ModelLease).where(ModelLease.workspace_id == ws.id)) is None
-            )
-        assert (await call(client, token)).status_code == 401

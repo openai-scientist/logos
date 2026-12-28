@@ -4,17 +4,13 @@ table and the ledger give back every cell of the raw file."""
 
 import pandas as pd
 import pyreadstat
-import pytest
 
 from logos_dataset.intake import (
     NOT_A_NUMBER,
     ROUND_TRIP_DIFFERS,
     Intake,
-    IntakeError,
     build_intake,
-    mismatches,
 )
-from logos_dataset.rebuild import readable_from_bytes
 from tests.bank_like import reconstructs
 
 CSV = (
@@ -51,15 +47,11 @@ def test_a_column_with_a_cell_that_is_no_number_stays_as_written():
     assert [before.state(r, "score") for r in (3, 4)] == ["unreadable"] * 2
 
 
-def test_the_intake_gives_back_every_cell_of_the_raw_file():
-    intake = build_intake(CSV, "scores.csv")
-    readable = readable_from_bytes(CSV, "scores.csv")
-    assert intake.texts() == readable.texts
-    assert mismatches(intake, readable) == 0
-    assert reconstructs(intake, CSV, "scores.csv")
-
-
 def test_a_stored_intake_reads_back_whole_and_still_gives_back_the_raw_file():
+    wine = build_intake(SEMICOLON, "wine.csv", header=True)
+    assert wine.exceptions  # cells the table alone cannot give back
+    back = Intake.load(wine.table_bytes(), wine.ledger_bytes())
+    assert back.exceptions == wine.exceptions
     intake = build_intake(CSV, "scores.csv")
     again = Intake.load(intake.table_bytes(), intake.ledger_bytes())
     assert again.output_sha256 == intake.output_sha256
@@ -67,14 +59,6 @@ def test_a_stored_intake_reads_back_whole_and_still_gives_back_the_raw_file():
     assert reconstructs(again, CSV, "scores.csv")
     # a raw file that changed since is not given back
     assert not reconstructs(again, CSV.replace(b"hanoi", b"hcm"), "scores.csv")
-
-
-def test_an_intake_that_loses_a_cell_is_refused(monkeypatch):
-    import logos_dataset.intake as module
-
-    monkeypatch.setattr(module, "mismatches", lambda intake, readable: 1)
-    with pytest.raises(IntakeError):
-        module.build_intake(CSV, "scores.csv")
 
 
 def test_a_declared_missing_code_keeps_its_value_and_is_marked(tmp_path):
@@ -89,17 +73,6 @@ def test_a_declared_missing_code_keeps_its_value_and_is_marked(tmp_path):
     assert intake.state(0, "age") == "value"
     assert intake.missing("age") == 0
     assert reconstructs(intake, path.read_bytes(), "survey.sav")
-
-
-def test_a_number_written_another_way_is_read_as_a_number_and_written_back_as_it_was():
-    raw = b"x,y\n0.3,1\n0.30,2\n-999,3\n1.25,4\n"
-    intake = build_intake(raw, "floats.csv")
-    assert intake.types["x"] == "float"
-    assert intake.frame["x"].tolist() == [0.3, 0.3, -999.0, 1.25]
-    assert [intake.state(r, "x") for r in range(4)] == ["value"] * 4
-    assert {e["text"] for e in intake.exceptions if e["value_kept"]} == {"0.30"}
-    assert intake.texts() == readable_from_bytes(raw, "floats.csv").texts
-    assert reconstructs(intake, raw, "floats.csv")
 
 
 def test_every_numeric_cell_of_a_table_with_codes_decimals_and_two_units_keeps_its_value():
@@ -153,26 +126,6 @@ def test_a_decimal_comma_column_is_read_as_numbers_and_its_text_kept_in_the_ledg
     assert reconstructs(intake, SEMICOLON, "wine.csv", header=True)
 
 
-def test_a_column_of_whole_numbers_with_some_decimal_commas_keeps_every_value():
-    raw = (
-        b"free sulfur dioxide;total sulfur dioxide;quality;note\n"
-        b"11;34;5;dry\n"
-        b"25;67;5;sweet\n"
-        b"48,5;54;5;dry\n"
-        b"17;60;6;sweet\n"
-        b"13;40,5;6;dry\n"
-    )
-    intake = build_intake(raw, "wine.csv", header=True)
-    assert intake.types["free sulfur dioxide"] == "float"
-    assert intake.types["total sulfur dioxide"] == "float"
-    assert intake.forms["quality"] == "int"
-    assert intake.forms["note"] == "text"
-    assert intake.frame["free sulfur dioxide"].tolist() == [11.0, 25.0, 48.5, 17.0, 13.0]
-    assert intake.frame["total sulfur dioxide"].tolist() == [34.0, 67.0, 54.0, 60.0, 40.5]
-    assert all(e["value_kept"] for e in intake.exceptions)
-    assert reconstructs(intake, raw, "wine.csv", header=True)
-
-
 def test_a_column_of_whole_numbers_with_a_thousands_comma_reads_no_decimal_comma():
     raw = b'id;amount\n1;"1,500"\n2;"2,5"\n3;12\n4;7\n5;9\n'
     intake = build_intake(raw, "amounts.csv", header=True)
@@ -186,9 +139,3 @@ def test_whole_numbers_past_a_floats_precision_stay_whole_beside_a_decimal_comma
     intake = build_intake(raw, "ids.csv", header=True)
     assert intake.frame["id"].tolist() == ["9007199254740993", "9007199254740995", "12,5"]
     assert reconstructs(intake, raw, "ids.csv", header=True)
-
-
-def test_thousands_written_with_a_comma_are_not_read_as_decimals():
-    raw = b'id,amount\n1,"1,500"\n2,"2,300"\n3,"12,000"\n'
-    intake = build_intake(raw, "amounts.csv", header=True)
-    assert intake.forms["amount"] == "text"

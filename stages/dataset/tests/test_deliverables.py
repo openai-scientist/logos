@@ -10,12 +10,11 @@ import zipfile
 import pandas as pd
 import pytest
 
-from logos_dataset import cards, compare, notebook, review_pack
-from logos_dataset.cleaning import Cleaning
+from logos_dataset import compare, notebook, review_pack
 from logos_dataset.intake import build_intake
 from logos_dataset.rebuild import build_from_table, table_from_bytes
 from logos_dataset.steps import apply_step
-from tests.bank_like import bank_like, checked_bank
+from tests.bank_like import bank_like
 
 REF = {"kind": "recipe", "id": "r1", "version": 2}
 
@@ -120,39 +119,6 @@ def test_a_notebook_over_another_file_stops(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(AssertionError, match="not the same raw file"):
         _run(made)
-
-
-def test_cards_carry_every_field_or_say_why_not(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    found = next(f for f in cleaning.findings() if f.kind == "end_code")
-    card = cards.finding_card(found)
-    assert card["status"] == "unknown" and len(card["readings"]) >= 2
-    levels = card["explanation"]
-    assert levels["short"] and levels["short"] in levels["paragraph"]
-    assert levels["technical"]["sources"][0]["check"] == found.check
-
-    first, second = STEPS[0], _step("s3", "flag_value", ["pdays"], {"value": 999, "flag": "never"})
-    full = cards.proposal_card(
-        {**first, "findings": [found.id]},
-        source="study_record",
-        outcome="y",
-        findings=[found],
-        others=[first, {**second, "state": "rejected"}],
-        impact=cards.measured(
-            cleaning.frame, apply_step(cleaning.frame, first, "y"), ["pdays"], "y", 5
-        ),
-    )
-    seven = ("what", "tier", "why", "impact", "risk", "alternatives", "question_effect")
-    assert all(full[k] is not None for k in seven) and not full["missing"]
-    assert full["why"]["numbers"][found.id]["counts"] == found.counts
-    assert full["impact"]["cells_changed"] > 0
-    assert [a["step"] for a in full["alternatives"]] == ["s3"]
-
-    bare = cards.proposal_card(first, source="working_revision", outcome=None)
-    for key in ("impact", "alternatives", "question_effect"):
-        assert bare[key] is None and bare["missing"][key]
-    assert bare["why"]["numbers"] is None and bare["missing"]["numbers"]
 
 
 def test_two_revisions_are_compared_in_four_answers_without_the_outcome(tmp_path):

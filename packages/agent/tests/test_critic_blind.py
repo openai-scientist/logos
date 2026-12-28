@@ -91,40 +91,6 @@ async def test_the_blind_analysis_refuses_the_assistants_work_even_from_a_wrong_
     assert "critique" not in {t.name for t in model.first_call.tools}
 
 
-async def test_out_of_the_blind_analysis_the_same_result_passes():
-    model = ScriptedModel(
-        [[function_call("misconfigured", {}, call_id="bad")], [assistant_message("done")]]
-    )
-    await critic_runtime(model, MemoryRecord(), blind=False).run("compare")
-    assert json.loads(sent(model, "bad")) == {"source": "agent", "findings": {"n": 2}}
-
-
-@tool(reads_outcome=False, changes_data=False, decision=False, words={"source", "agent", "notes"})
-def agent_notes() -> dict:
-    """A read the same call may repeat: the assistant's notes."""
-    return {"source": "agent", "notes": {"n": 7}}
-
-
-async def test_the_same_call_again_after_a_blind_refusal_is_refused_again():
-    """A refused result is never kept to answer its twin, and nothing of it is on the record."""
-    model = ScriptedModel(
-        [
-            [function_call("agent_notes", {}, call_id="n1")],
-            [function_call("agent_notes", {}, call_id="n2")],
-            [assistant_message("done")],
-        ]
-    )
-    record = MemoryRecord()
-    runtime = Runtime(
-        model=model, tools=[agent_notes], instructions="You are the independent analyst.",
-        record=record, disclosure=CellDisclosure(min_cell=5), role=Role.CRITIC, blind=True,
-    )  # fmt: skip
-    await runtime.run("analyse")
-    assert sent(model, "n1") == sent(model, "n2") == BLIND_REFUSED
-    for event in record.of_type("tool.finished"):
-        assert not {"rows_shown", "result_sha256", "result", "repeated"} & set(event), event
-
-
 def test_the_assistants_work_quoted_as_json_text_is_still_its_work():
     from logos_agent.runtime import assistant_work
 

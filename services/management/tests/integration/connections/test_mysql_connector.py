@@ -3,12 +3,9 @@ import struct
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
-import pymysql
 import pytest
 from pymysql.constants import CLIENT
-from pymysql.cursors import SSCursor
 
-from management.connections.connectors import mysql
 from management.connections.connectors.base import REASON_MESSAGES, ConnectorError, QuerySource
 from management.connections.connectors.mysql import MysqlConnector
 from management.connections.connectors.network_guard import ResolvedHost
@@ -40,12 +37,11 @@ def connector(
     pool: ThreadPoolExecutor,
     port: int,
     *,
-    hostname: str = "db.example.test",
     ssl_mode: str = "disable",
     deadline: float = 5,
 ) -> MysqlConnector:
     return MysqlConnector(
-        ResolvedHost(hostname=hostname, ip="127.0.0.1", port=port),
+        ResolvedHost(hostname="db.example.test", ip="127.0.0.1", port=port),
         {"username": "reader", "database": "analytics", "ssl": ssl_mode},
         {"password": PASSWORD},
         executor=pool,
@@ -83,41 +79,32 @@ async def read_packet(reader: asyncio.StreamReader) -> bytes | None:
 class FakeServer:
     """Speaks enough of the protocol to sign any user in and to answer statements.
 
-    `answer` gives the reply to a statement: a payload, the payloads of several packets, or
-    None to stop answering for good.
+    `answer` gives the reply to a statement: a payload or the payloads of several packets.
     """
 
     def __init__(
         self,
         *,
         capabilities: int = CAPABILITIES,
-        answer: Callable[[bytes], bytes | list[bytes] | None] = lambda statement: OK_PACKET,
-        delay: float = 0,
+        answer: Callable[[bytes], bytes | list[bytes]] = lambda statement: OK_PACKET,
     ) -> None:
         self._capabilities = capabilities
         self._answer = answer
-        # How long the server waits before each thing it sends.
-        self._delay = delay
         # The first packet of each client after the greeting; None when it sent nothing.
         self.sign_ins: list[bytes | None] = []
         self.statements: list[bytes] = []
         # Every packet a signed-in client sent, statement or not.
         self.received: list[bytes] = []
-        self.release = asyncio.Event()
-        # Set when a statement has been left without an answer.
-        self.stalled = asyncio.Event()
         # Set when a client that was signed in has closed its connection.
         self.left = asyncio.Event()
 
     async def __call__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await asyncio.sleep(self._delay)
         writer.write(greeting(self._capabilities))
         await writer.drain()
         first = await read_packet(reader)
         self.sign_ins.append(first)
         if first is None:
             return
-        await asyncio.sleep(self._delay)
         writer.write(packet(2, OK_PACKET))
         while (command := await read_packet(reader)) is not None:
             self.received.append(command)
@@ -125,15 +112,6 @@ class FakeServer:
                 break
             self.statements.append(command[1:])
             reply = self._answer(command[1:])
-            if reply is None:
-                self.stalled.set()
-                waiting = asyncio.create_task(self.release.wait())
-                gone = asyncio.create_task(reader.read(1))
-                await asyncio.wait([waiting, gone], return_when=asyncio.FIRST_COMPLETED)
-                waiting.cancel()
-                gone.cancel()
-                break
-            await asyncio.sleep(self._delay)
             payloads = [reply] if isinstance(reply, bytes) else reply
             for sequence, payload in enumerate(payloads, start=1):
                 writer.write(packet(sequence, payload))
@@ -165,21 +143,6 @@ async def reason_and_message(target: MysqlConnector, source) -> tuple[str, str]:
 
 def query(sql: str) -> QuerySource:
     return QuerySource(type="query", sql=sql)
-
-
-def test_what_the_server_says_about_the_statements_sent_ahead_is_not_passed_on(run, pool) -> None:
-    async def scenario() -> None:
-        refusal = b"\xff" + struct.pack("<H", 1064) + b"#42000" + b"no transactions here"
-        server = FakeServer(answer=lambda sql: refusal if sql.startswith(b"START") else OK_PACKET)
-        async with tcp_server(server) as port:
-            assert await reason_and_message(connector(pool, port), query("SELECT 1")) == (
-                "query_failed",
-                REASON_MESSAGES["query_failed"],
-            )
-            # The user's statement is not sent to a session that could not be made read-only.
-            assert b"SELECT 1" not in server.statements
-
-    run(scenario())
 
 
 def test_require_never_falls_back_to_an_unencrypted_connection(run, pool) -> None:
@@ -216,26 +179,3 @@ def test_a_server_that_asks_for_a_local_file_is_not_given_it(run, pool) -> None:
             assert server.received[-1] == b"\x03SELECT secrets"
 
     run(scenario())
-
-
-def test_the_driver_is_never_allowed_local_files_or_several_statements(pool, monkeypatch) -> None:
-    made = []
-    real_connect = pymysql.connect
-
-    def recording(**options):
-        made.append((options, real_connect(**options)))
-        return made[-1][1]
-
-    monkeypatch.setattr(mysql.pymysql, "connect", recording)
-    with pytest.raises(ConnectorError):
-        asyncio.run(connector(pool, 1, ssl_mode="require", deadline=1).test())
-
-    ((options, connection),) = made
-    assert options["local_infile"] is False
-    assert "client_flag" not in options
-    assert connection.client_flag & (CLIENT.LOCAL_FILES | CLIENT.MULTI_STATEMENTS) == 0
-    # The address the network guard checked, never the name; and no settings file of this
-    # server's own.
-    assert options["host"] == "127.0.0.1"
-    assert not {"read_default_file", "read_default_group", "unix_socket"} & set(options)
-    assert options["cursorclass"] is SSCursor

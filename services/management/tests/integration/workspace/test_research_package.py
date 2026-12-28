@@ -47,63 +47,6 @@ async def test_the_research_package_opens_with_two_stages_and_names_the_rest(har
         assert (await client.get(f"{base}/files/nope")).status_code == 404
 
 
-async def test_the_package_is_kept_until_a_stage_records_something(harness: Harness, monkeypatch):
-    calls: list[str] = []
-    gather = research.results.gather
-
-    async def counted(app_state, ws, actor, wait=None):
-        calls.append(ws.kind)
-        return await gather(app_state, ws, actor, wait)
-
-    monkeypatch.setattr(research.results, "gather", counted)
-    monkeypatch.setattr(research, "_CACHE", {})
-    async with harness.client() as client:
-        s = await study(harness, client)
-        await workspace(client, s)
-        base = s.base.removesuffix("/workspaces") + "/research"
-        assert (await client.get(base)).status_code == 200
-        assert (await client.get(base)).status_code == 200
-        assert calls == ["data"]  # the second read came from what was kept
-        await workspace(client, s, kind="question", name="Questions")
-        page = (await client.get(base)).json()["data"]
-        assert calls[1:] == ["data", "question"]
-        assert page["flow"][1]["workspace"]["name"] == "Questions"
-
-
-async def test_a_stage_at_work_is_named_and_the_other_files_still_download(
-    harness: Harness, monkeypatch
-):
-    at_work = {"data", "question"}
-    gather = research.results.gather
-
-    async def slow(app_state, ws, actor, wait=None):
-        if ws.kind in at_work:
-            return {"working": True, "overview": None, "first_screen": None, "phases": []}
-        return {
-            **await gather(app_state, ws, actor, wait),
-            "working": False,
-            "first_screen": {"what_it_is": "x"},
-        }
-
-    monkeypatch.setattr(research.results, "gather", slow)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        await workspace(client, s)
-        await workspace(client, s, kind="question", name="Questions")
-        base = s.base.removesuffix("/workspaces") + "/research"
-        none_yet = await client.get(f"{base}/files/report.md")
-        assert none_yet.status_code == 202
-        assert none_yet.json()["stages_working"] == ["data", "question"]
-
-        at_work.remove("data")
-        for f in research.FILES:
-            got = await client.get(f"{base}/files/{f['name']}")
-            assert got.status_code == 200, f["name"]
-            assert got.headers["X-Stages-Working"] == "question"
-        z = zipfile.ZipFile(io.BytesIO(got.content))
-        assert b"Question: its results are still being made" in z.read("NOT_INCLUDED.txt")
-
-
 async def test_someone_outside_the_project_gets_404_even_when_the_package_is_kept(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)

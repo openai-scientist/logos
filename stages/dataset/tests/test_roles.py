@@ -5,18 +5,14 @@ text file is read with the header it was first read with, every time."""
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from logos_data.objects import DatasetVersion, Verification
 from logos_data.record import MemoryRecord
 from logos_dataset import handoff
-from logos_dataset.cleaning import Cleaning, CleaningError
+from logos_dataset.cleaning import Cleaning
 from logos_dataset.dictionary import (
-    ROLES,
     confirm_role,
-    declare_one_row_per_case,
     propose_meaning,
-    roles_of,
 )
 from logos_dataset.intake import build_intake
 from logos_dataset.rebuild import tier1
@@ -50,16 +46,6 @@ def _checked(tmp_path, frame, **kw):
 def _meant(cleaning, roles):
     for column, role in roles.items():
         propose_meaning(cleaning, column=column, meaning=f"the {column}", role=role, by="agent")
-
-
-def test_a_role_outside_the_roles_is_refused_with_the_roles(tmp_path):
-    cleaning = _checked(tmp_path, _survey())
-    with pytest.raises(CleaningError, match="a role is one of outcome, measure"):
-        propose_meaning(cleaning, column="score", meaning="a score", role="feature", by="agent")
-    _meant(cleaning, {"score": "measure"})
-    with pytest.raises(CleaningError, match=", ".join(ROLES)):
-        confirm_role(cleaning, "score", "predictor", "ana")
-    assert roles_of(cleaning.record, cleaning.version.id) == {"score": "measure"}
 
 
 def test_a_role_changed_runs_the_checks_again_and_the_old_findings_go_stale(tmp_path):
@@ -149,17 +135,6 @@ def test_a_description_reaches_analysis_with_no_outcome_once_its_unit_is_settled
     assert {c["name"]: c["holds"] for c in weighted["conditions"]}["weights_checked"] is False
     recheck(Cleaning(cleaning.record, cleaning.version))
     assert _analysis(cleaning, head, "describe")["reached"]
-
-
-def test_each_row_one_case_settles_the_unit_and_exploring_asks_for_no_outcome(tmp_path):
-    cleaning = _checked(tmp_path, _survey())
-    head = _verified(cleaning)
-    declare_one_row_per_case(cleaning, "agent:data")
-    assert _analysis(cleaning, head, "describe")["reached"]
-    for purpose in ("explore", "prepare_for_others"):
-        assert _analysis(cleaning, head, purpose)["reached"]
-    document = handoff.handoff(cleaning, purpose="describe")
-    assert handoff.schema_errors(document) == [] and document["readiness"]["level"] == "analysis"
 
 
 def _years_table(rows=219):

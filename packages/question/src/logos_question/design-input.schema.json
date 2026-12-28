@@ -1111,7 +1111,7 @@
     },
     "QuestionAsked": {
       "additionalProperties": false,
-      "description": "What the question stage handed on for this hypothesis, copied by code from its snapshot,\nnever by whoever fills in the design fields: the plan is read against it before it is locked\n(``parts.received``). ``claim_kind``: the question's family; ``level``: ``exploratory`` when\nthe hypothesis was stated after looking; ``confirm_on``: the rows its answer is read on;\n``direction``: which way it predicts (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``,\n``< size``, ``> -size``); ``answered_when``:\nthe question's criterion of done; ``confounders``: the causes of the question's causal sketch\nthat point into both an exposure and the outcome. Empty: the question named none.",
+      "description": "What the question stage handed on for this hypothesis, copied by code from its snapshot,\nnever by whoever fills in the design fields: the plan is read against it before it is locked\n(``parts.received``). ``claim_kind``: the question's family; ``level``: ``exploratory`` when\nthe hypothesis was stated after looking and no unseen row is left for it;\n``confirm_on``: the rows its answer is read on;\n``direction``: which way it predicts (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``,\n``< size``, ``> -size``); ``answered_when``:\nthe question's criterion of done; ``confounders``: the causes of the question's causal sketch\nthat point into both an exposure and the outcome. Empty: the question named none.",
       "properties": {
         "claim_kind": {
           "anyOf": [

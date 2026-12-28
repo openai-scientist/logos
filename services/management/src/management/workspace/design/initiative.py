@@ -19,6 +19,7 @@ from management.workspace.record import Actor, append_record, study_reads, study
 from management.workspace.screen import short
 from management.workspace.turns import free_session, start
 from management.workspace.waiting import Stand
+from management.workspace.walk import ANSWERED
 
 logger = logging.getLogger(__name__)
 
@@ -30,14 +31,16 @@ GREET = (
 )
 #: What shows the study moved while the assistant rested: the researcher or another Workspace
 #: acted, the data changed or a rehearsal the platform started ended. What the assistant did in its
-#: own turn is no such sign (a live one walked sixty times): it stopped where it chose to.
-MOVED = ("design.researcher_answered", "design.statement", "approval.decided",
+#: own turn is no such sign (a live one walked sixty times): it stopped where it chose to. The
+#: answer to a card is written under the assistant's name, whose turn waited for it.
+MOVED = ("design.researcher_answered", "design.statement", ANSWERED,
          "design.refreshed", "request.answered", service.DRY_RUN)  # fmt: skip
 CONTINUE = (
     "[platform] Go on with the plan from the evidence in the Study Record. The "
     "researcher answers cards and writes no messages: what only they can say, put to them once as "
     "a question they can answer with one tap (ask_researcher), never in words. When nothing is "
-    "left but their lock, end the turn. What you can decide, decide: say what you assumed and that they may change it, and tell what it showed."
+    "left but their lock, end the turn. What you can decide, decide: say what you assumed and "
+    "that they may change it, and tell what it showed."
 )
 #: the first words of a turn that repairs a rehearsal a person started
 MEND = "[platform] The rehearsal of the plan"
@@ -61,9 +64,10 @@ def _mending(design, dry) -> str:
 def _stuck(design, dry) -> str:
     """The repairs are used up: the researcher chooses on a card, they are not left to write."""
     return (
-        f'{MEND} "{design.title}" (id {design.object_id}) still fails after {_repairs()} repairs: '
-        f"{_failed(dry)}. Do not repair it again yet. Ask the researcher with ask_researcher how to "
-        "go on, in plain words, with options they can tap: what the study loses with each, and "
+        f'{MEND} "{design.title}" (id {design.object_id}) still fails after {_repairs()} '
+        "repairs: "
+        f"{_failed(dry)}. Do not repair it again yet. Ask the researcher with ask_researcher how "
+        "to go on, in plain words, with options they can tap: what the study loses with each, and "
         "the one you would take."
     )
 
@@ -94,7 +98,8 @@ async def _asked_alone(db, workspace_id) -> list[StudyRecord]:
     rows = await db.scalars(
         select(StudyRecord).where(
             StudyRecord.workspace_id == workspace_id,
-            (StudyRecord.actor_kind == "user") | StudyRecord.kind.in_((ASKED, "turn.started")),
+            (StudyRecord.actor_kind == "user")
+            | StudyRecord.kind.in_((ASKED, "turn.started", ANSWERED)),
             StudyRecord.kind != "run.started",
         ).order_by(StudyRecord.seq.desc())
     )  # fmt: skip
@@ -264,7 +269,7 @@ async def _start(app_state, workspace_id, user_id, *, received: bool, by: runs.S
                 select(StudyRecord).where(
                     StudyRecord.workspace_id == workspace_id,
                     (StudyRecord.kind == ASKED) | StudyRecord.kind.in_(MOVED)
-                    & (StudyRecord.actor_kind != "agent"),
+                    & ((StudyRecord.actor_kind != "agent") | (StudyRecord.kind == ANSWERED)),
                 ).order_by(StudyRecord.seq.desc())
             ))  # fmt: skip
         asked = next((i for i, r in enumerate(records) if r.kind == ASKED), len(records))
@@ -277,7 +282,7 @@ async def _start(app_state, workspace_id, user_id, *, received: bool, by: runs.S
                        or run.told(r.payload["dry_run"])]  # fmt: skip
             if _waits_for_the_lock(designs) or any(run.running(d) for d in designs):
                 return
-            answered = ("design.researcher_answered", "approval.decided")
+            answered = ("design.researcher_answered", ANSWERED)
             said = next((r.payload for r in records if r.kind in answered), {})
             if said.get("reads_as") == "wait" or said.get("stop") == "lock":  # as older studies say
                 return

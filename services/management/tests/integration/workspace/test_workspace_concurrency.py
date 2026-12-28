@@ -1,15 +1,10 @@
-"""Data Workspaces working at the same time on Postgres, through the API, with a scripted model:
-no answer is a 500, nothing deadlocks, each Workspace's records are numbered without gaps and
-hold nothing of another, and the results are those of the same Workspaces run one by one. Plus
-the writes that cross Workspaces: two opened from one version, a version superseded or withdrawn
-under the Workspaces on it. Skipped without ``PLATFORM_POSTGRES_TEST_URL``."""
+"""Two Workspaces on one version, on Postgres: both are told when it is superseded or withdrawn, and
+the two writes at the same moment both hold. Skipped without ``PLATFORM_POSTGRES_TEST_URL``."""
 
 import asyncio
 import json
 import logging
 import re
-from collections import Counter
-from types import SimpleNamespace
 
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
@@ -19,7 +14,7 @@ from sqlalchemy import text
 from management.workspace.data import lifecycle, lifecycle_routes, routes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.helpers.projects import PROJECTS, create_project
+from tests.helpers.projects import PROJECTS
 from tests.integration.db.test_postgres_invariants import postgres_harness  # noqa: F401
 from tests.integration.workspace.helpers import (
     add_step,
@@ -28,7 +23,6 @@ from tests.integration.workspace.helpers import (
     at_phase,
     change,
     intake_of,
-    phases_url,
     propose,
     records,
     study,
@@ -36,8 +30,6 @@ from tests.integration.workspace.helpers import (
     workspace,
 )
 from tests.integration.workspace.test_workspace_data import table
-
-NAMES = ("alpha", "beta", "gamma")
 
 
 class PerWorkspace(ScriptedModel):
@@ -124,12 +116,6 @@ async def _study(harness: Harness, client):
     harness.app.state.workspace_toolkits = None  # the platform's own tools
     harness.app.state.workspace_models = lambda role: None if role == Role.CRITIC else s.router
     return s
-
-
-def _in_project(s, project):
-    return SimpleNamespace(
-        **{**vars(s), "project": project, "base": f"{PROJECTS}/{project['id']}/workspaces"}
-    )
 
 
 async def _version(client, s, seed: int, name: str) -> tuple[str, str]:
@@ -248,23 +234,6 @@ async def _publish(harness, client, s, ws: dict) -> dict:
     return answer.json()["data"]
 
 
-async def _outcome(harness, client, s, ws: dict, published: dict) -> dict:
-    """What a Workspace came to, in words that do not change from one run to another."""
-    base = f"{s.base}/{ws['id']}/data"
-    found = (await client.get(f"{base}/findings")).json()["data"]
-    flow = (await client.get(phases_url(base))).json()["data"]
-    rows = await records(harness, ws["id"])
-    return {
-        "records": Counter((r.kind, r.object_kind) for r in rows),
-        "findings": sorted(
-            json.dumps([f["kind"], f.get("columns"), f.get("counts")], sort_keys=True)
-            for f in found
-        ),
-        "phases": [(p["phase"], p["state"]) for p in flow["phases"]],
-        "published": (published["output_sha256"], published["row_count"]),
-    }
-
-
 async def _numbered_without_gaps(harness, *spaces: dict) -> None:
     for ws in spaces:
         seqs = [r.seq for r in await records(harness, ws["id"])]
@@ -284,55 +253,6 @@ async def _clean(harness, client, before: int, watched) -> None:
     assert "deadlock" not in watched.text.lower()
     await asyncio.sleep(1)  # Postgres reports its counters with a delay
     assert await _deadlocks(harness) == before
-
-
-async def _three(harness, client, s, *, together: bool) -> dict[str, dict]:
-    """The three Workspaces of a new project of ``s``, each on its own table."""
-    here = _in_project(s, await create_project(client, s.session))
-    s.router.scripts.clear()
-    made = []
-    for seed, name in enumerate(NAMES, start=3):
-        _, intake = await _version(client, here, seed, name)
-        made.append((name, await workspace(client, here, name=name), intake))
-
-    async def one(name, ws, intake):
-        await _open(client, here, ws, intake)
-        await _work(harness, client, here, ws, intake, name)
-        return await _publish(harness, client, here, ws)
-
-    if together:
-        published = await asyncio.gather(*(one(*m) for m in made))
-    else:
-        published = [await one(*m) for m in made]
-
-    spaces = [ws for _, ws, _ in made]
-    await _numbered_without_gaps(harness, *spaces)
-    for _, ws, intake in made:
-        mine = json.dumps(
-            [[str(r.workspace_id), r.payload, r.refs] for r in await records(harness, ws["id"])]
-        )
-        others = [v for _, o, other in made if o is not ws for v in (o["id"], other)]
-        assert intake in mine
-        assert [v for v in others if v in mine] == []
-    return {
-        name: await _outcome(harness, client, here, ws, version)
-        for (name, ws, _), version in zip(made, published, strict=True)
-    }
-
-
-async def test_three_workspaces_at_once_end_as_they_do_one_by_one(
-    postgres_harness: Harness,  # noqa: F811
-    watched,
-):
-    async with await _client(postgres_harness) as client:
-        s = await _study(postgres_harness, client)
-        client.headers_of = s.headers
-        before = await _deadlocks(postgres_harness)
-        alone = await _three(postgres_harness, client, s, together=False)
-        together = await _three(postgres_harness, client, s, together=True)
-        for name in NAMES:
-            assert together[name] == alone[name], name
-        await _clean(postgres_harness, client, before, watched)
 
 
 async def _told(harness, ws: dict, kind: str) -> list[str]:

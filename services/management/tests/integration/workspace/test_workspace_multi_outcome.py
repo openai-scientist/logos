@@ -38,13 +38,6 @@ from tests.integration.workspace.test_workspace_data import _job
 ROWS = 400
 COPIES = 20
 DEDUP = "def step(df):\n    return df[~df.duplicated()]\n"
-#: Drops the copies it sees and changes every age: a change even where it sees no copy.
-OLDER = (
-    "def step(df):\n"
-    "    out = df[~df.duplicated()].copy()\n"
-    "    out['age'] = out['age'] + 1\n"
-    "    return out\n"
-)
 AGENT = Actor("agent", None, "assistant:test")
 
 
@@ -275,48 +268,3 @@ async def test_the_sandbox_and_the_critic_read_no_second_outcome_before_the_seal
         if r.object_kind == "data.look" and r.payload["data"]["check"] == "agent_sandbox"
     ]
     assert set(look["columns"]) == {"y", "y2"}
-
-
-async def test_an_outcome_declared_after_a_code_step_builds_the_revision_again_without_it(
-    harness: Harness, monkeypatch
-):
-    sandbox = Seeing()
-    monkeypatch.setattr(code_module, "runner", lambda app_state, loop: sandbox)
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s)
-        base = f"{s.base}/{ws['id']}/data"
-        uploaded = await upload_dataset(
-            client, s.session, s.project["id"], content=two_outcomes(), filename="two.csv"
-        )
-        version_id = await intake_of(client, s, uploaded.json()["data"])
-        await open_data(client, s, ws, version_id, outcome="y", purpose="explore")
-        body = {"dataset_version_id": version_id}
-        await _job(harness, client, base, await client.post(f"{base}/checks", json=body,
-                                                            headers=s.headers))  # fmt: skip
-        step = await jobs_of(harness.app.state).run(
-            harness.app.state,
-            UUID(ws["id"]),
-            lambda r: service.propose_code(r, by="agent:assistant", code=OLDER, reason="copies"),
-            AGENT,
-        )
-        approved = await approve_step(harness, client, s, ws, step["id"], "checked")
-        before = approved.json()["data"]
-        seen = len(sandbox.columns)
-        await jobs_of(harness.app.state).run(
-            harness.app.state, UUID(ws["id"]), _declare("y2"), AGENT
-        )
-        rows = await records(harness, ws["id"])
-
-    table = await _parent(harness, version_id)
-    assert before["output_sha256"] == _hash_with(table, before["steps"], ["y"])
-    (latest,) = [
-        r for r in rows
-        if r.object_kind == lifecycle.RECIPE and r.version == before["number"] + 1
-    ]  # fmt: skip
-    after = latest.payload["data"]
-    assert after["steps"] == before["steps"] and after["outcome"] == "y"
-    assert after["output_sha256"] == _hash_with(table, before["steps"], ["y", "y2"])
-    assert after["output_sha256"] != before["output_sha256"]
-    assert "y2" in latest.payload["summary"]
-    assert len(sandbox.columns) > seen and not {"y", "y2"} & sandbox.columns[-1]

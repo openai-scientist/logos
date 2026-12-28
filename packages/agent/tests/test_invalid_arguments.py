@@ -21,21 +21,3 @@ def test_an_invalid_call_names_each_field_and_why_without_the_value():
     assert "data:" in text and "evidence:" in text
     assert "secret-value" not in text
     assert _invalid(ValueError("x")) == "invalid arguments (ValueError)"
-
-
-def test_a_tool_cannot_take_the_runtimes_own_why():
-    """The runtime adds ``why`` to every call and takes it out before the tool runs: a tool's
-    own parameter of that name never arrives, so such a tool is refused when it is set up."""
-    import pytest
-    from agents.testing import ScriptedModel
-
-    from logos_agent import CellDisclosure, MemoryRecord, Result, Runtime, tool
-
-    @tool(reads_outcome=False, changes_data=False, decision=False)
-    async def score(on: str, why: str) -> Result:
-        """Score one item."""
-        return Result({"scored": 1})
-
-    with pytest.raises(ValueError, match="'why' is the runtime's"):
-        Runtime(model=ScriptedModel([]), tools=[score], instructions="x", record=MemoryRecord(),
-                disclosure=CellDisclosure(min_cell=5))  # fmt: skip

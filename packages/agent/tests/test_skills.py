@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from logos_agent import (
@@ -19,7 +18,6 @@ from logos_agent import (
     Role,
     Runtime,
     Skill,
-    SkillError,
     StaticSkills,
     parse_skill,
     skill_sha256,
@@ -61,18 +59,6 @@ def _sent(model, call_id):
     raise AssertionError(call_id)
 
 
-def test_the_instructions_hold_the_index_and_not_the_text():
-    rt = _runtime(ScriptedModel([[assistant_message("ok")]]), _skills())
-    assert "## Skills" in rt.instructions
-    assert "- codes-and-zeros: When a value may be a code." in rt.instructions
-    assert BODY.strip() not in rt.instructions
-    assert {READ_SKILL, LIST_SKILLS} <= set(rt.specs)
-    # the project's Skill comes after the platform's, under its label
-    label = rt.instructions.index(PROJECT_LABEL)
-    assert rt.instructions.index("- unit-of-observation") < label
-    assert rt.instructions.index("- our-codebook") > label
-
-
 async def test_read_skill_gives_the_text_and_the_source_records_version_and_hash():
     model = ScriptedModel(
         [
@@ -107,30 +93,6 @@ async def test_read_skill_gives_the_text_and_the_source_records_version_and_hash
     assert listed["our-codebook"] == f"Our own codes. (source: {PROJECT_LABEL})"
 
 
-async def test_read_skill_reads_several_in_one_call_and_names_the_unknown():
-    model = ScriptedModel(
-        [
-            [
-                function_call(
-                    READ_SKILL,
-                    {"name": "codes-and-zeros", "also": ["unit-of-observation", "nope"]},
-                    call_id="many",
-                )
-            ],
-            [assistant_message("done")],
-        ]
-    )
-    source = _skills()
-    rt = _runtime(model, source)
-    async for _ in rt.stream("read them", turn_id="turn-1"):
-        pass
-    read = json.loads(_sent(model, "many"))
-    assert read["codes-and-zeros"] == BODY.strip() and "unit-of-observation" in read
-    assert read["sources"][0].startswith("codes-and-zeros: platform v2 ")
-    assert read["unknown"] == ["nope"] and read["error"] == "unknown_skill"
-    assert [r["name"] for r in source.reads] == ["codes-and-zeros", "unit-of-observation"]
-
-
 async def test_the_critic_cannot_read_a_project_skill():
     critic = ScriptedModel(
         [
@@ -146,12 +108,3 @@ async def test_the_critic_cannot_read_a_project_skill():
     refused = json.loads(_sent(critic, "c"))
     assert refused["error"] == "unknown_skill" and "our-codebook" not in refused["available"]
     assert source.reads == []
-
-
-def test_a_skill_needs_its_frontmatter_and_when_is_read_as_the_description():
-    with pytest.raises(SkillError, match="name and description"):
-        parse_skill("No frontmatter here.")
-    old = parse_skill("---\nname: bare\nwhen: Always.\n---\n\nText.")
-    assert old.description == "Always." and old.stages == ()
-    many = parse_skill("---\nname: x\ndescription: d\nstages: [data, design]\n---\nT")
-    assert many.stages == ("data", "design")

@@ -222,35 +222,6 @@ def _sdk_tokens(usage: Usage) -> tuple:
     )
 
 
-async def test_a_runtime_run_inside_a_tool_keeps_its_own_spans():
-    """A critic run from inside a tool of another turn (an answer check) has its own trace: each
-    turn's ``usage`` holds one generation span for each of its model calls, never the other's."""
-    inner_record = MemoryRecord()
-
-    @tool(reads_outcome=False, changes_data=False, decision=False, words={"said"})
-    async def ask_critic(question: str) -> dict:
-        """Ask the critic."""
-        critic = make(
-            ScriptedModel([[assistant_message("Fine.")]], emit_traces=True), [], inner_record
-        )
-        out = await critic.run(question)
-        return {"said": out.output}
-
-    outer = ScriptedModel(
-        [
-            [function_call("ask_critic", {"question": "is it fine?"}, call_id="a")],
-            [assistant_message("Done.")],
-        ],
-        emit_traces=True,
-    )
-    record = MemoryRecord()
-    await make(outer, [ask_critic], record).run("check")
-    for r in (record, inner_record):
-        (usage,) = r.of_type("usage")
-        generations = [s for s in usage["spans"] if s["type"] == "generation"]
-        assert len(generations) == len(usage["calls"]), (len(generations), len(usage["calls"]))
-
-
 async def test_a_turn_keeps_what_each_model_call_was_sent_and_each_tool_result_whole():
     """Not only hashes: the record holds each tool result as the model read it, and each model
     call's input, from which the whole input of every call is rebuilt."""

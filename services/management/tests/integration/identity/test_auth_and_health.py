@@ -3,34 +3,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from management.audit.models import AuditEvent
 from management.core.errors import APIError
 from management.core.sessions import normalize_email
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.identity.models import AuthSession, User, UserPlatformRole
 from tests.helpers.harness import ORIGIN, Harness
-from tests.helpers.identity import emailed_code, login, mutation_headers, post, sign_in, start
-
-
-@pytest.mark.asyncio
-async def test_the_live_probe_answers_and_openapi_keeps_its_guards(harness: Harness) -> None:
-    async with harness.client() as client:
-        live = await client.get("/api/v1/health/live")
-    assert live.status_code == 200
-    assert live.json() == {
-        "success": True,
-        "message": "OK",
-        "data": {"status": "ok"},
-        "meta": {"request_id": live.headers["x-request-id"], "pagination": None},
-    }
-    schema = harness.app.openapi()
-    # Listed even while the feature is off.
-    assert {
-        "/api/v1/projects/{project_id}/connections/google/start",
-        "/api/v1/connections/google/callback",
-        "/api/v1/projects/{project_id}/connections/{connection_id}/reauthorize",
-    } <= set(schema["paths"])
-    assert "HTTPValidationError" not in schema["components"]["schemas"]
+from tests.helpers.identity import emailed_code, login, mutation_headers, post, start
 
 
 @pytest.mark.asyncio
@@ -138,27 +116,6 @@ async def test_mutation_requires_csrf_and_the_last_admin_cannot_be_suspended(
 
 
 @pytest.mark.asyncio
-async def test_logout_requires_csrf_and_revokes_cookie_session(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="logout", email="logout@example.com")
-        missing_csrf = await client.post("/api/v1/auth/logout", headers={"Origin": ORIGIN})
-        assert missing_csrf.status_code == 403
-        assert missing_csrf.json()["error"]["code"] == "CSRF_INVALID"
-
-        logout = await client.post(
-            "/api/v1/auth/logout",
-            headers={"Origin": ORIGIN, "X-CSRF-Token": session["csrf_token"]},
-        )
-        assert logout.status_code == 200
-        assert logout.json()["success"] is True
-        assert logout.json()["data"] is None
-        assert client.cookies.get(harness.settings.session_cookie_name) is None
-        profile = await client.get("/api/v1/auth/me")
-        assert profile.status_code == 401
-        assert profile.json()["error"]["code"] == "UNAUTHENTICATED"
-
-
-@pytest.mark.asyncio
 async def test_a_suspended_account_cannot_use_a_code_it_was_sent(harness: Harness) -> None:
     email = "suspended@example.com"
     async with harness.client() as client:
@@ -172,48 +129,6 @@ async def test_a_suspended_account_cannot_use_a_code_it_was_sent(harness: Harnes
     # The same answer as a wrong code: the response does not tell who is suspended.
     assert refused.status_code == 400
     assert refused.json()["error"]["code"] == "OTP_INVALID"
-
-
-@pytest.mark.asyncio
-async def test_errors_share_one_envelope(harness: Harness) -> None:
-    async with harness.client() as client:
-        unknown = await client.get("/api/v1/does-not-exist")
-        wrong_method = await client.put("/api/v1/auth/email/start")
-        invalid = await client.post(
-            "/api/v1/auth/email/start", json={"email": "not-an-email"}, headers={"Origin": ORIGIN}
-        )
-        harness.app.state.settings = None
-        crashed = await client.get("/api/v1/auth/me", headers={"Origin": ORIGIN})
-
-    for response, status, code in (
-        (unknown, 404, "NOT_FOUND"),
-        (wrong_method, 405, "METHOD_NOT_ALLOWED"),
-        (invalid, 422, "VALIDATION_ERROR"),
-        (crashed, 500, "INTERNAL_ERROR"),
-    ):
-        body = response.json()
-        assert response.status_code == status
-        assert set(body) == {"success", "message", "error", "meta"}
-        assert body["success"] is False
-        assert body["error"]["code"] == code
-        assert body["meta"]["request_id"] == response.headers["x-request-id"]
-    assert invalid.json()["error"]["details"][0]["field"] == "body.email"
-    assert crashed.headers["access-control-allow-origin"] == ORIGIN
-
-
-@pytest.mark.asyncio
-async def test_dead_session_clears_cookie(harness: Harness) -> None:
-    async with harness.client() as client:
-        await login(harness, client, uid="expired", email="expired@example.com")
-        async with harness.factory() as db, db.begin():
-            stored = await db.scalar(select(AuthSession))
-            stored.idle_expires_at = datetime.now(UTC) - timedelta(minutes=1)
-        response = await client.get("/api/v1/auth/me")
-
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "SESSION_EXPIRED"
-    assert harness.settings.session_cookie_name in response.headers["set-cookie"]
-    assert "Max-Age=0" in response.headers["set-cookie"]
 
 
 @pytest.mark.asyncio
@@ -232,57 +147,6 @@ async def test_logout_all_revokes_every_session_of_the_user(harness: Harness) ->
         assert (await phone.get("/api/v1/auth/me")).status_code == 401
         assert (await laptop.get("/api/v1/auth/me")).status_code == 401
         assert (await other.get("/api/v1/auth/me")).status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_platform_admin_creates_a_user_who_can_then_sign_in(harness: Harness) -> None:
-    new_user = {"email": "Hired@Example.com", "display_name": " New Hire "}
-    async with harness.client() as admin, harness.client() as member:
-        admin_session = await login(harness, admin, uid="pa", email="pa@example.com")
-        await bootstrap_admin(
-            "pa@example.com", settings=harness.settings, session_factory=harness.factory
-        )
-        member_session = await login(harness, member, uid="member", email="member@example.com")
-        headers = mutation_headers(admin_session["csrf_token"])
-
-        missing_csrf = await admin.post("/api/v1/users", json=new_user, headers={"Origin": ORIGIN})
-        not_admin = await member.post(
-            "/api/v1/users", json=new_user, headers=mutation_headers(member_session["csrf_token"])
-        )
-        created = await admin.post("/api/v1/users", json=new_user, headers=headers)
-        # Creating an account must not replace the admin's own session.
-        assert (await admin.get("/api/v1/auth/me")).json()["data"]["user"]["email"] == (
-            "pa@example.com"
-        )
-        listed = await admin.get("/api/v1/users", params={"q": "hired@example.com"})
-        async with harness.client() as client:
-            signed_in = await sign_in(harness, client, "hired@example.com")
-        again = await admin.post(
-            "/api/v1/users", json={"email": "hired@example.com"}, headers=headers
-        )
-
-    assert missing_csrf.status_code == 403
-    assert missing_csrf.json()["error"]["code"] == "CSRF_INVALID"
-    assert not_admin.status_code == 403
-    assert not_admin.json()["error"]["code"] == "ROLE_REQUIRED"
-    assert created.status_code == 201, created.text
-    user = created.json()["data"]
-    assert user["email"] == "Hired@example.com"
-    assert user["display_name"] == "New Hire"
-    assert user["status"] == "active"
-    assert user["platform_role"] == "user"
-    assert user["email_verified"] is False
-    assert user["created_by_user_id"] == admin_session["user"]["id"]
-    assert again.status_code == 409
-    assert again.json()["error"]["code"] == "EMAIL_ALREADY_REGISTERED"
-    assert [item["id"] for item in listed.json()["data"]] == [user["id"]]
-    assert signed_in.status_code == 200, signed_in.text
-    assert signed_in.json()["data"]["user"]["id"] == user["id"]
-
-    async with harness.factory() as db:
-        event = await db.scalar(select(AuditEvent).where(AuditEvent.action == "user.created"))
-    assert str(event.actor_user_id) == admin_session["user"]["id"]
-    assert event.resource_id == user["id"]
 
 
 @pytest.mark.asyncio

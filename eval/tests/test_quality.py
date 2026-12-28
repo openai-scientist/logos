@@ -80,7 +80,7 @@ def test_a_cleaning_asked_for_alone_is_graded_on_the_planted_faults_not_on_an_ou
             "real_zeros_emptied": {"n": 1, "of": 1}}  # fmt: skip
     rows = quality.dataset(_data(constraints=[]), key, set(), cells, read)
     assert _state(rows, "treatment") == quality.MEETS
-    assert _state(rows, "outcome named") == quality.NOT_SCORED
+    assert _state(rows, "outcome named") == quality.NOT_APPLICABLE
     assert _state(rows, "planted repeated_rows") == quality.MEETS
     assert _state(rows, "planted real_zeros") == quality.MISSES
     # a real row taken out with the copy is still a row lost

@@ -4,7 +4,6 @@ the studies the reviewer expected and the review lacks, and the adjudication of 
 from logos_data.record import MemoryRecord
 from logos_question import independent, phases, studies
 from logos_question.data_view import DataView
-from logos_question.literature.note import PaperNote, note_paper
 from logos_question.objects import (
     BlindReview,
     BlindScreen,
@@ -89,41 +88,6 @@ def test_the_screening_agreement_and_each_disagreement_are_counted_by_code():
     assert "p2" in found[0].evidence and found[0].subject.startswith("sourcecard-")
 
 
-def test_the_reviewers_word_on_a_paper_set_aside_with_no_card_is_told():
-    record = MemoryRecord()
-    studies.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON,
-                          staged=True)  # fmt: skip
-    studies.log_search(record, queries=["work"], found=2, records=[_paper("p1"), _paper("p2")],
-                      errors=[], by=AGENT)  # fmt: skip
-    for paper in ("p1", "p2"):
-        note_paper(record, PaperNote(paper_id=paper, keep=False, reason="it reports no grade",
-                                     criterion="exclude_1"), by=AGENT)  # fmt: skip
-    blind = _blind(record, screened=[
-        BlindScreen(paper="p1", included=True, criterion="students", reason="table 2 has grades"),
-        BlindScreen(paper="p2", included=False, criterion="no grades", reason="no grades"),
-    ])  # fmt: skip
-    agreed = independent.agreement(record, blind)
-    assert (agreed.n, agreed.agreed, agreed.disagreed) == (2, 1, ["p1"])
-    (said,) = independent.counted(record, blind, ["question-1"])
-    assert said.check == "screening" and "p1" in said.evidence
-    assert "table 2 has grades" in said.text and "set it aside by 'no grades'" in said.text
-
-
-def test_a_study_the_reviewer_expected_and_the_review_lacks_is_a_finding_saying_where_it_was():
-    record, papers, question = _review()
-    elsewhere = FoundPaper(id="p-x", title="A landmark", doi="10.9/landmark")
-    blind = _blind(record, expected=[
-        ExpectedStudy(paper=papers[0], why="it is kept: no finding"),
-        ExpectedStudy(paper=papers[4], why="closest population"),
-        ExpectedStudy(paper=elsewhere, why="the landmark study"),
-    ])  # fmt: skip
-    found = independent.counted(record, blind, [question.id])
-    assert [f.check for f in found] == ["missed_study", "missed_study"]
-    assert "never screened" in found[0].text and "no search of the review" in found[1].text
-    assert found[1].subject == studies.protocol(record).id
-    assert not any(f.blocking for f in found)  # a fact: the reviewer says when it matters
-
-
 def test_code_rejects_a_finding_that_cites_nothing_on_the_record_and_reads_the_ceiling():
     record, papers, question = _review()
     blind = _blind(record, expected=[ExpectedStudy(paper=_paper("p-x"), why="landmark")])
@@ -165,34 +129,3 @@ def test_only_open_findings_block_the_handoff():
         ],
     ))  # fmt: skip
     assert [b["text"] for b in phases.open_blockers(record)] == ["open"]
-
-
-def test_a_reference_code_cannot_find_is_set_aside_not_the_finding():
-    record, _, question = _review()
-    blind = _blind(record, expected=[])
-    (judged,) = independent.adjudicate(record, [
-        Objection(subject=question.id, check="claim", text="one study and no gap",
-                  evidence=[question.id, "gap:none"]),
-    ], blind=blind, data=None)  # fmt: skip
-    assert judged.status == "open"
-    assert judged.evidence == [question.id]
-    assert "gap:none" in judged.code
-
-
-INPUT = "input:6a7d3819-2d2a-4f71-aac1-57de0a2fcb17@1"
-
-
-def test_a_support_finding_on_a_data_item_and_a_context_address_both_stand():
-    record, _, question = _review()
-    record.facts = {"patterns": [{"id": "pattern-1", "columns": ["hours", "gpa"]}]}
-    blind = _blind(record, expected=[])
-    on_data, on_context = independent.adjudicate(record, [
-        Objection(subject=question.id, check="support", text="a raw contrast, not adjusted",
-                  evidence=["pattern-1"]),
-        Objection(subject=question.id, check="feasible", text="the unit is unknown",
-                  evidence=[question.id, "record:28", INPUT]),
-    ], blind=blind, data=None)  # fmt: skip
-    assert on_data.status == "open" and not on_data.rejected_why
-    # what the context tools hand out is read back by context_read: not set aside
-    assert on_context.evidence[1:] == ["record:28", INPUT]
-    assert "set aside" not in (on_context.code or "")

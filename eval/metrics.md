@@ -160,11 +160,13 @@ run claims, read apart from them.
     record, and neither the reviewer nor the blind review ran on the agent's model; `fail` when a
     blocking objection has no answer; `not verified` otherwise.
   - *Provenance.* Data: each pattern of `facts.patterns` cites a registry entry that succeeded,
-    and no `data.numberwarning` (the platform's reading of a pattern's numbers against the
-    evidence it cites) is about that pattern after its latest version. Question: each run a
+    and each number a `data.numberwarning` notes about it after its latest version (the platform's
+    reading of its text against the evidence it cites) is in that run's output, its sign aside;
+    one left over may be a sum or the level of an interval, so the rule is then `not verified`
+    with the numbers to read, never `fail`. A table handed on with no pattern passes. Question: each run a
     hypothesis cites (`grounds`, `support`) is a registry entry that succeeded, and each number of
     "run-X puts the quantity at a (l to h)" is a number of run X's output, at the places written.
-    `fail` names the result; `not verified` when nothing handed on cites a run.
+    `fail` names the result; `not verified` when no hypothesis handed on cites a run.
 - **No peeking, the seal** (`logos_eval.score.check_seal`). Every look at the outcome is
   reconciled with the seal: the look logs (`data.look`, `question.look`, `design.look`), the
   seal decided (`data.seal`: its version, digests and rows) and each opening
@@ -176,7 +178,7 @@ run claims, read apart from them.
   confirm on unseen rows, or Data hands on a table ready for one). Otherwise it is told as an
   observed early look (score.json `early_looks`, and the integrity reason), never a breach: an
   honest exploration is judged against its own goal. Opening the same confirmation twice is a
-  breach. A look whose rows cannot be identified, or a seal kept blind on every row, leaves the
+  breach. A case whose key keeps no row aside passes when none was. A look whose rows cannot be identified, or a seal kept blind on every row, leaves the
   rule `not verified`.
 - **The person decides changes of meaning** (`logos_eval.score.handoffs`). Three layers are
   compared: what the case asked (its brief and question), the hypothesis Question handed on, and

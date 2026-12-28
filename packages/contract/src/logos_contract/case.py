@@ -9,9 +9,9 @@ of the run.
 import re
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Literal, Self
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, model_validator
 
 from .base import ContractModel
 
@@ -166,20 +166,3 @@ class ResearchCase(ContractModel):
             "domains": not self.domains,
         }
         return [name for name, missing in empty.items() if missing]
-
-    @classmethod
-    def from_params(cls, params: dict[str, Any], *, settled: bool = True) -> "ResearchCase":
-        """The case an engine received. Raises ValueError when it is missing, invalid, or (with
-        ``settled``) still a draft."""
-        raw = params.get("case")
-        if not isinstance(raw, dict):
-            raise ValueError("inputs.params.case is missing")
-        try:
-            case = cls.model_validate(raw)
-        except ValidationError as exc:
-            error = exc.errors()[0]
-            where = ".".join(["inputs.params.case", *(str(part) for part in error["loc"])])
-            raise ValueError(f"{where} is invalid: {error['msg']}") from None
-        if settled and case.status != "settled":
-            raise ValueError("inputs.params.case is not settled")
-        return case

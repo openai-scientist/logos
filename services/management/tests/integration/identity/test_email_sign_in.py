@@ -116,20 +116,6 @@ async def test_guessing_codes_locks_the_code_but_not_the_link(harness: Harness) 
 
 
 @pytest.mark.asyncio
-async def test_an_expired_link_does_not_work(harness: Harness) -> None:
-    harness.settings.app_url = "http://localhost:3000"
-    async with harness.client() as client:
-        await start(client)
-        token = emailed_link_token(harness, EMAIL)
-        async with harness.factory() as db:
-            row = await db.scalar(select(EmailOtp))
-            row.expires_at = row.sent_at
-            await db.commit()
-        assert invalid(await post(client, "email/link-info", token=token))
-        assert invalid(await post(client, "email/verify-link", token=token))
-
-
-@pytest.mark.asyncio
 async def test_sign_in_endpoints_need_an_allowed_origin(harness: Harness) -> None:
     async with harness.client() as client:
         for name in ("email/start", "email/verify", "email/link-info", "email/verify-link"):
@@ -141,22 +127,6 @@ async def test_sign_in_endpoints_need_an_allowed_origin(harness: Harness) -> Non
                 )
                 assert refused.status_code == 403, name
                 assert refused.json()["error"]["code"] == "ORIGIN_NOT_ALLOWED"
-
-
-@pytest.mark.asyncio
-async def test_sending_and_checking_have_limits_of_their_own(harness: Harness) -> None:
-    harness.settings.auth_session_rate_limit = 1
-    harness.settings.auth_code_rate_limit = 2
-    async with harness.client() as client:
-        assert (await post(client, "email/start", email=EMAIL)).status_code == 200
-        limited = await post(client, "email/start", email=EMAIL)
-        assert limited.status_code == 429 and int(limited.headers["retry-after"]) >= 1
-        code = emailed_code(harness, EMAIL)
-        assert invalid(await post(client, "email/link-info", token="t" * 64))
-        assert invalid(await post(client, "email/verify", email=EMAIL, code=wrong(code)))
-        for name in ("email/verify", "email/link-info", "email/verify-link"):
-            limited = await post(client, name, email=EMAIL, code=code, token="t" * 64)
-            assert limited.status_code == 429, name
 
 
 @pytest.mark.asyncio

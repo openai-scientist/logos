@@ -1,6 +1,3 @@
-import io
-
-import openpyxl
 import pytest
 
 from tests.helpers.datasets import CSV, save, upload_dataset
@@ -13,15 +10,6 @@ PEOPLE = (
     b"Ann Lee,ann@example.com,+84 912 345 678,Hanoi,S-001,7\n"
     b"Bo Tran,see bo@example.com,0912.345.679,Hue,S-002,8\n"
 )
-
-
-def xlsx(rows: list[list]) -> bytes:
-    book = openpyxl.Workbook()
-    for row in rows:
-        book.active.append(row)
-    buffer = io.BytesIO()
-    book.save(buffer)
-    return buffer.getvalue()
 
 
 @pytest.mark.asyncio

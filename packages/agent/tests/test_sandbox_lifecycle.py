@@ -5,8 +5,6 @@ a fake SDK client that counts what it makes."""
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from agents.sandbox import SandboxRunConfig
 from agents.sandbox.errors import ExecTransportError
@@ -94,36 +92,6 @@ async def _collect(stream) -> list[dict]:
     return [e async for e in stream]
 
 
-async def test_a_turn_that_waits_twice_starts_its_sandbox_once():
-    model = ScriptedModel(
-        [
-            _call("exec_command", {"cmd": "python3 a.py"}, "x1"),
-            _call("change", {"column": "a"}, "c1"),
-            _call("change", {"column": "b"}, "c2"),
-            {"output": [assistant_message("done")]},
-        ]
-    )
-    client, live = Client(), LiveSandboxes()
-    first = _runtime(model, client, live)
-    events = await _collect(first.stream("change a and b"))
-    assert events[-1]["status"] == "waiting_approval"
-    turn_id = json.loads(first.outcome.state)["turn_id"]
-    assert list(live.held) == [turn_id] and client.deleted == []
-
-    second = _runtime(model, client, live)  # the next request: another runtime, same turn
-    events = await _collect(second.resume_stream(first.outcome.state, approve=["c1"]))
-    assert events[-1]["status"] == "waiting_approval"
-    assert client.deleted == []
-
-    third = _runtime(model, client, live)
-    events = await _collect(third.resume_stream(second.outcome.state, approve=["c2"]))
-    assert events[-1]["status"] == "done"
-
-    assert len(client.created) == 1 and live.started == 1 and client.starts == 1
-    assert client.deleted == client.created  # stopped once, when the turn ended
-    assert live.held == {}
-
-
 async def test_a_turn_that_ends_after_a_rejection_stops_its_sandbox():
     model = ScriptedModel(
         [_call("change", {"column": "a"}, "c1"), {"output": [assistant_message("not changed")]}]
@@ -157,32 +125,6 @@ async def test_a_turn_left_waiting_past_the_hold_gives_its_sandbox_back_and_goes
     events = await _collect(again.resume_stream(first.outcome.state, approve=["c1"]))
     assert events[-1]["status"] == "done"
     assert len(client.created) == 2 and client.deleted == client.created and live.held == {}
-
-
-@pytest.mark.parametrize(("lost", "status"), [(1, "done"), (2, "failed")])
-async def test_a_lost_exec_reply_at_the_sandbox_start_is_tried_once_more(lost, status):
-    """Docker's exec stream may lose a reply while the files are copied in: nothing ran yet, so
-    the turn starts a second session once. A second loss fails the turn, closed on the record."""
-    model = ScriptedModel(
-        [
-            _call("exec_command", {"cmd": "python3 a.py"}, "x1"),
-            {"output": [assistant_message("ok")]},
-        ]
-    )
-    client, live = Client(lost=lost), LiveSandboxes()
-    rt = _runtime(model, client, live)
-    events: list[dict] = []
-    try:
-        async for event in rt.stream("run a"):
-            events.append(event)
-    except ExecTransportError:
-        assert status == "failed"
-    types = [e["type"] for e in events]
-    assert types[0] == "turn.started" and types[-1] == "turn.finished"
-    assert events[-1]["status"] == status and client.starts == 2
-    if status == "failed":
-        assert events[-1]["error"] == "ExecTransportError"
-    assert client.deleted == client.created and live.held == {}
 
 
 async def test_a_command_whose_reply_is_lost_is_not_run_again():

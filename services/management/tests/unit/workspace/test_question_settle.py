@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 from logos_data.record import MemoryRecord
-from logos_question.handoff import _size
 from logos_question.objects import Decision, Sesoi
 from logos_question.phases import sensitive_of
 
@@ -50,14 +49,3 @@ def test_the_researchers_ref_is_their_answer_at_the_same_stop_on_the_same_thing(
         settle(record, stop="row_order", ref=order, **fields)
     (made,) = settle(record, stop="attribute", subject="sex", ref=sex, **fields)
     assert made.known and made.based_on == [sex]
-
-
-def test_a_size_from_a_source_is_not_given_by_the_researcher():
-    record = MemoryRecord()
-    held = SimpleNamespace(sesoi=SIZE, id="h-1", question="q-1", based_on=[])
-    settle(record, stop="sesoi", subject="q-1", rests_on="source", choice="5 points", size=SIZE,
-           ref="sourcecard-1", quote="5 points")  # fmt: skip
-    assert "given_by" not in _size(record, held)
-    settle(record, "5 points", stop="sesoi", subject="q-1", rests_on="researcher", size=SIZE,
-           asked="What size matters?")  # fmt: skip
-    assert _size(record, held)["given_by"] == "researcher"

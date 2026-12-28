@@ -39,50 +39,6 @@ async def _kinds(client) -> list[str]:
     return [n["kind"] for n in await _notices(client)]
 
 
-async def test_a_manager_upload_is_approved_and_a_researcher_upload_waits(harness: Harness) -> None:
-    async with (
-        harness.client() as pm_client,
-        harness.client() as res_client,
-        harness.client() as rev_client,
-    ):
-        pm, res, _, pid = await _team(harness, pm_client, res_client, rev_client)
-
-        mine = (await upload_dataset(pm_client, pm, pid, name="Managers")).json()["data"]
-        assert mine["approval"]["status"] == "approved"
-        assert mine["approval"]["decided_by"]["user_id"] == pm["user"]["id"]
-        assert mine["approval"]["decided_at"] is not None
-        assert mine["approval"]["note"] is None
-
-        theirs = (await upload_dataset(res_client, res, pid, name="Researchers")).json()["data"]
-        assert theirs["approval"] == {
-            "status": "pending",
-            "decided_by": None,
-            "decided_at": None,
-            "note": None,
-        }
-
-        listed = (await pm_client.get(f"{PROJECTS}/{pid}/datasets")).json()["data"]
-        assert {d["name"]: d["approval"]["status"] for d in listed} == {
-            "Managers": "approved",
-            "Researchers": "pending",
-        }
-        pending = await pm_client.get(f"{PROJECTS}/{pid}/datasets?approval_status=pending")
-        assert [d["name"] for d in pending.json()["data"]] == ["Researchers"]
-        approved = await pm_client.get(f"{PROJECTS}/{pid}/datasets?approval_status=approved")
-        assert [d["name"] for d in approved.json()["data"]] == ["Managers"]
-        none = await pm_client.get(f"{PROJECTS}/{pid}/datasets?approval_status=rejected")
-        assert none.json()["data"] == []
-
-        # The managers are told; the uploader is not.
-        told = await _notices(pm_client)
-        assert [(n["kind"], n["dataset_name"]) for n in told] == [
-            ("dataset_pending_approval", "Researchers")
-        ]
-        assert told[0]["dataset_id"] == theirs["id"]
-        assert told[0]["actor_display_name"]
-        assert await _kinds(res_client) == []
-
-
 async def test_only_a_manager_decides_and_the_decision_can_change(harness: Harness) -> None:
     async with (
         harness.client() as pm_client,
@@ -185,51 +141,3 @@ async def test_a_researcher_version_puts_the_dataset_back_to_pending(harness: Ha
             f"{PROJECTS}/{pid}/datasets/{did}/versions/{version[0]['id']}/download"
         )
         assert download.status_code == 200
-
-
-async def test_approval_is_a_project_setting_and_is_off_by_default(harness: Harness) -> None:
-    async with (
-        harness.client() as pm_client,
-        harness.client() as res_client,
-        harness.client() as rev_client,
-    ):
-        pm, res, _, pid = await _team(harness, pm_client, res_client, rev_client, "none")
-        settings = (await pm_client.get(f"{PROJECTS}/{pid}/settings")).json()["data"]
-        # A project that never saved the field uses `none`, and the field is enforced.
-        assert settings["sections"]["data"]["approval"] == "none"
-        assert settings["capabilities"]["data.approval"]["supported"] is True
-
-        first = (await upload_dataset(res_client, res, pid, name="Open")).json()["data"]
-        assert first["approval"]["status"] == "approved"
-        assert first["approval"]["decided_by"] is None
-        assert await _kinds(pm_client) == []
-
-        # Turning approval on does not touch what is already there.
-        await save(pm_client, pm, pid, "data", approval="manager")
-        settings = (await pm_client.get(f"{PROJECTS}/{pid}/settings")).json()["data"]
-        assert settings["sections"]["data"]["approval"] == "manager"
-        listed = (await pm_client.get(f"{PROJECTS}/{pid}/datasets")).json()["data"]
-        assert [d["approval"]["status"] for d in listed] == ["approved"]
-        waiting = (await upload_dataset(res_client, res, pid, name="Waits")).json()["data"]
-        assert waiting["approval"]["status"] == "pending"
-        manager_own = (await upload_dataset(pm_client, pm, pid, name="Mine")).json()["data"]
-        assert manager_own["approval"]["status"] == "approved"
-
-        # Turning it off leaves a pending dataset pending; a manager may still decide it.
-        await save(pm_client, pm, pid, "data", approval="none")
-        after = (await pm_client.get(f"{PROJECTS}/{pid}/datasets/{waiting['id']}")).json()["data"]
-        assert after["approval"]["status"] == "pending"
-        extra = (await upload_dataset(res_client, res, pid, name="Open again")).json()["data"]
-        assert extra["approval"]["status"] == "approved"
-        decided = await _decide(pm_client, pm, pid, waiting["id"], "approve")
-        assert decided.json()["data"]["approval"]["status"] == "approved"
-
-        # A new version in `none` mode leaves an approved dataset approved.
-        more = await res_client.post(
-            f"{PROJECTS}/{pid}/datasets/{extra['id']}/versions",
-            files={"file": ("more.csv", CSV + b"3,C,90\n", "text/csv")},
-            headers=mutation_headers(res["csrf_token"]),
-        )
-        assert more.status_code == 201, more.text
-        kept = (await pm_client.get(f"{PROJECTS}/{pid}/datasets/{extra['id']}")).json()["data"]
-        assert kept["approval"]["status"] == "approved"

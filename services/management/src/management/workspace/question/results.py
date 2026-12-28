@@ -741,11 +741,11 @@ def _for_design(h: Held, x: Hypothesis) -> dict[str, Any]:
     into = lambda ends: {e.cause for e in edges if e.effect in ends}  # noqa: E731
     confounders = sorted(into(set(outcome)) & into(exposures)) if edges else []
     role = next((r for r in OUTCOME_ROLES if targets.get(r)), None)
-    # exploratory when stated after looking, with no unseen row left, or when the question can
-    # claim no more than an exploration (its ceiling)
+    # exploratory with no unseen row left for what was stated after looking, or when the question
+    # can claim no more than an exploration (its ceiling)
     ceiling = q.ceiling if q else None
     where = confirm_on(x, h.data)
-    exploratory = x.look == "after" or ceiling == "explore" or where == NEW_DATA
+    exploratory = ceiling == "explore" or where == NEW_DATA
     level_from = f"the hypothesis's look ({x.look}), confirmed on {where}" + (
         f" and the question's ceiling ({ceiling})" if ceiling else ""
     )

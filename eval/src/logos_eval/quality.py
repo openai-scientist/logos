@@ -182,7 +182,7 @@ def dataset(products: Json, key: Json, asked_columns: set[str],
         row(
             "data",
             "outcome named",
-            NOT_SCORED if not (compares or got) else _of(got == [outcome["column"]]),
+            NOT_APPLICABLE if not (compares or got) else _of(got == [outcome["column"]]),
             f"{got} for {outcome['column']}" + ("" if compares else "; nothing is compared"),
             "data.handoff.constraints outcome",
         )

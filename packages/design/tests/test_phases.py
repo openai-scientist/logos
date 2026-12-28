@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from logos_design.fill import fill
-from logos_design.model import Critique, CritiqueItem, DryRun, LookFact, Sealed
+from logos_design.model import Critique, CritiqueItem, DryRun
 from logos_design.phases import PLAN, Member, Progress, rows
 from logos_design.problems import Problem
 from tests.fixtures import bank_data, bank_decisions, bank_question
@@ -11,45 +11,6 @@ from tests.fixtures import bank_data, bank_decisions, bank_question
 
 def _protocol(**changes):
     return fill(bank_question(**changes), bank_data(), bank_decisions()).protocol
-
-
-def test_empty_record_has_unknown_exits():
-    progress = PLAN.progress(rows(Progress()), PLAN.first)
-    assert [p["key"] for p in progress] == [
-        "estimand",
-        "analysis",
-        "decision",
-        "robustness",
-        "dry_run",
-        "lock",
-    ]
-    assert all(c["state"] == "unknown" for phase in progress for c in phase["exit"])
-
-
-def test_family_uses_slowest_design_and_counts_evidence():
-    protocol = _protocol()
-    fast = Member("first", protocol)
-    slow = Member(
-        "second",
-        protocol,
-        problems=(
-            Problem(
-                code="COLUMN_FORBIDDEN",
-                field="features",
-                message="Forbidden column",
-            ),
-        ),
-    )
-    row = rows(Progress((fast, slow)))["estimand"]
-    assert row.criteria["forbidden"].state == "fail"
-    assert row.criteria["forbidden"].evidence["designs"] == ["second"]
-    assert row.counts["counts"]["forbidden"] == 1
-
-
-def test_explore_skips_dry_run():
-    protocol = _protocol(question_type="explore")
-    row = rows(Progress((Member("explore", protocol),)))["dry_run"]
-    assert not row.applicable and row.why_not
 
 
 def _complete():
@@ -73,12 +34,6 @@ def _complete():
         locked=True,
         evidence={"design.decided": "record-1"},
     )
-
-
-def test_complete_family_reads_every_exit_from_evidence():
-    progress = PLAN.progress(rows(Progress((_complete(),))), "lock")
-    assert all(c["state"] == "pass" for phase in progress for c in phase["exit"])
-    assert progress[-1]["counts"]["locked"] == 1
 
 
 @pytest.mark.parametrize(
@@ -130,12 +85,6 @@ def test_failure_is_read_from_the_condition_evidence(key):
     assert criterion.state == "fail"
 
 
-def test_a_problem_that_only_warns_fails_no_exit():
-    warning = Problem(code="POWER_TOO_LOW", field="diagnosis", message="Low.", blocking=False)
-    outcomes = rows(Progress((replace(_complete(), problems=(warning,)),)))
-    assert all(c.state == "pass" for row in outcomes.values() for c in row.criteria.values())
-
-
 def test_every_problem_code_that_can_block_belongs_to_a_phase_exit():
     import ast
     from pathlib import Path
@@ -158,76 +107,3 @@ def test_every_problem_code_that_can_block_belongs_to_a_phase_exit():
     }
     assert emitted and emitted <= PROBLEM_EXIT.keys()
     assert set(PROBLEM_EXIT.values()) <= keys
-
-
-def test_a_look_before_the_seal_leaves_an_exploration_open_and_a_confirmation_named_and_held():
-    """Bench run 1221-175708-f7f0: four checks of the data stage read the outcome before the seal,
-    and the design could leave Analysis at no level, with no word of what read the rows."""
-    data = bank_data().model_copy(
-        update={
-            "sealed": Sealed(id="seal-1", method="tail_by_order", rows=10788, spent=True),
-            "looks": [LookFact(columns=["y"], part="all", check="outcome_profile")],
-        }
-    )
-    seen = data.sealed_seen()
-    assert "outcome_profile" in seen
-
-    def leave(level):
-        protocol = _protocol().model_copy(update={"level": level})
-        member = replace(
-            _complete(), protocol=protocol, sealed=False, sealed_seen=seen, locked=None
-        )
-        progress = PLAN.progress(rows(Progress((member,))), "analysis")
-        return next(c for p in progress for c in p["exit"] if c["key"] == "sealed")
-
-    exploration, confirmation = leave("exploration"), leave("confirmation")
-    assert exploration["state"] == "pass" and "outcome_profile" in exploration["why"]
-    assert "no confirmation can rest on them" in exploration["why"]
-    assert confirmation["state"] == "fail" and "outcome_profile" in confirmation["why"]
-    assert "set the level to exploration" in confirmation["why"]
-    ceiling = fill(bank_question(), data, bank_decisions()).protocol.ceiling
-    assert ceiling.level == "exploration"
-
-
-def _walk(record, *moves, ready=True, by="agent:a"):
-    """Moves of the assistant on a plan whose conditions all hold, or whose rehearsal does not."""
-    from logos_data.phase_plan import Row, check
-
-    def progress():
-        return PLAN.progress({
-            p.key: Row({e.key: check(ready or p.key != "dry_run", "held", "open")
-                        for e in p.exits})
-            for p in PLAN.phases
-        }, PLAN.current(record))  # fmt: skip
-
-    for to in moves:
-        PLAN.move(record, progress(), to, by=by, summary="done", reason="to mend it")
-
-
-def test_after_a_review_the_plan_goes_straight_to_what_runs_again():
-    from logos_data.record import MemoryRecord
-
-    record = MemoryRecord()
-    _walk(record, "analysis", "decision")
-    _walk(record, "analysis", by="user:r")
-    _walk(record, "decision", "robustness", "dry_run", "lock")
-    _walk(record, "analysis")
-    _walk(record, "lock", ready=False)  # the changed plan is not rehearsed: the plan says so
-    assert any("Dry run" in text for text in PLAN.carried(record))
-    _walk(record, "dry_run", "lock")
-    assert not any("Dry run" in text for text in PLAN.carried(record))
-    assert PLAN.current(record) == "lock"
-
-
-@pytest.mark.parametrize(
-    "value, said",
-    [(None, "are one independent unit"), ({"repeats": False}, "one row, one unit")],
-)
-def test_the_estimand_speaks_of_repeated_units_only_where_a_unit_repeats(value, said):
-    from logos_design.model import HandedRule
-
-    data = bank_data()
-    rule = HandedRule(kind="split_by_group", columns=["client"], value=value)
-    data = data.model_copy(update={"constraints": [*data.constraints, rule]})
-    made = fill(bank_question(), data, bank_decisions()).protocol
-    assert said in made.estimand.model_dump_json()

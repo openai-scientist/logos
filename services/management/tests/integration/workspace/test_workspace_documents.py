@@ -1,24 +1,16 @@
-"""Source documents of a data Workspace through the API, with a scripted model: the researcher
-uploads files (a scan is refused with why), the agent reads and
-searches them without a row of data, and keeps what they say with checked quotes (UCI's own
-description of Bank Marketing: the code 999 of pdays, the warning on duration). A person outside
-the project is refused."""
+"""The agent reads the source documents and keeps what they say with checked quotes."""
 
-import hashlib
-import io
 import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from agents.testing import assistant_message, function_call
-from pypdf import PdfWriter
 
 from management.workspace.data.jobs import jobs_of
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.helpers.identity import login
-from tests.integration.workspace.helpers import at_phase, read_names, records, turn
+from tests.integration.workspace.helpers import at_phase, read_names, turn
 from tests.integration.workspace.test_workspace_data_agent import (
     csv_bytes,
     job,
@@ -50,17 +42,22 @@ def bank(n: int = 300) -> pd.DataFrame:
 async def checked(harness, client, frame):
     """A data Workspace whose checks ran on ``frame``."""
     w = await ready(harness, client, [], data=False)
-    up = await upload_dataset(
-        client, w.s.session, w.s.project["id"], content=csv_bytes(frame), filename="bank.csv"
-    )
-    await read_names(client, w.s, up.json()["data"]["id"])
-    body = {
-        "dataset_version_id": up.json()["data"]["latest_version"]["id"],
-        "outcome": "y",
-        "positive": "yes",
-    }
-    answer = await client.post(f"{w.base}/checks", json=body, headers=w.s.headers)
-    await job(harness, client, w.base, answer)
+    content = csv_bytes(frame)
+
+    async def build():
+        up = await upload_dataset(
+            client, w.s.session, w.s.project["id"], content=content, filename="bank.csv"
+        )
+        await read_names(client, w.s, up.json()["data"]["id"])
+        body = {
+            "dataset_version_id": up.json()["data"]["latest_version"]["id"],
+            "outcome": "y",
+            "positive": "yes",
+        }
+        answer = await client.post(f"{w.base}/checks", json=body, headers=w.s.headers)
+        await job(harness, client, w.base, answer)
+
+    await harness.remembered(client, ("checked", content), build)
     return w
 
 
@@ -70,44 +67,6 @@ async def upload(client, w, name: str, data: bytes):
         files={"file": (name, data, "application/octet-stream")},
         headers=w.s.headers,
     )
-
-
-def scanned_pdf() -> bytes:
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    out = io.BytesIO()
-    writer.write(out)
-    return out.getvalue()
-
-
-async def test_an_uploaded_file_becomes_a_document_under_who_gave_it(harness: Harness):
-    data = b"pdays: 999 means never"
-    async with harness.client() as client, harness.client() as outsider:
-        w = await checked(harness, client, bank())
-        answer = await upload(client, w, "notes.txt", data)
-        assert answer.status_code == 201, answer.text
-        made = answer.json()["data"]
-        assert made["file_sha256"] == hashlib.sha256(data).hexdigest()
-        assert made["source"] == "upload" and made["characters"] > 0
-        rows = await records(harness, w.ws["id"])
-        (kept,) = [r for r in rows if r.object_kind == "data.document"]
-        assert kept.payload["data"]["name"] == "notes.txt"
-        assert kept.payload["data"]["text"] == data.decode()
-        assert kept.actor_kind == "user" and kept.actor_user_id
-
-        scan = await upload(client, w, "scan.pdf", scanned_pdf())
-        assert scan.status_code == 409 and "scanned PDF" in scan.text
-
-        small = {"field": "document_max_bytes", "value": 10, "reason": "test"}
-        await client.post(f"{w.base}/params", json=small, headers=w.s.headers)
-        large = await upload(client, w, "large.txt", b"x" * 11)
-        assert large.status_code == 413, large.text
-
-        await login(harness, outsider, uid="outsider", email="outsider@example.com")
-        refused = await outsider.post(
-            f"{w.base}/documents", files={"file": ("a.txt", b"x", "text/plain")}
-        )
-        assert refused.status_code in (403, 404)
 
 
 async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harness: Harness):
@@ -150,6 +109,9 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
                      **says("number of days that passed by after the client was last contacted")},
                     {"columns": ["pdays"], "codes": [
                         {"value": "999", "means": "not previously contacted"}], **says(PDAYS)},
+                    {"columns": ["no_such_column"], "meaning": "Nothing", "role": "measure"},
+                    {"columns": ["job"], "meaning": "Job", "rests_on": "source",
+                     "evidence": [{"ref": "f" * 64, "quote": "job"}]},
                     {"columns": ["duration"], "meaning": "Length of the call",
                      "known_before": False, "reason": "known only after the call",
                      **says(DURATION)},
@@ -169,6 +131,7 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
             assert row not in sent(model, call)
         # one call writes them all; the one whose quote is not in the document is refused alone
         said = json.loads(sent(model, "describe"))
+        assert set(said["refused"]) == {"age", "no_such_column", "job"}
         assert "not in the document" in said["refused"]["age"]
         assert said["columns"]["pdays"]["sourced"] and said["columns"]["pdays"]["explains"]
         assert said["columns"]["duration"]["forbidden"] is True

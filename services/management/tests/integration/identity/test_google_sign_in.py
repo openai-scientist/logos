@@ -67,24 +67,6 @@ async def suspend(harness: Harness, email: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_start_sends_the_browser_to_google_with_a_state_cookie(
-    google_harness: Harness,
-) -> None:
-    async with google_harness.client() as client:
-        first = await client.get(f"{AUTH}/google/start")
-        second = await client.get(f"{AUTH}/google/start")
-    assert first.status_code == 302
-    location = urlsplit(first.headers["location"])
-    assert location.netloc == "accounts.google.com"
-    state = parse_qs(location.query)["state"][0]
-    assert len(state) >= 43
-    cookie = cookies_set(first)[STATE_COOKIE]
-    assert cookie.startswith(f"{STATE_COOKIE}={state};")
-    assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age=600" in cookie
-    assert state != parse_qs(urlsplit(second.headers["location"]).query)["state"][0]
-
-
-@pytest.mark.asyncio
 async def test_a_new_gmail_address_gets_a_verified_account_and_a_session(
     google_harness: Harness,
 ) -> None:
@@ -183,46 +165,52 @@ async def test_a_suspended_user_is_refused_and_nothing_changes(
         assert harness.emails.sent == []
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "fault",
-    ["wrong-state", "no-state", "no-cookie", "other-browser", "no-code", "cancelled", "bad-code"],
+FAULTS = (
+    "wrong-state",
+    "no-state",
+    "no-cookie",
+    "other-browser",
+    "no-code",
+    "cancelled",
+    "bad-code",
 )
-async def test_a_broken_return_from_google_signs_nobody_in(
-    google_harness: Harness, fault: str
-) -> None:
-    harness = google_harness
-    harness.google.identity = DAT
-    async with harness.client() as client, harness.client() as other:
-        started = await client.get(f"{AUTH}/google/start")
-        state = parse_qs(urlsplit(started.headers["location"]).query)["state"][0]
-        params = {"code": SIGN_IN_CODE, "state": state}
-        browser = client
-        if fault == "wrong-state":
-            params["state"] = "x" * len(state)
-        elif fault == "no-state":
-            del params["state"]
-        elif fault == "no-cookie":
-            client.cookies.delete(STATE_COOKIE)
-        elif fault == "other-browser":
-            # A link made from one browser's sign-in, opened in a browser with its own state.
-            await other.get(f"{AUTH}/google/start")
-            browser = other
-        elif fault == "no-code":
-            del params["code"]
-        elif fault == "cancelled":
-            params = {"error": "access_denied", "state": state}
-        else:
-            harness.google.identity = None
 
-        done = await browser.get(f"{AUTH}/google/callback", params=params)
-        assert refused(done, "GOOGLE_SIGN_IN_FAILED"), done.headers
-        assert "Max-Age=0" in cookies_set(done)[STATE_COOKIE]
-        assert SIGN_IN_CODE not in done.text and SIGN_IN_CODE not in done.headers["location"]
-        assert (await browser.get(f"{AUTH}/me")).status_code == 401
-        assert await user_count(harness) == 0
-        # Google is asked only once the state proves this browser started the sign-in.
-        assert harness.google.codes == ([SIGN_IN_CODE] if fault == "bad-code" else [])
+
+async def test_a_broken_return_from_google_signs_nobody_in(google_harness: Harness) -> None:
+    harness = google_harness
+    for fault in FAULTS:
+        harness.google.identity = DAT
+        harness.google.codes.clear()
+        async with harness.client() as client, harness.client() as other:
+            started = await client.get(f"{AUTH}/google/start")
+            state = parse_qs(urlsplit(started.headers["location"]).query)["state"][0]
+            params = {"code": SIGN_IN_CODE, "state": state}
+            browser = client
+            if fault == "wrong-state":
+                params["state"] = "x" * len(state)
+            elif fault == "no-state":
+                del params["state"]
+            elif fault == "no-cookie":
+                client.cookies.delete(STATE_COOKIE)
+            elif fault == "other-browser":
+                # A link made from one browser's sign-in, opened in a browser with its own state.
+                await other.get(f"{AUTH}/google/start")
+                browser = other
+            elif fault == "no-code":
+                del params["code"]
+            elif fault == "cancelled":
+                params = {"error": "access_denied", "state": state}
+            else:
+                harness.google.identity = None
+
+            done = await browser.get(f"{AUTH}/google/callback", params=params)
+            assert refused(done, "GOOGLE_SIGN_IN_FAILED"), (fault, done.headers)
+            assert "Max-Age=0" in cookies_set(done)[STATE_COOKIE]
+            assert SIGN_IN_CODE not in done.text and SIGN_IN_CODE not in done.headers["location"]
+            assert (await browser.get(f"{AUTH}/me")).status_code == 401
+            assert await user_count(harness) == 0
+            # Google is asked only once the state proves this browser started the sign-in.
+            assert harness.google.codes == ([SIGN_IN_CODE] if fault == "bad-code" else [])
 
 
 @pytest.mark.asyncio

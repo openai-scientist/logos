@@ -1566,6 +1566,45 @@
    },
    {
     "sub_batch": "LOGOS",
+    "case": "diamonds_newcomer",
+    "table": "diamonds",
+    "kind": "end to end",
+    "repetition": 23,
+    "seed": 1,
+    "estimate_usd": 20,
+    "cap_usd": 40,
+    "step": 8,
+    "state": "planned",
+    "purpose": "Newcomer, whole study, on the version where the walk carries itself and the person answers cards only"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "diamonds_newcomer",
+    "table": "diamonds",
+    "kind": "end to end",
+    "repetition": 24,
+    "seed": 1,
+    "estimate_usd": 20,
+    "cap_usd": 40,
+    "step": 8,
+    "state": "planned",
+    "purpose": "The same as repetition 23, side by side, to see whether it holds twice"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "diamonds_newcomer",
+    "table": "diamonds",
+    "kind": "end to end",
+    "repetition": 25,
+    "seed": 1,
+    "estimate_usd": 20,
+    "cap_usd": 40,
+    "step": 8,
+    "state": "planned",
+    "purpose": "Newcomer, whole study, on the version where a question that changes under a plan keeps what the person said"
+   },
+   {
+    "sub_batch": "LOGOS",
     "case": "diamonds_chosen_signal",
     "table": "diamonds",
     "kind": "design to execution",
@@ -1674,6 +1713,9 @@
   "one_trial_with_the_words_said_elsewhere": "repetition 17 of the newcomer only: registered on 2026-12-27 before it ran, on the version where the Data Workspace may cite what the person said in another Workspace; repetitions 13, 14 and 16 stay stops and are reported beside it, not replaced",
   "one_trial_that_shows_every_reply": "repetition 18 of the newcomer only: registered on 2026-12-27 before it ran, on the version where the person is shown every reply since they last wrote; repetitions 13, 14, 16 and 17 stay stops and are reported beside it, not replaced",
   "two_trials_side_by_side": "repetitions 19 and 20 of the newcomer: registered on 2026-12-27 before they ran, on the version where an answer given on the way does not end the study; repetitions 13, 14, 16, 17 and 18 are reported beside them, not replaced",
-  "two_trials_with_our_instructions_alone": "repetitions 21 and 22 of the newcomer: registered on 2026-12-27 before they ran, on the version where an agent with a sandbox gets our instructions alone; repetitions 19 and 20 were stopped by the bench's owner when that text was found, and are reported beside them"
+  "two_trials_with_our_instructions_alone": "repetitions 21 and 22 of the newcomer: registered on 2026-12-27 before they ran, on the version where an agent with a sandbox gets our instructions alone; repetitions 19 and 20 were stopped by the bench's owner when that text was found, and are reported beside them",
+  "the_walk_carries_itself_23": "Repetitions 21 and 22 (ec081f62a, without the SDK's prompt of a coding agent) both went on by themselves after the answer they had shown, where 18 had stopped; 22 was then stopped by the bench's owner to keep the money for this version, 21 went on to look at the later steps. From repetition 23 Data and Question start their own next turn, and the bench person writes no message to keep a study going: a Workspace that rests with work left and asks nothing is recorded as the platform's fault. Not counted: before the freeze.",
+  "the_walk_carries_itself_24": "Run beside repetition 23 on the same version. Not counted: before the freeze.",
+  "the_walk_carries_itself_25": "Repetition 23 went through all four steps by itself. 24 stood in Design after its question had changed twice, and was stopped by the bench's owner at 20.17 USD: the card that confirms the choices again emptied those the assistant had not repeated; a no could only be taken back by a message, which the person no longer writes; the text of what is compared stayed a placeholder no tool could replace, so the review asked for it at every round; an old answer was given beside the newer one with nothing to tell them apart. Repetition 25 runs on the version with these four mended. Not counted: before the freeze."
  }
 }

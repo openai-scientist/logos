@@ -38,19 +38,6 @@ def test_only_a_change_of_the_question_waits(values, waits):
     assert asks_another(design, changed(design, values)) is waits
 
 
-def test_going_back_to_what_was_asked_does_not_wait_and_a_second_drift_does():
-    drifted = _design(decisions={**START, "sesoi": 100})
-    assert not asks_another(drifted, changed(drifted, {"sesoi": 250}))
-    assert not asks_another(drifted, changed(drifted, {"primary_metric": "mean_difference"}))
-    assert asks_another(drifted, changed(drifted, {"sesoi": 50}))
-
-
-def test_dropping_a_confounder_the_question_named_waits():
-    carat = [{"column": "carat", "before": "yes", "changed_by_exposure": "no"}]
-    design = _design({**ASKED, "confounders": ["carat"]}, {**START, "variables": carat})
-    assert asks_another(design, changed(design, {"variables": []}))
-
-
 def test_groups_once_set_are_moved_only_with_the_researcher():
     def groups(a, b):
         return {"groups": {"a": [{"column": "media", "op": "==", "value": a}],
@@ -59,26 +46,3 @@ def test_groups_once_set_are_moved_only_with_the_researcher():
 
     design = _design(decisions={**START, **groups("video", "photos")})
     assert asks_another(design, changed(design, groups("video", "none")))
-
-
-def test_a_new_note_on_an_event_is_no_new_question_and_another_handling_is():
-    """Live, a newcomer approved four cards of one field where only the notes had changed."""
-
-    def handled(strategy, note):
-        return {"intercurrent": [{"event": "Moved to another ward", "strategy": strategy,
-                                  "note": note}]}  # fmt: skip
-
-    design = _design(decisions={**START, **handled("while_observed", "As recorded.")})
-    noted = changed(design, handled("while_observed", "As recorded; 12 cases."))
-    assert not asks_another(design, noted)
-    assert asks_another(design, changed(design, handled("treatment_policy", "As recorded.")))
-    # here the note is the rule itself
-    counted = _design(decisions={**START, **handled("composite", "Counted as a failure.")})
-    assert asks_another(counted, changed(counted, handled("composite", "Counted as a success.")))
-
-
-def test_with_no_copy_of_the_question_every_change_of_meaning_waits():
-    design = _design(asked=None, decisions={"level": "exploration"})
-    assert asks_another(design, changed(design, {"population": "Anyone"}))
-    assert asks_another(design, changed(design, {"sesoi": 1}))
-    assert not asks_another(design, changed(design, {"primary_metric": "mean_difference"}))

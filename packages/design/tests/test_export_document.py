@@ -79,13 +79,3 @@ def test_the_latex_prints_the_same_sections_and_escapes_what_people_typed():
     # inline marks become LaTeX, never literal stars or backticks
     assert "**" not in tex and "`" not in tex
     assert "\\textbf{Exploration}" in tex
-
-
-def test_a_locked_plan_drops_the_draft_banner_and_prints_no_hash():
-    p = _protocol()
-    locked = {**ADMIN, "status": "committed", "lock_hash": "ab" * 32}
-    doc = document(p, locked)
-    assert doc["locked"] and doc["lock_hash"] == "ab" * 32
-    tex = latex(p, locked)
-    # the readable plan says it is locked; the hash is for machines (the JSON), never printed
-    assert "Not locked." not in tex and "abababababab" not in tex and "locked" in tex

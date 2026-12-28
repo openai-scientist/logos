@@ -4,13 +4,11 @@ log, a person outside the project is refused, and no route returns a row of data
 
 import io
 import re
-from uuid import UUID
 
 import numpy as np
 import pandas as pd
 
 from management.workspace.data.jobs import jobs_of
-from management.workspace.models import AgentSession
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
@@ -18,14 +16,10 @@ from tests.integration.workspace.helpers import (
     RAW_VALUE,
     add_step,
     approve_step,
-    at_phase,
     intake_of,
     open_data,
-    propose,
     records,
     study,
-    to_missing,
-    verify,
     workspace,
 )
 
@@ -157,6 +151,7 @@ async def test_a_dataset_version_is_checked_sealed_cleaned_and_verified_on_the_r
         assert result["clean"], result["label"]
         assert LABEL.match(result["label"])
         card = keep(await client.get(f"{base}/coverage")).json()["data"]
+        assert card.get("id") is None  # a read: the card is not in the record
         assert {e["state"] for e in card["entries"]} <= {"checked", "not_applicable", "unchecked"}
         keep(await client.get(f"{base}/versions"))
         keep(await client.get(f"{base}/steps"))
@@ -180,6 +175,11 @@ async def test_a_dataset_version_is_checked_sealed_cleaned_and_verified_on_the_r
         assert [j["phase"] for j in overview["journey"]][0] == "choose"
         assert all(x["rows"] or x["empty"] for x in overview["analyses"])
         url = f"{s.base}/{ws['id']}/results"
+        # a reader never changes what the next one, or a file made after, is given
+        assert (await client.get(url)).json()["data"]["first_screen"] == first
+        printed = (await client.get(f"{url}/files/overview.md")).text
+        assert "## First screen" in printed and "**What it is**" in printed
+        assert first["what_it_is"] in (await client.get(f"{url}/files/report.md")).text
         detail = keep(await client.get(f"{url}/analyses/pair:pdays:city"))
         assert detail.json()["data"]["columns"] == ["pdays", "city"]
         assert (await client.get(f"{url}/analyses/nothing")).status_code == 404
@@ -259,140 +259,3 @@ async def test_an_outsider_is_refused_and_a_step_on_the_outcome_is_refused_with_
     for path, answer in refused.items():
         assert answer.status_code in (403, 404), (path, answer.text)
     assert wrong_kind.status_code == 409
-
-
-async def _checked(harness, client, s) -> tuple[dict, str]:
-    """A data Workspace whose dataset version went through the checks: it and its data base."""
-    ws = await workspace(client, s)
-    base = f"{s.base}/{ws['id']}/data"
-    uploaded = await upload_dataset(
-        client, s.session, s.project["id"], content=table(), filename="bank.csv"
-    )
-    version_id = await intake_of(client, s, uploaded.json()["data"])
-    await open_data(client, s, ws, version_id, outcome="y")
-    await _job(
-        harness,
-        client,
-        base,
-        await client.post(
-            f"{base}/checks",
-            json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
-            headers=s.headers,
-        ),
-    )
-    return ws, base
-
-
-async def test_a_step_the_agent_applies_is_in_the_published_version(harness: Harness):
-    """One store of steps: applying through the agent's tool writes the Working Revision, and
-    the published version is built from exactly its steps."""
-    from agents.testing import assistant_message
-    from logos_dataset.intake import build_intake
-    from logos_dataset.rebuild import build_from_table
-
-    from tests.integration.workspace.helpers import (
-        agent_session,
-        latest_revision,
-        turn,
-    )
-
-    async with harness.client() as client:
-        s = await study(harness, client)
-        harness.app.state.workspace_toolkits = None  # the platform's own tools
-        ws, base = await _checked(harness, client, s)
-        await at_phase(harness, ws["id"], "treat")
-        findings = (await client.get(f"{base}/findings")).json()["data"]
-        nines = next(f["id"] for f in findings if f.get("columns") == ["pdays"])
-        s.model.extend([
-            [propose("p1", to_missing("pdays", 999, "not_applicable", evidence=[nines]))],
-            [assistant_message("proposed")],
-        ])  # fmt: skip
-        sess = await agent_session(client, s, ws["id"])
-        await turn(harness, client, s, ws["id"], sess["id"])
-        (step,) = (await client.get(f"{base}/steps")).json()["data"]
-        assert step["state"] == "approved"  # evidence that read no outcome: applied at once
-        number = await latest_revision(harness, ws)
-        await verify(harness, client, s, base)
-        published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)
-        assert published.status_code == 201, published.text
-    recipe = [{"kind": "to_missing", "step_class": step["step_class"], "columns": ["pdays"],
-               "params": {"values": [999], "reason": "not_applicable"}}]  # fmt: skip
-    intake = build_intake(table(), "bank.csv").table_bytes()
-    _, with_step = build_from_table(intake, recipe, "y")
-    _, without = build_from_table(intake, [], "y")
-    output = published.json()["data"]["output_sha256"]
-    assert output == with_step["output_sha256"] != without["output_sha256"]
-
-
-async def test_a_turn_never_ends_with_a_step_proposed_and_not_asked(harness: Harness):
-    """The agent proposes a step and answers without asking: the runtime tells it once to ask, and
-    the turn ends waiting for the researcher on that step, approved then under their name."""
-    from agents.testing import ScriptedModel, assistant_message, function_call
-
-    from tests.integration.workspace.helpers import agent_session, settle, turn
-
-    class Asks(ScriptedModel):
-        """Asks once for the step the runtime names, when its script has run out."""
-
-        asked = False
-
-        async def stream_response(self, system_instructions, input, *rest, **more):
-            if not self._steps:
-                named = re.search(r"nobody decided them: ([\w-]+)", str(input))
-                if named and not self.asked:
-                    ask = function_call("data_decide", {"approve": [named[1]]}, call_id="a1")
-                    self.enqueue([ask])
-                    self.asked = True
-                else:
-                    self.enqueue([assistant_message("nothing more")])
-            async for event in super().stream_response(system_instructions, input, *rest, **more):
-                yield event
-
-    async with harness.client() as client:
-        s = await study(harness, client)
-        harness.app.state.workspace_toolkits = None  # the platform's own tools
-        model = Asks([
-            [propose("p1", to_missing("pdays", 999, "not_applicable"))],
-            [assistant_message("proposed")],
-        ])  # fmt: skip
-        harness.app.state.workspace_models = lambda role: model
-        ws, base = await _checked(harness, client, s)
-        await at_phase(harness, ws["id"], "treat")
-        sess = await agent_session(client, s, ws["id"])
-        await turn(harness, client, s, ws["id"], sess["id"])
-        (step,) = (await client.get(f"{base}/steps")).json()["data"]
-        rows = await records(harness, ws["id"])
-        async with harness.factory() as db:
-            waiting = (await db.get(AgentSession, UUID(sess["id"]))).status
-        model.enqueue([assistant_message("approved")])
-        decided = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "a1", "approve": True}]},
-            headers=s.headers,
-        )
-        assert decided.status_code == 202, decided.text
-        await settle(harness)
-        (approved,) = (await client.get(f"{base}/steps")).json()["data"]
-    asked = [r.payload for r in rows if r.kind == "approval.requested"]
-    assert [(a["tool"], a["arguments"]["approve"]) for a in asked] == [
-        ("data_decide", [step["id"]])
-    ]
-    assert step["state"] == "proposed"  # the researcher decides, nothing applied it
-    assert waiting == "waiting_approval"
-    assert approved["state"] == "approved"
-    assert approved["reviewer"] == s.session["user"]["id"]
-
-
-async def test_reading_the_coverage_card_writes_nothing_to_the_record(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws, base = await _checked(harness, client, s)
-        before = await records(harness, ws["id"])
-        read = await client.get(f"{base}/coverage")
-        assert read.status_code == 200, read.text
-        after = await records(harness, ws["id"])
-    card = read.json()["data"]
-    assert {e["state"] for e in card["entries"]} <= {"checked", "not_applicable", "unchecked"}
-    assert [r.id for r in after] == [r.id for r in before]
-    # the card is not in the record: an id would point at nothing
-    assert card.get("id") is None

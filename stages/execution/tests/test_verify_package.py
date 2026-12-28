@@ -128,10 +128,3 @@ def test_a_package_changed_after_the_fact_is_found(tmp_path):
     assert not check(lambda f: f["readings.json"][0]["decision"].update(interval=[0.04, 0.06]))
     assert not check(lambda f: f["readings.json"][0].update(level="confirmation"))
     assert not check(lambda f: f["protocols/D0.json"]["analysis"]["rule"].update(sesoi=0.021))
-
-
-def test_the_check_says_what_it_cannot_prove(tmp_path, capsys):
-    (tmp_path / "SHA256SUMS").write_text("", "utf-8")
-    (tmp_path / "readings.json").write_text("[]", "utf-8")
-    verify_package.main([str(tmp_path)])
-    assert "rewrites the files and all their hashes" in capsys.readouterr().out

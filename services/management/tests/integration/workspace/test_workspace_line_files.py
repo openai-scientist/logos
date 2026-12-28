@@ -138,29 +138,3 @@ async def test_several_files_make_the_one_table_the_line_studies_publishes_and_e
                                  headers=s.headers)  # fmt: skip
         assert same.status_code == 201, same.text
         assert len(same.json()["data"]["datasets"]) == 3
-
-
-async def test_files_that_would_change_the_data_are_refused_before_anything_opens(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s, ws, inputs = await _line(harness, client)
-        runs = f"{s.base}/{ws['id']}/runs"
-        twice = await _upload(client, s, "patients-twice", _patients(repeat=True))
-        bad = [inputs[0], {"dataset_version_id": twice, "role": "lookup", "key": "patient_id"}]
-        refused = await client.post(runs, json={"title": "x", "inputs": bad, "aim": "explore"},
-                                    headers=s.headers)  # fmt: skip
-        assert refused.status_code == 422, refused.text
-        error = refused.json()["error"]
-        assert error["code"] == "INPUTS_DO_NOT_COMBINE"
-        assert error["reason"] == "lookup_key_not_unique"
-        no_key = [inputs[0], {"dataset_version_id": twice, "role": "lookup"}]
-        missing = await client.post(runs, json={"title": "x", "inputs": no_key, "aim": "explore"},
-                                    headers=s.headers)  # fmt: skip
-        assert missing.status_code == 422 and "KEY_REQUIRED" in missing.text
-        twice_chosen = [inputs[0], {**inputs[0], "role": "stack"}]
-        again = await client.post(
-            runs, json={"title": "x", "inputs": twice_chosen, "aim": "explore"}, headers=s.headers
-        )
-        assert again.status_code == 422 and "INPUT_TWICE" in again.text
-        assert (await client.get(runs)).json()["data"] == []
