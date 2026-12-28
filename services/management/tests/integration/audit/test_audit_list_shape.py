@@ -40,3 +40,25 @@ async def test_audit_list_keeps_its_shape_and_hands_out_no_secret(harness: Harne
         "created_at",
     }
     assert item["details"] == {"nested": {"a": 1}, "note": "key •••"}
+
+
+async def test_audit_list_leaves_out_the_actions_named(harness: Harness) -> None:
+    async with harness.client() as client:
+        await login_admin(harness, client)
+        async with harness.factory() as db:
+            for action in ("study_record.appended", "data.delivered", "dataset.created"):
+                record_audit(
+                    db, actor_user_id=None, action=action, resource_type="test", resource_id="1"
+                )
+            await db.commit()
+
+        response = await client.get(
+            "/api/v1/audit",
+            params={
+                "resource_type": "test",
+                "exclude_action": ["study_record.appended", "data.delivered"],
+            },
+        )
+
+    assert [item["action"] for item in response.json()["data"]] == ["dataset.created"]
+    assert response.json()["meta"]["pagination"]["total"] == 1

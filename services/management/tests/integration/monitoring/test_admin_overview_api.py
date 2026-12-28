@@ -8,11 +8,36 @@ from management.identity.bootstrap_admin import bootstrap_admin
 from management.identity.models import User
 from management.projects.models import Project
 from management.research.models import CostEntry
+from management.workspace.models import AgentSession, StudyRecord, Workspace
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
 
 OVERVIEW = "/api/v1/admin/overview"
 ADMIN_EMAIL = "overview-admin@example.com"
+
+
+def _runs(project: Project, kind: str, *states: str | None) -> list:
+    """A workspace of ``kind`` with one run for each state; None is a run still open."""
+    workspace = Workspace(id=uuid4(), project_id=project.id, kind=kind, name=kind)
+    rows: list = []
+    for number, state in enumerate(states, 1):
+        for event, status in (("run.started", None), ("run.finished", state))[
+            : 1 if state is None else 2
+        ]:
+            rows.append(
+                StudyRecord(
+                    study_id=project.id,
+                    workspace_id=workspace.id,
+                    seq=len(rows) + 1,
+                    kind=event,
+                    object_kind="workspace.run",
+                    object_id=f"{kind}-{number}",
+                    status=status,
+                    actor_kind="user",
+                    record_sha256="0" * 64,
+                )
+            )
+    return [workspace, *rows]
 
 
 async def _login_admin(harness: Harness, client) -> None:
@@ -64,6 +89,24 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                 created_at=previous_start,
             )
             db.add_all([active_project, completed_project, archived_project])
+            await db.flush()
+            for rows in (
+                _runs(active_project, "data", "completed", "failed", None),
+                _runs(active_project, "question", None),
+                _runs(archived_project, "data", "completed"),
+            ):
+                db.add(rows[0])
+                await db.flush()
+                db.add_all(rows[1:])
+                if rows[0].kind == "question":
+                    db.add(
+                        AgentSession(
+                            workspace_id=rows[0].id,
+                            role="assistant",
+                            run_id="question-1",
+                            status="running",
+                        )
+                    )
             # Two roles in the window, then one outside it.
             db.add_all(
                 CostEntry(
@@ -132,3 +175,15 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
             ("2026-09-30T17:00:00Z", 2_500),
             ("2026-10-01T17:00:00Z", 0),
         ]
+        by_role = {s["key"]: [p["value"] for p in s["points"]] for s in data["series"]}
+        assert by_role["token_usage:stage"] == [2_000, 0]
+        assert by_role["token_usage:review"] == [500, 0]
+        # The runs of an archived project are left out.
+        runs = next(b for b in data["breakdowns"] if b["key"] == "runs_by_stage")
+        assert {item["id"]: item["value"] for item in runs["items"]} == {
+            "data:completed": 1,
+            "data:ended": 1,
+            "data:open": 1,
+            "question:working": 1,
+        }
+        assert runs["total"] == 4
