@@ -146,7 +146,7 @@ async def test_an_answer_with_no_table_is_an_error_and_an_empty_filter_is_not(co
     )
     assert answer["status"] == status
     if status == "error":
-        assert "Check the column names" in answer["message"] and "alcohol" in answer["message"]
+        assert "name the columns to use" in answer["message"] and "alcohol" in answer["message"]
         assert "14.4" not in answer["message"]  # names only, never a value
 
 

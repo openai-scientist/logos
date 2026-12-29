@@ -54,7 +54,9 @@ EXECUTION_INSTRUCTIONS = (
     "what it touches when a result was already seen. What only an earlier Workspace can fix is "
     "asked of it with execution_request.\n"
     f"A turn that starts with {ASKED} was asked by the platform when something came in, not "
-    "typed by the researcher: do the work, then write to the researcher."
+    "typed by the researcher: do the work, then write to the researcher. End such a turn with "
+    "what you found and what you advise, not with a question: nobody is waiting at the screen "
+    "to answer it."
 )
 
 

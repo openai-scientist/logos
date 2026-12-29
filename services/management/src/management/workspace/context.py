@@ -329,7 +329,8 @@ def context_toolkit(context, *, blind: bool = False) -> list[ToolSpec]:
     the project's documents, page by page, always saying where a read stops."""
 
     @tool(reads_outcome=False, changes_data=False, decision=False,
-          words=["items", "status", "reason", "how"], title="Read the context index")  # fmt: skip
+          words=["items", "status", "reason", "how"],
+          title="Read what the study already holds")  # fmt: skip
     async def context_index() -> Result:
         """Every source you may read now, with its status and why (the same list your
         instructions open with, read again after the researcher added or pinned something)."""

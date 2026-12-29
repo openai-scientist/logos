@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,9 @@ class PaperItem(BaseModel):
     project_id: str
     project_file_id: str
     filename: str
+    uploaded_filename: str | None = Field(
+        default=None, description="The name it was uploaded with, when it was renamed since."
+    )
     kind: str
     sha256: str
     pipeline_version: str | None
@@ -119,6 +122,7 @@ def paper_item(
         project_id=str(row.project_id),
         project_file_id=str(row.project_file_id),
         filename=file_row.original_filename,
+        uploaded_filename=file_row.uploaded_filename,
         kind=file_row.kind,
         sha256=row.sha256,
         pipeline_version=row.pipeline_version,

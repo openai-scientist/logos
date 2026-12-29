@@ -1014,8 +1014,11 @@ def _t_question(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
         if h.purpose.same_action:
             out.append(_takeaway(5, "warning", "context", framing.SAME_ACTION,
                                  ids=[h.purpose.id], section="limits"))  # fmt: skip
-    for row in _of(made, "history"):
-        if row["meaning_changed"] and row["replaces"]:
+    history = _of(made, "history")
+    # one change per wording that still stands: the ones before it were reworded again since
+    reworded_again = {x["replaces"] for x in history if x["meaning_changed"] and x["replaces"]}
+    for row in history:
+        if row["meaning_changed"] and row["replaces"] and row["id"] not in reworded_again:
             what = "question" if row["kind"] == "question" else "hypothesis"
             person = row["decided"] is not None and not str(row["decided_by"]).startswith("agent:")
             out.append(_takeaway(
@@ -1025,8 +1028,8 @@ def _t_question(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
                 f"{row['version'] - 1} to {row['version']}: now \"{row['text']}\"."
                 + ("" if person else " No person's decision on this change is recorded."),
                 why=(f"A person decided: {row['decided']}." if person else
-                     "A change of meaning is the person's to decide; until they do, what is "
-                     "handed on was not approved as it reads now."),
+                     "A change of meaning is the person's to decide: read it as it stands now "
+                     "before you rely on it."),
                 decided=None if row["decided"] is None else {"choice": row["decided"],
                                                              "by": row["decided_by"]},
                 ids=[row["id"], row["replaces"]], section="question" if person else "limits",

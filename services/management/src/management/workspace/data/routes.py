@@ -53,6 +53,7 @@ from management.workspace.exposure import study_columns
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, study_reads
 from management.workspace.run_scope import requested_run, selected_run_id
+from management.workspace.turns import ensure_turn_allowed
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}/workspaces/{workspace_id}/data", tags=["workspace data"])
@@ -1013,6 +1014,7 @@ async def start_critic_review(
         raise APIError(
             409, "REVIEW_LIMIT", "Review limit reached. Recheck findings and record repairs."
         )
+    await ensure_turn_allowed(request.app.state, db, project_id)
     await db.commit()
     started = await critic.critics_of(request.app.state).start(
         request.app.state, workspace.id, principal.user.id

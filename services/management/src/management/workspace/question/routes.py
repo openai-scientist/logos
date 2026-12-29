@@ -63,6 +63,7 @@ from management.workspace.question import critic, store, studio_summary
 from management.workspace.question import evidence as question_evidence
 from management.workspace.question.phase_hooks import CHOSEN, go_on
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
+from management.workspace.turns import ensure_turn_allowed
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(
@@ -909,6 +910,7 @@ async def run_critique(
     """The independent critique of the questions and hypotheses, by the critic's own
     model; without one it is recorded as not independent. It changes nothing."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    await ensure_turn_allowed(request.app.state, db, project_id)
     return ok(await critic.critique(request.app.state, workspace, principal.user.id))
 
 

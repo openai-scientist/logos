@@ -160,7 +160,8 @@ async def poll_once(state):
             )
             if row and row.lease_id == lease:
                 row.status = "queued" if row.attempts < 3 else "failed"
-                row.error = f"Classification failed ({type(exc).__name__})"
+                # what went wrong is in the log; the reader needs what to do
+                row.error = "The file could not be checked. Try again, or choose its type."
                 row.next_run_at = now + timedelta(seconds=30 * 2**row.attempts)
                 row.lease_id, row.updated_at = None, datetime.now(UTC)
                 await db.commit()

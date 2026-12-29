@@ -148,9 +148,16 @@ async def test_a_project_past_its_monthly_limit_gets_no_new_turn_and_an_alert(ha
             json={"text": "again"},
             headers=s.headers,
         )
+        # the independent critique spends tokens too: it is refused before it starts
+        asked = await workspace(client, s, kind="question", name="Question A")
+        critiques = [
+            await client.post(f"{s.base}/{where}/critique", headers=s.headers)
+            for where in (f"{ws['id']}/data", f"{asked['id']}/question")
+        ]
 
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["error"]["code"] == "PROJECT_BUDGET_EXCEEDED"
+    for answer in (refused, *critiques):
+        assert answer.status_code == 409, answer.text
+        assert answer.json()["error"]["code"] == "PROJECT_BUDGET_EXCEEDED"
     kinds = [r.kind for r in await records(harness, ws["id"])]
     assert kinds.count("turn.started") == 1  # the refused turn never began
 

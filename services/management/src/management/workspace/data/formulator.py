@@ -346,7 +346,10 @@ async def ask(
     columns = answer.get("columns") or (list(rows[0]) if rows else [])
     if not rows and not columns and not answer.get("row_count"):
         names = ", ".join(read.columns)
-        message = "Data Formulator returned no table for this question. Check the column names: "
+        message = (
+            "No table came back for this question. Ask for one thing at a time, and name the "
+            "columns to use: "
+        )
         return {
             "status": "error",
             "message": f"{message}{names}."[:300],

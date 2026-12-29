@@ -1296,17 +1296,20 @@ def _t_estimand(h: Held, d: One, say, n) -> None:
             decided=_who_set(d, "level"),
             basis=[_basis("question_and_design", "design_holds", design=d.title, field="level")],
             figure=_shown("question_and_design", field="level"))  # fmt: skip
+    v = _dict(p.get("validation"))
     if d.q.get("looked") == "after" or _hypothesis_asked(d).get("look") == "after":
         say(
             4,
             "warning",
             "estimand",
             "estimand",
-            "The hypothesis was stated after looking at the data: this plan can explore it, "
+            "The hypothesis was stated after looking at the exploration rows: only the rows kept "
+            "aside, which nobody had read, can confirm it."
+            if v.get("sealed")
+            else "The hypothesis was stated after looking at the data: this plan can explore it, "
             "not confirm it on the same rows.",
             figure=_shown("question_and_design"),
         )
-    v = _dict(p.get("validation"))
     known, sealed = _sealed(d)
     used = _used(d)
     if _asks_unseen(d) and not v.get("sealed"):

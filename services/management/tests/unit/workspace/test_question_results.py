@@ -3,6 +3,8 @@ highest importance reaches the first screen, and the numbers name their cells.""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from logos_question import phases as core_phases
 from logos_question import review
 
@@ -144,3 +146,18 @@ def test_the_level_a_hypothesis_hands_on_never_claims_above_its_question():
     assert level("after", "association")[0] == "exploratory"
     found, basis = level("before", "explore")
     assert found == "exploratory" and "ceiling (explore)" in basis
+
+
+def test_only_the_last_change_of_meaning_is_told():
+    def version(number, replaces):
+        return {
+            "id": f"q-{number}", "kind": "question", "version": number, "text": f"wording {number}",
+            "replaces": replaces, "meaning_changed": replaces is not None, "changed": "outcome",
+            "decided": None, "decided_by": None,
+        }  # fmt: skip
+
+    held = SimpleNamespace(main=None, stopped=None, purpose=None)
+    rows = [version(1, None), version(2, "q-1"), version(3, "q-2")]
+    told = results._t_question(held, {"history": {"rows": rows}}, results.Tally())
+    changes = [t["text"] for t in told if "changed its meaning" in t["text"]]
+    assert len(changes) == 1 and "from version 2 to 3" in changes[0]
