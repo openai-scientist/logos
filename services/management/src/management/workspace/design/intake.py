@@ -56,6 +56,7 @@ async def build_input(
         status = 409 if error.code == "INPUT_INCOMPLETE" else 422
         raise APIError(status, error.code, str(error)) from error
     document = snapshot.document or {}
+    result["hypotheses"] = [_read_as_prediction(h, document) for h in result["hypotheses"]]
     review = document.get("critique") or {}
     if (
         (document.get("readiness") or {}).get("level") != "handoff"
@@ -92,6 +93,25 @@ async def build_input(
         },
         [question_ref, data_ref, objects.ref(links.LINK, link_id, link.version)],
     )
+
+
+def _read_as_prediction(h: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
+    """An association tested as a prediction, in the terms of that test. Its sign is not one of the
+    measure ("fewer absences, higher score" expects a better prediction too), and its size is in
+    another unit: kept in the words of what was asked, never offered as the size of the plan."""
+    asked = h.get("asked") or {}
+    if h.get("question_type") != "predict" or asked.get("claim_kind") != "associate":
+        return h
+    if h.get("direction") != "no_difference":
+        h = {**h, "direction": "increase"}
+    if (size := asked.get("sesoi")) is not None:
+        handed = next((x for x in document.get("hypotheses") or [] if x["id"] == h["id"]), {})
+        unit = (handed.get("sesoi") or {}).get("metric") or "in its own measure"
+        contrast = asked.get("contrast") or "The association"
+        asked = {k: v for k, v in asked.items() if k != "sesoi"}
+        asked["contrast"] = f"{contrast} (the size that matters there: {size:g} {unit})"
+        h = {**h, "asked": asked, "sesoi_suggestion": None}
+    return h
 
 
 #: the data fields the platform fills from its own records, never from who writes the input

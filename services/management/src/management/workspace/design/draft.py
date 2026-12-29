@@ -13,6 +13,7 @@ import re
 from typing import Any
 from uuid import UUID
 
+from logos_question.design_input import asked_of
 from logos_question.handoff import read_snapshot
 from logos_question.objects import Handed
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +39,8 @@ CLAIM = {
     "associate": "associational",
     "compare": "associational",
 }
+#: directions told by a size of the association itself: a prediction has no such size
+SIZED = ("< size", "> -size")
 DATA_ROLE = {
     "outcome": "outcome",
     "unit": "unit_key",
@@ -68,8 +71,10 @@ async def drafts(db: AsyncSession, workspace: Workspace, link_id: str) -> list[d
                         "refuted_if": h.get("refuted_if"),
                         # the explanation the others are tested against, shown as such
                         "rival": bool(h.get("rival")),
-                        "predictors": _predictors(h),
+                        "predictors": _read(h, document),
                         "baseline": baselines.get(h["id"], []),
+                        # an association read as a prediction: said to the researcher, who agrees
+                        "as_prediction": as_prediction(h, document),
                     }
                     for h in document.get("hypotheses") or []
                 ],
@@ -88,6 +93,33 @@ def _prediction(h: dict[str, Any]) -> str | None:
 def _predictors(h: dict[str, Any]) -> list[str]:
     columns = h.get("columns") or {}
     return list(columns.get("predictors") or columns.get("x") or [])
+
+
+def _held_equal(h: dict[str, Any], document: dict[str, Any]) -> list[str]:
+    """The columns an association is adjusted for: known already when it is read as a prediction."""
+    exposures = set(_predictors(h))
+    return [c for c in asked_of(document, h).get("confounders") or [] if c not in exposures]
+
+
+def as_prediction(h: dict[str, Any], document: dict[str, Any]) -> bool:
+    """Whether an association is tested by what its column adds to a prediction of the outcome
+    from the columns held equal. The design core tests no coefficient, and as an exploration the
+    hypothesis lost its outcome and could never be confirmed. It says nothing of the sign or of a
+    cause, so the plan tells the change of claim and the researcher accepts it with a reason."""
+    question = document.get("question") or {}
+    columns = h.get("columns") or {}
+    return bool(
+        question.get("family") == "associate"
+        and columns.get("x")
+        and len(columns.get("y") or []) == 1
+        and (h.get("prediction") or (h.get("test") or {}).get("direction")) not in SIZED
+    )
+
+
+def _read(h: dict[str, Any], document: dict[str, Any]) -> list[str]:
+    """Every column the compared models read: of an association, also those it holds equal."""
+    added = _held_equal(h, document) if as_prediction(h, document) else []
+    return [*_predictors(h), *added]
 
 
 #: the words after which a statement names what the new columns are compared with
@@ -155,9 +187,9 @@ def _named_baseline(h: dict[str, Any]) -> list[str]:
 def _baselines(document: dict[str, Any]) -> dict[str, list[str]]:
     """Each hypothesis's baseline columns. Rival hypotheses over the same columns make the same
     comparison, so one that does not name it takes what the others name when they agree."""
-    if (document.get("question") or {}).get("family") != "predict":
-        return {}
     hypotheses = document.get("hypotheses") or []
+    if (document.get("question") or {}).get("family") != "predict":
+        return {h["id"]: _held_equal(h, document) for h in hypotheses if as_prediction(h, document)}
     named = {h["id"]: _named_baseline(h) for h in hypotheses}
     out = {}
     for h in hypotheses:
@@ -311,7 +343,8 @@ def _hypothesis(
     columns = h.get("columns") or {}
     named = columns.get(OUTCOME_ROLE.get(family or ""), []) if family else []
     outcome = (named[0] if named else None) or contract.get("outcome")
-    question_type = QUESTION_TYPE.get(family or "", "explore")
+    added = as_prediction(h, document)
+    question_type = "predict" if added else QUESTION_TYPE.get(family or "", "explore")
     predictors = _predictors(h)
     if question_type == "predict":
         contrast = {
@@ -338,7 +371,7 @@ def _hypothesis(
     spec: dict[str, Any] = {
         "id": h["id"],
         "question_type": question_type,
-        "claim": CLAIM.get(family or "", "exploratory"),
+        "claim": "predictive" if added else CLAIM.get(family or "", "exploratory"),
         "population": {
             "text": _text(
                 question.get("population"),
@@ -349,6 +382,9 @@ def _hypothesis(
         "direction": _direction(prediction, question_type, h.get("statement")),
         "origin": origin,
     }
+    if added:
+        # the size that matters is one of the association (points per hour), not of the error
+        spec["sesoi_suggestion"] = None
     if outcome and question_type not in ("explore", "cluster"):
         spec["outcome"] = {"column": outcome, "positive_class": contract.get("positive_class")}
         if horizon := _horizon(outcome):

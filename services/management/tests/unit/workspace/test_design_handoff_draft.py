@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from management.workspace.design import draft
+from management.workspace.design import draft, intake
 
 
 @pytest.mark.parametrize("opened", [False, True])
@@ -192,3 +192,69 @@ def test_a_rival_hypothesis_takes_the_baseline_of_the_one_that_names_it():
     document = {"question": {"family": "predict"}, "hypotheses": [named, rival, other]}
     assert draft._baselines(document) == {"a": ["contract_type"], "b": ["contract_type"], "c": []}
     assert draft._baselines({**document, "question": {"family": "compare"}}) == {}
+
+
+def _association(**hypothesis):
+    h = {
+        "id": "h1",
+        "statement": "Study hours are positively associated with exam scores.",
+        "look": "after",
+        "rival": False,
+        "rival_prediction": None,
+        "columns": {"x": ["study_hours"], "y": ["exam_score"], "covariates": ["sleep", "absences"]},
+        "test": {"supports": "The interval lies above zero."},
+        "sesoi": {"value": 1.0, "metric": "points per hour", "source": "The researcher"},
+        **hypothesis,
+    }
+    return h, {"question": {"family": "associate"}, "hypotheses": [h]}
+
+
+def test_an_association_is_tested_by_what_it_adds_to_the_columns_held_equal():
+    h, document = _association()
+    spec = draft._hypothesis(h, document["question"], document, {})
+    assert (spec["question_type"], spec["claim"]) == ("predict", "predictive")
+    assert spec["outcome"]["column"] == "exam_score"  # an exploration lost it
+    # points per hour is no size of an error
+    assert spec["sesoi_suggestion"] is None
+    assert draft._read(h, document) == ["study_hours", "absences", "sleep"]
+    assert draft._baselines(document) == {"h1": ["absences", "sleep"]}
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"columns": {"x": ["study_hours"], "y": []}},
+        {"columns": {"x": ["study_hours"], "y": ["exam_score", "pass"]}},
+        # smaller than a size of the association: a prediction has no such size
+        {"prediction": "< size"},
+    ],
+)
+def test_an_association_a_prediction_cannot_stand_for_stays_an_exploration(changed):
+    h, document = _association(**changed)
+    spec = draft._hypothesis(h, document["question"], document, {})
+    assert spec["question_type"] == "explore" and "outcome" not in spec
+
+
+def test_an_effect_is_never_read_as_a_prediction():
+    h, document = _association()
+    document["question"]["family"] = "effect"
+    assert not draft.as_prediction(h, document)
+
+
+def test_an_association_read_as_a_prediction_keeps_its_size_in_words_and_no_sign():
+    h, document = _association()
+    model = {
+        "id": "h1",
+        "question_type": "predict",
+        "direction": "decrease",
+        "sesoi_suggestion": None,
+        "asked": {"claim_kind": "associate", "contrast": "Points per hour", "sesoi": 1.0},
+    }
+    read = intake._read_as_prediction(model, document)
+    assert read["direction"] == "increase"
+    assert "sesoi" not in read["asked"]
+    assert read["asked"]["contrast"].endswith("(the size that matters there: 1 points per hour)")
+    none = intake._read_as_prediction({**model, "direction": "no_difference"}, document)
+    assert none["direction"] == "no_difference"
+    predicted = {**model, "asked": {"claim_kind": "predict", "sesoi": 1.0}}
+    assert intake._read_as_prediction(predicted, document) == predicted

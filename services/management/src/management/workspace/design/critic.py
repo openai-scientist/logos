@@ -58,6 +58,41 @@ CHECKED_BY = {
 }
 
 
+def _read_in_plan(protocol: Protocol) -> dict[str, tuple[str, str]]:
+    """The leakage items of an exploration, read off its plan. It fits no model and splits no row,
+    so it has no dry run to read them from: every doubt of the critic then stopped it, with no
+    step that could clear it."""
+    used = {row.column for row in protocol.variables if row.use in ("feature", "adjust", "group")}
+    late = sorted(
+        c.name
+        for c in protocol.data.columns
+        if c.name in used and (c.forbidden or c.measured_after_outcome)
+    )
+    no_model = "not_applicable", "An exploration fits no model."
+    no_split = "An exploration splits no rows: it reads those open to it."
+    unit = (
+        ""
+        if protocol.data.constrained("split_by_group")
+        else " If a column names the same unit in several rows, say so in Data preparation"
+    )
+    return {
+        "L1.1": no_model,
+        "L1.2": no_model,
+        "L2": ("fail", f"Variables that may hold the answer: {', '.join(late)}.")
+        if late
+        else ("pass", "No column measured after the outcome is used."),
+        "L3.1": ("not_applicable", no_split),
+        "L3.2": ("not_applicable", no_split + unit),
+    }
+
+
+def _leakage(protocol: Protocol) -> dict[str, tuple[str, str]]:
+    if protocol.dry_run is None and protocol.question_type == "explore":
+        return _read_in_plan(protocol)
+    items = protocol.dry_run.leakage if protocol.dry_run else []
+    return {x.code: (x.status, x.detail) for x in items}
+
+
 def holds(protocol: Protocol, rule: str) -> bool:
     """Whether code's own check shows ``rule`` holding in ``protocol``: its leakage items of the
     dry run passed (or do not apply: the data stage declared nothing they read), the matrix has
@@ -68,16 +103,15 @@ def holds(protocol: Protocol, rule: str) -> bool:
         return any(c.role == "baseline" for c in protocol.matrix)
     if rule == "rule_before_results":
         return bool(protocol.analysis.rule.text.strip())
-    found = {x.code: x.status for x in (protocol.dry_run.leakage if protocol.dry_run else [])}
-    return all(found.get(c) in ("pass", "not_applicable") for c in CHECKED_BY[rule])
+    found = _leakage(protocol)
+    return all(found.get(c, ("",))[0] in ("pass", "not_applicable") for c in CHECKED_BY[rule])
 
 
 def code_saw(protocol: Protocol, rule: str) -> str:
     """What code's own check found of ``rule``, said beside a note on it: the reader weighs the
     critic's doubt against it."""
-    items = {x.code: x for x in (protocol.dry_run.leakage if protocol.dry_run else [])}
-    said = [f"{c} {items[c].status}: {items[c].detail}" for c in CHECKED_BY.get(rule, ())
-            if c in items]  # fmt: skip
+    items = _leakage(protocol)
+    said = [f"{c} {items[c][0]}: {items[c][1]}" for c in CHECKED_BY.get(rule, ()) if c in items]
     return "; ".join(said)
 
 
