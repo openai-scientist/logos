@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_dataset.steps import cell_key
+from logos_design.fill import PREDICTIVE
 from logos_design.model import Protocol, RowFilter
 
 from management.core.errors import APIError
@@ -106,7 +107,7 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
     outcome = d.outcome or protocol.data.outcome
     found: dict[str, Any] = {"rows_answered": int(len(answered))}
     if outcome is None or outcome not in explore.columns:
-        found.update(_plan_facts(protocol, answered, explore, outcome, part))
+        found.update(_plan_facts(protocol, whole, answered, explore, outcome, part))
         return found
     values = explore[outcome]
     binary = protocol.data.outcome_kind == "binary"
@@ -145,7 +146,7 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
             len(answered) if part == "sealed_part" else answered[outcome].notna().sum()
         )
     found["outcome_read_on"] = "exploration rows, pooled"
-    found.update(_plan_facts(protocol, answered, explore, outcome, part))
+    found.update(_plan_facts(protocol, whole, answered, explore, outcome, part))
     return found
 
 
@@ -189,9 +190,10 @@ def _standardized_mean_difference(a: pd.Series, b: pd.Series) -> tuple[float | N
     )
 
 
-def _plan_facts(protocol: Protocol, answered, explore, outcome, part: str) -> dict[str, Any]:
+def _plan_facts(protocol: Protocol, whole, answered, explore, outcome, part: str) -> dict[str, Any]:
     """What the analysis plan reports before any result, never with the outcome beside another
-    column: the share missing of each column read (the outcome's on the exploration rows only),
+    column: the share missing of each column read (the outcome's on the exploration rows only;
+    models are fitted on the other rows too, so theirs is counted on every row),
     the balance of the two groups on the adjusted columns, the levels of each categorical
     column a model fits."""
     d = protocol.decisions
@@ -199,7 +201,9 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome, part: str) -> di
     if d.groups is not None:
         columns += [f.column for f in d.groups.a + d.groups.b if f.column not in columns]
     columns = [c for c in columns if c in answered.columns and c != outcome]
-    missing = {c: round(float(answered[c].isna().mean()), 4) for c in columns}
+    fitted = protocol.question_type in PREDICTIVE and part == "sealed_part"
+    read = whole if fitted else answered
+    missing = {c: round(float(read[c].isna().mean()), 4) for c in columns}
     if outcome and outcome in explore.columns:
         missing[outcome] = round(float(explore[outcome].isna().mean()), 4)
     found: dict[str, Any] = {"missing": missing}

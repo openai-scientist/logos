@@ -334,7 +334,8 @@ def limitations(data: dict[str, Any]) -> list[str]:
         if d["status"] == OPEN and not d.get("resolved")
     ]
     carried = [
-        f"An independent review found, and it was confirmed: {d['text']} (it takes {_carried(d)})"
+        f"An independent review found, and it was confirmed: {d['text'].rstrip('. ')}. "
+        f"What it still needs: {_carried(d).rstrip('. ')}."
         for d in data.get("disagreements", [])
         if d["status"] == OPEN and _carried(d)
     ]

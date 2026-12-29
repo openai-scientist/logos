@@ -17,6 +17,7 @@ run function)."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -690,6 +691,27 @@ def retained_blockers(design: Design, plan_hash: str) -> list[dict[str, Any]]:
             and checks.get(item["id"], {}).get("resolved")
         )
     ]
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z_]+", text.lower()) if len(w) > 3}
+
+
+def same_point(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether two notes of level one name the same rule for the same reason: a review words a
+    point it repeats in another way each time, so the rule and most of the words decide."""
+    if not (a["blocking"] and b["blocking"]):
+        return False
+    rules = [set(re.findall(r"\bL\d+(?:\.\d+)?\b", i["ref"])) for i in (a, b)]
+    same_rule = rules[0] == rules[1] if any(rules) else a["ref"].lower() == b["ref"].lower()
+    one, other = _words(a["text"]), _words(b["text"])
+    return same_rule and len(one & other) >= 0.4 * min(len(one), len(other))
+
+
+def fresh_notes(found: list[dict[str, Any]], kept: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The notes of a new review without those that repeat an earlier note kept with it: one point
+    is answered once, under the id its answer has."""
+    return [i for i in found if not any(same_point(i, k) for k in kept)]
 
 
 async def refreshed(

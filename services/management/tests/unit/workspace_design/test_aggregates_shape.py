@@ -43,3 +43,26 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
         )
         found = aggregates._compute(table, table, protocol)
         assert found["p_a"] == found["p_b"] == 0.3
+
+
+def test_missing_values_of_a_prediction_are_counted_on_every_row():
+    """Models are fitted on the rows outside the kept ones, so what is missing there counts."""
+    from types import SimpleNamespace as N
+
+    whole = pd.DataFrame({"hours": [None, None, 3.0, 4.0], "score": [1.0, 2.0, 3.0, 4.0]})
+    protocol = N(
+        decisions=N(groups=None, declared_subgroups=[]),
+        question_type="predict",
+        features=["hours"],
+        adjust_for=[],
+        models=None,
+    )
+    explore, answered = whole.iloc[:2], whole.iloc[2:]
+
+    def share():
+        facts = aggregates._plan_facts(protocol, whole, answered, explore, "score", "sealed_part")
+        return facts["missing"]["hours"]
+
+    assert share() == 0.5
+    protocol.question_type = "estimate"
+    assert share() == 0.0

@@ -1977,7 +1977,9 @@ async def critique_design(app_state, workspace, design, made, user_id):
                 *retained,
                 *[
                     {**item, "id": f"critic:{review_id}:{index}"}
-                    for index, item in enumerate(found["items"], start=1)
+                    for index, item in enumerate(
+                        service.fresh_notes(found["items"], retained), start=1
+                    )
                 ],
             ]
         await append_record(
