@@ -325,8 +325,9 @@ def outcome_range(cleaning: Cleaning) -> dict[str, Any] | None:
 
 
 def _untreated(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The findings judged errors that no step answers: none names it, or the clean table still
-    holds it after the approved ones. Told from the treatment to the handoff."""
+    """What the outcome holds that nobody settled, and the findings judged errors that no step
+    answers: none names it, or the clean table still holds it after the approved ones. Told from
+    the treatment to the handoff."""
     present = still_present(cleaning)
     answered = {
         f
@@ -344,7 +345,7 @@ def _untreated(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str
         and same_code(f, _problems(cleaning)) is None  # told with its code
     ]
     said = _documented_codes(cleaning)
-    return [
+    return _of_the_outcome(cleaning, steps) + [
         _item(
             f"error {kind} on {_on(some)} has no step that takes it away (Skill cleaning-decisions)"
             + "".join(dict.fromkeys(said.get(c, "") for f in some for c in f.columns[:1])),
@@ -356,7 +357,7 @@ def _untreated(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str
 
 
 def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    items = _of_the_outcome(cleaning, steps) + _untreated(cleaning, steps)
+    items = _untreated(cleaning, steps)
     for s in (s for s in steps if s.get("state") == "proposed"):
         items.append(
             _item(

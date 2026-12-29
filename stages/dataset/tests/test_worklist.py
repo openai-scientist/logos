@@ -162,9 +162,10 @@ def test_what_the_outcome_can_be_is_asked_once_whether_or_not_a_check_found_it_o
     assert seen_looks(record) == 0
     assert past.id not in str(worklist.worklist(cleaning, "diagnose", []))
     assert not asked("understand") and not asked("diagnose")
-    # what is past it is told until a step answers it or they keep it, also from the treatment
-    told = [str(worklist.worklist(cleaning, phase, [])) for phase in ("diagnose", "treat")]
-    assert [f.id in t for t in told] == [bounds != (0, 60)] * 2
+    # what is past it is told until a step answers it or they keep it, to the hand-on
+    phases = ("diagnose", "treat", "handoff")
+    told = [str(worklist.worklist(cleaning, phase, [])) for phase in phases]
+    assert [f.id in t for t in told] == [bounds != (0, 60)] * 3
     step = {"columns": ["y"], "findings": [f.id], "state": "approved"}
     assert f.id not in str(worklist.worklist(cleaning, "treat", [step]))
 

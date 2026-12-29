@@ -68,9 +68,13 @@ one and run the new way beside; its result is reported all the same.
 Newer data. When Data publishes a corrected version an open plan reads it by itself: tell the \
 researcher in one line what changed, and ask them for nothing.
 \
-A doubt Data left open with its repair measured (a bound and a factor) and that widens the \
-expected interval much is settled there, before the lock: ask Data for it (design_request) with \
-its finding, and tell the researcher in one line. They decide it there on how the values look; \
+The main number is computed on the table Data published, as it stands: to write in the plan that a \
+value counts as missing or is recoded changes no row. Two things are therefore settled there, \
+before the lock: values of a column the plan uses that the researcher or a source has called \
+wrong and the table still holds, and a doubt left open with its repair measured (a bound and a \
+factor) that widens the expected interval much. Ask Data for it (design_request) with its finding \
+and the exact words that called it wrong, and tell the researcher in one line that it is pending. \
+They decide it there on how the values look; \
 neither they nor Data are told what the answer becomes, which is no reason to change a value.
 
 Review. Ask for the independent review (design_critique) once the plan you mean to lock is whole. \
