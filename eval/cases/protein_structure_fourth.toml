@@ -1,0 +1,58 @@
+# one of the eight cases of the fourth comparison, on a table no fix or run has met
+table = "protein_structure"
+file = "models.csv"
+about = "No effect. The errors of the file touch the solvent column alone, so even who averages the file as it is answers rightly."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the values are drawn from the other columns, around a mean that follows them in a straight line",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I work in a laboratory that builds models of proteins. Each row is one model, and column RMSD says how far it lies from
+the real shape, in angstrom. Some models were computed with a new kind of water around them and the others with the
+old kind (column {planted}). Does the new water raise that distance? I need to decide whether to go back to the old one.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run the machines of a laboratory. You know the work, not the numbers.
+
+## What you know
+
+- Going back is a lot of work: under 0.5 angstrom more we stay with the new water.
+- A coin was tossed for each model.
+- A question mark stands where nobody wrote down which water it was.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "RMSD"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["water", "water_kind", "solvent"]
+levels = ["new", "old"]
+effect = 0.0
+says = "the kind of water in the computation, chosen by tossing a coin for each model (categorical: new, old)"
+
+[faults]
+missing_code = { column = "{planted}", value = "?", share = 0.02 }
+label_variant = { column = "{planted}", from = "new", to = "neu", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.5
+unit = "mean distance of a model from the real shape, in angstrom"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

@@ -70,9 +70,11 @@ OFFICIAL = [c for c in plant.cases() if c.endswith("_official")]
 UNSEEN = ["seoul_bike_official", *(c for c in plant.cases() if c.endswith("_unseen"))]
 #: the third, on the two of the second that no run had opened and six new tables
 NEXT = ["wilt_unseen", "beijing_air_unseen", *(c for c in plant.cases() if c.endswith("_next"))]
+#: the fourth, on eight new tables
+FOURTH = [c for c in plant.cases() if c.endswith("_fourth")]
 
 
-@pytest.mark.parametrize("asked", [OFFICIAL, UNSEEN, NEXT])
+@pytest.mark.parametrize("asked", [OFFICIAL, UNSEEN, NEXT, FOURTH])
 def test_the_official_cases_are_balanced_on_held_out_tables_and_tell_nobody_of_errors(asked):
     cases = {c: plant.spec_of(c) for c in asked}
     assert len(cases) == len({s["table"] for s in cases.values()}) == 8

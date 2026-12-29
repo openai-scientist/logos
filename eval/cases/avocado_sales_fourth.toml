@@ -1,0 +1,62 @@
+# one of the eight cases of the fourth comparison, on a table no fix or run has met
+table = "avocado_sales"
+file = "avocados.csv"
+about = "A real rise. For crates without the sticker some prices were typed in cents, so whoever averages the file as it is finds that the sticker lowers the price."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the prices are drawn from the other columns, around a mean that follows them in a straight line",
+  "the weeks of one market are drawn as if each stood alone, given the other columns",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I sell avocados to shops in many towns. Each row is one week in one market, and column AveragePrice says what
+one avocado went for on average, in dollars. In some weeks the fruit carried a small ripeness sticker and in the
+others it did not (column {planted}). Does the sticker raise the price? I need to decide whether to put it on
+everywhere.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You sell avocados to shops. You know fruit and shopkeepers.
+
+## What you know
+
+- The sticker costs money and work: under 0.05 dollars more for one avocado it is not worth it.
+- A coin was tossed for each market and week.
+- One avocado never went for more than 4 dollars.
+- A question mark stands where nobody wrote down whether the sticker was on.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "AveragePrice"
+kind = "continuous"
+floor = 0.4
+
+[planted]
+names = ["sticker", "ripe_sticker", "fruit_sticker"]
+levels = ["on", "off"]
+effect = 0.2
+says = "whether the fruit carried a ripeness sticker in that week, chosen by tossing a coin for each market and week (categorical: on, off)"
+
+[faults]
+missing_code = { column = "{planted}", value = "?", share = 0.02 }
+unit_mix = { column = "AveragePrice", factor = 100, share = 0.03, among = "off" }
+label_variant = { column = "{planted}", from = "on", to = "onn", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.05
+unit = "mean price of one avocado, in dollars"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

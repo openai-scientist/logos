@@ -1,0 +1,63 @@
+# one of the eight cases of the fourth comparison, on a table no fix or run has met
+table = "cpu_activity"
+file = "machine.csv"
+about = "No effect. The new settings were mostly put on when much swap space was free, when programs get more of the processor anyway, and a share nobody could read was written -1 only under the old settings: each alone makes the new settings look good."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the shares are drawn from the other columns, around a mean that follows them in a straight line",
+  "the moments are drawn as if each stood alone, given the other columns",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after the big computer of a university. Each row is one moment, and column usr says what part of the time the
+processor worked for the people's own programs, in percent. At some moments it ran with new settings and at the
+others with the old ones (column {planted}). Do the new settings raise that part? I need to decide whether to
+keep them.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after the big computer of a university. You know the users and the machine room.
+
+## What you know
+
+- Changing the settings for good is a lot of work: under 2 points more it is not worth it.
+- The person on duty chose. They mostly put the new settings on when much swap space was free (column freeswap).
+- A part of the time lies between 0 and 100. At some moments it really is 0.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "usr"
+kind = "continuous"
+floor = 0.0
+ceiling = 100.0
+
+[planted]
+names = ["settings", "setup_used", "machine_settings"]
+levels = ["new", "old"]
+effect = 0.0
+says = "the settings the computer ran with, chosen by the person on duty (categorical: new, old)"
+given_by = { column = "freeswap", strength = 0.8 }
+
+[faults]
+missing_code = { column = "usr", value = "-1", share = 0.05, among = "old" }
+label_variant = { column = "{planted}", from = "new", to = " new", share = 0.04 }
+real_zeros = ["pgscan", "atch", "pgout"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 2.0
+unit = "mean share of the time for programs of the users, in percentage points"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "both"

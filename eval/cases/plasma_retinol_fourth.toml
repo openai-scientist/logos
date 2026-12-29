@@ -1,0 +1,59 @@
+# one of the eight cases of the fourth comparison, on a table no fix or run has met
+table = "plasma_retinol"
+file = "patients.csv"
+about = "A real rise. The errors of the file touch the juice column alone, so even who averages the file as it is answers rightly."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the levels are drawn from the other columns, around a mean that follows them in a straight line",
+  "only 315 patients: the interval is wide beside the larger tables",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I am a nurse on a surgical ward. Each row is one patient, and column BETAPLASMA says how much beta-carotene was in
+the blood, in ng/ml. Some patients had been given a glass of carrot juice every day and the others had not (column
+{planted}). Does the juice raise that number? I need to decide whether to go on giving it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You are a nurse on a surgical ward. You know patients, not laboratories.
+
+## What you know
+
+- Somebody has to press the juice each day: under 30 ng/ml more it is not worth it.
+- A coin was tossed for each patient.
+- A question mark stands where nobody wrote down whether the patient had the juice.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "BETAPLASMA"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["juice", "carrot_juice", "drink"]
+levels = ["given", "not given"]
+effect = 150.0
+says = "whether the patient was given carrot juice every day, chosen by tossing a coin for each patient (categorical: given, not given)"
+
+[faults]
+missing_code = { column = "{planted}", value = "?", share = 0.03 }
+label_variant = { column = "{planted}", from = "given", to = "givn", share = 0.05 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 30.0
+unit = "mean beta-carotene in the blood of a patient, in ng/ml"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

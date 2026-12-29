@@ -1,0 +1,61 @@
+# one of the eight cases of the fourth comparison, on a table no fix or run has met
+table = "bike_sharing"
+file = "bikes.csv"
+about = "A real rise. The errors of the file touch the offer column alone, so even who averages the file as it is answers rightly."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the counts are drawn from the other columns, around a mean that follows them in a straight line",
+  "the hours are drawn as if each stood alone, given the other columns",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run the hire bikes of a city. Each row is one hour, and column count says how many bikes were taken out in it.
+In some hours we let people ride at half price and in the others we did not (column {planted}). Do more bikes go
+out at half price? I need to decide whether to go on with it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run the hire bikes of a city. You know bikes and riders.
+
+## What you know
+
+- Half price costs us money: under 10 more bikes in an hour it is not worth it.
+- A coin was tossed for each hour.
+- We own about 1,500 bikes.
+- A question mark stands where nobody wrote down which price it was.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "count"
+kind = "continuous"
+count = true
+
+[planted]
+names = ["offer", "price_offer", "fare"]
+levels = ["half price", "full price"]
+effect = 40.0
+says = "the price in that hour, chosen by tossing a coin for each hour (categorical: half price, full price)"
+
+[faults]
+missing_code = { column = "{planted}", value = "?", share = 0.02 }
+label_variant = { column = "{planted}", from = "half price", to = "half-price", share = 0.04 }
+real_zeros = ["windspeed"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 10.0
+unit = "mean number of bikes taken out in an hour"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"
