@@ -21,7 +21,7 @@ from management.workspace.record import Actor, append_record, study_writes
 from management.workspace.statements import state
 from management.workspace.turns import WorkspaceContext
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import records, settle
+from tests.integration.workspace.helpers import quiet, records
 from tests.integration.workspace.test_workspace_runs import _designed_from_handoff
 
 RUNS = Path(__file__).parents[2] / "fixtures/real_runs"
@@ -37,7 +37,7 @@ async def test_what_the_person_said_reaches_the_plan_and_no_assistant_writes_ove
     )
     async with harness.client() as client:
         made = await _designed_from_handoff(harness, client)
-        await settle(harness)
+        await quiet(harness)
     project, data = UUID(made.s.project["id"]), UUID(made.data_ws["id"])
     question = UUID(made.question_url.split("/")[-2])
     async with study_writes(harness.app.state, data) as db:

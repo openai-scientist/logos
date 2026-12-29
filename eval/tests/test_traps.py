@@ -68,9 +68,11 @@ def test_a_label_spelt_two_ways_and_a_missing_code_left_out_keep_to_the_cases_qu
 OFFICIAL = [c for c in plant.cases() if c.endswith("_official")]
 #: the second comparison, on tables the platform was never mended on; one of the first never ran
 UNSEEN = ["seoul_bike_official", *(c for c in plant.cases() if c.endswith("_unseen"))]
+#: the third, on the two of the second that no run had opened and six new tables
+NEXT = ["wilt_unseen", "beijing_air_unseen", *(c for c in plant.cases() if c.endswith("_next"))]
 
 
-@pytest.mark.parametrize("asked", [OFFICIAL, UNSEEN])
+@pytest.mark.parametrize("asked", [OFFICIAL, UNSEEN, NEXT])
 def test_the_official_cases_are_balanced_on_held_out_tables_and_tell_nobody_of_errors(asked):
     cases = {c: plant.spec_of(c) for c in asked}
     assert len(cases) == len({s["table"] for s in cases.values()}) == 8

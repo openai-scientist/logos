@@ -66,9 +66,13 @@ def targets(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _with_size(h: dict[str, Any], question: Mapping[str, Any], known: Known) -> dict[str, Any]:
     """``h`` with the size that matters on its outcome: what a person said in place of the copy it
     was handed on with, for they may have changed it since; any other only where it has none. A
-    rival is told apart by the others' plans, and a description compares nothing."""
-    held = size(known, outcomes({**(question.get("targets") or {}), **(h.get("columns") or {})}))
-    if held is None or h.get("rival") or question.get("family") not in COMPARING:
+    description compares nothing, and a rival on another outcome has a size of its own."""
+    asked = outcomes(question.get("targets") or {})
+    own = outcomes(h.get("columns") or {}) or asked
+    if h.get("rival") and own != asked:
+        return h
+    held = size(known, own)
+    if held is None or question.get("family") not in COMPARING:
         return h
     if h["sesoi"] and held.status != "said":
         return h

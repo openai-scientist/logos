@@ -701,8 +701,10 @@ class Purpose(Stored):
     """What the answer is for: what it serves (``use``), who uses it, and what answer A and
     answer B would each lead to, blank while nobody said. Two answers leading to the same action
     make the question carry no information; ``same_action`` says so, and the stage tells the
-    researcher. ``a_when`` and ``b_when``: the answers of the study the person tied each action to,
-    so the report can print the one that applies; left out while nobody tied them."""
+    researcher. ``a_when`` and ``b_when``: the answers the person tied each action to, so
+    the report can print the one that applies; left out while nobody tied them. They answer what
+    the person asks: "yes" is that the difference they ask about is there and big enough to
+    matter, "no" that it is not, whichever way a hypothesis is written later."""
 
     use: str = Field(min_length=1)
     users: str = ""

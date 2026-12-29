@@ -1,0 +1,58 @@
+# one of the eight cases of the third comparison, on a table held out from development
+table = "fifa"
+file = "players.csv"
+about = "No effect. Older players, who are rated higher anyway, joined the course more often, and a rating nobody had was written 999 only for those who joined: each alone makes the course look good."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the ratings are drawn from the other columns, around a mean that follows them in a straight line",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run a course for footballers. Each row is one player, and column overall is the rating the scouts gave, in
+points. Some players had taken our course in the summer and the others had not (column {planted}). Does the
+course raise the rating? I need to decide whether to go on with it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run a course for footballers. You know football and players.
+
+## What you know
+
+- The course takes the whole summer: under 1 point more it is not worth it.
+- Each player chose for himself. The older ones came much more often.
+- The scouts rate from 0 to 100.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "overall"
+kind = "continuous"
+
+[planted]
+names = ["summer", "summer_course", "course"]
+levels = ["joined", "stayed away"]
+effect = 0.0
+says = "whether the player took the summer course, chosen by himself (categorical: joined, stayed away)"
+given_by = { column = "age", strength = 0.8 }
+
+[faults]
+missing_code = { column = "overall", value = "999", share = 0.005, among = "joined" }
+label_variant = { column = "{planted}", from = "joined", to = " joined", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 1.0
+unit = "mean rating of a player, in points"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "both"

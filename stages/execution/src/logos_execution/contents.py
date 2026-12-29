@@ -1370,6 +1370,8 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
     out += [
         {"source": "review", "model": x["model"]}
         | {k: pt[k] for k in ("where", "text", "harm", "stands")}
+        | {"fixed": work.points[pt["id"]].answer == "fixed"
+           and work.points[pt["id"]].closed is None}
         for x in rounds
         for pt in x["points"]
         if pt["level"] != "minor" and work.points[pt["id"]].travels

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.workspace.execution import service
+from management.workspace.execution.critic import HOW_FAR
 from management.workspace.execution.initiative import ASKED
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.phases import PhaseAccess
@@ -43,25 +44,8 @@ EXECUTION_INSTRUCTIONS = (
     "(execution_read, reading, answers), in the terms of their decision: what the numbers say to "
     "do, how sure that is, and what would change it. When you do not believe that number, say so "
     "plainly beside it, and why. Never claim a higher level or a stronger answer than the rule "
-    "gives. An assumption nobody "
-    "could "
-    "check (where the values came from, whether a draw the source tells of was kept) stands "
-    "beside the answer, with how far it could move it when an analysis can tell. Where every "
-    "analysis of it answers alike, or nothing speaks against it, it does not take the answer back, "
-    "nor turn what the numbers say to do into waiting. Where one answers otherwise, give each "
-    "answer with the assumption it rests on, and what to look up before they act. Blank outcomes "
-    "leave an answer open only as far as they could be what would change it: the reading says "
-    "what they would have to average beside what the known ones do (if_blanks_differ, where it "
-    "can be computed), so give "
-    "that, never a value you chose for them alone, and say what the known ones make of it. "
-    "A cost they "
-    "already counted in the smallest difference is no new reason to wait. Groups that somebody "
-    "chose leave the answer resting on what nobody recorded: give the answer as far as this file "
-    "can say, and the likeliest such reason. Where the reading gives that doubt a size (cause: how "
-    "far such a thing would have to move the difference, beside how far the columns held equal "
-    "moved it), let the size, not that somebody chose, say how far to rely on it: where they moved "
-    "it by more than that, a like reason could undo the answer, so say so; where they say little "
-    "of the outcome they are a poor measure of it. When the answer is open, explain its "
+    "gives. "
+    f"{HOW_FAR} When the answer is open, explain its "
     "causes with the numbers (opened rows that spread unlike the open ones: look first for a "
     "value the cleaning should have caught) and propose what a second round should change, with "
     "your reasons; "

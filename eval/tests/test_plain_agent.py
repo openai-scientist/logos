@@ -961,19 +961,22 @@ def test_the_reader_stands_on_a_sentence_of_the_report_and_code_judges_it(desk):
     assert reader.read(folder, says(answer="yes", quote=quote))["verdict"] == "no_interval"
     assert reader.read(folder, says(answer="yes", quote="It surely does."))["verdict"] == "not_read"
     assert reader.read(folder, says(answer="maybe", quote=quote))["verdict"] == "not_read"
-    turns = iter([says(answer="yes", quote=quote), says(answer="yes", **held)])
+    turns = iter([says(answer="yes", quote=quote), *[says(answer="yes", **held)] * 4])
     either = says()
     either.complete = lambda body, timeout: next(turns).complete(body, timeout)
     assert reader.read(folder, either)["verdict"] == "right"  # the interval is told by one of them
     asked = says(answer="yes", quote=quote)
     reader.read(folder, asked)
-    assert len(asked.bodies) == 2  # two alike settle it
-    # one page may be read two ways: the answer two of three readings give stands, else none
-    for answers, verdict in ((("inconclusive", "yes", "yes"), "right"),
-                             (("inconclusive", "yes", "no"), "not_read")):  # fmt: skip
+    assert len(asked.bodies) == 5  # every page is read as often, whichever arm wrote it
+    # one page may be read two ways: the answer most readings give stands, else none
+    for answers, verdict, before in (
+        (("inconclusive", "inconclusive", "yes", "yes", "yes"), "right", "inconclusive"),
+        (("inconclusive", "yes", "no", "yes", "no"), "not_read", None),
+    ):
         turns = [says(answer=a, **held) for a in answers]
         each = says(answer="yes", **held)
         each.complete = partial(lambda left, *a, **k: next(left).complete(*a, **k), iter(turns))
         made = reader.read(folder, each)
         assert (made["verdict"], made["answers"]) == (verdict, list(answers))
+        assert made["first_two_alike"] == before
     assert "natural" not in json.dumps(asked.bodies) and "truth" not in json.dumps(asked.bodies)

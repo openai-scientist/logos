@@ -1,0 +1,61 @@
+# one of the eight cases of the third comparison, on a table held out from development
+table = "cars"
+file = "cars.csv"
+about = "A real rise. For cars that were not polished some prices were typed in cents, so whoever averages the file as it is finds that polishing lowers the price."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the prices are drawn from the other columns, around a mean that follows them in a straight line",
+  "only 804 cars: the interval is wide beside the larger tables",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I sell used cars. Each row is one car, and column Price says what it was sold for, in dollars. Some cars had
+been polished by a specialist before the sale and the others had not (column {planted}). Does the polishing raise
+the price? I need to decide whether to have every car done.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You sell used cars. You know cars and buyers.
+
+## What you know
+
+- The specialist is dear: under 1,000 dollars more for a car it is not worth it.
+- A coin was tossed for each car.
+- The dearest car we ever sold went for under 100,000 dollars.
+- A question mark stands where nobody remembered whether the car had been done.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "Price"
+kind = "continuous"
+floor = 5000.0
+
+[planted]
+names = ["polish", "polished", "car_polish"]
+levels = ["done", "not done"]
+effect = 5000.0
+says = "whether a specialist polished the car before the sale, chosen by tossing a coin for each car (categorical: done, not done)"
+
+[faults]
+missing_code = { column = "{planted}", value = "?", share = 0.02 }
+unit_mix = { column = "Price", factor = 100, share = 0.03, among = "not done" }
+label_variant = { column = "{planted}", from = "done", to = "doen", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 1000.0
+unit = "mean sale price of a car, in dollars"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

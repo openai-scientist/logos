@@ -91,6 +91,15 @@ STOPS = frozenset(
         VALUES,
     }
 )
+#: what a study may find of the difference the person asks about, and the answer it is kept as:
+#: said without yes or no, which turn round with the way a hypothesis is written
+Outcome = Literal["there_and_matters", "there_size_unclear", "not_there_or_too_small",
+                  "not_settled", "not_answerable"]  # fmt: skip
+OUTCOME: dict[Outcome, StudyAnswer] = {
+    "there_and_matters": "yes", "there_size_unclear": "more_unclear_size",
+    "not_there_or_too_small": "no", "not_settled": "inconclusive",
+    "not_answerable": "not_answerable",
+}  # fmt: skip
 #: What the agent may settle (``question_settle``): a stop, a lead it does not pursue, or what
 #: the data stage must still give.
 Settles = Literal[
@@ -1192,15 +1201,17 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record the purpose")
     async def question_write_purpose(
         use: str, confirmed: bool, if_a: str = "", if_b: str = "", users: str = "",
-        a_when: list[StudyAnswer] | None = None, b_when: list[StudyAnswer] | None = None,
+        a_when: list[Outcome] | None = None, b_when: list[Outcome] | None = None,
     ) -> Result:  # fmt: skip
         """Record what the answer is for (``use``, for ``users``) and what answer A and answer B
         each lead to, in the researcher's words, as soon as their brief, the data stage or an answer
         says it; leave blank what nobody said. ``confirmed``: they said it; false for the goal you
         find most useful from what the table holds: the study goes on with it as your proposal,
         open to every kind of question. The same action for A and B is kept and shown as a
-        warning. ``a_when`` and ``b_when``: the answers of the study they said lead to A and to B;
-        without them the report prints both actions."""
+        warning. ``a_when`` and ``b_when``: what the study finds of the difference they ask
+        about that leads to A and to B, by what they said; without them the report prints both
+        actions."""
+        ties = [[OUTCOME[x] for x in when or []] for when in (a_when, b_when)]
 
         def write(r, _d):
             old = framing.purpose(r)
@@ -1220,8 +1231,8 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
             same = old is not None and (old.if_a, old.if_b) == (if_a, if_b)
             return framing.write_purpose(
                 r, use=use, if_a=if_a, if_b=if_b, users=users, by=by, confirmed=confirmed,
-                a_when=a_when or (old.a_when if same else []),
-                b_when=b_when or (old.b_when if same else []),
+                a_when=ties[0] or (old.a_when if same else []),
+                b_when=ties[1] or (old.b_when if same else []),
             )  # fmt: skip
 
         made, refs = await run(write)

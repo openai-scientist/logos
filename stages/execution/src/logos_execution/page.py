@@ -108,8 +108,67 @@ def _finding(design: dict, r: dict, s: Scale) -> str:
         some = ", ".join(held[:4]) + (f" and {len(held) - 4} more columns" if held[4:] else "")
         out += f", when rows alike in {some} are compared"
 
+    size = float((design.get("rule") or {}).get("smallest_difference") or 0) * s.times
+    # of a range wholly inside the size, what it leaves is said beside the size
+    maybe = low <= 0 <= high and not (-size < low and high < size)
     out += f". The {range_of(r)} runs from {_ends(low, high)}"
-    return out + (", so there may be no difference at all." if low <= 0 <= high else ".")
+    return out + (", so there may be no difference at all." if maybe else ".")
+
+
+def _answered(found: dict, a: dict, design: dict, s: Scale) -> str:
+    """The answer to what the person asks (``decide.asked_of``), by the rule locked before the
+    result, with its level and what it does not show. No "yes" or "no": a question may be put
+    either way round. Where no one sentence holds it, that is what is said; empty where there is
+    no answer to stand on."""
+    size = float((design.get("rule") or {}).get("smallest_difference") or 0) * s.times
+    read = [r for r in a["results"] if s.of(r)]
+    if not read or not a.get("asked") or a["level"] == "not_usable":
+        return ""
+    wide = [r.get("together") or r for r in read]
+    ends = [sorted((r["low"] * s.times, r["high"] * s.times)) for r in wide]
+    enough = f"{s.say(size)}, the size that matters"
+    if all(low > 0 for low, _ in ends) or all(high < 0 for _, high in ends):
+        no = "The difference found goes the other way from the one asked about."
+    else:
+        no = f"There is no difference as large as {enough}, on the side asked about."
+    if size and all(-size < low and high < size for low, high in ends):
+        no = f"There is no difference as large as {enough}."
+    there = a["asked"] in ("yes", "more_unclear_size")
+    if any((r.get("bend") or {}).get("clear") or _waves(r) for r in read):
+        said = "The relation is not one straight line, so no one answer holds along it."
+        there = True
+    elif len({r.get("answer") for r in read}) > 1:
+        said = "The comparisons do not all give the same answer: read each."
+    else:
+        said = {
+            "yes": "The difference asked about is there"
+            + (f", and it is larger than {enough}." if size else "."),
+            "more_unclear_size": "The difference asked about is there; whether it is large enough "
+            "to matter is not settled.",
+            "no": no,
+            "inconclusive": "What was asked is not settled by these rows.",
+        }.get(a["asked"], "")
+    if not said:
+        return ""
+    causal = (design.get("estimand") or {}).get("claim") == "causal"
+    if there and not causal and (design.get("groups") or design.get("exposure")):
+        said += " What causes it is not shown."
+    # one that only leaves columns out shows what holding them does; values as recorded come next
+    if any((x["holds_too"] or x["rows"] or not x["leaves_out"])
+           and not str(x.get("analysis")).startswith(AS_RECORDED)
+           for x in a.get("otherwise") or []):  # fmt: skip
+        said += " A planned check answers otherwise."
+    if any(_rests_on_units(f) for f in _checks(found, a["design"])):
+        said += " It rests on how values that look wrong were read."
+    if any(DISAGREE in x for x in _odd(found, a, design, s)):
+        said += f" {DISAGREE}"
+    if _unproven(_run(found, a)):
+        said = f"Two computations of this result disagree, so do not rely on it yet. {said}"
+    return said + _lead(a)
+
+
+def _lead(a: dict) -> str:
+    return " It is a lead, not yet confirmed." if a["level"] == "exploration" else ""
 
 
 def _against_size(design: dict, r: dict, s: Scale) -> str:
@@ -623,7 +682,7 @@ def _limits(found: dict, designs: list[dict]) -> list[str]:
     and what the independent review still holds against it. How many others the appendix has."""
     used = {c for d in designs for c in _used(d)}
     q = (found.get("question") or {}).get("question") or {}
-    told, others, points = [], [], []
+    told, others, points, fixed = [], [], [], 0
     doubted = {r.get("statement") for d in designs for r in d.get("rivals") or []}
     for x in found.get("limitations") or []:
         text = str(x.get("text") or "").removeprefix("critique: ")
@@ -633,6 +692,8 @@ def _limits(found: dict, designs: list[dict]) -> list[str]:
             continue  # said beside the number
         if x["source"] == "review" and x.get("kind") or text.startswith(NOT_INDEPENDENT):
             told.append(_limit(x))
+        elif x["source"] == "review" and x.get("fixed"):
+            fixed += 1  # on words that were written again since: whole in the appendix
         elif x["source"] == "review":
             points.append(_point(x))
         elif x["source"] == "data" and text in doubted:
@@ -651,6 +712,9 @@ def _limits(found: dict, designs: list[dict]) -> list[str]:
     if points:
         out += ["", "What the independent reviewer noted and did not close:", ""]
         out += [f"- {p}" for p in points]
+    if fixed:
+        out += ["", f"Points of the independent reviewer said to be fixed since, which "
+                f"nobody checked again: {fixed}, each in the appendix."]  # fmt: skip
     return out
 
 
@@ -669,13 +733,13 @@ def _next(answers: list[dict]) -> list[str]:
 
 
 def _actions(found: dict, answers: list[dict]) -> list[str]:
-    """What the person said each answer would lead to: the one they tied to the answers given,
-    or both, when they tied none of them to it."""
+    """What the person said each answer would lead to: the one they tied to the answers given to
+    what they ask (``decide.asked_of``), or both, when they tied none of them to it."""
     told = (found.get("question") or {}).get("purpose") or {}
     said = actions(told)
     if not answers or not said or told.get("if_a") == told.get("if_b"):
         return []  # no action that turns on the answer
-    tied = [x["action"] for x in said if all(a["answer"] in x["when"] for a in answers)]
+    tied = [x["action"] for x in said if all(a.get("asked") in x["when"] for a in answers)]
     if len(tied) == 1:
         agent = str(told.get("by") or "agent").startswith("agent")
         who = "as the assistant recorded" if agent else "as you said"
@@ -723,6 +787,8 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
         s = Scale(design, found["data"])
         which = f" ({i} of {len(answers)})" if answers[1:] else ""
         out += [f"## What was found{which}", "", *_unproven(_run(found, a))]
+        if told := _answered(found, a, design, s):
+            out += [f"**The answer.** {told}", ""]
         read = [results[r["key"]] for r in a["results"] if r["key"] in results]
         read = [r for r in read if s.of(r)]
         bends = []
@@ -754,26 +820,19 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
             path = FIGURE.format("" if i == 1 else f"-{i}")
             files[path] = drawn.encode("utf-8")
             out += [f"![The answer and each planned check on one scale]({path})", ""]
-    if table := (found.get("data") or {}).get("table"):
-        out += ["## The data in this package", "", " ".join(_enclosed(table)), ""]
-    out += ["## What was changed in the data", "", *_data(found), ""]
-    if limits := _limits(found, [designs[a["design"]] for a in answers]):
-        out += ["## What could change this answer", "", *limits, ""]
-    if told := _earlier(found):
-        out += ["## What earlier studies said", "", *told, ""]
     out += ["## The researcher's own conclusion", ""]
     theirs = found.get("conclusions") or {}
     for member, text in theirs.items():
         out += [text, ""]
         for a in answers:
             if a.get("member") == member:
-                level = " It is a lead." if a["level"] == "exploration" else ""
                 # groups and amounts have their caution with the number (``_sure``)
                 plan = designs[a["design"]]
                 cause = "" if plan.get("groups") or plan.get("exposure") else (
                     " The study did not ask what causes what, so nothing here shows that.")
-                out += ["Beside these words: the results speak of the hypothesis under “What was "
-                        f"found”, not of each thing said here. {said[a["design"]]}{level}{cause}",
+                told = _answered(found, a, plan, Scale(plan, found["data"]))
+                told = told or f"{said[a["design"]]}{_lead(a)}"
+                out += [f"What the results of the study say: {told}{cause}",
                         ""]  # fmt: skip
         if wrong := (found.get("numbers_not_in_results") or {}).get(member):
             out += [f"Not found among this study's results: {', '.join(wrong)}. If it is meant "
@@ -783,6 +842,13 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
                     ""]  # fmt: skip
     if not theirs:
         out += ["Not written yet.", ""]
+    if table := (found.get("data") or {}).get("table"):
+        out += ["## The data in this package", "", " ".join(_enclosed(table)), ""]
+    out += ["## What was changed in the data", "", *_data(found), ""]
+    if limits := _limits(found, [designs[a["design"]] for a in answers]):
+        out += ["## What could change this answer", "", *limits, ""]
+    if told := _earlier(found):
+        out += ["## What earlier studies said", "", *told, ""]
     if step := _next(answers):
         out += ["## What to do next", "", *step, ""]
     return "\n".join(out), files

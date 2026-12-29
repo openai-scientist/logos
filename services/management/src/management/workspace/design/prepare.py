@@ -68,28 +68,24 @@ def _without_the_record(document: dict[str, Any]) -> tuple[dict[str, Any], dict[
     return kept, sizes
 
 
-async def _the_target(
-    db, workspace: Workspace, link_id: str, sha256: str, hypothesis_id: str
-) -> tuple[str, str, str]:
-    """The one hypothesis handed on that the ids given name, the others filled in."""
-    there = []
-    for link in await links.links_of(db, workspace.project_id):
+async def _the_target(db, workspace: Workspace, hypothesis_id: str) -> tuple[str, str, str]:
+    """The link and the snapshot the hypothesis was handed on in, the latest it was, and its id:
+    the only one there is when none is named."""
+    there: dict[str, tuple[str, str]] = {}
+    for link in await links.links_of(db, workspace.project_id):  # the latest first
         if link["status"] == links.ACCEPTED and link["target"]["workspace_id"] == str(workspace.id):
             _, snapshots = await intake.received(db, workspace, link["id"])
-            there += [(link["id"], s.document_sha256, h) for s in snapshots
-                      if s.document for h in design_input.targets(s.document)]  # fmt: skip
-    wanted = (link_id, sha256, hypothesis_id)
-    found = [t for t in there if all(w in ("", x) for w, x in zip(wanted, t, strict=True))]
+            for s in snapshots:
+                for h in design_input.targets(s.document) if s.document else ():
+                    there.setdefault(h, (link["id"], s.document_sha256))
+    found = [h for h in there if hypothesis_id in ("", h)]
     if len(found) == 1:
-        return found[0]
-    if len({t[1:] for t in found}) == 1:  # one snapshot, handed on twice: the latest link
-        return found[-1]
-    listed = "; ".join(f"hypothesis_id {h}, sha256 {s}, link_id {link}" for link, s, h in there)
+        return *there[found[0]], found[0]
     raise Refused(
-        ("Several hypotheses fit" if found else "No accepted hypothesis has these ids")
+        ("Several hypotheses fit" if found else "No accepted hypothesis has this id")
         + (
-            f": give the ids of one: {listed}"
-            if listed
+            f": give the hypothesis_id of one: {', '.join(there)}"
+            if there
             else ": the Question handed nothing on yet. The researcher accepts its link first."
         )
     )
@@ -123,13 +119,12 @@ def toolkit(context) -> list[ToolSpec]:
                     data = await intake.pinned_data(db, workspace, pinned)
                     if part:
                         if (one := _part(pinned.document, part)) is not None:
-                            found.append({"link_id": link["id"], "part": part, "document": one})
+                            found.append({"part": part, "document": one})
                         continue
                     data = data and {k: v for k, v in data.items() if k != "dictionary"}
                     document, apart = _without_the_record(pinned.document)
                     found.append(
-                        {"link_id": link["id"], "sha256": pinned.document_sha256,
-                         "document": document, "apart": apart, "data": data,
+                        {"document": document, "apart": apart, "data": data,
                          **({"note": intake.REPLACED}
                             if data is not None and data["status"] == "superseded" else {})}
                     )  # fmt: skip
@@ -157,8 +152,6 @@ def toolkit(context) -> list[ToolSpec]:
         direction: inputs.Direction | None = None,
         prediction: str | None = None,
         hypothesis_id: str = "",
-        link_id: str = "",
-        sha256: str = "",
     ) -> Result:  # fmt: skip
         """Create one draft from an accepted target. It asks nobody: the researcher decides on the
         plan when it is fixed.
@@ -177,7 +170,7 @@ def toolkit(context) -> list[ToolSpec]:
             origin: Left out for a hypothesis made after looking at the data (exploration).
             hypothesis_id: An approved hypothesis id of the snapshot; when it holds none, the
                 id of its question, which the plan then answers without a prediction. Left out
-                where there is one, like link_id and sha256 (from design_inputs).
+                where there is one.
         """
         from management.workspace.design.routes import _create_from_input, _input_data
 
@@ -194,9 +187,7 @@ def toolkit(context) -> list[ToolSpec]:
             async with study_reads(context.app_state, context.workspace_id) as db:
                 workspace = await db.get(Workspace, context.workspace_id)
                 had = {d.object_id for d in await service.designs_of(db, workspace.id)}
-                link_id, sha256, hypothesis_id = await _the_target(
-                    db, workspace, link_id, sha256, hypothesis_id
-                )
+                link_id, sha256, hypothesis_id = await _the_target(db, workspace, hypothesis_id)
                 fields["hypotheses"] = [
                     {"id": hypothesis_id, **{k: v for k, v in spec.items() if v is not None}}
                 ]

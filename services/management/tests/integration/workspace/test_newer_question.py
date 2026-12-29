@@ -3,31 +3,31 @@ says that a newer one exists, and goes on with it once the researcher accepts it
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
-from agents.testing import ScriptedModel, function_call
+from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_design.critique import NEWER, OPEN_AGAIN, STAYS
 from logos_design.model import ColumnFact, Protocol
 from logos_question.handoff import document_hash
 
 from management.workspace import links
-from management.workspace.data.jobs import jobs_of
 from management.workspace.design import facts, initiative, service
 from management.workspace.models import Workspace
-from management.workspace.record import Actor, append_record, study_reads, study_writes, work_of
+from management.workspace.record import Actor, append_record, study_reads, study_writes
 from management.workspace.statements import state
 from tests.helpers.harness import Harness
 from tests.helpers.identity import mutation_headers
 from tests.integration.workspace.helpers import (
     agent_session,
     data_toolkit,
+    quiet,
     records,
     settle,
+    workspace,
 )
 from tests.integration.workspace.test_execution_workspace import _lock
 from tests.integration.workspace.test_workspace_design_agent import _approve as _approve_call
@@ -54,7 +54,7 @@ async def _plan(harness: Harness, client) -> SimpleNamespace:
 
     async def build() -> dict:
         made = await _designed_from_handoff(harness, client)
-        await _quiet(harness)
+        await quiet(harness)
         url = f"{made.s.base}/{made.design['id']}/design/designs/{made.linked_plan['id']}"
         now = (await client.get(url)).json()["data"]
         chosen = {"primary_metric": "mean_difference", "sesoi": 100, "level": "exploration",
@@ -64,7 +64,7 @@ async def _plan(harness: Harness, client) -> SimpleNamespace:
             json={"decisions": {**now["decisions"], **chosen}, "base_seq": now["base_seq"]},
         )  # fmt: skip
         assert answer.status_code == 200, answer.text
-        await _quiet(harness)
+        await quiet(harness)
         kept = ("data_ws", "design", "question_url", "hypothesis", "published", "accepted",
                 "fields", "linked_plan")  # fmt: skip
         return {"url": url, "session": made.s.session, "project": made.s.project,
@@ -87,22 +87,9 @@ async def _plan(harness: Harness, client) -> SimpleNamespace:
     return made
 
 
-async def _quiet(harness: Harness) -> None:
-    """Nothing runs beside: SQLite has no row lock, so what a plan or a publication starts by
-    itself would write the same record, or the same link of the audit chain, as the test."""
-    jobs = jobs_of(harness.app.state)
-    await settle(harness)
-    # one that ends may start a turn, and that another
-    while beside := [*jobs.tasks.values(), *(
-        t for t in asyncio.all_tasks() if t.get_name().startswith(work_of(""))
-    )]:  # fmt: skip
-        await asyncio.gather(*beside, return_exceptions=True)
-        await settle(harness)
-
-
 async def _hand_on_again(harness: Harness, made, change, drop: str = "", **pins) -> tuple:
     """The question published again with ``change`` made to its main hypothesis and its question."""
-    await _quiet(harness)
+    await quiet(harness)
     document = copy.deepcopy(made.published["document"])
     main = document["hypotheses"][0]
     before = main["id"]
@@ -120,7 +107,7 @@ async def _hand_on_again(harness: Harness, made, change, drop: str = "", **pins)
 
 async def _accept(harness: Harness, made, handed: tuple) -> None:
     object_id, sha256, _ = handed
-    await _quiet(harness)
+    await quiet(harness)
     item = {"object_id": object_id, "version": 1, "kind": "question.handed"}
     data = {k: v for k, v in made.accepted.items()
             if k not in ("id", "version", "status", "status_text")}  # fmt: skip
@@ -290,7 +277,7 @@ async def test_a_corrected_table_keeps_a_late_column_out(harness: Harness, said_
             assert "age__a__b" in stop.message
             assert "COLUMN_LATE" not in {p.code for p in service.filled(heard).problems}
         await _publish_new_revision(harness, client, made.s, made.data_ws)
-        await _quiet(harness)
+        await quiet(harness)
         after, held_back = await late()
         assert after != before and held_back
         await _accept(harness, made, await _hand_on_again(harness, made, _words))
@@ -385,3 +372,37 @@ async def test_a_withdrawn_question_still_stops_the_plan_and_says_how_to_go_on(h
         answer = (await client.post(f"{made.url}/submit", headers=made.s.headers)).json()
         assert answer["error"]["code"] == "QUESTION_WITHDRAWN", answer
         assert "it repeats another" in answer["message"] and "accept its link" in answer["message"]
+
+
+async def test_a_plan_is_started_from_the_name_of_its_hypothesis_and_is_not_given_up_at_once(
+    harness: Harness,
+):
+    """One assistant copied the 64 letters of the snapshot with three left out, was refused, and
+    ended its turn: nothing called it again and the study stood still with no plan (87c7)."""
+    async with harness.client() as client:
+        made = await _plan(harness, client)
+        made.design = fresh = await workspace(client, made.s, kind="design")
+        made.accepted = {**made.accepted,
+                         "target": {**made.accepted["target"], "workspace_id": fresh["id"]}}
+        harness.app.state.workspace_toolkits = None
+        ended = [assistant_message("The question was not recognised.")]
+        _, _, named = handed = await _hand_on_again(harness, made, _words)
+        create = function_call("design_create", {
+            "title": "Income of two cities", "question_type": "compare_groups",
+            "claim": "associational", "hypothesis_id": named,
+            "contrast": made.fields["hypotheses"][0]["contrast"],
+        }, call_id="create")  # fmt: skip
+        made.s.model.extend([ended, ended, [create], *[ended] * 12])
+        await _accept(harness, made, handed)
+        await quiet(harness)
+        for _ in range(3):  # the plan stays open, and nothing else moves
+            initiative.said(harness.app.state, UUID(fresh["id"]), made.user)
+            await quiet(harness)
+        journal = await records(harness, fresh["id"])
+    refused = [r.payload.get("refusal") for r in journal if r.payload.get("status") == "refused"]
+    assert len(await _plans(harness, made)) == 1, refused
+    # called again; then, the plan still open, asked to put what stands in the way to the person;
+    # then at rest
+    asked = [(r.payload["nudge"], "stuck" in r.payload) for r in journal
+             if r.kind == initiative.ASKED]  # fmt: skip
+    assert asked == [(False, False), (True, False), (True, True)]

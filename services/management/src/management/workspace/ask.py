@@ -42,7 +42,11 @@ METHOD_CHOSEN = "ask.method_chosen"
 #: What the agent does with the researcher's own words.
 OWN_WORDS_NEXT = (
     "the researcher answered in their own words: read them as in any conversation, and act on what "
-    "they mean. Where they confirm nothing, your reading on the card stands as an assumption of "
+    "they mean. What they say some values are, also when they call it only likely, is an account "
+    "of their own data and theirs to decide on: have that change put to them for their yes now, "
+    "the other reading beside it, whatever step the study is at; it needs no proof row by row, "
+    "and what it may get wrong is told as a limitation. Where they confirm nothing, your reading "
+    "on the card stands as an assumption of "
     "yours: record it as that, never as theirs, and name it beside any result that rests on it"
 )
 #: The words of a result of the flow, besides the researcher's own.

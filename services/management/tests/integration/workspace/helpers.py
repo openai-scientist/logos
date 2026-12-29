@@ -169,6 +169,22 @@ async def settle(harness: Harness) -> None:
     raise AssertionError("turns kept running")
 
 
+async def quiet(harness: Harness) -> None:
+    """Nothing runs beside: SQLite has no row lock, so what a plan or a publication starts by
+    itself would write the same record, or the same link of the audit chain, as the test."""
+    from management.workspace.data.jobs import jobs_of
+    from management.workspace.record import work_of
+
+    jobs = jobs_of(harness.app.state)
+    await settle(harness)
+    # one that ends may start a turn, and that another
+    while beside := [*jobs.tasks.values(), *(
+        t for t in asyncio.all_tasks() if t.get_name().startswith(work_of(""))
+    )]:  # fmt: skip
+        await asyncio.gather(*beside, return_exceptions=True)
+        await settle(harness)
+
+
 async def turn(harness, client, s, workspace_id: str, session_id: str, text="go") -> str:
     response = await client.post(
         f"{s.base}/{workspace_id}/sessions/{session_id}/turns",

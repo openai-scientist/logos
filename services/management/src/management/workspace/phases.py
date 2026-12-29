@@ -158,18 +158,32 @@ async def advance(app_state, workspace: Workspace) -> None:
     for _ in plan.phases:
         found = (await progress(app_state, workspace, actor))["phases"]
         (now,) = [p for p in found if p["current"]]
-        ahead = [p for p in found[now["phase"] + 1 :] if p["state"] != "not_applicable"]
-        if not ahead or not (now["ready"] or any(o["made"] for p in ahead for o in p["outputs"])):
+        made = any(o["made"] for p in found[now["phase"] + 1 :] for o in p["outputs"]
+                   if p["state"] != "not_applicable")  # fmt: skip
+        why = "the work went on without it"
+        if not (now["ready"] or made) or not await pass_on(
+            app_state, workspace, actor, now["key"], why
+        ):
             return
-        left = [c for c in now["exit"] if c["minimum"] and not c["met"]]
-        if any(c["integrity"] for c in left):
-            return
-        met = "; ".join(c["why"] for c in now["exit"] if c["met"])
-        await move(
-            app_state, workspace, actor, ahead[0]["key"], by="platform",
-            summary=met or f"{now['name']} was left open.",
-            reasons={c["key"]: f"the work went on without it: {c['why']}" for c in left},
-        )  # fmt: skip
+
+
+async def pass_on(app_state, workspace: Workspace, actor: Actor, at: str, why: str) -> bool:
+    """The platform's own move from ``at`` to the next phase that applies, its open minimums
+    carried as limitations (``why``, then what code found). False, and nothing moves, once the
+    study left ``at``, in the last phase and where an integrity condition is open."""
+    found = (await progress(app_state, workspace, actor))["phases"]
+    (now,) = [p for p in found if p["current"]]
+    ahead = [p for p in found[now["phase"] + 1 :] if p["state"] != "not_applicable"]
+    left = [c for c in now["exit"] if c["minimum"] and not c["met"]]
+    if now["key"] != at or not ahead or any(c["integrity"] for c in left):
+        return False
+    met = "; ".join(c["why"] for c in now["exit"] if c["met"])
+    await move(
+        app_state, workspace, actor, ahead[0]["key"], by="platform",
+        summary=met or f"{now['name']} was left open.",
+        reasons={c["key"]: f"{why}: {c['why']}" for c in left},
+    )  # fmt: skip
+    return True
 
 
 def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitable[PhaseNow]]:
@@ -204,10 +218,12 @@ GO_ON_OR_SAY = (
     "write only what is new to them, never that it was given. When they brought a question to "
     "study, you hold the whole walk: an answer you gave on the way, a first look or a side "
     "request, does not end it, even when they asked for no more than that number, for nothing "
-    "has checked it yet. Go on with what is yours to do next, in this phase or the next one. When "
-    "all they ever asked is one thing (a paper, a reading of a column) and it is delivered, end "
-    "the turn. When something stands in the way, or only the researcher can say, end the turn "
-    "with what it is and what you need: that is a good place to stop. " + ONCE
+    "has checked it yet. Record what this phase still owes (its open exit conditions), then move "
+    "to the next one with propose_phase_change, saying why what cannot be met stays open. Work "
+    "that none of them asks for leaves the study where it is. When all they ever asked is one "
+    "thing (a paper, a reading of a column) and it is delivered, end the turn. When something "
+    "stands in the way, or only the researcher can say, end the turn with what it is and what you "
+    "need: that is a good place to stop. " + ONCE
 )
 
 
@@ -291,14 +307,15 @@ def toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Propose moving the Workspace to the next phase (``to``: a phase key from your phase
         text), with a plain summary of what this phase made and what stays open; or back to an
-        earlier phase, with ``reason``. Move only when the next work cannot be done where you are.
-        Go back once for something new (a review, a failed rehearsal, an answer), make every
-        change it asks for, then go straight to the phase that has to run again. Only an integrity
-        condition holds a move; say why any other stays open in ``open_reasons``, one per
-        condition: its ``key`` and ``why`` (what was tried and what is missing). The move is made
-        at once and the researcher is told; each condition not met is carried to the handoff as a
-        limitation. The answer gives the work as it stands (``state``): read again only what it
-        leaves out."""
+        earlier phase, with ``reason``. Do first what this phase owes, its other exits too where
+        the data can meet them: what is left open stands in the report as a limitation. Then move
+        on, for nothing else moves the study. Go back once for something new (a review, a failed
+        rehearsal, an answer), make every change it asks for, then go straight to the phase that
+        has to run again. Only an integrity condition holds a move; say why any other stays open
+        in ``open_reasons``, one per condition: its ``key`` and ``why`` (what was tried and what
+        is missing). The move is made at once and the researcher is told; each condition not met
+        is carried to the handoff as a limitation. The answer gives the work as it stands
+        (``state``): read again only what it leaves out."""
         try:
             moved = await move(
                 context.app_state, here := await workspace(), actor, to,

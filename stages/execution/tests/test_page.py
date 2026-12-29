@@ -70,11 +70,12 @@ def test_the_result_beside_the_researchers_words_is_never_read_as_a_yes_to_them(
     """After "can I tell my partner the video makes our stones sell for more?" stood "The result
     fits it.", said of the hypothesis (run e80d)."""
     held = _contents(SEALED)
-    held["answers"][0]["member"] = "h"
+    held["answers"][0] |= {"member": "h", "asked": "more_unclear_size"}
     held["conclusions"] = {"h": "So the video makes our stones sell for more, right?"}
     text, _ = first_page(held)
     after = text[text.index("sell for more, right?") :]
-    assert "speak of the hypothesis" in after and "not of each thing said here" in after
+    assert "results of the study say: The difference asked about is there; whether" in after
+    assert " yes" not in after.partition("##")[0].lower()
     assert "fits it" not in text and "goes against it" not in text
     assert "nothing here shows that" not in after  # said with the number: the groups chose
     held["designs"][0]["groups"] = None
@@ -211,6 +212,8 @@ def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_pr
         {"source": "data", "columns": ["row_number"], "text": "Row numbers."},
         *({"source": "review", "model": "m", "where": "H1", "text": f"Doubt {i}.",
            "harm": "Too sure.", "stands": "no answer"} for i in range(2)),
+        {"source": "review", "model": "m", "where": "Draft", "text": "Doubt since gone.",
+         "harm": "", "stands": "the assistant says it is fixed", "fixed": True},
     ]
     small = {"where": "H1", "text": "A word.", "harm": "", "level": "minor", "stands": "minor"}
     found["reviews"] = [{"state": "done", "model": "m", "points": [small]}]
@@ -219,12 +222,15 @@ def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_pr
     limits, opinion = said.split("What the independent reviewer noted and did not close")
     assert "- H1: Doubt 1. Too sure. How it stands: no answer." in opinion
     assert "A word" not in said
+    # a point on words written again since is counted here, and stands whole in the appendix
+    assert "Doubt since gone" not in said and "nobody checked again: 1, each" in said
     assert all(f"- Rival {i}." in limits for i in range(4))
     assert all(f"- Age limit {i}." in limits for i in range(4))
     assert "- Not reviewed independently" in limits
     # the plan's and the rows'
     assert "- 2 more: see Limitations in the appendix" in limits
     appendix = "\n".join(_limitations(found))
+    assert "Doubt since gone." in appendix
     assert "wards differ." in appendix and "Row numbers." in appendix
     assert "An independent reviewer (m) noted, on H1: Doubt 1." in appendix
     assert "- On H1: A word." in appendix and "2 with no answer; 1 minor one" in appendix

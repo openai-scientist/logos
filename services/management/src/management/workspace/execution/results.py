@@ -266,6 +266,7 @@ def _none_yet(h: Held, absent: str = "its runs keep no such rows") -> str:
 def _answers(h: Held) -> dict[str, Any]:
     rows = [{"hypothesis": h.name_of(a.get("member"), a.get("design")), "member": a.get("member"),
              "design": a.get("design"), "answer": a.get("answer"),
+             "asked": a.get("asked"),
              "in_words": verdict(a), "otherwise": a.get("otherwise") or [],
              "level": a.get("level") or NO_LEVEL, "part": a.get("part"),
              "size_that_matters": a.get("size_that_matters"),
@@ -1469,6 +1470,7 @@ def overview(h: Held) -> dict[str, Any]:
             "rows": h.data.get("rows")}  # fmt: skip
     package = h.extra.get("package")
     answered = [{"hypothesis": a["hypothesis"], "member": a["member"], "answer": a["answer"],
+                 "asked": a["asked"],
                  "in_words": a["in_words"], "level": a["level"], "results": a["results"],
                  "size_that_matters": a["size_that_matters"]}
                 for a in made["answers"]["rows"]]  # fmt: skip

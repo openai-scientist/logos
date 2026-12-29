@@ -29,7 +29,7 @@ from logos_design.own import PREFIX
 from logos_design.reading import predicts
 from logos_design.standard import ALPHA, standard_of
 
-from logos_execution.decide import COMPARISON, OPEN, Decision, Kind, answer_of, read_as
+from logos_execution.decide import COMPARISON, OPEN, Decision, Kind, answer_of, asked_of, read_as
 from logos_execution.evidence import Evidence
 from logos_execution.family import Reading
 from logos_execution.forks import STRAIGHT, ForkReading, agrees, variants
@@ -217,7 +217,9 @@ def answers(
         sealed = [r for r in mine if r.part == "sealed"]
         used = [r for r in sealed or mine if _about(r, p)]
         kinds = [kind_of(r, p) for r in used]
-        kind = together(kinds, every=any(c.columns for c in p.matrix))
+        every = any(c.columns for c in p.matrix)
+        kind = together(kinds, every=every)
+        asked = [k for r in used if (k := asked_of(r.decision, p))]
         open_ = [r for r, k in zip(used, kinds, strict=True) if k == "inconclusive"]
         why = []
         if open_:
@@ -232,6 +234,7 @@ def answers(
                 "member": members[design],
                 "design": design,
                 "answer": kind,
+                "asked": together(asked, every=every) if asked else None,
                 "level": next((r.level for r in used), None),
                 "part": used[0].part if used else None,
                 "results": [

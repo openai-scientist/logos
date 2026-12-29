@@ -123,6 +123,27 @@ def test_what_blank_outcomes_would_have_to_be_is_said_beside_what_the_known_ones
     assert "of the 5,873 known ones is 2.4; 90 in 100 single rows lie from" in said
 
 
+def test_a_group_with_too_few_blanks_to_show_does_not_hide_the_others():
+    """1229-002755-00fa: 56 unknown prices beside one said nothing at all, so the assistant made
+    up its own bounds and the review took the answer back for them."""
+    rng = np.random.default_rng(5)
+    prices = rng.gamma(2.0, 200.0, 6900), rng.gamma(2.0, 200.0, 6900)
+    (said,), filled = _blank(prices, 30, blank=(56, 1))
+    # 56 beside a total of 57 would give the one away
+    assert said.startswith("57 rows have no outcome, most of them of A")
+    assert "56" not in said and " 1 rows" not in said
+    a, b = (float(x.split()[0].replace(",", "")) for x in
+            (said.split("above about ")[1], said.split("below about ")[1]))  # fmt: skip
+    # each group is given the most it could have: never said to hold where it could turn
+    assert filled(a, b) == filled(400, 400) != filled(a * 1.4, 0)
+    assert _blank(prices, 30, blank=(5, 3))[0] == []
+
+
+def test_a_few_blanks_in_a_small_group_are_not_said_to_change_nothing():
+    (said,), filled = _blank((_yes(400, 0.4), _yes(60, 0.7)), 0.02, "binary", (60, 9))
+    assert filled(1, 0) != filled(0.4, 0.7) and "No value they could have" not in said
+
+
 def test_blanks_in_both_groups_move_together_and_a_share_stops_at_none_and_all():
     # one group alone could not change it; both can
     (said,), filled = _blank((_yes(2000, 0.42), _yes(2000, 0.32)), 0.02, "binary", (130, 130))

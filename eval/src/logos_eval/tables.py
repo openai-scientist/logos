@@ -64,14 +64,20 @@ OPENML_SETS = {
     "wilt": 40983,
     "fps_benchmark": 44992,
 }
-#: tables outside the 45, first brought in for the second comparison: no code, test, fix or run had
-#: met them (``unseen.json`` freezes them)
+#: tables outside the 45, first brought in for the second comparison and, the last six, for the
+#: third: no code, test, fix or run had met them (``unseen.json`` freezes them)
 UNSEEN_SETS = {
     "miami_housing": 44983,
     "cps88wages": 44984,
     "moneyball": 41021,
     "health_insurance": 44993,
     "video_transcoding": 44974,
+    "kings_county": 44989,
+    "brazilian_houses": 44990,
+    "fifa": 45012,
+    "grid_stability": 44973,
+    "auction_verification": 44958,
+    "cars": 44994,
 }
 UNSEEN = ROOT / "eval" / "tables" / "unseen.json"
 #: columns taken out of an OpenML table beside the ones OpenML marks ``ignore_attribute``

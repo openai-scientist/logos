@@ -248,8 +248,11 @@ def if_blanks_differ(
             + (f" in {g['group']}" if blank[1:] else "")
             for g, x, n in zip(blank, sides, needs, strict=True)
         ) + f" ({then})")  # fmt: skip
-    held = " and ".join(f"{g['blank']:,} rows of {g['group']}" for g in blank)
-    out = f"{held} have no outcome. "
+    held = " and ".join(f"{g['blank']:,} rows of {g['group']}" for g in blank) + " have no outcome"
+    if blank[0].get("most"):
+        g = max(blank, key=lambda g: g["blank"])
+        held = f"{g['blank']:,} rows have no outcome, most of them of {g['group']}"
+    out = f"{held}. "
     if ways:
         only = "" if blank[1:] else " only"
         out += f"The conclusion would change{only} if their {what} were {', or '.join(ways)}"

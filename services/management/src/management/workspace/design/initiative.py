@@ -10,7 +10,7 @@ from logos_design.reading import left_out
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import runs
+from management.workspace import links, runs
 from management.workspace.design import run, service
 from management.workspace.design.follow import follow
 from management.workspace.design.hand_on import HANDED, ready
@@ -42,6 +42,15 @@ CONTINUE = (
     "left but their lock, end the turn. What you can decide, decide: say what you assumed and "
     "that they may change it, and tell what it showed."
 )
+ASK = (
+    "Ask the researcher with ask_researcher how to go on, in plain words, with options they can "
+    "tap: what the study loses with each, and the one you would take."
+)
+#: the last turn the platform starts by itself: it was asked to go on, and stopped with work left
+LAST = (
+    "[platform] The plan is not finished, and nothing goes on by itself after this turn. What you "
+    f"can still finish, finish. When something stands in the way, say what it is. {ASK}"
+)
 #: the first words of a turn that repairs a rehearsal a person started
 MEND = "[platform] The rehearsal of the plan"
 
@@ -66,9 +75,7 @@ def _stuck(design, dry) -> str:
     return (
         f'{MEND} "{design.title}" (id {design.object_id}) still fails after {_repairs()} '
         "repairs: "
-        f"{_failed(dry)}. Do not repair it again yet. Ask the researcher with ask_researcher how "
-        "to go on, in plain words, with options they can tap: what the study loses with each, and "
-        "the one you would take."
+        f"{_failed(dry)}. Do not repair it again yet. {ASK}"
     )
 
 
@@ -240,6 +247,14 @@ async def _not_taken_up(db, workspace_id) -> str | None:
     return None if told is not None else str(last.object_id)
 
 
+async def _handed(db, workspace: Workspace) -> bool:
+    """Whether a question was handed to this Workspace and accepted."""
+    return any(
+        link["status"] == links.ACCEPTED and link["target"]["workspace_id"] == str(workspace.id)
+        for link in await links.links_of(db, workspace.project_id)
+    )
+
+
 async def _start(app_state, workspace_id, user_id, *, received: bool, by: runs.Starter) -> None:
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
@@ -247,7 +262,8 @@ async def _start(app_state, workspace_id, user_id, *, received: bool, by: runs.S
             return
         await runs.may_work(db, workspace_id, by)
         go_on, mend, stuck = GREET if received else CONTINUE, None, False
-        designs = [] if received else _current(await service.designs_of(db, workspace_id))
+        made = [] if received else await service.designs_of(db, workspace_id)
+        designs = _current(made)
         if designs and getattr(app_state, "design_auto_fix", True):
             late = await _not_taken_up(db, workspace_id)
             failed = next((d for d in designs if d.object_id == late), None)
@@ -258,7 +274,11 @@ async def _start(app_state, workspace_id, user_id, *, received: bool, by: runs.S
                         return  # what fails is the person's to know (``stands``)
                     go_on = _stuck(failed, dry)
         nudge = not received and mend is None
-        if nudge and not any(d.status in service.EDITABLE for d in designs):
+        if nudge and not made:
+            if not await _handed(db, workspace):
+                return
+            go_on = GREET  # the turn it was handed the question in ended with no plan
+        elif nudge and not any(d.status in service.EDITABLE for d in designs):
             return
         session = await free_session(db, app_state, workspace_id, user_id)
         if not session:
@@ -280,16 +300,18 @@ async def _start(app_state, workspace_id, user_id, *, received: bool, by: runs.S
         if nudge:
             records = [r for r in records if r.kind != service.DRY_RUN
                        or run.told(r.payload["dry_run"])]  # fmt: skip
-            if _waits_for_the_lock(designs) or any(run.running(d) for d in designs):
+            if made and _waits_for_the_lock(designs) or any(run.running(d) for d in designs):
                 return
             answered = ("design.researcher_answered", ANSWERED)
             said = next((r.payload for r in records if r.kind in answered), {})
             if said.get("reads_as") == "wait" or said.get("stop") == "lock":  # as older studies say
                 return
-            # nothing moved since it was last asked: it has no more to do by itself
             asked = next((i for i, r in enumerate(records) if r.kind == ASKED), len(records))
-            if records and not asked:
-                return
+            if records and not asked:  # nothing moved since it was last asked
+                if records[0].payload.get("stuck"):
+                    return
+                if stuck := bool(records[0].payload.get("nudge")):
+                    go_on = LAST
             if asked and all(r.kind == service.DRY_RUN for r in records[:asked]) and len(
                 await _asked_alone(db, workspace_id)
             ) >= _repairs():  # fmt: skip

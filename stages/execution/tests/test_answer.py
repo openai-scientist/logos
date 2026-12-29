@@ -162,3 +162,7 @@ def test_the_full_model_must_beat_every_rival_it_was_set_against():
     open_ = _read(p, 0.014, 0.03, key="C3-C2")
     found = _answer(p, rival_alone, beats_constant, open_)
     assert found["answer"] == "inconclusive" and len(found["results"]) == 2
+    # "by less than the size" fails on one of the two; the person asked for both to be beaten
+    short = _protocol("below_size", sets=True)
+    found = _answer(short, rival_alone, beats_constant, loses)
+    assert (found["answer"], found["asked"]) == ("no", "no")

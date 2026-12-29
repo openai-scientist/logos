@@ -142,6 +142,29 @@ def answer_of(d: Decision | None, p: Protocol) -> Kind:
     return ANSWER[says(p.question, rule, read_as(d, p))]
 
 
+#: a hypothesis that says the difference is missing or too small, and the one that says it is there
+ITS_CONTRARY = {
+    "below_size": "increase", "above_minus_size": "decrease", "no_difference": "differ",
+}  # fmt: skip
+
+
+def asked_of(d: Decision | None, p: Protocol) -> Kind | None:
+    """One decision against what the person asks: is the difference there, and big enough to matter?
+    Not what its hypothesis predicted: one that says "less than the size" and holds is the person's
+    no (1229-014036-7df9 told them to pay for what the result spoke against). None for a
+    description, which finds no difference."""
+    if p.analysis.rule.template not in COMPARISON:
+        return None
+    answer = answer_of(d, p)
+    given = p.question.hypothesis or {}
+    if (contrary := ITS_CONTRARY.get(given.get("direction") or "")) is None:
+        return answer
+    if answer == "yes":
+        return "no"
+    asks = p.question.model_copy(update={"hypothesis": {**given, "direction": contrary}})
+    return answer_of(d, p.model_copy(update={"question": asks}))
+
+
 def behind(rule: Rule, evidence: Evidence) -> dict[str, float]:
     """The p-value of each test behind a comparison rule, on the two-sided scale."""
     if rule.template not in COMPARISON:

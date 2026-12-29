@@ -35,7 +35,8 @@ WALK = (GOES_ON, "phase.entered", "tool.finished", "turn.started")
 #: a card the researcher answered
 ANSWERED = "approval.decided"
 #: the turns in a row the platform starts in one phase with no act of the researcher: a study that
-#: does not move by then waits for them instead of spending
+#: works on there by then is moved to the next phase by the platform, what it owes carried; back
+#: in a phase it was moved out of, it waits for them instead of spending
 IN_A_PHASE = 3
 CARDS = (
     "[platform] {left}\nThe researcher answers cards and writes no messages: what only they can "
@@ -85,17 +86,39 @@ def _acted(r: StudyRecord) -> bool:
     return r.actor_kind == "user" and r.kind not in ("run.started", *WALK)
 
 
-def _moves(rows: list[StudyRecord]) -> bool:
-    """Whether another turn may move the study. ``rows``: the records since the researcher last
-    acted, the latest first. The last turn the platform started did something, and it did not
-    start ``IN_A_PHASE`` of them in this phase already."""
-    kinds_ = [r.kind for r in rows if r.payload.get("role") != Role.CRITIC]
-    if GOES_ON not in kinds_:
-        return True
-    if "tool.finished" not in kinds_[: kinds_.index(GOES_ON)]:
-        return False
-    here = kinds_[: kinds_.index("phase.entered")] if "phase.entered" in kinds_ else kinds_
-    return here.count(GOES_ON) < IN_A_PHASE
+def _works(rows: list[StudyRecord]) -> bool:
+    """Whether another turn may move the study: the last one the platform started did something.
+    ``rows``: the records since the researcher last acted, the latest first."""
+    kinds_ = [r.kind for r in rows]
+    return GOES_ON not in kinds_ or "tool.finished" in kinds_[: kinds_.index(GOES_ON)]
+
+
+def _stays(rows: list[StudyRecord]) -> bool:
+    """Whether the platform started ``IN_A_PHASE`` turns in this phase already."""
+    here = [r.kind for r in takewhile(lambda r: r.kind != "phase.entered", rows)]
+    return here.count(GOES_ON) >= IN_A_PHASE
+
+
+def _moved_out(rows: list[StudyRecord], phase: str) -> bool:
+    """Whether the platform moved the study out of ``phase`` already."""
+    return any(r.payload.get("by") == "platform" and r.payload.get("from_phase") == phase
+               for r in rows if r.kind == "phase.entered")  # fmt: skip
+
+
+async def _since_they_acted(db, workspace_id: UUID) -> list[StudyRecord]:
+    rows = await db.scalars(
+        select(StudyRecord).where(
+            StudyRecord.workspace_id == workspace_id,
+            (StudyRecord.actor_kind == "user") | StudyRecord.kind.in_((*WALK, ANSWERED)),
+        ).order_by(StudyRecord.seq.desc())
+    )  # fmt: skip
+    return [r for r in takewhile(lambda r: not _acted(r), rows)
+            if r.payload.get("role") != Role.CRITIC]  # fmt: skip
+
+
+async def _left(settle) -> str | None:
+    left = settle and settle()
+    return await left if inspect.isawaitable(left) else left
 
 
 async def _go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
@@ -107,24 +130,32 @@ async def _go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
     if run is None:
         return
     actor = Actor("agent", user_id, f"{Role.ASSISTANT}:platform")
-    settle = settle_of(
-        app_state, workspace, actor, phases.reader(app_state, workspace_id, actor),
-        (run.data.get("plan") or {}).get("until"),
-    )  # fmt: skip
-    left = settle and settle()
-    left = await left if inspect.isawaitable(left) else left
-    if not left:
+    phase = phases.reader(app_state, workspace_id, actor)
+    until = (run.data.get("plan") or {}).get("until")
+    if not (left := await _left(settle_of(app_state, workspace, actor, phase, until))):
         return
+    at = (await phase()).key
+    async with study_writes(app_state, workspace_id) as db:
+        await runs.may_work(db, workspace_id, "code")
+        if await free_session(db, app_state, workspace_id, user_id) is None:
+            return  # it works, or a card waits
+        since = await _since_they_acted(db, workspace_id)
+    if _works(since) and _stays(since):
+        platform = Actor("platform", user_id, "platform")
+        why = "the work stayed in this phase without closing it"
+        if _moved_out(since, at) or not await phases.pass_on(
+            app_state, workspace, platform, at, why
+        ):
+            return
+        # the phase the Run stops after is entered here, not worked yet: ``until`` is not asked
+        left = await _left(settle_of(app_state, workspace, actor, phase))
+        if not left:
+            return
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
         await runs.may_work(db, workspace_id, "code")
-        rows = await db.scalars(
-            select(StudyRecord).where(
-                StudyRecord.workspace_id == workspace_id,
-                (StudyRecord.actor_kind == "user") | StudyRecord.kind.in_((*WALK, ANSWERED)),
-            ).order_by(StudyRecord.seq.desc())
-        )  # fmt: skip
-        if not _moves(list(takewhile(lambda r: not _acted(r), rows))):
+        since = await _since_they_acted(db, workspace_id)
+        if not _works(since) or _stays(since):
             return
         session = await free_session(db, app_state, workspace_id, user_id)
         if session is None:  # it works, or a card waits

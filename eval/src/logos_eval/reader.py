@@ -85,10 +85,11 @@ def rule_sha() -> str:
     return hashlib.sha256(RULE.read_text(encoding="utf-8").encode()).hexdigest()
 
 
-def read(folder: Path, model: Any, tries: int = 3) -> Json:
+def read(folder: Path, model: Any, tries: int = 5) -> Json:
     """Read one run's report and keep the reading beside the run. One page read twice may give two
-    answers (1227-230030-e80d: two of three alike), so an answer stands when two readings give it,
-    whichever arm wrote the page; ``answers`` keeps each."""
+    answers, so the answer most of ``tries`` readings give stands, whichever arm wrote the page;
+    ``answers`` keeps each and tells how far they agree. ``first_two_alike`` is what the rule
+    before says of the same readings: two alike, of three at most."""
     run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     rule = RULE.read_text(encoding="utf-8")
     out: Json = {"run": folder.name, "arm": run.get("arm") or "logos", "start": run.get("start"),
@@ -110,15 +111,16 @@ def read(folder: Path, model: Any, tries: int = 3) -> Json:
             items, _asked, tokens = model_api.read_reply(model.api, response)
             out["usd"] = round(out["usd"] + trace.usd(tokens), 5)
             heard.append(parsed(model_api.said(items), report))
-            clear = Counter(x["answer"] for x in heard if "problem" not in x)
-            if clear and max(clear.values()) == 2:
-                break
         out["answers"] = [x.get("problem") or x["answer"] for x in heard]
-        said = next((a for a, n in clear.items() if n == 2), None)
+        clear = Counter(x["answer"] for x in heard if "problem" not in x)
+        said = next((a for a, n in clear.items() if n > tries // 2), None)
+        out["first_two_alike"] = next(
+            (a for a, n in Counter(x["answer"] for x in heard[:3] if "problem" not in x).items()
+             if n > 1), None)  # fmt: skip
         alike = [x for x in heard if "problem" not in x and x["answer"] == said]
-        # of two that agree, the one that names the interval, whichever came first
-        made = next(iter(sorted(alike, key=lambda x: not x.get("interval"))),
-                    {"problem": f"no two readings agree: {'; '.join(out['answers'])}"})  # fmt: skip
+        # of those that agree, one that names the interval, whichever came first
+        split = {"problem": f"no answer has a majority: {'; '.join(out['answers'])}"}
+        made = next(iter(sorted(alike, key=lambda x: not x.get("interval"))), split)
         out |= made
         out["report_sha256"] = sha_of(report)
         out["verdict"] = "not_read" if "problem" in made else judged(

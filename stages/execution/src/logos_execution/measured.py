@@ -130,21 +130,25 @@ def _blank_outcomes(
     y: pd.Series, masks: dict[str, np.ndarray], binary: bool, min_rows: int
 ) -> list[dict[str, Any]]:
     """By group: how many rows have no outcome, and what the known ones are, so that what the
-    blank ones would have to be can be read against them (``family.if_blanks_differ``). None when
-    a group has too few of either to show."""
+    blank ones would have to be can be read against them (``family.if_blanks_differ``). Where one
+    group has too few blank ones to show, each is given the most it could have (``most``): the
+    other all of them, this one as many as are never shown. None when neither can be shown."""
     out = []
-    for name, mask in masks.items():
-        known, blank = y[mask].dropna(), int(y[mask].isna().sum())
-        few = (int(known.sum()), int((1 - known).sum())) if binary else (len(known),)
-        if not blank:
-            continue
-        if min(blank, *few) < min_rows:
+    blanks_in = {name: n for name, m in masks.items() if (n := int(y[m].isna().sum()))}
+    total, hidden = sum(blanks_in.values()), any(n < min_rows for n in blanks_in.values())
+    if all(n < min_rows for n in blanks_in.values()):
+        return []
+    for name, blank in blanks_in.items():
+        known = y[masks[name]].dropna()
+        if hidden:
+            blank = min_rows - 1 if blank < min_rows else total
+        if min((int(known.sum()), int((1 - known).sum())) if binary else (len(known),)) < min_rows:
             return []
         g = {"group": name, "blank": blank, "known": len(known), "mean": float(known.mean())}
         if not binary and 0.05 * len(known) >= min_rows:  # no end rests on fewer rows
             low, high = np.quantile(known, [0.05, 0.95])
             g |= {"low": float(low), "high": float(high)}
-        out.append(g)
+        out.append(g | ({"most": True} if hidden else {}))
     return out
 
 

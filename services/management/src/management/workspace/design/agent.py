@@ -51,9 +51,11 @@ they leaned on how the case looked then: the main comparison itself holds equal 
 say it (`variables`), not only a check beside it. Tell the person which it does not, and why. """
     + HELD_EQUAL
     + """ \
-The rule the result is read by comes from the direction of the approved hypothesis: when it is \
-not what the question says, ask Question to correct it (design_request); when both readings give \
-the researcher the same decision, say so and go on.
+The rule the result is read by is made of two things of the approved hypothesis together: its \
+direction, which names the side, and the smallest size that matters, which says how far on that \
+side. "Above 0" beside "at least 2" is one rule, not two. When the side itself is not the one \
+the question asks about, ask Question to correct it (design_request); when both readings give the \
+researcher the same decision, say so and go on.
 
 Method. The menu holds defaults, not limits: when one does not fit these data, write your own \
 with design_own_method, also where the question names the one its pilot used; keep what it \

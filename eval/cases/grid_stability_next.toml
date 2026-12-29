@@ -1,0 +1,58 @@
+# one of the eight cases of the third comparison, on a table held out from development
+table = "grid_stability"
+file = "grids.csv"
+about = "No effect, and nothing hides it: a coin chose the meters, and the planted errors are too few to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the numbers are drawn from the other columns, around a mean that follows them in a straight line",
+  "the rows of the real table come from a simulation, not from grids that stand somewhere",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after small power grids. Each row is one grid, and column stab is a number for how badly it holds: the
+higher, the sooner it starts to swing. Some grids have new meters and the others the old ones (column {planted}).
+Do the new meters raise that number? I need to decide whether to take them out again.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after small power grids. You know grids, not the analysis of data.
+
+## What you know
+
+- Taking meters out is dear: under 0.004 more nobody would mind.
+- A coin was tossed for each grid.
+- When there was no number, somebody typed n/a.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "stab"
+kind = "continuous"
+
+[planted]
+names = ["meters", "meter_kind", "meter_set"]
+levels = ["new", "old"]
+effect = 0.0
+says = "the meters of the grid, chosen by tossing a coin for each grid (categorical: new, old)"
+
+[faults]
+missing_code = { column = "stab", value = "n/a", share = 0.02 }
+label_variant = { column = "{planted}", from = "old", to = "odl", share = 0.03 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.004
+unit = "mean of stab over the grids, in its own unit"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

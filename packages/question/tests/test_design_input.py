@@ -207,21 +207,23 @@ def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
     )["hypotheses"]
     assert filled["sesoi_suggestion"]["value"] == 0.03 and filled["asked"]["sesoi"] == 0.03
     assert made["asked"]["sesoi_given_by"] == "researcher"
-    # one told where the question stage never saw it comes to a hypothesis that has none, not to
-    # a rival, and one said since takes the place of the copy handed on
+    # one told where the question stage never saw it comes to a hypothesis that has none, a
+    # rival too: one was the only hypothesis planned, and the person's size was read as the
+    # assistant's (1229-014036-7df9). One said since takes the place of the copy handed on
     asked = {"family": "effect", "targets": {"outcome": ["y"]}}
     copy = {"value": 5, "metric": "average precision", "source": "Before"}
-    for h in ({"id": "h", "sesoi": None}, {"id": "h", "sesoi": copy}):
+    for h in ({"id": "h", "sesoi": None}, {"id": "h", "sesoi": copy},
+              {"id": "h", "sesoi": None, "rival": True}):  # fmt: skip
         held = design_input._with_size(h, asked, record.known)["sesoi"]
         assert (held["value"], held["source"], held["given_by"]) == (0.03, said, "researcher")
+    other = {"id": "h", "sesoi": None, "rival": True, "columns": {"y": ["age"]}}
+    assert design_input._with_size(other, asked, record.known)["sesoi"] is None
     own = {("y", "size_that_matters"): standing([dataclasses.replace(
         told, value={**told.value, "as_recorded": True})])[("y", "size_that_matters")]}
     (made,) = design_input.build(
         snapshot, fields, at=datetime(2026, 12, 20, tzinfo=UTC), known=own
     )["hypotheses"]
     assert made["asked"]["sesoi_as_recorded"] is True
-    rival = {"id": "h", "sesoi": None, "rival": True}
-    assert design_input._with_size(rival, asked, record.known)["sesoi"] is None
 
 
 def test_what_the_question_handed_on_reaches_the_design_as_asked():

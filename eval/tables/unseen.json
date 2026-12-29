@@ -33,5 +33,47 @@
   "licence": "CC BY 4.0",
   "sha256": "1d497dd9da02b5c60a83e7b0a16fe72824b47842474c55e5bdfd4180846d87ba",
   "documentation_sha256": "9d98b720f5e39b73a9401b737dd223288d52c275c48d2bf419d3c53359e874de"
+ },
+ "kings_county": {
+  "openml": 44989,
+  "url": "https://openml.org/data/v1/download/22111853/kings_county.arff",
+  "licence": "CC 0: Public Domain",
+  "sha256": "a8d3823e8b9676217017c1a404cf5a79407cb1decf0fe59331363f3a340e6dc8",
+  "documentation_sha256": "23fadecea01d1fbd409f3b38c0651453b1665bb26eec56bc386d655a95f668fc"
+ },
+ "brazilian_houses": {
+  "openml": 44990,
+  "url": "https://openml.org/data/v1/download/22111854/brazilian_houses.arff",
+  "licence": "CC 0: Public Domain",
+  "sha256": "af4c736cecb90c54552ddcdda72a9177456bc4f7d243439e2969a1219eb1a4eb",
+  "documentation_sha256": "63801050a827c498e33cf4e65ff4f0cba96bafb27bf9e3b1e4b0742a6f0f804a"
+ },
+ "fifa": {
+  "openml": 45012,
+  "url": "https://openml.org/data/v1/download/22111894/fifa.arff",
+  "licence": "CC0: Public Domain",
+  "sha256": "2f06b02960207b460d06e33342b1f848ed8c440831f12753a02fad0ef1d83801",
+  "documentation_sha256": "0736fc1da95d839ee14553a0b50796670523ad602e06d853b1ca770d511eb63f"
+ },
+ "grid_stability": {
+  "openml": 44973,
+  "url": "https://openml.org/data/v1/download/22111837/grid_stability.arff",
+  "licence": "CC BY 4.0",
+  "sha256": "e3bed8199adeb783547541a7f6c7be9e3cc1d79f483287c6c39fe139b3404145",
+  "documentation_sha256": "9e719f903be0ae106d417d37c8fce969eaecf1684ad69c866d748adbf6ebb913"
+ },
+ "auction_verification": {
+  "openml": 44958,
+  "url": "https://openml.org/data/v1/download/22111822/auction_verification.arff",
+  "licence": "CC BY 4.0",
+  "sha256": "711b63d027299a6fb895a9b3eff208d2da205b82b3c1f078ba1eead45fb2f83b",
+  "documentation_sha256": "e46bb5e63100b8b01f8786cc12806723d0e4427e831a4fb1a11541cc256a51a5"
+ },
+ "cars": {
+  "openml": 44994,
+  "url": "https://openml.org/data/v1/download/22111858/cars.arff",
+  "licence": "Public",
+  "sha256": "5158400a82747899baba501d57676d5c57eeb41a559711303675b43600402cee",
+  "documentation_sha256": "74bb24563a0de49cc4f94a86708a83c4b9a6040df11ddf6cca7e357781460385"
  }
 }

@@ -1,0 +1,59 @@
+# one of the eight cases of the third comparison, on a table held out from development
+table = "kings_county"
+file = "sales.csv"
+about = "No effect. A price that nobody knew was written 0, only for homes sold without furniture in them, so whoever averages the file as it is finds that the furniture raises the price."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the prices are drawn from the other columns, around a mean that follows them in a straight line",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I sell homes in one county. Each row is one home that was sold, and column price says for how much, in
+dollars. In some we put hired furniture before buyers came, and the others were shown empty (column {planted}).
+Does the furniture raise the price? I need to decide whether to go on hiring it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You sell homes. You know homes and buyers.
+
+## What you know
+
+- Hired furniture is dear: under 20,000 dollars more for a home it is not worth it.
+- A coin was tossed for each home when it came in.
+- No home was ever given away.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "price"
+kind = "continuous"
+floor = 75000.0
+
+[planted]
+names = ["shown", "home_shown", "how_shown"]
+levels = ["furnished", "empty"]
+effect = 0.0
+says = "whether hired furniture stood in the home when buyers came, chosen by tossing a coin for each home (categorical: furnished, empty)"
+
+[faults]
+missing_code = { column = "price", value = "0", share = 0.04, among = "empty" }
+label_variant = { column = "{planted}", from = "furnished", to = "furnised", share = 0.03 }
+real_zeros = ["sqft_basement", "yr_renovated", "waterfront", "view"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 20000.0
+unit = "mean sale price of a home, in dollars"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"
