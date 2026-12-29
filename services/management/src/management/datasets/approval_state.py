@@ -78,9 +78,11 @@ async def settle_new_dataset(db: AsyncSession, dataset: Dataset, uploader_id: UU
 
 
 async def settle_new_version(db: AsyncSession, dataset_id: UUID, uploader_id: UUID) -> None:
-    """A manager's new version leaves the status as it is; a Researcher's puts it back to pending
-    (what was approved was the earlier version)."""
+    """The dataset changed now. A manager's new version leaves the status as it is; a
+    Researcher's puts it back to pending (what was approved was the earlier version)."""
     dataset = await db.get(Dataset, dataset_id, with_for_update=True)
+    if dataset is not None:
+        dataset.updated_at = datetime.now(UTC)
     if (
         dataset is None
         or not await approval_required(db, dataset.project_id)

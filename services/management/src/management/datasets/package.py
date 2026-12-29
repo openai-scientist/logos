@@ -36,6 +36,7 @@ from management.datasets.csv_inspection import (
     InvalidCsv,
     _records,
     check_header,
+    refuse_other_file,
 )
 from management.datasets.dataset_ingest import (
     StoredCsv,
@@ -453,6 +454,7 @@ def _inferred_schema(item: PackageFile) -> dict:
 
 
 def _scan_csv_header(content: bytes, extension: str) -> tuple[str, list[str]]:
+    refuse_other_file(content[:8192])
     handle = io.BytesIO(content)
     delimiter = text_delimiter(handle, extension)
     handle.seek(0)

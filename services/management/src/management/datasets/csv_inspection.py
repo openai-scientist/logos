@@ -55,6 +55,34 @@ def check_header(header: list[str]) -> list[str]:
     return columns
 
 
+#: What files that are no text table start with, and what a person calls them.
+_OTHER_FILES = (
+    (b"%PDF", "a PDF"),
+    (b"PK\x03\x04", "an Excel, Word or zip file"),
+    (b"\xd0\xcf\x11\xe0", "an old Excel or Word file"),
+    (b"\x89PNG", "an image"),
+    (b"\xff\xd8\xff", "an image"),
+    (b"GIF8", "an image"),
+    (b"\x1f\x8b", "a compressed file"),
+)
+_UTF16 = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+
+
+def refuse_other_file(head: bytes) -> None:
+    """InvalidCsv when a file with a text table's name starts like another kind of file: nearly
+    any bytes can be split into rows, so reading it would make a dataset of noise."""
+    for start, kind in _OTHER_FILES:
+        if head.startswith(start):
+            raise InvalidCsv(
+                f"This is {kind} with the name of a text table. Save the table itself as CSV, "
+                "then upload that file"
+            )
+    if b"\0" in head and not head.startswith(_UTF16):
+        if head.startswith(b"PAR1"):  # alone, this may be the name of a column
+            raise InvalidCsv("This is a Parquet file with the name of a text table")
+        raise InvalidCsv("This file is not text, so it holds no CSV table")
+
+
 def _records(lines: Iterable[str], delimiter: str) -> Iterator[tuple[int, list[str]]]:
     """Each row of the file with the line it starts on; InvalidCsv at a quote that never closes."""
     reader = csv.reader(chain(lines, [_END_OF_FILE]), delimiter=delimiter)
@@ -105,6 +133,8 @@ def inspect_csv(handle: IO[bytes], delimiter: str = ",") -> CsvSummary:
     would not (``CsvSummary.exceptions``): a file in another encoding, a header with a
     missing or repeated name, or rows short of cells, is taken and its exceptions kept. Leaves
     the file at position 0."""
+    handle.seek(0)
+    refuse_other_file(handle.read(8192))
     encoding = _encoding(handle)
     text = io.TextIOWrapper(handle, encoding=encoding, newline="")
     try:

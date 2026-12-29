@@ -173,8 +173,13 @@ def _text_rows(
     rows = [row for row in reader if row]
     if not complete and rows:
         rows.pop()
-    # named as the version names them: a missing or repeated name has its positional one
-    return column_names([name.strip() for name in header], len(header))[0], rows[:limit]
+    rows = rows[:limit]
+    # named as the version names them: a missing or repeated name has its positional one, and
+    # so has a column that only some rows reach
+    width = max(len(header), *(len(row) for row in rows), 0)
+    return column_names([name.strip() for name in header], width)[0], [
+        row + [""] * (width - len(row)) for row in rows
+    ]
 
 
 def _cell(value: object) -> str:
