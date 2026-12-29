@@ -847,6 +847,17 @@ def _sorted_by_outcome(
     ]
 
 
+def _ends(numbers: pd.Series) -> dict[str, Any]:
+    """The quartiles, and how many rows hold each value at the ends: a pile there may be a code,
+    also at zero. The ends are told as they are: they can be given back as bounds."""
+    q = numbers.astype(float).quantile([0.0, 0.25, 0.5, 0.75, 1.0]).round(6).tolist()
+    held = numbers.value_counts().sort_index()
+    ends = {"lowest": held.head(3), "highest": held.tail(3)[::-1]}
+    return {"quantiles_0_25_50_75_100": q} | {
+        end: [[float(v), int(n)] for v, n in few.items()] for end, few in ends.items()
+    }
+
+
 def _outcome_profile(
     view: View, gate: SealGate, positive: str | None, p: Params, based_on: list[str]
 ) -> list[Finding]:
@@ -854,13 +865,8 @@ def _outcome_profile(
     values, numeric = _outcome_values(view, rows)
     filled = values.dropna()
     if numeric:
-        q = filled.quantile([0.0, 0.25, 0.5, 0.75, 1.0]).round(6).tolist()
-        statistics = {"quantiles_0_25_50_75_100": q, "mean": round(float(filled.mean()), 6)}
+        statistics = _ends(filled) | {"mean": round(float(filled.mean()), 6)}
         counts = {"n_rows": len(rows), "n_filled": len(filled)}
-        # how many rows hold each value at the ends: a pile there may be a code, also at zero
-        held = filled.value_counts().sort_index()
-        for end, few in (("lowest", held.head(3)), ("highest", held.tail(3)[::-1])):
-            statistics[end] = [[round(float(v), 6), int(n)] for v, n in few.items()]
     else:
         tally = filled.map(cell_key).value_counts()
         levels = {str(k): int(v) for k, v in sorted(tally.items())}
@@ -869,6 +875,8 @@ def _outcome_profile(
         statistics = {SHARES: shares, "classes": len(levels), "positive": positive}
         if positive is not None:
             statistics["positive_share"] = shares.get(positive)
+        if number_outcome(filled):  # numbers with a word among them: their ends are asked too
+            statistics |= _ends(pd.to_numeric(filled, errors="coerce").dropna())
     counts |= _outcomes_of_copies(view, rows)
     if along := _along_the_file(filled, numeric, positive):
         statistics["along_the_file"] = along

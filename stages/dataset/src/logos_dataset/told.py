@@ -13,7 +13,7 @@ import pandas as pd
 from logos_data.harmonise import numbers_of
 from logos_data.kinds import among
 from logos_data.objects import Finding, Look
-from logos_data.reads import UNSEALED, date_orders_of
+from logos_data.reads import UNSEALED, date_orders_of, lineage
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.context import context_of
 from logos_dataset.dictionary import meanings
@@ -228,6 +228,51 @@ def event_question(cleaning: Cleaning) -> dict[str, Any] | None:
     }
 
 
+def outcome_bounds(cleaning: Cleaning) -> Finding | None:
+    """What the outcome was last said to be able to be, checked against its rows: a range someone
+    said is not replaced by one the assistant reasoned out, nor by an older one classified since."""
+    said = [
+        f for f in cleaning.findings()
+        if f.check == "agent:valid_range" and f.columns == [cleaning.outcome]
+    ]  # fmt: skip
+    every = list(cleaning.record.items(Finding))
+    first = {f.id: i for i, f in reversed(list(enumerate(every)))}
+    return max(
+        said,
+        key=lambda f: (
+            f.statistics["range_source"]["kind"] != "reasoning",
+            min(first[i] for i in {f.id, *lineage(f, every)} & first.keys()),
+        ),
+        default=None,
+    )
+
+
+def number(value: float) -> str:
+    """Every digit it has, for the reader and for who copies it."""
+    return f"{value:,.0f}" if float(value).is_integer() else f"{value:,}"
+
+
+def range_question(cleaning: Cleaning) -> dict[str, Any] | None:
+    """What a numeric outcome can be, asked with its ends on the open rows, until a range of it is
+    recorded: the file cannot tell a price of 0 from a price nobody knew, and they can."""
+    found = [f for f in _findings(cleaning, "outcome_profile") if f.columns == [cleaning.outcome]]
+    ends = found[-1].statistics if found else {}
+    if not ends.get("lowest") or outcome_bounds(cleaning):
+        return None
+    (low, rows_low), (high, rows_high) = ends["lowest"][0], ends["highest"][0]
+    _, q1, _, q3, _ = ends["quantiles_0_25_50_75_100"]
+    n = found[-1].counts["n_filled"]
+    return {
+        "column": str(cleaning.outcome),
+        "question": f"The lowest {cleaning.outcome} in the file is {number(low)} ({rows_low:,} of "
+        f"{n:,} rows) and the highest {number(high)} ({rows_high:,}), while half of the rows lie "
+        f"between {number(q1)} and {number(q3)}. Can the lowest and the highest be real, and "
+        "between what values would you expect it? \"I do not know\" is an answer too.",
+        "record": "data_look_at_outcome with range, both bounds in one call; where they do not "
+        "know, the file's own ends as the bounds and that nobody knows as the reason",
+    }
+
+
 def questions(cleaning: Cleaning) -> list[dict[str, Any]]:
     """The readings that change the result and that nobody has settled, each put as a question."""
     said = date_orders_of(cleaning.record, cleaning.version.id)
@@ -236,8 +281,8 @@ def questions(cleaning: Cleaning) -> list[dict[str, Any]]:
         for f in _findings(cleaning, "ambiguous_dates")
         if len(f.statistics.get("formats") or []) > 1 and f.columns[0] not in said
     ]
-    event = event_question(cleaning)
-    return [*dates, *([event] if event else [])]
+    of_outcome = (event_question(cleaning), range_question(cleaning)) if cleaning.outcome else ()
+    return [*dates, *(q for q in of_outcome if q)]
 
 
 def in_words(question: Mapping[str, Any]) -> str:
@@ -245,7 +290,7 @@ def in_words(question: Mapping[str, Any]) -> str:
     recorded either way."""
     return (
         f"Settle how {question['column']} is read. A source or the researcher's words that say it "
-        "settle it; else put this reading to them (ask_researcher, fact), corrected by what you "
+        "settle it; else ask them in these words (ask_researcher, fact), corrected by what you "
         f'know: "{question["question"]}" Record it with {question["record"]}, citing who said it, '
         "or as assumed while nobody did"
     )

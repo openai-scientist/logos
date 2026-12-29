@@ -2,6 +2,7 @@
 tool. Classifying a finding moves it from the diagnosis to the treatment; a step proposed for it
 moves it to the researcher's decision."""
 
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,8 +12,9 @@ import pytest
 from logos_data.objects import DatasetVersion
 from logos_data.record import MemoryRecord
 from logos_dataset import worklist
-from logos_dataset.cleaning import Cleaning
-from logos_dataset.dictionary import propose_meaning
+from logos_dataset.cleaning import Cleaning, seen_looks
+from logos_dataset.context import add_range_check
+from logos_dataset.dictionary import add_document, propose_meaning
 from logos_dataset.study import check
 from logos_dataset.verify import verify
 from tests.bank_like import bank_like, checked_bank
@@ -115,6 +117,73 @@ def test_a_code_in_the_outcome_is_told_or_seen_with_its_rows(tmp_path, code, ask
         held = next(c for c in verify(cleaning, cleaning.head()).conditions
                     if c["name"] == "findings")  # fmt: skip
         assert held["rechecked"][f.id] == 4
+
+
+@pytest.mark.parametrize(
+    ("odd", "of", "bounds"),
+    [(lambda y: 0.0, "is 0 (24 of 320 rows)", (1, None)),
+     (lambda y: y * 10, "the highest", (None, 60)), (lambda y: y, "The lowest y", (0, 60)),
+     (lambda y: "?", "The lowest y", (0, 60))],
+)  # fmt: skip
+def test_what_the_outcome_can_be_is_asked_once_whether_or_not_a_check_found_it_odd(
+    tmp_path, odd, of, bounds
+):
+    """1229-083015-cd63 and 1229-075622-c125, both twice: the ends of the outcome were told as
+    something to read, nobody was asked, and 865 prices of 0 and 145 values ten times too large
+    were averaged. A plain agent asked, and the person knew."""
+    rng = np.random.default_rng(8)
+    y = rng.normal(40, 4, 400).round(2).astype(object)
+    y[:312:13] = [odd(v) for v in y[:312:13]]  # 24, none among the rows kept aside
+    pd.DataFrame({"x": rng.normal(size=400), "y": y}).to_csv(tmp_path / "t.csv", index=False)
+    record = MemoryRecord()
+    check(tmp_path / "t.csv", record, outcome="y", seal_text="tail_by_order:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+
+    def asked(phase):
+        return [i["text"] for i in worklist.worklist(cleaning, phase, [])
+                if i.get("columns") == ["y"] and i["tool"] == "ask_researcher"]  # fmt: skip
+
+    assert asked("understand") == asked("diagnose") and len(asked("diagnose")) == 1
+    assert of in asked("diagnose")[0]
+    # a step on another trouble of the outcome answers nothing of it
+    other = {"columns": ["y"], "findings": [], "state": "approved"}
+    assert "Settle how y" in str(worklist.worklist(cleaning, "diagnose", [other]))
+    words = add_document(record, "answer", "They said what it can be.", "researcher")
+    said = {"kind": "document", "ref": words.id, "quote": "what it can be"}
+    guessed = {"kind": "reasoning", "said": "Anything may be real."}
+    # the last range they gave counts: not one reasoned out since, nor an older one classified since
+    past, f, _ = (
+        add_range_check(cleaning, column="y", low=low, high=high, source=source, evidence=[],
+                        reason="their words")
+        for low, high, source in ((39, 41, said), (*bounds, said), (-1e6, 1e6, guessed))
+    )  # fmt: skip
+    past = cleaning.classify(past.id, "signal", "corrected since", "ana")
+    # what the outcome can be is no look at how it goes with a column
+    assert seen_looks(record) == 0
+    assert past.id not in str(worklist.worklist(cleaning, "diagnose", []))
+    assert not asked("understand") and not asked("diagnose")
+    # what is past it is told until a step answers it or they keep it, also from the treatment
+    told = [str(worklist.worklist(cleaning, phase, [])) for phase in ("diagnose", "treat")]
+    assert [f.id in t for t in told] == [bounds != (0, 60)] * 2
+    step = {"columns": ["y"], "findings": [f.id], "state": "approved"}
+    assert f.id not in str(worklist.worklist(cleaning, "treat", [step]))
+
+
+def test_the_ends_of_the_outcome_are_told_to_the_last_digit(tmp_path):
+    """Nobody knows what it can be: the ends of the file, copied from the question, hold every
+    row."""
+    y = 1.9e10 + np.random.default_rng(3).normal(size=300) * 1e4 / 3
+    pd.DataFrame({"x": range(300), "y": y}).to_csv(tmp_path / "t.csv", index=False)
+    record = MemoryRecord()
+    check(tmp_path / "t.csv", record, outcome="y", seal_text="tail_by_order:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    asked = worklist.told.range_question(cleaning)["question"]
+    low, high = (float(re.search(end + r" ([\d,.]+) \(", asked)[1].replace(",", ""))
+                 for end in ("in the file is", "the highest"))  # fmt: skip
+    source = {"kind": "reasoning", "said": "nobody knows"}
+    found = add_range_check(cleaning, column="y", low=low, high=high, source=source, evidence=[],
+                            reason="nobody knows")  # fmt: skip
+    assert found.counts["n_outside"] == 0 and worklist.told.range_question(cleaning) is None
 
 
 @pytest.mark.parametrize(

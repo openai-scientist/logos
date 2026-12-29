@@ -132,7 +132,8 @@ def test_the_reviewer_reads_the_spread_of_the_outcome_and_no_number_of_a_group()
     )  # fmt: skip
     explore = whole.iloc[:160]
     counted = aggregates._compute(whole, explore, protocol)
-    seen = {"check": "valid_range", "columns": ["days"], "statistics": {"low": 0, "high": 365},
+    seen = {"check": "agent:valid_range", "columns": ["days"],
+            "statistics": {"low": 0, "high": 365},
             "counts": {"n_rows": 160, "n_outside": 1}}  # fmt: skip
     shown = {
         "groups": {k: counted[k] for k in critic.COUNTED if k in counted},

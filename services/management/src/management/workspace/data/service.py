@@ -1642,8 +1642,14 @@ def phase_rows(
     found = handoff_core.readings(work, published, critique, chosen=record.opened_from is not None)
     if work is None:
         return data_phases.rows(found)
-    made = steps(record)
-    return data_phases.rows(found, lambda key: worklist.worklist(work, key, made))
+    made, hidden = steps(record), concealed(record)
+
+    def left(key: str) -> list[dict[str, Any]]:
+        # a question on an outcome no model is sent a value of would quote its ends
+        return [i for i in worklist.worklist(work, key, made) if i["tool"] != "ask_researcher"
+                or work.outcome not in hidden or i.get("columns") != [work.outcome]]  # fmt: skip
+
+    return data_phases.rows(found, left)
 
 
 def carry(record: WorkspaceRecord, done: Any, entered: Any) -> None:

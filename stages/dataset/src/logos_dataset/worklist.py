@@ -228,17 +228,8 @@ def _diagnose(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str,
         (f for f in _problems(cleaning) if f.status == "unknown" and not f.reason), key=by_attention
     )
     items = []
-    y = outcome_range(cleaning)
-    if y and not any(y["column"] in s.get("columns", []) for s in steps):
-        items.append(
-            _item(
-                f"The outcome {y['column']} runs from {y['min']:g} to {y['max']:g}, its middle "
-                f"half from {y['q1']:g} to {y['q3']:g}: read it beside what it can be, before any "
-                "average",
-                "data_look_at_outcome",
-                columns=[y["column"]],
-            )
-        )
+    if cleaning.outcome and (q := told.range_question(cleaning)):
+        items.append(_item(told.in_words(q), "ask_researcher", columns=[q["column"]]))
     items += _of_the_outcome(cleaning, steps)
     if not open_:
         return items
@@ -272,18 +263,33 @@ def _on(findings: list[Any]) -> str:
 
 
 def outcome_findings(cleaning: Cleaning) -> list[Any]:
-    """What the checks found wrong in the outcome's own values and no one took for real or decided
-    to keep: nothing of how it relates to another column (``open_findings`` holds that back)."""
+    """What the checks, or the last range given, found wrong in the outcome's own values and no
+    one took for real or decided to keep: nothing of how it relates to another column
+    (``open_findings`` holds that back)."""
     every, kept = list(cleaning.record.items(Finding)), cleaning.kept()
+    bounds = told.outcome_bounds(cleaning)
     return [
         f
         for f in handoff.open_findings(cleaning)
         if f.kind not in (*NOT_PROBLEMS, *handoff.BEHIND_THE_GATE)
-        and f.source == "library"
+        and (f.source == "library" or f == bounds)
         and f.status in ("unknown", "error")
         and f.columns == [cleaning.outcome]
         and not lineage(f, every) & kept
     ]
+
+
+def _found(f: Finding) -> str:
+    y, low, high = f.columns[0], f.statistics.get("low"), f.statistics.get("high")
+    if low is None and high is None:
+        return f"The checks found {f.kind} on the outcome {y}: read what they measured"
+    bounds = (("below", low), ("above", high))
+    ends = [f"{word} {told.number(v)}" for word, v in bounds if v is not None]
+    return (
+        f"{f.counts['n_outside']:,} of {f.counts['n_rows']:,} rows of the outcome {y} are "
+        f"{' or '.join(ends)}, past what it was said to be: look at them, for a value past what is "
+        "usual may be real"
+    )
 
 
 def _of_the_outcome(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -292,10 +298,10 @@ def _of_the_outcome(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dic
     every = list(cleaning.record.items(Finding))
     return [
         _item(
-            f"The checks found {f.kind} on the outcome {f.columns[0]}: read what they measured, "
-            "and settle it before any average: where it favours a reading, propose the change that "
-            "reading asks for, also when they could not confirm it: its card is where they decide. "
-            "Where they refuse, or say the values are real, classify it kept or signal",
+            f"{_found(f)}, and settle it before any average: where it favours a reading, propose "
+            "the change that reading asks for, also when they could not confirm it: its card is "
+            "where they decide. Where they refuse, or say the values are real, classify it kept or "
+            "signal, citing their answer",
             "data_look_at_outcome with range, data_propose, data_classify_findings",
             findings=[f.id],
         )

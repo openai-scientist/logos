@@ -328,6 +328,10 @@ async def test_only_what_the_researcher_wrote_is_quoted_as_theirs(harness: Harne
                                          "title": "Profile", "why": own})),
                 # as in the newcomer's trial of 2026-12-27: told in Design, and asked again
                 (other, heard("there", text="", said="Well, a visit is a day in the shop.")),
+                # 1229-083015-cd63: they picked an answer, and its own words were refused as unsaid
+                (other, ("approval.decided", {"role": "assistant", "call_id": "picked",
+                                              "response": "choose",
+                                              "answer": "Yes, a zero is a first visit"})),
             ):  # fmt: skip
                 await append_record(
                     db, UUID(where["id"]), kind=kind, payload={"type": kind, **payload},
@@ -350,6 +354,8 @@ async def test_only_what_the_researcher_wrote_is_quoted_as_theirs(harness: Harne
             meaning("own", own),
             meaning("said", "0 means none"),
             meaning("elsewhere", "a visit is a day in the shop"),
+            meaning("part", "a zero is a first visit"),
+            meaning("picked", "Yes, a zero is a first visit"),
             [assistant_message("recorded")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"], text=said)
@@ -359,12 +365,14 @@ async def test_only_what_the_researcher_wrote_is_quoted_as_theirs(harness: Harne
     unsaid = sent(w.s.model, "unsaid")
     assert "word for word" in unsaid and "previous is a typo" in unsaid
     assert "word for word" in sent(w.s.model, "own")
+    assert "word for word" in sent(w.s.model, "part")
     assert "their answers here: none" in sent(w.s.model, "unasked")
-    for call in ("said", "elsewhere"):
+    for call in ("said", "elsewhere", "picked"):
         assert json.loads(sent(w.s.model, call))["columns"]["previous"]["sourced"] is True, call
     kept = [r.payload["data"] for r in rows if r.object_kind == "data.document"]
     theirs = [d["text"] for d in kept if d["source"] == "researcher_message"]
     assert any(said in text for text in theirs) and all(own not in text for text in theirs)
+    assert not any("first visit" in text for text in theirs)  # the agent worded what they picked
 
 
 # ---- the sandbox -------------------------------------------------------------------------------

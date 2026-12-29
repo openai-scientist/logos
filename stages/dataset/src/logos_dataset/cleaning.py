@@ -220,8 +220,10 @@ def _written(value: float) -> str:
 
 def seen_looks(record: StudyRecord) -> int:
     """The looks at the outcome a person or the agent chose and saw: every look but the suite's
-    own outcome checks, which code runs at every check whatever anyone wants to see."""
-    return sum(1 for k in record.items(Look) if k.check not in OUTCOME_CHECKS)  # type: ignore[attr-defined]
+    own outcome checks, which code runs at every check whatever anyone wants to see, and the count
+    of its values past what it can be, which shows no more of it than its profile does."""
+    told = (*OUTCOME_CHECKS, "valid_range")
+    return sum(1 for k in record.items(Look) if k.check not in told)  # type: ignore[attr-defined]
 
 
 def declared_outcomes(record: StudyRecord, version_id: str) -> list[str]:

@@ -36,7 +36,7 @@ CHECKS: dict[str, str] = {
     "sorted_by_outcome": "1",
     "structured_text": "3",  # 3: grouped numbers and dates only
     # after the seal, reading the outcome
-    "outcome_profile": "4",  # 4: how many rows hold its lowest and highest values
+    "outcome_profile": "5",  # 5: the ends to the last digit, also with a word among them
     "outcome_relation": "1",
     "leakage": "1",
     "careless": "1",

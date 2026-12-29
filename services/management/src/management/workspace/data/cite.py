@@ -131,14 +131,18 @@ class Citations:
             p = r.payload or {}
             if p.get("role") != "assistant":
                 continue
+            source, name = MESSAGE_SOURCE, f"answer {p.get('call_id')}"
             if r.kind == "turn.started":
                 name, text = f"message {p.get('turn_id')}", researcher_words(p)
-            elif p.get("response") == "answer":
-                name, text = f"answer {p.get('call_id')}", str(p.get("answer") or "")
-            else:  # an option they chose is worded by the agent: it is cited by its call id
+            elif p.get("response") == "clarify":
                 continue
-            if at := words.search(text):
-                sha = await self._keep(f"researcher {name}", text, MESSAGE_SOURCE)
+            else:
+                text = str(p.get("answer") or "")
+                if p.get("response") != "answer":  # an option they chose: the agent worded it
+                    source = ANSWER_SOURCE
+            # a picked answer is theirs as a whole: part of it may say something else
+            if at := (words.search if source == MESSAGE_SOURCE else words.fullmatch)(text.strip()):
+                sha = await self._keep(f"researcher {name}", text, source)
                 return {"ref": sha, "quote": at[0]}
         raise Refused(
             f"the researcher wrote no message or answer with these words: {quote[:200]!r}; copy "

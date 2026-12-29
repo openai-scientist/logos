@@ -135,7 +135,8 @@ def _spread(counted: dict[str, Any], findings: list[dict[str, Any]], outcome) ->
     """The values of the outcome on the exploration rows, all groups together: where they lie, and
     how many fall outside the range the Data Workspace gave it. Nobody else independent sees them
     before the lock."""
-    ranges = [f for f in findings if f["check"] == "valid_range" and f["columns"] == [outcome]]
+    ranges = [f for f in findings
+              if f["check"] == "agent:valid_range" and f["columns"] == [outcome]]  # fmt: skip
     return {
         **{k: counted[k] for k in ("outcome_read_on", "share_rows", "sd") if k in counted},
         # one share for both groups, though it is kept once for each
