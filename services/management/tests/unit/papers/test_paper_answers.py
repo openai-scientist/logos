@@ -253,3 +253,17 @@ async def test_canonical_row_labels_are_structural_but_factual_labels_are_not(mo
     )
     assert "| **Results:** | Score 78 [1] |" in text
     assert "99% accuracy" not in text and "| Insufficient evidence |" in text
+
+
+def test_a_sentence_goes_on_after_a_p_value_or_an_abbreviation():
+    effect = "One more hour went with a 9.4 ms faster response (p < .001). [1][2]"
+    assert cited_sentences(f"{effect} It was observational. [3]") == [
+        effect,
+        "It was observational. [3]",
+    ]
+    others = "Lee et al. found it vs. rest, i.e. a gain, in U.S. adults.[4]"
+    assert cited_sentences(f"No source. {others}") == [others]
+    assert cited_sentences("**It holds.** [1]\nWritten below\n[2]") == [
+        "**It holds.** [1]",
+        "Written below\n[2]",
+    ]

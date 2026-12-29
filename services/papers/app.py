@@ -469,7 +469,7 @@ def process_one() -> bool:
         elif str(exc) in safe_errors:
             message = str(exc)
         else:
-            message = f"Document indexing failed ({type(exc).__name__})"
+            message = "We could not read this file"
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """

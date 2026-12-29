@@ -574,7 +574,8 @@ EXPLAIN_SYSTEM = (
     "most 4 short bullets, each on its own line starting with '- ', with the facts that support "
     "it. Never list every row: pick the few that matter (the top, the bottom, a notable gap). "
     "Round the numbers: percentages to 1 decimal, other decimals to 2 significant decimals, "
-    "thousands separators on large numbers. Take every number from the rows shown; do not guess "
+    "thousands separators on large amounts, never in an id, a code or a year (student 1001, not "
+    "1,001). Take every number from the rows shown; do not guess "
     "causes, do not mention code, no headings, no tables, no bold. "
     "If the rows shown are only part of the result, say nothing about the rest."
 )

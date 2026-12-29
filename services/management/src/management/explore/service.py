@@ -106,6 +106,7 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
                 "version_label": f"{v.kind} v{v.version_number}",
                 "rows": v.row_count,
                 "columns": len(v.column_names or []),
+                "column_names": list(v.column_names or []),
                 "source_kind": v.kind,
                 "layout": v.layout,
                 "resource_count": len((v.descriptor or {}).get("resources", []))

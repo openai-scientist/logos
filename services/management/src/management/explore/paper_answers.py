@@ -240,9 +240,26 @@ async def route(state: Any, model: Any, question: str) -> str:
     return choice if choice in {"data", "papers", "both"} else "both"
 
 
+#: Where a sentence may end: at its mark with what closes it, before a space or a citation, so
+#: not inside "9.4" or "p < .001".
+_SENTENCE_END = re.compile(r"""[.!?]+[)"'”’*_]*(?=\s|\[\d+\]|$)|\n""")
+#: Words whose own full stop ends no sentence.
+_ABBREVIATED = re.compile(
+    r"\b(?:et al|vs|approx|cf|figs?|eqs?|dr|prof|ca|(?:[a-z]\.)+[a-z])\.$", re.I
+)
+
+
 def cited_sentences(text: str) -> list[str]:
     """Drop uncited sentences while retaining references following punctuation."""
-    sentences = re.findall(r"(?:\d+\.\d+|[^.!?\n])+[.!?]?(?:\s*\[\d+\])*", text)
+    sentences = []
+    start = 0
+    for end in _SENTENCE_END.finditer(text):
+        if end.start() < start or _ABBREVIATED.search(text[start : end.end()]):
+            continue
+        stop = end.end() + len(re.match(r"(?:\s*\[\d+\])*", text[end.end() :]).group())
+        sentences.append(text[start:stop])
+        start = stop
+    sentences.append(text[start:])
     return [sentence.strip() for sentence in sentences if re.search(r"\[\d+\]", sentence)]
 
 
