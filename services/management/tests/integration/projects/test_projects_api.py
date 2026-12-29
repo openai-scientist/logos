@@ -1,6 +1,9 @@
+from uuid import UUID, uuid4
+
 import pytest
 
 from management.identity.bootstrap_admin import bootstrap_admin
+from management.workspace.models import StudyRecord, Workspace
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
@@ -323,3 +326,61 @@ async def test_members_can_leave_a_project(harness: Harness) -> None:
             headers=mutation_headers(manager["csrf_token"]),
         )
         assert last.json()["error"]["code"] == "LAST_PROJECT_MANAGER"
+
+
+@pytest.mark.asyncio
+async def test_progress_counts_the_runs_of_my_projects_and_names_their_people(
+    harness: Harness,
+) -> None:
+    async with harness.client() as manager_client, harness.client() as outsider_client:
+        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
+        await login(harness, outsider_client, uid="outsider", email="outsider@example.com")
+        project = await create_project(manager_client, manager)
+        async with harness.factory() as db:
+            workspace = Workspace(
+                id=uuid4(), project_id=UUID(project["id"]), kind="data", name="Data"
+            )
+            db.add(workspace)
+            await db.flush()
+            events = (
+                ("one", "run.started", None),
+                ("one", "run.finished", "completed"),
+                ("two", "run.started", None),
+                ("three", "run.started", None),
+                ("three", "run.finished", "stopped"),
+            )
+            for seq, (run_id, event, status) in enumerate(events, 1):
+                db.add(
+                    StudyRecord(
+                        study_id=UUID(project["id"]),
+                        workspace_id=workspace.id,
+                        seq=seq,
+                        kind=event,
+                        object_kind="workspace.run",
+                        object_id=run_id,
+                        status=status,
+                        actor_kind="user",
+                        record_sha256="0" * 64,
+                    )
+                )
+            await db.commit()
+
+        (progress,) = (await manager_client.get(f"{PROJECTS}/progress")).json()["data"]
+        assert progress["project_id"] == project["id"]
+        assert [stage["kind"] for stage in progress["stages"]] == [
+            "data",
+            "question",
+            "design",
+            "execution",
+        ]
+        assert progress["stages"][0] == {
+            "kind": "data",
+            "completed": 1,
+            "working": 0,
+            "open": 1,
+            "ended": 1,
+        }
+        assert progress["people_count"] == 1
+        assert progress["people"][0]["user_id"] == manager["user"]["id"]
+
+        assert (await outsider_client.get(f"{PROJECTS}/progress")).json()["data"] == []

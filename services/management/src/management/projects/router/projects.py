@@ -45,7 +45,9 @@ from management.notifications.service import (
     notify_user,
 )
 from management.projects.models import Project, ProjectMembership
+from management.projects.progress import project_progress
 from management.projects.project_status import derive_project_status
+from management.projects.schemas.progress import ProjectProgress
 from management.projects.schemas.projects import (
     ProjectCreate,
     ProjectInviteCandidate,
@@ -194,6 +196,20 @@ async def create_project(
     )
     await db.flush()
     return ok(_project_item(project, membership), "Project created")
+
+
+@router.get(
+    "/progress",
+    response_model=ApiResponse[list[ProjectProgress]],
+    summary="How far my projects are, and who works in them",
+    description="Every project you are an active member of, archived ones too. Counts only.",
+)
+async def get_projects_progress(
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[ProjectProgress]]:
+    return ok(await project_progress(db, principal.user.id, api_prefix(request)))
 
 
 @router.get(

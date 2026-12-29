@@ -17,10 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.clock import as_utc
 from management.monitoring.models import MonitoringEvent
-from management.projects.models import Project
 from management.research.models import CostEntry, ModelProfile
-from management.workspace.models import AgentSession, StudyRecord, Workspace
-from management.workspace.runs import FINISHED, RUN, STARTED
+from management.workspace.models import AgentSession, StudyRecord
+from management.workspace.run_counts import count_stage_runs
 
 TURN_EVENT = "agent.turn.completed"
 PROVIDER_UNAVAILABLE = "provider_unavailable"
@@ -123,35 +122,9 @@ async def runs_by_state(db: AsyncSession) -> Counter[str]:
 
 
 async def runs_by_stage(db: AsyncSession) -> Counter[tuple[str, str]]:
-    """How many runs of each stage are ``completed``, ``working`` (an agent is at it), ``open`` or
-    ``ended`` (stopped, failed or abandoned), over the projects not archived. Counts only: an admin
-    does not read the research."""
-    records = await db.execute(
-        select(Workspace.kind, StudyRecord.object_id, StudyRecord.kind, StudyRecord.status)
-        .join(Workspace, Workspace.id == StudyRecord.workspace_id)
-        .join(Project, Project.id == Workspace.project_id)
-        .where(
-            StudyRecord.object_kind == RUN,
-            StudyRecord.kind.in_((STARTED, FINISHED)),
-            Project.archived_at.is_(None),
-        )
-        .execution_options(include_all_runs=True)
-    )
-    working = set(
-        await db.scalars(
-            select(AgentSession.run_id).where(
-                AgentSession.status == "running", AgentSession.run_id.is_not(None)
-            )
-        )
-    )
-    stage: dict[str, str] = {}
-    ended: dict[str, str] = {}
-    for kind, run_id, event, status in records:
-        if event == STARTED:
-            stage[str(run_id)] = kind
-        else:
-            ended[str(run_id)] = "completed" if status == "completed" else "ended"
-    return Counter(
-        (kind, ended.get(run_id) or ("working" if run_id in working else "open"))
-        for run_id, kind in stage.items()
-    )
+    """How many runs of each stage are ``completed``, ``working``, ``open`` or ``ended``, over the
+    projects not archived. Counts only: an admin does not read the research."""
+    totals: Counter[tuple[str, str]] = Counter()
+    for runs, count in (await count_stage_runs(db)).items():
+        totals[(runs.kind, runs.state)] += count
+    return totals
