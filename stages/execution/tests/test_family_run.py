@@ -238,7 +238,6 @@ def test_the_package_names_every_product_by_hash_and_writes_the_report(family_ru
     crate = json.loads(files["ro-crate-metadata.json"])
     ids = {e["@id"] for e in crate["@graph"]}
     assert {"report.md", "results.json", "#run-D-H1-sealed"} <= ids
-    assert package.stopped_at(products) == "design"
 
 
 @pytest.mark.parametrize("second", ["passed", "mismatch", "not handed on"])

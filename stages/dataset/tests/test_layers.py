@@ -2,6 +2,7 @@
 file holds, read by an independent reader."""
 
 import csv
+import io
 
 import numpy as np
 import openpyxl
@@ -9,12 +10,12 @@ import pandas as pd
 import pyreadstat
 
 from logos_data.objects import Document
-from logos_data.record import JsonlRecord
+from logos_data.record import MemoryRecord
 from logos_dataset.layers import ingest
 
 
-def _tier1(folder, version_id):
-    return pd.read_parquet(folder / "tier1" / f"{version_id}.parquet")
+def _tier1(record, version_id):
+    return pd.read_parquet(io.BytesIO(record.tier1[version_id]))
 
 
 def _same(value, cell) -> bool:
@@ -37,9 +38,9 @@ def test_a_text_file_is_kept_cell_for_cell(tmp_path):
     ]
     with path.open("w", encoding="utf-8", newline="") as out:
         csv.writer(out, delimiter=";").writerows(rows)
-    folder = tmp_path / "record"
-    version = ingest(path, JsonlRecord(folder)).version
-    stored = _tier1(folder, version.id)
+    record = MemoryRecord()
+    version = ingest(path, record).version
+    stored = _tier1(record, version.id)
     assert version.reader_options["delimiter"] == ";"
     assert list(stored.columns) == rows[0]
     for i, row in enumerate(rows[1:]):
@@ -56,9 +57,9 @@ def test_an_excel_file_is_kept_cell_for_cell(tmp_path):
         {"cement": [540.0, 332.5, 198.6], "age": [28, 270, 7], "lab": ["A", None, "C"]}
     )
     frame.to_excel(path, index=False)
-    folder = tmp_path / "record"
-    version = ingest(path, JsonlRecord(folder)).version
-    stored = _tier1(folder, version.id)
+    record = MemoryRecord()
+    version = ingest(path, record).version
+    stored = _tier1(record, version.id)
     sheet = openpyxl.load_workbook(path).active
     cells = [[c.value for c in row] for row in sheet.iter_rows()]
     assert list(stored.columns) == cells[0]
@@ -81,7 +82,7 @@ def test_every_sheet_of_a_workbook_is_listed_and_none_is_joined(tmp_path):
         pd.DataFrame({"id": [1, 2], "branch": ["north", "south"]}).to_excel(
             book, sheet_name="branches", index=False
         )
-    record = JsonlRecord(tmp_path / "record")
+    record = MemoryRecord()
     version = ingest(path, record).version
     assert (version.rows, version.columns) == (3, 2)
     listed = version.reader_options["sheets"]
@@ -104,9 +105,9 @@ def test_spss_user_missing_codes_stay_values_and_are_declared(tmp_path):
         variable_value_labels={"q": {1.0: "yes", 2.0: "no", 9.0: "refused"}},
         missing_ranges={"q": [9.0]},
     )
-    folder = tmp_path / "record"
-    ingested = ingest(path, JsonlRecord(folder))
-    stored = _tier1(folder, ingested.version.id)
+    record = MemoryRecord()
+    ingested = ingest(path, record)
+    stored = _tier1(record, ingested.version.id)
     original, _ = pyreadstat.read_sav(str(path), user_missing=True)
     for name in original.columns:
         for i, cell in enumerate(original[name].tolist()):
@@ -121,9 +122,9 @@ def test_a_stata_file_is_kept_cell_for_cell(tmp_path):
         {"id": [1.0, 1.0, 2.0], "score": [3.25, np.nan, 4.0], "g": ["a", "b", "c"]}
     )
     pyreadstat.write_dta(frame, str(path))
-    folder = tmp_path / "record"
-    version = ingest(path, JsonlRecord(folder)).version
-    stored = _tier1(folder, version.id)
+    record = MemoryRecord()
+    version = ingest(path, record).version
+    stored = _tier1(record, version.id)
     original, _ = pyreadstat.read_dta(str(path), user_missing=True)
     for name in original.columns:
         for i, cell in enumerate(original[name].tolist()):

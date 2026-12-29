@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import logging
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from itertools import zip_longest
@@ -24,8 +23,6 @@ from logos_question.literature.providers.crossref import CrossrefProvider
 from logos_question.literature.providers.http import ProviderError
 from logos_question.literature.providers.openalex import OpenAlexProvider
 from logos_question.literature.providers.semantic_scholar import SemanticScholarProvider
-
-logger = logging.getLogger(__name__)
 
 #: The error a lookup records once for a provider it did not ask because its breaker is open.
 _BLOCKED = "not asked: circuit breaker open"

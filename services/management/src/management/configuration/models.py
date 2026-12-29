@@ -6,7 +6,7 @@ digest, and is never changed either (a database trigger refuses an update on Pos
 project's versions and snapshots go when the project is removed.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,11 +14,8 @@ from sqlalchemy import JSON, CheckConstraint, DateTime, Integer, String, UniqueC
 from sqlalchemy import Uuid as SAUuid
 from sqlalchemy.orm import Mapped, mapped_column
 
+from management.core.clock import utcnow
 from management.db.base import Base
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 class ConfigVersion(Base):
@@ -39,7 +36,7 @@ class ConfigVersion(Base):
     values: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     digest: Mapped[str] = mapped_column(String(64), nullable=False)
     published_by_user_id: Mapped[UUID | None] = mapped_column(SAUuid(as_uuid=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 FROZEN_TRIGGERS = (

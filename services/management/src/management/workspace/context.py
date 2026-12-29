@@ -51,7 +51,7 @@ class Page:
     reason: str = ""  # why it gave no text
 
 
-def pages_of(kind: str, filename: str, data: bytes) -> list[Page]:
+def pages_of(kind: str, data: bytes) -> list[Page]:
     """The text of a document page by page (a text file is one page). A page that gives no text
     is kept, empty, with why: the agent is told which pages it cannot read."""
     if kind == "pdf":
@@ -102,9 +102,7 @@ async def document_pages(app_state, file: ProjectFile) -> list[Page]:
         data = await _bytes(app_state, file)
         if hashlib.sha256(data).hexdigest() != file.sha256:
             raise Refused("The document no longer matches the SHA-256 selected for research.")
-        cache[file.sha256] = await asyncio.to_thread(
-            pages_of, file.kind, file.original_filename, data
-        )
+        cache[file.sha256] = await asyncio.to_thread(pages_of, file.kind, data)
     return cache[file.sha256]
 
 

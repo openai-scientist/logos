@@ -282,40 +282,6 @@ class BoundedKeySet:
         return num_unique, matches / total
 
 
-def _column(path: Path, column: str, limit: int) -> pd.Series:
-    suffix = path.suffix.lower()
-    if suffix in (".csv", ".tsv"):
-        with path.open("rb") as stream:
-            sample = stream.read(65536)
-        encoding = "utf-8-sig"
-        delimiter = delimiter_of(sample.decode(encoding, errors="replace"), suffix)
-        frame = pd.read_csv(
-            path,
-            encoding=encoding,
-            sep=delimiter,
-            usecols=lambda name: str(name).strip() == column,
-            nrows=limit,
-            keep_default_na=False,
-            dtype=str,
-        )
-        cells = frame.iloc[:, 0].tolist()
-        return _typed_column(cells, _column_format(cells))
-    if suffix == ".xlsx":
-        frame = pd.read_excel(
-            path,
-            usecols=lambda name: str(name).strip() == column,
-            nrows=limit,
-            dtype=object,
-            engine="openpyxl",
-        )
-        return _numeric_objects(frame).iloc[:, 0]
-    reader = pyreadstat.read_dta if suffix == ".dta" else pyreadstat.read_sav
-    _, metadata = reader(str(path), metadataonly=True)
-    original = next(name for name in metadata.column_names if name.strip() == column)
-    frame, _ = reader(str(path), usecols=[original], row_limit=limit, user_missing=True)
-    return _numeric_objects(frame).iloc[:, 0]
-
-
 def _read_sample_frame(path: Path, resource, frequency: Counter, limit: int) -> pd.DataFrame:
     """Read up to ``limit`` rows of a table once and type each column within its sample budget."""
     length = min(resource.row_count, limit)
@@ -418,49 +384,6 @@ def _append_non_tabular(result: dict, resources) -> dict:
     return result
 
 
-def suggest_prepared(
-    resources,
-    frames: dict[str, pd.DataFrame],
-    key_indexes: dict[tuple[str, str], BoundedKeySet],
-    *,
-    sampled: bool,
-    fallback_paths: dict[str, Path] | None = None,
-    pool: KeyIndexPool | None = None,
-) -> dict:
-    """Detect relations from pre-sampled frames and pre-indexed key sets."""
-    counts = {
-        resource.name: resource.row_count
-        for resource in resources
-        if resource.row_count is not None
-    }
-    owned_pool = KeyIndexPool() if pool is None else None
-    active_pool = owned_pool or pool
-
-    def key_stats(name, column, numeric, values):
-        identity = (name, column)
-        index = key_indexes.get(identity)
-        if index is None:
-            if not fallback_paths or name not in fallback_paths:
-                raise KeyError(f"Missing key index for {name}.{column}")
-            index = BoundedKeySet(active_pool)
-            for raw in _key_chunks(fallback_paths[name], column):
-                index.add_series(raw)
-            key_indexes[identity] = index
-        return index.stats(numeric, values)
-
-    try:
-        result = detect_relations(
-            frames,
-            sampled=sampled,
-            row_counts=counts,
-            key_stats=key_stats,
-        )
-    finally:
-        if owned_pool is not None:
-            owned_pool.close()
-    return _append_non_tabular(result, resources)
-
-
 def suggest_files(files):
     """Detect from (resource, local path) pairs without loading full table bodies."""
     tables = [(resource, path) for resource, path in files if resource.row_count is not None]
@@ -469,21 +392,30 @@ def suggest_files(files):
     # Account for those as well as the populated key columns in the memory budget.
     column_count = sum(len(resource.column_names) for resource, _ in tables)
     limit = max(1, MAX_KEY_CELLS // max(1, column_count))
-    sampled = any(resource.row_count > limit for resource, _ in tables)
     frames = {
         resource.name: _read_sample_frame(path, resource, frequency, limit)
         for resource, path in tables
     }
     paths = {resource.name: path for resource, path in tables}
+    key_indexes: dict[tuple[str, str], BoundedKeySet] = {}
     with KeyIndexPool() as pool:
-        return suggest_prepared(
-            [resource for resource, _ in files],
+
+        def key_stats(name, column, numeric, values):
+            index = key_indexes.get((name, column))
+            if index is None:
+                index = BoundedKeySet(pool)
+                for raw in _key_chunks(paths[name], column):
+                    index.add_series(raw)
+                key_indexes[(name, column)] = index
+            return index.stats(numeric, values)
+
+        result = detect_relations(
             frames,
-            {},
-            sampled=sampled,
-            fallback_paths=paths,
-            pool=pool,
+            sampled=any(resource.row_count > limit for resource, _ in tables),
+            row_counts={resource.name: resource.row_count for resource, _ in tables},
+            key_stats=key_stats,
         )
+    return _append_non_tabular(result, [resource for resource, _ in files])
 
 
 async def suggest_resources(store, resources):

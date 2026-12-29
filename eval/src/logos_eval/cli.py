@@ -369,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     compared = commands.add_parser("compare", help="two versions of the platform, case by case")
     compared.add_argument("before", help="the commit, or its start, of the runs before")
     compared.add_argument("after", help="the commit, or its start, of the runs after")
-    keyed = commands.add_parser("topics", help="the sixty topics' key counted again; free")
+    keyed = commands.add_parser("topics", help="the topics' key counted again; free")
     keyed.add_argument("topic", nargs="*", default=[], help="every topic when none is named")
     explained = commands.add_parser(
         "explain", help="a task for Claude to judge a run's explanations, or its verdict read"

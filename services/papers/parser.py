@@ -50,11 +50,10 @@ def build_docling_converter(
     *,
     do_ocr: bool = False,
     do_formula_enrichment: bool = False,
-    artifacts_path: Path | None = None,
 ) -> DocumentConverter:
     """Create a Docling DocumentConverter configured for scientific PDFs."""
     opts = PdfPipelineOptions(
-        artifacts_path=artifacts_path or (MODELS_DIR if MODELS_DIR.exists() else None),
+        artifacts_path=MODELS_DIR if MODELS_DIR.exists() else None,
         do_ocr=do_ocr,
         do_table_structure=True,
         do_formula_enrichment=do_formula_enrichment,

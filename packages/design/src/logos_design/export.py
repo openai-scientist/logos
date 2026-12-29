@@ -42,17 +42,6 @@ def words(value: Any) -> str:
     return tex(str(value).replace("_", " ")) if value is not None else "--"
 
 
-def value_text(value: Any) -> str:
-    """A value of the record of choices in words: codes with spaces, lists joined."""
-    if isinstance(value, list):
-        return ", ".join(value_text(v) for v in value) or "--"
-    if isinstance(value, dict):
-        return tex(json.dumps(value, ensure_ascii=False))
-    if value is None:
-        return "--"
-    return words(value)
-
-
 def manifest(protocol: Protocol) -> list[dict[str, Any]]:
     """Every run Execution makes for the main analysis: configuration, repeat, fold and seed.
     At confirmation the re-check with unseen seeds draws its seeds after the lock."""

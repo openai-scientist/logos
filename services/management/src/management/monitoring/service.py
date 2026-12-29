@@ -6,7 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.clock import as_utc
 from management.core.errors import APIError
-from management.core.sse import sse_event
 from management.monitoring.models import MonitoringAlert, MonitoringEvent, MonitoringWorkerState
 from management.monitoring.queries import (
     RESOURCE_EVENT,
@@ -97,9 +96,6 @@ def _validate_window(
     if end > now:
         raise APIError(422, "INVALID_TIME_RANGE", "The 'to' timestamp cannot be in the future")
     return start, end
-
-
-_sse_event = sse_event
 
 
 async def _pipeline_status(db: AsyncSession, *, environment: str, now: datetime) -> dict[str, Any]:

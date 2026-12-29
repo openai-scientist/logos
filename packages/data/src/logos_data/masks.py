@@ -6,9 +6,7 @@ from __future__ import annotations
 import re
 import warnings
 from collections import Counter
-from dataclasses import dataclass, field
 
-import numpy as np
 import pandas as pd
 from pandas._libs.parsers import STR_NA_VALUES
 from pandas.tseries.api import guess_datetime_format
@@ -33,6 +31,8 @@ MISSING_WORDS = (
 #: The spellings of those words that pandas itself reads as missing (``read_csv``'s default
 #: ``na_values``): only these are made missing without review; the others are reported.
 MISSING_TOKENS = tuple(sorted(t for t in STR_NA_VALUES if t.strip().lower() in MISSING_WORDS))
+
+
 def _is_text(cells: pd.Series) -> bool:
     return cells.dtype == object or pd.api.types.is_string_dtype(cells)
 
@@ -40,23 +40,6 @@ def _is_text(cells: pd.Series) -> bool:
 def _trimmed(cells: pd.Series) -> pd.Series:
     """The cells of a text column without their edge whitespace, as the profile reads them."""
     return cells.astype("string").str.strip()
-
-
-@dataclass
-class Cells:
-    """The cells of one column after the missing cells are set aside."""
-
-    vtype: str  # numeric | string | date
-    n_valid: int
-    numbers: pd.Series | None = None  # valid numeric part, float
-    text: pd.Series | None = None  # valid strings (the non-numeric part for text codes)
-    user_codes: dict[str, int] = field(default_factory=dict)  # user-missing code -> rows
-    missing_source: str | None = None
-    text_codes: bool = False
-
-
-def _finite(numbers: pd.Series) -> pd.Series:
-    return numbers.where(np.isfinite(numbers))
 
 
 #: a date with a year of two digits, which pandas infers no format for
@@ -124,14 +107,6 @@ def dates_of(cells: pd.Series, day_first: bool | None = None) -> pd.Series:
     return parse_dates(cells, date_format(cells, day_first) if _is_text(cells) else None)
 
 
-def _is_date(valid: pd.Series, share: float) -> bool:
-    found = date_format(valid)
-    if found is None:
-        return False
-    parsed = pd.to_datetime(valid, format=found, errors="coerce")
-    return bool(parsed.notna().mean() >= share)
-
-
 def _coded(column: pd.Series, text: pd.Series, codes: list[str]) -> pd.Series:
     """True where the cell holds one of the codes: as a number in a numeric column (SPSS and Stata
     give float columns: the code "99" is the cell 99.0), as text otherwise."""
@@ -156,8 +131,3 @@ def number_of(code: str) -> float | None:
 def coded_cells(column: pd.Series, codes: list[str]) -> pd.Series:
     """True for each cell of the column that holds one of the codes, however the file spells it."""
     return _coded(column, column.astype("string").str.strip(), codes).astype(bool)
-
-
-def occurs(column: pd.Series, code: str) -> bool:
-    """True when some cell of the column holds the code, however the file spells the number."""
-    return bool(coded_cells(column, [code]).any())

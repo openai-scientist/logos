@@ -23,8 +23,6 @@ def record_audit(
     on_behalf_of_user_id: UUID | None = None,
     outcome: str = "allowed",
     error_code: str | None = None,
-    command_id: str | None = None,
-    source_event_id: str | None = None,
     policy_version: str | None = None,
 ) -> None:
     """Add an audit row to the caller's transaction; it is chained when the transaction commits.
@@ -52,8 +50,6 @@ def record_audit(
             on_behalf_of_user_id=on_behalf_of_user_id,
             outcome=outcome,
             error_code=error_code,
-            command_id=command_id,
-            source_event_id=source_event_id,
             policy_version=policy_version,
         ),
     )

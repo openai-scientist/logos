@@ -18,7 +18,7 @@ from typing import Any
 from logos_data.review import Point
 
 from logos_design.model import Critique, CritiqueItem, Protocol
-from logos_design.parts import SENSITIVITY, received
+from logos_design.parts import PREDICTIVE, SENSITIVITY, received
 from logos_design.problems import Problem
 
 #: the same whether no reviewer was set or the review failed: the record of the review says which
@@ -36,8 +36,6 @@ LEVEL_ONE = {
     "rule_before_results": "The decision rule is fixed before any result.",
     "no_leaking_columns": "No forbidden column or column measured after the outcome is used.",
 }
-#: The question types whose matrix holds a baseline, as the checklist reads it.
-NEEDS_BASELINE = ("predict", "compare_methods", "ablation", "forecast")
 #: What code checks of each level 1 rule: the dry run's leakage items that read it.
 CHECKED_BY = {
     "time_order": ("L3.1",),
@@ -53,7 +51,7 @@ def fails(protocol: Protocol, rule: str) -> bool:
     yet has not failed: the dry run checks it, and a failure there stops the plan by itself."""
     if rule == "baseline":
         # a comparison of groups is read against its own second group
-        return protocol.question_type in NEEDS_BASELINE and not any(
+        return protocol.question_type in PREDICTIVE and not any(
             c.role == "baseline" for c in protocol.matrix
         )
     if rule == "rule_before_results":
@@ -165,7 +163,7 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
                 auto=rival.why_not,
             )
         )
-    if qtype in NEEDS_BASELINE:
+    if qtype in PREDICTIVE:
         baseline = next((c for c in p.matrix if c.role == "baseline"), None)
         items.append(
             _item(

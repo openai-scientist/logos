@@ -1,10 +1,12 @@
 import io
 import json
 import zipfile
+from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 
-from management.datasets.relations import _column
+from management.datasets.relations import _read_sample_frame
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
@@ -13,7 +15,9 @@ from tests.helpers.projects import PROJECTS, create_project
 def test_relation_column_preserves_leading_zeroes(tmp_path):
     path = tmp_path / "keys.csv"
     path.write_text(" id \n001\n002\n003\n", encoding="utf-8")
-    assert _column(path, "id", 3).tolist() == ["001", "002", "003"]
+    table = SimpleNamespace(row_count=3, column_names=["id"])
+    frame = _read_sample_frame(path, table, Counter(["id"]), 3)
+    assert frame["id"].tolist() == ["001", "002", "003"]
 
 
 @pytest.mark.asyncio

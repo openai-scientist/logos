@@ -159,7 +159,7 @@ def _first(texts: list[Any]) -> dict[str, Any]:
 
 async def _pdf_text(data: bytes) -> str:
     """A fetched PDF's text, read as the project's documents are (``context.pages_of``)."""
-    pages = await asyncio.to_thread(context_engine.pages_of, "pdf", "paper.pdf", data)
+    pages = await asyncio.to_thread(context_engine.pages_of, "pdf", data)
     return "\n".join(p.text for p in pages)
 
 
@@ -456,7 +456,7 @@ def _own_source(record, ref: str) -> str | None:
 
 
 def _settled(
-    record, data, item: Settled, words: tuple[str, dict[str, Any]] | None, by: str, person: str
+    record, item: Settled, words: tuple[str, dict[str, Any]] | None, by: str, person: str
 ) -> list[Decision]:
     """The decisions one settled thing makes: what the researcher settled under their name, and
     what the assistant read in a source or assumed under its own, their words in the reason."""
@@ -1125,7 +1125,7 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
             def work(record, data):
                 if n in failed:
                     raise ValueError(failed[n])
-                return _settled(record, data, item, words.get(n), by, str(context.user_id))
+                return _settled(record, item, words.get(n), by, str(context.user_id))
 
             return f"{item.stop} {item.subject}".strip(), work
 

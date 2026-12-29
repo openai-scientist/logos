@@ -301,7 +301,7 @@ def build(chosen: dict[str, Any], joined: dict, made: dict[str, dict[str, Any]])
         "columns": columns,
         "hypotheses": part("the hypotheses", lambda: _hypotheses(made), []),
         "limitations": part("the limitations", lambda: _limitations(made), {}),
-        "lineage": part("the lineage", lambda: _lineage(chosen, made), {}),
+        "lineage": part("the lineage", lambda: _lineage(made), {}),
         "breaks": breaks,
         "effort": part("the effort", lambda: _effort(made), {}),
         "take_away": FILES
@@ -1237,7 +1237,7 @@ def _version_link(made: dict, run: dict[str, Any]) -> tuple[bool, dict[str, Any]
     return True, said
 
 
-def _lineage(chosen: dict, made: dict) -> dict[str, Any]:
+def _lineage(made: dict) -> dict[str, Any]:
     """Each number of Execution back to its source, link by link. A number no planned run made says
     what made it and has the chain of that; a link that is not on record is missing, with why."""
     numbers = [_chain(made, t, cell) for t in _takeaways(made, "execution")
@@ -1452,7 +1452,7 @@ def file(page: dict[str, Any], made: dict[str, Any] | None, name: str,
          extra: dict[str, Any] | None = None) -> bytes | IO[bytes] | None:  # fmt: skip
     """One file of ``take_away``; ``extra``: the stages' own files for the zip (``stage_files``)."""
     if name == "research.json":
-        return results_json(page)
+        return result_files.json_bytes(page)
     if name == "report.md":
         return _md(page)
     if name == "handovers.csv":
@@ -1470,7 +1470,7 @@ def file(page: dict[str, Any], made: dict[str, Any] | None, name: str,
             if got is not None:
                 files[n] = got
         for kind, m in (made or {}).items():
-            files[f"workspaces/{kind}/results.json"] = results_json(m)
+            files[f"workspaces/{kind}/results.json"] = result_files.json_bytes(m)
         missing = [f"{x['name']}: {x['why']}" for x in page.get("stages_missing") or []]
         for path, got in (extra or {}).items():
             if isinstance(got, str):
@@ -1492,7 +1492,3 @@ def file(page: dict[str, Any], made: dict[str, Any] | None, name: str,
         spool.seek(0)
         return spool
     return None
-
-
-def results_json(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, indent=1, default=str).encode()

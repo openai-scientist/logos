@@ -9,7 +9,6 @@ import pytest
 from logos_dataset.intake import (
     NOT_A_NUMBER,
     ROUND_TRIP_DIFFERS,
-    Intake,
     build_intake,
     numbers_as_text,
 )
@@ -49,18 +48,11 @@ def test_a_column_with_a_cell_that_is_no_number_stays_as_written():
     assert [before.state(r, "score") for r in (3, 4)] == ["unreadable"] * 2
 
 
-def test_a_stored_intake_reads_back_whole_and_still_gives_back_the_raw_file():
-    wine = build_intake(SEMICOLON, "wine.csv", header=True)
-    assert wine.exceptions  # cells the table alone cannot give back
-    back = Intake.load(wine.table_bytes(), wine.ledger_bytes())
-    assert back.exceptions == wine.exceptions
+def test_an_intake_gives_back_the_raw_file_and_no_other():
     intake = build_intake(CSV, "scores.csv")
-    again = Intake.load(intake.table_bytes(), intake.ledger_bytes())
-    assert again.output_sha256 == intake.output_sha256
-    assert again.exceptions == intake.exceptions
-    assert reconstructs(again, CSV, "scores.csv")
+    assert reconstructs(intake, CSV, "scores.csv")
     # a raw file that changed since is not given back
-    assert not reconstructs(again, CSV.replace(b"hanoi", b"hcm"), "scores.csv")
+    assert not reconstructs(intake, CSV.replace(b"hanoi", b"hcm"), "scores.csv")
 
 
 @pytest.mark.parametrize(

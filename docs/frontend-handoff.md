@@ -20,7 +20,7 @@ show an unknown code as text. **Problem and refusal codes** (`code`, `error.reas
 | `BR-ED-11` | `SUBMISSION_NOT_READY` |
 | `BR-ED-16` | `SCORER_CHANGED` |
 | `BR-ED-17` | `DRY_RUN_REQUIRED` |
-| `BR-ED-19` | `RETRY_LIMIT_REACHED` |
+| `BR-ED-19` | `RETRY_LIMIT_REACHED` (no longer raised) |
 | `EX-ED-01` | `INPUT_NOT_OFFICIAL` |
 | `EX-ED-02` | `VERSION_NOT_SUPPORTED` |
 | `EX-ED-03` | `DATA_FACT_MISSING` |
@@ -113,7 +113,7 @@ contributor access, a writable project, and the normal session/CSRF headers. Suc
 | POST `/sessions` | `{role?: "guide"\|"demo"\|"tutor"\|"assistant"\|"critic"}` | 201: session; role defaults to `assistant`. |
 | POST `/sessions/{session_id}/turns` | `{text}` (1–20000 characters) | 202: `{turn_id}`. |
 | POST `/sessions/{session_id}/messages` | `{text}` (1–20000 characters) | 202: `{turn_id, queued: true}`; delivered before the next model call, also while a card waits (then once it is decided). Start a turn when idle. |
-| POST `/sessions/{session_id}/approvals` | `{decisions: [{call_id, approve, response?, answer?}]}`; at least one decision | 202: `{turn_id}` for the resumed turn. `response` is `choose`, `answer`, `clarify`, `delegate`, or `defer`; for `choose`, `answer` is an offered option label. `answer` alone is also accepted. |
+| POST `/sessions/{session_id}/approvals` | `{decisions: [{call_id, approve, response?, answer?}]}`; at least one decision | 202: `{turn_id}` for the resumed turn. `response` is `choose`, `answer`, `clarify` or `defer`; for `choose`, `answer` is an offered option label. `answer` alone is also accepted. |
 | POST `/sessions/{session_id}/cancel` | — | 200: session after the running turn has ended. |
 | GET `/events?after={seq}` | — | 200: `text/event-stream`, described below. |
 | GET `/data/progress` | — | 200: `{phases, critique, critique_limitations, constraints, readiness, verification, label, coverage, clean_version}`. Fields other than `phases` may be null or empty before data is loaded. |
@@ -133,8 +133,8 @@ the approvals, and the setting `agent.mode` is gone (422 when sent). See `needs_
 question's `responses`; do not assume all tool calls pause.
 
 Usual errors include 401 for no active session, 403 for access/CSRF, 404 `NOT_FOUND` for a
-workspace or session outside the project, 422 validation errors and `PREDICTION_REQUIRED`,
-`NOT_A_QUESTION`, `ANSWER_NOT_OFFERED`, 409 `SESSION_BUSY`, `NOTHING_WAITING`, or `NOT_RUNNING`,
+workspace or session outside the project, 422 validation errors,
+`NOT_A_QUESTION` and `ANSWER_NOT_OFFERED`, 409 `SESSION_BUSY`, `NOTHING_WAITING`, or `NOT_RUNNING`,
 and 503 `AGENT_UNAVAILABLE` when no usable model is configured. Project budget/frozen errors may
 also refuse a turn or resume. A 202 only starts background work; completion or failure arrives
 on the stream.
@@ -158,7 +158,7 @@ need not have these fields. Render `summary` and preserve unknown `kind`/payload
 | `tool.started` | `tool`, `call_id`, `title`, `why`, `labels` (`reads_outcome`, `changes_data`, `decision`), `arguments`, `phase`; some shell calls omit arguments. |
 | `tool.finished` | `tool`, `call_id`, `status` (`ran`, `refused`, `withheld`, `failed`), `duration_ms`, `sent_sha256`, `refs`, optionally `result`, `result_sha256`, `discarded`, `execution_status`, `output_status`. Results are disclosure-filtered. |
 | `approval.requested` | `call_id`, `tool`, `title`, `why`, `reason`, `arguments`, `labels`; change calls may have `preview`. `preview` may be null or absent. For a change to the data, `preview.question` (or `preview.steps.<id>.question` on a card of several) is the change as a question only the owner can answer: show it first. |
-| `approval.requested` for `ask_researcher` | Also `question`, `kind`, `context` (`seen`, `evidence`, `unsure`), `options` (`label`, `consequence`, `recommended`), `responses`; `arguments` also carries `safe_default`, `scope`, `blocks`. Submit the exact `call_id` and selected label. `options` may be empty (an open question: show the box for their own words), hold one option (a yes to confirm), or have none recommended. A question may come a second time: nothing refuses it. Show `arguments` only behind a detail. `refs` of the record names the objects whose ids stand in the card, as for `message.done`. |
+| `approval.requested` for `ask_researcher` | Also `question`, `kind`, `context` (`seen`, `evidence`, `unsure`), `options` (`label`, `consequence`, `recommended`), `responses`; `arguments` also carries `scope`, `blocks`. Submit the exact `call_id` and selected label. `options` may be empty (an open question: show the box for their own words), hold one option (a yes to confirm), or have none recommended. A question may come a second time: nothing refuses it. Show `arguments` only behind a detail. `refs` of the record names the objects whose ids stand in the card, as for `message.done`. |
 | `researcher.shown` | A card to read, nothing to answer: `headline`, `evidence` (`says`, `source`, `ref`, and `not_found` with `why`, a sentence for the person, when a number of it is in no record: show `why` beside the sentence; the reasons of a question, in `context.evidence`, carry the same), `picture` (`form`, `title`, `unit`, `items`, `source`) or null, `unsure`, `undo`; draw the picture. The agent writes some; code writes the others, which have a `key`: `how_read:…` after the checks of an upload (how each column was read, and in `unsure` the question when two readings fit), `groups:…` and `comparison:…` (the first picture; `picture.reads` is the version of the data read; a later `comparison:` card takes the place of the one before it, whose figures no longer hold), `objection:…` (the critic disagrees with a change they approved). |
 | `approval.decided` | `call_id`, `tool`, `decision` (`approved`/`rejected`), `elapsed_ms`, optional `response`, `answer`. |
 | `turn.finished` | `status`: `done`, `waiting_approval`, `failed`, `cancelled`, `incomplete`, `paused`, or `interrupted`; optional `error`, `reason`, `provider`, and `resume_at`: when the platform goes on with a turn that was cut off, by itself (no longer inside `provider`). |
@@ -500,7 +500,7 @@ The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&st
 **Question Workspace.** Every Question Workspace Run ends with the independent review; there is no flag. The review starts by
 itself in the background when the Workspace enters its last phase (Critique), and the assistant
 waits for it before the handoff. `POST /question/critique` runs it on demand, within a budget of
-rounds per Run (`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `3`; outside a Run it has no round
+rounds per Run (`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `2`; outside a Run it has no round
 limit). A round after the first runs only on work that changed since the last review (a question
 or hypothesis revised or added, or a last round that did not end): otherwise `409
 REVIEW_UNCHANGED`; it says what to do instead. With the budget spent, or after two rounds in a row
@@ -1074,7 +1074,7 @@ the assistant looks into them; opening the seal runs the confirmations, reads th
 asks the assistant to analyse and draft; once the researcher concluded, one independent review
 reads the conclusions, and the assistant takes up the points that ask for a correction. The review runs again only when the main part of the work changed. The phases move on as the
 record holds: there is no card to approve a move. What is left to the researcher, and needs a
-button: open the seal (with the reason), approve a deviation, write a conclusion per hypothesis,
+button: open the seal, with the reason, where the approval of the plan does not cover it, approve a deviation, write a conclusion per hypothesis,
 assemble the package. The `runs` and `read` routes stay, for a run that failed.
 
 Everything code starts, it starts at once: `GET /workspaces/{w}/ready`, `POST .../continue` and
@@ -1675,7 +1675,7 @@ on the step to understand which data was available.
 
 ### Dataset version layouts and package previews
 
-Every dataset version item includes `layout` (`file` or `package`) and `resource_count` (the number of package resources; `1` for a file version). Counts come from package metadata without reading table rows. The ordinary version preview returns the primary resource for a package and includes its name in `resource`; masking and audit rules also apply. Single-file download returns `409 USE_PACKAGE_EXPORT` for packages; use the package export endpoint. Bulk download excludes packages. Workspace checks and schema inspection return `409 PACKAGE_NOT_SUPPORTED` for packages; opening a raw package as a workspace version remains `409 VERSION_NOT_OPENABLE`.
+Every dataset version item includes `layout` (`file` or `package`) and `resource_count` (the number of package resources; `1` for a file version). Counts come from package metadata without reading table rows. The ordinary version preview returns the primary resource for a package and includes its name in `resource`; masking and audit rules also apply. Single-file download returns `409 USE_PACKAGE_EXPORT` for packages; use the package export endpoint. Bulk download excludes packages. Workspace checks and schema inspection of a package take `resource_name`, the table to read (`409 PACKAGE_RESOURCE_REQUIRED` without it); opening a raw package as a workspace version remains `409 VERSION_NOT_OPENABLE`.
 
 ### Published versions: download, publishing again, refusals
 
@@ -1735,7 +1735,7 @@ All paths below start with `/api/v1/projects/{project_id}/datasets/{dataset_id}/
 `unique_on_lookup`, and `reason` may be null. Cardinality is `one-to-one`, `many-to-one`,
 `one-to-many`, or `many-to-many` in the direction from `via` to the resource. Coverage is a
 number from 0 to 1. `confidence` is `high`, `check`, or `none`; `check` stays aside until
-confirmed. Reasons include `column_clash`, `one_to_many`, and `not_tabular`. A sampled result
+confirmed. `reason` is a sentence to show. A sampled result
 never proposes a high-confidence lookup. Resources are ordered for combination, with lookup
 dependencies before their consumers. `stacks` lists candidate groups as
 `[{"head":"sales-january", "resources":["sales-january", "sales-february"]}]`, even when

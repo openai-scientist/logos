@@ -52,9 +52,6 @@ class Skill:
     sha256: str = ""
     warning: str | None = None
 
-    def applies_to(self, stage: str | None) -> bool:
-        return stage is None or not self.stages or stage in self.stages
-
 
 def skill_sha256(
     name: str, description: str, stages: Sequence[str], text: str, phases: Sequence[str] = ()

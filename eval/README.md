@@ -34,8 +34,8 @@ models; the first two need a cap in USD, given or fixed by the batch's matrix.
 | `report [BATCH]` | Every run in one table, and `eval/results.jsonl`; with a batch, its report |
 | `compare BEFORE AFTER` | Each case before and after a change: runs of one seed paired (McNemar), all runs as two groups (Fisher) |
 | `calibrate [CELL...] [--draws N] [--again] [--workers N]` | The platform's own statistics on data whose truth is known: false conclusions, coverage, bias, power (analytic or simulated), with 2000 bootstrap draws as the platform takes; `eval/calibration.jsonl`. No model |
-| `probe tables\|sizes [NAME...]` | The data core on every table of the sixty topics, and the whole chain at 1 thousand to 1 million rows: time, findings, peak memory, where it breaks; `eval/probe.jsonl`. No model |
-| `topics [ID...]` | The sixty topics' key counted again from the frozen tables: each item code can count is the key's or not; the rest is judged by reading. No model |
+| `probe tables\|sizes [NAME...]` | The data core on every table of the topics, and the whole chain at 1 thousand to 1 million rows: time, findings, peak memory, where it breaks; `eval/probe.jsonl`. No model |
+| `topics [ID...]` | The topics' key counted again from the frozen tables: each item code can count is the key's or not; the rest is judged by reading. No model |
 | `floor NAME... [--seed N] [--library ydata\|deepchecks\|pyod]` | What a library alone finds: on a public table planted by code, or on a case with a `clean_twin`. No model |
 | `explain RUN [--read]` | Writes `runs/RUN/judge/task.json`, the fixed scale and every explanation of the run, for a Claude session to judge into `verdict.json` (a paid step); `--read` checks that verdict strictly into `explanation.json`, reported apart from the score |
 
@@ -55,7 +55,7 @@ eval/
   batches/<name>.json   the planned runs of a batch
   plain_agent/*.md      what the agents and the reader are told; handin.md is what every arm with
                         tools leaves behind
-  topics.json           the sixty topics, with their items about the data
+  topics.json           the topics, with their items about the data
   results.jsonl         one line per run; stays when .cache is gone
   faults.jsonl          the fault log: found, cause, fix, the run that shows it fixed
   calibration.jsonl     one line per cell of the calibration
@@ -68,7 +68,7 @@ eval/
     study.py    a whole study of any arm  reader.py  the blind reading of an answer
     plain_agent/  the other three arms    cli.py     the commands
     calibrate.py  the platform's statistics, simulated   probe.py  tables and sizes
-    topics.py   the sixty topics' key     explain.py the judged explanations
+    topics.py   the topics' key           explain.py the judged explanations
 .cache/bench/
   public/                 the downloaded tables
   keys/<code>/            key.json, the expected outcome of each row, input.json

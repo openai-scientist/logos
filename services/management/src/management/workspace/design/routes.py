@@ -218,7 +218,7 @@ async def _to_change(
 
 async def _view_now(db, workspace: Workspace, design_id: str, principal, membership=None):
     design = await _design(db, workspace, design_id)
-    return await _view(db, workspace, design, principal.user.id, membership)
+    return await _view(db, workspace, design)
 
 
 async def _submitted(db, workspace: Workspace, design_id: str, version: int) -> Design:
@@ -325,9 +325,7 @@ async def _with_waiting(db: AsyncSession, design: Design, made: Filled) -> Fille
     return replace(made, protocol=made.protocol.model_copy(update={"limits": limits}))
 
 
-async def _view(
-    db: AsyncSession, workspace: Workspace, design: Design, user_id: UUID | None, membership=None
-) -> dict[str, Any]:
+async def _view(db: AsyncSession, workspace: Workspace, design: Design) -> dict[str, Any]:
     locked, made = await _plan(db, workspace.project_id, design)
     protocol = None if made is None else made.protocol
     problems = [] if made is None else made.problems
@@ -999,7 +997,7 @@ async def read_design(
     what blocks its submission, its versions and whether its question went stale."""
     workspace, membership = await _workspace(db, principal, project_id, workspace_id)
     design = await _design(db, workspace, design_id)
-    view = await _view(db, workspace, design, principal.user.id, membership)
+    view = await _view(db, workspace, design)
     await db.commit()
     return ok(view)
 

@@ -14,8 +14,8 @@ missing. Show that message as it is.
 
 - **Left: the phases** (`GET .../phases`): context, question, literature, synthesis,
   hypothesis, critique, done in order. Each shows its state, its
-  outputs and an exit checklist with the minimum marked. The next phase opens once the minimum
-  of the current one holds (`ready`); the researcher always sees what is missing.
+  outputs and an exit checklist with the minimum marked. A move may pass
+  over phases; only an open integrity condition holds it. The researcher always sees what is missing.
 - **Middle: the conversation** with the agent (the workspace session). Its questions to the
   researcher arrive as cards with options.
 - **Right: what the record holds now**: purpose, candidate questions, studies, gaps, causal
@@ -27,8 +27,8 @@ Three principles to keep visible:
 1. **The person decides.** The agent proposes; a question counts only once a person chooses it.
    Each question comes with the agent's own reading and its reasons, so a newcomer can agree or
    correct it at once. What nobody confirmed is kept as the agent's reading (`known: false`).
-2. **Code checks, the model does not.** Ceilings, quotes, cycles in a graph, the cap of five
-   candidates, and feasibility are computed. Show their reasons; do not rephrase them.
+2. **Code checks, the model does not.** Ceilings, quotes, cycles in a graph and feasibility are
+   computed. Show their reasons; do not rephrase them.
 3. **Everything has an origin.** Each item says who made it (`by`, `proposed_by`, `chosen_by`)
    and which version it is. Show "AI đề xuất" (AI proposed) and "bạn chọn" (you chose) apart.
 
@@ -98,8 +98,8 @@ response names everything to draw, so the frontend hard-codes no phase:
 
 | Field | Use |
 |---|---|
-| `phases[]` | `phase` (index), `key`, `name`, `value` (why the phase matters), `roles` (`code`, `agent`, `researcher`: who does what), `outputs[]` (`key`, `name`, `what`, `made`, `derived`), `state` (`not_started`, `in_progress`, `done`, `not_applicable`; a phase after the current one is always `not_started`, a phase moved past is `done`), `decision` (`complete`, `open`, `blocked`, `not_applicable`), `ready` (its minimum holds: the move to the next phase is allowed), `tools` (the agent tools that write its outputs), `why_not`, `current`, `exit[]`, `work[]`, plus the phase's counts. |
-| `exit[]` | `key`, `output`, `text` (the rule), `state` (`pass`, `fail`, `unknown`, `na`), `met`, `why`, `evidence`, `hint`, `integrity`, `minimum` (the phase cannot be left forward without it). Show `hint` under each unmet condition and mark the minimum; `unknown` is "cannot tell yet": render it as its own state, never as a fail or a pass. |
+| `phases[]` | `phase` (index), `key`, `name`, `value` (why the phase matters), `roles` (`code`, `agent`, `researcher`: who does what), `outputs[]` (`key`, `name`, `what`, `made`, `derived`), `state` (`not_started`, `in_progress`, `done`, `not_applicable`; a phase after the current one is always `not_started`, a phase moved past is `done`), `decision` (`complete`, `open`, `blocked`, `not_applicable`), `ready` (its minimum holds), `tools` (the agent tools that write its outputs), `why_not`, `current`, `exit[]`, `work[]`, plus the phase's counts. |
+| `exit[]` | `key`, `output`, `text` (the rule), `state` (`pass`, `fail`, `unknown`, `na`), `met`, `why`, `evidence`, `hint`, `integrity`, `minimum` (with `integrity`, the phase cannot be left forward without it). Show `hint` under each unmet condition and mark the minimum; `unknown` is "cannot tell yet": render it as its own state, never as a fail or a pass. |
 | `work[]` | The work left in the phase, worked out by code: `text`, `tool`, `ids`. |
 | `current` | The key of the current phase. |
 | `summaries[]` | What each move left: `phase`, `text`, `open`, `carried`, `by`. |
@@ -180,10 +180,10 @@ means time, when the data stage found drift or change points.
 | Write a hypothesis | `POST /hypotheses` | `question_id`, `form`, `statement`, `refuted_if` (stands as given, beside a `prediction` too; code writes it when left out), `chain`, `prediction`, `sesoi`, `rival_prediction` |
 | Record a decision at a stop | `POST /decisions` | `stop`, `subject`, `choice`, `reason`, `known` |
 | Run the independent critique | `POST /critique` | none |
-| Move to a phase | `GET .../workspaces/{w}/phases/preview?to=`, then `POST .../workspaces/{w}/phases` (platform routes; `409 RECORD_MOVED` when the record changed since it was read: read again; `422 PHASE_REFUSED` with what is missing when the minimum is open or the move skips a phase) | `to` (the next phase, or an earlier one), `summary`, `reason` (needed to go back) |
+| Move to a phase | `GET .../workspaces/{w}/phases/preview?to=`, then `POST .../workspaces/{w}/phases` (platform routes; `409 RECORD_MOVED` when the record changed since it was read: read again; `422 PHASE_REFUSED` with what is missing when an integrity condition of the minimum is open) | `to` (any other phase), `summary`, `reason` (optional, why to go back) |
 | Give the Research Intake | `POST /intake` | `problem`, `documents[]` (sha256), `papers[]` (DOI or title), `scope` |
 | Answer an objection of the critique | `POST /objections/{number}/answer` | `outcome` (`fixed`, `limit`, `disagree`), `why`; `number` counts over the whole review, its first reading included |
-| Hand over | `POST /handoff`; read with `GET /handoff` | none |
+| Hand over | `POST .../workspaces/{w}/runs/{run_id}/finish`; read with `GET /handoff` | `status: "completed"` |
 
 There is no cap on the questions the agent opens. It can revise or take back its own, never one
 the researcher wrote nor the chosen main question. A person can always add one.
@@ -226,7 +226,7 @@ Components worth reusing, with the field that feeds them:
 
 1. Phase rail plus exit checklist from `/progress` (read-only). This alone shows a novice where
    they are and why.
-2. Stop cards for `ask_researcher`, including "Tôi không biết".
+2. Stop cards for `ask_researcher`.
 3. Candidate questions with ceiling and reasons, and "choose".
 4. Purpose card with the same-action warning.
 5. Literature: protocol, PRISMA flow, study cards, appraisal confirm.

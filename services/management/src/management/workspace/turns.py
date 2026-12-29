@@ -898,8 +898,7 @@ def build_runtime(
     if role == Role.TUTOR:
         return _tutor_runtime(
             app_state, workspace, session, user_id, context, tools, model=model, skills=skills,
-            scope=scope, context_index=context_index,
-            model_settings=model_settings,
+            context_index=context_index, model_settings=model_settings,
         )  # fmt: skip
     instructions = INSTRUCTIONS
     kind = kinds.kind_of(workspace.kind)
@@ -980,7 +979,7 @@ def build_runtime(
 
 def _tutor_runtime(
     app_state, workspace: Workspace, session: AgentSession, user_id: UUID, context, tools,
-    *, model, skills, scope, context_index, model_settings,
+    *, model, skills, context_index, model_settings,
 ) -> Runtime:  # fmt: skip
     """The researcher's tutor (``tutor``): the tools of its kind that write nothing, the phase the
     study is in, and no plan, Run, question card, settle hook or sandbox of the agent at work."""

@@ -21,7 +21,6 @@ import pytest
 from logos_dataset.dictionary import propose_meaning
 from sqlalchemy import select
 
-from management.configuration.agent_models import seed_profiles
 from management.infra.model_leases import token_hash
 from management.research.models import ModelLease
 from management.workspace.data import service
@@ -128,17 +127,6 @@ class LocalSandbox:
 
 
 # ---- the Study: a published version of the clinic data, an Explore Workspace pinning it --------
-
-
-@pytest.fixture
-async def agent_env(harness: Harness, monkeypatch):
-    monkeypatch.setenv("LOGOS_AGENT_BASE_URL", "https://agent.test/v1")
-    monkeypatch.setenv("LOGOS_AGENT_API_KEY", "agent-test-secret")
-    monkeypatch.setenv("LOGOS_AGENT_MODEL", "agent-model")
-    for name in ("LOGOS_AGENT_API", "LOGOS_AGENT_REASONING_EFFORT", "LOGOS_AGENT_CRITIC_MODEL"):
-        monkeypatch.delenv(name, raising=False)
-    # the environment of a first start fills the Platform's model profiles
-    await seed_profiles(harness.factory, harness.app.state.secret_box)
 
 
 def _meanings(record):

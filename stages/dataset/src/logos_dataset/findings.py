@@ -49,21 +49,6 @@ CHECKS: dict[str, str] = {
     # run on request after the seal, never by the suite
     "label_issues": "1",
 }
-#: the checks whose name is no kind of finding, by what they look for
-CHECK_WORDS = {
-    "cross_rules": "columns that contradict each other",
-    "end_codes": "numbers that may be codes",
-    "intake_cells": "the reading of the file",
-    "key_candidates": "columns that may name each row",
-    "label_variants": "one answer written in several ways",
-    "missing_words": "words that stand for a missing value",
-    "outcome_relation": "which columns go together with the outcome",
-    "structured_text": "numbers and dates written so that they read two ways",
-    "time_grid": "gaps between the recorded times",
-    "unit_attributes": "fixed traits that change within one case",
-    "unit_candidates": "columns that may name cases seen more than once",
-    "unit_time_order": "whether each case is in time order",
-}
 #: The roles (``dictionary.ROLES``) a check needs; without them it does not apply.
 NEEDS: dict[str, tuple[str, ...]] = {
     "time_grid": ("time",),

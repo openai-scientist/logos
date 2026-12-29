@@ -132,8 +132,6 @@ Phạm vi phương pháp phiên bản đầu gồm PDF, DOCX và tài liệu h�
 | Mức kiểm | Kết quả tại thời điểm viết |
 |---|---|
 | Test lõi Question Workspace | 37 test hiện có của `test_handoff.py` và `test_phases.py` đạt. Phạm vi gồm tạo gói có hypothesis, không có hypothesis và kết quả dừng. |
-| Kiểm tra trực tiếp định dạng tại biên Design | Hai gói được tạo từ fixture Question Workspace, một gói có hai hypothesis và một gói có `hypotheses: []`, đều hợp lệ theo schema Question Workspace. Cả hai bị từ chối khi dùng trực tiếp làm đầu vào `HypothesisSet` của Design. |
-| Vòng đời phê duyệt và tiếp nhận | Chưa kiểm đường thực tế từ snapshot đã duyệt đến Design. Cần quyết định hợp đồng đọc snapshot hoặc lớp chuyển đổi, rồi chạy test tích hợp cho câu hỏi mở, thay đổi sau phê duyệt và kết quả dừng. |
 | Chất lượng thực hiện phương pháp | Chưa benchmark R0–R6 hoặc chạy live theo đặc tả này. |
 
 [Test handoff của Question Workspace](../packages/question/tests/test_handoff.py) · [Design Workspace đọc bàn giao của Question Workspace](../services/management/src/management/workspace/design/intake.py).

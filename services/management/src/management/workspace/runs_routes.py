@@ -13,7 +13,7 @@ from logos_dataset.handoff import PHASES
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
+from management.access.service import require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
@@ -21,7 +21,7 @@ from management.datasets.models import Dataset
 from management.db.session import get_db
 from management.workspace import closing, continuity, kinds, results, runs
 from management.workspace import intake as question_intake
-from management.workspace.access import workspace_in
+from management.workspace.access import workspace_in, writable
 from management.workspace.intake import QuestionIntake
 from management.workspace.kinds import Chosen
 from management.workspace.models import AgentSession, Workspace
@@ -89,11 +89,6 @@ class RunFinish(BaseModel):
     restatement: str | None = Field(default=None, max_length=4000)
 
 
-async def _contributes(db: AsyncSession, principal: Principal, project_id: UUID) -> None:
-    project, _ = await require_project_access(db, principal, project_id, contribute=True)
-    ensure_writable_project(project)
-
-
 @router.get(
     "/{project_id}/workspaces/{workspace_id}/runs",
     response_model=ApiResponse[list[dict[str, Any]]],
@@ -134,7 +129,7 @@ async def start_run(
     a step fails after the Run opened, the Run ends `failed` with the reason. ``work`` in the
     answer: what was started."""
     app_state = request.app.state
-    await _contributes(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     if body.question_intake is not None and workspace.kind != "question":
         raise APIError(422, "INVALID_INTAKE", "Question intake belongs to a Question Workspace")
@@ -206,7 +201,7 @@ async def preview_run(
     """The same checks as starting it, and the measure of the combination: the rows each
     stacked file adds, the rows each lookup finds and misses, the columns it brings and the
     columns of the table the line would study. The researcher reads it before starting."""
-    await _contributes(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     chosen = await _resolve(request.app.state, db, project_id, workspace, body)
     files = kinds.kind_of(workspace.kind).run_files
@@ -298,7 +293,7 @@ async def finish_run(
     """Its outputs and metrics are frozen with it. Refused for a finished Run (409
     ``RUN_FINISHED``), while a turn runs, or waits and the Run is to end completed
     (409 ``RUN_BUSY``); one that ends without its reason says so."""
-    await _contributes(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     gated = kinds.kind_of(workspace.kind).completes_by_handoff
     if body.handoff or body.revision is not None or (body.status == "completed" and gated):

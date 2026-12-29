@@ -22,7 +22,6 @@ of the data Workspace.
 from __future__ import annotations
 
 import io
-import json
 import math
 import re
 from collections import Counter
@@ -125,30 +124,6 @@ class Intake:
         buffer = io.BytesIO()
         self.frame.to_parquet(buffer, index=False)
         return buffer.getvalue()
-
-    def ledger(self) -> dict[str, Any]:
-        return {
-            "reader": self.reader,
-            "types": self.types,
-            "forms": self.forms,
-            "exceptions": self.exceptions,
-            "coded_missing": self.coded_missing,
-        }
-
-    def ledger_bytes(self) -> bytes:
-        return json.dumps(self.ledger(), ensure_ascii=False, sort_keys=True).encode("utf-8")
-
-    @classmethod
-    def load(cls, table: bytes, ledger: bytes) -> Intake:
-        entry = json.loads(ledger)
-        return cls(
-            frame=pd.read_parquet(io.BytesIO(table)),
-            types=entry["types"],
-            forms=entry["forms"],
-            exceptions=entry["exceptions"],
-            coded_missing=entry["coded_missing"],
-            reader=entry["reader"],
-        )
 
 
 def _is_coded(value: Any, codes: list[str]) -> bool:

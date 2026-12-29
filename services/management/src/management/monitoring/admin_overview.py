@@ -59,7 +59,6 @@ def _count_metric(
     *,
     scope: Literal["snapshot", "window"],
     previous_value: int | None = None,
-    desirable_direction: Literal["up", "down"] | None = None,
 ) -> dict[str, Any]:
     change = None
     if previous_value not in (None, 0):
@@ -71,7 +70,7 @@ def _count_metric(
         "previous_value": previous_value,
         "change": change,
         "change_unit": "percent" if previous_value not in (None, 0) else None,
-        "desirable_direction": desirable_direction,
+        "desirable_direction": None,
         "available": True,
     }
 

@@ -143,7 +143,7 @@ class Standard:
     def leakage(self) -> dict[str, str]:
         return dict(self.data["leakage"])
 
-    def deviation_problem(self, field: str, value: Any, *, scheme: str) -> str | None:
+    def deviation_problem(self, field: str, value: Any) -> str | None:
         """Why a deviation may not set ``field`` to ``value``, or None when it may."""
         rules = self.data.get("deviations", {})
         why = rules.get("why", {})

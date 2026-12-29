@@ -23,7 +23,7 @@ from logos_dataset.seal import NotSealed, PartGate, SealBroken
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.datasets.intake import INTAKE_TABLE, IntakeBroken, load_intake
+from management.datasets.intake import INTAKE_TABLE, IntakeBroken, load_intake, raw_bytes
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore
 from management.workspace.exposure import RECIPE
@@ -66,10 +66,6 @@ class ParentUnreadable(RuntimeError):
         self.code = code
 
 
-async def _file(store: FileStore, key: str) -> bytes:
-    return b"".join([chunk async for chunk in store.open(key)])
-
-
 async def parent_table(db: AsyncSession, store: FileStore, version: DatasetVersion | None) -> bytes:
     """The table of an intake (built again from its raw file) or of a published version (its
     stored file), checked against the recorded ``output_sha256``."""
@@ -86,7 +82,7 @@ async def parent_table(db: AsyncSession, store: FileStore, version: DatasetVersi
     if version.kind == "published":
         if version.storage_key is None or not await store.exists(version.storage_key):
             raise ParentUnreadable("parent_unreadable", "the parent's table cannot be read")
-        table = await _file(store, version.storage_key)
+        table = await raw_bytes(store, version.storage_key)
         same = await run_in_threadpool(lambda: frame_sha256(table_from_bytes(table)))
         if same != version.output_sha256:
             raise ParentUnreadable(
@@ -105,7 +101,7 @@ async def exploration_rows(
         return frame
     part = (version.source_details or {}).get("seal_part")
     try:
-        raw = await _file(store, part["storage_key"]) if part else b""
+        raw = await raw_bytes(store, part["storage_key"]) if part else b""
     except FileNotFoundError:
         raw = b""
     except Exception as error:  # noqa: BLE001 - each store fails its own way

@@ -246,14 +246,6 @@ def feedback(run: ShellRun, run_id: str | None, disclosure: ExecDisclosure) -> d
     return message
 
 
-def _parsed_arguments(arguments: str | None) -> dict[str, Any]:
-    try:
-        given = json.loads(arguments or "{}")
-    except ValueError:
-        return {}
-    return given if isinstance(given, dict) else {}
-
-
 def shell_guardrail(
     now: ExecDisclosure | Callable[[], ExecDisclosure],
     on_run: OnRun,

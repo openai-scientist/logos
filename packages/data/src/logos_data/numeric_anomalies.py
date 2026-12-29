@@ -163,14 +163,6 @@ def _without_codes(series: pd.Series, codes: Sequence[float], p: Params) -> pd.S
     return numbers
 
 
-def _far_from_median(numbers: pd.Series, distance: float) -> pd.Series:
-    """Which numbers lie more than ``distance`` robust spreads from the median."""
-    spread = _spread(numbers)
-    if spread <= 0:
-        return pd.Series(False, index=numbers.index)
-    return (numbers - float(numbers.median())).abs() > distance * spread
-
-
 def _declared_numbers(declared: Sequence[str]) -> list[float]:
     """The declared missing codes of a column that are numbers."""
     return [c for c in (number_of(str(t)) for t in declared) if c is not None]

@@ -24,6 +24,7 @@ for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 os.environ.setdefault("STORAGE_LOCAL_ROOT", tempfile.mkdtemp(prefix="logos-test-storage-"))
 
 import management.workspace.every_kind  # noqa: E402, F401 - a test may read the kinds without the app
+from management.configuration.agent_models import seed_profiles  # noqa: E402
 from tests.helpers.harness import (  # noqa: E402
     APP_URL,
     GOOGLE_CLIENT_ID,
@@ -291,3 +292,14 @@ async def google_harness(tmp_path) -> AsyncIterator[Harness]:
         google_oauth_connections_redirect_uri=GOOGLE_CONNECTIONS_REDIRECT_URI,
     ) as harness:
         yield harness
+
+
+@pytest_asyncio.fixture
+async def agent_env(harness: Harness, monkeypatch):
+    monkeypatch.setenv("LOGOS_AGENT_BASE_URL", "https://agent.test/v1")
+    monkeypatch.setenv("LOGOS_AGENT_API_KEY", "agent-test-secret")
+    monkeypatch.setenv("LOGOS_AGENT_MODEL", "agent-model")
+    for name in ("LOGOS_AGENT_API", "LOGOS_AGENT_REASONING_EFFORT", "LOGOS_AGENT_CRITIC_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    # the environment of a first start fills the Platform's model profiles
+    await seed_profiles(harness.factory, harness.app.state.secret_box)

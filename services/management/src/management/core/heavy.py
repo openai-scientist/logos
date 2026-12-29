@@ -12,14 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
-import logging
 import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 from weakref import WeakKeyDictionary
-
-logger = logging.getLogger("management.heavy")
 
 #: The size of a table (its file, as stored) from which work on it takes a turn: the turn of the
 #: large tables, and that of the middle ones.

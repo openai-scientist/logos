@@ -49,9 +49,6 @@ OWN_WORDS_NEXT = (
     "on the card stands as an assumption of "
     "yours: record it as that, never as theirs, and name it beside any result that rests on it"
 )
-#: The words of a result of the flow, besides the researcher's own.
-WORDS = ("response", "answer", "still_open", "chosen", "clarify", "blocked", "next",
-         "method", "choose", "defer", "marked_on_the_card", "answered_before")  # fmt: skip
 
 
 def _text(value: Any) -> str:

@@ -3,7 +3,6 @@ one live event stream each."""
 
 import asyncio
 import json
-import logging
 from typing import Any, Literal
 from uuid import UUID
 
@@ -15,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
+from management.access.service import require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import (
@@ -36,7 +35,7 @@ from management.workspace import (
     skill_context,
     tutor,
 )
-from management.workspace.access import workspace_in
+from management.workspace.access import workspace_in, writable
 from management.workspace.configuration import agent_model
 from management.workspace.configuration_routes import router as configuration_router
 from management.workspace.data.agent import close_declined
@@ -76,8 +75,6 @@ from management.workspace.turns import (
     set_running,
     turns_of,
 )
-
-logger = logging.getLogger("management.workspace")
 
 router = APIRouter(prefix="/projects", tags=["workspaces"])
 router.include_router(data_router)
@@ -257,11 +254,6 @@ def session_item(row: AgentSession, status: str | None = None) -> SessionItem:
     )
 
 
-async def _writable(db: AsyncSession, principal: Principal, project_id: UUID) -> None:
-    project, _ = await require_project_access(db, principal, project_id, contribute=True)
-    ensure_writable_project(project)
-
-
 async def _session(
     db: AsyncSession, workspace: Workspace, session_id: UUID, user_id: UUID
 ) -> AgentSession:
@@ -287,7 +279,7 @@ def _goes_on(session: AgentSession) -> None:
         )  # fmt: skip
 
 
-async def _input_item(db: AsyncSession, study_id: UUID, item: WorkspaceInput) -> InputItem:
+async def _input_item(db: AsyncSession, item: WorkspaceInput) -> InputItem:
     """``stale``: the Study Record told the Workspace this input has a newer version
     (``input.stale``)."""
     told = await db.scalars(
@@ -314,7 +306,7 @@ async def create_workspace(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[WorkspaceItem]:
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state) as writes:
         row = Workspace(project_id=project_id, kind=body.kind, name=body.name)
         row.created_by = principal.user.id
@@ -383,7 +375,7 @@ async def read_graph(
     inputs = []
     for workspace in workspaces:
         for item in await objects.active_inputs(db, workspace.id):
-            inputs.append(await _input_item(db, project_id, item))
+            inputs.append(await _input_item(db, item))
     requests = []
     proposals = await db.scalars(
         select(StudyRecord).where(
@@ -451,7 +443,7 @@ async def pin_input(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[InputItem]:
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state, workspace_id) as writes:
         workspace = await workspace_in(writes, project_id, workspace_id)
         item = await objects.pin_input(
@@ -462,7 +454,7 @@ async def pin_input(
             version=body.version,
             external=None if body.external is None else body.external.model_dump(),
         )
-        result = await _input_item(writes, project_id, item)
+        result = await _input_item(writes, item)
     return ok(result)
 
 
@@ -478,7 +470,7 @@ async def unpin_input(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict]:
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state, workspace_id) as writes:
         workspace = await workspace_in(writes, project_id, workspace_id)
         await objects.unpin_input(writes, workspace, input_id, actor_user_id=principal.user.id)
@@ -516,7 +508,7 @@ async def upgrade_skill(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Accept the offered Skill version for later turns in this Workspace."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     await db.commit()
     return ok(
@@ -537,7 +529,7 @@ async def open_session(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionItem]:
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     if body.role == Role.TUTOR:
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor through the Workspace's ask")
     workspace = await workspace_in(db, project_id, workspace_id)
@@ -585,7 +577,7 @@ async def send_turn(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[TurnStarted]:
     """Start a turn in the background; its events come on the Workspace's stream."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
     _goes_on(session)
@@ -637,7 +629,7 @@ async def ask_tutor(
     """A question to the researcher's tutor about this Workspace, with what they have on screen:
     the conversation goes on in their own session (its memory kept) beside the agent at work,
     which it does not steer; the answer comes on the Workspace's stream."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     if not tutor.offered(workspace.kind):
         raise APIError(409, "NO_TUTOR", "This kind of Workspace has no tutor.")
@@ -711,7 +703,7 @@ async def decide_approvals(
 ) -> ApiResponse[TurnStarted]:
     """Approve or reject the waiting calls; the turn goes on in the background, once the budget
     allows it: a decision is recorded whatever is left to spend."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
     _goes_on(session)
@@ -822,7 +814,7 @@ async def send_message(
 ) -> ApiResponse[MessageQueued]:
     """A message while the agent works or waits for a decision: it reaches the model right before
     its next call (``user.message.delivered``). To an idle session, send a turn instead."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
@@ -863,7 +855,7 @@ async def cancel_turn(
 ) -> ApiResponse[SessionItem]:
     """Cancel the running turn, and the review of the work the platform runs beside it. A tool
     already running finishes and its result is dropped; the answer comes once both have ended."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
@@ -891,7 +883,7 @@ async def create_request(
 ) -> ApiResponse[RecordItem]:
     """A request from this Workspace back to another: it appears in the target's stream with
     the target's preview of its impact."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state, workspace_id) as writes:
         source = await workspace_in(writes, project_id, workspace_id)
         target = await workspace_in(writes, project_id, body.target_workspace_id)
@@ -923,7 +915,7 @@ async def decide_request(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RecordItem]:
     """Approve or reject a request that came to this Workspace; a decided one stays decided."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state, workspace_id) as writes:
         target = await workspace_in(writes, project_id, workspace_id)
         row = await objects.decide_request(

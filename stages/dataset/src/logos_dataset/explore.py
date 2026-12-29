@@ -160,12 +160,6 @@ def target_encoder(learned: pd.DataFrame, column: str, outcome: str, positive: A
     return TargetEncoder(target_type=kind, random_state=0).fit(_levels(learned[column]), y)
 
 
-def encode(frame: pd.DataFrame, column: str, encoder) -> pd.Series:
-    """The feature on any rows, from an encoder learnt on the exploration rows."""
-    values = encoder.transform(_levels(frame[column]))[:, 0]
-    return pd.Series(values, index=frame.index, dtype="float64")
-
-
 # ---- counting the attempts ----------------------------------------------------------------------
 
 

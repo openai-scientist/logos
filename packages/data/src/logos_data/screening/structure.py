@@ -51,7 +51,7 @@ def cluster_icc(table: Table) -> list[Found]:
     given with its design effect, ``1 + (m - 1) * icc`` for the ``m`` rows of the unit of a
     typical row: a small correlation in large units still costs most of the rows. A column with
     one value per unit describes the unit and is not counted. The check reads the numeric columns:
-    it names the outcomes and the categorical columns it did not read. A group whose rows are no
+    it names the categorical columns it did not read. A group whose rows are no
     more alike than any others is a ``Clear``, and one it cannot read a skip with its reason."""
     a = table.args
     frame = table.frame
@@ -67,7 +67,7 @@ def cluster_icc(table: Table) -> list[Found]:
             found.append(Skip([group], _TOO_FEW_ROWS_PER_UNIT))
             continue
         measured = [c for c in table.numeric if c != group]
-        unread = [c for c in [*a.outcomes, *table.categorical] if c not in (group, *measured)]
+        unread = [c for c in table.categorical if c not in (group, *measured)]
         if unread:
             found.append(Skip([group, *unread], NOT_READ))
         codes, _ = pd.factorize(cells)

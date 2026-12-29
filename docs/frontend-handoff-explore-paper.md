@@ -65,7 +65,7 @@ Index states are `queued`, `parsing`, `embedding`, `searchable`, `profiling`, `r
 service is not configured; `PAPER_NOT_SEARCHABLE`, `PAPER_INDEX_CHANGED`, and
 `PAPER_SOURCE_CHANGED` are conflict errors. Profile generation can fail without blocking search;
 in that case the status is `searchable` and `profile_error` explains the failure. The service
-uses local embeddings by default; changing providers requires reindexing.
+embeds through Hugging Face by default; changing providers requires reindexing.
 
 ## Runtime setup
 

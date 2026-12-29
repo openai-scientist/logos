@@ -2,7 +2,6 @@ import asyncio
 from concurrent.futures import Executor, ThreadPoolExecutor
 from typing import Any, Protocol
 
-import httpx
 from fastapi import Request
 
 from management.connections.connectors.base import Connector, ConnectorError
@@ -50,15 +49,11 @@ class _DefaultConnectorFactory:
         resolver: Resolver,
         executor: Executor,
         google_oauth: GoogleDriveOAuth | None,
-        google_transport: httpx.AsyncBaseTransport | None,
-        http_transport: httpx.AsyncBaseTransport | None,
     ) -> None:
         self._settings = settings
         self._resolver = resolver
         self._executor = executor
         self._google_oauth = google_oauth
-        self._google_transport = google_transport
-        self._http_transport = http_transport
 
     async def __call__(
         self, kind: str, config: dict[str, Any], secret: dict[str, Any]
@@ -85,7 +80,6 @@ class _DefaultConnectorFactory:
                     oauth=self._google_oauth,
                     connect_timeout=self._settings.connection_connect_timeout_seconds,
                     query_timeout=self._settings.connection_query_timeout_seconds,
-                    transport=self._google_transport,
                 )
             if kind == "google_drive":
                 return GoogleDriveConnector(
@@ -98,7 +92,6 @@ class _DefaultConnectorFactory:
                     max_file_bytes=self._settings.dataset_max_upload_bytes,
                     connect_timeout=self._settings.connection_connect_timeout_seconds,
                     query_timeout=self._settings.connection_query_timeout_seconds,
-                    transport=self._google_transport,
                 )
             return GoogleSheetsConnector(
                 config,
@@ -106,7 +99,6 @@ class _DefaultConnectorFactory:
                 oauth=self._google_oauth,
                 connect_timeout=self._settings.connection_connect_timeout_seconds,
                 query_timeout=self._settings.connection_query_timeout_seconds,
-                transport=self._google_transport,
             )
         try:
             async with asyncio.timeout(self._settings.connection_connect_timeout_seconds):
@@ -153,7 +145,6 @@ class _DefaultConnectorFactory:
                 ),
                 connect_timeout=self._settings.connection_connect_timeout_seconds,
                 query_timeout=self._settings.connection_query_timeout_seconds,
-                transport=self._http_transport,
             )
             if kind == "prometheus":
                 return PrometheusConnector(http)
@@ -178,11 +169,8 @@ def build_connector_factory(
     *,
     executor: Executor | None = None,
     google_oauth: GoogleDriveOAuth | None = None,
-    google_transport: httpx.AsyncBaseTransport | None = None,
-    http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> ConnectorFactory:
-    """`google_oauth` is None while Google connections are off; `google_transport` stands in
-    for Google's API in tests, and `http_transport` for the servers users point at."""
+    """`google_oauth` is None while Google connections are off."""
     if resolver is None:
         resolver = system_resolver(
             ThreadPoolExecutor(
@@ -195,8 +183,6 @@ def build_connector_factory(
         resolver,
         executor or build_connector_executor(settings),
         google_oauth,
-        google_transport,
-        http_transport,
     )
 
 

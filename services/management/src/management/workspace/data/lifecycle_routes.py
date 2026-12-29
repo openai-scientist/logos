@@ -714,7 +714,7 @@ async def contract_now(
     """What publishing revision ``latest`` would hand on now, by the one rule of its review."""
     record = await store.load(db, app_state, held)
     await at_revision(app_state, db, record, latest)
-    reviewed = await reviewed_terms(db, held, record, restatement)
+    reviewed = await reviewed_terms(db, held, restatement)
     contract = service.research_contract(record)
     if contract:
         reviewed(contract)
@@ -898,7 +898,7 @@ async def refused_now(app_state, db, principal, project_id, workspace_id, number
         await at_revision(app_state, db, record, revision)
         if assessment.errors:
             raise PublishBlocked(assessment.errors)
-        await reviewed_terms(db, workspace, record, None)
+        await reviewed_terms(db, workspace, None)
     except APIError as error:
         return error.message
     return None
@@ -929,7 +929,7 @@ async def changed_since_agreed(
     )
 
 
-async def reviewed_terms(writes, held, record, restatement: str | None):
+async def reviewed_terms(writes, held, restatement: str | None):
     """The one rule every path that publishes a revision follows: no open blocker of a review
     stands, and where the study ends at Data (``critic.ends_here``) an independent review is
     complete. Elsewhere the plan and the conclusion are reviewed, and a version nobody reviewed

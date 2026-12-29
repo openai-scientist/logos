@@ -23,6 +23,7 @@ from sqlalchemy import event, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import with_loader_criteria
 
+from management.audit.chain import canonical
 from management.audit.service import record_audit
 from management.core.responses import request_id_context
 from management.workspace.models import StudyRecord, Workspace
@@ -188,10 +189,6 @@ async def study_reads(app_state, workspace_id: UUID | None = None) -> AsyncItera
     has, its closing rollback would undo it)."""
     async with hub_of(app_state).lock_of(workspace_id), app_state.session_factory() as db:
         yield db
-
-
-def canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
 def _sha256(value: Any) -> str:

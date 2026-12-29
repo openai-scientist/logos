@@ -20,11 +20,6 @@ def lock_hash(protocol: Protocol) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def holds_sealed(protocol: Protocol) -> bool:
-    """Whether a locked version of this design holds the sealed rows."""
-    return protocol.level == "confirmation" and protocol.validation.sealed
-
-
 def differences(a: Protocol, b: Protocol) -> list[dict[str, Any]]:
     """The fields two designs differ in, in the order the comparison screen shows them: the
     researcher's decisions, the deviations, the matrix, the validation, the analysis, the limits."""

@@ -43,12 +43,10 @@ def _rounded(value: float) -> float:
 
 
 def _masks(table: Table) -> pd.DataFrame:
-    """The missing cells of the measured columns and of the outcomes, for the columns with at
-    least ``min_cell`` of them."""
-    a = table.args
-    names = [*table.numeric, *table.categorical, *a.outcomes]
-    masks = table.frame[names].isna()
-    return masks.loc[:, masks.sum() >= a.min_cell]
+    """The missing cells of the measured columns, for the columns with at least ``min_cell`` of
+    them."""
+    masks = table.frame[[*table.numeric, *table.categorical]].isna()
+    return masks.loc[:, masks.sum() >= table.args.min_cell]
 
 
 def co_missing(table: Table) -> list[Found]:
@@ -193,10 +191,10 @@ def little_mcar(table: Table) -> list[Found]:
     left = [c for c in usable[a.little_max_columns :] if frame[c].isna().any()]
     untested: list[Found] = [Skip(left, _TOO_MANY_COLUMNS)] if left else []
     if len(names) < 2:
-        measured = [*table.numeric, *table.categorical, *a.outcomes]
+        measured = [*table.numeric, *table.categorical]
         missing = [c for c in measured if frame[c].isna().any()]
         return [Skip(missing, _TOO_FEW_COLUMNS)] if missing else [Skip(names, _NO_PATTERNS)]
-    if blind := [c for c in [*table.categorical, *a.outcomes] if frame[c].isna().any()]:
+    if blind := [c for c in table.categorical if frame[c].isna().any()]:
         untested.append(Skip(blind, NOT_READ))
     if not frame[names].isna().to_numpy().any():
         return [Skip(names, _NO_PATTERNS), *untested]

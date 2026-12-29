@@ -6,7 +6,7 @@ version is a draft until it is published; a published version never changes (a c
 version) and may later be deprecated. A Workspace pins the version it first read.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -24,13 +24,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from management.core.clock import utcnow
 from management.db.base import Base
-
-SCOPES = ("platform", "project")
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 class Skill(Base):
@@ -57,7 +52,7 @@ class Skill(Base):
     created_by: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class SkillVersion(Base):
@@ -82,7 +77,7 @@ class SkillVersion(Base):
     created_by: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     # None with a publication time: published by the seed of the repository's Skills
     published_by: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
@@ -113,7 +108,7 @@ class WorkspaceSkillPin(Base):
     pinned_by: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
-    pinned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    pinned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class SkillVersionPhases(Base):

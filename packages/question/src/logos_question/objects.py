@@ -113,7 +113,7 @@ class TestPlan(BaseModel):
 
 class Question(Stored):
     """A question of the study: what it asks, why it matters, what answers it and how far its
-    answer may go. ``targets`` names the columns by role (``families.REQUIRED_ROLES``); a question
+    answer may go. ``targets`` names the columns by role; a question
     without data names none. ``ceiling`` is the one code computed, never one an agent sets."""
 
     text: str = Field(min_length=1)

@@ -28,7 +28,6 @@ NONE = "none"
 NO_CRITIC = "no_critic"
 NO_PLAN_CHECK = "no_plan_check"
 NO_SKILLS = "no_skills"
-TIERS = (NONE, NO_CRITIC, NO_PLAN_CHECK, NO_SKILLS)
 
 #: what the package says it lacks, by tier
 LIMITATIONS = {

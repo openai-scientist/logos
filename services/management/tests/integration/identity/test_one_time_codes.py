@@ -6,6 +6,7 @@ from sqlalchemy import select
 from management.identity.models import EmailOtp, User
 from management.identity.one_time_codes import OtpPurpose, check_code, issue_code
 from tests.helpers.harness import Harness
+from tests.helpers.identity import wrong
 
 START = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
 VERIFY = OtpPurpose.SIGN_IN
@@ -39,10 +40,6 @@ async def stored(harness: Harness, user: User, purpose=VERIFY) -> EmailOtp:
         return await db.scalar(
             select(EmailOtp).where(EmailOtp.user_id == user.id, EmailOtp.purpose == purpose)
         )
-
-
-def wrong(code: str) -> str:
-    return f"{(int(code) + 1) % 10**6:06d}"
 
 
 def minutes(count: float) -> datetime:

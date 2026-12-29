@@ -25,9 +25,6 @@ DECIMALS = 6
 
 class ScreeningArgs(BaseModel):
     numeric: list[str]  # columns the profile reads as numbers
-    outcomes: list[str] = []  # their values are read only by a check that declares it
-    # columns whose values hold several answers or free text: their values name no group of rows
-    not_groups: list[str] = []
     # columns someone stated group rows (units sharing a context): the only candidates of the
     # cluster check
     groupings: list[str] = []
@@ -35,11 +32,8 @@ class ScreeningArgs(BaseModel):
     max_levels: int = Field(ge=2)  # most levels of a column read as categories
     max_columns: int = Field(ge=2)  # most columns of a check whose cost grows with their square
     co_missing_jaccard: float = Field(gt=0, le=1)  # overlap of two missing masks that is reported
-    order_alpha: float = Field(0.01, gt=0, lt=1)  # level of the shuffle test of the column order
     mcar_alpha: float = Field(gt=0, lt=1)  # p-value of Little's test below which it is reported
     little_max_columns: int = Field(ge=2)  # most numeric columns of Little's test
-    bounds: dict[str, tuple[float, float]] = {}  # the bounds a file or the researcher states
-    ordinal_max_levels: int = Field(ge=2)  # most steps of a scale of whole numbers from 1
     zero_excess_min: float = Field(gt=0, le=1)  # zeros of a count above its fit that are reported
     zero_share_min: float = Field(gt=0, le=1)  # zeros of a column with decimals that are reported
     floor_ceiling_share: float = Field(gt=0, le=1)  # share at an end of a scale that is reported

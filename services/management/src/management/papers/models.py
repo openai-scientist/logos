@@ -1,6 +1,6 @@
 """Database models for indexed project papers."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -19,11 +19,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from management.core.clock import utcnow
 from management.db.base import Base
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 class PaperIndex(Base):
@@ -64,10 +61,10 @@ class PaperIndex(Base):
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_now, nullable=False
+        DateTime(timezone=True), default=utcnow, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_now, onupdate=_now, nullable=False
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
 
@@ -91,7 +88,7 @@ class PaperEvidence(Base):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     citation: Mapped[dict] = mapped_column(JSON, nullable=False)
     confirmed_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class PaperProfile(Base):
@@ -108,5 +105,5 @@ class PaperProfile(Base):
     prompt_version: Mapped[str] = mapped_column(String(32), nullable=False)
     edited_by: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_now, onupdate=_now
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )

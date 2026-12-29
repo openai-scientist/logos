@@ -6,7 +6,7 @@ Postgres); a correction is a new row. Every vote and receipt names the digest of
 version it was given on, so an approval can never move to another version.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -25,6 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from management.core.clock import utcnow
 from management.db.base import Base
 
 #: The six kinds of authority (one approval machine, the kind is an attribute).
@@ -53,10 +54,6 @@ RECEIPT_OUTCOMES = ("approved", "answered", "unknown")
 
 def _one_of(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 class ApprovalRequest(Base):
@@ -93,7 +90,7 @@ class ApprovalRequest(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=True, default=_now
+        DateTime(timezone=True), nullable=True, default=utcnow
     )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -116,7 +113,7 @@ class ApprovalVote(Base):
     outcome: Mapped[str] = mapped_column(String(20), nullable=False)
     reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=True, default=_now
+        DateTime(timezone=True), nullable=True, default=utcnow
     )
 
 
@@ -142,7 +139,7 @@ class ApprovalPolicy(Base):
     policy_version: Mapped[str] = mapped_column(String(40), nullable=False)
     rules: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=True, default=_now
+        DateTime(timezone=True), nullable=True, default=utcnow
     )
 
 
@@ -182,7 +179,7 @@ class AuthorityReceipt(Base):
     #: sha256 of the receipt's own fields, so a copy can be checked against it.
     receipt_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=True, default=_now
+        DateTime(timezone=True), nullable=True, default=utcnow
     )
 
 

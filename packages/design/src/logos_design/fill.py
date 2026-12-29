@@ -658,7 +658,7 @@ def _deviate(
                 )
             )
             continue
-        refused = s.deviation_problem(dev.field, dev.value, scheme=str(raw["validation"]["scheme"]))
+        refused = s.deviation_problem(dev.field, dev.value)
         confirming = raw["validation"]["sealed"] or raw["validation"]["blind"]
         screens = dev.field == "validation.screening" and dev.value != "none"
         if refused is None and screens and confirming:
@@ -1113,7 +1113,7 @@ def fill(
             question, data, decisions, matrix, validation, level, s, adjust_for
         ),
         variables=parts.variables(
-            question, data, decisions, features, adjust_for, derived, validation, left_out,
+            data, decisions, features, adjust_for, derived, validation, left_out,
             beside,
         ),
         strategy=parts.strategy(data, decisions, ceil, level, validation, used),

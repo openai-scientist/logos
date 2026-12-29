@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import unicodedata
-from typing import Annotated, Any
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.record import StudyRecord
 from logos_question import cards, independent, rules
 from logos_question.data_view import DataView, evidence_ids, package_ids
+from logos_question.evidence_comparison import Identifier, Text
 from logos_question.objects import (
     Decision,
     EvidenceFinding,
@@ -18,9 +19,6 @@ from logos_question.objects import (
     Question,
     SourceCard,
 )
-
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
-Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
 class CandidateColumnRole(BaseModel):

@@ -1,7 +1,5 @@
 """What ``question_settle`` records: whose call it was, and on what it rests."""
 
-from types import SimpleNamespace
-
 import pytest
 from logos_data.record import MemoryRecord
 from logos_question.objects import Decision
@@ -15,7 +13,7 @@ AGENT, PERSON = "agent:assistant", "person:1"
 def settle(record, words=None, **fields):
     item = Settled(because="the columns look so", **fields)
     said = (words, {"subject": ""}) if words else None
-    return _settled(record, SimpleNamespace(columns=set()), item, said, AGENT, PERSON)
+    return _settled(record, item, said, AGENT, PERSON)
 
 
 def test_an_assumption_after_i_do_not_know_is_the_assistants_and_unconfirmed():

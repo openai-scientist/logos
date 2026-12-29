@@ -6,10 +6,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import httpx
-import pytest
 from sqlalchemy import select, update
 
-from management.configuration.agent_models import seed_profiles
 from management.datasets.models import DatasetClassification
 from management.research.models import ModelLease
 from management.workspace import objects
@@ -26,17 +24,6 @@ from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import study, workspace
 
 GATEWAY = "/api/v1/model-gateway"
-
-
-@pytest.fixture
-async def agent_env(harness: Harness, monkeypatch):
-    monkeypatch.setenv("LOGOS_AGENT_BASE_URL", "https://agent.test/v1")
-    monkeypatch.setenv("LOGOS_AGENT_API_KEY", "agent-test-secret")
-    monkeypatch.setenv("LOGOS_AGENT_MODEL", "agent-model")
-    for name in ("LOGOS_AGENT_API", "LOGOS_AGENT_REASONING_EFFORT", "LOGOS_AGENT_CRITIC_MODEL"):
-        monkeypatch.delenv(name, raising=False)
-    # the environment of a first start fills the Platform's model profiles
-    await seed_profiles(harness.factory, harness.app.state.secret_box)
 
 
 def provider_into(harness: Harness, seen: list) -> None:

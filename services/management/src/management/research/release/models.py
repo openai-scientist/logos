@@ -7,7 +7,7 @@ its `data_release` approval is approved. A share grant gives one signed-in perso
 members until it expires or is revoked; every download checks it again.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,11 +15,8 @@ from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, event
 from sqlalchemy import Uuid as SAUuid
 from sqlalchemy.orm import Mapped, mapped_column
 
+from management.core.clock import utcnow
 from management.db.base import Base
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 class ReleaseManifest(Base):
@@ -37,7 +34,7 @@ class ReleaseManifest(Base):
     digest: Mapped[str] = mapped_column(String(64), nullable=False)
     created_by_user_id: Mapped[UUID] = mapped_column(SAUuid(as_uuid=True), nullable=False)
     approval_request_id: Mapped[UUID] = mapped_column(SAUuid(as_uuid=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ShareGrant(Base):
@@ -56,7 +53,7 @@ class ShareGrant(Base):
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_by_user_id: Mapped[UUID] = mapped_column(SAUuid(as_uuid=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_by_user_id: Mapped[UUID | None] = mapped_column(SAUuid(as_uuid=True))
     downloads: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

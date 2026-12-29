@@ -1,7 +1,11 @@
-"""Stored times as UTC."""
+"""Times as UTC: now, and as stored."""
 
 from datetime import UTC, datetime
 from typing import overload
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
 
 
 @overload

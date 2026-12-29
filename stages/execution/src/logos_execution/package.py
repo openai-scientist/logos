@@ -189,12 +189,3 @@ def assemble(
         f"{digest}  {name}\n" for name, (digest, _) in sorted(listed.items())
     ).encode("utf-8")
     return body
-
-
-def stopped_at(products: list[Product]) -> Stage | None:
-    """The last stage that handed something on, when the project stopped before Execution: the
-    package of a project that stopped early holds what it made, and says where it stopped."""
-    made = {p.stage for p in products}
-    if "execution" in made:
-        return None
-    return next((s for s in reversed(STAGES) if s in made), None)

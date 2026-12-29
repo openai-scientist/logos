@@ -125,13 +125,6 @@ def _basis(key: str, field: str | None = None, **where: Any) -> dict[str, Any]:
     return {"analysis": key, "where": where, **({"field": field} if field else {})}
 
 
-def _listed(texts: list[str], shown: int = 3, sep: str = "; ") -> str:
-    """Some texts in full, and how many more there are."""
-    texts = [str(t) for t in texts]
-    more = len(texts) - shown
-    return sep.join(texts[:shown]) + (f"{sep}and {more} more" if more > 0 else "")
-
-
 def _level(level: str | None) -> str:
     return NO_LEVEL if level in (None, NO_LEVEL) else f"level: {level}"
 

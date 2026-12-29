@@ -11,7 +11,6 @@ from .case import (
     ResearchCase,
 )
 from .imports import IMPORT_HOSTS
-from .jobs import DiagnosticResult, Estimate
 from .runs import ModelConfig
 
 __all__ = [
@@ -25,8 +24,6 @@ __all__ = [
     "Reference",
     "ResearchCase",
     "ModelConfig",
-    "DiagnosticResult",
-    "Estimate",
     "IMPORT_HOSTS",
     "ContractModel",
 ]

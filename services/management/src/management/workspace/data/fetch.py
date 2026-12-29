@@ -17,7 +17,6 @@ import hashlib
 import io
 import json
 import zipfile
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -70,7 +69,6 @@ class Candidate:
     license: str | None
     target: str | None = None
     url: str | None = None  # where its data is downloaded from
-    description_url: str | None = None
     column_types: dict[str, int] = field(default_factory=dict)
 
     @property
@@ -231,7 +229,6 @@ def openml_described(dataset_id: str) -> tuple[Candidate, str]:
         license=d.licence,
         target=d.default_target_attribute,
         url=OPENML_CSV.format(file_id=d.file_id),
-        description_url=f"https://www.openml.org/api/v1/json/data/{d.dataset_id}",
     )
     parts = [
         f"{label}: {text}"
@@ -306,9 +303,3 @@ async def description_page(fetcher: Fetcher, candidate: Candidate) -> Fetched | 
         return await fetcher.get(UCI_PAGE.format(id=candidate.id))
     except (FetchRefused, httpx.HTTPError):
         return None
-
-
-def ambiguous(candidates: Iterable[Candidate], chosen: Candidate) -> bool:
-    """Whether the search found more than one dataset of the chosen one's name."""
-    same = [c for c in candidates if c.name.casefold() == chosen.name.casefold()]
-    return len(same) > 1

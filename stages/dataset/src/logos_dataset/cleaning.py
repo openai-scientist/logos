@@ -558,14 +558,6 @@ class Cleaning:
         """The runs of code and the looks at the outcome the record holds so far."""
         return {"runs": self.record.count(Run), "looks": self.record.count(Look)}
 
-    def add_evidence(self, code: str, result: dict[str, Any], author: str) -> Evidence:
-        """Record what a computation returned (numbers, never rows)."""
-        if not code.strip():
-            raise CleaningError("evidence needs the code that computed it")
-        return self._append(  # type: ignore[return-value]
-            Evidence(code=code, result=result, author=author, based_on=[self.version.id])
-        )
-
     def reject_finding(
         self,
         finding_id: str,

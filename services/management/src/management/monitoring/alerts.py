@@ -1,4 +1,3 @@
-import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, text
@@ -16,7 +15,6 @@ from management.monitoring.queries import (
 from management.monitoring.stream import MonitoringHub, monitoring_changed
 from management.monitoring.webhook import AlertWebhook
 
-logger = logging.getLogger("management.monitoring.alerts")
 ALERT_EVALUATOR_LOCK_ID = 7_481_026_232
 ALERT_CODE = "API_ERROR_RATE_HIGH"
 

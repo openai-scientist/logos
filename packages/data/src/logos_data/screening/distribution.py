@@ -2,8 +2,8 @@
 at an end of the scale, numbers rounded by hand, a rare class, levels with few rows.
 
 A shape says how the numbers lie, never what they mean. A count starts at 0 or 1 in whole numbers;
-a bounded column is a share, a percent with decimals, a scale of whole numbers from 1 with every
-step used, or a column whose bounds the caller declared."""
+a bounded column is a share, a percent with decimals, or a scale of whole numbers from 1 with
+every step used."""
 
 from __future__ import annotations
 
@@ -14,12 +14,10 @@ import pandas as pd
 from scipy.optimize import minimize
 from scipy.stats import nbinom
 
-from logos_data.screening.model import DECIMALS, Found, Hit, Table, shown_share
+from logos_data.screening.model import Found, Hit, Table, shown_share
 
 _START_SIZES = (1.0, 30.0)  # starting dispersions of the fit; the better fit of the two is kept
 _LOG_SIZE = (-5.0, 12.0)  # bounds of the log dispersion: e**12 is a Poisson for any table
-def _rounded(value: float) -> float:
-    return round(float(value), DECIMALS)
 
 
 def _filled(table: Table, column: str) -> np.ndarray:
@@ -69,7 +67,7 @@ def _zero_truncated_zero_share(level_bytes: bytes, size_bytes: bytes) -> float:
 
 def _zero_inflated(values: np.ndarray, column: str, table: Table) -> bool:
     a = table.args
-    if column in a.bounds or len(np.unique(values)) < 3:
+    if len(np.unique(values)) < 3:
         return False
     zeros = int((values == 0).sum())
     if zeros < a.min_cell or values.min() < 0:
@@ -100,39 +98,31 @@ def zero_inflation(table: Table) -> list[Found]:
 
 def floor_ceiling(table: Table) -> list[Found]:
     """Each end of a column with at least ``floor_ceiling_min_levels`` distinct values that at least
-    ``floor_ceiling_share`` of its rows hold: the declared bound or the observed end. The share is
-    a rule of thumb for the lowest or highest possible score of a questionnaire (Terwee et al.
-    2007, J Clin Epidemiol, after McHorney and Tarlov 1995); an observed end only stands in for
-    that score. An end is also reported when the data itself shows a pile there: more than one
-    row holds it and it holds more rows than any other value of the column (a value capped at a
-    limit, such as a top-coded price, piles there whatever its share). A zero already reported as
-    zero inflation is not reported again.
-
-    An outcome with more than two distinct values is reported at each end it holds and at a zero
-    inside its range whatever its share and number of levels: a few rows at an end of the outcome
-    change what it can show. The end must be a pile: a declared bound, or an observed end that
-    more than one row holds, because the one row at the lowest value of a continuous column is
-    no floor. A column of two values or fewer is never read: it is two groups."""
+    ``floor_ceiling_share`` of its rows hold. The share is a rule of thumb for the lowest or
+    highest possible score of a questionnaire (Terwee et al. 2007, J Clin Epidemiol, after
+    McHorney and Tarlov 1995); an observed end only stands in for that score. An end is also
+    reported when the data itself shows a pile there: more than one row holds it and it holds more
+    rows than any other value of the column (a value capped at a limit, such as a top-coded price,
+    piles there whatever its share). A zero already reported as zero inflation is not reported
+    again."""
     a = table.args
     found: list[Found] = []
     for column in table.numeric:
         values = _filled(table, column)
-        outcome = column in a.outcomes
         distinct, counts = np.unique(values, return_counts=True)
         levels = len(distinct)
         # the most rows one value holds, and whether a single value holds them
         top = int(counts.max()) if levels else 0
         alone = levels > 0 and int((counts == top).sum()) == 1
-        if levels <= 2 or (not outcome and levels < a.floor_ceiling_min_levels):
-            continue  # two values are two groups: a share at an end says nothing of a scale
-        low, high = a.bounds.get(column, (float(values.min()), float(values.max())))
+        if levels < a.floor_ceiling_min_levels:
+            continue
+        low, high = float(values.min()), float(values.max())
         for name, end in (("floor_share", low), ("ceiling_share", high)):
             if name == "floor_share" and end == 0 and _zero_inflated(values, column, table):
                 continue
             at = int((values == end).sum())
-            piled = at > 1 or (at > 0 and column in a.bounds)
             mode = at > 1 and at == top and alone  # the end is the column's one most common value
-            if at / len(values) >= a.floor_ceiling_share or mode or (outcome and piled):
+            if at / len(values) >= a.floor_ceiling_share or mode:
                 counts = {"n_rows": len(values), "n_at_end": at}
                 found.append(
                     Hit(
@@ -141,11 +131,6 @@ def floor_ceiling(table: Table) -> list[Found]:
                         {"name": name, "value": shown_share(at, len(values), a.min_cell)},
                     )
                 )
-        zeros = int((values == 0).sum())
-        if outcome and zeros > 0 and low < 0 < high:
-            counts = {"n_rows": len(values), "n_zero": zeros}
-            share = shown_share(zeros, len(values), a.min_cell)
-            found.append(Hit([column], counts, {"name": "zero_share", "value": share}))
     return found
 
 

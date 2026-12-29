@@ -139,15 +139,13 @@ async def clear_code(db: AsyncSession, user: User, purpose: OtpPurpose) -> None:
     )
 
 
-async def issue_sign_in(
-    db: AsyncSession, settings: Settings, user: User, *, now: datetime | None = None
-) -> tuple[str, str] | None:
+async def issue_sign_in(db: AsyncSession, settings: Settings, user: User) -> tuple[str, str] | None:
     """Store a new sign-in code and link token together and return both, or None.
 
     They count as one send and expire together. None, under the same rules as `issue_code`,
     leaves the earlier code and link working.
     """
-    code = await issue_code(db, settings, user, OtpPurpose.SIGN_IN, now=now)
+    code = await issue_code(db, settings, user, OtpPurpose.SIGN_IN)
     if code is None:
         return None
     row = await _locked_row(db, user, OtpPurpose.SIGN_IN)
@@ -157,35 +155,29 @@ async def issue_sign_in(
     return code, token
 
 
-async def sign_in_link_owner(
-    db: AsyncSession, token: str, *, now: datetime | None = None
-) -> UUID | None:
+async def sign_in_link_owner(db: AsyncSession, token: str) -> UUID | None:
     """The user a sign-in link belongs to while it still works. Reads without locking."""
-    now = now or datetime.now(UTC)
     row = await db.scalar(
         select(EmailOtp).where(
             EmailOtp.link_token_digest == token_digest(token),
             EmailOtp.purpose == OtpPurpose.SIGN_IN,
         )
     )
-    if row is None or as_utc(row.expires_at) <= now:
+    if row is None or as_utc(row.expires_at) <= datetime.now(UTC):
         return None
     return row.user_id
 
 
-async def consume_sign_in_link(
-    db: AsyncSession, user: User, token: str, *, now: datetime | None = None
-) -> bool:
+async def consume_sign_in_link(db: AsyncSession, user: User, token: str) -> bool:
     """True once for a live link of this user; the code sent with it stops working too.
 
     The caller holds the user lock, so a new code issued meanwhile is seen here.
     """
-    now = now or datetime.now(UTC)
     row = await _locked_row(db, user, OtpPurpose.SIGN_IN)
     if (
         row is None
         or row.link_token_digest is None
-        or as_utc(row.expires_at) <= now
+        or as_utc(row.expires_at) <= datetime.now(UTC)
         or not hmac.compare_digest(row.link_token_digest, token_digest(token))
     ):
         return False

@@ -670,7 +670,7 @@ def data_toolkit(context) -> list[ToolSpec]:
             return True
         return bool(await run(lambda r: any(of_theirs(r, i) for i in given.get("approve") or [])))
 
-    async def card_of(one: str, item: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    async def card_of(item: dict[str, Any]) -> tuple[dict[str, Any], str]:
         """One change on the card: what it does, as a question where the owner of the data knows
         the answer, two cells before and after, and how much it changes; and the same in a line."""
         columns = ", ".join(item.get("columns") or [])
@@ -700,7 +700,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         held = await proposals()
         cards, lines = {}, []
         for one in dict.fromkeys([*(approve or []), *(reject or [])]):
-            cards[one], line = await card_of(one, held[core_id(one)])
+            cards[one], line = await card_of(held[core_id(one)])
             lines.append(line)
         agreeing = (
             "Your uploaded file stays as it is. The next version of the table has these changes, "

@@ -313,7 +313,6 @@ def _population(data: DataFacts, d: Decisions, level: str) -> str:
 
 
 def variables(
-    question: QuestionFacts,
     data: DataFacts,
     d: Decisions,
     features: list[str],

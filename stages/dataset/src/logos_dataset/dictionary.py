@@ -49,6 +49,7 @@ from logos_data.reads import confirmed_roles, date_orders_of, roles_of  # noqa: 
 from logos_data.reads import latest_meanings as _latest
 from logos_data.record import StudyRecord
 from logos_dataset.cleaning import Cleaning, CleaningError
+from logos_dataset.findings import CODE_KINDS
 from logos_dataset.numbers import unknown, warn
 from logos_dataset.quotes import quoted
 
@@ -76,7 +77,6 @@ def text_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-SUFFIXES = (".txt", ".md", ".markdown", ".html", ".htm", ".pdf")
 #: Tags that do not break a line of an HTML page.
 _INLINE = frozenset(
     [
@@ -259,11 +259,6 @@ def meanings(cleaning: Cleaning) -> list[ColumnMeaning]:
     latest = _latest(cleaning.record, cleaning.version.id)
     order = [str(c) for c in cleaning.frame.columns]
     return [latest[c] for c in order if c in latest]
-
-
-def role_meanings(record: StudyRecord, version_id: str) -> dict[str, ColumnMeaning]:
-    """The latest meaning of each column of the data version, by column."""
-    return _latest(record, version_id)
 
 
 def confirm_role(
@@ -468,9 +463,6 @@ def search_document(
 
 # ---- what a document says --------------------------------------------------------------------
 
-#: The finding kinds that ask what a value of a column stands for.
-CODE_FINDINGS = ("end_code", "missing_word")
-
 
 def extracts(record: StudyRecord) -> list[DocumentExtract]:
     return list(record.items(DocumentExtract))  # type: ignore[arg-type]
@@ -478,7 +470,7 @@ def extracts(record: StudyRecord) -> list[DocumentExtract]:
 
 def explains(extract: DocumentExtract, finding: Finding) -> bool:
     """Whether a ``code`` entry is about the value of this finding."""
-    if extract.kind != "code" or finding.kind not in CODE_FINDINGS:
+    if extract.kind != "code" or finding.kind not in CODE_KINDS:
         return False
     if not set(finding.columns) & set(extract.columns):
         return False

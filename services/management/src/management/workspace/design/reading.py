@@ -113,7 +113,7 @@ async def gathered(
     async with study_reads(app_state, workspace.id) as db:
         for design in service.live(await service.designs_of(db, workspace.id)):
             try:
-                views.append(await _view(db, workspace, design, actor.user_id))
+                views.append(await _view(db, workspace, design))
             except APIError as error:
                 # a design the platform cannot fill is shown as it stands, with why
                 views.append({"id": design.object_id, "title": design.title,

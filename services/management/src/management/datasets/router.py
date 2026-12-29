@@ -978,7 +978,7 @@ async def add_package_version(
         progress = registry_of(request.app.state).get(progress_id, project_id, principal.user.id)
         progress.claim([file.filename or "" for file in files])
     try:
-        version, resources, suggestion, combine_summary = await upload_package(
+        version, resources = await upload_package(
             db,
             store,
             project_id,
@@ -1000,8 +1000,8 @@ async def add_package_version(
             "descriptor": version.descriptor,
             "package_sha256": version.package_sha256,
             "resources": [resource_item(resource) for resource in resources],
-            "combine": combine_summary,
-            "relations": suggestion,
+            "combine": version.combine_summary,
+            "relations": None,
         },
         "Dataset package uploaded",
     )

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import re
 import xml.etree.ElementTree as ET  # noqa: S405 - responses come from the arXiv API
 from datetime import datetime
@@ -18,8 +17,6 @@ from logos_question.literature.providers.http import (
     Sleep,
     request_with_retry,
 )
-
-logger = logging.getLogger(__name__)
 
 BASE_URL = "https://export.arxiv.org/api/query"
 MAX_RESULTS = 300

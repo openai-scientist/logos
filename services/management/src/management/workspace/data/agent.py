@@ -64,21 +64,7 @@ from management.datasets.service import receive_csv
 from management.identity.models import User
 from management.workspace import answer_check, objects, report
 from management.workspace import ask as ask_flow
-from management.workspace.ask import (  # noqa: F401 - names other modules read here
-    ASK,
-    CLAIM_LOWERED,
-    CLARIFIED,
-    DEFERRED,
-    METHOD_CHOSEN,
-    RESOLVED,
-    Answered,
-    Asked,
-    AskPlan,
-    answered,
-    blocked_of,
-    open_questions,
-    waits,
-)
+from management.workspace.ask import CLAIM_LOWERED, Asked, AskPlan, answered, waits
 from management.workspace.data import critic, fetch, service
 from management.workspace.data.brief import brief
 from management.workspace.data.cite import (

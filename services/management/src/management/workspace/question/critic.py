@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
@@ -86,8 +85,6 @@ from management.workspace.turns import (
     budget_of,
     read_input_tool,
 )
-
-logger = logging.getLogger(__name__)
 
 #: How many papers a search of the reviewer shows with their abstracts.
 SHOWN = 25

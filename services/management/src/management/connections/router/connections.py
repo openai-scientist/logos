@@ -1,4 +1,3 @@
-import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID, uuid4
@@ -91,9 +90,6 @@ from management.identity.google_oauth import GoogleOAuthError
 from management.infra.secret_box import SecretBox, get_secret_box
 
 router = APIRouter(prefix="/projects/{project_id}/connections", tags=["data connections"])
-
-
-logger = logging.getLogger("management.connectors")
 
 
 MAX_TABLES = 500

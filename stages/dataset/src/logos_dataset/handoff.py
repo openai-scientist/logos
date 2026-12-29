@@ -78,7 +78,6 @@ from logos_dataset.decisions import decisions, same_code, still_present
 from logos_dataset.dictionary import (
     confirmed_roles,
     one_row_per_case,
-    role_meanings,
     roles_of,
     unit_unknown,
 )
@@ -491,12 +490,6 @@ def schema_errors(document: dict[str, Any]) -> list[str]:
 # ---- the record ---------------------------------------------------------------------------------
 
 
-def _mine(cleaning: Cleaning, kind: type) -> list[Any]:
-    """The items of ``kind`` that rest on the data version (directly, or on its clean versions)."""
-    own = {cleaning.version.id, *(v.id for v in cleaning.versions())}
-    return [x for x in cleaning.record.items(kind) if own & set(x.based_on)]
-
-
 def answers(cleaning: Cleaning) -> dict[str, Statement]:
     """What is known of when each column was measured, whoever said it and in which Workspace."""
     return {c: s for c, s in timing(known_of(cleaning.record)).items()
@@ -867,7 +860,7 @@ def errors_left(
         {
             "id": f"{ERROR_LEFT}-{_first(f, every)}",
             "kind": ERROR_LEFT,
-            "text": f"judged an error and {_still(cleaning, f, held)} in "
+            "text": f"judged an error and {_still(f, held)} in "
             f"{names(f.columns) or 'the table'}: "
             + explained(f).see,
             "columns": list(f.columns),
@@ -877,7 +870,7 @@ def errors_left(
     ]
 
 
-def _still(cleaning: Cleaning, f: Finding, held: dict[str, Any]) -> str:
+def _still(f: Finding, held: dict[str, Any]) -> str:
     """How much of an error the recipe left, where its condition was counted again."""
     after = (held.get("rechecked") or {}).get(f.id)
     before = f.kind == "unit_scale" and f.counts.get("n_scaled")
@@ -1063,7 +1056,7 @@ def _described(cleaning: Cleaning, verified: dict[str, Any]) -> list[dict[str, A
         },
     ]
     weights = [
-        c for c, m in role_meanings(cleaning.record, version_id).items() if m.role == "weight"
+        c for c, m in latest_meanings(cleaning.record, version_id).items() if m.role == "weight"
     ]
     if weights:
         ran = any(f.check == "weights" and f.kind != "skipped" for f in cleaning.findings())
@@ -1383,7 +1376,7 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
     if any(_order_settled(c) for c in out):
         out = [c for c in out if c["kind"] != "keep_row_order" or c["columns"] or c["value"]]
     given_kinds = {(c["kind"], tuple(c["columns"])) for c in out}
-    meant = role_meanings(cleaning.record, cleaning.version.id)
+    meant = latest_meanings(cleaning.record, cleaning.version.id)
     for kind, columns, value, based_on in _from_roles(cleaning):
         if (kind, tuple(columns)) in given_kinds:
             continue
@@ -1422,7 +1415,7 @@ def _from_roles(cleaning: Cleaning) -> list[tuple[str, list[str], Any, list[str]
     """The constraints the roles of the columns hand on: (kind, columns, value, based on)."""
     meant = {
         c: m
-        for c, m in role_meanings(cleaning.record, cleaning.version.id).items()
+        for c, m in latest_meanings(cleaning.record, cleaning.version.id).items()
         if c not in cleaning.protected and c in cleaning.frame.columns
     }
     order = [str(c) for c in cleaning.frame.columns]
