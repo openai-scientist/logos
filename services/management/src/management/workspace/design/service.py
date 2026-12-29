@@ -23,8 +23,9 @@ from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
 from logos_data.review import PERSON, Point, as_it_stands
+from logos_data.statements import SETTLED, before_outcome, timing
 from logos_dataset.steps import CODE
-from logos_design import Decisions, Deviation, fill, reviewed
+from logos_design import Decisions, Deviation, fill, inputs, reviewed
 from logos_design import check as dry_check
 from logos_design import critique as review
 from logos_design.fill import Aggregates, Filled, weigh
@@ -36,6 +37,7 @@ from logos_design.model import (
     Protocol,
     QuestionFacts,
 )
+from logos_design.own import estimators
 from logos_design.problems import DesignError, Problem
 from logos_design.runfn import source as platform_source
 from sqlalchemy import select
@@ -46,6 +48,7 @@ from management.core.roles import ProjectRole
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.opened import outcome_read
 from management.workspace.record import Actor, append_record
+from management.workspace.statements import known
 
 KIND = "design.protocol"
 EVENTS = (
@@ -321,7 +324,7 @@ def _asked_anew(design: Design, body: dict[str, Any]) -> None:
     design.accepted, design.alone, design.whys = [], [], {}
     design.given = list(Decisions.model_fields)
     design.level_asked, design.level_by = body["level_asked"], "platform"
-    design.size_doubt, design.size_left = None, False
+    design.size_doubt, design.size_left, design.aggregates = None, False, {}
     design.deviations, design.statement = [], None
     design.run_source, design.run_by = None, "platform"
 
@@ -397,6 +400,9 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
                 design.kept.pop("data", None)
                 if "question" in body:
                     _asked_anew(design, body)
+                elif "input" in body:
+                    design.input = body["input"]
+                    design.question = inputs.in_unit_of(design.question, body["input"])
                 if UNIT_DOUBT in (body.get("outcome_change") or ""):
                     design.size_doubt = body["outcome_change"]
             elif row.kind == "design.run_function":
@@ -513,16 +519,26 @@ async def design_of(
 
 
 async def with_exposure(db: AsyncSession, workspace_id: UUID, designs: list[Design]) -> None:
-    """Read again what the project asks of a lock and what else in it saw or holds the sealed rows
-    of ``designs``, so that every reader fills the same plan (``filled``)."""
+    """Read again what the project asks of a lock, what else in it saw or holds the sealed rows
+    of ``designs`` and which columns it says come after the outcome, so that every reader fills
+    the same plan (``filled``)."""
     from management.projects.settings_service import effective_section
-    from management.workspace.design.facts import with_current_exposure
+    from management.workspace.design.facts import _inherited, with_current_exposure
     from management.workspace.opened import reads_of
 
     project_id = await db.scalar(select(Workspace.project_id).where(Workspace.id == workspace_id))
     review_first = (await effective_section(db, project_id, "review"))["before_lock"]
+    late = {c for c, said in timing(await known(db, project_id)).items()
+            if said.status in SETTLED and before_outcome(said.value) is False}  # fmt: skip
     for design in designs:
         design.review_first = review_first
+        if late and not design.locked:
+            held_back = _inherited([c.name for c in design.data.columns], late)
+            design.data = design.data.model_copy(update={"columns": [
+                c.model_copy(update={"measured_after_outcome": True})
+                if c.name in held_back and c.name != design.data.outcome else c
+                for c in design.data.columns
+            ]})  # fmt: skip
         if design.data.sealed is None:
             outcome = (design.decisions and design.decisions.outcome) or design.data.outcome
             design.outcome_read = await outcome_read(
@@ -841,6 +857,15 @@ def lock_stops(design: Design, protocol: Protocol) -> list[Problem]:
     """What the project refuses to lock ``protocol`` for as things stand now: read into the
     problems of the draft (``filled``), and again of the submitted version when it is approved."""
     out = []
+    freed = design.data.leaking() - protocol.data.leaking()  # said since the plan was submitted
+    chosen = [*protocol.features, *protocol.decisions.exposed, *protocol.adjust_for,
+              *(c for own in estimators(protocol.decisions) for c in own.columns)]  # fmt: skip
+    if late := [c for c in dict.fromkeys(chosen) if c in freed]:
+        out.append(Problem(
+            code="COLUMN_LATE", field="data",
+            message=f"The project says now that {', '.join(late)} came after the outcome: return "
+            "the plan and take it out, or correct what was said of it.",
+        ))  # fmt: skip
     sealed = protocol.data.sealed
     confirms = protocol.level == "confirmation"
     if confirms and sealed is not None and not sealed.spent and design.data.sealed is not None:

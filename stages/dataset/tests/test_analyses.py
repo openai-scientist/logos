@@ -99,6 +99,55 @@ def test_the_groups_and_what_is_hidden_add_up_to_every_row():
     assert sum(sizes) == N
 
 
+def test_a_word_among_the_numbers_of_an_outcome_makes_no_classes_of_it():
+    """1228-185303-f408: "?" in 40 of 1,994 rows, and each number was read as a class of its own:
+    the overview took 21 minutes and the study ended with no answer."""
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(rng.normal(size=(600, 6)), columns=list("abcdef"))
+    y = (frame.a + frame.b + rng.normal(size=600)).round(2)
+    text = y.astype(str).where(np.arange(600) % 50 != 0, "?").rename("y")
+    table = analyses.table_of(frame, frame, 5)
+    made = analyses.beside(table, text, None, np.ones(600, bool), "all", {}, False)
+    assert {a["outcome_kind"] for a in made} == {"number"}
+    (groups,) = [a for a in made if a["key"] == "outcome_subgroups"]
+    assert groups["n"] == 588 and groups["differ"] > len(groups["rows"]) == 50
+    assert all(a["notes"][-1].startswith("12 rows hold a word") for a in made)
+    # what the rows kept aside hold does not say how the others are read
+    codes, rows = text.where(np.arange(600) < 300, None), np.arange(600) >= 300
+    codes[rows] = [f"c{i % 4}" if i % 10 else str(i) for i in range(300)]
+    made = analyses.beside(table, codes, None, rows, "exploration", {}, False)
+    assert {(a["outcome_kind"], a["n"]) for a in made} == {("classes", 300)}
+
+
+@pytest.mark.parametrize("cells, kind, n", [
+    (pd.date_range("2020-01-01", periods=600), None, 600),
+    (["V27", "E11", "I10"] * 180 + ["250", "401", "414"] * 20, "classes", 600),
+    ([str(i % 50) for i in range(598)] + ["inf", "?"], "number", 598),
+])  # fmt: skip
+def test_only_an_outcome_of_numbers_is_read_as_numbers(cells, kind, n):
+    """Dates became seconds, and codes that look like numbers left the other rows out unsaid."""
+    frame = pd.DataFrame(np.random.default_rng(0).normal(size=(600, 3)), columns=list("abc"))
+    y, table = pd.Series(cells, name="y"), analyses.table_of(frame, frame, 5)
+    made = analyses.beside(table, y, None, np.ones(600, bool), "all", {}, False)
+    assert {a["outcome_kind"] for a in made} == {kind or "date"}
+    assert {a["n"] for a in made} == {n} and not any("failed" in a for a in made)
+
+
+def test_an_outcome_of_many_classes_is_read_on_the_commonest_and_says_so():
+    """Each class costs a search of its own: 89 of them took more than ten minutes."""
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(rng.normal(size=(1200, 3)), columns=list("abc"))
+    y = pd.Series([f"c{i % 60}" for i in range(1200)], name="y")
+    table = analyses.table_of(frame, frame, 5)
+    made = {
+        a["key"]: a for a in analyses.beside(table, y, None, np.ones(1200, bool), "all", {}, False)
+    }
+    assert len(made["outcome_shape"]["rows"]) == 60
+    crossed = made["outcome_two_columns"]
+    assert len({r["class"] for r in crossed["rows"]}) == 30
+    assert "30 commonest of the 60" in crossed["notes"][-1]
+
+
 def test_noise_is_neither_strong_nor_reversing_and_a_planted_turn_is():
     rng = _rng()
     n = 4000

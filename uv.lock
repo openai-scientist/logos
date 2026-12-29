@@ -1653,6 +1653,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
+    { name = "statsmodels" },
 ]
 
 [package.metadata]
@@ -1696,6 +1697,7 @@ dev = [
     { name = "pytest", specifier = ">=8,<9" },
     { name = "pytest-asyncio", specifier = ">=0.24,<2" },
     { name = "ruff", specifier = ">=0.8,<1" },
+    { name = "statsmodels", specifier = ">=0.14" },
 ]
 
 [[package]]

@@ -337,7 +337,7 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
     kinds = {v.id: v.kind for v in variants(p)}
     assert kinds["unseen_seeds_recheck"] == "run" and kinds["no_tuning"] == "same"
     readings = read_family(members)
-    main = {r.key.rsplit("/", 1)[1]: r.decision.conclusion for r in readings
+    main = {r.key.rsplit("/", 1)[1]: r.decision for r in readings
             if r.design == "D-H1" and r.part == "sealed"}  # fmt: skip
     recheck = next(v for v in variants(p) if v.id == "unseen_seeds_recheck")
     plan = plan_of(p, recheck, run_plan(p, "sealed", train_rows=DEV))
@@ -349,7 +349,7 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
 
     def rechecks(got):
         found = read_forks(p, design="D-H1", member="H1", part="sealed", main=sealed.result,
-                           main_conclusions=main, runs={"unseen_seeds_recheck": got},
+                           main_decisions=main, runs={"unseen_seeds_recheck": got},
                            alpha=0.05)  # fmt: skip
         return [f for f in found if f.fork == "unseen_seeds_recheck" and f.key]
 
@@ -377,7 +377,7 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
         id="bayesian_correlated_t", name="bayesian correlated t", change="Benavoli et al.",
         why="Beside the main analysis.", source="standard")]})  # fmt: skip
     bayes = read_forks(with_bayes, design="D-H1", member="H1", part="development",
-                       main=dev.result, main_conclusions={}, runs={}, alpha=0.05)  # fmt: skip
+                       main=dev.result, main_decisions={}, runs={}, alpha=0.05)  # fmt: skip
     posterior = next(f for f in bayes if f.fork == "bayesian_correlated_t" and f.key)
     assert abs(sum(posterior.posterior.values()) - 1) < 1e-9
     same = next(f for f in bayes if f.fork == "no_tuning")

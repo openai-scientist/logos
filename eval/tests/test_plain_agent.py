@@ -452,6 +452,23 @@ def test_a_paired_run_reads_the_very_rows_logos_sealed_and_is_scored_on_them(des
     assert key.body["spec"]["seal"]["method"] == "tail_by_order"
 
 
+def test_a_study_that_kept_no_row_aside_hands_its_agent_the_whole_file(desk):
+    """Four of five runs of LOGOS kept nothing aside, and their agent was refused before it ran."""
+    n = len(plant.read_key(desk).table)
+    _logos_run(n, None, method="none", fraction=0.0)
+    agent = model.ProtocolFake()
+    made = asyncio.run(run.play(desk, agent, Box(), run.Caps(usd=1.0),
+                                paired="logos-run", start="file"))  # fmt: skip
+    data = run.RUNS / made["id"] / "work" / "data"
+    whole = (plant.DESK / desk / made["inputs"]["file"]).read_bytes()
+    assert (data / made["inputs"]["file"]).read_bytes() == whole
+    assert not [p.name for p in data.iterdir() if p.name.startswith("sealed_")]
+    assert (made["inputs"]["development_rows"], made["inputs"]["sealed_rows"]) == (n, 0)
+    assert made["paired"]["seal_compared"]["same"] is True
+    first = agent.bodies[0]["messages"][1]["content"]
+    assert "No row is sealed" in first and "rows are sealed:" not in first
+
+
 def test_whole_groups_logos_sealed_are_handed_to_the_agent_as_the_rows_they_were():
     """Three of eight tables had no agent to set beside LOGOS: it had sealed whole groups."""
     table = pd.DataFrame({"patient": [f"p{i % 12}" for i in range(60)], "x": range(60)})
@@ -469,7 +486,6 @@ def test_whole_groups_logos_sealed_are_handed_to_the_agent_as_the_rows_they_were
 @pytest.mark.parametrize(("digest", "how"), [
     ("another", {}),  # as many rows, at other places
     (None, {}),
-    ("same", {"method": "none"}),
     ("same", {"method": "by_group", "columns": ["shop"]}),
     ("same", {"method": "random", "seed": 1, "strata": "sold"}),
 ])  # fmt: skip

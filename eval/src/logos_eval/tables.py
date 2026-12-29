@@ -64,6 +64,16 @@ OPENML_SETS = {
     "wilt": 40983,
     "fps_benchmark": 44992,
 }
+#: tables outside the 45, first brought in for the second comparison: no code, test, fix or run had
+#: met them (``unseen.json`` freezes them)
+UNSEEN_SETS = {
+    "miami_housing": 44983,
+    "cps88wages": 44984,
+    "moneyball": 41021,
+    "health_insurance": 44993,
+    "video_transcoding": 44974,
+}
+UNSEEN = ROOT / "eval" / "tables" / "unseen.json"
 #: columns taken out of an OpenML table beside the ones OpenML marks ``ignore_attribute``
 #: (plans/benchmark/history/input-audit.md, section 2, finding 5)
 OPENML_DROP = {
@@ -298,6 +308,9 @@ def frozen() -> dict[str, tuple[str, str]]:
     if SPEC.is_file():
         for row in json.loads(SPEC.read_text(encoding="utf-8"))["tables"]:
             found[row["table"]] = (row["sha256"], row["documentation_sha256"])
+    if UNSEEN.is_file():
+        for name, row in json.loads(UNSEEN.read_text(encoding="utf-8")).items():
+            found[name] = (row["sha256"], row["documentation_sha256"])
     for t in topics():
         found.setdefault(t["table"], (t["sha256"], t["documentation_sha256"]))
     return found
@@ -572,7 +585,7 @@ def download_all() -> None:
             save(name, zenodo_table(found(unzipped, f"x{number}data.npz")), readme)
 
     download_uci(list(UCI_NEW))
-    download_openml(list(OPENML_SETS))
+    download_openml([*OPENML_SETS, *UNSEEN_SETS])
     for name, document in POINTS.items():
         save(name, points(name), document)
 
@@ -587,7 +600,7 @@ def openml_dropped(name: str, described: dict[str, Any]) -> list[str]:
 def download_openml(names: list[str]) -> None:
     """The OpenML tables named, one after the other, with OpenML's description as document."""
     for name in names:
-        described = json.loads(download(OPENML.format(OPENML_SETS[name])))
+        described = json.loads(download(OPENML.format((OPENML_SETS | UNSEEN_SETS)[name])))
         described = described["data_set_description"]
         frame = read_arff(download(described["url"]))
         frame = frame.drop(columns=openml_dropped(name, described))

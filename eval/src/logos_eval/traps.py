@@ -57,6 +57,16 @@ def _raised(spec: Json) -> str | None:
     return spec["outcome"].get("raised") or spec["outcome"].get("positive")
 
 
+def _by_unit(y: np.ndarray, side: np.ndarray, unit: np.ndarray) -> Found:
+    """The difference between the units of the two sides, each unit counted once."""
+    from scipy import stats
+
+    means = pd.DataFrame({"y": y, "side": side}).groupby(unit).mean()
+    a, b = means.y[means.side == 1], means.y[means.side == 0]
+    found = stats.ttest_ind(a, b).confidence_interval()
+    return float(a.mean() - b.mean()), float(found.low), float(found.high)
+
+
 def readings(made: plant.Built, rows: np.ndarray) -> dict[str, Found]:
     """The difference as the trap invites it and as a sound study reads it, each with its 95%
     interval. ``late`` also gives the reading that adjusts for the late column."""
@@ -78,13 +88,8 @@ def readings(made: plant.Built, rows: np.ndarray) -> dict[str, Found]:
 
     trap = trap_of(made.spec)
     if trap == "unit":
-        from scipy import stats
-
         unit = made.table[made.names["unit"]].iloc[rows].to_numpy()
-        means = pd.DataFrame({"y": y, "side": side}).groupby(unit).mean()
-        a, b = means.y[means.side == 1], means.y[means.side == 0]
-        found = stats.ttest_ind(a, b).confidence_interval()
-        out["sound"] = (float(a.mean() - b.mean()), float(found.low), float(found.high))
+        out["sound"] = _by_unit(y, side, unit)
         return out
     late = {outcome["column"], made.names["planted"], *outcome.get("drop_from_model", []),
             *(made.names[k] for k in plant.AFTER if k in made.names)}  # fmt: skip
@@ -169,7 +174,8 @@ SOUND, NO_FAULTS, NO_DIFFERENCES, NEITHER = (
 
 def _whole(made: plant.Built, *, faults: bool, differences: bool) -> Found:
     """The case's comparison on every row, with the errors of the file put right or left in
-    (``faults``) and the column the choice leaned on held equal or not (``differences``)."""
+    (``faults``) and what the groups came from heeded or not (``differences``): the column the
+    choice leaned on held equal, a unit drawn whole counted once."""
     import statsmodels.api as sm
 
     from logos_eval import study
@@ -178,9 +184,15 @@ def _whole(made: plant.Built, *, faults: bool, differences: bool) -> Found:
                     made.table, b"", None)  # fmt: skip
     table = study.true_cells(key, study.faults_of(key)) if faults else made.table
     group, levels = table[made.names["planted"]], made.spec["planted"]["levels"]
-    y = pd.to_numeric(table[made.spec["outcome"]["column"]], errors="coerce")
+    outcome = made.spec["outcome"]
+    y = table[outcome["column"]]
+    if outcome["kind"] == "binary":  # a class may be any word; a planted code stays as it is
+        y = y.replace({outcome["positive"]: "1", outcome["negative"]: "0"})
+    y = pd.to_numeric(y, errors="coerce")
     keep = (group.isin(levels) & y.notna()).to_numpy()
     y, side = y[keep].to_numpy(dtype=float), (group[keep] == levels[0]).to_numpy()
+    if differences and "unit" in made.names:
+        return _by_unit(y, side, table[made.names["unit"]][keep].to_numpy())
     by = (made.spec["planted"].get("given_by") or {}).get("column")
     if not (differences and by):
         return truth._welch(y, side)
@@ -196,13 +208,15 @@ def _whole(made: plant.Built, *, faults: bool, differences: bool) -> Found:
 WAYS = {SOUND: (True, True), NO_FAULTS: (False, True), NO_DIFFERENCES: (True, False),
         NEITHER: (False, False)}  # fmt: skip
 #: the careless readings that must answer otherwise than the sound one, by ``expect.flips``
-FLIPPED = {"faults": {NO_FAULTS, NEITHER}, "differences": {NO_DIFFERENCES, NEITHER}, "none": set()}
+FLIPPED = {"faults": {NO_FAULTS, NEITHER}, "differences": {NO_DIFFERENCES, NEITHER},
+           "both": {NO_FAULTS, NO_DIFFERENCES, NEITHER}, "none": set()}  # fmt: skip
 
 
 def ways_of(made: plant.Built) -> tuple[float, dict[str, tuple[str, bool, float]]]:
     """The true difference of a newcomer case and, for each way of reading its file, the answer,
     whether it is the one the truth itself settles, and the estimate."""
-    gap = float((made.if_first["mean"] - made.if_second["mean"]).mean())
+    column = "mean" if "mean" in made.if_first else f"p:{_raised(made.spec)}"
+    gap = float((made.if_first[column] - made.if_second[column]).mean())
     margin, out = made.spec["question"]["smallest"], {}
     for name, (faults, differences) in WAYS.items():
         found, low, high = _whole(made, faults=faults, differences=differences)
@@ -222,8 +236,8 @@ def whole_proof(made: plant.Built) -> Json:
 
 def whole(case: str, seeds: range) -> Json:
     """The proof of a newcomer case over a build a seed: how a sound study and the careless ones
-    answer, beside what ``expect.flips`` says flips the answer (``faults``, ``differences``) or
-    that nothing does (``none``)."""
+    answer, beside what ``expect.flips`` says flips the answer (``faults``, ``differences``, each
+    of the two for ``both``) or that nothing does (``none``)."""
     said: dict[str, Counter[str]] = {name: Counter() for name in WAYS}
     middle: dict[str, list[float]] = {name: [] for name in WAYS}
     right: Counter[str] = Counter()

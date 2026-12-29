@@ -292,6 +292,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
         draws = {d: drawn(next((r.asked for r in p.received if r.kind == "claim"), ""))
                  for d, p in f.protocols.items()
                  if p.estimand and p.estimand.claim == "causal"}  # fmt: skip
+        draws |= {x["design"]: x["unrecorded"] for x in state.reading.get("forks") or []
+                  if x.get("unrecorded")}  # fmt: skip
         return _result({
             "read": True,
             "answers": [{**a, "in_words": verdict(a),

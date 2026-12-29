@@ -52,6 +52,22 @@ def test_the_planted_comparison_has_the_effect_we_planted_whichever_side_is_name
         assert found.value == pytest.approx(sign * 12.0) and found.error == 0
 
 
+def test_a_study_that_read_the_rows_a_case_repeats_still_has_its_truth(invented):
+    """The first agent of the official comparison read the whole file, copies too, and its scorer
+    stopped: the truth had a line for the rows before the copies only."""
+    spec = plant.spec_of("concrete_signal") | {"faults": {"repeated_rows": {"share": 0.05}}}
+    made = plant.make("concrete_signal", 1, spec=spec)
+    key = plant.read_key(plant.write(made))
+    n, whole = len(made.if_first), len(key.table)
+    assert whole > n == len(made.if_second)
+    source = [key.table.iloc[:n].eq(row).all(axis=1).idxmax() for _, row in
+              key.table.iloc[n:].iterrows()]  # fmt: skip
+    for held, before in ((key.if_first, made.if_first), (key.if_second, made.if_second)):
+        assert (held["mean"][n:].to_numpy() == before["mean"].iloc[source].to_numpy()).all()
+    package, run = packed(_group_plan(key), _protocol(), key)
+    assert next(iter(truth.of(package, key, run).values())).value == pytest.approx(12.0)
+
+
 def test_a_comparison_the_case_never_thought_of_still_has_a_truth(invented):
     """The study chose another column: the truth is read from the expected outcome of each row."""
     key = _built("concrete_signal")

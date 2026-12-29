@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from logos_data.record import MemoryRecord
+from logos_dataset import suite
 from logos_dataset.seal import SealError
 from logos_dataset.study import check
 
@@ -209,3 +210,10 @@ def test_a_part_above_its_whole_is_told_and_sound_columns_are_not(tmp_path):
     parts = frame["free_acid"].copy()
     frame.loc[:3, "free_acid"], frame.loc[:3, "total_acid"] = total[:4], parts[:4]
     assert told(frame) == {(("free_acid", "total_acid"), 4)}
+
+
+def test_a_text_of_its_own_in_each_row_has_no_effect_to_measure():
+    """An id beside a number: nothing is left to divide by, and the effect was not a number."""
+    rows = pd.Series([1.0, 2.0, 5.0, 9.0])
+    assert suite._epsilon_squared(rows, pd.Series(list("abcd"))) is None
+    assert suite._epsilon_squared(rows, pd.Series(list("aabb")))["value"] > 0

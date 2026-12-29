@@ -14,7 +14,7 @@ from logos_design.critique import PROMISE, checklist, resolve
 from logos_design.lifecycle import lock_hash
 
 from management.workspace import objects, turns
-from management.workspace.design import aggregates, decision, initiative, service
+from management.workspace.design import aggregates, decision, initiative, service, toolkit
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import CORE, Actor, append_record, study_reads, study_writes
 from management.workspace.statements import state
@@ -157,6 +157,41 @@ async def test_a_decision_says_back_what_only_a_side_comparison_holds(harness, m
     assert "Only beside the main comparison: sps" in said["what_that_means"]
     most = said["most_unlike"][0]
     assert (most["column"], most["held"], most["timing"]) == ("sps", "beside", "open")
+
+
+async def test_words_in_place_of_a_measure_leave_the_plan_its_own(harness, monkeypatch):
+    """Runs 1228-173950-b34f and 1228-180236-f3a5: words written as the measure, while nothing
+    could check them, stopped every rehearsal once Data had corrected the outcome."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws)
+        session = await agent_session(client, s, ws["id"])
+        await _in_decision(harness, s, ws)
+
+        async def decide(call, value, *more):
+            await _say(harness, client, s, ws, session, function_call("design_decide", {
+                "design_id": design, "why_text": "It is what the question asks.", "refs": [],
+                "fields": [{"field": "primary_metric", "value_json": json.dumps(value)}, *more],
+            }, call_id=call))  # fmt: skip
+            async with study_reads(harness.app.state, UUID(ws["id"])) as db:
+                made = await service.design_of(db, UUID(ws["id"]), design)
+            return _finished(await records(harness, ws["id"]))[call], made.decisions
+
+        reason = {"field": "missing_reason", "value_json": '"Unknown."'}
+        ran, kept = await decide("mixed", "how well it ranks, newspaper minus radio", reason)
+        said = json.loads(json.loads(ran["sent_text"])["design"])["not_set"]["primary_metric"]
+        assert "one of average_precision, roc_auc" in said
+        assert (kept.primary_metric, kept.missing_reason) == ("average_precision", "Unknown.")
+        ran, kept = await decide("alone", "how well it ranks")
+        assert "roc_auc" in ran["refusal"] and kept.primary_metric == "average_precision"
+        _, kept = await decide("right", "roc_auc")
+        assert kept.primary_metric == "roc_auc"
+        # no measure is offered for an outcome Data has not got right yet
+        monkeypatch.setattr(toolkit, "offered_metrics", lambda *_: ([], {}))
+        ran, _ = await decide("early", "mean_difference")
+        assert "leave it out" in ran["refusal"]
 
 
 async def test_a_statement_can_be_written_before_any_other_decision(harness):

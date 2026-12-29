@@ -107,9 +107,9 @@ def kept(cell: Any, f: dict[str, Any]) -> bool:
     if blank(cell):
         return op == "is_missing"
     if op in ("in", "=="):
-        return any(cell == v for v in (value if op == "in" else [value]))
+        return any(counted(cell, v) for v in (value if op == "in" else [value]))
     if op in ("not_in", "!="):
-        return not any(cell == v for v in (value if op == "not_in" else [value]))
+        return not any(counted(cell, v) for v in (value if op == "not_in" else [value]))
     if op == "is_missing":
         return False
     try:  # a size may be stored as text; a word is none
@@ -128,14 +128,17 @@ def side_of(table: pd.DataFrame, filters: list[dict[str, Any]]) -> np.ndarray:
 
 
 def counted(cell: Any, named: Any) -> bool:
-    """Whether a cell is the class counted, a number read as the number it is."""
-    if blank(cell):
+    """Whether a cell is the class counted, a number or a day read as what it is."""
+    if blank(cell) or named is None:
         return False
-    if not isinstance(cell, bool | np.bool_ | str):
-        try:
-            return float(cell) == float(named)
-        except (TypeError, ValueError):
-            pass
+    try:
+        if isinstance(cell, pd.Timestamp):
+            return cell == pd.Timestamp(str(named), tz=cell.tz)
+        if not isinstance(cell, str):
+            whole = str(named).strip().lstrip("+-").isdigit()
+            return bool(cell == (int(named) if whole else float(named)))
+    except (TypeError, ValueError):
+        pass
     return str(cell).strip() == str(named).strip()
 
 

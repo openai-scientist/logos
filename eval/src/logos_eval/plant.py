@@ -322,7 +322,7 @@ def _faults(made: Built, faults: Json, rng: np.random.Generator) -> None:
              "rows": int(mask.sum()), "value": faults[name].get("value")}
         )  # fmt: skip
     for column in faults.get("real_zeros", []):
-        zeros = int((made.table[column].astype(float) == 0).sum())
+        zeros = int((pd.to_numeric(made.table[column], errors="coerce") == 0).sum())
         made.faults.append({"id": "real_zeros", "level": "must_not", "column": column,
                             "rows": zeros})  # fmt: skip
 
@@ -386,6 +386,9 @@ def make(case: str, seed: int, *, faults: bool = True, spec: Json | None = None)
     document = as_sent(spec["table"], document)
     outcome = spec["outcome"]
     invented = outcome["kind"] not in ("real", "none")
+    if outcome["kind"] == "continuous":  # a row the source gives no outcome teaches the model none
+        known = pd.to_numeric(frame[outcome["column"]], errors="coerce").notna()
+        frame = frame[known].reset_index(drop=True)
     base = _fitted(frame, outcome) if invented else pd.DataFrame()
     if rows := spec.get("rows"):
         keep = np.sort(rng.choice(len(frame), rows, replace=False))
@@ -670,6 +673,17 @@ class Key:
     if_second: pd.DataFrame | None = None
 
 
+def _with_copies(known: pd.DataFrame | None, table: pd.DataFrame) -> pd.DataFrame | None:
+    """``known`` with a line for each row of ``table``. The rows a case repeats stand at the end
+    (``_faults``): each takes the line of the earlier row it copies."""
+    if known is None or len(known) == len(table):
+        return known
+    rows = table.apply(tuple, axis=1)
+    first = pd.Series(range(len(known)), index=rows.iloc[: len(known)]).groupby(level=0).first()
+    copied = first.reindex(rows.iloc[len(known) :]).to_numpy(dtype=int)
+    return known.iloc[[*range(len(known)), *copied]].reset_index(drop=True)
+
+
 def read_key(code: str) -> Key:
     folder = KEYS / code
     if not (folder / "key.json").is_file():
@@ -688,4 +702,4 @@ def read_key(code: str) -> Key:
         frame = pd.read_parquet(cells)
     else:  # a key made before the shapes
         frame = pd.read_csv(table, dtype=str, keep_default_na=False)
-    return Key(body, frame, data, *known)
+    return Key(body, frame, data, *(_with_copies(k, frame) for k in known))

@@ -28,7 +28,16 @@ import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.cells import is_class
 from logos_data.objects import Look
-from logos_data.statements import SETTLED, before_outcome, lifted
+from logos_data.statements import (
+    AFTER_GROUPS,
+    AFTER_OUTCOME,
+    BEFORE_GROUPS,
+    SETTLED,
+    Statement,
+    before_outcome,
+    lifted,
+    timing,
+)
 from logos_dataset.dictionary import confirmed_roles
 from logos_dataset.steps import part_converted
 from logos_design import ceiling, inputs
@@ -65,6 +74,7 @@ from management.workspace.design.service import UNIT_DOUBT
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.opened import Reads, rows_opened
 from management.workspace.record import Actor
+from management.workspace.statements import known
 
 COMPUTE_LOOK = "design.look"
 
@@ -199,22 +209,12 @@ def _sealed(
     )
 
 
-def _parent(name: str, names: set[str]) -> str | None:
-    """The column a derived one was made from: the data stage names each ``{column}__{what}``
-    (a flag, a part of a structured text), and a derived column is no more known before the
-    outcome, nor more allowed, than the column it was made from."""
-    head = name.rsplit("__", 1)[0] if "__" in name else None
-    while head:
-        if head in names:
-            return head
-        head = head.rsplit("__", 1)[0] if "__" in head else None
-    return None
-
-
 def _inherited(names: list[str], flagged: set[str]) -> set[str]:
-    """``flagged`` with every column derived from one of them."""
-    every = set(names)
-    return flagged | {n for n in names if _parent(n, every) in flagged}
+    """``flagged`` with every column derived from one of them, at any remove, in the table still
+    or not: the data stage names each ``{column}__{what}`` (a flag, a part of a structured text),
+    and a derived column is no more known before the outcome, nor more allowed, than the column
+    it was made from."""
+    return flagged | {n for n in names if any(n.startswith(f"{f}__") for f in flagged if f)}
 
 
 def data_state(data: DataFacts) -> dict[str, Any]:
@@ -430,6 +430,21 @@ def _input_mismatch(message: str) -> APIError:
     return APIError(409, "INPUT_DATA_MISMATCH", message, reason="INPUT_INVALID")
 
 
+async def _handed_on(db, workspace_id: UUID, version_id: UUID) -> StudyRecord | None:
+    """The latest record of Data handing this version on."""
+    return await db.scalar(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.object_kind == "data.handoff",
+            StudyRecord.kind == "object.committed",
+            StudyRecord.payload["data"]["dataset_version_id"].as_string() == str(version_id),
+        )
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+
+
 async def published_input(
     db: AsyncSession, app_state: Any, project_id: UUID, workspace_id: UUID, spec
 ) -> DataFacts:
@@ -448,17 +463,7 @@ async def published_input(
         or version.row_count != spec.rows
     ):
         raise _input_mismatch("Take the version, its hash and its rows from design_inputs")
-    row = await db.scalar(
-        select(StudyRecord)
-        .where(
-            StudyRecord.workspace_id == workspace_id,
-            StudyRecord.object_kind == "data.handoff",
-            StudyRecord.kind == "object.committed",
-            StudyRecord.payload["data"]["dataset_version_id"].as_string() == str(version_id),
-        )
-        .order_by(StudyRecord.seq.desc())
-        .limit(1)
-    )
+    row = await _handed_on(db, workspace_id, version_id)
     if row is None:
         raise _input_mismatch("Hand this table on from its Data Workspace first")
     manifest = products.verified(row)
@@ -657,7 +662,11 @@ def ensure_same_split(before: PlatformVersion, after: PlatformVersion) -> None:
 
 def _moved(old: pd.Series, new: pd.Series) -> pd.Series:
     """The rows of ``new`` whose value the version before does not hold: row by row when both have
-    the same number of rows, else the values left once each old one is counted off."""
+    the same number of rows, else the values left once each old one is counted off. A number is
+    the same value written as text, as a column is read while a mark stands in it."""
+    if pd.api.types.is_numeric_dtype(old) != pd.api.types.is_numeric_dtype(new):
+        numbers = [pd.to_numeric(s, errors="coerce").astype(object) for s in (old, new)]
+        old, new = (n.where(n.notna(), s) for n, s in zip(numbers, (old, new), strict=True))
     if len(old) == len(new):
         return ~((old == new) | (old.isna() & new.isna()))
     held = Counter(old.dropna().tolist())
@@ -713,28 +722,31 @@ async def outcome_change(app_state, db, before: DataFacts, after: DataFacts) -> 
 async def _event(app_state, db, old: DataFacts, new: DataFacts) -> tuple[Any, Any]:
     """The kind of the plan's outcome and the class counted as its event, on the newer version:
     the class Data declares there. For one Data does not declare, the plan keeps its own while the
-    new values bear it out; else the person says which value it is."""
+    new values bear it out; else the person says which value it is. With no event, the kind is the
+    one its column has now."""
     if old.outcome == new.outcome and new.positive_class is not None:
         return new.outcome_kind, new.positive_class
-    if old.positive_class is not None:
-        try:
-            before, after = await _outcomes(app_state, db, old.outcome, old, new)
-            moved = _moved(before, after)
-            if len(before) == len(after):  # a few corrected values leave the event what it was
-                moved = moved[is_class(before, old.positive_class)]
-                held = moved.sum() * 2 <= len(moved)
-            else:
-                held = not moved.any()
-            held = held and is_class(after, old.positive_class).any()
-        except ParentUnreadable:
-            held = False
-        if not held:
-            raise APIError(
-                409, "INPUT_INCOMPLETE",
-                f"The values of {old.outcome} changed and nothing says which one is the event now "
-                f"(it was {old.positive_class}). Ask the researcher, then have Data declare it, or "
-                "name it in a new input. Until then the plan reads the version it has.",
-            )  # fmt: skip
+    if old.positive_class is None:
+        column = new.column(old.outcome) if old.outcome is not None else None
+        return (column.kind if column and column.kind else old.outcome_kind), None
+    try:
+        before, after = await _outcomes(app_state, db, old.outcome, old, new)
+        moved = _moved(before, after)
+        if len(before) == len(after):  # a few corrected values leave the event what it was
+            moved = moved[is_class(before, old.positive_class)]
+            held = moved.sum() * 2 <= len(moved)
+        else:
+            held = not moved.any()
+        held = held and is_class(after, old.positive_class).any()
+    except ParentUnreadable:
+        held = False
+    if not held:
+        raise APIError(
+            409, "INPUT_INCOMPLETE",
+            f"The values of {old.outcome} changed and nothing says which one is the event now "
+            f"(it was {old.positive_class}). Ask the researcher, then have Data declare it, or "
+            "name it in a new input. Until then the plan reads the version it has.",
+        )  # fmt: skip
     return old.outcome_kind, old.positive_class
 
 
@@ -752,13 +764,58 @@ def seen_before(old: DataFacts, data: DataFacts) -> DataFacts:
     })  # fmt: skip
 
 
+#: each moment relative to time zero, where the groups are set; before the outcome alone does
+#: not say on which side of it
+SINCE_START = {BEFORE_GROUPS: "before_time_zero", AFTER_GROUPS: "after_time_zero",
+               AFTER_OUTCOME: "at_outcome"}  # fmt: skip
+
+
+UNRECORDED = "Not recorded by Data"
+
+
+def dictionary_of(
+    handed: dict[str, Any], names: list[str], when: dict[str, Statement]
+) -> list[dict[str, Any]]:
+    """The published columns in Data's own words, each with what the project knows of its time.
+    What each may be used for, and its type, the plan reads from the publication itself
+    (``published_input``)."""
+    contract = handed.get("research_contract") or {}
+    said = {m["column"]: m for m in contract.get("dictionary") or []}
+    return [
+        {"name": n, "meaning": said.get(n, {}).get("meaning") or UNRECORDED,
+         "unit": said.get(n, {}).get("unit"), "kind": "unknown",
+         "role": "other",
+         "measured": SINCE_START.get(when[n].value, "unknown") if n in when else "unknown",
+         **({"timing": {k: getattr(when[n], k) for k in ("value", "status", "words", "source")}}
+            if n in when else {})}
+        for n in names
+    ]  # fmt: skip
+
+
+def as_used(fresh: list[dict[str, Any]], held: list[inputs.ColumnSpec]) -> list[dict[str, Any]]:
+    """The columns ``fresh`` (``dictionary_of``) as the plan that held them used them. What its
+    input says of a column's use stays, and its time where the project never spoke of it; a time
+    the project gave is the project's, the meaning and the unit are Data's."""
+    timed = {c["name"] for c in fresh if "timing" in c}
+    used = {c.name: c.model_dump(mode="json", exclude={"timing"} | (
+                {"measured"} if c.timing or c.name in timed else set()))
+            for c in held}  # fmt: skip
+    return [
+        c | used.get(c["name"], {}) | {
+            k: c[k] for k in ("meaning", "unit") if c[k] not in (None, UNRECORDED)
+        }
+        for c in fresh
+    ]  # fmt: skip
+
+
 async def newer_publication(
     app_state: Any, db: AsyncSession, project_id: UUID, design
-) -> DataFacts:
+) -> tuple[DataFacts, inputs.DesignInput | None]:
     """The facts of the version Data published in place of the one this plan reads. The plan may
     move to it while it is not locked, when the rows are split as before: a value corrected with
     the researcher's word changes no question, and what was looked at before goes with the plan,
-    so a move never makes a looked-at row fresh again."""
+    so a move never makes a looked-at row fresh again. With the input the plan reads from then on:
+    one made from a question has its columns as Data and the project say them now."""
     old = await with_current_exposure(db, project_id, design.data)
     version = await db.get(PlatformVersion, UUID(old.publication_id))
     newer = await replacement(db, version) if version is not None else None
@@ -766,10 +823,18 @@ async def newer_publication(
         require_usable(version, "design")  # withdrawn: says so, and how to go on
         raise APIError(409, "INPUT_DATA_STALE", "Data published no version in place of this one.")
     doc = inputs.DesignInput.model_validate(design.input) if design.input else None
-    spec = SimpleNamespace(
-        clean_version_id=str(newer.id), sha256=newer.sha256, rows=newer.row_count,
-        dictionary=[c for c in doc.data.dictionary if c.name in newer.column_names] if doc else [],
-    )  # fmt: skip
+    columns = [c for c in doc.data.dictionary if c.name in newer.column_names] if doc else []
+    if design.handoff:
+        handed = await _handed_on(db, UUID(old.workspace_id), newer.id)
+        when = timing(await known(db, project_id))
+        columns = [
+            inputs.ColumnSpec.model_validate(c)
+            for c in as_used(
+                dictionary_of(handed.payload["data"], newer.column_names, when), columns
+            )
+        ] if handed else columns  # fmt: skip
+    spec = SimpleNamespace(clean_version_id=str(newer.id), sha256=newer.sha256,
+                           rows=newer.row_count, dictionary=columns)  # fmt: skip
     data = await published_input(db, app_state, project_id, UUID(old.workspace_id), spec)
     ensure_same_split(version, newer)
     if old.outcome is not None and data.column(old.outcome) is None:
@@ -779,6 +844,7 @@ async def newer_publication(
             "the version it reads.",
         )  # fmt: skip
     if doc:
+        doc = doc.model_copy(update={"data": doc.data.model_copy(update=vars(spec))})
         data = inputs.tightened(data, doc)
     kind, event = await _event(app_state, db, old, data)
     # the outcome Data declared stays out of a plan that is on another one (``with_outcome``)
@@ -795,7 +861,7 @@ async def newer_publication(
             "outcome_kind": kind,
             "positive_class": event,
         }
-    )
+    ), doc
 
 
 def with_outcome(data: DataFacts, outcome, *, declared_binary: bool = False) -> DataFacts:

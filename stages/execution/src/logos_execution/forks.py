@@ -35,6 +35,7 @@ from logos_design.model import Fork, Protocol
 from logos_design.parts import AS_RECORDED, PLATFORM_METHOD, STRAIGHT, UNADJUSTED, WITH_OPEN
 from logos_design.rules import text_of
 from logos_design.runfn import source, tuned
+from logos_design.standard import number
 from pydantic import BaseModel, ConfigDict
 from scipy import stats
 
@@ -339,6 +340,9 @@ class ForkReading(_Frozen):
     #: for the Bayesian correlated t: the posterior probabilities
     posterior: dict[str, float] | None = None
     why: str | None = None
+    #: before adjustment, where nobody drew the groups: how far what was not recorded would have
+    #: to move the difference, beside how far the columns held equal did
+    unrecorded: str | None = None
 
 
 def apart(a: tuple[float, float], b: tuple[float, float]) -> bool:
@@ -404,6 +408,29 @@ def _parts_of(protocol: Protocol, item: Item, main: str | None, alpha: float) ->
     return out
 
 
+def unrecorded(protocol: Protocol, before: Decision, held: Decision | None) -> str | None:
+    """How much a reason nobody recorded would have to do before a range that lies beyond the size
+    that matters reaches it, beside the numbers with and without the recorded ones held equal: the
+    doubt that the groups were not drawn, with a size. Whether they were may be told in words only,
+    so it is said as a condition. None for a claim of cause, or a range that is not beyond it."""
+    size = protocol.analysis.rule.sesoi or 0.0
+    if held is None or protocol.estimand and protocol.estimand.claim == "causal":
+        return None
+    low, high = held.interval_together or held.interval
+    if (beyond := max(low, -high) - size) <= 0:
+        return None
+    share = protocol.data.outcome_kind == "binary"
+    say = lambda x: number(100 * x) + " percentage points" if share else number(x)  # noqa: E731
+    n = len(protocol.adjust_for)
+    return (
+        f"The difference is {say(before.estimate)} with nothing held equal and "
+        f"{say(held.estimate)} with {n} recorded column{'s' * (n > 1)} held equal. Unless chance "
+        "alone made the groups, something nobody recorded may be part of it: that would have to "
+        f"move it by {say(beyond)} towards no difference before its range reached "
+        + (f"{say(size if low > 0 else -size)}, the size that matters." if size else "none.")
+    )
+
+
 def read_forks(
     protocol: Protocol,
     *,
@@ -411,12 +438,13 @@ def read_forks(
     member: str,
     part: str,
     main: Result,
-    main_conclusions: dict[str, str | None],
+    main_decisions: dict[str, Decision | None],
     runs: dict[str, Result],
     alpha: float,
 ) -> list[ForkReading]:
     """Every fork of one design on one part, read by the locked rule with no adjustment, beside
-    the main conclusion of the same result (``main_conclusions`` by item key)."""
+    the main conclusion of the same result (``main_decisions`` by item key)."""
+    main_conclusions = {k: d and d.conclusion for k, d in main_decisions.items()}
     rule = protocol.analysis.rule
     out: list[ForkReading] = []
     for v in variants(protocol):
@@ -469,6 +497,8 @@ def read_forks(
                 out.append(ForkReading(
                     **base, key=item.key, item=item.label, decision=decision, main=was,
                     why=v.change,
+                    unrecorded=unrecorded(protocol, decision, main_decisions.get(item.key))
+                    if v.id == UNADJUSTED else None,
                 ))  # fmt: skip
                 continue
             if v.kind == "run" and item.evidence.estimate == first.get(item.key):

@@ -268,8 +268,9 @@ def _doubts(found: dict, run: dict, design: dict, s: Scale) -> list[str]:
         why = " ".join(f"“{x.rstrip('.')}.”" for x in whys)
         out.append(
             f"**This answer rests on the change of unit made in {column}.** It holds if that "
-            f"change is right{f' ({steps})' if steps else ''}. If the values were right as they "
-            f"were recorded, the same comparison finds {finds}."
+            f"change is right{f' ({steps})' if steps else ''}. If those values were in "
+            f"the unit of the others all along, the same comparison finds {finds}; if they were "
+            "not, that number mixes two units and answers nothing."
             + (f" The reason given for the change: {why}" if why else "")
             + " If no original document confirms the unit, check with whoever recorded the values "
             "before you act on this answer."
@@ -409,6 +410,7 @@ def _sure(found: dict, a: dict, design: dict, s: Scale, results: list[dict]) -> 
             + (" That is the other way round: the answer rests on how those columns are held equal."
                if any(r.get("estimate") is not None and s.of(r) and s.of(r)[0] * n[0] < 0
                       for r in a["results"]) else "")
+            + (f" {crude['unrecorded']}" if crude.get("unrecorded") else "")
         )  # fmt: skip
     out += _missing(found, a, design)
     if amount := design.get("exposure"):
@@ -766,9 +768,9 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
         for a in answers:
             if a.get("member") == member:
                 level = " It is a lead." if a["level"] == "exploration" else ""
-                # said of an observed difference beside "does it raise the price?" (e80d)
-                asked = (designs[a["design"]].get("estimand") or {}).get("claim")
-                cause = "" if asked == "causal" else (
+                # groups and amounts have their caution with the number (``_sure``)
+                plan = designs[a["design"]]
+                cause = "" if plan.get("groups") or plan.get("exposure") else (
                     " The study did not ask what causes what, so nothing here shows that.")
                 out += ["Beside these words: the results speak of the hypothesis under “What was "
                         f"found”, not of each thing said here. {said[a["design"]]}{level}{cause}",

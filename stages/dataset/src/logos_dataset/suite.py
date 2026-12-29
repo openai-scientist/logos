@@ -48,7 +48,7 @@ from logos_data.numeric_anomalies import NINES, scaled_rows, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import SUITE_VERSION, Params, screening_args, screening_table
 from logos_data.screening import cells, completeness, distribution, structure
-from logos_data.screening.model import CHECK_FAILED, shown_share
+from logos_data.screening.model import CHECK_FAILED, Table, shown_share
 from logos_dataset import detectors, recheck, structured_text
 from logos_dataset.facts import FACTS
 from logos_dataset.findings import CLEAR, NEEDS, from_found, make, no_role, skipped
@@ -307,13 +307,16 @@ def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     ] + ([skipped("cross_rules", not_summed, "not_searched_for_sums")] if not_summed else [])
 
 
-def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
+def _missing_words(
+    view: View, raw: pd.DataFrame, based_on: list[str], **read: Any
+) -> list[Finding]:
     """Each column holding cells that stand for a missing value, with the rows of each. A column
     whose source declares its missing codes is read for those codes (``basis`` ``declared``); any
-    other text column for the words of ``MISSING_WORDS`` (``basis`` ``fallback``)."""
+    other text column for the words of ``MISSING_WORDS`` (``basis`` ``fallback``). ``raw``: the
+    columns as written; ``read``: the part of the rows, for the outcome."""
     found: list[Finding] = []
-    for column in view.features:
-        cells = view.raw[column]
+    for column in raw:
+        cells = raw[column]
         declared = view.declared.get(column, [])
         if declared:
             text = cells.astype("string").str.strip()
@@ -338,6 +341,7 @@ def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
                 statistics={"words": sorted(levels), "basis": basis},
                 params={"words": words, "basis": basis},
                 based_on=based_on,
+                **read,
             )
         )
     return found
@@ -878,6 +882,15 @@ def _outcome_profile(
             filled, view.outcome, based_on, part=_part(gate), reads_outcome=True
         )
     )
+    raw, read = view.raw.loc[rows.index, [view.outcome]], {"part": _part(gate),
+                                                           "reads_outcome": True}  # fmt: skip
+    # amounts, read as classes for the words among them; those with a mark at their thousands are
+    # told already
+    if not numeric and not written and number_outcome(filled):
+        alone = Table(raw, [], [view.outcome], screening_args(p, [], [], []), raw=raw)
+        mixed, params = cells.mixed_types(alone), {"min_cell": p.min_cell}
+        written += from_found("mixed_types", mixed, params=params, based_on=based_on, **read)
+    written += _missing_words(view, raw, based_on, **read)
     return [
         *written,
         make(
@@ -1056,8 +1069,8 @@ def _cramers_v(a: pd.Series, b: pd.Series) -> dict | None:
 def _epsilon_squared(values: pd.Series, groups: pd.Series) -> dict | None:
     """Epsilon squared of numbers across groups, with the Kruskal-Wallis test's p value."""
     parts = [v.to_numpy(dtype=float) for _, v in values.groupby(groups.to_numpy()) if len(v)]
-    if len(parts) < 2 or values.nunique() < 2:
-        return None
+    if len(parts) < 2 or values.nunique() < 2 or len(values) <= len(parts):
+        return None  # with a row to each group, nothing is left to measure the effect by
     h, p_value = stats.kruskal(*parts)
     n = len(values)
     return _effect("epsilon_squared", (h - len(parts) + 1) / (n - len(parts)), p_value, n)
@@ -1318,7 +1331,9 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
     found += _guarded("unit_scale", lambda: _unit_scale(
         view, view.typed, *[_measured_numbers(view)] * 2, p, based_on))  # fmt: skip
     found += _guarded("cross_rules", lambda: _cross_rules(view, p, based_on))
-    found += _guarded("missing_words", lambda: _missing_words(view, based_on))
+    found += _guarded(
+        "missing_words", lambda: _missing_words(view, view.raw[view.features], based_on)
+    )
     found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))
     found += _guarded("label_variants", lambda: _label_variants(view, p, based_on))
     found += _guarded("intake_cells", lambda: _intake_cells(view, version, p, based_on))

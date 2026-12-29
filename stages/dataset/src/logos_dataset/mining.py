@@ -718,7 +718,6 @@ def subgroups(
     q: float,
     p: MiningParams,
     seed: int = 0,
-    steady: int | None = None,
     candidates: Groups | None = None,
 ) -> dict[str, Any]:
     """Groups of rows, one condition or two on different columns, where the outcome differs from
@@ -726,9 +725,8 @@ def subgroups(
     the whole; Lavrač et al. 2004) and a test against the rest (Fisher exact for a two-class
     outcome, Welch otherwise), with Benjamini-Hochberg over every group tested at ``q``. Each
     group shown carries its bootstrap ``stability`` (the share of draws where it differs from the
-    rest in the same direction) and the interval of its difference. ``steady``: give back every
-    group found, the bootstrap read on the ``steady`` strongest only (its cost grows with the
-    rows); by default the ``p.shown`` strongest, each with its bootstrap. ``candidates``: the
+    rest in the same direction) and the interval of its difference; the ``p.shown`` strongest
+    are given back, of the ``found`` that differ. ``candidates``: the
     ``Groups`` of ``frame``, when they are already made. All the groups are
     tested at once (``_fisher_two_sided``, ``_welch``): the same tests as ``scipy.stats`` gives
     one by one."""
@@ -777,7 +775,7 @@ def subgroups(
         t["p_value"] = _round(t["p_value"], 6)
     kept = sorted((t for t in tested if t["p_adjusted"] <= q), key=lambda t: -abs(t["wracc"]))
     rng = np.random.default_rng(seed)
-    for t in kept[: p.shown if steady is None else steady]:
+    for t in kept[: p.shown]:
         m = candidates.mask(t["_group"])
 
         def gap(rows: np.ndarray, m=m) -> float:
@@ -796,7 +794,7 @@ def subgroups(
         "whole": _round(whole),
         "tests": len(tested),
         "found": len(kept),
-        "subgroups": kept[: p.shown] if steady is None else kept,
+        "subgroups": kept[: p.shown],
         "p_value": [t["p_value"] for t in tested],
     }
 

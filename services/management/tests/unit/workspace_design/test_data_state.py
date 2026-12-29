@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pandas as pd
 import pytest
-from logos_design.model import DataFacts, Sealed, Unmet
+from logos_design.model import ColumnFact, DataFacts, Sealed, Unmet
 
 from management.workspace import data_use
 from management.workspace.design import facts, follow
@@ -164,6 +164,13 @@ async def test_a_locked_plan_stays_on_its_data(monkeypatch):
         await moves(locked=False)
 
 
+def _numbers(**changes) -> DataFacts:
+    column = ColumnFact(name="y", kind="continuous")
+    return _data(outcome_kind="continuous", positive_class=None, columns=[column]).model_copy(
+        update=changes
+    )
+
+
 def _versions(monkeypatch, **tables):
     """The exploration rows of each version, by its publication id."""
 
@@ -185,6 +192,21 @@ async def test_the_event_is_the_one_the_newer_version_declares(monkeypatch):
         return await facts._event(None, None, old, new)
 
     assert await event("swapped", declared=0) == ("binary", 0)
+    # one with no event: marks among its numbers made it read as words until Data corrected it
+    words = _data(outcome_kind="categorical", positive_class=None)
+    assert await facts._event(None, None, words, _numbers()) == ("continuous", None)
+    assert await facts._event(None, None, words, _numbers(outcome="z")) == ("continuous", None)
+    marked = _data(outcome_kind="categorical", positive_class=None,
+                   columns=[ColumnFact(name="y", kind="categorical")])  # fmt: skip
+    assert await facts._event(None, None, _numbers(), marked) == ("categorical", None)
+    # a mark taken out of a column turns its written numbers into numbers: the same values
+    _versions(monkeypatch, written=["0", "1", "1", "?"], read=[0, 1, 1, None], short=[0, 1, 1])
+    plan = _data(publication_id="written", positive_class="0", outcome="y")
+    for n in ("read", "short"):
+        new = _numbers(publication_id=n, outcome="z")
+        assert await facts._event(None, None, plan, new) == (plan.outcome_kind, "0")
+    _versions(monkeypatch, old=[1, 1, 1, 0], swapped=[0, 0, 0, 1], fixed=[1, 1, 0, 0],
+              fewer=[1, 1, 0], recoded=["yes", "yes", "no"])  # fmt: skip
     # Data declares none: the plan's own stays while the new values bear it out
     assert await event("fixed") == ("binary", 1) and await event("fewer") == ("binary", 1)
     for contradicted in ("swapped", "recoded"):

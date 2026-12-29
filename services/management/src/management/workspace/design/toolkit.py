@@ -24,7 +24,7 @@ from logos_design import check as dry_check
 from logos_design import critique as review
 from logos_design import inputs, own
 from logos_design.brief import label as field_label
-from logos_design.decide import held, own_column_problems
+from logos_design.decide import held, offered_metrics, own_column_problems
 from logos_design.explain import STEP_OF, why
 from logos_design.export import MOST_UNLIKE
 from logos_design.model import OwnMethod
@@ -553,6 +553,20 @@ def design_toolkit(context) -> list[ToolSpec]:
                     found[x.field] = ({}, value.strip())
                     continue
                 values = {x.field: value}
+                if x.field == "primary_metric" and value is not None:
+                    offered, locked = offered_metrics(
+                        design.question.question_type, design.data, load()
+                    )
+                    if value not in offered:
+                        raise Refused(locked.get(str(value)) or (
+                            f"it takes one of {', '.join(offered)}, or null" if offered
+                            else "none is offered for this question: leave it out"
+                            if design.data.outcome_kind != "categorical"
+                            else "none is offered while the table does not hold the outcome as "
+                            "numbers: send Data a request to store it as numbers, or to name the "
+                            "event of two classes; leave this out and the plan takes the "
+                            "usual one then"
+                        ))  # fmt: skip
                 if x.field == "sesoi":
                     if value is not None and not why_one:
                         raise Refused("say in why_text where the amount comes from")

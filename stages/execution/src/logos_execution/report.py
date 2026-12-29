@@ -615,9 +615,9 @@ def render(
         f"version each run read, so `python rerun.py{given}` runs the main runs and "
         "the checks beside the plan (`forks/`) again and compares each model's score, each "
         "difference by fold and each bootstrap interval; it does not run `analyses/` again"
-        + (". The check with a column as it was recorded needs a table that is not here: the data "
-           "as first read with every cleaning step but that conversion. `rerun.py` says how to "
-           "give it"
+        + (". The check with a column as it was recorded runs from the marks `splits.json` keeps "
+           "of the cells whose unit was changed; where it keeps none, `rerun.py` says which table "
+           "to give it"
            if any(f.fork.startswith(AS_RECORDED) for f in forks) else "")
         + ". Two numbers "
         "agree when they differ by at most an absolute plus a relative part of the number: "

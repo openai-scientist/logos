@@ -66,19 +66,19 @@ def test_an_answer_that_rests_on_a_change_of_unit_says_what_it_holds_on():
     assert "“The till slips of shop B are in cents.”" in beside and "judgement" not in beside
 
 
-@pytest.mark.parametrize("claim", ["associational", "causal"])
-def test_the_result_beside_the_researchers_words_is_never_read_as_a_yes_to_them(claim):
+def test_the_result_beside_the_researchers_words_is_never_read_as_a_yes_to_them():
     """After "can I tell my partner the video makes our stones sell for more?" stood "The result
     fits it.", said of the hypothesis (run e80d)."""
     held = _contents(SEALED)
-    held["designs"][0]["estimand"] = {**(held["designs"][0].get("estimand") or {}), "claim": claim}
     held["answers"][0]["member"] = "h"
     held["conclusions"] = {"h": "So the video makes our stones sell for more, right?"}
     text, _ = first_page(held)
     after = text[text.index("sell for more, right?") :]
     assert "speak of the hypothesis" in after and "not of each thing said here" in after
     assert "fits it" not in text and "goes against it" not in text
-    assert ("nothing here shows that" in after) is (claim == "associational")
+    assert "nothing here shows that" not in after  # said with the number: the groups chose
+    held["designs"][0]["groups"] = None
+    assert "nothing here shows that" in first_page(held)[0]
 
 
 @pytest.mark.parametrize(("holds", "conclusion", "says"), [
@@ -94,6 +94,7 @@ def test_an_answer_that_rests_on_a_change_of_unit_says_so_beside_it(holds, concl
     beside = text[text.index("6.4 percentage points higher"):text.index("## How sure this is")]
     assert ("rests on the change of unit made in age" in beside) == (says is not None)
     if says:
+        assert "that number mixes two units and answers nothing" in beside
         assert says in beside and "20 percentage points lower" in beside
     # told once, also of a design with several results
     assert text.count("20 percentage points lower") == 1

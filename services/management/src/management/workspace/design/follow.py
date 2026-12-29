@@ -42,6 +42,9 @@ async def _question(app_state, db, workspace: Workspace, design, actor: Actor) -
     facts.ensure_same_split(*[await db.get(DatasetVersion, UUID(x.publication_id))
                               for x in (old, data)])  # fmt: skip
     data = facts.with_outcome(inputs.tightened(data, doc), doc.hypothesis(hid).outcome)
+    if old.outcome is not None and data.outcome == old.outcome:
+        kind, event = await facts._event(app_state, db, old, data)
+        data = data.model_copy(update={"outcome_kind": kind, "positive_class": event})
     data = facts.seen_before(old, await facts.with_current_exposure(db, project, data))
     data = intake.with_conditions(data, approved)
     check_pinnable(question, data)
@@ -70,6 +73,7 @@ async def _data(app_state, db, workspace: Workspace, design, actor: Actor) -> di
     locked plan stays on its own, which its kept rows are opened for, and so does one that reads
     a Data Workspace directly: a person moves these."""
     project, old, changed = workspace.project_id, design.data, ""
+    doc = None
     if actor.kind == "platform" and (design.locked or old.publication_id is None):
         return None
     if old.publication_id is None:
@@ -81,7 +85,7 @@ async def _data(app_state, db, workspace: Workspace, design, actor: Actor) -> di
     elif not await facts.data_stale(db, design):
         return None
     else:
-        data = await facts.newer_publication(app_state, db, project, design)
+        data, doc = await facts.newer_publication(app_state, db, project, design)
         changed = await facts.outcome_change(app_state, db, old, data)
     said = ("Data published a corrected table: the plan reads it now.", changed,
             "Its choices stay; its trial runs are to be made again.")  # fmt: skip
@@ -89,6 +93,7 @@ async def _data(app_state, db, workspace: Workspace, design, actor: Actor) -> di
         "summary": " ".join(filter(None, said)), "data": data.model_dump(mode="json"),
         "from_clean_version": old.clean_version_id,
         **({"outcome_change": changed} if changed else {}),
+        **({"input": doc.model_dump(mode="json", by_alias=True)} if doc else {}),
     }  # fmt: skip
 
 

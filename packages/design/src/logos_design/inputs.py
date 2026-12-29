@@ -454,6 +454,18 @@ def family_of(doc: DesignInput) -> Any:
     )
 
 
+def in_unit_of(question: Any, doc: dict[str, Any]) -> Any:
+    """``question`` with its outcome in the unit the input ``doc`` gives its column now."""
+    outcome = (question.hypothesis or {}).get("outcome") or {}
+    unit = next((c.get("unit") for c in doc["data"]["dictionary"]
+                 if c["name"] == outcome.get("column")), None)  # fmt: skip
+    if not unit or unit == outcome.get("unit"):
+        return question
+    return question.model_copy(
+        update={"hypothesis": {**question.hypothesis, "outcome": {**outcome, "unit": unit}}}
+    )
+
+
 def question_of(doc: DesignInput, hid: str, object_id: str | None = None, version: int = 1) -> Any:
     """The question a design made from the input serves: the hypothesis, labelled as an input
     the platform did not check against the question stage (``object_id``: the input pinned)."""

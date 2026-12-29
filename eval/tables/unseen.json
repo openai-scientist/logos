@@ -1,0 +1,37 @@
+{
+ "miami_housing": {
+  "openml": 44983,
+  "url": "https://openml.org/data/v1/download/22111847/miami_housing.arff",
+  "licence": "CC0: Public Domain",
+  "sha256": "340af50284ead2f1d65f9c81159f237a132fc4834fb217d0e64cef2858a959d0",
+  "documentation_sha256": "f162e03e6371eac666c28b8f4b4281f1f43257bb0c13e010619f5c23d1ae304e"
+ },
+ "cps88wages": {
+  "openml": 44984,
+  "url": "https://openml.org/data/v1/download/22111848/cps88wages.arff",
+  "licence": "Public",
+  "sha256": "fa88043136dfefa5dc511c451703fba6165f396ff1e4578c5a6ee38ded094f85",
+  "documentation_sha256": "1b49f7607849b69e8a54b9ee60e743e2cb0e8ce1d083acf8503eef645f24ace9"
+ },
+ "moneyball": {
+  "openml": 41021,
+  "url": "https://openml.org/data/v1/download/18626236/Moneyball.arff",
+  "licence": "Public",
+  "sha256": "96b2756444ef936bf0aa8c2a80ae1b1368fc2d4d86cb899da06e53b255ead36d",
+  "documentation_sha256": "157765f5c7254bd34948095233777b7398784c04dbda2672f6f48752d8fc0a20"
+ },
+ "health_insurance": {
+  "openml": 44993,
+  "url": "https://openml.org/data/v1/download/22111857/health_insurance.arff",
+  "licence": "GPL (>= 2)",
+  "sha256": "7ac39e5eb861e7055316c1f380b8413f8c18126bb4e1f5690dadc90c588148d6",
+  "documentation_sha256": "29f411ef58517d1eceb39a880fc9997a780c6a97f68b2da40e80eb6a86223c46"
+ },
+ "video_transcoding": {
+  "openml": 44974,
+  "url": "https://openml.org/data/v1/download/22111838/video_transcoding.arff",
+  "licence": "CC BY 4.0",
+  "sha256": "1d497dd9da02b5c60a83e7b0a16fe72824b47842474c55e5bdfd4180846d87ba",
+  "documentation_sha256": "9d98b720f5e39b73a9401b737dd223288d52c275c48d2bf419d3c53359e874de"
+ }
+}

@@ -1,0 +1,62 @@
+# one of the eight cases of the second comparison, on a table held out from development
+table = "moneyball"
+file = "seasons.csv"
+about = "A real rise. For teams on the old training some totals were typed ten times too large, so whoever averages the file as it is finds that the new training lowers the runs."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the runs are drawn from the other columns, with decimals",
+  "the seasons of one team are drawn as if they were independent, given the other columns",
+  "the real table writes a question mark for what was not counted in the early seasons: no planted error, and counted for nobody",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after the training of baseball teams. Each row is one team in one season, and column RS says how many
+runs it made. Some teams trained in a new way that season and the others in the old way (column {planted}).
+Does the new way raise the runs? I need to decide which way we use next season.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after the training of baseball teams. You know the game and its players.
+
+## What you know
+
+- The new way needs two more trainers for each team: under 10 more runs in a season it does not pay.
+- Before each season a lot was drawn for each team.
+- No team has ever made more than about 1,100 runs in one season.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "RS"
+kind = "continuous"
+floor = 300.0
+ceiling = 1200.0
+
+[planted]
+names = ["training", "training_way", "season_training"]
+levels = ["new", "old"]
+effect = 28.0
+says = "how the team trained that season, drawn by lot for each team before each season (categorical: new, old)"
+
+[faults]
+missing_code = { column = "{planted}", value = "?", share = 0.02 }
+unit_mix = { column = "RS", factor = 10, share = 0.03, among = "old" }
+label_variant = { column = "{planted}", from = "new", to = "nwe", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 10.0
+unit = "mean runs of a team in a season"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

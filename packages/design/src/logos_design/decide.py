@@ -186,8 +186,8 @@ def check(
                     Problem(
                         code="COLUMN_UNKNOWN",
                         field="outcome",
-                        message=f"The data stage declared {data.outcome} as the outcome; a "
-                        "different outcome needs the data stage to declare it first.",
+                        message=f"This plan answers a question about {data.outcome}: set the "
+                        f"outcome back, or hand on a question about {decisions.outcome}.",
                     )
                 )
             if data.column(decisions.outcome) is None:
@@ -207,10 +207,10 @@ def check(
             Problem(
                 code="DATA_FACT_MISSING",
                 field="outcome",
-                message="The data stage has not declared which value of the outcome is the "
-                "positive class (or the outcome has more than two values). Ask the data stage to "
-                "declare it (a data request); outcomes with more than two classes come in "
-                "a later version.",
+                message=f"The table does not hold {data.outcome} as numbers, and no value of it "
+                "is named as the event. Send the data stage a request: to store it as numbers "
+                "where its values are amounts (saying it is a number changes no cell), or to name "
+                "the event of two classes. More than two classes come in a later version.",
             )
         )
     elif qtype != "explore":

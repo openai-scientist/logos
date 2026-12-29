@@ -103,13 +103,17 @@ def where(error):
 
 
 def is_class(column, named):
-    """The cells that hold the class ``named``, as the number it writes or as text without its
-    edge spaces; a blank cell holds none."""
-    if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
+    """The cells that hold the class ``named``, as the number or the day it writes, or as text
+    without its edge spaces; a blank cell holds none."""
+    if column.dtype == object:  # yes and no beside a blank are stored as neither
+        column = column.convert_dtypes()
+    if pd.api.types.is_numeric_dtype(column):
         try:
-            return (column.astype(float) == float(named)).to_numpy(dtype=bool)
+            return (column == pd.to_numeric(named)).fillna(False).to_numpy(dtype=bool)
         except (TypeError, ValueError):
             pass
+    elif pd.api.types.is_datetime64_any_dtype(column):  # a day, however it is written
+        return (column == str(named)).to_numpy(dtype=bool)
     same = column.astype(str).str.strip() == str(named).strip()
     return (same & column.notna()).to_numpy(dtype=bool)
 
@@ -139,23 +143,25 @@ def order_key():
     return pd.to_datetime(key, errors="coerce")
 
 
-OPS = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le,
-       ">": operator.gt, ">=": operator.ge}  # fmt: skip
+OPS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 
 
 def keeps(table, filters):
     """The rows every filter of a plan keeps. A blank cell satisfies none but ``is_missing``, not
-    ``!=`` or ``not_in`` either; a size may come as text ("5")."""
+    ``!=`` or ``not_in`` either; a value is a class (``is_class``) and a size may be text."""
     keep = np.ones(len(table), dtype=bool)
     for f in filters:
         column, value = table[f.column], f.value
         keep &= (column.isna() if f.op == "is_missing" else column.notna()).to_numpy()
-        if f.op in ("in", "not_in"):
-            keep &= column.isin(value).to_numpy() == (f.op == "in")
+        if f.op in ("==", "!=", "in", "not_in"):
+            asked = value if f.op in ("in", "not_in") else [value]
+            held = np.zeros(len(table), dtype=bool)
+            for named in asked:
+                held |= named is not None and is_class(column, named)
+            keep &= held == (f.op in ("==", "in"))
         elif f.op in OPS:
-            if f.op[0] in "<>":
-                column, value = pd.to_numeric(column, errors="coerce"), float(value)
-            keep &= OPS[f.op](column, value).fillna(False).to_numpy(dtype=bool)
+            size = pd.to_numeric(column, errors="coerce")
+            keep &= OPS[f.op](size, float(value)).fillna(False).to_numpy(dtype=bool)
     return keep
 
 

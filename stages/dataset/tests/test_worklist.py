@@ -117,6 +117,45 @@ def test_a_code_in_the_outcome_is_told_or_seen_with_its_rows(tmp_path, code, ask
         assert held["rechecked"][f.id] == 4
 
 
+@pytest.mark.parametrize(
+    ("word", "kind", "classes"),
+    [("?", "missing_word", False), ("smudged", "mixed_types", False),
+     ("unknown", "missing_word", True)],
+)  # fmt: skip
+def test_words_among_the_values_of_the_outcome_are_told_until_a_step_answers_them(
+    tmp_path, word, kind, classes
+):
+    """1228-213636-0bc8 and two runs of the same table: 40 "?" made classes of 100 numbers. The
+    checks of such words read the other columns only, so the outcome was handed on so."""
+    rng = np.random.default_rng(6)
+    y = [("yes" if v > 0.5 else "no") if classes else f"{v:.2f}" for v in rng.random(300)]
+    for i in (3, 50, 99, 200, 280):  # the last of them among the rows kept aside
+        y[i] = word
+    pd.DataFrame({"x": rng.normal(size=300), "y": y}).to_csv(tmp_path / "t.csv", index=False)
+    record = MemoryRecord()
+    check(tmp_path / "t.csv", record, outcome="y", seal_text="tail_by_order:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    (f,) = worklist.outcome_findings(cleaning)
+    assert (f.kind, f.columns, f.part, f.reads_outcome) == (kind, ["y"], "exploration", True)
+    assert 4 in (f.counts.get("n_minority"), f.counts.get("levels", {}).get(word))
+    (told,) = [i for i in worklist.worklist(cleaning, "diagnose", []) if f.id in str(i)]
+    assert f"{kind} on the outcome y" in told["text"]
+    step = {"columns": ["y"], "findings": [f.id], "state": "approved"}
+    assert f.id not in str(worklist.worklist(cleaning, "diagnose", [step]))
+    # the word written as another is a word still
+    renamed = cleaning.propose("map_values", ["y"], {"mapping": {word: "n/a"}}, reason="r",
+                               by="ana", findings=[f.id])  # fmt: skip
+    cleaning.approve(renamed.id, "binh", "one word for it")
+    held = next(c for c in verify(cleaning, cleaning.head()).conditions if c["name"] == "findings")
+    assert held["rechecked"][f.id] == 4 and f.id not in held["fixed_ids"]
+    cleaning.reject(renamed.id, "binh", "it is no value")
+    made = cleaning.propose("to_missing", ["y"], {"values": [word], "reason": "unknown"},
+                            reason="r", by="ana", findings=[f.id])  # fmt: skip
+    cleaning.approve(made.id, "binh", "it is no value whatever the rest shows")
+    held = next(c for c in verify(cleaning, cleaning.head()).conditions if c["name"] == "findings")
+    assert held["holds"] and f.id in held["fixed_ids"], held
+
+
 def test_a_slip_of_unit_in_the_outcome_stays_told_until_a_step_answers_it(tmp_path):
     """1227-180243-fae2: the check measured 836 prices in cents and no tool said so; the assistant
     guessed a bound of its own, and a step on the negative prices hid the outcome's own line."""

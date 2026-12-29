@@ -80,7 +80,8 @@ class Beside:
     @cached_property
     def scores(self) -> dict[str | None, np.ndarray]:
         """What is averaged in a group: 1 for the class counted (each class in turn when there are
-        more than two), or the value itself of a number."""
+        more than two, the commonest ``levels_max`` as for any column), or the value itself of a
+        number."""
         if self.kind == "number":
             return {None: self.y.to_numpy(dtype=float)}
         if self.kind == "two classes":
@@ -88,8 +89,8 @@ class Beside:
         order = self.y.value_counts()
         if self.kind == "ordered":
             order = order.sort_index()
-        return {str(c): (self.y == c).to_numpy(dtype=float) for c, v in order.items()
-                if v >= self.table.min_cell}  # fmt: skip
+        order = order[order >= self.table.min_cell].index[: SUBGROUPS.levels_max]
+        return {str(c): (self.y == c).to_numpy(dtype=float) for c in order}
 
     @cached_property
     def number(self) -> np.ndarray | None:
@@ -600,9 +601,9 @@ def plain_model(b: Beside, ordered: bool) -> dict:
     )  # fmt: skip
 
 
-SUBGROUPS = mining.MiningParams()
-#: the strongest subgroups read again on bootstrap draws; every one found is listed
-STEADY = 50
+#: a wide table holds tens of thousands of groups that differ: the strongest are listed, each read
+#: again on bootstrap draws, and the others counted
+SUBGROUPS = mining.MiningParams(shown=50)
 
 
 def subgroups(b: Beside) -> dict:
@@ -618,15 +619,16 @@ def subgroups(b: Beside) -> dict:
     else:
         targets = {c: (pd.Series(np.where(s > 0, "yes", "no")), "yes")
                    for c, s in b.scores.items()}  # fmt: skip
-    rows, tests = [], 0
+    rows, tests, differ = [], 0, 0
     # the groups are read from the columns alone: made once, tested for each class
     candidates = mining.Groups(frame, columns, least, SUBGROUPS)
     at = {key: g for g, key in enumerate(candidates.keys)}
     for cls, (target, positive) in targets.items():
         found = mining.subgroups(frame, columns, target, positive=positive, min_cell=least,
-                                 q=0.05, p=SUBGROUPS, seed=0, steady=STEADY,
+                                 q=0.05, p=SUBGROUPS, seed=0,
                                  candidates=candidates)  # fmt: skip
         tests += found["tests"]
+        differ += found["found"]
         y = target.to_numpy(dtype=float) if positive is None else (target == "yes").to_numpy()
         for g in found["subgroups"]:
             inside = candidates.mask(at[tuple(g["where"].items())])
@@ -654,11 +656,12 @@ def subgroups(b: Beside) -> dict:
         notes=[EXPLORATORY, INDEPENDENT,
                f"{tests:,} groups tested: each value of a column, and each pair of values of two "
                f"columns, holding at least {least} rows; a number is read in quarters",
-               "p_adjusted pays for every group tested; only those under 0.05 are listed",
+               f"p_adjusted pays for every group tested; {differ:,} are under 0.05 and the "
+               f"{len(rows):,} strongest are listed",
                f"stability, difference_low, difference_high: read on {SUBGROUPS.resamples} "
-               f"bootstrap draws for the {STEADY} strongest groups only (each draw costs a pass "
-               "over every row); the share of draws where the difference keeps its sign, and its "
+               "bootstrap draws; the share of draws where the difference keeps its sign, and its "
                "2.5% and 97.5%"],
+        differ=differ,
         **b.about(tests),
     )  # fmt: skip
 
@@ -684,6 +687,10 @@ def everything(b: Beside, ordered: bool) -> list[dict]:
             made = f(b, *args)
         except Exception as error:  # noqa: BLE001 - one analysis failing leaves the rest
             made = failed(f"outcome_{f.__name__}", f"{f.__name__} of {b.y.name}", error)
+        if b.y.nunique() > SUBGROUPS.levels_max and b.kind == "classes" and f is not shape:
+            for a in made if isinstance(made, list) else [made]:
+                a["notes"] = [*a["notes"], f"a class read on its own is one of the {len(b.scores)} "
+                              f"commonest of the {b.y.nunique():,} that {b.y.name} holds"]
         out += made if isinstance(made, list) else [{**made, **b.about(0)} if "failed" in made
                                                     else made]  # fmt: skip
     return out

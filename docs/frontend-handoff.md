@@ -1094,7 +1094,7 @@ and its `preview.brief` holds `now`, `reason`, `if_you_agree` and `if_you_do_not
 | `POST /workspaces/{w}/execution/runs` `{part, designs?}` | 202 `{started[]}`. `part` is `development` (default) or `sealed`; empty `designs` means every design that runs this part. The designs run in parallel; a frozen result is never run again (an empty `started`). A `running` run carries its `deadline`: past it with no end, it shows `interrupted` and may be started again. |
 | `POST /workspaces/{w}/execution/seal` `{reason}` | The opening `{seal_id, designs, reason, approved[], opened_before}` (`approved[]`: `{design, version, said, by, name, at}`, the approval of the plan it rests on); needed only while `waiting` asks for it, as the assistant starts it otherwise. Then every confirmation runs on the sealed rows. Once per family. |
 | `POST /workspaces/{w}/execution/deviations` `{design, what, why, changes_test}` | 201 the deviation, with `after_results` read from the record (not asked). |
-| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], forks[], not_computed[], results}`, once every run and fork run is in. `forks[]` says whether the main conclusion `holds`. Show `main_text`, never the code in `main` (`main_text` is absent in a reading made before it existed). In the state, `answers[]` has `answer_text` beside the code `answer`. A reading carries `units` (independent units scored on the sealed rows), `notes[]` (what limits this result). |
+| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], forks[], not_computed[], results}`, once every run and fork run is in. `forks[]` says whether the main conclusion `holds`. Show `main_text`, never the code in `main` (`main_text` is absent in a reading made before it existed). In the state, `answers[]` has `answer_text` beside the code `answer`. A reading carries `units` (independent units scored on the sealed rows), `notes[]` (what limits this result). The fork `unadjusted` may carry `unrecorded`: how far a reason nobody recorded would have to move the difference; show it with that check. |
 | `POST /workspaces/{w}/execution/conclusions` `{member, text}` | 201 the researcher's conclusion for one hypothesis. |
 | `POST /workspaces/{w}/execution/round-two` `{member, note?}` | 201 the researcher approves the draft of a second round; 404 when the hypothesis has none. It starts nothing: the next plan is a new design. |
 | `POST /workspaces/{w}/execution/package` `{title}` | 201 `{object_id, version, stale[], sha256, files[]}`. When the conclusions were not reviewed yet, the reviewer reads them first, so it can take minutes. |
@@ -1530,10 +1530,8 @@ outcomes to one another (`a`, `b`, `n`, `how`: `spearman`, `correlation ratio` o
   where the outcome differs from the rest. `comparisons` is how many groups were tested and
   `adjusted` how they were paid for; show both beside the list. A row: `where` (`{column: level}`),
   `class`, `rows`, `value`, `low`, `high`, `rest`, `difference` with its interval, `p_adjusted`,
-  `known_before`. Every group under 0.05 is listed, often thousands on a large table: sort and
-  page, do not cut. `stability`,
-  `difference_low` and `difference_high` are given for the strongest 50 only: null elsewhere means
-  not read.
+  `known_before`, `stability`. `differ` is how many groups are under 0.05, tens of thousands on a
+  wide table; the 50 strongest are listed (of each class, for an outcome of classes): say both.
 - `clusters` and `components` run on every complete row; `skipped` names the columns left out
   (mostly empty) and why. The silhouette is read on a sample
   (`result.silhouette_sample`), and past 5,000 rows so are the comparison with tables that hold

@@ -4,12 +4,14 @@ table and the ledger give back every cell of the raw file."""
 
 import pandas as pd
 import pyreadstat
+import pytest
 
 from logos_dataset.intake import (
     NOT_A_NUMBER,
     ROUND_TRIP_DIFFERS,
     Intake,
     build_intake,
+    numbers_as_text,
 )
 from tests.bank_like import reconstructs
 
@@ -59,6 +61,17 @@ def test_a_stored_intake_reads_back_whole_and_still_gives_back_the_raw_file():
     assert reconstructs(again, CSV, "scores.csv")
     # a raw file that changed since is not given back
     assert not reconstructs(again, CSV.replace(b"hanoi", b"hcm"), "scores.csv")
+
+
+@pytest.mark.parametrize(
+    ("cells", "told"),
+    [(["0.13", None, "4", "-999.00"], True), (["1", "2", ""], True), (["0.1", "?"], False),
+     (["1_000", "2"], False), (["12345678901234567890"], False), (["00779", "20500"], False),
+     (["A", "3"], False), ([None, None], False)],
+)  # fmt: skip
+def test_numbers_left_as_text_are_told_apart_from_words_and_codes(cells, told):
+    assert numbers_as_text(pd.Series(cells, dtype="string")) is told
+    assert not numbers_as_text(pd.Series([1.5, 2]))
 
 
 def test_a_declared_missing_code_keeps_its_value_and_is_marked(tmp_path):

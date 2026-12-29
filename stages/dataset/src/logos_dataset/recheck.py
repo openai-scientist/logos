@@ -16,6 +16,8 @@ from collections.abc import Callable
 import numpy as np
 import pandas as pd
 
+from logos_data.harmonise import numbers_of
+from logos_data.masks import MISSING_WORDS
 from logos_data.objects import Finding
 from logos_dataset.profile import declared_mask
 
@@ -101,11 +103,26 @@ def _missing_word(frame: pd.DataFrame, finding: Finding) -> int:
     words = {str(w).strip().casefold() for w in finding.statistics.get("words") or []}
     if not words:
         return -1
+    if finding.reads_outcome:  # one such word written as another mends nothing
+        words |= set(MISSING_WORDS)
     cells = frame[finding.columns[0]]
     if finding.statistics.get("basis") == "declared":
         # the codes the source declares, ranges and numbers among them, as the check reads them
         return int(declared_mask(cells, [str(w) for w in finding.statistics["words"]]).sum())
     return int(cells.astype("string").str.strip().str.casefold().isin(words).fillna(False).sum())
+
+
+def _mixed_types(frame: pd.DataFrame, finding: Finding) -> int:
+    """The cells of the rarer kind, numbers or words, a missing word being neither; in the
+    outcome it is a word too, for it makes classes of the numbers as any other does."""
+    if "kept_as" in finding.statistics or finding.source == "agent":
+        return -1  # not in the table to count, or said by the agent of something else it saw
+    text = frame[finding.columns[0]].dropna().astype("string").str.strip()
+    text = text[text != ""]
+    if not finding.reads_outcome:
+        text = text[~text.str.lower().isin(MISSING_WORDS)]
+    numbers = int(numbers_of(text).notna().sum())
+    return min(numbers, len(text) - numbers)
 
 
 def _exact_duplicates(frame: pd.DataFrame, finding: Finding) -> int:
@@ -144,6 +161,7 @@ COUNTS: dict[str, Callable[[pd.DataFrame, Finding], int]] = {
     "end_code": _end_code,
     "zero_at_end": _end_code,
     "missing_word": _missing_word,
+    "mixed_types": _mixed_types,
     "exact_duplicates": _exact_duplicates,
     "label_variant": _label_variant,
     "unit_scale": _unit_scale,

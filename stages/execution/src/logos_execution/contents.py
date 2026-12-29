@@ -791,6 +791,7 @@ def _robustness(work: Work, design: str, p: Protocol) -> tuple[list, list]:
             "kind": f.kind,
             "holds": f.holds,
             "why": f.why,
+            **({"unrecorded": f.unrecorded} if f.unrecorded else {}),
         }
         if f.decision is not None:
             row |= {

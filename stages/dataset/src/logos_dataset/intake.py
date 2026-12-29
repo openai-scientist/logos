@@ -323,6 +323,18 @@ def _beyond_float(present: Collection[str]) -> bool:
     return any((whole := _as_int(c)) is not None and abs(whole) > _FLOAT_EXACT for c in present)
 
 
+def numbers_as_text(cells: pd.Series) -> bool:
+    """Whether a text column holds numbers alone, which a cast keeps, none written with a leading
+    zero as a code is: a word that is gone was all that made it text."""
+    if cells.dtype != object and not pd.api.types.is_string_dtype(cells):
+        return False
+    present = {str(c).strip() for c in cells.dropna().tolist()} - {""}
+    if not present or any(_PADDED.fullmatch(c) for c in present):
+        return False
+    numbers = pd.to_numeric(pd.Series([*present]), errors="coerce").astype("float64")
+    return bool((numbers.abs() <= _FLOAT_EXACT).all())
+
+
 def _typed_text(readable: Readable, p: Params, read_as: ReadAs) -> Intake:
     names = [str(c) for c in readable.frame.columns]
     columns: dict[str, pd.Series] = {}

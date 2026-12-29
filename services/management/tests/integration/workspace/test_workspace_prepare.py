@@ -168,6 +168,37 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
     assert all(RAW_VALUE not in str(r.payload) for r in rows)
 
 
+async def test_a_column_of_numbers_left_as_text_is_told_until_it_is_cast(harness: Harness):
+    """1228-213636-0bc8: "?" was emptied and the cast forgotten. Nothing said so, the outcome went
+    on as words, and the design could not compare its averages."""
+    head, *lines = table().decode().splitlines()
+    at = head.split(",").index("income")
+    cells = [line.split(",") for line in lines]
+    for row in cells[:9]:
+        row[at] = "?"
+    content = "\n".join([head, *map(",".join, cells), ""]).encode()
+    async with harness.client() as client:
+        s, ws, _ = await _prepared(harness, client, content=content)
+        await at_phase(harness, ws["id"], "treat")
+        sess = await agent_session(client, s, ws["id"])
+
+        async def said(call_id: str, call) -> dict:
+            await _say(harness, client, s, ws, sess, call)
+            return json.loads(_received(s, call_id))
+
+        made = await said("p", propose("p", to_missing("income", "?", "unknown")))
+        step = made["steps"][0]
+        assert step["state"] == "waits" and "numbers_stored_as_text" not in made
+        await _say(harness, client, s, ws, sess, function_call(
+            "data_decide", {"approve": [step["id"]], "reason": "r"}, call_id="d"))  # fmt: skip
+        await _approve(harness, client, s, ws, sess, "d")
+        for told in (json.loads(_received(s, "d")),
+                     await said("v", function_call("data_verify", {}, call_id="v"))):  # fmt: skip
+            assert told["numbers_stored_as_text"]["columns"] == ["income"]
+        cast = propose("c", change("cast", columns=["income"], to="float"))
+        assert "numbers_stored_as_text" not in await said("c", cast)
+
+
 async def test_who_decides_each_change_and_what_one_card_does(harness: Harness, monkeypatch):
     """Applied at once and in the agent's name: a change of values on evidence, a column made of
     its own row. The researcher's: rows, a column learnt from other rows, and a change whose only

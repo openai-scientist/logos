@@ -73,13 +73,17 @@ def study(tmp_path):
 def test_a_row_filter_keeps_the_rows_the_harness_keeps():
     """Blank cells, the types a stored table has and a size given as text: the rows counted
     before a run and described after it are the rows it read."""
-    own = [x for x in ast.parse(HARNESS).body if getattr(x, "name", "") in ("keeps", "mask")
+    held = ("is_class", "keeps", "mask")
+    own = [x for x in ast.parse(HARNESS).body if getattr(x, "name", "") in held
            or isinstance(x, ast.Assign) and ast.unparse(x.targets[0]) == "OPS"]  # fmt: skip
     table = pd.DataFrame({
         "whole": pd.array([1, 2, 3, None], dtype="Int64"), "size": [1.0, 2.0, 3.0, None],
         "town": pd.array(["a", "b", "a", None], dtype="string"), "said": ["a", "b", "a", None],
         "yes": pd.array([True, False, True, None], dtype="boolean"),
-        "told": ["1", "2", "none", None],
+        "told": ["1", "2", "None", None], "long": pd.array([2**60, 2**60 + 1, 2, None], "Int64"),
+        "day": pd.Series(["2020-01-01", "2020-01-02 10:00", "2020-01-03", None],
+                         dtype="datetime64[ns]"),
+        "flag": [True, False, True, None],
     })  # fmt: skip
     run = {"np": np, "pd": pd, "operator": operator, "SimpleNamespace": SimpleNamespace,
            "TABLE": table}  # fmt: skip
@@ -90,13 +94,23 @@ def test_a_row_filter_keeps_the_rows_the_harness_keeps():
     asked += [(c, op, v) for c in ("town", "said") for op, v in [
         ("==", "a"), ("!=", "a"), ("in", ["b"]), ("not_in", ["b"]), ("is_missing", None)]]
     asked += [("yes", "==", True), ("yes", "!=", True), ("told", "<", 2), ("told", ">=", "2")]
-    assert not run["mask"]([{"column": "whole", "op": "==", "value": "1"}]).any()
+    # a column Data corrected from words to numbers, or back, keeps the rows of its classes
+    asked += [("whole", "==", "1"), ("size", "!=", "1"), ("told", "==", 1), ("whole", "in", ["1"]),
+              ("told", "in", [1, 2]), ("size", "not_in", ["1.0"])]  # fmt: skip
+    # yes or no asked for as 1, a day however it is written, an id too long for a decimal
+    asked += [(c, op, 1) for c in ("yes", "flag") for op in ("==", "!=")]
+    asked += [("day", op, v) for op in ("==", "!=")
+              for v in ("2020-01-01", "2020-01-01T00:00:00", "2020-01-02 10:00:00")]
+    asked += [("long", "==", 2**60), ("told", "in", ["1", None])]
     for column, op, value in asked:
         one = RowFilter(column=column, op=op, value=value)
         kept = cells.keeps(table, [one])
         assert kept.tolist() == run["mask"]([one.model_dump()]).tolist(), one.said()
         assert kept.tolist() == recount.side_of(table, [one.model_dump()]).tolist(), one.said()
         assert 0 < kept.sum() < 4 and kept[3] == (op == "is_missing"), one.said()
+        if op == "==" and column in ("yes", "flag", "day", "long"):
+            assert kept.sum() == (2 if column in ("yes", "flag") else 1), one.said()
+        assert (column, op) != ("told", "in") or not kept[2], one.said()  # a blank is no "None"
 
 
 def _blank_cells(n=1000):

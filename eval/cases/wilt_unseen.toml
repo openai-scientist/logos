@@ -1,0 +1,62 @@
+# one of the eight cases of the second comparison, on a table held out from development
+table = "wilt"
+file = "trees.csv"
+about = "A real rise. For trees left alone some values of the near infrared were typed ten times too large, so whoever averages the file as it is finds that the treatment lowers it."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the values are drawn from the other columns",
+  "the trees are drawn as if each stood alone, given the other columns",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after the woods of a district. Each row is one tree seen from the air, and column Mean_NIR says how
+brightly its crown shines in light we cannot see; healthy crowns shine more. Some trees had their roots
+watered in the dry months and the others were left alone (column {planted}). Does the watering raise that
+number? I need to decide whether to water the other woods.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after the woods of a district. You know trees, not pictures from the air.
+
+## What you know
+
+- Water has to be driven there: under 20 more in that number it is not worth the lorries.
+- A coin was tossed for each tree.
+- The firm that took the pictures says a crown gives between about 40 and 1,600.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "Mean_NIR"
+kind = "continuous"
+floor = 40.0
+ceiling = 1600.0
+
+[planted]
+names = ["root_watering", "summer_watering", "watered"]
+levels = ["yes", "no"]
+effect = 60.0
+says = "whether the roots of the tree were watered in the dry months before the picture, chosen by tossing a coin for each tree (categorical: yes, no)"
+
+[faults]
+missing_code = { column = "{planted}", value = "?", share = 0.02 }
+unit_mix = { column = "Mean_NIR", factor = 10, share = 0.03, among = "no" }
+label_variant = { column = "{planted}", from = "yes", to = "y", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 20.0
+unit = "mean near-infrared value of a crown, in the units of the file"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

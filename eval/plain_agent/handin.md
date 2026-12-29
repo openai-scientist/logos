@@ -11,7 +11,7 @@ follow it to its source. Keep them up to date when your answer changes.
   number of your answer the way your answer computed it, whatever that way is, and prints it as one
   line of JSON:
   `{"outcome": "<the column of table.csv that holds what is compared>", "group": "<the column that
-  says which group a row is in>", "a": [<the values of the first group>], "b": [<the values of the
-  second group>], "estimate": <the difference your answer gives, above 0 when the first
-  group is higher>, "interval": [<low>, <high>] or null}`
+  says which group a row is in>", "a": [<what the group column says for the first group, as "yes">],
+  "b": [<what it says for the second group, as "no">], "estimate": <the difference your answer gives, above 0 when the first
+  group is higher, on the scale of those values: a share as 0.04, not as 4 percentage points>, "interval": [<low>, <high>] or null}`
 - `main_number.json`: that same line, as the script printed it.

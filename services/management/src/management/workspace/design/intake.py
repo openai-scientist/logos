@@ -6,10 +6,6 @@ from typing import Any
 from uuid import UUID
 
 from logos_data.statements import (
-    AFTER_GROUPS,
-    AFTER_OUTCOME,
-    BEFORE_GROUPS,
-    Statement,
     timing,
 )
 from logos_design import fill as fill_design
@@ -38,6 +34,7 @@ from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.workspace import links, objects, products, runs
 from management.workspace.data_use import usable, use_of
+from management.workspace.design.facts import as_used, dictionary_of
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.statements import known
 
@@ -227,36 +224,11 @@ async def pinned_data(
         "source": (contract.get("context") or {}).get("domain")
         or (contract.get("dataset_version") or {}).get("source"),
         "columns": list(version.column_names),
-        "dictionary": _dictionary(
+        "dictionary": dictionary_of(
             row.payload["data"], version.column_names, timing(await known(db, workspace.project_id))
         ),
         "status": use_of(version),
     }
-
-
-#: each moment relative to time zero, where the groups are set; before the outcome alone does
-#: not say on which side of it
-SINCE_START = {BEFORE_GROUPS: "before_time_zero", AFTER_GROUPS: "after_time_zero",
-               AFTER_OUTCOME: "at_outcome"}  # fmt: skip
-
-
-def _dictionary(
-    handed: dict[str, Any], names: list[str], when: dict[str, Statement]
-) -> list[dict[str, Any]]:
-    """The published columns in Data's own words, each with what the project knows of its time.
-    What each may be used for, and its type, the plan reads from the publication itself
-    (``facts.published_input``)."""
-    contract = handed.get("research_contract") or {}
-    said = {m["column"]: m for m in contract.get("dictionary") or []}
-    return [
-        {"name": n, "meaning": said.get(n, {}).get("meaning") or "Not recorded by Data",
-         "unit": said.get(n, {}).get("unit"), "kind": "unknown",
-         "role": "other",
-         "measured": SINCE_START.get(when[n].value, "unknown") if n in when else "unknown",
-         **({"timing": {k: getattr(when[n], k) for k in ("value", "status", "words", "source")}}
-            if n in when else {})}
-        for n in names
-    ]  # fmt: skip
 
 
 async def _with_pinned_data(
@@ -494,7 +466,10 @@ async def moved_fields(
     if len(question.get("population") or "") < 3:
         fields["population"] = {"text": AGAIN}
     data = {k: v for k, v in held.items() if k not in (*PLATFORM_DATA, "unit") and v is not None}
-    data["dictionary"] = pinned.get("dictionary") or []
+    data["dictionary"] = as_used(
+        pinned.get("dictionary") or [],
+        [inputs.ColumnSpec.model_validate(c) for c in held.get("dictionary") or []],
+    )
     if not question.get("unit") and held.get("unit"):
         data["unit"] = held["unit"]
     return {

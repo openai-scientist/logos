@@ -616,8 +616,11 @@ def _first_message(desk: Path, held: Json, dev_rows: int, rows: int, sealed: str
     return (
         f"Your folder holds:\n- brief.md\n- {held['document']}: the document of the table\n"
         f"- data/{held['file']}: {dev_rows} of the {rows} rows\n"
-        f"The other {rows - dev_rows} rows are sealed: they come as data/{sealed} once {PLAN} "
-        f"exists.\n\nThe brief:\n{brief}{told}"
+        + (f"The other {rows - dev_rows} rows are sealed: they come as data/{sealed} once {PLAN} "
+           "exists." if dev_rows < rows else
+           "No row is sealed in this study: you hold them all, and every claim is on the part "
+           "`development`.")
+        + f"\n\nThe brief:\n{brief}{told}"
     )
 
 
@@ -705,7 +708,7 @@ async def play(code: str, model: Any, sandbox: Any, caps: Caps, *, paired: str |
          _natural_message(desk, held) if natural else
          _first_message(desk, held, dev_rows, rows, sealed_name, told)},
     ]  # fmt: skip
-    agent.keeps_rows = not natural
+    agent.keeps_rows = len(positions) > 0
     if start == "file" and len(positions):  # its hand-in names each row by its place in the file
         if positions[0] == dev_rows:  # the last rows
             agent.sealed_told = f" (rows {dev_rows + 1} to {rows} of the person's file)"

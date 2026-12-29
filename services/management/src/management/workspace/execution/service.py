@@ -45,6 +45,7 @@ from logos_data.cells import main_unit, unit_codes, unit_columns
 from logos_data.review import MENTIONED, Point, as_it_stands
 from logos_dataset.layers import frame_sha256
 from logos_design import check
+from logos_design.critique import STAYS
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
 from logos_design.parts import AS_RECORDED
@@ -983,6 +984,29 @@ def _split(whole: pd.DataFrame, development: pd.DataFrame) -> dict[str, Any]:
     }
 
 
+def converted_cells(
+    protocol: Protocol, column: str, read: list[str], clean: pd.DataFrame, raw: pd.DataFrame,
+    used: np.ndarray,
+) -> list[dict[str, Any]] | None:  # fmt: skip
+    """The cells of ``column`` a run read in another unit than the clean table, one bit a row for
+    each factor: with them the package's table gives the run's values again. None where it cannot,
+    as for a cell emptied once it was converted, or another column of ``read`` computed from this
+    one. ``used``: the rows the run read, as no mark tells of another."""
+    if any(not clean[c][used].equals(raw[c][used]) for c in read if c != column):
+        return None
+    was, now = (pd.to_numeric(x[column], errors="coerce").to_numpy(float, na_value=np.nan)
+                for x in (raw, clean))  # fmt: skip
+    left = used & ~(np.isclose(was, now) | (raw[column].isna() & clean[column].isna()).to_numpy())
+    found = []
+    for factor in dict.fromkeys(c.factor for c in protocol.data.converted if c.column == column):
+        at = left & np.isclose(was * factor, now)
+        left &= ~at
+        if at.any():
+            rows = base64.b64encode(np.packbits(at).tobytes()).decode("ascii")
+            found.append({"factor": factor, "rows": rows})
+    return None if left.any() else found
+
+
 def _sealed_units(protocol: Protocol, whole: pd.DataFrame, development: pd.DataFrame) -> int:
     """How many independent units the sealed rows hold: a count, read before they are opened."""
     sealed = whole.drop(index=development.index)
@@ -1034,7 +1058,14 @@ async def _execute(
             table, train_rows, read_facts = await run_in_threadpool(
                 _table, protocol, part, whole, development, variant.reads if variant else ()
             )
-            split = _split(whole, development)
+            split, recorded = _split(whole, development), None
+            if variant is not None and (column := variant.as_recorded):
+                source = UUID(member["data_workspace_id"])
+                clean, _ = await _rows(app_state, protocol, source, actor)
+                known = whole.index.isin(development.index)
+                used = known if part == "development" else ~known | (train_rows is not None)
+                read_too = read_facts["columns"]
+                recorded = converted_cells(protocol, column, read_too, clean, whole, used)
             s = standard_of(protocol)
             plan = run_plan(protocol, part, train_rows=train_rows, standard=s)
             if variant is not None:
@@ -1129,6 +1160,7 @@ async def _execute(
             # what the sandbox was told to do, so the run can be done again from the data
             "plan": plan,
             "split": split,
+            **({"recorded": recorded} if recorded is not None else {}),
             "sealed_units": _sealed_units(protocol, whole, development),
             # what the figures and tables the plan promised are drawn from: aggregates only
             "shown": {
@@ -1597,7 +1629,7 @@ def _fork_readings(state: State, members: list[Member], readings) -> list:
     out = []
     for m in members:
         main = {
-            r.key.rsplit("/", 1)[1]: (r.decision.conclusion if r.decision else None)
+            r.key.rsplit("/", 1)[1]: r.decision
             for r in readings
             if r.design == m.design and r.part == m.result.part
         }
@@ -1608,7 +1640,7 @@ def _fork_readings(state: State, members: list[Member], readings) -> list:
         }
         found = read_forks(
             m.protocol, design=m.design, member=m.result.member, part=m.result.part,
-            main=m.result, main_conclusions=main, runs=runs, alpha=_alpha(m.protocol),
+            main=m.result, main_decisions=main, runs=runs, alpha=_alpha(m.protocol),
         )  # fmt: skip
         for i, f in enumerate(found):
             run = state.forks.get((m.design, m.result.part, f.fork)) or {}
@@ -1617,7 +1649,8 @@ def _fork_readings(state: State, members: list[Member], readings) -> list:
             second = run.get("recount") or {}
             if second.get("state") == "mismatch":  # it speaks for nothing until that is cleared
                 found[i] = f.model_copy(update={
-                    "holds": None, "why": f"Two computations of it disagree: {second['why']}."
+                    "holds": None, "unrecorded": None,
+                    "why": f"Two computations of it disagree: {second['why']}."
                 })  # fmt: skip
         # a run fork runs on the design's last part, the Bayesian t reads the development
         # folds, and a fork code does not run is listed once, on the last part
@@ -1892,6 +1925,7 @@ def _splits(state: State) -> dict[str, Any] | None:
             forks[_fork_file(design, part, fork)] = {
                 **rows(design, part, d),
                 **({"as_recorded": column} if column else {}),
+                **({"cells": d["recorded"]} if d.get("recorded") is not None else {}),
                 **({"code": f"{design}-{fork}"} if _fork_code(f, design, fork) else {}),
             }
     return {
@@ -2315,6 +2349,18 @@ def work(state: State, now_read: dict[str, Any] | None = None) -> contents.Work:
             for m in f.members
             if (said := state.newer.get(m["design_id"]))
             and said not in f.protocols[m["design_id"]].limits
+        ]
+        + [
+            {
+                "source": "data",
+                "kind": "newer_data",
+                "text": "Data published a corrected table in place of the one this plan reads. The "
+                "results here are of the table the plan was locked on: to use the corrected one, "
+                "make the plan again on it in Design.",
+            }
+            for _ in [state.data]
+            if state.data == "superseded"
+            and not any(x.startswith(STAYS) for p in f.protocols.values() for x in p.limits)
         ]
         + [
             {

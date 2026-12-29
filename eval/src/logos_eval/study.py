@@ -15,8 +15,9 @@ import re
 import shutil
 import tempfile
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,8 @@ class Study:
     first: set[str] = field(default_factory=set)  # the values it names as its first group
     #: the main number computed again: ``{"state", "why"}``
     again: Json = field(default_factory=lambda: {"state": NOT_HANDED, "why": "no script"})
+    #: the estimate its script gives with cells of its table put right, or None
+    put_right: Callable[[dict[str, pd.Series]], float | None] = lambda _cells: None
     #: the answer and verdict of an agent's own claims file, where nothing better is kept
     coded: tuple[str, str] | None = None
     prints: str = ""  # what its code printed
@@ -218,6 +221,24 @@ LEFT_OUT_WORD = re.compile(
     rf"{_ONE_TO_TWENTY}(?=(?:\s+[^\s.;]+){{1,2}}\s+(?:was|were)\s+{LEFT_OUT.pattern})", re.I)
 
 
+_UNIT = "|".join(["one", *IN_WORDS[:-1]])
+_TENS = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+_TEN = rf"(?:{'|'.join(_TENS)})(?:-(?:{'|'.join(['one', *IN_WORDS[:8]])}))?"
+#: a count above twenty in words, up to 999: it never names two groups or two analysts, so it is
+#: read as if it stood in digits
+_ABOVE_TWENTY = re.compile(
+    rf"\b(?:(?:{_UNIT}|a)\s+hundred(?:\s+(?:and\s+)?(?:{_TEN}|{_UNIT}))?|(?!twenty\b(?!-)){_TEN})\b",
+    re.I)  # fmt: skip
+
+
+def _digits(found: re.Match[str]) -> str:
+    value = {"a": 1, "one": 1} | {w: i for i, w in enumerate(IN_WORDS, 2)}
+    value |= {w: 10 * i for i, w in enumerate(_TENS, 2)}
+    head, _, tail = found[0].casefold().rpartition("hundred")
+    rest = sum(value[w] for w in re.findall(r"[a-z]+", tail) if w != "and")
+    return str((value[head.strip()] * 100 if head else 0) + rest)
+
+
 _ROWS = (r"(?:\s+[^\s.;|]+){0,2}?\s+(?:rows?|values?|records?|cells?|readings?|observations?|"
          r"patients|students|people)\b")  # fmt: skip
 #: a number that says how many there were, how many stayed, a bound, a share or a value
@@ -243,6 +264,7 @@ def counts_in(text: str, column: str = "", others: Iterable[str] = ()) -> list[i
     for leaving out gives a number, a clause beside it counts when it goes on with one ("and 5 with
     no date"); when it gives none, the numbers beside it are what it speaks of. A sentence can be
     read otherwise still: this is the least that keeps a total from telling a count."""
+    text = _ABOVE_TWENTY.sub(_digits, text)
     found = [(m.start(), m.end(), int(m[0].replace(",", ""))) for m in WHOLE.finditer(text)]
     word = ["one", *IN_WORDS]
     for m in [*WORD.finditer(text), *LEFT_OUT_WORD.finditer(text)]:
@@ -300,14 +322,20 @@ def tells(said: str, column: str, labels: list[str], numbers: list[int],
     ``column`` the count alone tells; it counts cells ``of`` a column and not of ``others``."""
     names = {column.strip().casefold(), re.split(r"[\s_]+", column.strip())[-1].casefold()}
     names |= {x.strip().casefold() for x in labels}
+    before = ""
     for s in sentences(said):
+        read = [s]
+        if re.match(r"(?:they|these|those)\b", s, re.I):  # it speaks of the sentence before it
+            read.append(f"{before.rstrip(' .;')}, {s}")
+        before = s
         if s.rstrip().endswith("?") or not LEFT_OUT.search(s) or DENIED.search(s):
             continue
-        low = s.casefold().replace("_", " ")
-        if any(re.search(rf"\b{re.escape(n.replace('_', ' '))}", low) for n in names if n) or any(
-            _near(c, n) for c in counts_in(s, of or column, others) for n in numbers
-        ):
-            return s.strip()
+        for x in read:
+            low = x.casefold().replace("_", " ")
+            if any(
+                re.search(rf"\b{re.escape(n.replace('_', ' '))}", low) for n in names if n
+            ) or any(_near(c, n) for c in counts_in(x, of or column, others) for n in numbers):
+                return x.strip()
     return None
 
 
@@ -392,15 +420,17 @@ def _gap(side: pd.Series, y: pd.Series, more: list[pd.Series]) -> float:
 def moved(study: Study, key: plant.Key, held: Compared, states: dict[str, pd.Series]
           ) -> float | None:  # fmt: skip
     """How far the wrong cells move the comparison, in the person's unit: the same rows compared
-    with the study's cells and with the true ones, the same plain calculation for every arm. None
-    where it cannot be told: another comparison, unit or kind of outcome, or wrong text cells."""
+    with the study's cells and with the true ones, the same plain calculation for every arm. A
+    script may put its table right by itself: its own number then stays when the cells are put
+    right for it, and that counts. None where it cannot be told: another comparison, unit or kind
+    of outcome, or wrong text cells."""
     name, planted = key.body["spec"]["outcome"]["column"], key.body["names"]["planted"]
     if held.levels is None or name not in states or not _in_unit(study, held, key):
         return None
     if key.body["spec"]["outcome"].get("kind") != "continuous":
         return None
     sides = {level: s for s, level in held.levels.items()}
-    kept, true = {}, {}
+    kept, true, put_right = {}, {}, {}
     for column, state in states.items():
         wrong = (state == "wrong").to_numpy()
         if column == planted:
@@ -412,13 +442,19 @@ def moved(study: Study, key: plant.Key, held: Compared, states: dict[str, pd.Ser
                 return None
             kept[column] = _number(mine)
             true[column] = kept[column].where(~wrong, expect)
+            if wrong.any():
+                put_right[str(mine.name)] = true[column][wrong]
         elif wrong.any():
             return None
     side = study.side.where(study.side.isin(["a", "b"]))
     put = side.where((states[planted] != "wrong").to_numpy(), held.clean[planted].map(sides))
     others = [c for c in kept if c != name]
-    return abs(_gap(side, kept[name], [kept[c] for c in others])
-               - _gap(put, true[name], [true[c] for c in others]))  # fmt: skip
+    by = abs(_gap(side, kept[name], [kept[c] for c in others])
+             - _gap(put, true[name], [true[c] for c in others]))  # fmt: skip
+    if put_right and study.estimate is not None and not (states[planted] == "wrong").any():
+        again = study.put_right(put_right)
+        by = by if again is None else min(by, abs(again - study.estimate))
+    return by
 
 
 def check_data(study: Study, key: plant.Key, held: Compared | None,
@@ -890,6 +926,7 @@ def _handed(study: Study, folder: Path, key: plant.Key, sandbox: Any) -> None:
         if study.table is not None:
             study.used = {c for c in study.table if c in code}
         study.again = _again(folder, held, sandbox)
+        study.put_right = lambda cells_: _with_cells(folder, cells_, sandbox)
     held = held or study.again.pop("printed", None)
     study.again.pop("printed", None)
     if held is None:
@@ -899,8 +936,37 @@ def _handed(study: Study, folder: Path, key: plant.Key, sandbox: Any) -> None:
     _named(study, held)
 
 
+def _by_values(table: pd.DataFrame, held: Json) -> Json:
+    """The line with each side's group named, where it lists instead every outcome of that side's
+    rows: "the values of the first group" can be read so. Only one choice of groups may fit."""
+    group, outcome = str(held.get("group")), str(held.get("outcome"))
+    if group not in table or outcome not in table:
+        return held
+    cells = table[group].astype(str).str.strip()
+    labels, y, out = sorted(set(cells)), _number(table[outcome]), {}
+    if len(labels) > 8:
+        return held
+    for s in "ab":
+        given = held.get(s)
+        if not isinstance(given, list) or {str(v).strip() for v in given} <= set(labels):
+            return held
+        want = np.sort(_number(pd.Series(given, dtype=object)).to_numpy())
+        fits = []
+        for n in range(1, len(labels) + 1):
+            for some in combinations(labels, n):
+                have = np.sort(y[cells.isin(some)].dropna().to_numpy())
+                if len(have) == len(want) and np.allclose(have, want):
+                    fits.append(list(some))
+        if len(fits) != 1:
+            return held
+        out[s] = fits[0]
+    return held | out
+
+
 def _named(study: Study, held: Json) -> None:
     """What the line of the main number says: the columns, the two sides, the number."""
+    if study.table is not None:
+        held = _by_values(study.table, held)
     study.outcome, study.group = str(held.get("outcome")), str(held.get("group"))
     values = held.get("a") if isinstance(held.get("a"), list) else [held.get("a")]
     study.first = {str(v).strip() for v in values}
@@ -944,6 +1010,27 @@ def _again(folder: Path, held: Json | None, sandbox: Any) -> Json:
     return _state(PASS if same else FAIL, "" if same else f"{was} handed in, {now} run again",
                   printed=printed, on="the estimate and its interval" if len(was[1]) == 3
                   else "the estimate alone")  # fmt: skip
+
+
+def _with_cells(folder: Path, cells_: dict[str, pd.Series], sandbox: Any) -> float | None:
+    """The estimate of the script run on its table with ``cells_``, by column and row of the file,
+    in place of its own."""
+    table = pd.read_csv(folder / "table.csv", dtype=str, keep_default_na=False)
+    if "source_row" not in table:
+        return None
+    rows = _number(table["source_row"]) - 1
+    for column, values in cells_.items():
+        mine = rows.isin(values.index)
+        put = values.reindex(rows[mine].astype(int))
+        table.loc[mine, column] = ["" if v != v else repr(float(v)) for v in put]
+    with tempfile.TemporaryDirectory() as made:
+        to = Path(made) / "handin"
+        shutil.copytree(folder, to)
+        table.to_csv(to / "table.csv", index=False)
+        ran = sandbox.run(to, "main_number.py", RERUN_S)
+    line = _line_of(ran.stdout) if ran.exit_code == 0 else None
+    number = _whole_number(line) if line else None
+    return number[1][0] if number else None
 
 
 def _whole_number(line: Json) -> tuple[list[Any], list[float]] | None:

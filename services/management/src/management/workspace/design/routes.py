@@ -1240,9 +1240,10 @@ async def approve_design(
         row = await objects.creation(writes, project_id, design_id, version)
         assert row is not None
         protocol = Protocol.model_validate(row.payload["data"]["protocol"])
-        protocol = service.as_it_locks(design, await _with_newer(writes, design, protocol))
-        if stops := service.lock_stops(design, protocol):
+        protocol = await _with_newer(writes, design, protocol)
+        if stops := service.lock_stops(design, protocol):  # of the plan as it was submitted
             raise APIError(409, stops[0].code, stops[0].message, reason=stops[0].field)
+        protocol = service.as_it_locks(design, protocol)
         shown = body.final_check
         who = principal.user
         agreed = {"said": shown, "by": str(who.id), "name": who.display_name,

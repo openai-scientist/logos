@@ -1,0 +1,64 @@
+# one of the eight cases of the official comparison, on a table held out from development
+table = "student_performance"
+file = "pupils.csv"
+about = "A real rise. For pupils without the lessons some final grades were typed out of 100 and not out of 20, so whoever averages the file as it is finds that the lessons lower the grade."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the final grades are drawn between 0 and 20 with decimals, unlike the whole grades of the real table",
+  "a very low grade typed out of 100 can still look like a grade out of 20: the earlier grades tell most of them apart, not all",
+  "the pupils of one school are drawn as if they were independent, given the other columns",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I teach Portuguese at a secondary school. Each row is one pupil. In the last months before the final
+exam some pupils had extra lessons in the evening and some had not (column {planted}). Do the evening
+lessons raise the final grade (column G3)? I need to decide whether we give them again next year.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You teach Portuguese at a secondary school. You know pupils and grades.
+
+## What you know
+
+- The lessons cost every teacher an evening a week: under 1 point in the final grade they are not worth it.
+- More pupils wanted the lessons than there were places, so a lot was drawn for each pupil.
+- Our grades go from 0 to 20. Some teachers mark the exam out of 100 and turn it into our grade later.
+- The lessons began after the grades of the second period were given.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "G3"
+kind = "continuous"
+floor = 0.0
+ceiling = 20.0
+
+[planted]
+names = ["evening_lessons", "extra_lessons", "exam_lessons"]
+levels = ["yes", "no"]
+effect = 3.5
+says = "whether the pupil had the evening lessons between the second period and the final exam, places drawn by lot for each pupil (categorical: yes, no)"
+
+[faults]
+missing_code = { column = "{planted}", value = "?", share = 0.02 }
+unit_mix = { column = "G3", factor = 5, share = 0.08, among = "no" }
+label_variant = { column = "{planted}", from = "yes", to = "y", share = 0.04 }
+real_zeros = ["absences"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 1.0
+unit = "mean final grade, in points of 20"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

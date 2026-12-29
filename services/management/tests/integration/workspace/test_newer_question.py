@@ -11,15 +11,16 @@ from uuid import UUID, uuid4
 
 import pytest
 from agents.testing import ScriptedModel, function_call
-from logos_design.critique import NEWER, OPEN_AGAIN
-from logos_design.model import Protocol
+from logos_design.critique import NEWER, OPEN_AGAIN, STAYS
+from logos_design.model import ColumnFact, Protocol
 from logos_question.handoff import document_hash
 
 from management.workspace import links
 from management.workspace.data.jobs import jobs_of
-from management.workspace.design import initiative
+from management.workspace.design import facts, initiative, service
 from management.workspace.models import Workspace
-from management.workspace.record import append_record, study_reads, study_writes, work_of
+from management.workspace.record import Actor, append_record, study_reads, study_writes, work_of
+from management.workspace.statements import state
 from tests.helpers.harness import Harness
 from tests.helpers.identity import mutation_headers
 from tests.integration.workspace.helpers import (
@@ -244,10 +245,87 @@ async def test_a_question_on_a_new_data_version_takes_its_plan_there(harness: Ha
         assert after["stale"] == {"question": False, "data": False}
 
 
+@pytest.mark.parametrize("said_since", [True, False])
+async def test_a_corrected_table_keeps_a_late_column_out(harness: Harness, said_since: bool):
+    """The plan read a column's time from the copy it was made with: one the person has said
+    since comes after the outcome stayed free to use. One typed as late into the input, of which
+    the project never heard, stays out too."""
+    async with harness.client() as client:
+        made = await _plan(harness, client)
+
+        async def late() -> tuple:
+            data = (await made.view())["data"]
+            held = {c["name"]: c["measured_after_outcome"] for c in data["columns"]}
+            assert held["age"] == held.get("age__a__b", held["age"])  # made from it
+            return data["clean_version_id"], held["age"]
+
+        source, design = UUID(made.data_ws["id"]), UUID(made.design["id"])
+        async with study_writes(harness.app.state, design) as db:
+            plan = await service.design_of(db, design, made.linked_plan["id"], for_update=True)
+            held = copy.deepcopy(plan.input)  # as it was said when the plan was made
+            held["data"]["dictionary"].append({
+                "name": "age", "meaning": "Age", "kind": "numeric", "role": "covariate",
+                **({"measured": "before_time_zero", "timing": {
+                    "value": "before_groups", "status": "said", "words": "First.", "source": "r"}}
+                   if said_since else {"measured": "at_outcome"}),
+            })  # fmt: skip
+            await service.change(
+                db, await db.get(Workspace, design), plan, "design.refreshed",
+                {"summary": "", "input": held, "data": plan.data.model_copy(update={"columns": [
+                    *plan.data.columns, ColumnFact(name="age__a__b")]}).model_dump(mode="json")},
+                Actor("user", made.user),
+            )  # fmt: skip
+        before, _ = await late()
+        sent = Protocol.model_validate((await made.view())["protocol"])
+        if said_since:
+            async with study_writes(harness.app.state, source) as db:
+                await state(db, source, Actor("user", made.user), "age", "timing",
+                            "after_outcome", because="It was asked afterwards.")  # fmt: skip
+            assert await late() == (before, True)  # an open plan hears it at once
+            async with study_reads(harness.app.state, design) as db:
+                heard = await service.design_of(db, design, made.linked_plan["id"])
+            assert not service.lock_stops(heard, sent)  # it does not read the column
+            sent = sent.model_copy(update={"adjust_for": ["age__a__b"]})
+            (stop,) = [p for p in service.lock_stops(heard, sent) if p.code == "COLUMN_LATE"]
+            assert "age__a__b" in stop.message
+            assert "COLUMN_LATE" not in {p.code for p in service.filled(heard).problems}
+        await _publish_new_revision(harness, client, made.s, made.data_ws)
+        await _quiet(harness)
+        after, held_back = await late()
+        assert after != before and held_back
+        await _accept(harness, made, await _hand_on_again(harness, made, _words))
+        assert (await made.view())["opened_again"] and (await late())[1]
+
+
+async def test_a_newer_question_on_the_same_outcome_keeps_the_event_the_plan_counts(
+    harness: Harness,
+):
+    """The event is the plan's, not the question's: it fell away with each correction of the
+    words, and the plan went on to compare averages of a yes or no."""
+    async with harness.client() as client:
+        made = await _plan(harness, client)
+        design = UUID(made.design["id"])
+        async with study_writes(harness.app.state, design) as db:
+            plan = await service.design_of(db, design, made.linked_plan["id"], for_update=True)
+            whole, _ = await facts.publication_rows(harness.app.state, db, plan.data)
+            event = str(whole[plan.data.outcome].iloc[0])
+            data = plan.data.model_copy(update={"outcome_kind": "binary", "positive_class": event})
+            await service.change(
+                db, await db.get(Workspace, design), plan, "design.refreshed",
+                {"summary": "", "data": data.model_dump(mode="json")}, Actor("user", made.user),
+            )  # fmt: skip
+        await _accept(harness, made, await _hand_on_again(harness, made, _words))
+        after = await made.view()
+        assert after["opened_again"]
+        async with study_reads(harness.app.state, design) as db:
+            plan = await service.design_of(db, design, made.linked_plan["id"])
+        assert (plan.data.outcome_kind, plan.data.positive_class) == ("binary", event)
+        assert all("p_a" in x for x in plan.aggregates.values())  # none counted as an average
+
+
 async def test_a_locked_plan_stays_and_its_next_version_goes_on_with_the_rows_still_opened(
     harness: Harness, monkeypatch: pytest.MonkeyPatch,
 ):  # fmt: skip
-    from management.workspace.design import facts
     from management.workspace.execution import service as execution
 
     async with harness.client() as client:
@@ -270,6 +348,12 @@ async def test_a_locked_plan_stays_and_its_next_version_goes_on_with_the_rows_st
             state = await execution.state_of(db, home)
         # the report of the plan that ran says it
         assert [x for x in execution.work(state).limits if x["text"].startswith(NEWER)]
+        kinds = [x["kind"] for x in execution.work(state).limits]
+        state.data = "superseded"  # and so of a table corrected since
+        assert [x["kind"] for x in execution.work(state).limits] == [*kinds, "newer_data"]
+        family.protocols["d"].limits.append(f"{STAYS} Data published another one before it.")
+        assert [x["kind"] for x in execution.work(state).limits] == kinds  # the plan says it
+        family.protocols["d"].limits.pop()
         real = facts.with_current_exposure
 
         async def run_already(*args):  # its Execution opened the kept rows

@@ -67,6 +67,10 @@ READ_AGAIN = (
     "figures read before this change are of the table before it: read them again from the changed "
     "table (clean_exploration.csv, after data_load_outcome) before you show or repeat them"
 )
+CAST_THEM = (
+    "the next step reads these as words, not amounts, whatever their meaning says: cast the ones "
+    "that are amounts (data_propose); codes stay as they are"
+)
 WHY_WHATEVER = (
     "proposed after the outcome was seen: say in whatever_outcome why it is right whatever the "
     "outcome showed (data_decide)"
@@ -613,12 +617,17 @@ def data_toolkit(context) -> list[ToolSpec]:
         if refused:
             out["refused"] = refused
         if any(m["state"] == "applied" and m["kind"] != "feature" for m in made):
-            out["next"] = READ_AGAIN
+            out |= {**await still_text(), "next": READ_AGAIN}
         return open_result(
             context,
             out,
             refs=[ref("feature" if m["kind"] == "feature" else "step", m["id"]) for m in made],
         )
+
+    async def still_text() -> dict[str, Any]:
+        columns = await run(service.stored_as_text)
+        said = {"columns": columns, "next": CAST_THEM}
+        return {"numbers_stored_as_text": said} if columns else {}
 
     async def proposals() -> dict[str, dict[str, Any]]:
         """Every step and new column by its id."""
@@ -762,7 +771,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         out = {k: v for k, v in out.items() if v}
         if not {"approved", "rejected", "left_out"} & set(out):
             raise Refused("; ".join(f"{k}: {v}" for k, v in out["refused"].items()))
-        return open_result(context, {**out, "next": READ_AGAIN}, refs=refs)
+        return open_result(context, {**out, **await still_text(), "next": READ_AGAIN}, refs=refs)
 
     # ---- the seal and the verification ----------------------------------------------------------
 
@@ -872,6 +881,7 @@ def data_toolkit(context) -> list[ToolSpec]:
                 "not_met": not_met,
                 "limitations": [str(x.get("text") or x) if isinstance(x, dict) else str(x)
                                 for x in result["limitations"]],
+                **await still_text(),
                 "critique": waits or "running",
             },
             refs=[ref("verification", result["id"])],

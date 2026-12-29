@@ -73,6 +73,7 @@ from logos_dataset.dictionary import (
 )
 from logos_dataset.explore import Exploration, ExploreRefused, shown
 from logos_dataset.facts import FACTS
+from logos_dataset.intake import numbers_as_text
 from logos_dataset.layers import frame_sha256, ingest
 from logos_dataset.multiverse import multiverse as run_multiverse
 from logos_dataset.numbers import unknown
@@ -823,6 +824,18 @@ def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     made = work.propose(by=by, changes_something=True, **asked)
     _revised(record, work, f"added step {made.kind}")
     return {**_step(made), "effect": work.effect(made.id)}
+
+
+def stored_as_text(record: WorkspaceRecord) -> list[str]:
+    """The columns of the table as cleaned now that hold numbers stored as text: the next stage
+    reads them as words, whatever was said of their meaning. The classes of an outcome whose
+    event is named are left out; so is all while a step cannot be applied, which verify tells."""
+    work = cleaning(record)
+    if work.failing():
+        return []
+    clean = apply_recipe(work.frame, work.recipe(), work.protected)
+    left = concealed(record) | ({str(work.outcome)} if work.positive() is not None else set())
+    return [str(c) for c in clean if str(c) not in left and numbers_as_text(clean[c])]
 
 
 def propose_text_structure(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:

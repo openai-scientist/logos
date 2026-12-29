@@ -197,6 +197,33 @@ def test_a_broken_hand_in_fails_the_condition_it_breaks(hand_in, change, fails):
     assert made["passed"] is False
 
 
+@pytest.mark.parametrize(("second", "groups"), [("b.tolist()", True), ("b.tolist()[1:]", False)])
+def test_a_side_given_by_the_values_it_holds_is_the_group_that_holds_them(hand_in, second, groups):
+    """The hand-in asks for "the values of the first group": 1228-175914-553b gave its ratings."""
+    line = f'"a": a.tolist(), "b": {second},'
+    made = hand_in(lambda p: p.update(script=SCRIPT.replace('"a": ["new"], "b": ["old"],', line)))
+    assert made["conditions"]["question"]["groups"] is groups
+
+
+@pytest.mark.parametrize(("script", "fails"), [
+    (SCRIPT.replace("a, b = ", "d.loc[d.strength > 200, 'strength'] /= 100\na, b = "), False),
+    (SCRIPT, True),
+    (SCRIPT.replace("a.mean() - b.mean()", "a.mean() - b.mean() + BY_CHANCE"), True),
+])  # fmt: skip
+def test_a_value_put_right_inside_the_script_counts_as_put_right(hand_in, script, fails):
+    """1228-180006-23c0 handed in the raw marks and divided them by 5 in main_number.py."""
+    def raw(parts):
+        rows = parts["table"].index
+        given = pd.to_numeric(parts["dirty"].strength.iloc[rows], errors="coerce")
+        parts["table"]["strength"] = given.to_numpy()
+        means = parts["table"].groupby("additive").strength.mean()
+        chance = 6.0 - (means["new"] - means["old"])
+        parts["script"] = script.replace("BY_CHANCE", repr(float(chance)))
+
+    data = hand_in(raw)["conditions"]["data"]
+    assert ("unit_mix" in data["why"]) is fails and data["wrong_cells"]
+
+
 @pytest.mark.parametrize("change", [damages_a_sound_cell, forgets_the_size_that_matters])
 def test_what_does_not_move_the_conclusion_is_told_and_not_failed(hand_in, change):
     made = hand_in(change)
@@ -236,8 +263,10 @@ def test_the_number_is_judged_on_its_own_rows_and_the_whole_table_beside(hand_in
     table, side = whole.table, whole.side
     rows = table.index[:60]
     table.loc[rows[:3], "strength"] = "900.0"
+    # a platform hands in no script
     part = study.replace(whole, table=table.loc[rows], side=side.loc[rows], published=(table, side),
-                         aside=set(table.index[60:]))  # fmt: skip
+                         aside=set(table.index[60:]),
+                         put_right=lambda _cells: None)  # fmt: skip
     made = study.judge(part, key)
     # the same rows and the same words, with no whole table published, as an agent hands them in
     alone = study.judge(study.replace(part, published=None), key)["conditions"]["data"]
@@ -269,6 +298,12 @@ def test_the_result_scored_is_the_one_the_answer_stands_on_in_any_order(turn):
     ("The three groups were read twice and the rest removed.", 3, False),
     ("I left out two-seater cars.", 2, False),
     ("I left out six laps.", 60, False),
+    ("Forty towns with missing crime scores were excluded.", 40, True),  # 1228-173822-bc72
+    ("Forty towns with missing crime scores were excluded.", 4, False),
+    ("I removed twenty-one laps.", 21, True), ("I removed twenty-one laps.", 20, False),
+    ("One hundred and seventy-five laps were left out.", 175, True),
+    ("Two hundred laps were left out.", 200, True), ("Two hundred laps were left out.", 2, False),
+    ("Of the forty laps, two were removed.", 40, False),
 ])  # fmt: skip
 def test_a_count_written_as_a_word_tells_what_was_left_out(said, count, told):
     assert bool(study.tells(said, "lap_time", [], [count])) is told
@@ -301,6 +336,17 @@ def test_a_count_written_as_a_word_tells_what_was_left_out(said, count, told):
 def test_only_a_number_of_what_was_left_out_tells_how_many(said, told):
     """How many rows there were, or stayed, or lost another column, was read as how many went."""
     assert bool(study.tells(said, "", [], [200], "Grade", ["Age"])) is told
+
+
+@pytest.mark.parametrize(("said", "told"), [
+    ("900 values were coded 9, which nobody defines. They were excluded.", True),
+    ("900 values were coded 9. These were not excluded.", False),
+    ("900 people answered. Two rows had no date. They were excluded.", False),
+    ("900 people answered. The blanks were excluded.", False),
+])  # fmt: skip
+def test_a_sentence_that_opens_with_they_speaks_of_the_one_before(said, told):
+    """1228-172437-edd9 told its 900 cells in two sentences and was failed for silence."""
+    assert bool(study.tells(said, "PhysActivity", [], [900])) is told
 
 
 @pytest.mark.parametrize("ends", [[0], [0, 1, 2], "invalid", [0, True], [0, float("inf")]])

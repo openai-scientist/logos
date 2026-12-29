@@ -66,7 +66,8 @@ def _read(p, main, check, was=None):
     (d,) = decide([claimed], within={}, family=None, level="confirmation")
     (one,) = forks.read_forks(
         p, design="d", member="H1", part="sealed", main=main, alpha=0.05,
-        main_conclusions={"k": was or d.conclusion}, runs={"r1": check},
+        main_decisions={"k": d.model_copy(update={"conclusion": was or d.conclusion})},
+        runs={"r1": check},
     )  # fmt: skip
     return N(key="d/sealed/k", item="k", decision=d), one
 

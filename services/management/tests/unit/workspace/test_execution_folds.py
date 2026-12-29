@@ -3,7 +3,9 @@ development rows, from the platform's harness run again on the same splits and s
 
 from __future__ import annotations
 
+import base64
 import json
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -27,6 +29,7 @@ from logos_design.model import (  # noqa: E402
     Sealed,
 )
 from logos_design.runfn import source  # noqa: E402
+from logos_execution import rerun_package  # noqa: E402
 from logos_execution.plan import run_plan  # noqa: E402
 
 from management.workspace import sandbox  # noqa: E402
@@ -457,6 +460,52 @@ async def test_a_found_analysis_is_where_the_results_were_seen(monkeypatch):
     assert service.first_seen(after) == 1
     assert [d.after_results for d in after.deviations] == [True, False]
     assert after.main == record.rows[-1].seq > before.main
+
+
+@pytest.mark.parametrize("why_not", ["", "emptied", "derived"])
+def test_a_check_on_the_values_as_recorded_runs_again_from_the_package(tmp_path, why_not):
+    """1228-172551-b763: the answer turned round with the 50 marks as recorded, and the package
+    left that very check out. Not in it: a cell converted and then made blank, and another
+    column the run read that was computed from the converted one."""
+    again = not why_not
+    clean = pd.DataFrame({"y": [14.0, None if why_not == "emptied" else 12.0, 3.0, 11.0],
+                          "z": [1.4, 1.2, 0.3, 1.1]})  # fmt: skip
+    raw = clean.assign(y=[70, 60, 3, 55])
+    if why_not == "derived":
+        raw["z"] = raw.y / 10
+    protocol = SimpleNamespace(data=SimpleNamespace(
+        converted=[SimpleNamespace(column="y", factor=0.2)]))  # fmt: skip
+    used = np.array([True, True, True, False])  # the last row is sealed: no mark tells of it
+    cells = service.converted_cells(protocol, "y", ["y", "z"], clean, raw, used)
+    if why_not:
+        assert cells is None
+    else:
+        assert rerun_package.marked(cells[0]["rows"], 4).tolist() == [True, True, False, False]
+    for folder in ("code/platform", "forks"):
+        (tmp_path / folder).mkdir(parents=True)
+    shutil.copy(rerun_package.__file__, tmp_path / "rerun.py")
+    clean.to_parquet(tmp_path / "clean.parquet")
+    (tmp_path / "code/platform/harness.py").write_text(
+        "import json, pandas as pd\n"
+        "m = pd.read_parquet('table.parquet').y.mean()\n"
+        "json.dump({'configs': {'A': [{'m': m}]}}, open('scores.json', 'w'))"
+    )
+    (tmp_path / "code/platform/score.py").write_text("")
+    (tmp_path / "code/d.py").write_text("")
+    arm = {"name": "A", "config": "A", "metric": "m", "value": float(raw.y[:3].mean())}
+    (tmp_path / "forks/f.json").write_text(
+        json.dumps({"plan": {}, "result": {"arms": [arm], "items": []}}))  # fmt: skip
+    (tmp_path / "splits.json").write_text(json.dumps({
+        "rows": 4, "sealed": base64.b64encode(np.packbits(~used).tobytes()).decode(),
+        "table": "clean.parquet", "runs": {}, "forks": {"f": {
+            "design": "d", "part": "development", "columns": ["y"], "as_recorded": "y",
+            **({"cells": cells} if cells is not None else {})}},
+    }))  # fmt: skip
+    done = subprocess.run([sys.executable, "rerun.py"], cwd=tmp_path, text=True,
+                          capture_output=True)  # fmt: skip
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert ("f: the same numbers" in done.stdout) is again
+    assert ("f: NOT RUN" in done.stdout) is not again
 
 
 async def test_a_run_whose_result_cannot_be_read_is_recorded_as_failed(monkeypatch):

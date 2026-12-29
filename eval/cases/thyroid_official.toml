@@ -1,0 +1,73 @@
+# one of the eight cases of the official comparison, on a table held out from development
+table = "thyroid_recurrence"
+file = "patients.csv"
+about = "A real rise, and nothing hides it: the announcement was drawn for each week, whole, and the planted errors are too few to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the week is an added column: which patients share a week is drawn, and patients of a week are alike only in age",
+  "the ages are drawn between 10 and 95 with decimals, unlike the whole years of the real table",
+  "the table is small: rows kept aside hold about 77 patients, so the true rise is made large",
+  "the real table was collected over 15 years; the brief speaks of numbered weeks",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run the front desk of a thyroid clinic. Each row is one patient. In some weeks we announced the clinic in
+the newspaper and in others on the radio (column {planted}; the week is in column {unit}). We want to
+reach older people. Does the newspaper raise the age of the patients who come (column Age)? I need to
+decide where the money for announcements goes.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run the front desk of a thyroid clinic. You know patients and appointments.
+
+## What you know
+
+- The newspaper costs more than the radio: if the patients are on average less than 2 years older, it is
+  not worth it.
+- A lot was drawn for each week, and the whole week had that one announcement.
+- The weeks have numbers only to tell them apart.
+- The ages were worked out from the dates of birth, so they are not whole years.
+- When a patient's age was not on the form, some of us typed a word instead.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "Age"
+kind = "continuous"
+floor = 10.0
+ceiling = 95.0        # years: no age a clinic would not see
+
+[planted]
+names = ["announcement", "advert", "week_advert"]
+levels = ["newspaper", "radio"]
+effect = 16.0
+says = "where the clinic was announced in the week the patient came, drawn by lot once for each week (categorical: newspaper, radio)"
+
+[extra.unit]
+names = ["week", "week_no", "clinic_week"]
+count = 24
+sd = 2.0              # years: how far the weeks differ among themselves
+prefix = "W"
+says = "the week the patient first came, numbered in no order (categorical)"
+
+[faults]
+missing_code = { column = "Age", value = "unknown", share = 0.03 }
+label_variant = { column = "{planted}", from = "newspaper", to = "news paper", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 2.0
+unit = "mean age of the patients who come, in years"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

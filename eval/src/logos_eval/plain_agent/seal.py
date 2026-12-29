@@ -42,6 +42,8 @@ def sealed_rows(spec: Json, n: int) -> np.ndarray:
     held = choice(spec)
     if "positions" in held:
         return np.array(held["positions"], dtype=int)
+    if held["method"] == "none":
+        return np.array([], dtype=int)
     by_position = ("tail_by_order", "random")
     if held["method"] not in by_position or any(
         held.get(k) for k in ("column", "columns", "strata")
@@ -107,9 +109,9 @@ def logos_seal(records: list[Json], rows: int) -> Json:
            "columns": data.get("columns"), "strata": data.get("strata"),
            "date_format": data.get("date_format"),
            "seal_id": data.get("id")}  # fmt: skip
-    if data.get("method") == "none":
-        return out | {"digest": None, "why": "the LOGOS run sealed no rows"}
     if data.get("rows") != rows:
         return out | {"digest": None, "why": f"the LOGOS seal is over {data.get('rows')} rows, "
                       f"the file has {rows}: its positions are not the file's rows"}  # fmt: skip
+    if data.get("method") == "none":  # both arms read every row: the same rows aside, none
+        return out | {"digest": digest(np.array([], dtype=int))}
     return out

@@ -7,8 +7,9 @@ For each run it takes the rows ``splits.json`` gives that run,
 writes them with the run's plan and code in an empty folder, runs the platform's harness and
 scorer (``code/platform/``) as the platform did, and compares every number with the frozen
 result in ``results/``; the checks beside the plan (``forks/``) run again the same way. One of
-them reads a column as it was recorded, before its unit was changed: that column is not in the
-package, so it runs only by its name and on a table that holds it. It needs the packages the
+them reads a column as it was recorded: the cells whose unit was changed are changed back, by the
+marks ``splits.json`` keeps of them. Where it keeps none, that check runs only by its name and on
+a table that holds the column as recorded. It needs the packages the
 harness imports (pandas, pyarrow, scikit-learn, statsmodels, SciPy); another version of them may
 change a digit, so a difference is printed with both values. It exits 0 only when every number it
 ran again agrees.
@@ -57,10 +58,15 @@ TOLERANCE = {
 Z95 = 1.959963984540054
 
 
+def marked(text: str, rows: int) -> np.ndarray:
+    """The rows of the clean table marked in ``text``, one bit a row."""
+    bits = np.frombuffer(base64.b64decode(text), dtype=np.uint8)
+    return np.unpackbits(bits)[:rows].astype(bool)
+
+
 def rows_of(run: dict, splits: dict) -> np.ndarray:
     """The positions in the clean table of the rows a run reads, in the order it read them."""
-    bits = np.frombuffer(base64.b64decode(splits["sealed"]), dtype=np.uint8)
-    sealed = np.unpackbits(bits)[: splits["rows"]].astype(bool)
+    sealed = marked(splits["sealed"], splits["rows"])
     inside, outside = np.flatnonzero(sealed), np.flatnonzero(~sealed)
     if run["part"] == "development":
         return outside
@@ -171,9 +177,10 @@ def main(argv: list[str]) -> int:
     wrong = 0
     for name in argv[1:] or [*sorted(splits["runs"]), *sorted(splits.get("forks") or {})]:
         run = known[name]
-        if run.get("as_recorded") and (clean or not argv[1:]):
+        recorded = run.get("as_recorded")
+        if recorded and not (clean and run.get("cells") is not None) and (clean or not argv[1:]):
             print(
-                f"{name}: NOT RUN: it reads {run['as_recorded']} as it was recorded, which is "
+                f"{name}: NOT RUN: it reads {recorded} as it was recorded, which is "
                 "not in this package. Ask whoever holds the data as first read for the clean "
                 "table without that change of unit, then: python rerun.py <that table> "
                 f'"{name}"'
@@ -191,10 +198,15 @@ def main(argv: list[str]) -> int:
                 shutil.copy(here / "code" / "platform" / script, to / script)
             shutil.copy(here / "code" / f"{run.get('code') or run['design']}.py", to / "runfn.py")
             (to / "plan.json").write_text(json.dumps(plan), "utf-8")
-            rows = table.iloc[rows_of(run, splits)][run["columns"]].reset_index(drop=True)
+            read = rows_of(run, splits)
+            rows = table.iloc[read][run["columns"]].reset_index(drop=True)
             # a column blank in the unopened rows was read as another type: here it has its own
             blank = {c: t for c, t in (splits.get("blank") or {}).items() if c in rows}
             rows = rows.astype(blank if path == enclosed else {})
+            for cells in run.get("cells") or [] if clean else []:
+                at = marked(cells["rows"], splits["rows"])[read]
+                now = pd.to_numeric(rows[recorded]).astype(float)
+                rows[recorded] = now.where(~at, now / cells["factor"])
             rows.to_parquet(to / "table.parquet")
             for script in ("harness.py", "score.py"):
                 done = subprocess.run([sys.executable, script], cwd=to, capture_output=True)  # noqa: S603
