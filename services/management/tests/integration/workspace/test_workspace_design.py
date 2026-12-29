@@ -1395,8 +1395,13 @@ async def test_the_assistant_explains_proposes_and_dry_runs_but_never_decides(ha
             function_call("design_suggest", {"design_id": design_id, "field": "primary_metric",
                           "value_json": "\"roc_auc\"", "why_text": "Ranks every threshold."},
                           call_id="w3"),
+            # a rival check without its fields: accepting it could only fail, so it is not kept
+            function_call("design_suggest", {"design_id": design_id, "field": "rival_checks",
+                          "value_json": "[{\"rival\": \"age\"}]", "why_text": "Tells them apart."},
+                          call_id="w5"),
             function_call("design_dry_run", {"design_id": design_id}, call_id="w4"),
         )] + [[assistant_message("done")]])  # fmt: skip
+        await open_run(client, s, design_ws["id"])
         asked = await client.post(f"{url}/ask", json={"text": "Check this design."},
                                   headers=s.headers)  # fmt: skip
         assert asked.status_code == 202, asked.text
@@ -1406,6 +1411,7 @@ async def test_the_assistant_explains_proposes_and_dry_runs_but_never_decides(ha
         assert done["w1"]["status"] == "ran", done["w1"]
         assert done["w2"]["status"] != "ran"  # the smallest difference is the researcher's
         assert done["w3"]["status"] == "ran" and done["w4"]["status"] == "ran"
+        assert done["w5"]["status"] != "ran"
 
         view = (await client.get(url)).json()["data"]
         assert view["decisions"]["primary_metric"] == "average_precision"  # nothing changed

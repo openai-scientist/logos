@@ -391,7 +391,7 @@ async def _view(
             "skills": (design.critic or {}).get("skills", {}),
             "budget": int(load().budgets["critique_runs"]),
         },
-        "suggestions": await toolkit.suggestions_of(db, workspace.id, design.object_id),
+        "suggestions": await toolkit.suggestions_of(db, workspace.id, design),
         "reviews": design.reviews,
         "drafts": design.drafts,
         "family": await _family_light(db, workspace, design),
