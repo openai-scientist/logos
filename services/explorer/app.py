@@ -389,6 +389,8 @@ DETAIL_SYSTEM = (
     "table. Write prose and name the few values that matter (the largest, the smallest, a "
     "notable gap). Use a Markdown table only to compare a handful of values side by side, at "
     "most 6 rows and 4 columns. "
+    "The reader does not know what you were given: never write of a requested display, a chart "
+    "configuration, or supplied facts, rows or code; say what the data and the chart show. "
     "Never disclose credentials. Return only JSON."
 )
 
@@ -572,12 +574,15 @@ EXPLAIN_SYSTEM = (
     "Answer in Markdown, in English, in this shape: ONE lead sentence "
     "(at most 25 words) that states the main finding, then, only when they add something, at "
     "most 4 short bullets, each on its own line starting with '- ', with the facts that support "
-    "it. Never list every row: pick the few that matter (the top, the bottom, a notable gap). "
+    "it. Never go through the rows one by one, not even most of them: the reader sees the table. "
+    "Pick the few that matter (the top, the bottom, a notable gap). "
     "Round the numbers: percentages to 1 decimal, other decimals to 2 significant decimals, "
     "thousands separators on large amounts, never in an id, a code or a year (student 1001, not "
     "1,001). Take every number from the rows shown; do not guess "
     "causes, do not mention code, no headings, no tables, no bold. "
-    "If the rows shown are only part of the result, say nothing about the rest."
+    "If the rows shown are only part of the result, say nothing about the rest. "
+    "Speak of the data alone: never mention the goal, the instructions, the chart's settings, or "
+    "that facts, rows or code were given to you."
 )
 
 
