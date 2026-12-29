@@ -50,11 +50,19 @@ def metadata(result, tables, *, outcome, df_version=None):
         },
         "provenance": {
             "selected_sources": [
-                {k: v for k, v in t.items() if k not in {"_explore", "hidden_columns"}}
+                {
+                    k: v
+                    for k, v in t.items()
+                    if k not in {"_explore", "hidden_columns", "personal_columns"}
+                }
                 for t in tables
             ],
             "loaded_sources": [
-                {k: v for k, v in t.items() if k not in {"_explore", "hidden_columns"}}
+                {
+                    k: v
+                    for k, v in t.items()
+                    if k not in {"_explore", "hidden_columns", "personal_columns"}
+                }
                 for t in tables
             ],
             "used_sources": None,
@@ -122,6 +130,11 @@ def engine_question(question, constraints, tables):
             + ". Do not combine the sources."
         )
     return question
+
+
+def personal(tables):
+    """The columns whose personal values the explorer reads as codes, over all tables."""
+    return sorted({name for table in tables for name in table.get("personal_columns") or []})
 
 
 def held_back(versions, reads, tables):

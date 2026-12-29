@@ -57,6 +57,8 @@ class Table:
     #: "all" (every row, no outcome) or "exploration" (the rows the gate gave, with the outcome).
     part: str
     with_outcome: bool
+    #: The columns whose personal values are codes (see ``datasets.pseudonyms``).
+    personal: tuple[str, ...] = ()
 
 
 def table(record: WorkspaceRecord, *, allow_unsealed: bool, check: str = LOOK_CHECK) -> Table:

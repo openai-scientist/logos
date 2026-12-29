@@ -1019,3 +1019,22 @@ async def test_what_explore_uses_is_booked_on_the_member_and_stops_at_the_limit(
         refused = await _ask(client, s, session, "again?")
         assert refused.status_code == 409, refused.text
         assert refused.json()["error"]["code"] == "PROJECT_BUDGET_EXCEEDED"
+
+
+async def test_personal_values_reach_neither_the_data_tab_nor_the_explorer(harness):
+    sent: list[dict] = []
+    _explorer(harness, sent, REPLY)
+    rows = "student_id,score\n" + "".join(f"SV{i // 2:04d},{i}\n" for i in range(40))
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s, "Students", rows.encode())
+        session = await _session(client, s, [version])
+        (shown,) = (await client.get(_url(s, f"/sessions/{session['id']}/data"))).json()["data"]
+        asked = await _ask(client, s, session, "How many students?")
+        assert asked.status_code == 201, asked.text
+    assert [c["name"] for c in shown["columns"] if c["personal"]] == ["student_id"]
+    assert [r["student_id"] for r in shown["preview"][:3]] == ["hidden-1", "hidden-1", "hidden-2"]
+    read = pd.read_parquet(io.BytesIO(base64.b64decode(sent[0]["table"])))
+    assert read["student_id"].nunique() == 20 and read["student_id"].str.startswith("hidden-").all()
+    assert "SV0001" not in json.dumps(sent) and "student_id" in sent[0]["question"]
+    assert asked.json()["data"]["question"] == "How many students?"

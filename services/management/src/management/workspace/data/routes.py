@@ -33,6 +33,7 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.package import resource_bytes
 from management.datasets.personal_columns import stored_overrides
 from management.datasets.preview import mask
+from management.datasets.pseudonyms import told, workspace_read
 from management.datasets.schemas import DatasetPreview
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
@@ -1253,10 +1254,16 @@ async def ask_formulator(
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
     model = await formulator.model(db, request.app.state, project_id, principal.user.id)
-    read = await _run(
-        request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed)
+    read, version_id = await _run(
+        request,
+        workspace,
+        principal,
+        lambda r: (formulator.table(r, allow_unsealed=unsealed), r.opened_from),
     )
-    answer = await formulator.ask(request.app.state, model, read, body.question)
+    read = await workspace_read(db, project_id, version_id, read)
+    answer = await formulator.ask(
+        request.app.state, model, read, told(body.question, list(read.personal))
+    )
     answer.pop("dialog", None)  # Data Formulator's conversation never leaves the server
     return ok(answer)
 

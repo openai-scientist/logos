@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.pseudonyms import told, workspace_read
 from management.db.session import get_db
 from management.workspace.data import formulator, threads
 from management.workspace.data.lifecycle import opening
@@ -170,12 +171,16 @@ async def ask_in_thread(
         if not request.app.state.settings.explorer_url:
             raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
         model = await formulator.model(db, request.app.state, project_id, principal.user.id)
-        read = await _run(
-            request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed),
+        read, version_id = await _run(
+            request, workspace, principal,
+            lambda r: (formulator.table(r, allow_unsealed=unsealed), r.opened_from),
             expected_floor=floor,
         )
+        read = await workspace_read(db, project_id, version_id, read)
         before = None if parent is None else (parent.dialog, parent.rows or [])
-        answer = await formulator.ask(request.app.state, model, read, body.question, before)
+        answer = await formulator.ask(
+            request.app.state, model, read, told(body.question, list(read.personal)), before
+        )
         async with study_writes(request.app.state, workspace.id) as writes:
             if await data_floor(writes, workspace.id) != floor:
                 raise APIError(409, "DATA_RUN_CHANGED", "The data run changed while this work was running")

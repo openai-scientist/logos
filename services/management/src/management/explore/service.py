@@ -35,6 +35,7 @@ from management.datasets.holdings import Holding as Holding
 from management.datasets.holdings import holdings as holdings
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.package import package_resources
+from management.datasets.pseudonyms import pseudonyms, without_personal_data
 from management.datasets.service import _latest_versions, dataset_display_name
 from management.explore.models import (
     ProjectExploreSession,
@@ -599,8 +600,9 @@ async def read_all(
     request, db, project_id, versions, user_id, *, hide_outcome=False, selections=None
 ):
     held, entries, names = await table_plan(db, project_id, versions, selections=selections)
+    codes = await pseudonyms(db, project_id)
     reads = []
-    for version, _dataset, resource in entries:
+    for version, dataset, resource in entries:
         mine = held.get(str(version.id), Holding())
         if resource is not None:
             reads.append(await _resource(request.app.state.file_store, resource, mine.outcomes))
@@ -610,6 +612,7 @@ async def read_all(
             )
         else:
             reads.append(await _plain(db, request.app.state.file_store, version, mine.outcomes))
+        reads[-1] = await without_personal_data(db, codes, dataset.id, reads[-1])
     return [(v, d) for v, d, _ in entries], names, reads
 
 
@@ -645,6 +648,8 @@ async def snapshot_tables(db, project_id, versions, reads, selections):
             columns=list(read.columns),
             workspace_ids=sorted(str(w) for w in held.get(str(version.id), Holding()).sealed),
         )
+        if read.personal:
+            table["personal_columns"] = list(read.personal)
     return tables
 
 
@@ -665,6 +670,8 @@ def require_same_sources(parent, tables):
         not old.get("sha256")
         or not old.get("project_id")
         or any(old.get(key) != new.get(key) for key in keys)
+        # the earlier dialog holds the values themselves, or other codes
+        or (old.get("personal_columns") or []) != (new.get("personal_columns") or [])
         for old, new in zip(previous, tables, strict=False)
     ):
         raise APIError(
@@ -712,6 +719,7 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
     held, entries, names = await table_plan(
         db, project_id, versions, preview=True, selections=selections
     )
+    codes = await pseudonyms(db, project_id)
     result = []
     for (version, dataset, resource), name in zip(entries, names, strict=True):
         item = {"dataset_version_id": version.id, "dataset_name": dataset.name, "table": name}
@@ -736,13 +744,19 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
                 read = await _resource(request.app.state.file_store, resource, set())
             else:
                 read = await _plain(db, request.app.state.file_store, version, set())
+            read = await without_personal_data(db, codes, dataset.id, read)
             frame = pd.read_parquet(io.BytesIO(read.parquet))
             columns = [
-                {"name": str(c), "dtype": str(frame[c].dtype), "hidden": str(c) in hidden}
+                {
+                    "name": str(c),
+                    "dtype": str(frame[c].dtype),
+                    "hidden": str(c) in hidden,
+                    "personal": str(c) in read.personal,
+                }
                 for c in frame.columns
             ]
             columns.extend(
-                {"name": c, "dtype": "unknown", "hidden": True}
+                {"name": c, "dtype": "unknown", "hidden": True, "personal": False}
                 for c in sorted(hidden - set(frame.columns))
             )
             preview = frame.drop(columns=[c for c in hidden if c in frame.columns]).head(50)

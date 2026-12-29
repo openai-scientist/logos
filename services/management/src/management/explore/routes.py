@@ -26,6 +26,7 @@ from management.access.service import ensure_writable_project, require_project_a
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.pseudonyms import told
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.explore import (
@@ -567,6 +568,7 @@ async def ask_in_session(
         engine_question = guard.engine_question(question, preflight.constraints, tables)
         if before is not None:
             engine_question = guard.follow_up(engine_question, parent.question)
+        engine_question = told(engine_question, guard.personal(tables))
         engine_question = reference_documents.apply(engine_question, reference_context)
         ask_progress.emit("synthesize", "Running data analysis")
         answer = await formulator.ask(
@@ -948,7 +950,10 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
                 names,
                 reads,
                 reference_documents.apply(
-                    guard.engine_question(question, preflight.constraints, tables)
+                    told(
+                        guard.engine_question(question, preflight.constraints, tables),
+                        guard.personal(tables),
+                    )
                     + guard.held_back_words(held_back),
                     reference_context,
                 ),
