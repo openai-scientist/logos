@@ -56,7 +56,9 @@ async def test_completion_streams_incrementally_and_closes_without_waiting_for_e
     content = ": heartbeat\r\n\r\ndata:\r\n\r\n" + frame({"role": "assistant"})
     content += frame({"reasoning_content": "Do not return reasoning"})
     content += frame({"content": "Été "}) + frame({"content": "[1]."})
-    content += frame({}, "stop") if terminal == "stop" else "data: [DONE]\r\n\r\n"
+    # the usage comes after the answer is complete, and nothing after it is waited for
+    usage = 'data: {"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":4}}\r\n\r\n'
+    content += frame({}, "stop") + usage if terminal == "stop" else "data: [DONE]\r\n\r\n"
     encoded = content.encode()
     body = Stream(
         [encoded[i : i + 3] for i in range(0, len(encoded), 3)],
@@ -68,6 +70,7 @@ async def test_completion_streams_incrementally_and_closes_without_waiting_for_e
         assert payload == {
             "model": MODEL.model,
             "stream": True,
+            "stream_options": {"include_usage": True},
             "messages": [
                 {"role": "system", "content": "system"},
                 {"role": "user", "content": PROMPT},
@@ -239,3 +242,37 @@ async def test_cancellation_closes_stream_and_does_not_return_a_partial_answer(m
     with pytest.raises(asyncio.CancelledError):
         await complete(STATE, MODEL, "system", PROMPT)
     assert body.closed
+
+
+@pytest.mark.parametrize(
+    "tail, booked",
+    [
+        # reported after the answer was complete, as OpenAI does
+        (
+            'data: {"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":7}}\n\n',
+            {"input_tokens": 40, "output_tokens": 7},
+        ),
+        # not reported: about 4 characters a token
+        ("", {"input_tokens": 3, "output_tokens": 2}),
+    ],
+)
+async def test_what_an_answer_used_is_booked(monkeypatch, tail, booked):
+    text = 'data: {"choices":[{"delta":{"content":"The score"},"finish_reason":"stop"}]}\n\n'
+
+    def handler(request):
+        assert json.loads(request.content)["stream_options"] == {"include_usage": True}
+        return httpx.Response(
+            200,
+            text=text + tail + "data: [DONE]\n\n",
+            headers={"content-type": "text/event-stream"},
+        )
+
+    seen = []
+
+    async def book(_state, _model, usage):
+        seen.append(usage)
+
+    client(monkeypatch, handler)
+    monkeypatch.setattr(paper_answers.formulator, "book", book)
+    assert await complete(STATE, MODEL, "system", "prompt") == "The score"
+    assert seen == [booked]

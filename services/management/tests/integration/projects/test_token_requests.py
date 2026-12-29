@@ -121,8 +121,8 @@ async def test_raising_the_limit_in_the_settings_answers_what_waits(harness: Har
         await team.save(token_limit=200_000_000)
         assert await team.told() == ["approved: the limit is now 200,000,000 tokens a month"]
         await team.ask()
-        await team.save(capped=False)
-        assert (await team.told())[0] == "approved: the project has no monthly limit now"
+        await team.save(at_limit="notify")
+        assert (await team.told())[0] == "approved: work now goes on past the limit"
         assert await team.waiting() == []
 
 

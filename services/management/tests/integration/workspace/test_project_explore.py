@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import json
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import httpx
@@ -712,7 +713,7 @@ async def test_package_sources_preview_ask_missing_and_seal(harness, monkeypatch
 async def test_title_lifecycle_and_regeneration(harness, monkeypatch):
     from management.explore import titles
 
-    async def generated(state, question, names):
+    async def generated(state, question, *_args):
         return "Subscription rate by job"
 
     monkeypatch.setattr(titles, "generate", generated)
@@ -960,3 +961,61 @@ async def test_separate_comparison_answer_checks_source_labels_and_history(harne
         history = (await client.get(_url(s, f"/sessions/{session['id']}"))).json()["data"]["steps"]
         assert history[0]["verification"] == item["verification"]
         assert all(step["verification"]["status"] == "blocked" for step in history[1:])
+
+
+async def test_what_explore_uses_is_booked_on_the_member_and_stops_at_the_limit(
+    harness, monkeypatch
+):
+    from management.explore import titles
+    from management.projects.settings_service import patch_section
+    from management.research.models import CostEntry, CostLedgerStart
+
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+    answered = asyncio.Event()
+
+    async def untitled(*_args):
+        pass
+
+    monkeypatch.setattr(titles, "start_for_step", untitled)
+
+    async def explorer(request):
+        if request.url.path == "/explore":
+            usage = {"input_tokens": 700, "output_tokens": 50}
+            return httpx.Response(200, json={**REPLY, "usage": usage})
+        await answered.wait()  # the sessions of a test share one connection
+        # an explanation that failed spent its tokens all the same
+        failed = {"event": "error", "usage": {"input_tokens": 300, "output_tokens": 20}}
+        return httpx.Response(
+            200, text=json.dumps(failed) + "\n", headers={"content-type": "application/x-ndjson"}
+        )
+
+    harness.app.state.explorer_transport = httpx.MockTransport(explorer)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        project_id, user_id = UUID(s.project["id"]), UUID(s.session["user"]["id"])
+        async with harness.factory() as db:
+            db.add(CostLedgerStart(id=1, started_at=datetime(2026, 1, 1, tzinfo=UTC)))
+            await patch_section(
+                db,
+                project_id=project_id,
+                section="spending",
+                version=0,
+                values={"token_limit": 1000},
+                actor_user_id=user_id,
+                request_id=None,
+            )
+            await db.commit()
+        session = await _session(client, s, [await _upload(client, s)])
+        assert (await _ask(client, s, session)).status_code == 201
+        answered.set()
+        await asyncio.gather(*explanations.running.values(), return_exceptions=True)
+        async with harness.factory() as db:
+            rows = (await db.scalars(select(CostEntry).order_by(CostEntry.occurred_at))).all()
+        assert [(r.source, r.role, r.project_id, r.user_id) for r in rows] == [
+            ("explore", "explore", project_id, user_id)
+        ] * 2
+        assert [(r.input_tokens, r.output_tokens) for r in rows] == [(700, 50), (300, 20)]
+
+        refused = await _ask(client, s, session, "again?")
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == "PROJECT_BUDGET_EXCEEDED"

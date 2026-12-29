@@ -283,8 +283,10 @@ async def ask(
         raise APIError(503, "EXPLORER_OFF", "Exploration is not available on this server.")
     values = (await effective(db, workspace.project_id, workspace.id)).values
     try:
-        model = (await formulator.model(db, app_state)).model
-    except APIError:
+        model = await formulator.model(db, app_state, workspace.project_id, user_id)
+    except APIError as refused:
+        if refused.code != "FORMULATOR_OFF":
+            raise
         raise APIError(503, "EXPLORER_OFF", "No model is configured for the Workspaces.") from None
     sandbox = client_and_options(app_state)
     if sandbox is None:
@@ -326,7 +328,7 @@ async def ask(
         "question": question,
         "gateway_base": gateway_url(settings),
         "lease": token,
-        "model": model,
+        "model": model.model,
         "coding_rules": rules.coding_rules(contract, missing_values or (), keep_values or ()),
         "language_instruction": rules.NAMES,
     }
@@ -346,6 +348,7 @@ async def ask(
         await revoke(db, token, "explore_done")
         await db.commit()
     cell["usage"] = _usage(before, await workspace_usage(db, workspace_id))
+    await formulator.book(app_state, model, cell["usage"])
 
     if answer is not None:
         output_variable = str(answer.get("output_variable") or DEFAULT_OUTPUT)

@@ -107,8 +107,10 @@ async def poll_once(state):
             row.updated_at = now
             await db.commit()
             return True
-        file_id, sha, key, kind, filename = (
+        file_id, project_id, user_id, sha, key, kind, filename = (
             file.id,
+            file.project_id,
+            file.created_by_user_id,
             file.sha256,
             file.storage_key,
             file.kind,
@@ -129,7 +131,7 @@ async def poll_once(state):
                 )
             else:
                 suggestion, rationale, model = await state.classify_document(
-                    state, db, filename, preview
+                    state, db, filename, preview, project_id, user_id
                 )
             row = await db.scalar(
                 select(DocumentClassification)

@@ -75,8 +75,8 @@ class DataSettings(_Section):
 
 
 class SpendingSettings(_Section):
-    capped: bool = True
-    # Tokens all of the project's runs may use in one month (input and output).
+    # Tokens the whole project may use in one month (input and output). It cannot be switched
+    # off, and what applies is never above the administrator's ceiling (``token_ceiling``).
     token_limit: int = Field(120_000_000, strict=True, gt=0, le=1_000_000_000)
     warn_at: Literal["50", "75", "80", "90"] = "80"
     at_limit: Literal["stop", "pause", "notify"] = "stop"

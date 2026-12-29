@@ -6,22 +6,25 @@ stay with the project."""
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import get_project, require_platform_admin
+from management.audit.service import record_audit
 from management.core.responses import ApiResponse, ErrorResponse, ok
-from management.core.sessions import Principal
+from management.core.sessions import Principal, require_active_csrf
 from management.core.urls import api_prefix, avatar_url
 from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.identity.service import display_name_or_local_part
+from management.notifications.service import tell_project_changed
 from management.projects.models import ProjectFile, ProjectMembership
 from management.projects.schemas.spending import TokenAllowance
 from management.projects.spending_service import read_allowance
+from management.projects.token_ceiling import MOST_TOKENS, ceiling_of
 from management.workspace.models import StudyRecord, Workspace
 
 router = APIRouter(prefix="/admin/projects", tags=["projects"])
@@ -49,6 +52,66 @@ class AdminProjectDetails(BaseModel):
     runs: int
     storage_bytes: int = Field(description="Uploaded datasets and documents")
     tokens: TokenAllowance
+    token_ceiling: int = Field(description="The most tokens it may use in a month")
+    own_token_ceiling: int | None = Field(
+        description="Its own ceiling; null while the Platform's default applies"
+    )
+
+
+class TokenCeilingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token_ceiling: int | None = Field(
+        gt=0,
+        le=MOST_TOKENS,
+        description="Tokens a month (input and output); null goes back to the default",
+    )
+
+
+class TokenCeiling(BaseModel):
+    token_ceiling: int
+    own_token_ceiling: int | None
+
+
+@router.put(
+    "/{project_id}/token-ceiling",
+    response_model=ApiResponse[TokenCeiling],
+    summary="Set the most tokens the project may use in a month",
+    description=(
+        "Platform Admin only. The project's limit applies up to this ceiling: a limit set higher "
+        "is cut to it at once, and its Project Managers cannot save a higher one."
+    ),
+    responses={404: {"model": ErrorResponse, "description": "No such project"}},
+)
+async def set_token_ceiling(
+    project_id: UUID,
+    body: TokenCeilingIn,
+    request: Request,
+    _: Principal = Depends(require_platform_admin),
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[TokenCeiling]:
+    project = await get_project(db, project_id, lock=True)
+    before, project.token_ceiling = project.token_ceiling, body.token_ceiling
+    if before != body.token_ceiling:
+        record_audit(
+            db,
+            actor_user_id=principal.user.id,
+            action="project.token_ceiling_set",
+            resource_type="project",
+            resource_id=project_id,
+            project_id=project_id,
+            request_id=getattr(request.state, "request_id", None),
+            details={"token_ceiling": {"from": before, "to": body.token_ceiling}},
+        )
+        await tell_project_changed(db, project_id)
+    await db.flush()
+    return ok(
+        TokenCeiling(
+            token_ceiling=await ceiling_of(db, project_id), own_token_ceiling=project.token_ceiling
+        ),
+        "Token ceiling saved",
+    )
 
 
 @router.get(
@@ -125,5 +188,7 @@ async def read_project_details(
             runs=runs,
             storage_bytes=dataset_bytes + file_bytes,
             tokens=await read_allowance(db, project_id),
+            token_ceiling=await ceiling_of(db, project_id),
+            own_token_ceiling=project.token_ceiling,
         )
     )

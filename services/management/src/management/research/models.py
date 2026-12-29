@@ -91,15 +91,15 @@ class CostEntry(Base):
     """Tokens one model role used, as the increase since the last entry of the same source.
 
     A Workspace turn reports running totals; each entry is the increase, so a month's usage is
-    the sum of its entries. Entries of the retired pipeline (`stage`, `consultation`,
-    `translation`) stay: the ledger is append-only. `source_key` makes a replayed report add
-    nothing.
+    the sum of its entries. Explore writes one entry per request to the model. Entries of the
+    retired pipeline (`stage`, `consultation`, `translation`) stay: the ledger is append-only.
+    `source_key` makes a replayed report add nothing.
     """
 
     __tablename__ = "cost_entries"
     __table_args__ = (
         CheckConstraint(
-            "source IN ('stage','consultation','translation','workspace')",
+            "source IN ('stage','consultation','translation','workspace','explore')",
             name="ck_cost_entries_source",
         ),
         UniqueConstraint("source_key", name="uq_cost_entries_source_key"),
@@ -110,10 +110,13 @@ class CostEntry(Base):
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     # No foreign keys: a financial record outlives its project (see ledger_retention).
     project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    # Whose work used the tokens; empty for an entry written before this was kept.
+    user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     # The old research run of a pipeline entry; empty for a Workspace turn.
     run_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     source: Mapped[str] = mapped_column(String(16), nullable=False)
-    # The Workspace turn (or, for an old entry, the stage run) the totals belong to.
+    # The Workspace turn or the call of Explore (or, for an old entry, the stage run) the
+    # totals belong to.
     source_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     source_key: Mapped[str] = mapped_column(String(200), nullable=False)
     role: Mapped[str | None] = mapped_column(String(20))

@@ -23,6 +23,7 @@ from management.projects.models import Project, ProjectMembership, TokenRequestR
 from management.projects.schemas.spending import TokenRequestItem
 from management.projects.settings_service import get_snapshot, patch_section
 from management.projects.spending_service import read_allowance
+from management.projects.token_ceiling import ceiling_of
 
 REQUESTED, DECIDED = "project.tokens_requested", "project.tokens_decided"
 OPEN, APPROVED, REJECTED = "open", "approved", "rejected"
@@ -39,8 +40,6 @@ async def ask(
     db: AsyncSession, project_id: UUID, user_id: UUID, message: str, request_id: str | None
 ) -> TokenRequestRecord:
     """The member's request, or the open one asked again. The caller holds the project lock."""
-    if not (await get_snapshot(db, project_id)).sections["spending"]["capped"]:
-        raise APIError(409, "NO_TOKEN_LIMIT", "This project has no monthly token limit.")
     now = datetime.now(UTC)
     last = await db.scalar(
         select(TokenRequestRecord)
@@ -171,7 +170,7 @@ async def _answer(
     if status == REJECTED:
         note = f"rejected: {reason}"
     elif token_limit is None:
-        note = "approved: the project has no monthly limit now"
+        note = "approved: work now goes on past the limit"
     else:
         note = f"approved: the limit is now {token_limit:,} tokens a month"
     record_audit(
@@ -196,12 +195,10 @@ async def _answer(
 
 
 def _raised(before: dict[str, Any], after: dict[str, Any]) -> bool:
-    """Whether the agents may use more than before: a higher limit, or none that stops them."""
-    if not after["capped"]:
-        return before["capped"]
+    """Whether the agents may use more than before: a higher limit, or one that stops nothing."""
     if before["at_limit"] != "notify" and after["at_limit"] == "notify":
         return True
-    return before["capped"] and after["token_limit"] > before["token_limit"]
+    return after["token_limit"] > before["token_limit"]
 
 
 async def settle_raised(
@@ -220,7 +217,9 @@ async def settle_raised(
     for row in rows:
         await _answer(
             db, row, APPROVED, by=by, request_id=request_id,
-            token_limit=after["token_limit"] if after["capped"] else None,
+            token_limit=(
+                after["token_limit"] if after["token_limit"] > before["token_limit"] else None
+            ),
         )  # fmt: skip
     if rows:
         await tell_project_changed(db, project_id)
@@ -250,11 +249,13 @@ async def decide(
         return
     now = await get_snapshot(db, project_id)
     before = now.sections["spending"]
-    if token_limit is None or token_limit <= before["token_limit"]:
+    # what applies: a limit saved before the administrator lowered the ceiling is cut to it
+    current = min(before["token_limit"], await ceiling_of(db, project_id))
+    if token_limit is None or token_limit <= current:
         raise APIError(
             422,
             "LIMIT_NOT_RAISED",
-            f"Enter a limit above the current {before['token_limit']:,} tokens a month.",
+            f"Enter a limit above the current {current:,} tokens a month.",
         )
     saved = await patch_section(
         db,

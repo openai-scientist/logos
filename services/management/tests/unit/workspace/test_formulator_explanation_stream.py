@@ -4,6 +4,7 @@ model writes it and its length, an answer with no table, and an answer that is t
 import io
 import json
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pandas as pd
@@ -11,7 +12,7 @@ import pytest
 
 from management.workspace.data import formulator
 
-MODEL = formulator.Model("http://gateway/v1", "key-123", "m")
+MODEL = formulator.Model("http://gateway/v1", "key-123", "m", uuid4(), uuid4())
 ROWS = [{"cls": 1, "alcohol": 13.7}, {"cls": 2, "alcohol": 12.3}]
 
 

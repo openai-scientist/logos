@@ -15,6 +15,7 @@ from management.db.session import get_db
 from management.identity.models import User
 from management.identity.service import display_name_or_local_part
 from management.projects.models import Project, ProjectMembership
+from management.projects.token_ceiling import default_ceiling
 from management.research.models import CostEntry
 
 router = APIRouter(prefix="/admin/usage", tags=["usage"])
@@ -33,6 +34,10 @@ class ProjectUsageItem(BaseModel):
     project_name: str
     archived: bool
     tokens_used: int = Field(description="Model tokens (input + output) the project has used.")
+    token_ceiling: int = Field(description="The most tokens it may use in a month.")
+    own_token_ceiling: int | None = Field(
+        description="Its own ceiling; null while the Platform's default applies."
+    )
     last_used_at: datetime | None
     managers: list[ProjectManagerRef] = Field(
         description=(
@@ -125,6 +130,7 @@ async def project_usage(
             )
         for project_id, items in found.items():
             managers[project_id] = [ref for _, _, ref in sorted(items, key=lambda i: i[:2])]
+    ceiling = await default_ceiling(db)
     return paginated(
         [
             ProjectUsageItem(
@@ -132,6 +138,8 @@ async def project_usage(
                 project_name=project.name,
                 archived=project.archived_at is not None,
                 tokens_used=int(tokens_used or 0),
+                token_ceiling=project.token_ceiling or ceiling,
+                own_token_ceiling=project.token_ceiling,
                 last_used_at=last_used_at,
                 managers=managers.get(str(project.id), []),
             )

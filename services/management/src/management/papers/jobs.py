@@ -184,10 +184,13 @@ async def profile_once(state: Any) -> bool:
                 await db.commit()
             return True
         row_id, file_id, project_id, sha = row.id, row.project_file_id, row.project_id, row.sha256
+        user_id = row.created_by_user_id
         row.status, row.next_run_at = "profiling", now + timedelta(minutes=10)
         await db.commit()
         try:
-            profile, model = await state.generate_paper_profile(state, db, project_id, file_id, sha)
+            profile, model = await state.generate_paper_profile(
+                state, db, project_id, file_id, sha, user_id
+            )
             row = await db.scalar(
                 select(PaperIndex)
                 .join(

@@ -80,7 +80,7 @@ async def test_the_job_streams_the_explanation_and_saves_it():
     step_id = uuid4()
     explanations.live[step_id] = explanations.Live()
     writing = explanations.live[step_id]
-    await explanations.run(state, step_id, {"lease": "key-1", "question": "q"})
+    await explanations.run(state, step_id, {"lease": "key-1", "question": "q"}, None)
     assert writing.text == '{"result": "GBL averaged 80." ' and writing.done
     assert step_id not in explanations.live
     assert (

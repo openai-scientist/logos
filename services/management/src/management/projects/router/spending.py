@@ -9,6 +9,7 @@ from management.access.service import ensure_writable_project, manages, require_
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.core.urls import api_prefix
 from management.db.session import get_db
 from management.projects import token_requests
 from management.projects.schemas.spending import (
@@ -35,7 +36,7 @@ router = APIRouter(prefix="/projects", tags=["project-spending"])
         "`coverage` says whether every token of the month is counted: months before the "
         "ledger began are `unavailable`, and the month it began is `partial`; then the "
         "budget status is `unknown` rather than a guess. `budget` is given for the current "
-        "month only."
+        "month only. `by_member` says who used the tokens."
     ),
     responses={
         403: {"model": ErrorResponse, "description": "Project Manager role is required"},
@@ -50,9 +51,10 @@ async def read_spending_usage(
     ),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
+    prefix: str = Depends(api_prefix),
 ) -> ApiResponse[SpendingUsage]:
     project, _ = await require_project_access(db, principal, project_id, manage=True)
-    return ok(await read_usage(db, project.id, month))
+    return ok(await read_usage(db, project.id, month, prefix=prefix))
 
 
 @router.get(
@@ -88,11 +90,7 @@ async def read_token_allowance(
     ),
     responses={
         404: {"model": ErrorResponse, "description": "The project does not exist or is not yours"},
-        409: {
-            "model": ErrorResponse,
-            "description": "You manage the project (CAN_CHANGE_LIMIT), or it has no limit "
-            "(NO_TOKEN_LIMIT)",
-        },
+        409: {"model": ErrorResponse, "description": "You manage the project (CAN_CHANGE_LIMIT)"},
         429: {"model": ErrorResponse, "description": "You asked a while ago (ALREADY_ASKED)"},
     },
 )
@@ -148,7 +146,8 @@ async def list_token_requests(
         409: {"model": ErrorResponse, "description": "It was answered already (NOT_WAITING)"},
         422: {
             "model": ErrorResponse,
-            "description": "No higher limit (LIMIT_NOT_RAISED) or no reason (REASON_REQUIRED)",
+            "description": "No higher limit (LIMIT_NOT_RAISED), one above the administrator's "
+            "ceiling (ABOVE_TOKEN_CEILING) or no reason (REASON_REQUIRED)",
         },
     },
 )

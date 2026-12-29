@@ -19,10 +19,10 @@ def fallback(question: str) -> str:
     return text[:1].upper() + text[1:] if text else "New analysis"
 
 
-async def generate(state, question, names):
+async def generate(state, question, names, project_id, user_id):
     try:
         async with state.session_factory() as db:
-            model = await formulator.model(db, state)
+            model = await formulator.model(db, state, project_id, user_id)
         prompt = (
             "Create a concise analysis title of 3 to 7 words in English, in title case. "
             "Name the subject "
@@ -43,7 +43,17 @@ async def generate(state, question, names):
                 },
             )
             response.raise_for_status()
-            title = response.json()["choices"][0]["message"]["content"].strip().strip("\"' .,!?;:")
+            answer = response.json()
+            usage = answer.get("usage") or {}
+            await formulator.book(
+                state,
+                model,
+                {
+                    "input_tokens": usage.get("prompt_tokens"),
+                    "output_tokens": usage.get("completion_tokens"),
+                },
+            )
+            title = answer["choices"][0]["message"]["content"].strip().strip("\"' .,!?;:")
             if not title or len(title) > 60 or not 3 <= len(title.split()) <= 7:
                 raise ValueError("invalid title")
             return title
@@ -51,8 +61,10 @@ async def generate(state, question, names):
         return fallback(question)
 
 
-async def run(state, session_id, expected_title, expected_source, question, names):
-    title = await generate(state, question, names)
+async def run(
+    state, session_id, expected_title, expected_source, question, names, project_id, user_id
+):
+    title = await generate(state, question, names, project_id, user_id)
     async with state.session_factory() as db:
         await db.execute(
             update(ProjectExploreSession)
@@ -66,9 +78,18 @@ async def run(state, session_id, expected_title, expected_source, question, name
         await db.commit()
 
 
-def start(state, session, question, names):
+def start(state, session, question, names, user_id):
     asyncio.create_task(
-        run(state, session.id, session.title, session.title_source, question, names)
+        run(
+            state,
+            session.id,
+            session.title,
+            session.title_source,
+            question,
+            names,
+            session.project_id,
+            user_id,
+        )
     )
 
 
@@ -92,4 +113,4 @@ async def start_for_step(state, step_id):
             or step.question
         )
         names = await service.dataset_names(db, session)
-    start(state, session, question, names)
+    start(state, session, question, names, step.created_by)

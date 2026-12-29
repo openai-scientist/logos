@@ -9,14 +9,14 @@ from management.papers.profiles import Profile
 from management.workspace.data import formulator
 
 
-async def generate(state, db, project_id, file_id, sha):
+async def generate(state, db, project_id, file_id, sha, user_id):
     async with client.client_for(state) as http:
         response = await http.post(
             f"/profile-input/{file_id}", params={"project_id": str(project_id)}
         )
         response.raise_for_status()
         excerpts = response.json()["items"]
-    model = await formulator.model(db, state)
+    model = await formulator.model(db, state, project_id, user_id)
     raw = await complete(
         state,
         model,

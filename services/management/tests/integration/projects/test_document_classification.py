@@ -18,7 +18,7 @@ TEXT = b"Research methodology and results require careful consideration. " * 4
 
 
 async def test_suggestion_confirmation_and_reclassification_preserve_file_and_index(harness):
-    async def classify(_state, _db, _filename, preview):
+    async def classify(_state, _db, _filename, preview, *_whose):
         assert "methodology" in preview
         return "paper", "Research methods and results are present.", "model-test"
 

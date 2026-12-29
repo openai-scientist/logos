@@ -60,13 +60,15 @@ async def record_workspace_usage(
     project_id: UUID,
     turn_id: UUID,
     *,
+    user_id: UUID | None,
     report: int,
     role: str,
     model: str | None,
     input_tokens: int,
     output_tokens: int,
 ) -> None:
-    """Record a Workspace agent turn's usage report: the turn's running totals for its role.
+    """Record a Workspace agent turn's usage report: the turn's running totals for its role,
+    booked on ``user_id``, whose turn it is.
 
     A turn that waited for the researcher reports again when it goes on, with the totals of the
     whole turn, so only what goes past the recorded totals is booked. ``report`` numbers the
@@ -79,6 +81,7 @@ async def record_workspace_usage(
     row = {
         "id": uuid4(),
         "project_id": project_id,
+        "user_id": user_id,
         "run_id": None,
         "source": "workspace",
         "source_id": turn_id,
@@ -88,6 +91,37 @@ async def record_workspace_usage(
         "model": model,
         "input_tokens": added_in,
         "output_tokens": added_out,
+        "occurred_at": datetime.now(UTC),
+    }
+    await _write(db, [row])
+
+
+async def record_explore_usage(
+    db: AsyncSession,
+    project_id: UUID,
+    user_id: UUID | None,
+    *,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    """Record what one request of Explore used: a question, a report, a name for a file."""
+    if not (input_tokens or output_tokens):
+        return
+    request_id = uuid4()
+    row = {
+        "id": uuid4(),
+        "project_id": project_id,
+        "user_id": user_id,
+        "run_id": None,
+        "source": "explore",
+        "source_id": request_id,
+        "source_key": f"explore:{request_id}",
+        "role": "explore",
+        "provider": None,
+        "model": model,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
         "occurred_at": datetime.now(UTC),
     }
     await _write(db, [row])

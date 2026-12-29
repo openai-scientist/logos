@@ -174,7 +174,7 @@ async def test_paper_model_text_reaches_the_draft_piece_by_piece():
                 yield line
 
     seen: list[str] = []
-    assert await paper_answers._stream_text(Response(), seen.append) == "Eight heads."
+    assert await paper_answers._stream_text(Response(), seen.append) == ("Eight heads.", None)
     assert seen == ["Eight ", "heads."]
 
 

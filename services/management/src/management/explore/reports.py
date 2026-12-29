@@ -12,6 +12,7 @@ from sqlalchemy import update
 
 from management.explore import data_checks, guard
 from management.explore.models import ProjectExploreStep
+from management.workspace.data import formulator
 
 running: dict[UUID, asyncio.Task] = {}
 
@@ -60,7 +61,8 @@ def payload(model, names, reads, question, max_steps):
     }
 
 
-async def run(state, step_id, request, frames, constraints, question):
+async def run(state, step_id, request, frames, constraints, question, model):
+    spent = None
     charts, progress, report = [], [], None
     status, message = "error", "Report generation failed."
     error_stage = None
@@ -91,6 +93,8 @@ async def run(state, step_id, request, frames, constraints, question):
                                     "label": str(event.get("label") or "")[:300],
                                 }
                             )
+                        elif kind == "usage":
+                            spent = event
                         elif kind == "error":
                             stage = event.get("stage")
                             if stage in {
@@ -142,6 +146,7 @@ async def run(state, step_id, request, frames, constraints, question):
     except Exception:  # noqa: BLE001 - persist a generic error without model credentials
         pass
     finally:
+        await formulator.book(state, model, spent)
         checked = data_checks.verify(
             question, frames, data_checks.DataResult(frame=None), constraints
         )

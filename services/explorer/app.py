@@ -156,6 +156,67 @@ class AnalyzeRequest(ExploreRequest):
     max_steps: int = Field(default=6, ge=1, le=8)
 
 
+class _Usage:
+    """The tokens one request spent on the model, over all its calls. The caller books them."""
+
+    def __init__(self) -> None:
+        self.input = 0
+        self.output = 0
+
+    def add(self, reported: Any) -> None:
+        """``reported``: the ``usage`` of an answer, an object or a dict; anything else is 0."""
+
+        def count(name: str) -> int:
+            found = reported.get(name) if isinstance(reported, dict) else getattr(reported, name, 0)
+            return found if type(found) is int and found > 0 else 0
+
+        self.input += count("prompt_tokens")
+        self.output += count("completion_tokens")
+
+    def totals(self) -> dict[str, int]:
+        return {"input_tokens": self.input, "output_tokens": self.output}
+
+    def told(self) -> dict[str, dict[str, int]]:
+        """What a reply says of it: nothing when no call reported any."""
+        return {"usage": self.totals()} if self.input or self.output else {}
+
+
+def _counted(call: Any, usage: _Usage) -> Any:
+    """A completion call of the client that adds what each answer cost to ``usage``."""
+
+    def pieces(chunks: Any) -> Any:
+        try:
+            for chunk in chunks:
+                usage.add(getattr(chunk, "usage", None))
+                # the piece that reports the usage may carry no text
+                if getattr(chunk, "choices", True):
+                    yield chunk
+        finally:
+            close = getattr(chunks, "close", None)
+            if close:
+                close()
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("stream"):
+            return pieces(call(*args, **{"stream_options": {"include_usage": True}, **kwargs}))
+        answer = call(*args, **kwargs)
+        usage.add(getattr(answer, "usage", None))
+        return answer
+
+    return counted
+
+
+def _model_client(req: Any, usage: _Usage) -> Any:
+    """Data Formulator's client for the request's model; its calls are counted in ``usage``."""
+    from data_formulator.agents.client_utils import Client
+
+    client = Client("openai", req.model, req.lease, req.gateway_base)
+    for name in ("get_completion", "get_completion_with_tools"):
+        if hasattr(client, name):
+            setattr(client, name, _counted(getattr(client, name), usage))
+    return client
+
+
 class _SafeClient:
     """Keep provider exception text away from agent logs and responses."""
 
@@ -264,7 +325,6 @@ def _box_spec(chart: dict[str, Any]) -> dict[str, Any]:
 def insight(req: InsightRequest) -> dict[str, Any]:
     """Render the supplied result and ask the image-capable model for an insight."""
     from data_formulator.agents.agent_chart_insight import ChartInsightAgent
-    from data_formulator.agents.client_utils import Client
     from vl_convert import vegalite_to_png
 
     try:
@@ -288,24 +348,30 @@ def insight(req: InsightRequest) -> dict[str, Any]:
     ]
     mark = spec.get("mark", "boxplot" if "layer" in spec else "chart")
     chart_type = str(mark.get("type", "chart") if isinstance(mark, dict) else mark)
+    usage = _Usage()
+
+    def unavailable() -> HTTPException:
+        # the call may have spent tokens all the same
+        return HTTPException(422, detail={"code": "INSIGHT_UNAVAILABLE", **usage.told()})
+
     try:
-        client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
+        client = _SafeClient(_model_client(req, usage))
         results = ChartInsightAgent(client=client).run(
             base64.b64encode(png).decode(), chart_type, fields
         )
     except Exception as exc:
         # Providers can include credentials in errors. Do not return or log the exception.
-        raise HTTPException(422, detail={"code": "INSIGHT_UNAVAILABLE"}) from exc
+        raise unavailable() from exc
     result = results[0] if results else {}
     if result.get("status") != "ok":
-        raise HTTPException(422, detail={"code": "INSIGHT_UNAVAILABLE"})
+        raise unavailable()
     title, takeaways = result.get("title"), result.get("takeaways")
     if not isinstance(title, str) or not isinstance(takeaways, list):
-        raise HTTPException(422, detail={"code": "INSIGHT_UNAVAILABLE"})
+        raise unavailable()
     if req.lease:
         title = title.replace(req.lease, "[lease]")
         takeaways = [str(item).replace(req.lease, "[lease]") for item in takeaways]
-    return {"title": title, "takeaways": takeaways}
+    return {"title": title, "takeaways": takeaways, **usage.told()}
 
 
 DETAIL_SYSTEM = (
@@ -370,7 +436,7 @@ class ResultExplanationRequest(BaseModel):
     model: str
 
 
-def _explanation_pieces(req: ResultExplanationRequest):
+def _explanation_pieces(req: ResultExplanationRequest, usage: _Usage):
     """The explanation's text as the model writes it (an OpenAI-compatible stream)."""
     messages = _explain_messages(req.question, req.refined_goal, req.rows)
     if messages is None:
@@ -386,19 +452,24 @@ def _explanation_pieces(req: ResultExplanationRequest):
                 "messages": messages,
                 "max_tokens": EXPLAIN_TOKENS,
                 "stream": True,
+                "stream_options": {"include_usage": True},
             },
         ) as response,
     ):
         response.raise_for_status()
         if "text/event-stream" not in response.headers.get("content-type", "").lower():
             response.read()
-            yield str(response.json()["choices"][0]["message"]["content"] or "")
+            answer = response.json()
+            usage.add(answer.get("usage"))
+            yield str(answer["choices"][0]["message"]["content"] or "")
             return
         for line in response.iter_lines():
             data = line[5:].strip() if line.startswith("data:") else ""
             if not data or data == "[DONE]":
                 continue
-            for choice in json.loads(data).get("choices") or []:
+            chunk = json.loads(data)
+            usage.add(chunk.get("usage"))
+            for choice in chunk.get("choices") or []:
                 if choice.get("index", 0) != 0:
                     continue
                 piece = (choice.get("delta") or {}).get("content")
@@ -409,18 +480,22 @@ def _explanation_pieces(req: ResultExplanationRequest):
 @app.post("/explain-result")
 def explain_result(req: ResultExplanationRequest) -> StreamingResponse:
     """The plain-language explanation of an answer's result, streamed as SSE ``data: {"text"}``
-    events while the model writes it; an ``error`` event ends a stream that failed, and the
-    caller keeps the answer without an explanation."""
+    events while the model writes it, then ``data: {"usage"}``; an ``error`` event ends a stream
+    that failed, and the caller keeps the answer without an explanation."""
 
     def events():
+        usage = _Usage()
         try:
-            for piece in _explanation_pieces(req):
+            for piece in _explanation_pieces(req, usage):
                 if req.lease:
                     piece = piece.replace(req.lease, "")
                 yield f"data: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
+            if spent := usage.told():
+                yield f"data: {json.dumps(spent)}\n\n"
         except Exception as exc:  # noqa: BLE001 - the explanation is optional; never leak why
             log.warning("explanation stream failed: %s", type(exc).__name__)
-            yield 'event: error\ndata: {"code": "EXPLANATION_FAILED"}\n\n'
+            failed = {"code": "EXPLANATION_FAILED", **usage.told()}
+            yield f"event: error\ndata: {json.dumps(failed)}\n\n"
 
     return StreamingResponse(
         events(),
@@ -431,26 +506,25 @@ def explain_result(req: ResultExplanationRequest) -> StreamingResponse:
 
 @app.post("/explain")
 def explain(req: ExplainRequest) -> Any:
-    from data_formulator.agents.client_utils import Client
-
     if req.stream:
         return _explain_stream(req)
+    usage = _Usage()
     try:
-        client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
-        return {"explanation_detail": _detail(client, req)}
+        detail = _detail(_SafeClient(_model_client(req, usage)), req)
     except Exception:  # noqa: BLE001 - never leak provider errors or credentials
-        raise HTTPException(502, detail={"code": "EXPLANATION_FAILED"}) from None
+        raise HTTPException(502, detail={"code": "EXPLANATION_FAILED", **usage.told()}) from None
+    return {"explanation_detail": detail, **usage.told()}
 
 
 def _explain_stream(req: ExplainRequest) -> StreamingResponse:
     """/explain as NDJSON: the explanation's text as the model writes it, then the explanation."""
-    from data_formulator.agents.client_utils import Client
-
     pieces: queue.Queue = queue.Queue()
+    usage = _Usage()
 
     def write() -> dict[str, Any]:
-        client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
-        return {"explanation_detail": _detail(client, req, pieces.put)}
+        client = _SafeClient(_model_client(req, usage))
+        detail = _detail(client, req, pieces.put)
+        return {"explanation_detail": detail, **usage.told()}
 
     future = _pool.submit(write)
 
@@ -475,7 +549,7 @@ def _explain_stream(req: ExplainRequest) -> StreamingResponse:
         try:
             result = future.result(timeout=max(0.0, TIMEOUT_SECONDS - (time.monotonic() - started)))
         except Exception:  # noqa: BLE001 - never leak provider errors or credentials
-            yield line({"event": "error", "code": "EXPLANATION_FAILED"})
+            yield line({"event": "error", "code": "EXPLANATION_FAILED", **usage.told()})
             return
         yield line({"event": "result", "data": result})
 
@@ -988,9 +1062,10 @@ def _put_summary(result: dict[str, Any], summed: dict[str, Any]) -> None:
     result["refined_goal"] = refined_goal
 
 
-def _run_agent(req: ExploreRequest, root: str, on_text: Any = None) -> dict[str, Any]:
+def _run_agent(
+    req: ExploreRequest, root: str, on_text: Any = None, usage: _Usage | None = None
+) -> dict[str, Any]:
     from data_formulator.agents.agent_data_transform import DataTransformationAgent
-    from data_formulator.agents.client_utils import Client
     from data_formulator.datalake.workspace import Workspace
 
     seen: list[dict[str, int]] = []
@@ -1004,7 +1079,7 @@ def _run_agent(req: ExploreRequest, root: str, on_text: Any = None) -> dict[str,
             frames = [_frame(item.table) for item in inputs]
             for item, frame in zip(inputs, frames, strict=True):
                 workspace.write_parquet(frame, item.name)
-            client = _measured(Client("openai", req.model, req.lease, req.gateway_base), seen)
+            client = _measured(_model_client(req, usage or _Usage()), seen)
             if on_text is not None:
                 client = _streamed(client, on_text)
             client = _SafeClient(client)
@@ -1086,7 +1161,8 @@ def _explore_stream(req: ExploreRequest) -> StreamingResponse:
     started = time.monotonic()
     pieces: queue.Queue = queue.Queue()
     root = tempfile.mkdtemp(prefix="explorer_")
-    future = _pool.submit(_run_agent, req, root, pieces.put)
+    usage = _Usage()
+    future = _pool.submit(_run_agent, req, root, pieces.put, usage)
 
     def line(event: dict[str, Any]) -> str:
         return json.dumps(jsonable_encoder(event), ensure_ascii=False) + "\n"
@@ -1112,7 +1188,7 @@ def _explore_stream(req: ExploreRequest) -> StreamingResponse:
             out = _outcome(future, TIMEOUT_SECONDS - (time.monotonic() - started))
         finally:
             _remove(root)
-        yield line({"event": "result", "data": _finish(req, out, started)})
+        yield line({"event": "result", "data": _finish(req, out, started, usage)})
 
     return StreamingResponse(
         events(),
@@ -1121,7 +1197,10 @@ def _explore_stream(req: ExploreRequest) -> StreamingResponse:
     )
 
 
-def _finish(req: ExploreRequest, out: dict[str, Any], started: float) -> dict[str, Any]:
+def _finish(
+    req: ExploreRequest, out: dict[str, Any], started: float, usage: _Usage
+) -> dict[str, Any]:
+    out.update(usage.told())
     if out["status"] != "ok" and req.lease:
         # a provider's auth error can echo the key it was given: the lease never leaves in a reply
         out["message"] = out["message"].replace(req.lease, "[lease]")
@@ -1141,11 +1220,12 @@ def explore(req: ExploreRequest) -> Any:
         return _explore_stream(req)
     started = time.monotonic()
     root = tempfile.mkdtemp(prefix="explorer_")
+    usage = _Usage()
     try:
-        out = _outcome(_pool.submit(_run_agent, req, root), TIMEOUT_SECONDS)
+        out = _outcome(_pool.submit(_run_agent, req, root, None, usage), TIMEOUT_SECONDS)
     finally:
         _remove(root)
-    return _finish(req, out, started)
+    return _finish(req, out, started, usage)
 
 
 class _UnsupportedChartType(ValueError):
@@ -1267,7 +1347,6 @@ def _release_report(state):
 
 def _analyze(req: AnalyzeRequest, state: dict):
     from data_formulator.agents.agent_report_gen import ReportGenAgent
-    from data_formulator.agents.client_utils import Client
     from data_formulator.agents.data_agent import DataAgent
     from data_formulator.datalake.workspace import Workspace
 
@@ -1287,7 +1366,7 @@ def _analyze(req: AnalyzeRequest, state: dict):
             workspace.write_parquet(frame, item.name)
         tables = [{"name": item.name} for item in inputs]
         client = _SafeClient(
-            Client("openai", req.model, req.lease, req.gateway_base),
+            _model_client(req, state.setdefault("usage", _Usage())),
             deadline=state.get("deadline", time.monotonic() + TIMEOUT_SECONDS),
             cancelled=state.get("cancelled"),
         )
@@ -1485,6 +1564,17 @@ async def _stream_analyze(req: AnalyzeRequest, state: dict):
     deadline = time.monotonic() + TIMEOUT_SECONDS
     state["deadline"] = deadline
     state["cancelled"] = threading.Event()
+    usage = state["usage"] = _Usage()
+    told = usage.totals()
+
+    def spent() -> str | None:
+        """A line with the tokens spent so far, when they changed: the reader may be stopped at
+        any time and still has to book them."""
+        nonlocal told
+        if usage.totals() == told:
+            return None
+        told = usage.totals()
+        return json.dumps({"type": "usage", **told}) + "\n"
 
     def close_after_call(_future):
         try:
@@ -1540,6 +1630,8 @@ async def _stream_analyze(req: AnalyzeRequest, state: dict):
                 )
                 break
             pending = None
+            if line := spent():
+                yield line
             if event is None:
                 break
             yield event

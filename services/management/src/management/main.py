@@ -106,7 +106,7 @@ from management.projects.router.settings import router as project_settings_route
 from management.projects.router.spending import router as project_spending_router
 from management.projects.spent_rows import prune_forever
 from management.research import credits
-from management.research.cost_ledger import record_workspace_usage
+from management.research.cost_ledger import record_explore_usage, record_workspace_usage
 from management.research.ledger_retention import router as ledger_router
 from management.research.project_budget import ensure_within_budget
 from management.research.router.admin_models import router as admin_models_router
@@ -369,6 +369,7 @@ def create_app(
         frozen=credits.frozen,
         frozen_error=credits.frozen_error,
         record_usage=record_workspace_usage,
+        record_explore=record_explore_usage,
     )
     app.state.secret_box = (
         SecretBox(settings.connection_secret_key.get_secret_value())

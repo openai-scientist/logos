@@ -26,7 +26,7 @@ async def ledger(harness):
 
         async def report(number: int, total_in: int, total_out: int) -> None:
             await record_workspace_usage(
-                db, project_id, turn_id, report=number, role="assistant", model="m",
+                db, project_id, turn_id, user_id=None, report=number, role="assistant", model="m",
                 input_tokens=total_in, output_tokens=total_out,
             )  # fmt: skip
             await db.flush()
@@ -53,7 +53,7 @@ async def test_a_spent_budget_stops_new_work_and_alerts_managers_once_a_month(le
     await db.flush()
     await patch_section(
         db, project_id=project_id, section="spending", version=0, actor_user_id=owner_id,
-        values={"capped": True, "token_limit": 1000, "warn_at": "80", "at_limit": "stop"},
+        values={"token_limit": 1000, "warn_at": "80", "at_limit": "stop"},
         request_id=None,
     )  # fmt: skip
     await ensure_within_budget(db, project_id)

@@ -326,7 +326,11 @@ async def regenerate_title(
     if step is None:
         raise APIError(409, "TITLE_NO_ANSWER", "An answered question is required.")
     titles.start(
-        request.app.state, session, step.question, await service.dataset_names(db, session)
+        request.app.state,
+        session,
+        step.question,
+        await service.dataset_names(db, session),
+        principal.user.id,
     )
     return ok({"accepted": True})
 
@@ -406,7 +410,9 @@ async def ask_in_session(
         if scope == "auto":
             ask_progress.emit("route", "Classifying the question for the selected sources")
             scope = await paper_answers.route(
-                request.app.state, await formulator.model(db, request.app.state), body.question
+                request.app.state,
+                await formulator.model(db, request.app.state, project_id, principal.user.id),
+                body.question,
             )
     elif paper_ids:
         scope = "papers"
@@ -449,7 +455,13 @@ async def ask_in_session(
             _running[key] = task
         try:
             payload = await paper_answers.answer(
-                request.app.state, db, project_id, paper_ids, body.question, parent
+                request.app.state,
+                db,
+                project_id,
+                paper_ids,
+                body.question,
+                principal.user.id,
+                parent,
             )
             step = ProjectExploreStep(
                 session_id=session.id,
@@ -504,7 +516,7 @@ async def ask_in_session(
             request.app.state, db, project_id, body.reference_document_ids, body.question
         )
         reference_documents.check_parent(parent, references)
-        model = await formulator.model(db, request.app.state)
+        model = await formulator.model(db, request.app.state, project_id, principal.user.id)
         selected_versions = versions
         versions, names, reads = await service.read_all(
             request,
@@ -872,7 +884,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
     versions = await service.versions_of(
         db, project_id, [UUID(v) for v in session.dataset_version_ids]
     )
-    model = await formulator.model(db, request.app.state)
+    model = await formulator.model(db, request.app.state, project_id, principal.user.id)
     selected_versions = versions
     versions, names, reads = await service.read_all(
         request,
@@ -945,6 +957,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
             frames,
             preflight.constraints,
             question,
+            model,
         )
     )
     reports.running[step.id] = task
@@ -1015,7 +1028,7 @@ async def rewrite_explanation(
         raise APIError(409, "EXPLANATION_RUNNING", "An explanation is already running.")
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
-    model = await formulator.model(db, request.app.state)
+    model = await formulator.model(db, request.app.state, project_id, principal.user.id)
     claimed = await db.execute(
         update(ProjectExploreStep)
         .where(
@@ -1102,7 +1115,7 @@ async def chart_insight(
         return ok(cached)
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
-    model = await formulator.model(db, request.app.state)
+    model = await formulator.model(db, request.app.state, project_id, principal.user.id)
     try:
         async with httpx.AsyncClient(
             timeout=request.app.state.settings.explorer_timeout_seconds,
@@ -1118,9 +1131,11 @@ async def chart_insight(
                     "model": model.model,
                 },
             )
+        answer = response.json()
+        result = answer if response.is_success else answer["detail"]
+        await formulator.book(request.app.state, model, result.get("usage"))
         if not response.is_success:
             raise APIError(422, "INSIGHT_UNAVAILABLE", "Chart insight is unavailable.")
-        result = response.json()
         if not isinstance(result.get("title"), str) or not isinstance(
             result.get("takeaways"), list
         ):
@@ -1129,7 +1144,7 @@ async def chart_insight(
             "title": result["title"].replace(model.api_key, "[key]"),
             "takeaways": [str(v).replace(model.api_key, "[key]") for v in result["takeaways"]],
         }
-    except (httpx.HTTPError, ValueError, TypeError):
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
         raise APIError(422, "INSIGHT_UNAVAILABLE", "Chart insight is unavailable.") from None
     if block is not None:
         report = dict(step.report)

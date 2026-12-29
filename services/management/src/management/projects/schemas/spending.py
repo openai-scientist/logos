@@ -23,7 +23,7 @@ class TokenRequestItem(BaseModel):
     decided_at: datetime | None
     reason: str | None = Field(description="Why it was turned down")
     token_limit: int | None = Field(
-        description="The limit an approval set; null when the limit was lifted instead"
+        description="The limit an approval set; null when the project now goes on past its limit"
     )
 
 
@@ -54,14 +54,19 @@ class UsageTotals(BaseModel):
 
 
 class UsageBudget(BaseModel):
-    capped: bool
-    token_limit: int | None
+    token_limit: int = Field(description="The project's limit, never above the ceiling")
+    token_ceiling: int = Field(
+        description="The most the limit can be; only a Platform Admin changes it"
+    )
     remaining: int | None
     used_percent: float | None = Field(description="Not clamped at 100")
     warning_percent: int
-    status: Literal["within_budget", "warning", "exceeded", "uncapped", "unknown"]
+    status: Literal["within_budget", "warning", "exceeded", "unknown"]
     at_limit: Literal["stop", "pause", "notify"]
-    enforced: bool
+    enforced: bool = Field(
+        description="Whether the agents stop at the limit. With `notify` they go on past it, "
+        "up to the ceiling"
+    )
     reason_code: str | None
 
 
@@ -74,16 +79,30 @@ class ModelUsage(BaseModel):
     tokens: int
 
 
+class MemberUsage(BaseModel):
+    user_id: str | None = Field(
+        description="Null for the tokens used before it was kept who used them"
+    )
+    display_name: str = Field(description="`Unknown` without a user")
+    avatar_url: str | None
+    input_tokens: int
+    output_tokens: int
+    tokens: int
+
+
 class TokenAllowance(BaseModel):
     """The month's tokens against the project's limit, for every member."""
 
     month: str
     resets_at: datetime = Field(description="When the next month starts for the project")
     tokens_used: int | None = Field(description="Null when the month is not counted")
-    token_limit: int | None = Field(description="Null when the project has no limit")
+    token_limit: int
+    token_ceiling: int = Field(
+        description="The most the limit can be; only a Platform Admin changes it"
+    )
     remaining: int | None
     used_percent: float | None = Field(description="Not clamped at 100")
-    status: Literal["within_budget", "warning", "exceeded", "uncapped", "unknown"]
+    status: Literal["within_budget", "warning", "exceeded", "unknown"]
     stops: bool = Field(description="Whether the agents stop at the limit")
 
 
@@ -99,3 +118,4 @@ class SpendingUsage(BaseModel):
     totals: UsageTotals
     budget: UsageBudget | None = Field(description="Only for the current month")
     by_model: list[ModelUsage]
+    by_member: list[MemberUsage] = Field(description="Who used the most comes first")

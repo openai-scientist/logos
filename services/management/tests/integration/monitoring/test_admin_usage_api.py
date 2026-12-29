@@ -26,8 +26,8 @@ async def test_platform_admin_sees_tokens_per_project(harness: Harness) -> None:
         async with harness.factory() as db:
             for tokens in (3_250, 1_500):
                 await record_workspace_usage(
-                    db, UUID(project["id"]), uuid4(), report=1, role="assistant", model="m",
-                    input_tokens=tokens, output_tokens=0,
+                    db, UUID(project["id"]), uuid4(), user_id=None, report=1, role="assistant",
+                    model="m", input_tokens=tokens, output_tokens=0,
                 )  # fmt: skip
             await db.commit()
 

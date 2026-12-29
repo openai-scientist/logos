@@ -48,8 +48,8 @@ async def test_a_raise_holds_once_approved_and_late_usage_past_the_cap_freezes_t
 
         async with harness.factory() as db:
             await record_workspace_usage(
-                db, UUID(project["id"]), uuid4(), report=1, role="assistant", model="m",
-                input_tokens=700_000, output_tokens=800_000,
+                db, UUID(project["id"]), uuid4(), user_id=None, report=1, role="assistant",
+                model="m", input_tokens=700_000, output_tokens=800_000,
             )  # fmt: skip
             await db.commit()
         # One credit per token by default: 1.5 million credits charged against a cap of 1000.
@@ -115,8 +115,8 @@ async def test_a_budget_exception_raises_the_cap_until_it_ends_and_then_keeps_on
 
         async with harness.factory() as db:
             await record_workspace_usage(
-                db, UUID(project["id"]), uuid4(), report=1, role="assistant", model="m",
-                input_tokens=1000, output_tokens=2000,
+                db, UUID(project["id"]), uuid4(), user_id=None, report=1, role="assistant",
+                model="m", input_tokens=1000, output_tokens=2000,
             )  # fmt: skip
             await db.commit()
         spent = (await pm_client.get(account)).json()["data"]
@@ -147,7 +147,7 @@ async def test_a_budget_exception_raises_the_cap_until_it_ends_and_then_keeps_on
             turn_id = uuid4()
             for report, total in ((1, 500), (2, 1000)):
                 await record_workspace_usage(
-                    db, UUID(project["id"]), turn_id, report=report, role="assistant", model="m",
-                    input_tokens=total, output_tokens=total,
+                    db, UUID(project["id"]), turn_id, user_id=None, report=report, role="assistant",
+                    model="m", input_tokens=total, output_tokens=total,
                 )  # fmt: skip
             assert await credits.charged(db, UUID(project["id"])) == 3000 + 1

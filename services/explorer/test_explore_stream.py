@@ -40,7 +40,7 @@ def test_a_completion_streams_its_pieces_and_still_returns_a_whole_response():
 
 
 def test_explore_streams_the_code_then_the_answer(monkeypatch):
-    def run(req, root, on_text=None):
+    def run(req, root, on_text=None, usage=None):
         assert req.stream is True and on_text is not None
         on_text(None)
         on_text("result_df = ")
@@ -60,7 +60,7 @@ def test_explore_streams_the_code_then_the_answer(monkeypatch):
 
 
 def test_explore_without_stream_answers_as_before(monkeypatch):
-    def run(req, root, on_text=None):
+    def run(req, root, on_text=None, usage=None):
         assert on_text is None
         return {"status": "error", "message": f"bad key {LEASE}"}
 

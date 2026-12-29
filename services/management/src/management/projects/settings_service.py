@@ -21,6 +21,7 @@ from management.projects.schemas.settings import (
     Capability,
     ProjectSettingsData,
 )
+from management.projects.token_ceiling import ensure_under_ceiling
 
 # File types the Platform can read. The form offers more; those cannot be saved yet.
 READABLE_FILE_TYPES = frozenset({"CSV", "Excel", "SPSS", "Stata"})
@@ -120,6 +121,8 @@ async def patch_section(
         raise RequestValidationError(
             [{**error, "loc": ("body", "values", *error["loc"])} for error in exc.errors()]
         ) from exc
+    if section == "spending" and "token_limit" in values:
+        await ensure_under_ceiling(db, project_id, after["token_limit"])
 
     changed = sorted(field for field in after if after[field] != before[field])
     if not changed and section in stored:

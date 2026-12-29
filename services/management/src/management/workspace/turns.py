@@ -173,12 +173,14 @@ class Spending:
     project_id)`` raises once the month's enforced limit is spent, ``frozen(db, project_id)`` and
     ``frozen_error()`` refuse work while the budget account is frozen, and ``record_usage``
     books a turn's running totals (``cost_ledger.record_workspace_usage``), sending the budget
-    alerts and freezing the account past its cap."""
+    alerts and freezing the account past its cap. ``record_explore`` books one request of
+    Explore (``cost_ledger.record_explore_usage``)."""
 
     ensure_within_budget: Callable[..., Awaitable[None]]
     frozen: Callable[..., Awaitable[bool]]
     frozen_error: Callable[[], Exception]
     record_usage: Callable[..., Awaitable[None]]
+    record_explore: Callable[..., Awaitable[None]]
 
 
 def spending_of(app_state) -> Spending:
@@ -299,6 +301,7 @@ async def book_usage(db, context: "WorkspaceContext", event: Mapping[str, Any]) 
         db,
         context.study_id,
         turn_key(event["turn_id"]),
+        user_id=context.user_id,
         report=int(event.get("requests") or 0),
         role=str(event.get("role")),
         model=event.get("model"),

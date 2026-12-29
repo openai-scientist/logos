@@ -88,7 +88,7 @@ async def test_answer_deadline_includes_verification_and_is_distinct(monkeypatch
     monkeypatch.setattr(paper_answers, "_answer", slow)
     state = SimpleNamespace(settings=SimpleNamespace(explorer_timeout_seconds=0.01))
     with pytest.raises(APIError) as error:
-        await paper_answers.answer(state, None, None, [], "question")
+        await paper_answers.answer(state, None, None, [], "question", None)
     assert error.value.code == "PAPER_MODEL_ERROR"
     assert error.value.reason == "request_timeout"
 
@@ -178,7 +178,7 @@ async def test_ambiguous_followup_requests_clarification_without_retrieval(monke
             return None
 
     monkeypatch.setattr(paper_answers, "sources", sources)
-    result = await paper_answers._answer(None, DB(), uuid4(), [file_id], "What about it?")
+    result = await paper_answers._answer(None, DB(), uuid4(), [file_id], "What about it?", uuid4())
     assert result["clarification"] is True
     assert result["not_found"] is False and result["citations"] == []
 

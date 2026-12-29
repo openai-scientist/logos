@@ -33,11 +33,12 @@ async def test_model_failure_uses_fallback(monkeypatch):
         async def __aexit__(self, *args):
             pass
 
-    async def no_model(db, state):
+    async def no_model(*_args):
         raise RuntimeError("no model")
 
     monkeypatch.setattr(titles.formulator, "model", no_model)
-    result = await titles.generate(SimpleNamespace(session_factory=Factory), "show me jobs", [])
+    state = SimpleNamespace(session_factory=Factory)
+    result = await titles.generate(state, "show me jobs", [], None, None)
     assert result == "Jobs"
 
 
@@ -59,7 +60,7 @@ async def test_the_models_title_is_cleaned_and_a_long_one_is_dropped(monkeypatch
         async def __aexit__(self, *args):
             pass
 
-    async def model(db, state):
+    async def model(*_args):
         return SimpleNamespace(base_url="http://model", api_key="secret", model="explore")
 
     class Client:
@@ -84,4 +85,4 @@ async def test_the_models_title_is_cleaned_and_a_long_one_is_dropped(monkeypatch
     state = SimpleNamespace(
         session_factory=Factory, settings=SimpleNamespace(explorer_timeout_seconds=1)
     )
-    assert await titles.generate(state, question, ["Bank"]) == title
+    assert await titles.generate(state, question, ["Bank"], None, None) == title

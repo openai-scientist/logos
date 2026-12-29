@@ -52,6 +52,9 @@ class Project(Base):
     # Research progress. Archiving is tracked separately so a restore keeps the progress.
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The most tokens it may use in a month, set by a Platform Admin; empty for the Platform's
+    #: default (``projects/token_ceiling.py``).
+    token_ceiling: Mapped[int | None] = mapped_column(BigInteger)
     owner_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
     )

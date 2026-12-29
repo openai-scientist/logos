@@ -8,6 +8,7 @@ import httpx
 from pydantic import BaseModel
 
 from management.explore.models import ProjectExploreStep
+from management.workspace.data import formulator
 
 running: dict[UUID, asyncio.Task] = {}
 
@@ -102,13 +103,16 @@ def payload(step, model):
     }
 
 
-async def _written(client, url, request, writing: Live) -> dict:
-    """The explorer's explanation, its text handed to ``writing`` as the model writes it."""
+async def _written(client, url, request, writing: Live, spent: dict) -> dict:
+    """The explorer's explanation, its text handed to ``writing`` as the model writes it; the
+    tokens it took go to ``spent``."""
     async with client.stream("POST", url, json={**request, "stream": True}) as response:
         response.raise_for_status()
         if "ndjson" not in response.headers.get("content-type", ""):
             await response.aread()
-            return response.json()
+            answer = response.json()
+            spent.update(answer.get("usage") or {})
+            return answer
         async for line in response.aiter_lines():
             if not line.strip():
                 continue
@@ -117,14 +121,17 @@ async def _written(client, url, request, writing: Live) -> dict:
                 text = str(event.get("text") or "").replace(request["lease"], "")
                 writing.add(None if event.get("reset") else text)
             elif event.get("event") == "result":
+                spent.update(event["data"].get("usage") or {})
                 return event["data"]
             elif event.get("event") == "error":
+                spent.update(event.get("usage") or {})
                 raise ValueError("The explanation could not be written")
     raise ValueError("The explanation stream ended early")
 
 
-async def run(state, step_id, request):
+async def run(state, step_id, request, model):
     detail = None
+    spent: dict = {}
     writing = live.setdefault(step_id, Live())
     try:
         async with httpx.AsyncClient(
@@ -132,13 +139,14 @@ async def run(state, step_id, request):
             transport=getattr(state, "explorer_transport", None),
         ) as client:
             url = f"{state.settings.explorer_url.rstrip('/')}/explain"
-            body = await _written(client, url, request, writing)
+            body = await _written(client, url, request, writing, spent)
             detail = Detail.model_validate(body["explanation_detail"]).model_dump(mode="json")
             detail = _clean(detail, request["lease"])
     except Exception:  # noqa: BLE001 - keep the answer and do not expose credentials
         detail = None
     finally:
         try:
+            await formulator.book(state, model, spent)
             async with state.session_factory() as db:
                 step = await db.get(ProjectExploreStep, step_id)
                 if step is not None:
@@ -154,4 +162,4 @@ async def run(state, step_id, request):
 
 def start(state, step, model):
     live[step.id] = Live()
-    running[step.id] = asyncio.create_task(run(state, step.id, payload(step, model)))
+    running[step.id] = asyncio.create_task(run(state, step.id, payload(step, model), model))

@@ -79,6 +79,7 @@ async def test_a_turn_books_its_increase_once_and_is_a_monitoring_event(harness:
         ("workspace", UUID(turn_id), None, "assistant", "ScriptedModel")
     ] * 2
     assert [(r.input_tokens, r.output_tokens) for r in rows] == [(20, 5), (30, 4)]
+    assert {str(r.user_id) for r in rows} == {s.session["user"]["id"]}
     reports = [r.payload for r in await records(harness, ws["id"]) if r.kind == "usage"]
     assert [(u["input_tokens"], u["output_tokens"]) for u in reports] == [(20, 5), (50, 9)]
 
@@ -117,7 +118,7 @@ async def limit(harness: Harness, project_id: str, user_id: str, tokens: int) ->
             project_id=UUID(project_id),
             section="spending",
             version=0,
-            values={"capped": True, "token_limit": tokens, "warn_at": "80", "at_limit": "stop"},
+            values={"token_limit": tokens, "warn_at": "80", "at_limit": "stop"},
             actor_user_id=UUID(user_id),
             request_id=None,
         )

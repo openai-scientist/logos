@@ -169,7 +169,7 @@ async def ask_in_thread(
     try:
         if not request.app.state.settings.explorer_url:
             raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
-        model = await formulator.model(db, request.app.state)
+        model = await formulator.model(db, request.app.state, project_id, principal.user.id)
         read = await _run(
             request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed),
             expected_floor=floor,
