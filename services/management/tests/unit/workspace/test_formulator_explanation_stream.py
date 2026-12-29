@@ -3,6 +3,7 @@ model writes it and its length, an answer with no table, and an answer that is t
 
 import io
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -181,3 +182,21 @@ async def test_a_long_explanation_is_cut_at_a_line_and_keeps_its_bullets():
             "Which class?",
         )
         assert answer["explanation"].strip() == shown.strip()
+
+
+async def test_an_answer_over_a_part_of_the_rows_is_told_so():
+    asked = []
+
+    def handler(request):
+        asked.append(json.loads(request.content)["question"])
+        if request.url.path == "/explore":
+            return httpx.Response(200, json={"status": "ok", "rows": ROWS, "row_count": 2})
+        return _sse("Among the 3 of 4 rows read, 2.")
+
+    part = replace(_table(), part="exploration", whole=4)
+    answer = await formulator.ask(
+        _state(handler), MODEL, part, "How many?", name="wine", on_text=lambda _piece: None
+    )
+    assert len(asked) == 2 and all("3 of the 4 rows of wine" in text for text in asked)
+    assert answer["question"] == "How many?"
+    assert formulator.scoped("How many?", [("wine", _table())]) == "How many?"

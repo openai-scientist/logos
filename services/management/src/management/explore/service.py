@@ -14,6 +14,7 @@ workflow. What it may read of a version follows the seal:
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import re
@@ -533,7 +534,9 @@ async def _sealed(
         frame = pd.read_parquet(io.BytesIO(read.parquet))
         if outcome and outcome in frame.columns:
             frame = frame.drop(columns=[outcome])
-        return formulator.Table(_parquet(frame), read.rows, list(frame.columns), read.part, False)
+        return dataclasses.replace(
+            read, parquet=_parquet(frame), columns=list(frame.columns), with_outcome=False
+        )
 
     return await _sealed_work(request, db, holding, work, user_id)
 

@@ -59,6 +59,8 @@ class Table:
     with_outcome: bool
     #: The columns whose personal values are codes (see ``datasets.pseudonyms``).
     personal: tuple[str, ...] = ()
+    #: How many rows the whole table has, when only a part of them was read.
+    whole: int | None = None
 
 
 def table(record: WorkspaceRecord, *, allow_unsealed: bool, check: str = LOOK_CHECK) -> Table:
@@ -76,7 +78,10 @@ def table(record: WorkspaceRecord, *, allow_unsealed: bool, check: str = LOOK_CH
     frame.columns = [str(c) for c in frame.columns]
     buffer = io.BytesIO()
     frame.to_parquet(buffer, index=False)
-    return Table(buffer.getvalue(), len(frame), list(frame.columns), part, with_outcome)
+    whole = len(work.frame) if part == "exploration" else None
+    return Table(
+        buffer.getvalue(), len(frame), list(frame.columns), part, with_outcome, whole=whole
+    )
 
 
 @dataclass(frozen=True)
@@ -232,6 +237,24 @@ def tidy(text: str, limit: int) -> str:
     return "\n".join(kept) if kept else (lines and next((x for x in lines if x), ""))[:limit]
 
 
+def scoped(question: str, reads: list[tuple[str, Table]]) -> str:
+    """The question, with what an answer must know about the rows it did not read: without it a
+    count of the rows read is told as the size of the whole dataset."""
+    parts = [
+        f"{read.rows} of the {read.whole} rows of {name}"
+        for name, read in reads
+        if read.whole is not None and read.rows < read.whole
+    ]
+    if not parts:
+        return question
+    return (
+        f"{question}\n\nOnly a part of the data is read here: {', '.join(parts)}. The other rows "
+        "are kept aside to test hypotheses later. Every count, total and average is of the rows "
+        "read: when the answer gives one, say in its first sentence that it is among those rows, "
+        "with both numbers, and never call them the whole dataset or the whole study."
+    )
+
+
 async def ask(
     app_state,
     model: Model,
@@ -252,10 +275,11 @@ async def ask(
     piece as the model writes it (Explore's ask stream); with ``on_code`` the analysis model's
     output (its plan and code) is too, None marking a new attempt."""
     settings = app_state.settings
+    engine_question = scoped(question, [(name, read), *(extra_tables or [])])
     request = {
         "table": base64.b64encode(read.parquet).decode(),
         "table_name": name,
-        "question": question,
+        "question": engine_question,
         "gateway_base": model.base_url,
         "lease": model.api_key,
         "model": model.model,
@@ -337,7 +361,7 @@ async def ask(
         text = answer.get("explanation")
         if on_text is not None and rows:
             text = await explain(
-                app_state, model, question, answer.get("refined_goal"), rows, on_text
+                app_state, model, engine_question, answer.get("refined_goal"), rows, on_text
             )
         if isinstance(text, str):
             explanation = tidy(text, EXPLANATION_CHARS) or None
