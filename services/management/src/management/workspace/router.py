@@ -26,11 +26,11 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import continuity, exposure, objects, skill_context, tutor
+from management.workspace import ask, continuity, exposure, objects, skill_context, tutor
 from management.workspace.access import workspace_in
 from management.workspace.configuration import agent_model
 from management.workspace.configuration_routes import router as configuration_router
-from management.workspace.data.agent import close_declined
+from management.workspace.data.agent import check_deferred, close_declined
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.data.threads_routes import router as threads_router
@@ -176,6 +176,15 @@ class Decision(BaseModel):
 
 class Decisions(BaseModel):
     decisions: list[Decision] = Field(min_length=1)
+
+
+class DeferredAnswer(BaseModel):
+    """The answer to a question the researcher had left for later, named by its text."""
+
+    question: str = Field(min_length=1, max_length=4000)
+    # choose: ``answer`` is one of its options; answer: the researcher's own words
+    response: Literal["choose", "answer"]
+    answer: str = Field(min_length=1, max_length=4000)
 
 
 class MessageCreate(BaseModel):
@@ -747,6 +756,50 @@ async def decide_approvals(
         turn_id=session.turn_id,
     )
     return ok(TurnStarted(turn_id=session.turn_id or ""))
+
+
+@router.post(
+    "/{project_id}/workspaces/{workspace_id}/questions/deferred",
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def answer_deferred(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: DeferredAnswer,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Answer a question left for later. It starts no turn: the agent reads the answer in the
+    next one."""
+    await _writable(db, principal, project_id)
+    workspace = await workspace_in(db, project_id, workspace_id)
+    if workspace.kind != "data":
+        raise APIError(409, "NO_DEFERRED_QUESTION", "This Workspace leaves no question for later")
+    await require_active_run(db, workspace)
+    await db.commit()
+    app_state = request.app.state
+    asked = await ask.deferred_question(app_state, workspace.id, body.question)
+    if asked is None:
+        raise APIError(
+            409, "NO_DEFERRED_QUESTION", "This question no longer waits for an answer: reload it"
+        )
+    given = response_of(asked, {"response": body.response, "text": body.answer})
+    if given is None:
+        raise APIError(
+            422,
+            "ANSWER_NOT_OFFERED",
+            "This question does not take that answer: choose one of its options or say it in "
+            "your own words",
+        )
+    question = str(asked.get("question") or body.question)
+    await ask.answer_deferred(
+        app_state, workspace.id, principal.user.id, question, given["response"], given["text"]
+    )
+    check = None
+    if asked.get("kind") == "fact":
+        check = await check_deferred(app_state, workspace, principal.user.id, asked, given["text"])
+    return ok({"question": question, "answer": given["text"], "check": check})
 
 
 @router.post(

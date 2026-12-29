@@ -118,7 +118,7 @@ class AskPlan:
         return questions.question_problem(arguments, sources=self.sources)
 
 
-async def _decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
+async def decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
     async with study_reads(app_state, workspace_id) as db:
         rows = await db.scalars(
             select(StudyRecord)
@@ -134,7 +134,7 @@ async def _decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
 async def answer_given(app_state, workspace_id: UUID, question: str) -> str | None:
     """The researcher's answer (``choose`` or ``answer``) to the same question asked before in
     this Workspace, or None."""
-    rows = await _decisions(app_state, workspace_id)
+    rows = await decisions(app_state, workspace_id)
     asked = {
         r.get("call_id"): _text(r.get("question"))
         for r in rows
@@ -147,7 +147,51 @@ async def answer_given(app_state, workspace_id: UUID, question: str) -> str | No
             and asked.get(r.get("call_id")) == _text(question)
         ):
             return str(r.get("answer"))
+    # a question left for later is answered outside its card: only this record holds the answer
+    async with study_reads(app_state, workspace_id) as db:
+        rows = await db.scalars(
+            select(StudyRecord)
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind == RESOLVED)
+            .order_by(StudyRecord.seq.desc())
+        )
+        for row in rows:
+            p = row.payload or {}
+            if p.get("was_deferred") and _text(p.get("question")) == _text(question):
+                return str(p.get("answer"))
     return None
+
+
+async def deferred_question(app_state, workspace_id: UUID, question: str) -> dict[str, Any] | None:
+    """The arguments a question was last asked with, when it was left for later and is still
+    open; None when no such question waits."""
+    if not any(
+        _text(item.get("question")) == _text(question)
+        for item in await open_questions(app_state, workspace_id)
+    ):
+        return None
+    for r in reversed(await decisions(app_state, workspace_id)):
+        if (
+            r["record"] == "approval.requested"
+            and r.get("tool") == ASK
+            and _text(r.get("question")) == _text(question)
+        ):
+            return dict(r.get("arguments") or {})
+    return None
+
+
+async def answer_deferred(
+    app_state, workspace_id: UUID, user_id: UUID, question: str, response: str, text: str
+) -> None:
+    """Keep the researcher's answer to a question they had left for later: its card is gone and an
+    agent that writes the question as text instead of asking it again leaves the work closed, so
+    the answer is recorded without the agent. The tools the question blocks open again."""
+    async with study_writes(app_state, workspace_id) as db:
+        await append_record(
+            db, workspace_id, kind=RESOLVED,
+            payload={"summary": f"Answered: {question}", "question": question,
+                     "response": response, "answer": text, "was_deferred": True},
+            actor_kind="user", actor_user_id=user_id,
+        )  # fmt: skip
 
 
 async def own_words(
@@ -155,7 +199,7 @@ async def own_words(
 ) -> tuple[str, dict[str, Any]] | None:
     """The researcher's latest answer in their own words (Other) to ``question`` in this
     Workspace, with the arguments the question was asked with; None when there is none."""
-    rows = await _decisions(app_state, workspace_id)
+    rows = await decisions(app_state, workspace_id)
     asked = {
         r.get("call_id"): r
         for r in rows

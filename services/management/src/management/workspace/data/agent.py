@@ -51,6 +51,7 @@ from logos_agent import (
     Option,
     Refused,
     Result,
+    Role,
     ToolSpec,
     tool,
 )
@@ -2139,6 +2140,34 @@ async def _reported(app_state, workspace_id: UUID) -> bool:
             .limit(1)
         )
     return found is not None
+
+
+async def check_deferred(
+    app_state, workspace: Workspace, user_id: UUID, asked: Mapping[str, Any], text: str
+) -> str | None:
+    """Have the critic check an answer of fact given after the question was left for later, as
+    it checks one given on the card. None when no model can: the answer stands unchecked."""
+    from management.core.errors import APIError
+    from management.workspace import exposure
+    from management.workspace.configuration import agent_model
+    from management.workspace.data.critic import ANSWER_CHECK  # it imports this module
+    from management.workspace.turns import WorkspaceContext
+
+    try:
+        agent = await agent_model(app_state, workspace.id, Role.ASSISTANT)
+        async with study_reads(app_state, workspace.id) as db:
+            scope = await exposure.scope_of(db, workspace)
+        context = WorkspaceContext(
+            app_state=app_state, workspace_id=workspace.id, study_id=workspace.project_id,
+            kind=workspace.kind, user_id=user_id, role=str(Role.ASSISTANT), model=agent.name,
+            scope=scope,
+        )  # fmt: skip
+        seen = (asked.get("context") or {}).get("seen") or ""
+        return await answer_check.start(
+            context, ANSWER_CHECK, question=str(asked.get("question")), answer=text, seen=seen
+        )
+    except APIError:  # the answer is kept already: no model must not undo it
+        return None
 
 
 async def close_declined(

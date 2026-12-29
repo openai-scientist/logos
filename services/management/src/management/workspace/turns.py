@@ -65,6 +65,7 @@ from management.workspace import context as context_engine
 from management.workspace import phases as phase_service
 from management.workspace.ask import blocked_of, with_asked_back
 from management.workspace.configuration import EXPLAIN, agent_model, in_use
+from management.workspace.data import few_codes
 from management.workspace.data.agent import NOW_SAYS, STUDY_RECORD, agent_toolkit, hanging_of
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import OPEN_INSTRUCTIONS as OPEN_SANDBOX_INSTRUCTIONS
@@ -1031,6 +1032,7 @@ def build_runtime(
             phase = phase_service.reader(app_state, workspace.id, actor)
             tools += phase_service.toolkit(context)
             settle = hanging_of(app_state, workspace.id, actor, phase)
+            blocked = few_codes.holding(app_state, workspace.id, actor, phase, blocked)
     elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)
