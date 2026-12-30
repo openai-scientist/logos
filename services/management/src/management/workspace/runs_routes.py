@@ -39,6 +39,7 @@ from management.workspace.data.routes import submit_checks
 from management.workspace.data.tables import ParentUnreadable, collection_table, parent_table
 from management.workspace.execution import initiative
 from management.workspace.intake import QuestionIntake
+from management.workspace.links_routes import NEXT_STAGE, hand_on
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
 from management.workspace.run_scope import (
@@ -126,6 +127,13 @@ class RunFinish(BaseModel):
     handoff: bool = False
     revision: int | None = Field(default=None, ge=1)
     restatement: str | None = Field(default=None, max_length=4000)
+    hand_on: bool = Field(
+        default=False,
+        description="With a completed Data or Hypothesis Run: the next stage gets it with the "
+        "same decision, at once when its publisher is the only Project Manager, else as a request "
+        "to the managers. `handed_on` in the answer is that link, or null when it has to be "
+        "handed on by hand.",
+    )
 
 
 async def _contributes(
@@ -525,6 +533,28 @@ async def finish_run(
     ``RUN_FINISHED``), while a turn runs or waits (409 ``RUN_BUSY``), and without a reason for a
     Run that does not end completed (422 ``REASON_REQUIRED``). Stopped or abandoned, it ends as
     it stands: its turn is cancelled and a question of the agent nobody answered is taken back."""
+    done = await _finished(request, db, principal, project_id, workspace_id, run_id, body)
+    workspace = await workspace_in(db, project_id, workspace_id)
+    if body.hand_on and body.status == "completed" and workspace.kind in NEXT_STAGE:
+        done = {
+            **done,
+            "handed_on": await hand_on(
+                request.app.state, principal, project_id, workspace, run_id,
+                body.restatement or "",
+            ),
+        }  # fmt: skip
+    return ok(done, "Run finished")
+
+
+async def _finished(
+    request: Request,
+    db: AsyncSession,
+    principal: Principal,
+    project_id: UUID,
+    workspace_id: UUID,
+    run_id: str,
+    body: RunFinish,
+) -> dict[str, Any]:
     token = requested_run.set((workspace_id, run_id))
     try:
         membership = await _contributes(db, principal, project_id)
@@ -540,7 +570,7 @@ async def finish_run(
                     await refused(request.app.state, workspace_id, principal.user.id, error)
                 raise
             await results.keep_later(request.app.state, workspace, run_id, principal.user.id)
-            return ok(done, "Run finished")
+            return done
         given_up = body.status in ("stopped", "abandoned") and bool((body.reason or "").strip())
         if given_up:
             working = list(
@@ -568,7 +598,7 @@ async def finish_run(
         await results.keep_later(
             request.app.state, workspace, run_id, principal.user.id, body.status
         )
-        return ok(item, "Run finished")
+        return item
 
     finally:
         requested_run.reset(token)

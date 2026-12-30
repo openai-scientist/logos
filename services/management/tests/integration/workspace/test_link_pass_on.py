@@ -5,14 +5,19 @@ from uuid import UUID
 from sqlalchemy import select
 
 from management.core.errors import APIError
+from management.core.sessions import Principal
+from management.identity.models import User
 from management.projects.models import Notification
-from management.workspace import links, objects
+from management.workspace import links, objects, runs_routes
+from management.workspace.links_routes import hand_on
 from management.workspace.models import Workspace
 from management.workspace.record import study_writes
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import add_member
+from tests.integration.workspace import test_workspace_runs as run_tests
 from tests.integration.workspace.helpers import study, workspace
+from tests.integration.workspace.test_workspace_multi_outcome import _two_outcome_workspace
 from tests.integration.workspace.test_workspace_runs import _published_run
 
 
@@ -166,3 +171,70 @@ async def test_a_lock_stands_for_the_approval_of_its_handoff(harness: Harness):
         await add_member(client, s.session, s.project["id"], "mate@example.com", "project_manager")
         assert await approval(by_its_designer) is None
         assert await approval(by_another) is not None
+
+
+async def _hand_on(harness, user_id, s, data, run):
+    async with harness.factory() as db:
+        user = await db.get(User, UUID(str(user_id)))
+        source = await db.get(Workspace, UUID(data["id"]))
+    principal = Principal(user=user, session=None, raw_secret="")
+    return await hand_on(
+        harness.app.state, principal, UUID(s.project["id"]), source, run["id"], ""
+    )
+
+
+async def test_the_only_manager_hands_a_run_on_with_the_click_that_completes_it(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, data, _, first = await _published_run(harness, client)
+        me = s.session["user"]["id"]
+        made = await _hand_on(harness, me, s, data, first)
+        assert (made["status"], made["target"]["kind"]) == ("accepted", "question")
+        assert made["decision"]["self_approved"] is True
+        # another page that completes the same Run asks for nothing more
+        assert (await _hand_on(harness, me, s, data, first))["id"] == made["id"]
+        found = (await client.get(f"{s.base.removesuffix('/workspaces')}/links")).json()["data"]
+        assert len(found) == 1
+
+
+async def test_completing_a_run_answers_with_its_handoff(harness: Harness, monkeypatch):
+    async def told(_state, _principal, _project, workspace, run_id, note):
+        return {"status": "submitted", "of": [workspace.kind, run_id, note]}
+
+    monkeypatch.setattr(runs_routes, "hand_on", told)
+    async with harness.client() as client:
+        s, ws, _, version = await _two_outcome_workspace(harness, client, "explore")
+        run = await run_tests._start(
+            client, s, ws, aim="explore", outcome="y",
+            inputs=[{"dataset_version_id": version, "role": "primary"}],
+        )
+        url = f"{s.base}/{ws['id']}/runs/{run['id']}/finish"
+        done = await client.post(
+            url, json={"status": "completed", "hand_on": True}, headers=s.headers
+        )
+        assert done.status_code == 200, done.text
+        answer = done.json()["data"]
+        assert answer["status"] == "completed"
+        assert answer["handed_on"] == {"status": "submitted", "of": ["data", run["id"], ""]}
+
+
+async def test_with_another_manager_the_same_click_asks_for_their_approval(harness: Harness):
+    async with harness.client() as client, harness.client() as mate:
+        s, data, _, run = await _published_run(harness, client)
+        pal = await login(harness, mate, uid="mate", email="mate@example.com")
+        await add_member(client, s.session, s.project["id"], "mate@example.com", "project_manager")
+        # the other manager's page completes it: who published it still asks, and they decide
+        made = await _hand_on(harness, pal["user"]["id"], s, data, run)
+        assert (made["status"], made["requested_by"]) == ("submitted", s.session["user"]["id"])
+        assert [who for who, _ in await _told(harness, "link_requested")] == [pal["user"]["id"]]
+
+
+async def test_a_run_that_published_nothing_is_not_handed_on(harness: Harness):
+    async with harness.client() as client:
+        s, data, _, version = await _two_outcome_workspace(harness, client, "explore")
+        run = await run_tests._start(
+            client, s, data, aim="explore", outcome="y",
+            inputs=[{"dataset_version_id": version, "role": "primary"}],
+        )
+        assert await _hand_on(harness, s.session["user"]["id"], s, data, run) is None

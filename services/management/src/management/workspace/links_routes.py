@@ -4,6 +4,7 @@ contributes (the last three: the requester); deciding needs the Project Manager.
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -23,13 +24,18 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.db.session import get_db
 from management.identity.models import User, UserStatus
 from management.projects.models import ProjectMembership
-from management.workspace import kinds, links
+from management.workspace import kinds, links, runs
 from management.workspace.access import workspace_in
 from management.workspace.intake import QuestionIntake
-from management.workspace.models import Workspace
-from management.workspace.record import hub_of, study_writes
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import append_record, hub_of, study_writes
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["workspace links"])
+
+#: what a finished Run is handed on to with its last decision, and the name of that stage
+NEXT_STAGE = {"data": ("question", "Hypothesis"), "question": ("design", "Design")}
 
 
 class Item(BaseModel):
@@ -226,6 +232,91 @@ async def decide_link(
             await links.tell_decided(writes, project_id, now, passed_on=passed is not None)
         made = passed or made
     return ok(made, "Link decided")
+
+
+async def _stage(db, project_id: UUID, kind: str, name: str, user_id: UUID) -> Workspace:
+    """The Workspace that is the stage ``kind`` of the project: its first one, made when it has
+    none yet."""
+    found = await db.scalar(
+        select(Workspace)
+        .where(
+            Workspace.project_id == project_id,
+            Workspace.kind == kind,
+            Workspace.name.not_ilike("[dsw-run:%"),
+        )
+        .order_by(Workspace.created_at, Workspace.id)
+        .limit(1)
+    )
+    if found is not None:
+        return found
+    made = Workspace(project_id=project_id, kind=kind, name=name, created_by=user_id)
+    db.add(made)
+    await db.flush()
+    await append_record(
+        db, made.id, kind="workspace.created",
+        payload={"summary": f"Created Workspace {name} ({kind})."},
+        actor_kind="user", actor_user_id=user_id,
+    )  # fmt: skip
+    return made
+
+
+async def hand_on(
+    app_state, principal: Principal, project_id: UUID, workspace: Workspace, run_id: str, note: str
+) -> dict[str, Any] | None:
+    """Hand a completed Run on to the next stage with the decision that completed it, so nobody
+    asks twice: at once when who published it is the only Project Manager, else as a request to
+    the managers. None when it cannot be; the Run stays completed and is handed on by hand."""
+    kind, name = NEXT_STAGE[workspace.kind]
+    try:
+        async with study_writes(app_state, workspace.id) as writes:
+            source = await writes.get(Workspace, workspace.id)
+            for link in await links.links_of(writes, project_id):
+                if link["source"]["run_id"] == run_id and link["target"]["kind"] == kind:
+                    return link  # handed on already; the last request is the first of the list
+            run = await runs.run_of(writes, source.id, run_id)
+            # who published it asks, also when another member's page completes the Run
+            asks = await _publisher(writes, source, run) or principal.user.id
+            alone = (
+                asks == principal.user.id
+                and await _manages(writes, principal, project_id)
+                and not await other_managers(writes, project_id, asks)
+            )
+            title = run.data.get("title") or f"Run #{run.number:03d}"
+            row = await links.request_link(
+                writes, source, await _stage(writes, project_id, kind, name, asks),
+                run_id=run_id, items=None,
+                message=note.strip() or f"“{title}” is finished and ready for {name}.",
+                question_intake=QuestionIntake(
+                    mode="dsw", documents=[], public_sources="propose_first"
+                ) if workspace.kind == "data" else None,
+                actor_user_id=asks,
+            )  # fmt: skip
+            if alone:
+                row = await links.decide(
+                    writes, project_id, str(row.object_id), version=row.version,
+                    decision="approve", reason=None, comments=None, approved=None, conditions=[],
+                    actor_user_id=asks, tell=False,
+                )  # fmt: skip
+            made = links.item(row)
+    except APIError as error:
+        logger.info("a finished run was not handed on: %s", error.code)
+        return None
+    return (await _pass_on(app_state, project_id, made["id"], None) or made) if alone else made
+
+
+async def _publisher(db, source: Workspace, run) -> UUID | None:
+    carried = kinds.kind_of(source.kind).hands_to[NEXT_STAGE[source.kind][0]]
+    rows = await db.execute(
+        select(StudyRecord.seq, StudyRecord.actor_user_id)
+        .where(
+            StudyRecord.workspace_id == source.id,
+            StudyRecord.object_kind == carried,
+            StudyRecord.kind == "object.committed",
+        )
+        .order_by(StudyRecord.seq.desc())
+        .execution_options(include_all_runs=True)
+    )
+    return next((user for seq, user in rows if run.holds(seq)), None)
 
 
 async def _pass_on(app_state, project_id: UUID, link_id: str, manager: UUID | None) -> dict | None:

@@ -172,6 +172,8 @@ class Step:
     status: str | None = None
     #: Only this version of the object: a design is made once, then changed.
     version: int | None = None
+    #: Only what a person did: a step the platform took from it would name nobody.
+    by_person: bool = False
 
     def condition(self):
         parts = [StudyRecord.kind == self.kind, StudyRecord.object_kind == self.object_kind]
@@ -179,6 +181,8 @@ class Step:
             parts.append(StudyRecord.status == self.status)
         if self.version is not None:
             parts.append(StudyRecord.version == self.version)
+        if self.by_person:
+            parts.append(StudyRecord.actor_kind == "user")
         return and_(*parts)
 
     def matches(self, row) -> bool:
@@ -210,7 +214,15 @@ RECORDS = (
         "link.changes_requested",
         _LINK,
     ),
-    Step("handoff.approved", "approved a handoff", "handoff", "link.approved", _LINK),
+    # the lock of a plan stands for the approval of its handoff: the feed shows the lock
+    Step(
+        "handoff.approved",
+        "approved a handoff",
+        "handoff",
+        "link.approved",
+        _LINK,
+        by_person=True,
+    ),
     Step("handoff.rejected", "rejected a handoff", "handoff", "link.rejected", _LINK),
     Step("handoff.accepted", "accepted a handoff", "handoff", "link.accepted", _LINK),
     Step("handoff.declined", "declined a handoff", "handoff", "link.declined", _LINK),
