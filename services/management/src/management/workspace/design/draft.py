@@ -398,7 +398,14 @@ def _hypothesis(
             ),
         }
     elif amount:
-        contrast = {"kind": "amount"}  # the column and its words come from the approved question
+        # said in full: read from the question alone, a column it calls the exposure and its
+        # hypothesis calls x counts as two, and the plan is refused
+        amount_of = [*(columns.get("exposure") or []), *(columns.get("x") or [])][0]
+        contrast = {
+            "kind": "amount",
+            "text": f"More against less of {amount_of}",
+            "exposure": {"column": amount_of},
+        }
     elif question_type == "compare_groups":
         contrast = {"kind": "groups", "text": "The groups the hypothesis compares"}
     else:

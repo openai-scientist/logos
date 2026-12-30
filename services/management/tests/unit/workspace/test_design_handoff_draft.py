@@ -218,7 +218,13 @@ def test_an_association_of_one_amount_is_tested_as_the_association_it_claims():
     numeric = frozenset({"study_hours"})
     spec = draft._hypothesis(h, document["question"], document, {}, numeric)
     assert (spec["question_type"], spec["claim"]) == ("compare_groups", "associational")
-    assert spec["contrast"] == {"kind": "amount"} and spec["outcome"]["column"] == "exam_score"
+    # said in full: the question may call the column its exposure where the hypothesis says x
+    assert spec["contrast"] == {
+        "kind": "amount",
+        "text": "More against less of study_hours",
+        "exposure": {"column": "study_hours"},
+    }
+    assert spec["outcome"]["column"] == "exam_score"
     assert "sesoi_suggestion" not in spec  # its size is one of the association
     assert not draft.as_prediction(h, document, numeric)
     assert draft._read(h, document, numeric) == ["study_hours"]

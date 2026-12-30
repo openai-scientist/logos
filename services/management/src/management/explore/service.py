@@ -18,6 +18,7 @@ import io
 import json
 import re
 import tempfile
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -90,6 +91,12 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
     ).all()
     raw_versions = await _latest_versions(db, [dataset.id for dataset in datasets])
     held = await holdings(db, project_id)
+    names = {d.id: dataset_display_name(d, raw_versions.get(d.id)) for d in datasets}
+    said = Counter(name.casefold() for name in names.values())
+    for dataset in datasets:
+        # two datasets may be read as the same thing: their own names tell them apart
+        if said[names[dataset.id].casefold()] > 1 and dataset.name != names[dataset.id]:
+            names[dataset.id] = f"{names[dataset.id]} ({dataset.name})"
     out: list[dict[str, Any]] = []
     for dataset in datasets:
         versions = (
@@ -106,7 +113,7 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
             reason = await unreadable(db, store, v)
             item = {
                 "dataset_id": dataset.id,
-                "dataset_name": dataset_display_name(dataset, raw_versions.get(dataset.id)),
+                "dataset_name": names[dataset.id],
                 "version_id": v.id,
                 "version_label": f"{v.kind} v{v.version_number}",
                 "rows": v.row_count,

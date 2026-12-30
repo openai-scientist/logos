@@ -420,6 +420,11 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             (dataset,) = await db.scalars(select(Dataset))
             await decide(db, dataset.id, {named: True}, UUID(user))
             await db.commit()
+        # a Run's own contents can be read before it has a package
+        now = (await client.get(f"{s.base}/{exec_ws['id']}/runs")).json()["data"][-1]["id"]
+        mine = await client.get(f"{base}/package/contents?run_id={now}")
+        assert mine.status_code == 200, mine.text
+        assert mine.json()["data"]["assembled"] is False and mine.json()["data"]["results"]
         early = await client.post(f"{base}/package", json={"title": "First answer"},
                                   headers=s.headers)  # fmt: skip
         assert early.status_code == 201, early.text

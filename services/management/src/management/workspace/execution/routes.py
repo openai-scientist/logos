@@ -331,9 +331,15 @@ async def assemble(
                "sha256": data["sha256"], "files": service.package_names(data)})  # fmt: skip
 
 
-async def _package_in(db: AsyncSession, workspace: Workspace, run_id: str) -> dict[str, Any]:
+async def _assembled_in(
+    db: AsyncSession, workspace: Workspace, run_id: str
+) -> dict[str, Any] | None:
     run = await runs.run_of(db, workspace.id, run_id)
-    if (package := await service.package_of(db, workspace, lambda r: run.holds(r.seq))) is None:
+    return await service.package_of(db, workspace, lambda r: run.holds(r.seq))
+
+
+async def _package_in(db: AsyncSession, workspace: Workspace, run_id: str) -> dict[str, Any]:
+    if (package := await _assembled_in(db, workspace, run_id)) is None:
         raise APIError(404, "NOT_FOUND", "No package was assembled in this Run")
     return package
 
@@ -349,13 +355,13 @@ async def package_contents(
 ) -> ApiResponse[dict[str, Any]]:
     """The contents of the research package, as data: the assembled package's when there is one
     (``assembled: true``), otherwise what the Workspaces hold so far. ``run_id``: the package
-    assembled in that Run, whatever replaced it since."""
+    assembled in that Run, whatever replaced it since; before it has one, what the Run holds."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=False)
     async with study_reads(request.app.state, workspace.id) as reads:
         state = await service.state_of(reads, workspace)
         if state.family is None:
             raise APIError(404, "NOT_FOUND", "No family is pinned yet")
-        package = await _package_in(reads, workspace, run_id) if run_id else state.package
+        package = await _assembled_in(reads, workspace, run_id) if run_id else state.package
         stored = (package or {}).get("files", {}).get("contents.json")
         if stored is not None:
             return ok({"assembled": True, **json.loads(stored)})
