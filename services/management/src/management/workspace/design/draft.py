@@ -56,7 +56,9 @@ async def drafts(db: AsyncSession, workspace: Workspace, link_id: str) -> list[d
     out = []
     for snapshot in snapshots:
         document = read_snapshot(snapshot)
-        baselines = _baselines(document)
+        fields = await draft_fields(db, workspace, snapshot, document)
+        numeric = _numeric(fields["data"])
+        baselines = _baselines(document, numeric)
         out.append(
             {
                 "sha256": snapshot.document_sha256,
@@ -71,14 +73,14 @@ async def drafts(db: AsyncSession, workspace: Workspace, link_id: str) -> list[d
                         "refuted_if": h.get("refuted_if"),
                         # the explanation the others are tested against, shown as such
                         "rival": bool(h.get("rival")),
-                        "predictors": _read(h, document),
+                        "predictors": _read(h, document, numeric),
                         "baseline": baselines.get(h["id"], []),
                         # an association read as a prediction: said to the researcher, who agrees
-                        "as_prediction": as_prediction(h, document),
+                        "as_prediction": as_prediction(h, document, numeric),
                     }
                     for h in document.get("hypotheses") or []
                 ],
-                "fields": await draft_fields(db, workspace, snapshot, document),
+                "fields": fields,
             }
         )
     return out
@@ -101,11 +103,33 @@ def _held_equal(h: dict[str, Any], document: dict[str, Any]) -> list[str]:
     return [c for c in asked_of(document, h).get("confounders") or [] if c not in exposures]
 
 
-def as_prediction(h: dict[str, Any], document: dict[str, Any]) -> bool:
-    """Whether an association is tested by what its column adds to a prediction of the outcome
-    from the columns held equal. The design core tests no coefficient, and as an exploration the
-    hypothesis lost its outcome and could never be confirmed. It says nothing of the sign or of a
-    cause, so the plan tells the change of claim and the researcher accepts it with a reason."""
+def _numeric(data: dict[str, Any] | None) -> frozenset[str]:
+    return frozenset(
+        c["name"] for c in (data or {}).get("dictionary") or [] if c["kind"] == "numeric"
+    )
+
+
+def by_amount(h: dict[str, Any], document: dict[str, Any], numeric: frozenset[str]) -> bool:
+    """Whether the hypothesis relates one amount to the outcome: ``design_input.build`` compares
+    more against less of it, so it is tested as the association it claims."""
+    family = (document.get("question") or {}).get("family")
+    columns = h.get("columns") or {}
+    exposed = [*(columns.get("exposure") or []), *(columns.get("x") or [])]
+    return (
+        family in ("associate", "effect")
+        and len(exposed) == 1
+        and exposed[0] in numeric
+        and len(columns.get(OUTCOME_ROLE[family]) or []) == 1
+    )
+
+
+def as_prediction(h: dict[str, Any], document: dict[str, Any], numeric: frozenset[str]) -> bool:
+    """Whether an association that is of no single amount is tested by what its columns add to a
+    prediction of the outcome from the columns held equal: as an exploration the hypothesis lost
+    its outcome and could never be confirmed. It says nothing of the sign or of a cause, so the
+    plan tells the change of claim and the researcher accepts it with a reason."""
+    if by_amount(h, document, numeric):
+        return False
     question = document.get("question") or {}
     columns = h.get("columns") or {}
     return bool(
@@ -116,9 +140,9 @@ def as_prediction(h: dict[str, Any], document: dict[str, Any]) -> bool:
     )
 
 
-def _read(h: dict[str, Any], document: dict[str, Any]) -> list[str]:
+def _read(h: dict[str, Any], document: dict[str, Any], numeric: frozenset[str]) -> list[str]:
     """Every column the compared models read: of an association, also those it holds equal."""
-    added = _held_equal(h, document) if as_prediction(h, document) else []
+    added = _held_equal(h, document) if as_prediction(h, document, numeric) else []
     return [*_predictors(h), *added]
 
 
@@ -184,12 +208,16 @@ def _named_baseline(h: dict[str, Any]) -> list[str]:
     return named if len(named) < len(predictors) else []
 
 
-def _baselines(document: dict[str, Any]) -> dict[str, list[str]]:
+def _baselines(document: dict[str, Any], numeric: frozenset[str]) -> dict[str, list[str]]:
     """Each hypothesis's baseline columns. Rival hypotheses over the same columns make the same
     comparison, so one that does not name it takes what the others name when they agree."""
     hypotheses = document.get("hypotheses") or []
     if (document.get("question") or {}).get("family") != "predict":
-        return {h["id"]: _held_equal(h, document) for h in hypotheses if as_prediction(h, document)}
+        return {
+            h["id"]: _held_equal(h, document)
+            for h in hypotheses
+            if as_prediction(h, document, numeric)
+        }
     named = {h["id"]: _named_baseline(h) for h in hypotheses}
     out = {}
     for h in hypotheses:
@@ -208,10 +236,12 @@ async def draft_fields(
     question = document.get("question") or {}
     family = question.get("family")
     data, contract = await _data_part(db, workspace, snapshot, family)
+    numeric = _numeric(data)
     return {
         "data": data,
         "hypotheses": [
-            _hypothesis(h, question, document, contract) for h in document.get("hypotheses") or []
+            _hypothesis(h, question, document, contract, numeric)
+            for h in document.get("hypotheses") or []
         ],
         "researcher": _researcher(document),
     }
@@ -337,14 +367,25 @@ def _column(
 
 
 def _hypothesis(
-    h: dict[str, Any], question: dict[str, Any], document: dict[str, Any], contract: dict
+    h: dict[str, Any],
+    question: dict[str, Any],
+    document: dict[str, Any],
+    contract: dict[str, Any],
+    numeric: frozenset[str],
 ) -> dict[str, Any]:
     family = question.get("family")
     columns = h.get("columns") or {}
     named = columns.get(OUTCOME_ROLE.get(family or ""), []) if family else []
     outcome = (named[0] if named else None) or contract.get("outcome")
-    added = as_prediction(h, document)
-    question_type = "predict" if added else QUESTION_TYPE.get(family or "", "explore")
+    added = as_prediction(h, document, numeric)
+    amount = by_amount(h, document, numeric)
+    question_type = (
+        "predict"
+        if added
+        else "compare_groups"
+        if amount
+        else QUESTION_TYPE.get(family or "", "explore")
+    )
     predictors = _predictors(h)
     if question_type == "predict":
         contrast = {
@@ -356,6 +397,8 @@ def _hypothesis(
                 "The proposed model against a baseline",
             ),
         }
+    elif amount:
+        contrast = {"kind": "amount"}  # the column and its words come from the approved question
     elif question_type == "compare_groups":
         contrast = {"kind": "groups", "text": "The groups the hypothesis compares"}
     else:

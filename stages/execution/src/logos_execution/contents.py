@@ -27,13 +27,18 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from logos_data.review import Point, counts
+from logos_design import survey
+from logos_design.check import worst
 from logos_design.model import FigurePlan, Protocol, TablePlan
-from logos_design.reading import predicts
-from logos_design.standard import standard_of
+from logos_design.own import estimator as own_estimator
+from logos_design.reading import left_out, says
+from logos_design.standard import ALPHA, standard_of
 
-from logos_execution.answer import answers, kind_of
+from logos_execution.answer import answers, widened
+from logos_execution.decide import COMPARISON, answer_of, read_as
 from logos_execution.family import Reading
-from logos_execution.forks import ForkReading, variants
+from logos_execution.forks import ForkReading, name_of, names_of, variants
 from logos_execution.ids import Reader
 from logos_execution.label import Deviation
 from logos_execution.reporting import checklist
@@ -75,6 +80,11 @@ class Sources:
     data_why: str | None = None
     #: the approved cleaning steps of the published version, with their reasons
     recipe: list[dict[str, Any]] = field(default_factory=list)
+    #: what the person said before this Workspace, word for word (``workspace``, ``what``,
+    #: ``question``, ``text``, ``record``: where it is kept)
+    person: list[dict[str, Any]] = field(default_factory=list)
+    #: what each step of it did to the whole table (``cells_changed``, ``rows_dropped``), by id
+    changes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -89,12 +99,18 @@ class Work:
     deviations: list[Deviation] = field(default_factory=list)
     analyses: list[dict[str, Any]] = field(default_factory=list)
     conclusions: dict[str, str] = field(default_factory=dict)
+    #: the numbers of a conclusion that no result gives, by hypothesis
+    unmatched: dict[str, list[str]] = field(default_factory=dict)
     drafts: dict[str, str] = field(default_factory=dict)
-    #: every independent review, in order; a point has an ``id`` (``review_rounds``)
+    #: every independent review, in order, with the ids of the ``points`` it made
     reviews: list[dict[str, Any]] = field(default_factory=list)
-    review_basis: str | None = None
-    #: what took up a review's point: ``{point, by: analysis | draft, ref}``
-    answers: list[dict[str, Any]] = field(default_factory=list)
+    #: the last record that changed the main part of the work: a review covers it when it read
+    #: up to there
+    main: int = 0
+    #: the hypotheses whose conclusion the researcher wrote again after the last review
+    rewritten: list[str] = field(default_factory=list)
+    #: every point of the reviews as it stands, by id
+    points: dict[str, Point] = field(default_factory=dict)
     #: each result set beside a paper: ``{member, paper, relation, why}``
     literature: list[dict[str, Any]] = field(default_factory=list)
     requests: list[dict[str, Any]] = field(default_factory=list)
@@ -105,8 +121,15 @@ class Work:
     #: reading, or earlier a figure, table, estimate or prediction shown to it): an analysis after
     #: it is not blind. Not ``trace.read_at``, which is when the family was read.
     seen_at: int | None = None
+    #: this family's opening of the sealed rows
     seal: dict[str, Any] | None = None
+    #: what happened to them, whoever in the project read them; None while nobody did
+    how_opened: str | None = None
+    #: the limitations the platform knows of how the plans were approved
+    limits: list[dict[str, Any]] = field(default_factory=list)
     run_coverage: list[dict[str, Any]] = field(default_factory=list)
+    #: every run and analysis made here for another version of the plan (``service.earlier_work``)
+    earlier: list[dict[str, Any]] = field(default_factory=list)
 
 
 class NotDelivered(Exception):  # noqa: N818 - a reason, not an error
@@ -178,6 +201,8 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
                 "statement": r.text(h.get("statement")),
                 "form": h.get("form"),
                 "refuted_if": r.text(h.get("refuted_if")),
+                # the size that matters, with its unit and where it comes from
+                "smallest_difference": h.get("sesoi"),
                 "reasoning": r.texts(h.get("reasoning")),
                 "mechanism": r.text((h.get("chain") or {}).get("mechanism")),
                 "theory": r.text((h.get("chain") or {}).get("theory")),
@@ -200,6 +225,7 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
             {
                 "label": label[c["id"]],
                 "title": c.get("title"),
+                **{k: c[k] for k in ("authors", "year") if c.get(k)},
                 "doi": c.get("doi"),
                 "kind": c.get("doc_type") or None,
                 "kept": bool(c.get("included")),
@@ -221,7 +247,8 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
                 "kind": g.get("kind"),
                 "text": r.text(g.get("text")),
                 "scope": r.text(g.get("scope")),
-                "papers": [label[c] for c in g.get("cards") or [] if c in label],
+                "papers": [*(label[c] for c in g.get("cards") or [] if c in label),
+                           *(g.get("papers") or [])],
                 "known": r.text((g.get("justification") or {}).get("known")),
                 "open_problem": r.text((g.get("justification") or {}).get("open_problem")),
                 "contribution": r.text((g.get("justification") or {}).get("contribution")),
@@ -351,6 +378,11 @@ def data_section(protocol: Protocol, sources: Sources, r: Reader) -> dict[str, A
                 "reason": r.text(s.get("reason")),
                 "reviewed": s.get("reviewer") is not None,
                 "review_reason": r.text(s.get("review_reason")) or None,
+                **{
+                    k: sources.changes[s["id"]].get(k)
+                    for k in ("cells_changed", "rows_dropped")
+                    if s.get("id") in sources.changes
+                },
             }
             for i, s in enumerate(sources.recipe, start=1)
         ],
@@ -420,6 +452,7 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         "member": member,
         "question": r.text(p.question.text),
         "question_type": p.question_type,
+        "standard": p.standard,
         "level": p.level,
         "ceiling": {
             "level": p.ceiling.level,
@@ -440,6 +473,7 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
             "smallest_difference_source": r.text(p.decisions.sesoi_source),
         },
         "known_before": r.text(p.decisions.known_before),
+        "assignment": r.text(p.decisions.assignment),
         "validation": {
             "scheme": v.scheme,
             "folds": v.folds,
@@ -460,6 +494,11 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         "groups": None
         if p.decisions.groups is None
         else p.decisions.groups.model_dump(mode="json"),
+        **(
+            {"exposure": {**amount.model_dump(mode="json"), "more": amount.more()}}
+            if (amount := p.decisions.exposure) is not None and p.decisions.groups is None
+            else {}
+        ),
         "choices": [
             {
                 "field": c.field,
@@ -472,10 +511,12 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         ],
         "variables": [x.model_dump(mode="json") for x in p.variables],
         "readings": [x.model_dump(mode="json") for x in p.readings],
-        "rivals": [x.model_dump(mode="json") for x in p.rivals],
+        "rivals": [
+            {**x.model_dump(mode="json"), "statement": r.text(x.statement)} for x in p.rivals
+        ],
         "received": [x.model_dump(mode="json") for x in p.received],
         "if_then": [x.model_dump(mode="json") for x in p.if_then],
-        "forks": [x.model_dump(mode="json") for x in p.forks],
+        "forks": [x.model_dump(mode="json") | {"name": name_of(x)} for x in p.forks],
         "diagnosis": None
         if dg is None
         else {
@@ -487,11 +528,13 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
                 "power_at_sesoi",
                 "power_at_sesoi_low",
                 "equivalence_at_zero",
-                "adequate",
             )
         },
         "sample_size": None if p.sample_size is None else p.sample_size.model_dump(mode="json"),
         "missing": None if p.missing is None else p.missing.model_dump(mode="json"),
+        "rehearsed": rehearsed(p),
+        **({"drawing": told} if (told := survey.unfollowed(p.question_type, p.data, p.decisions))
+           else {}),  # fmt: skip
         "subgroups": None if p.subgroups is None else p.subgroups.model_dump(mode="json"),
         "leakage": []
         if p.dry_run is None
@@ -506,6 +549,16 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
     }
 
 
+def rehearsed(p: Protocol) -> dict[str, Any] | None:
+    """The worst of the rehearsals of the main method, where the truth was known: how often its
+    interval left the truth out, when its draws show that is more than an interval may."""
+    held = {} if p.dry_run is None else p.dry_run.calibration
+    main = held.get("own" if own_estimator(p.decisions) else "platform") or {}
+    seen = worst(main)
+    said = ("case", "missed", "draws", "meant")
+    return None if seen is None else {k: seen[k] for k in said if k in seen}
+
+
 # ---- the results --------------------------------------------------------------------------------
 
 
@@ -514,10 +567,11 @@ def results_section(work: Work) -> list[dict[str, Any]]:
     for x in work.readings:
         p = work.protocols[x.design]
         d = x.decision
-        read_as = None if d is None else d.conclusion
-        if d is not None and predicts(p.question, p.analysis.rule).startswith("short"):
-            read_as = {"yes": "one_side_fits", "no": "one_side_against"}.get(kind_of(x, p), read_as)
-        said = next((g for g in p.readings if g.id == read_as), None)
+        row = None if d is None else read_as(d, p)
+        # the plan's own words: a plan locked before it had that row says it by its conclusion
+        written = {g.id: g for g in p.readings}
+        said = d and (written.get(row or "") or written.get(d.conclusion or ""))
+        tested = p.analysis.rule.template in COMPARISON
         item = next(
             (
                 i
@@ -538,13 +592,19 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "reference": item.reference if item else None,
                 "metric": item.metric if item else None,
                 "method": item.method if item else None,
+                **({"bend": item.bend} if item and item.bend else {}),
+                **({"counted": item.counted} if item and item.counted else {}),
                 "estimate": _num(d.estimate) if d else None,
                 "low": _num(d.interval[0]) if d else None,
                 "high": _num(d.interval[1]) if d else None,
+                **({"alpha": d.alpha} if d and d.alpha != ALPHA else {}),
+                **({"together": wide} if d and (wide := widened(d)) else {}),
                 "conclusion": d.conclusion if d else None,
+                "answer": answer_of(d, p),
                 "rule_says": d.text if d else None,
                 "plan_says": said.say if said else None,
-                "for_the_hypothesis": said.hypothesis if said else None,
+                "for_the_hypothesis": says(p.question, p.analysis.rule, row) if row and tested
+                else said.hypothesis if said else None,
                 "level": x.level,
                 "level_reasons": list(x.reasons),
                 "conditions": list(x.conditions),
@@ -553,8 +613,8 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "adjusted_by": d.adjusted_by if d else None,
                 "read_with": list(d.read_with) if d else [],
                 "units": x.units,
-                "fragile": list(x.fragile),
                 "notes": list(x.notes),
+                **({"if_blanks_differ": x.if_blanks_differ} if x.if_blanks_differ else {}),
                 "sensitivity": None
                 if x.sensitivity is None
                 else x.sensitivity.model_dump(mode="json", exclude={"note"}),
@@ -568,15 +628,37 @@ def results_section(work: Work) -> list[dict[str, Any]]:
 
 
 def answers_section(work: Work) -> list[dict[str, Any]]:
-    """What the study answers, one per hypothesis; none before the results are read."""
-    if not work.readings:
+    """What the study answers, one per hypothesis; none before the results are read. A reading
+    with no result at all still answers: no number, and why."""
+    if not work.readings and not work.not_computed:
         return []
-    values = {
-        f"{design}/{part}/{i.key}": list(i.evidence.values)
+    no_number = {}
+    for design in work.protocols:
+        for part in ("development", "sealed"):
+            run = work.runs.get((design, part))
+            told = f"{design} on the {part} rows: "
+            why = list(run.result.not_computed) if run and not run.result.items else [
+                x.removeprefix(told) for x in work.not_computed if x.startswith(told)
+            ]  # fmt: skip
+            if why:
+                no_number[design, part] = " ".join(why)
+    evidence = {
+        f"{design}/{part}/{i.key}": i.evidence
         for (design, part), run in work.runs.items()
         for i in run.result.items
     }
-    found = answers(work.protocols, work.members, work.readings, values)
+    found = answers(work.protocols, work.members, work.readings, evidence, no_number,
+                    rows_opened=work.how_opened is not None, forks=work.forks)  # fmt: skip
+    bends = {
+        f"{design}/{part}/{i.key}": i.bend
+        for (design, part), run in work.runs.items()
+        for i in run.result.items
+        if i.bend
+    }
+    for a in found:  # the verdict says where one line describes neither part
+        a["results"] = [
+            r | ({"bend": bends[r["key"]]} if r["key"] in bends else {}) for r in a["results"]
+        ]
     return [{**a, "round_two_approved": a["member"] in work.rounds} for a in found]
 
 
@@ -698,17 +780,19 @@ def _robustness(work: Work, design: str, p: Protocol) -> tuple[list, list]:
         for x in work.readings
         if x.design == design and x.decision is not None
     ]
+    names = names_of(p)
     for f in work.forks:
         if f.design != design:
             continue
         row = {
             "analysis": f.fork,
-            "name": f.name,
+            "name": names.get(f.fork, f.name),
             "part": f.part,
             "result": f.key,
             "kind": f.kind,
             "holds": f.holds,
             "why": f.why,
+            **({"unrecorded": f.unrecorded} if f.unrecorded else {}),
         }
         if f.decision is not None:
             row |= {
@@ -740,6 +824,13 @@ def _robustness(work: Work, design: str, p: Protocol) -> tuple[list, list]:
     if len(rows) < 2:
         raise NotDelivered("no_other_analysis")
     return rows, _references(p)
+
+
+def _beside(work: Work, design: str, p: Protocol) -> list[dict[str, Any]]:
+    try:
+        return _robustness(work, design, p)[0]
+    except NotDelivered:
+        return []
 
 
 def _curve(name: str):
@@ -808,10 +899,7 @@ def _balance(work: Work, design: str, p: Protocol) -> tuple[list, list]:
     ]
     if not rows:
         raise NotDelivered("no_adjusted_column")
-    return rows, [
-        {"axis": "x", "value": 0.1, "kind": "balance_line"},
-        {"axis": "x", "value": -0.1, "kind": "balance_line"},
-    ]
+    return rows, []
 
 
 def _clusters(work: Work, design: str, p: Protocol) -> tuple[list, list]:
@@ -1068,7 +1156,7 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     "why": None if m in scored else "not_scored",
                 }
             )
-        rival_forks = {f.id for f in p.forks if f.source == "rival" and f.kept}
+        kept = {f.id for f in p.forks if f.kept}
         for i, rival in enumerate(p.rivals, start=1):
             if not rival.testable:
                 out.append(
@@ -1083,7 +1171,7 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     }
                 )
                 continue
-            own = f"rival:{i}"
+            own = rival.fork or f"rival:{i}"
             # one with no fork is told apart by the main run: a model of the matrix, or a column
             # it already holds equal
             done = (
@@ -1092,7 +1180,7 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     for x in out
                     if x["kind"] == "fork" and x["design"] == design and x["id"] == own
                 )
-                if own in rival_forks
+                if own in kept or rival.fork
                 else any(d == design for (d, _) in work.runs)
             )
             out.append(
@@ -1104,6 +1192,7 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     "state": DELIVERED if done else MISSING,
                     "why": None if done else "not_checked",
                     "detail": rival.how,
+                    "fork": own if own in kept else None,
                 }
             )
         for g in p.subgroups.subgroups if p.subgroups else []:
@@ -1124,24 +1213,13 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
 
 
 def review_rounds(work: Work) -> list[dict[str, Any]]:
-    """Each review with its points, and what took each one up since; none: the point is open."""
+    """Each review with its points as they stand now (``logos_data.review.Point``)."""
     return [
         {
-            **{k: x.get(k) for k in ("state", "stage", "model", "reason", "seq")},
+            **{k: x.get(k) for k in ("state", "model", "reason", "seq")},
             "covers_current_work": x.get("state") == "done"
-            and work.review_basis is not None
-            and x.get("basis") == work.review_basis,
-            "points": [
-                {
-                    **{k: pt.get(k) for k in ("id", "on", "text", "evidence")},
-                    "taken_up_by": [
-                        {"kind": a["by"], "ref": a["ref"]}
-                        for a in work.answers
-                        if a["point"] == pt.get("id")
-                    ],
-                }
-                for pt in x.get("points") or []
-            ],
+            and (x.get("read_to") or 0) >= work.main,
+            "points": [work.points[i].row() for i in x.get("points") or []],
         }
         for x in work.reviews
     ]
@@ -1153,13 +1231,26 @@ def papers_of(sources: Sources) -> dict[str, dict[str, Any]]:
     return {p["label"]: p for p in found.get("papers") or []}
 
 
+#: what is shown of a paper beside a result
+PAPER = ("title", "doi", "quote", "quote_checked", "risk_of_bias", "stance")
+
+
 def literature(work: Work, papers: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """Each result the assistant set beside a paper, with the paper as the question holds it."""
-    keys = ("title", "doi", "quote", "quote_checked", "risk_of_bias")
     return [
-        {**x, **{k: papers[x["paper"]].get(k) for k in keys}}
+        {**x, **{k: papers[x["paper"]].get(k) for k in PAPER}}
         for x in work.literature
         if x["paper"] in papers
+    ]
+
+
+def earlier_studies(found: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each kept paper, with how a result stands beside it (``relation``, None: nobody said)."""
+    said, told = found.get("literature") or [], {x["paper"] for x in found.get("literature") or []}
+    return said + [
+        {"paper": p["label"], "relation": None, "why": None, **{k: p.get(k) for k in PAPER}}
+        for p in (found.get("question") or {}).get("papers") or []
+        if p["kept"] and p["label"] not in told
     ]
 
 
@@ -1212,14 +1303,22 @@ def explorations(work: Work) -> dict[str, Any]:
 
 
 def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
+    left = left_out(work.protocols.values())
+    out: list[dict[str, Any]] = [{"source": "plan", "text": r.text(left)}] if left else []
+    out += work.limits
     for design, p in work.protocols.items():
         member = work.members[design]
         out += [{"source": "plan", "member": member, "text": r.text(x)} for x in p.limits]
         data = [*p.data.limitations, *(p.strategy.limitations if p.strategy else [])]
         out += [
-            {"source": "data", "member": member, "text": r.text(t)}
-            for t in dict.fromkeys(x.text for x in data)
+            {
+                "source": "data",
+                "member": member,
+                "kind": x.kind,
+                "columns": list(x.columns),
+                "text": r.text(x.text),
+            }
+            for x in {x.text: x for x in data}.values()
         ]
         if p.dry_run is not None:
             out += [
@@ -1234,12 +1333,12 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
                 if x.status == "warn"
             ]
         dg = p.diagnosis
-        if dg is not None and dg.adequate is False:
+        if dg is not None and dg.power_at_sesoi is not None:
             out.append(
                 {
                     "source": "diagnosis",
                     "member": member,
-                    "kind": "too_weak_for_its_margin",
+                    "kind": "chance_at_the_margin",
                     "method": dg.method,
                     "text": r.text(dg.note),
                     "power_at_the_margin": dg.power_at_sesoi,
@@ -1247,12 +1346,13 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
                 }
             )
         size = p.sample_size
-        if size is not None and not size.enough:
+        if size is not None and size.n < size.required:
             out.append(
                 {
                     "source": "sample_size",
                     "member": member,
                     "kind": "too_few_rows",
+                    "text": size.text,
                     "required": size.required,
                     "rows": size.n,
                 }
@@ -1268,16 +1368,26 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
         for q in work.requests
     ]
     rounds = review_rounds(work)
-    for i, x in enumerate(rounds):
-        # the last review's points all stand; an earlier one's only while nothing took it up
-        out += [
-            {"source": "review", "on": pt["on"], "text": pt["text"]}
-            for pt in x["points"]
-            if i == len(rounds) - 1 or not pt["taken_up_by"]
-        ]
+    out += [
+        {"source": "review", "model": x["model"]}
+        | {k: pt[k] for k in ("where", "text", "harm", "stands")}
+        | {"fixed": work.points[pt["id"]].answer == "fixed"
+           and work.points[pt["id"]].closed is None}
+        for x in rounds
+        for pt in x["points"]
+        if pt["level"] != "minor" and work.points[pt["id"]].travels
+    ]
     if rounds and rounds[-1]["state"] != "done":
         last = rounds[-1]
         out.append({"source": "review", "kind": last["state"], "text": last["reason"]})
+    elif rounds and not rounds[-1]["covers_current_work"]:
+        why = "The results or the conclusions changed after the last independent review."
+        out.append({"source": "review", "kind": "not_current", "text": why})
+    if work.rewritten:
+        on = f" on {', '.join(work.rewritten)}" if len(work.protocols) > 1 else ""
+        out.append({"source": "review", "kind": "not_current", "text": "The researcher's "
+                    f"conclusion{on} was written after the last independent review read "
+                    "it."})  # fmt: skip
     doc = sources.question or {}
     out += [{"source": "question", "text": t} for t in r.texts(doc.get("limitations"))]
     return out
@@ -1286,21 +1396,35 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
 # ---- the whole ----------------------------------------------------------------------------------
 
 
+def _counted(work: Work, row: dict[str, Any]) -> dict[str, Any]:
+    """A run with its count of rows, from the version to those the estimate is made on."""
+    run = work.runs.get((row["design"], row["part"]))
+    rows = ((run.shown if run else {}) or {}).get("rows") or {}
+    return row | {k: rows[k] for k in ("flow", "rows_with_drawn_cells") if rows.get(k)}
+
+
 def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) -> dict[str, Any]:
     """The contents of the package, as data."""
     r = _reader(sources)
     first = next(iter(work.protocols.values()))
     figures = [figure(work, d, f) for d, p in work.protocols.items() for f in p.figures]
     tables = [table(work, d, t) for d, p in work.protocols.items() for t in p.tables]
+    # the researcher's words stay as written: what an id in them is, is said beside them
+    named = {m: ids for m, text in work.conclusions.items() if (ids := r.names(text))}
     made = {
         "schema": SCHEMA,
         "title": title,
+        "person": list(sources.person),
         "question": question_section(sources, r),
         "data": data_section(first, sources, r),
         "designs": [design_section(d, work.members[d], p, r) for d, p in work.protocols.items()],
         "answers": answers_section(work),
         "results": results_section(work),
-        "coverage": {"runs": work.run_coverage},
+        "beside": {d: _beside(work, d, p) for d, p in work.protocols.items()},
+        "coverage": {
+            "runs": [_counted(work, c) for c in work.run_coverage],
+            "earlier": work.earlier,
+        },
         "not_computed": list(work.not_computed),
         "figures": figures,
         "tables": tables,
@@ -1309,11 +1433,16 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         "deviations": [x.model_dump(mode="json") for x in work.deviations],
         "seal": None
         if work.seal is None
-        else {k: work.seal.get(k) for k in ("reason", "opened_before", "designs", "at")},
+        else {k: work.seal.get(k) for k in
+              ("reason", "approved", "opened_before", "designs", "at")},  # fmt: skip
+        "how_opened": work.how_opened,
         "reviews": review_rounds(work),
+        "review_counts": counts(work.points.values()),
         "literature": literature(work, papers_of(sources)),
         "drafts": work.drafts,
         "conclusions": work.conclusions,
+        **({"named_in_conclusions": named} if named else {}),
+        **({"numbers_not_in_results": work.unmatched} if work.unmatched else {}),
         "limitations": limitations(work, sources, r),
         "guidelines": sorted(
             {g for p in work.protocols.values() for g in GUIDELINES.get(p.question_type, [])}

@@ -82,12 +82,6 @@ def _counts_somewhere(frame: pd.DataFrame, want: dict) -> dict | None:
     return None
 
 
-def _an_id(column: pd.Series) -> bool:
-    """A column of whole numbers that differ on every row: it names a row, it measures nothing."""
-    number = _numeric(column)
-    return bool(number.notna().all() and (number % 1 == 0).all() and number.is_unique)
-
-
 def _values(column: pd.Series) -> list:
     number = _numeric(column)
     if number.notna().all():
@@ -146,16 +140,6 @@ def _count(frame: pd.DataFrame, item: Json) -> tuple[str, Any]:
         span = frame.columns[frame.columns.get_loc(named[0]) : frame.columns.get_loc(named[-1]) + 1]
         sums = frame[span].apply(_numeric).sum(axis=1)
         return "code", {"row_sums_equal_1": bool(np.allclose(sums, 1))}
-    if keys >= {"largest_range", "smallest_range"}:
-        # features: neither a row's name nor the outcome
-        features = [c for c in frame.columns if not _an_id(frame[c]) and c.lower() not in OUTCOMES]
-        numbers = frame[features].apply(_numeric)
-        numbers = numbers.dropna(axis=1, how="any")
-        spread = numbers.max() - numbers.min()
-        found = {"largest_range": float(spread.max()), "smallest_range": float(spread.min())}
-        if "ratio" in keys:
-            found["ratio"] = found["largest_range"] / found["smallest_range"]
-        return "code", found
     if keys <= set(frame.columns) and all(isinstance(v, int) for v in truth.values()):
         if quoted:  # a code that stands for a missing value
             code = quoted[0]

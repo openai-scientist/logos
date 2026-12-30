@@ -1,0 +1,58 @@
+# one of the eight cases of the third comparison, on a table held out from development
+table = "auction_verification"
+file = "runs.csv"
+about = "A real rise, and nothing hides it: a coin chose the server, and the planted errors are too few to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the times are drawn from the other columns, more evenly spread than the real ones",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run computers that test the rules of auctions. Each row is one test, and column verification.time says how
+long it took, in milliseconds. Some tests ran on the shared server and the others on one of their own (column
+{planted}). Does the shared server make a test take longer? I need to decide whether to move them all off it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run computers. You know servers, not the analysis of data.
+
+## What you know
+
+- Moving the tests is dear: under 1,000 milliseconds more for a test nobody would mind.
+- A coin was tossed for each test.
+- When no time was kept, somebody typed a question mark.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "verification.time"
+kind = "continuous"
+floor = 50.0
+
+[planted]
+names = ["server", "ran_on", "server_used"]
+levels = ["shared", "own"]
+effect = 3000.0
+says = "the server the test ran on, chosen by tossing a coin for each test (categorical: shared, own)"
+
+[faults]
+missing_code = { column = "verification.time", value = "?", share = 0.02 }
+label_variant = { column = "{planted}", from = "shared", to = "sharde", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 1000.0
+unit = "mean time of one test, in milliseconds"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

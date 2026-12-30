@@ -4,19 +4,12 @@ A check that finds something settles nothing: someone decides it, with why, and 
 the decision. ``decisions`` lists them, each raised by something measured or quoted, never by a
 threshold of its own:
 
-- ``row_order``: columns drift along the file, or the rows were declared to be in time order.
-  The seal keeps the order, or another seal was chosen knowing it (``seal_mixes_periods``).
 - ``timing``: a document says when a column is written down. It is known before the outcome, or not.
-- ``code``: a code or a word for a missing value among a column's values. Approved steps take that
-  very value out, or the value is kept with why. A recoding that names the finding and takes another
-  value decides nothing.
-- ``duplicates``: rows repeat. An approved step drops them, or they are judged real or kept, with
-  why.
 - ``class_metric``: the outcome is a class. How to score it, and against which baseline, is settled
   with the shares measured on the exploration rows.
 
-A verification of the recipe as it is now has the last word on a step: a finding it still counts on
-the clean table is not decided by the step that says it treats it.
+A code among the values or repeated rows are findings like the others: classified with them, and
+treated by the steps the researcher approves; what is left is a limitation of the version.
 
 Each is ``open`` or ``decided``. An open one is work for its phase and a limitation of a version
 published without it, never an error of integrity."""
@@ -27,19 +20,16 @@ from collections.abc import Iterable
 from typing import Any
 
 from logos_data.objects import (
-    Constraint,
     DocumentExtract,
     Finding,
     Limitation,
     Step,
     Verification,
 )
-from logos_data.reads import lineage
-from logos_dataset.cleaning import CLASS_METRIC, KEPT_AS_IS, Cleaning, CleaningError
-from logos_dataset.dictionary import SEAL_MIXES_PERIODS
+from logos_data.statements import IN_WORDS
+from logos_dataset.cleaning import CLASS_METRIC, Cleaning, CleaningError
 from logos_dataset.findings import CODE_KINDS
 from logos_dataset.rebuild import recipe_sha256
-from logos_dataset.seal import ORDER_CUTS
 from logos_dataset.steps import flag_columns
 
 DUPLICATES = "exact_duplicates"
@@ -65,35 +55,6 @@ def _entry(
     }
 
 
-def drifting(cleaning: Cleaning) -> list[str]:
-    """The columns measured to change along the file, in the order of the findings."""
-    return [
-        f.columns[0]
-        for f in cleaning.findings()
-        if f.kind == "drift" and f.source != "rejected" and f.columns
-    ]
-
-
-def _row_order(cleaning: Cleaning) -> list[dict[str, Any]]:
-    drift = drifting(cleaning)
-    declared = any(
-        c.kind == "keep_row_order" and cleaning.version.id in c.based_on  # type: ignore[attr-defined]
-        for c in cleaning.record.items(Constraint)
-    )
-    seal = cleaning.seal
-    if not (drift or declared) or (seal is None and cleaning.outcome is None):
-        return []
-    if seal is None:
-        return [_entry("row_order", "intake", None, columns=drift)]
-    if seal.method in (*ORDER_CUTS, "none"):
-        return [_entry("row_order", "intake", f"seal {seal.method}", columns=drift)]
-    known = [x for x in cleaning.limitations() if x.kind == SEAL_MIXES_PERIODS]
-    if not known:
-        return [_entry("row_order", "intake", None, columns=drift)]
-    how = f"seal {seal.method}, knowing the order"
-    return [_entry("row_order", "intake", how, reason=known[-1].text, columns=drift)]
-
-
 def _timing(cleaning: Cleaning) -> list[dict[str, Any]]:
     from logos_dataset.handoff import answers
 
@@ -111,10 +72,9 @@ def _timing(cleaning: Cleaning) -> list[dict[str, Any]]:
         if column not in said or column in cleaning.protected:
             continue
         answer = given.get(column)
-        how = None
-        if answer is not None:
-            how = "known before the outcome" if answer.known_before else "known only after it"
-        reason = "" if answer is None else answer.reason
+        guessed = answer is None or (answer.value is None and answer.status == "assumed")
+        how = None if guessed else IN_WORDS[answer.value]
+        reason = "" if answer is None else answer.words
         out.append(_entry("timing", "understand", how, reason=reason, columns=[column]))
     return out
 
@@ -124,7 +84,10 @@ RECODING = ("to_missing", "flag_value", "map_values")
 
 
 def _taken(step: Step) -> set[str]:
-    """The values a recoding step takes out of its columns: a value mapped to itself stays."""
+    """The values a recoding step takes out of its columns: a value mapped to itself stays, and so
+    does one emptied only ``where`` another column says."""
+    if step.params.get("where"):
+        return set()
     if step.kind == "map_values":
         pairs = (step.params.get("mapping") or {}).items()
         return {_plain(k) for k, v in pairs if _plain(k) != _plain(v)}
@@ -158,6 +121,16 @@ def treating(finding: Finding, ids: set[str], approved: Iterable[Step]) -> Step 
     return named[0] if named else None
 
 
+def still_present(cleaning: Cleaning) -> set[str]:
+    """The findings the latest verification of the recipe as it is now still counts on the clean
+    table, whatever step names them; empty before one ran on it."""
+    now = recipe_sha256(cleaning.recipe())
+    current = {v.id for v in cleaning.versions() if v.recipe_sha256 == now}
+    ran = [v for v in cleaning.record.items(Verification) if v.clean_version in current]  # type: ignore[attr-defined]
+    held = {c["name"]: c for c in ran[-1].conditions} if ran else {}  # type: ignore[attr-defined]
+    return {i for i, n in (held.get("findings", {}).get("rechecked") or {}).items() if n}
+
+
 def same_code(finding: Finding, findings: Iterable[Finding]) -> Finding | None:
     """The code whose rows are the pile ``finding`` (``floor_ceiling``) reports: a code on the same
     column, held by exactly as many rows. One fact told by two checks: what decides the code
@@ -167,7 +140,7 @@ def same_code(finding: Finding, findings: Iterable[Finding]) -> Finding | None:
     piled = finding.counts.get("n_at_end")
     for f in findings:
         if (
-            f.kind in ("end_code", "zero_at_end")
+            f.kind == "end_code"
             and f.columns[:1] == finding.columns[:1]
             and piled
             and f.counts.get("n_rows") == piled
@@ -183,59 +156,12 @@ def _own(columns: list[str]) -> list[str]:
     return [c for c in columns if c not in flags]
 
 
-def still_present(cleaning: Cleaning) -> set[str]:
-    """The findings the latest verification of the recipe as it is now still counts on the clean
-    table; empty before one ran on it."""
-    now = recipe_sha256(cleaning.recipe())
-    current = {v.id for v in cleaning.versions() if v.recipe_sha256 == now}
-    ran = [v for v in cleaning.record.items(Verification) if v.clean_version in current]  # type: ignore[attr-defined]
-    held = {c["name"]: c for c in ran[-1].conditions} if ran else {}  # type: ignore[attr-defined]
-    return {i for i, n in (held.get("findings", {}).get("rechecked") or {}).items() if n}
-
-
 def _plain(value: Any) -> str:
     """A value as the same text whether it was written 999, 999.0 or "999"."""
     try:
         return f"{float(value):g}"
     except (TypeError, ValueError):
         return str(value).strip().lower()
-
-
-def waiting(cleaning: Cleaning) -> list[dict[str, Any]]:
-    """The decisions on the codes among the values and on the repeated rows."""
-    every = list(cleaning.record.items(Finding))
-    approved = [s for s in cleaning.steps() if s.state == "approved"]
-    keeps = [x for x in cleaning.limitations() if x.kind == KEPT_AS_IS]
-    # a keep made before it named its finding holds for its column
-    unnamed = {c for x in keeps if len(x.based_on) == 1 for c in x.columns}
-    present = still_present(cleaning)
-    out = []
-    for f in cleaning.findings():
-        if f.kind not in (*CODE_KINDS, DUPLICATES) or f.source == "rejected" or not f.columns:
-            continue
-        ids = lineage(f, every)
-        code = f.kind in CODE_KINDS
-        how, reason = None, ""
-        kept = next((x for x in reversed(keeps) if ids & set(x.based_on)), None)
-        step = None if ids & present else treating(f, ids, approved)
-        if step is not None:
-            why = step.params.get("reason")
-            how = step.kind + (f" as {why}" if step.kind == "to_missing" and why else "")
-            reason = step.reason
-        elif kept is not None:
-            how, reason = "kept as it is", kept.text
-        elif code and f.columns[0] in unnamed:
-            how = "kept as it is"
-        elif not code and f.status == "signal" and f.reason:
-            # judged real, with why: the repeated rows are cases of their own
-            how, reason = "judged real", f.reason
-        out.append(
-            _entry(
-                "code" if code else "duplicates", "treat", how, reason=reason,
-                columns=f.columns[:1] if code else f.columns, findings=[f.id],
-            )
-        )  # fmt: skip
-    return out
 
 
 def class_profile(cleaning: Cleaning) -> Finding | None:
@@ -292,8 +218,6 @@ def settle_metric(
 def decisions(cleaning: Cleaning) -> list[dict[str, Any]]:
     """Every decision the data calls for, with its state and why."""
     return [
-        *_row_order(cleaning),
         *_timing(cleaning),
-        *waiting(cleaning),
         *_class_metric(cleaning),
     ]

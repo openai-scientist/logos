@@ -24,6 +24,7 @@ def add_run(
     output: dict[str, Any] | None = None,
     reads_outcome: bool = False,
     call_id: str | None = None,
+    columns: list[str] | None = None,
 ) -> Run:
     """Record one run; ``output`` is what passed the disclosure check, never a row. A run has two
     statuses (how its code ran, what of its output may be shown); ``status``, the one status of
@@ -49,5 +50,6 @@ def add_run(
         sequence=record.count(Run),
         based_on=[version_id] if version_id else [],
         call_id=call_id,
+        columns=columns,
     )
     return record.append(run)  # type: ignore[return-value]

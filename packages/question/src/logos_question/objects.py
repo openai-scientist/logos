@@ -19,7 +19,7 @@ from logos_question.families import Claim, Family
 #: Who wrote the question's words: the researcher, the researcher editing a proposal, the
 #: researcher keeping a proposal as it was, or an agent whose proposal no person has taken yet.
 QuestionSource = Literal["researcher", "researcher_edited", "proposal_kept", "agent"]
-#: Whether a hypothesis was stated before its columns were looked at, or after.
+#: Whether a hypothesis was stated before its relation was looked at, or after.
 Look = Literal["before", "after"]
 #: The sign of the effect a hypothesis predicts: up, down, some change, or none that matters.
 #: ``< size`` and ``> -size``: short of the size that matters, whatever the side of zero ("the gain
@@ -30,26 +30,34 @@ Prediction = Literal["> 0", "< 0", "!= 0", "≈ 0", "< size", "> -size"]
 class Chain(BaseModel):
     """The reasoning a hypothesis is the last link of: a general ``theory`` with its checked
     sources (``theory_grounds``: kept cards), the ``mechanism`` by which it works here, and the
-    ``secondary`` predictions the theory also makes and nobody looked at yet. ``theory`` is left
-    empty only by a hypothesis grown from an exploratory candidate, which says so in its limits."""
+    ``secondary`` predictions the theory also makes and nobody looked at yet. A theory or a
+    mechanism left empty is said in the hypothesis's limits."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     theory: str = ""
     theory_grounds: list[str] = []
-    mechanism: str = Field(min_length=1)
+    mechanism: str = ""
     secondary: list[str] = []
 
 
 class Sesoi(BaseModel):
     """The smallest effect of interest: ``value`` in ``metric``, and where it comes from
-    (``source``: the decision it serves, or a published effect)."""
+    (``source``: the decision it serves, or a published effect). ``as_recorded``: the amount is a
+    difference in the very unit the outcome's column holds, in whatever words ``metric`` says it.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     value: float = Field(gt=0)
     metric: str = Field(min_length=1)
     source: str = Field(min_length=1)
+    as_recorded: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description="true when the amount is a difference in the very unit the outcome's column "
+        "is recorded in; false when it would first be converted, or is a percentage",
+    )
 
 
 class Expected(BaseModel):
@@ -105,7 +113,7 @@ class TestPlan(BaseModel):
 
 class Question(Stored):
     """A question of the study: what it asks, why it matters, what answers it and how far its
-    answer may go. ``targets`` names the columns by role (``families.REQUIRED_ROLES``); a question
+    answer may go. ``targets`` names the columns by role; a question
     without data names none. ``ceiling`` is the one code computed, never one an agent sets."""
 
     text: str = Field(min_length=1)
@@ -117,8 +125,10 @@ class Question(Stored):
     population: str = ""
     targets: dict[str, list[str]] = {}
     done_when: str = ""
-    #: the source's words saying the exposure was assigned at random (``rules.randomised``)
+    #: the source's words on how the exposure was assigned, and whether the assistant reads them as
+    #: saying that the units were drawn at random (``rules.randomised``)
     assigned: str = Field(default="", exclude_if=lambda value: not value)
+    drawn: bool = Field(default=False, exclude_if=lambda value: not value)
     #: what opened the question: items of the data handoff, this study's own analyses, cards
     refs: list[str] = Field(default=[], exclude_if=lambda value: not value)
     ceiling: Claim
@@ -133,15 +143,17 @@ class Question(Stored):
 
 class Hypothesis(Stored):
     """An answer the question expects, with how it could be refuted. ``look`` is computed from the
-    look ledger, never declared: ``after`` names the looks of its columns in ``looked``. With a
-    ``prediction`` on a pair of columns, code writes ``refuted_if``, its ``zone`` and ``unit``
+    look ledger, never declared: ``after`` when the relation itself was looked at. ``looked`` names
+    every look at any of its columns. With a ``prediction`` on a pair of columns and no
+    ``refuted_if`` of its writer, code writes it, with its ``zone`` and ``unit``
     (``falsification``). A ``rival`` says how its prediction differs (``rival_prediction``)."""
 
     question: str = Field(min_length=1)
-    form: str = Field(min_length=1)
+    #: this and ``refuted_if`` are empty when nobody said it, which ``limits`` then says
+    form: str
     reasoning: list[str] = []
     statement: str = Field(min_length=1)
-    refuted_if: str = Field(min_length=1)
+    refuted_if: str
     chain: Chain | None = None
     prediction: Prediction | None = None
     sesoi: Sesoi | None = None
@@ -160,14 +172,16 @@ class Hypothesis(Stored):
 
 
 class HypothesisCandidate(Stored):
-    """An exploratory possible answer, separate from a formal, refutable Hypothesis."""
+    """An exploratory possible answer, separate from a formal, refutable Hypothesis.
+    ``question``: empty for an idea that came before its question."""
 
-    question: str = Field(min_length=1)
+    question: str = ""
     statement: str = Field(min_length=1, max_length=4000)
-    mechanism: str = Field(min_length=1, max_length=4000)
-    expected_observation: str = Field(min_length=1, max_length=4000)
-    distinguishes: str = Field(min_length=1, max_length=4000)
-    check: str = Field(min_length=1, max_length=4000)
+    distinguishes: str = Field(default="", max_length=4000)
+    mechanism: str = Field(default="", max_length=4000)
+    #: read from drafts made while these were asked for too
+    expected_observation: str = Field(default="", exclude_if=lambda value: not value)
+    check: str = Field(default="", exclude_if=lambda value: not value)
     refs: list[str] = Field(default_factory=list, max_length=100)
     columns: dict[str, list[str]] = Field(default_factory=dict)
     look: Look
@@ -176,10 +190,14 @@ class HypothesisCandidate(Stored):
     proposed_by: str = Field(min_length=1)
 
 
+#: what an answer to a yes-or-no stop means; ``open``: it settles nothing
+Meaning = Literal["yes", "no", "open"]
+
+
 class Decision(Stored):
     """What was decided at a stop of the stage: which stop, what, in the person's words. Where
-    they do not know, the assistant decides: ``known`` is then False, ``by`` is the assistant and
-    ``reason`` says why it decided so."""
+    nobody confirmed it, it is the assistant's reading: ``known`` is then False, ``by`` is the
+    assistant and ``reason`` says why it reads it so."""
 
     stop: str = Field(min_length=1)
     subject: str = Field(min_length=1)
@@ -187,6 +205,9 @@ class Decision(Stored):
     reason: str = ""
     known: bool = True
     by: str = Field(min_length=1)
+    #: at a yes-or-no stop, what the answer means: the option says it, or the assistant who read
+    #: the words in their context; code never works it out from them
+    reads_as: Meaning | None = Field(default=None, exclude_if=lambda value: value is None)
     approval_key: str = Field(default="", exclude_if=lambda value: not value)
     #: the smallest difference that matters, when it was settled with the choice of the question
     size: Sesoi | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -228,11 +249,11 @@ ReviewKind = Literal["scoping", "rapid", "systematic", "exploratory", ""]
 
 
 class Protocol(Stored):
-    """The review's criteria, written before the first study is screened: what a study must be
-    to be kept (``include``), what sets it aside (``exclude``) and the ``queries`` searched. A
-    later version is a change of protocol, kept on the record with its ``reason``."""
+    """The review's criteria: what a study must be to be kept (``include``), what sets it aside
+    (``exclude``) and the ``queries`` searched. A later version is a change of protocol, kept on
+    the record with its ``reason``; the decisions made before it stand."""
 
-    include: list[str] = Field(min_length=1)
+    include: list[str] = []
     exclude: list[str] = []
     queries: list[str] = []
     by: str = Field(min_length=1)
@@ -264,8 +285,15 @@ class FoundPaper(BaseModel):
     source_records: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
-    #: Where its source says an open-access copy can be read; empty when it says none.
+    #: Where its sources say an open-access copy can be read (a PDF first); empty when none does.
     oa_url: str = Field(default="", exclude_if=lambda value: not value)
+    #: The other addresses of an open copy, tried after ``oa_url``.
+    oa_more: list[str] = Field(default=[], exclude_if=lambda value: not value)
+
+    @property
+    def open_at(self) -> list[str]:
+        """Every address of an open copy, in the order to try them."""
+        return [self.oa_url, *self.oa_more] if self.oa_url else []
 
 
 class FullText(Stored):
@@ -279,6 +307,14 @@ class FullText(Stored):
     by: str = Field(min_length=1)
     #: fetched beside the abstracts and opened by nobody yet: no decision or quote rests on it
     ahead: bool = Field(default=False, exclude_if=lambda v: not v)
+
+
+class UnreadText(Stored):
+    """A paper whose full text could not be read, with what each open address answered."""
+
+    paper: str = Field(min_length=1)
+    why: str = Field(min_length=1)
+    by: str = Field(min_length=1)
 
 
 ScreeningRound = Literal["title", "abstract", "full_text"]
@@ -299,7 +335,8 @@ class ScreeningDecision(Stored):
 class SearchRun(Stored):
     """One search: its ``queries``, the records the sources returned (``found``) and the unique
     papers left after removing duplicates (``papers``, each kept in ``records``), with the sources
-    that failed. A paper is found once and screened, or stays ``not_screened`` (``review``)."""
+    that failed. Only a paper that was read owes a decision; the others count as found, not read
+    (``review``: ``not_screened``)."""
 
     queries: list[str] = Field(min_length=1)
     found: int = Field(ge=0)
@@ -443,9 +480,9 @@ class Intake(Stored):
     by: str = Field(min_length=1)
 
 
-#: What the researcher did about an objection: changed the work, carried it as a limitation, or
-#: disagreed with a reason.
-Outcome = Literal["fixed", "limitation", "disagree", "confirmed"]
+#: The answer to an objection (``logos_data.review.Answer``); the last two are older records'
+#: words for a limit (``phases.resolutions``).
+Outcome = Literal["fixed", "limit", "disagree", "limitation", "confirmed"]
 
 
 class Resolution(Stored):
@@ -459,8 +496,7 @@ class Resolution(Stored):
     why: str = Field(min_length=1)
     by: str = Field(min_length=1)
     evidence: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
-    #: what a confirmed objection waits for that this study cannot give (new rows, a fact or a
-    #: choice only a person holds); empty: the study can repair it, and has not yet
+    #: of an older record: what a confirmed objection waits for; empty: still to repair
     needs: str = Field(default="", exclude_if=lambda value: not value)
 
 
@@ -485,6 +521,15 @@ CriticCheck = Literal[
 ]
 
 
+#: The integrity rules a finding about a study's framing may name: ``provenance`` (a quote or a
+#: number nobody can trace), ``no_peeking`` (the sealed rows or the outcome chose the question or
+#: its test), ``full_denominator`` (what was left out is not said), ``claim_above_evidence``,
+#: ``meaning`` (what the researcher asked was changed without them).
+IntegrityRule = Literal[
+    "provenance", "no_peeking", "full_denominator", "claim_above_evidence", "meaning"
+]
+
+
 class Objection(BaseModel):
     """One finding of the review: what it is about (an id of the record: a question, a
     hypothesis, a card, the protocol), which point of the checklist it fails, why, and the ids it
@@ -497,8 +542,12 @@ class Objection(BaseModel):
     subject: str = Field(min_length=1)
     check: CriticCheck = "other"
     text: str = Field(min_length=1)
+    #: what a reader would then believe or decide wrongly
+    harm: str = Field(default="", exclude_if=lambda value: not value)
     severity: Severity = Field(default="high", exclude_if=lambda value: value == "high")
     blocking: bool = Field(default=True, exclude_if=lambda value: value is True)
+    #: the integrity rule it breaks: only a finding that names one stops a handoff
+    rule: IntegrityRule | None = Field(default=None, exclude_if=lambda value: value is None)
     clear_when: str = Field(default="", exclude_if=lambda value: not value)
     evidence: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     status: Literal["open", "rejected"] = Field(
@@ -567,8 +616,8 @@ class Agreement(BaseModel):
 
 
 class ChallengePoint(BaseModel):
-    """One point of a challenge: the id it is on (a question, a hypothesis, a candidate), what is
-    wrong or missing, the ids of the record it rests on, and what the work should change."""
+    """One point of a ``Challenge``: the id it is on, what is wrong or missing, the ids of the
+    record it rests on, and what the work should change."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -576,37 +625,12 @@ class ChallengePoint(BaseModel):
     text: str = Field(min_length=1)
     evidence: list[str] = Field(min_length=1)
     change: str = ""
-
-
-#: What the independent reviewer scores a candidate or a hypothesis on, each 1 to 10.
-SCORED = ("data", "literature", "testable", "purpose", "novelty")
-
-
-class Score(BaseModel):
-    """The reviewer's score of one open question, candidate or hypothesis (``on``), 1 to 10 on
-    each of ``SCORED``: how well the data handoff grounds it, how well the literature does, how
-    cleanly a design could refute it, how much its answer serves the researcher's purpose, and
-    how much it adds beyond the obvious reading; with the ids it read and why, in plain words."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    on: str = Field(min_length=1)
-    data: int = Field(ge=1, le=10)
-    literature: int = Field(ge=1, le=10)
-    testable: int = Field(ge=1, le=10)
-    purpose: int = Field(ge=1, le=10)
-    novelty: int = Field(ge=1, le=10)
-    evidence: list[str] = Field(min_length=1)
-    why: str = Field(min_length=1)
+    severity: Severity = Field(default="high", exclude_if=lambda value: value == "high")
 
 
 class Challenge(Stored):
-    """An independent challenge by a model other than the assistant's (``done``), or
-    ``not_independent`` with its ``reason``. ``stage``: ``questions``, of the open questions
-    before the researcher chooses the main one, its points and scores shown on the choice; or
-    ``hypotheses``, of the chosen question's candidates, rivals and hypotheses before they are
-    fixed, each point answered by a decision of the stop ``challenge`` (a change made for it does
-    not undo it). ``set_aside``: points code did not keep, each with why."""
+    """How the first reading of the review (``Critique.early``) was recorded before it was one;
+    ``phases`` reads it as one, and nothing writes it."""
 
     stage: Literal["questions", "hypotheses"] = "hypotheses"
     state: Literal["done", "not_independent", "failed"]
@@ -614,15 +638,14 @@ class Challenge(Stored):
     reason: str = ""
     on: list[str]
     points: list[ChallengePoint] = []
-    scores: list[Score] = []
+    #: read from records made while the reviewer also scored each item 1 to 10
+    scores: list[dict[str, Any]] = Field(default=[], exclude_if=lambda value: not value)
     set_aside: list[str] = []
     text: str = ""
 
 
 class CheckVerdict(BaseModel):
-    """The reviewer's verdict on the answer to one point of a challenge: whether the change made
-    for it (or the evidence that rejects it) resolves what the point raised, why, and the ids
-    read."""
+    """The reviewer's verdict on the answer to one point of a ``Challenge``."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -633,11 +656,7 @@ class CheckVerdict(BaseModel):
 
 
 class ChallengeCheck(Stored):
-    """The reviewer of a ``challenge`` rereads each answer against the work as it now stands:
-    ``done`` with a verdict per point, or ``not_independent``/``failed`` with its ``reason``.
-    ``answers``: the decision answering each point when it ran (by index), so an answer given
-    after it needs another recheck. A point it does not find resolved is carried as a limitation
-    of the handoff; it does not hold the study back."""
+    """What the reviewer of a ``Challenge`` found when it reread the answers; none is made now."""
 
     challenge: str
     state: Literal["done", "not_independent", "failed"]
@@ -653,9 +672,14 @@ class Critique(Stored):
     ``done`` by a model other than the assistant's, or ``not_independent`` (no critic model, or
     the assistant's own) with its ``reason``. ``blind``: the reviewer's blind analysis, committed
     first; ``agreement``: its screening against the review's. It changes nothing: each finding is
-    rechecked and answered. Once the research basis changes, it is stale."""
+    rechecked and answered. Once the research basis changes, it is stale. ``early``: the first
+    reading, of the open questions while they are easy to change, which no handoff waits for.
+    ``goes_on``: the reading before, whose points stay in the review; ``checks``: what this one
+    says of those still standing, by their number in the whole review. ``failed``: one attempt,
+    which the platform counts; ``unavailable``: no review can be had (the Run's rounds are spent;
+    in an older record, it failed again), so the study goes on without one, a limitation."""
 
-    state: Literal["done", "not_independent", "failed"]
+    state: Literal["done", "not_independent", "failed", "unavailable"]
     model: str | None = None
     reason: str = ""
     on: list[str]
@@ -664,17 +688,30 @@ class Critique(Stored):
     basis_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
     blind: str | None = Field(default=None, exclude_if=lambda value: value is None)
     agreement: Agreement | None = Field(default=None, exclude_if=lambda value: value is None)
+    early: bool = Field(default=False, exclude_if=lambda value: not value)
+    goes_on: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    checks: dict[str, dict[str, Any]] = Field(default={}, exclude_if=lambda value: not value)
+
+
+#: what a study may answer of a hypothesis (``logos_execution.decide.Kind``)
+StudyAnswer = Literal["yes", "more_unclear_size", "no", "inconclusive", "not_answerable"]
 
 
 class Purpose(Stored):
     """What the answer is for: what it serves (``use``), who uses it, and what answer A and
-    answer B would each lead to. Two answers leading to the same action make the question carry
-    no information; ``same_action`` says so, and the stage tells the researcher."""
+    answer B would each lead to, blank while nobody said. Two answers leading to the same action
+    make the question carry no information; ``same_action`` says so, and the stage tells the
+    researcher. ``a_when`` and ``b_when``: the answers the person tied each action to, so
+    the report can print the one that applies; left out while nobody tied them. They answer what
+    the person asks: "yes" is that the difference they ask about is there and big enough to
+    matter, "no" that it is not, whichever way a hypothesis is written later."""
 
     use: str = Field(min_length=1)
     users: str = ""
-    if_a: str = Field(min_length=1)
-    if_b: str = Field(min_length=1)
+    if_a: str = ""
+    if_b: str = ""
+    a_when: list[StudyAnswer] = Field(default=[], exclude_if=lambda value: not value)
+    b_when: list[StudyAnswer] = Field(default=[], exclude_if=lambda value: not value)
     same_action: bool = False
     by: str = Field(min_length=1)
 
@@ -758,6 +795,7 @@ for _cls in (
     Intake,
     Resolution,
     FullText,
+    UnreadText,
     ScreeningDecision,
 ):
     KINDS.setdefault(_cls.__name__, _cls)

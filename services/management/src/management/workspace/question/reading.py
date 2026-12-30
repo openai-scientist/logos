@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from functools import partial
 from typing import Any
 
 from sqlalchemy import select
 
-from management.workspace import result_files
+from management.workspace import drawn, result_files
+from management.workspace.drawn import part as _part
+from management.workspace.drawn import rows as _rows
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.question import results, store
 from management.workspace.record import Actor, record_item, study_reads
@@ -35,13 +38,7 @@ async def gathered(
     return await asyncio.to_thread(results.results, record, data, rows)
 
 
-async def analysed(app_state, workspace: Workspace, actor: Actor, key: str) -> dict | None:
-    made = await gathered(app_state, workspace, actor)
-    return next((a for a in made["overview"]["analyses"] if a["key"] == key), None)
-
-
-def _rows(made: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    return next((a["rows"] for a in made["overview"]["analyses"] if a["key"] == key), [])
+analysed = partial(drawn.analysed, gathered)
 
 
 def _keys(papers: list[dict[str, Any]]) -> dict[str, str]:
@@ -70,7 +67,7 @@ def _bib(made: dict[str, Any]) -> bytes:
         fields = {"title": p["title"], "author": " and ".join(
             a.strip() for a in (p.get("authors") or "").split(";") if a.strip()),
                   "year": p.get("year"), "doi": p.get("doi"),
-                  "note": f"LOGOS {p['id']}; {p.get('status')}"}  # fmt: skip
+                  "note": f"BeyondAI {p['id']}; {p.get('status')}"}  # fmt: skip
         body = ",\n".join(f"  {k} = {{{str(v).replace('{', '(').replace('}', ')')}}}"
                           for k, v in fields.items() if v)  # fmt: skip
         out.append(f"@{kind}{{{keys[p['id']]},\n{body}\n}}\n")
@@ -88,14 +85,9 @@ def _ris(made: dict[str, Any]) -> bytes:
         lines += [f"PY  - {p['year']}"] if p.get("year") else []
         lines += [f"DO  - {p['doi']}"] if p.get("doi") else []
         lines += [f"AB  - {p['abstract']}"] if p.get("abstract") else []
-        lines += [f"N1  - LOGOS {p['id']}; {p.get('status')}", "ER  - ", ""]
+        lines += [f"N1  - BeyondAI {p['id']}; {p.get('status')}", "ER  - ", ""]
         out.append("\n".join(lines))
     return "\n".join(out).encode()
-
-
-def _part(made: dict[str, Any], phase: str, key: str) -> Any:
-    parts = next((p["parts"] for p in made["phases"] if p["key"] == phase), [])
-    return next((x["data"] for x in parts if x["key"] == key), None)
 
 
 def _introduction(made: dict[str, Any]) -> list[str]:

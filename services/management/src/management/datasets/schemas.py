@@ -8,6 +8,7 @@ from management.connections.connectors.base import (
     Source,
 )
 from management.core.responses import ApiResponse, ResponseMeta
+from management.projects.schemas.projects import clean_name
 
 
 class DatasetVersionItem(BaseModel):
@@ -232,7 +233,7 @@ class DatasetPatch(BaseModel):
     def validate_name(cls, value: str | None) -> str:
         if value is None:
             raise ValueError("name cannot be cleared")
-        return _clean_name(value)
+        return clean_name(value)
 
 
 class ImportVersion(BaseModel, extra="forbid"):
@@ -252,11 +253,4 @@ class ImportDataset(ImportVersion):
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str) -> str:
-        return _clean_name(value)
-
-
-def _clean_name(value: str) -> str:
-    value = value.strip()
-    if len(value) < 2:
-        raise ValueError("name must contain at least two non-space characters")
-    return value
+        return clean_name(value)

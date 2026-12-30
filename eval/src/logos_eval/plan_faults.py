@@ -61,8 +61,8 @@ def _groups(swap: bool) -> Json:
     return {"a": a["rows"], "b": b["rows"], "a_label": a["label"], "b_label": b["label"]}
 
 
-def told(base: Json, fault: Json | None = None) -> list[str]:
-    """What the platform says is wrong with the plan of ``base`` with ``fault`` planted."""
+def made(base: Json, fault: Json | None = None):
+    """The plan of ``base`` with ``fault`` planted, as Design fills it."""
     from logos_design import fill
     from logos_design.model import (
         ColumnFact,
@@ -114,11 +114,16 @@ def told(base: Json, fault: Json | None = None) -> list[str]:
     } | fault.get("decide", {})  # fmt: skip
     cut = [Deviation(field="validation.group_by", standard_value=["site"], value=[],
                      reason="Rows give more folds to read.")]  # fmt: skip
-    made = fill(question, data, Decisions(**decisions),
+    return fill(question, data, Decisions(**decisions),
                 deviations=cut if fault.get("split_by_row") else [])  # fmt: skip
+
+
+def told(base: Json, fault: Json | None = None) -> list[str]:
+    """What the platform says is wrong with the plan of ``base`` with ``fault`` planted."""
+    filled = made(base, fault)
     # the size left open is told as undecided: the plan cannot be locked without a word on it
-    changed = [r for r in made.protocol.received if r.state in ("changed", "undecided")]
-    return [f"{p.code} {p.field}" for p in made.problems if p.blocking] + [
+    changed = [r for r in filled.protocol.received if r.state in ("changed", "undecided")]
+    return [f"{p.code} {p.field}" for p in filled.problems if p.blocking] + [
         f"{r.kind} {r.state}" for r in changed
     ]
 

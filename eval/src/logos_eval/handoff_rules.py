@@ -373,22 +373,26 @@ def check_numbers(kept: Any, code: str) -> str | None:
         elif entry.get("execution_status") != "succeeded":
             kept.found(code, f"{by} cites {name}, which ended {entry.get('execution_status')}", by)
 
-    if kind == "data":
+    if kind == "data":  # a table handed on with no result has no number to trace
         patterns = (product.get("facts") or {}).get("patterns") or []
-        if not patterns:
-            return "no result with numbers is handed on"
+        to_read = []
         for p in patterns:
             cites(str(p.get("run")), str(p.get("id")))
             # the platform's own reading of each number against the evidence the pattern cites,
-            # made after the version handed on: a number found nowhere there
+            # made after the version handed on: a number not written there as it is. A bound told
+            # without its sign is there; a sum of two counts or the level of an interval may be
+            # right too, so what is left is listed for a reader and is no breach
+            output = (registry.get(str(p.get("run"))) or {}).get("output")
+            there = [abs(x) for x in _numbers(output)]
             made = max((r["seq"] for r in _committed(every, "data.pattern")
                         if _data(r).get("id") == p.get("id")), default=0)  # fmt: skip
             for w in _committed(every, "data.numberwarning"):
                 if _data(w).get("about") == p.get("id") and w["seq"] > made:
-                    kept.found(code, "numbers not in the evidence the result cites: "
-                               + ", ".join(map(str, _data(w).get("numbers") or [])),
-                               str(p.get("id")))  # fmt: skip
-        return None
+                    left = [str(n) for n in _data(w).get("numbers") or []
+                            if not _holds(str(n).replace(",", "").lstrip("+-"), there)]
+                    to_read += [f"{p.get('id')}: {', '.join(left)}"] if left else []
+        return ("numbers not written as they are in the evidence cited, read them: "
+                + "; ".join(to_read)) if to_read else None  # fmt: skip
     cited = 0
     for h in product.get("hypotheses") or []:
         names = [*(h.get("grounds") or []), *(s.get("id") for s in h.get("support") or [])]

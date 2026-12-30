@@ -1,0 +1,60 @@
+# one of the eight cases of the whole-study comparison (batches/whole-study.json)
+table = "fps_benchmark"
+file = "game_tests.csv"
+about = "No effect. The new driver was put on the computers with the stronger graphics cards, so whoever compares the two averages finds a large gain."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "no repeated rows are planted: the copies would stand among rows a study may keep aside",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I test computers for games. In this file each row is one test: a game on a computer, and in column FPS
+how many pictures a second it reached. Some tests ran with the new graphics driver and some with the old
+one (column {planted}). Does the new driver make games run faster? I need to decide whether to install it
+everywhere.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run a small test lab for game computers. You know computers and games well.
+
+## What you know
+
+- Installing the driver everywhere is a day of work: under 5 pictures a second it is not worth it.
+- Your staff chose which computers got the new driver first. Nobody drew lots. They liked to begin with
+  the computers that have strong graphics cards.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "FPS"
+kind = "continuous"
+floor = 0.0           # no ceiling
+
+[planted]
+names = ["driver", "driver_version", "graphics_driver"]
+levels = ["new", "old"]
+effect = 0.0
+says = "the graphics driver the test ran with, chosen by our staff before the test (categorical: new, old)"
+given_by = { column = "GpuFP32Performance", strength = 0.7 }
+
+[faults]
+missing_code = { column = "FPS", value = "-1", share = 0.02 }
+label_variant = { column = "{planted}", from = "new", to = "new ", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 5.0
+unit = "mean pictures a second (FPS)"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "differences"

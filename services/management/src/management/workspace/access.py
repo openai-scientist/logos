@@ -11,6 +11,12 @@ from management.core.sessions import Principal
 from management.workspace.models import Workspace
 
 
+async def writable(db: AsyncSession, principal: Principal, project_id: UUID) -> None:
+    """The caller may contribute to the project, and it takes changes."""
+    project, _ = await require_project_access(db, principal, project_id, contribute=True)
+    ensure_writable_project(project)
+
+
 async def workspace_in(db: AsyncSession, project_id: UUID, workspace_id: UUID) -> Workspace:
     """The Workspace, once the caller's right on the project is checked."""
     row = await db.get(Workspace, workspace_id)
@@ -24,7 +30,8 @@ async def open_workspace(
 ) -> Workspace:
     """The Workspace for a member who may read the project or, with ``write``, contribute to it
     while it takes changes."""
-    project, _ = await require_project_access(db, principal, project_id, contribute=write)
     if write:
-        ensure_writable_project(project)
+        await writable(db, principal, project_id)
+    else:
+        await require_project_access(db, principal, project_id)
     return await workspace_in(db, project_id, workspace_id)

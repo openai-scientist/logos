@@ -9,12 +9,43 @@ code (``fill.py``, ``decide.py``) and is not configurable."""
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from importlib import resources
+from statistics import NormalDist
 from typing import Any
 
 CURRENT = "ed-1.2"
+
+
+#: how often an interval may miss where a study set no other level
+ALPHA = 0.05
+
+
+def alpha_of(held: Mapping[str, Any]) -> float:
+    """The level a stored plan or result was read at: a record says one only when it is another."""
+    return float(held.get("alpha") or ALPHA)
+
+
+def coverage(alpha: float) -> str:
+    """The coverage of an interval read at ``alpha``, as a text: ``95%``, ``97.5%``."""
+    return f"{100 * (1 - alpha):.4g}%"
+
+
+def number(x: float) -> str:
+    """A number as a person says it, on the first page: 1,491; 22.5; 0.034."""
+    size = abs(x)
+    if size >= 100 or x == 0:
+        return f"{x:,.0f}"
+    if size >= 1:
+        return f"{x:,.1f}".removesuffix(".0")
+    return f"{x:.2g}" if size >= 0.0001 else f"{x:.0e}"
+
+
+def exact(x: float) -> str:
+    """A number as the record holds it, in the appendix and on the screens: four figures."""
+    return f"{x:,.0f}" if abs(x) >= 1000 else f"{x:.4g}"
 
 
 @dataclass(frozen=True)
@@ -112,7 +143,7 @@ class Standard:
     def leakage(self) -> dict[str, str]:
         return dict(self.data["leakage"])
 
-    def deviation_problem(self, field: str, value: Any, *, scheme: str) -> str | None:
+    def deviation_problem(self, field: str, value: Any) -> str | None:
         """Why a deviation may not set ``field`` to ``value``, or None when it may."""
         rules = self.data.get("deviations", {})
         why = rules.get("why", {})
@@ -135,14 +166,37 @@ class Standard:
     @property
     def alpha(self) -> float:
         """The level each primary test is held to before a family shares it out."""
-        return float(self.data.get("diagnosis", {}).get("alpha", 0.05))
+        return float(self.data.get("diagnosis", {}).get("alpha", ALPHA))
 
     def at_level(self, alpha: float | None) -> Standard:
-        """This standard with the study's own level, when the study set one."""
+        """This standard with the study's own level, when the study set one: its interval, how
+        wide it is and what its texts call it, follow."""
         if alpha is None or alpha == self.alpha:
             return self
-        diagnosis = {**self.data.get("diagnosis", {}), "alpha": float(alpha)}
-        return Standard(id=self.id, data={**self.data, "diagnosis": diagnosis})
+        named = f"{self.interval} "
+
+        def said(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: said(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [said(v) for v in value]
+            return value.replace(named, f"{coverage(alpha)} ") if isinstance(value, str) else value
+
+        data = said(self.data)
+        data["diagnosis"] = {**data.get("diagnosis", {}), "alpha": float(alpha)}
+        z = NormalDist().inv_cdf(1 - float(alpha) / 2)
+        data["defaults"] = {**data.get("defaults", {}), "z": z}
+        return Standard(id=self.id, data=data)
+
+    @property
+    def power_target(self) -> float:
+        """The chance of seeing the size that matters a study is asked to have."""
+        return float(self.data["diagnosis"]["power_target"])
+
+    @property
+    def interval(self) -> str:
+        """The coverage of the interval each primary test is read by, as a text: ``95%``."""
+        return coverage(self.alpha)
 
 
 @cache

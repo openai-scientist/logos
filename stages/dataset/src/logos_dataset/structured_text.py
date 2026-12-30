@@ -23,8 +23,9 @@ import numpy as np
 import pandas as pd
 
 from logos_data.checks import level_text
-from logos_data.params import Params
-from logos_data.scales import OUTSIDE, band, read_scale
+from logos_data.harmonise import as_pointed, decimal_marks
+from logos_data.masks import MISSING_WORDS
+from logos_data.scales import band
 
 KINDS = (
     "ordinal",
@@ -223,6 +224,8 @@ def read(kind: str, spec: Mapping[str, Any], text: str) -> Any:
         if text in order:
             return order.index(text) + 1
         return "outside" if text in {str(x).strip() for x in spec.get("outside", [])} else None
+    if kind in ("number_with_unit", "currency", "percent"):
+        text = as_pointed(text, str(spec.get("decimal", ".")))  # "€ 1.234,56" under ","
     if kind == "number_with_unit":
         return _with_unit(text, spec)
     if kind == "currency":
@@ -311,20 +314,6 @@ def list_items(series: pd.Series, separator: str, min_cell: int) -> list[str]:
             tally[item] = tally.get(item, 0) + 1
     kept = [i for i, n in tally.items() if n >= min_cell]
     return sorted(kept, key=lambda i: (-tally[i], i))
-
-
-def library_hint(labels: list[str], min_levels: int) -> dict[str, Any] | None:
-    """The order the scale library reads from the labels alone, as a proposal the agent may take:
-    source ``library``. It passes the same check as any proposal."""
-    scale = read_scale(labels, p=Params(scale_min_levels=min_levels))
-    if scale is None:
-        return None
-    return {
-        "kind": "ordinal",
-        "spec": {"order": list(scale.order), "outside": list(scale.outside)},
-        "source": "library",
-        "family": scale.family,
-    }
 
 
 # ---- in plain words -----------------------------------------------------------------------------
@@ -424,83 +413,28 @@ def apply(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) ->
     return out
 
 
-# ---- candidates ---------------------------------------------------------------------------------
+# ---- numbers with their thousands grouped -------------------------------------------------------
 
-_DIGIT_AND_LETTER = re.compile(r"(?=.*\d)(?=.*[a-z])", re.I)
-_SYMBOL = re.compile(r"[$€£¥%]")
-_SEPARATORS = (";", "|", ",", "/")
-
-
-def signals(levels: pd.Series, max_levels: int, min_cell: int) -> list[str]:
-    """What makes a text column look structured, from its distinct cells (``levels``: the rows
-    of each): digits with letters, a sign of money or percent, a separator repeated inside cells,
-    or few levels. It says nothing of which structure: that is for the agent to propose."""
-    texts = [str(t) for t in levels.index]
-    found: list[str] = []
-    if any(_DIGIT_AND_LETTER.search(t) for t in texts):
-        found.append("digits_with_letters")
-    if any(_SYMBOL.search(t) for t in texts):
-        found.append("money_or_percent_sign")
-    for sep in _SEPARATORS:
-        if sum(int(n) for t, n in levels.items() if sep in str(t)) >= min_cell:
-            found.append(f"separator:{sep}")
-            break
-    if 2 <= len(texts) <= max_levels and found == []:
-        nonword = [t for t in texts if not OUTSIDE.search(t)]
-        if len(nonword) >= 3:
-            found.append("few_levels")
-    return found
-
-
-def candidates(raw: pd.DataFrame, columns: list[str], p: Params, based_on: list[str]) -> list[Any]:
-    """A finding ``structured_text_candidate`` for each text column whose cells look structured
-    (``signals``), with its levels as the publication rule lets them out: by name with their rows
-    when at least ``min_cell`` rows hold them, the rarer ones as counts. The scale library's hint
-    rides along when it reads an order. No structure is concluded: the agent proposes one."""
+def grouped(cells: pd.Series, column: str, based_on: list[str], **more: Any) -> list[Any]:
+    """The finding ``grouped_numbers`` of a text column whose cells, but the words for a missing
+    value, are all numbers with their thousands grouped (``decimal_marks``)."""
     from logos_dataset.findings import make
 
-    found = []
-    for column in columns:
-        cells = raw[column]
-        if not (pd.api.types.is_string_dtype(cells) or cells.dtype == object):
-            continue
-        levels = map_once(cells, _key).dropna().value_counts()
-        if levels.empty or (len(levels) > p.max_levels and not _many_structured(levels)):
-            continue  # nothing filled, or free text and names
-        found_signals = signals(levels, p.max_levels, p.min_cell)
-        if not found_signals:
-            continue
-        named = {str(t): int(n) for t, n in levels.items() if n >= p.min_cell}
-        rare = levels[levels < p.min_cell]
-        statistics: dict[str, Any] = {"signals": found_signals}
-        hint = library_hint(list(named), p.scale_min_levels) if not len(rare) else None
-        if hint is not None:
-            statistics["hint"] = hint
-        found.append(
-            make(
-                "structured_text",
-                "structured_text_candidate",
-                [column],
-                counts={
-                    "n_rows": int(levels.sum()),
-                    "n_levels": len(levels),
-                    "levels": named,
-                    "rare_levels": {"levels": len(rare), "cells": int(rare.sum())},
-                },
-                statistics=statistics,
-                params={"min_cell": p.min_cell, "max_levels": p.max_levels},
-                based_on=based_on,
-            )
+    texts = cells.astype("string").str.strip().replace("", pd.NA).dropna()
+    marks = decimal_marks([t for t in texts.unique() if t.lower() not in MISSING_WORDS])
+    if not marks:
+        return []
+    return [
+        make(
+            "structured_text",
+            "grouped_numbers",
+            [column],
+            counts={"n_rows": len(texts)},
+            statistics={"decimal_marks": marks},
+            based_on=based_on,
+            **more,
         )
-    return found
-
-
-def _many_structured(levels: pd.Series) -> bool:
-    """Whether most distinct cells of a column with many levels hold digits beside text, a sign
-    or a separator: a column of amounts or durations, not free text."""
-    texts = [str(t) for t in levels.index]
-    hits = sum(1 for t in texts if _DIGIT_AND_LETTER.search(t) or _SYMBOL.search(t) or ";" in t)
-    return hits * 2 > len(texts)
+    ]
 
 
 # ---- a proposal ---------------------------------------------------------------------------------

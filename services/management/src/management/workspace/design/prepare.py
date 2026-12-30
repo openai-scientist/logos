@@ -1,25 +1,52 @@
 """Provision drafts from the accepted Question inputs."""
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_design import inputs
-from logos_design.model import DataLimit
-from pydantic import ValidationError
+from logos_design.model import Exposure, QuestionType
+from logos_question import design_input
+from logos_question.data_view import stated
+from pydantic import BaseModel, ValidationError
 
 from management.core.errors import APIError
 from management.workspace import links
 from management.workspace.design import intake, service
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
+from management.workspace.statements import known
 
 #: what the snapshot records of how the question was reached, read by name: sent whole at every
 #: phase it was 2.4 million characters in 15 minutes of a live run
 APART = (
     "evidence.screening", "evidence.searches", "evidence.matrix", "evidence.prisma",
-    "evidence.protocol", "critique", "hypothesis_candidates", "looks",
+    "evidence.protocol", "evidence.pilots", "critique", "looks",
 )  # fmt: skip
+
+
+NOT_SAID = "The researcher has not said"
+
+
+class Condition(BaseModel):
+    column: str
+    op: Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in", "is_missing"]
+    value: str | int | float | bool | list[str | int | float] | None = None
+
+
+class Sides(BaseModel):
+    a: list[Condition]
+    b: list[Condition]
+    a_label: str
+    b_label: str
+
+
+class Compared(BaseModel):
+    kind: Literal["groups", "amount", "models", "arms", "components", "none"]
+    text: str
+    groups: Sides | None = None
+    exposure: Exposure | None = None
+    arms: list[str] = []
 
 
 def _part(document: dict[str, Any], name: str) -> Any:
@@ -41,19 +68,47 @@ def _without_the_record(document: dict[str, Any]) -> tuple[dict[str, Any], dict[
     return kept, sizes
 
 
+async def _the_target(db, workspace: Workspace, hypothesis_id: str) -> tuple[str, str, str]:
+    """The link and the snapshot the hypothesis was handed on in, the latest it was, and its id:
+    the only one there is when none is named."""
+    there: dict[str, tuple[str, str]] = {}
+    for link in await links.links_of(db, workspace.project_id):  # the latest first
+        if link["status"] == links.ACCEPTED and link["target"]["workspace_id"] == str(workspace.id):
+            _, snapshots = await intake.received(db, workspace, link["id"])
+            for s in snapshots:
+                for h in design_input.targets(s.document) if s.document else ():
+                    there.setdefault(h, (link["id"], s.document_sha256))
+    found = [h for h in there if hypothesis_id in ("", h)]
+    if len(found) == 1:
+        return *there[found[0]], found[0]
+    raise Refused(
+        ("Several hypotheses fit" if found else "No accepted hypothesis has this id")
+        + (
+            f": give the hypothesis_id of one: {', '.join(there)}"
+            if there
+            else ": the Question handed nothing on yet. The researcher accepts its link first."
+        )
+    )
+
+
 def toolkit(context) -> list[ToolSpec]:
     @tool(
         reads_outcome=False, changes_data=False, decision=False, title="Read accepted Design inputs"
     )
     async def design_inputs(part: str = "") -> Result:
-        """Read the accepted Question snapshots and the data version each was built on (its
-        version id, hash, rows, column names and status, from the platform's records); a note
-        says when that version was replaced. How the literature was searched and screened, the
-        candidates not chosen, the critique's record and the looks are named in ``apart`` with
-        their length: ``part`` (such as ``evidence.screening``) gives one of them whole."""
+        """Read the accepted Question snapshots and the data version each was built on: its version
+        id, hash, rows, columns and status (a note says when that version was replaced). How the
+        literature was searched and screened, the pilots, the critique's record and the looks are
+        named in ``apart`` with their length: ``part`` (such as ``evidence.screening``) gives one of
+        them whole. A draft in ``hypothesis_candidates`` is an idea nobody tested: a rival to tell
+        apart or an exploratory look, never a confirmed one. ``known``: when each column was
+        measured and the size that matters, as they stand in the project, each beside the
+        words it was read from. Take it as said; where you doubt that reading of their words, ask
+        once."""
         found = []
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
+            here = await known(db, workspace.project_id)
             for link in await links.links_of(db, context.study_id):
                 if link["status"] != links.ACCEPTED or link["target"]["workspace_id"] != str(
                     context.workspace_id
@@ -64,102 +119,92 @@ def toolkit(context) -> list[ToolSpec]:
                     data = await intake.pinned_data(db, workspace, pinned)
                     if part:
                         if (one := _part(pinned.document, part)) is not None:
-                            found.append({"link_id": link["id"], "part": part, "document": one})
+                            found.append({"part": part, "document": one})
                         continue
+                    data = data and {k: v for k, v in data.items() if k != "dictionary"}
                     document, apart = _without_the_record(pinned.document)
                     found.append(
-                        {"link_id": link["id"], "sha256": pinned.document_sha256,
-                         "document": document, "apart": apart, "data": data,
+                        {"document": document, "apart": apart, "data": data,
                          **({"note": intake.REPLACED}
-                            if data is not None and data["status"] != "active" else {})}
+                            if data is not None and data["status"] == "superseded" else {})}
                     )  # fmt: skip
         if part and not found:
             raise Refused(f"no part {part}: one of {', '.join(APART)}")
         text = json.dumps(found, ensure_ascii=False, default=str)
-        return Result({"inputs": text}, words=["inputs", text])
+        told = "" if part else "\n".join(stated(here))
+        return Result({"inputs": text, "known": told}, words=["inputs", "known", text, told])
 
     @tool(
-        reads_outcome=False, changes_data=False, decision=True,
-        title="Start the plan of a hypothesis",
         # a draft binds nothing: the researcher reads it whole and decides when the plan is fixed
-        waits=lambda _arguments: False,
+        reads_outcome=False, changes_data=False, decision=False,
+        title="Start the plan of a hypothesis",
     )  # fmt: skip
     async def design_create(
-        link_id: str,
-        sha256: str,
-        hypothesis_id: str,
         title: str,
-        fields_json: str = "{}",
-    ) -> Result:
-        """Create one draft from an accepted target, using researcher-supplied intake fields. It
-        asks nobody: the researcher decides on the plan when it is fixed.
+        question_type: QuestionType,
+        claim: inputs.Claim,
+        outcome: str | None = None,
+        positive_class: str | int | float | bool | None = None,
+        horizon: str | None = None,
+        contrast: Compared | None = None,
+        origin: Literal["theory", "literature", "exploration"] | None = None,
+        population: str | None = None,
+        direction: inputs.Direction | None = None,
+        prediction: str | None = None,
+        hypothesis_id: str = "",
+    ) -> Result:  # fmt: skip
+        """Create one draft from an accepted target. It asks nobody: the researcher decides on the
+        plan when it is fixed.
 
-        The platform fills data.workspace_id, data.clean_version_id, data.sha256 and data.rows
-        from the data version the snapshot was built on (design_inputs shows it): leave them
-        out; a value given must match it. Statement, direction, falsification, rivals and the
-        promised contrast come from the snapshot.
+        Code fills in what is settled: the data version with its columns, and the snapshot's
+        statement, outcome, direction, population, prediction, falsification, rivals, diagram and
+        promised contrast. Give only what they lack or where the plan must differ; everything
+        else of the plan, such as how a rival is told apart, is set with design_decide.
 
         Args:
-            link_id: The accepted link, from design_inputs.
-            sha256: The snapshot hash, from design_inputs.
-            hypothesis_id: An approved hypothesis id of that snapshot.
-            title: The design title, at most 120 characters.
-            fields_json: A JSON object. ``data.dictionary`` is an array with one item per
-                column used (name, meaning, kind, role, measured); a hypothesis ``outcome`` is
-                an object naming a column. For example:
-                {"data": {"source": "Bank survey, CC BY", "unit": "one client",
-                "dictionary": [{"name": "income", "meaning": "Annual income",
-                "kind": "numeric", "role": "outcome", "measured": "at_outcome"},
-                {"name": "city", "meaning": "Client city", "kind": "categorical",
-                "role": "exposure", "measured": "before_time_zero"}]},
-                "researcher": {"prior_knowledge": "Only the published summary"},
-                "hypotheses": [{"id": "<approved id>", "question_type": "compare_groups",
-                "claim": "exploratory", "population": {"text": "Bank clients"},
-                "outcome": {"column": "income"},
-                "origin": {"kind": "exploration"}, "contrast": {"kind": "groups",
-                "text": "Hanoi versus Hue", "groups": {"a": [{"column": "city", "op": "==",
-                "value": "hanoi"}], "b": [{"column": "city", "op": "==", "value": "hue"}],
-                "a_label": "Hanoi", "b_label": "Hue"}}}]}.
-                kind is one of numeric, binary, categorical, ordinal, date, text, id; role one
-                of outcome, exposure, candidate_predictor, covariate, id, time, unit_key,
-                weight, other; measured one of before_time_zero, at_time_zero,
-                after_time_zero, at_outcome, unknown. A hypothesis made after looking at the
-                data has origin.kind exploration; a binary outcome names its positive_class.
+            title: The design title, a short line; what passes 120 characters is cut.
+            outcome: The outcome's column. A binary one names its ``positive_class`` unless Data
+                did; ``horizon`` says when it is read.
+            contrast: What is compared. Two sides take kind groups; whether an amount goes with
+                the outcome takes kind amount with ``exposure``: never cut the amount into two.
+            origin: Left out for a hypothesis made after looking at the data (exploration).
+            hypothesis_id: An approved hypothesis id of the snapshot; when it holds none, the
+                id of its question, which the plan then answers without a prediction. Left out
+                where there is one.
         """
         from management.workspace.design.routes import _create_from_input, _input_data
 
-        if not title.strip() or len(title) > 120:
-            raise Refused("Give the design a title of at most 120 characters.")
+        read = {"column": outcome, "positive_class": positive_class, "horizon": horizon}
+        spec = {
+            "question_type": question_type, "claim": claim, "direction": direction,
+            "prediction": prediction, "origin": origin and {"kind": origin},
+            "population": population and {"text": population},
+            "outcome": {k: v for k, v in read.items() if v is not None} or None,
+            "contrast": contrast and contrast.model_dump(exclude_none=True),
+        }  # fmt: skip
+        fields: dict[str, Any] = {"researcher": {"prior_knowledge": NOT_SAID}}
         try:
-            fields = json.loads(fields_json)
-            if not isinstance(fields, dict):
-                raise Refused(
-                    'fields_json must be a JSON object such as {"data": {...}, "researcher": '
-                    '{...}, "hypotheses": [{"id": "<approved id>", ...}]}; the design_create '
-                    "description shows a full example."
-                )
             async with study_reads(context.app_state, context.workspace_id) as db:
                 workspace = await db.get(Workspace, context.workspace_id)
                 had = {d.object_id for d in await service.designs_of(db, workspace.id)}
+                link_id, sha256, hypothesis_id = await _the_target(db, workspace, hypothesis_id)
+                fields["hypotheses"] = [
+                    {"id": hypothesis_id, **{k: v for k, v in spec.items() if v is not None}}
+                ]
                 approved = await intake.build_input(db, workspace, link_id, sha256, fields)
                 doc = inputs.DesignInput.model_validate(approved.document)
-                if doc.hypothesis(hypothesis_id) is None:
-                    raise Refused("Choose a hypothesis that belongs to the approved snapshot.")
                 if gaps := inputs.required_gaps(doc, hypothesis_id):
-                    raise Refused("Input still needed: " + "; ".join(g.message for g in gaps))
+                    raise Refused("Input still needed, to give in this call: "
+                                  + "; ".join(g.message for g in gaps))  # fmt: skip
                 data = await _input_data(
                     context.app_state, db, workspace.project_id, context.user_id, doc
                 )
-            conditions = [
-                DataLimit(id=f"handoff-condition-{i}", kind="handoff_condition", text=text)
-                for i, text in enumerate(approved.provenance["conditions"], start=1)
-            ]
-            data = data.model_copy(update={"limitations": [*data.limitations, *conditions]})
+            data = intake.with_conditions(data, approved)
             object_id = await _create_from_input(
                 context.app_state, workspace, context.user_id, doc, hypothesis_id,
-                title.strip(), data, approved=approved, agent=True,
+                title.strip()[:120] or "The plan", data, approved=approved, agent=True,
             )  # fmt: skip
-        except (APIError, ValidationError, json.JSONDecodeError) as error:
+        except (APIError, ValidationError) as error:
             raise Refused(error.message if isinstance(error, APIError) else str(error)) from error
         if object_id in had:
             async with study_reads(context.app_state, context.workspace_id) as db:
@@ -167,8 +212,8 @@ def toolkit(context) -> list[ToolSpec]:
             note = (
                 "a draft of this hypothesis already exists and is unchanged: use design_decide"
                 if kept.status in service.EDITABLE
-                else "the plan of this hypothesis is locked and stays as it is; another plan "
-                "starts when the researcher accepts a new link from the Question"
+                else "the plan of this hypothesis waits for the Project Manager; it goes on with "
+                "the question the researcher accepted last once they answer"
             )
             return Result({"already_exists": object_id, "next": note},
                           words=["already_exists", object_id, note])  # fmt: skip

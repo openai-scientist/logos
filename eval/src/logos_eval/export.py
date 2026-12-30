@@ -89,6 +89,8 @@ def _comparisons(made: Json) -> list[Json]:
             "comparator": "plain agent", "comparator_runs": p["plain_run"], "metric": "verdict",
             "better": "right", "logos_value": p.get("logos_verdict"),
             "comparator_value": p.get("plain_verdict"),
+            "logos_value_earlier": p.get(f"logos_verdict{batch.EARLIER}"),
+            "comparator_value_earlier": p.get(f"plain_verdict{batch.EARLIER}"),
             "state": "read" if batch.pair_valid(p) else "missing",
             "limit": batch.pair_missing_why(p) or p.get("pairing"),
         })  # fmt: skip

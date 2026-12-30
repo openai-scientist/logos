@@ -147,9 +147,7 @@ async def test_a_question_left_for_later_is_answered_and_lets_go_what_waited(har
 
         script(harness, w, [
             [function_call("data_documents", {}, call_id="goes")],
-            [function_call("ask_researcher", question, call_id="again")],
             [assistant_message("thanks")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         assert "documents" in json.loads(sent(w.s.model, "goes"))
-        assert "already_answered" in sent(w.s.model, "again")

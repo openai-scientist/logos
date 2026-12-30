@@ -1,0 +1,58 @@
+{
+ "run": "1227-122714-3ec4",
+ "why": "A study that goes no further than the data, opened to explore it: two independent reviews ran before the table was handed on.",
+ "records": [
+  {
+   "seq": 2,
+   "kind": "object.committed",
+   "object_kind": "recipe",
+   "payload": {
+    "data": {
+     "purpose": "explore"
+    }
+   }
+  },
+  {
+   "seq": 171,
+   "kind": "final_review.started",
+   "object_kind": null,
+   "payload": {
+    "work": "ab8d38439062cc2d4352bfdc27d198a893f808df79df9e67d5851524e147f70e"
+   }
+  },
+  {
+   "seq": 289,
+   "kind": "final_review.ended",
+   "object_kind": null,
+   "payload": {
+    "work": "ab8d38439062cc2d4352bfdc27d198a893f808df79df9e67d5851524e147f70e",
+    "state": "done"
+   }
+  },
+  {
+   "seq": 323,
+   "kind": "final_review.started",
+   "object_kind": null,
+   "payload": {
+    "work": "78a58f7da5daca4ddc56b32a23ffeb4811c4208c42be0ff999a91212452e496f"
+   }
+  },
+  {
+   "seq": 490,
+   "kind": "final_review.ended",
+   "object_kind": null,
+   "payload": {
+    "work": "78a58f7da5daca4ddc56b32a23ffeb4811c4208c42be0ff999a91212452e496f",
+    "state": "done"
+   }
+  },
+  {
+   "seq": 542,
+   "kind": "dataset.published",
+   "object_kind": null,
+   "payload": {
+    "summary": "Published room_log v1 from revision 7."
+   }
+  }
+ ]
+}

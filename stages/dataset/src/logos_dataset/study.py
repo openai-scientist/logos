@@ -16,9 +16,11 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from logos_data.objects import Constraint, Finding, Look, Seal, Stored
 from logos_data.params import SUITE_VERSION, Params
+from logos_data.reads import date_orders_of
 from logos_data.record import StudyRecord
 from logos_dataset import suite
 from logos_dataset.cleaning import Cleaning, declared_outcomes
@@ -33,12 +35,18 @@ from logos_dataset.seal import (
     SealGate,
     aside_limitation,
     decide,
+    order_limitation,
     same_decision,
+    same_request,
+    seal_constraints,
     seal_of,
+    split_in_use,
     strata_limitation,
+    unit_columns,
     unit_limitation,
+    units_split,
 )
-from logos_dataset.suite import _outcome_values
+from logos_dataset.suite import number_outcome
 
 
 @dataclass
@@ -60,17 +68,18 @@ class Rechecked:
     stale: list[str]
 
 
-SealSpec = tuple[str, float, list[str]]
+#: A split as the caller already holds it: method, fraction, columns, ``Seal.together``.
+SealSpec = tuple[str, float, list[str], bool]
 
 
 def parse_seal(text: str) -> SealSpec:
-    """``method[:fraction[:col,col]]``."""
+    """``method[:fraction[:col,col[:together]]]`` (``Seal.together``)."""
     method, *rest = text.split(":")
     if method not in METHODS:
         raise SealError(f"unknown seal method {method}; one of {', '.join(METHODS)}")
     fraction = float(rest[0]) if rest and rest[0] else (0.0 if method == "none" else 0.2)
     columns = [c for c in rest[1].split(",") if c] if len(rest) > 1 else []
-    return method, fraction, columns
+    return method, fraction, columns, rest[2:3] == ["together"]
 
 
 def _append_new(record: StudyRecord, items: Sequence[Stored]) -> None:
@@ -91,17 +100,7 @@ def _constraints(
         out.append(
             Constraint(kind="positive_class", columns=[outcome], value=positive, based_on=based_on)
         )
-    if seal is not None:
-        sealed = [*based_on, seal.id]
-        if seal.method == "by_group":
-            out.append(Constraint(kind="split_by_group", columns=seal.columns, based_on=sealed))
-        if seal.method in ("tail_by_order", "by_time"):
-            out.append(Constraint(kind="keep_row_order", columns=seal.columns, based_on=sealed))
-        if seal.method == "none":
-            out.append(Constraint(kind="exploratory_only", based_on=sealed))
-        else:
-            out.append(Constraint(kind="sealed_part", value=seal.id, based_on=sealed))
-    return out
+    return out + (seal_constraints(seal, based_on) if seal is not None else [])
 
 
 def check(
@@ -117,10 +116,10 @@ def check(
     allow_unsealed: bool = False,
     header: bool | None = None,
     roles: dict[str, str] | None = None,
-    unreadable: Mapping[str, int] | None = None,
+    unreadable: Mapping[str, Any] | None = None,
 ) -> Checked:
     """``seal_text`` accepts a structured split or ``method[:fraction[:col,col]]``; for
-    ``by_group`` and ``by_time`` with no columns, those of the recommendation. With
+    ``by_group`` and ``by_time`` with no columns, the declared ones, else it is refused. With
     ``allow_unsealed`` and no seal, the checks that read the outcome read every row, each read
     recorded as a ``Look`` (the seal is optional, by the Workspace's purpose). ``header``: whether
     a text file's first row names its columns (None guesses). ``roles``: the role of each column;
@@ -161,13 +160,15 @@ def _checked(
         for o in dict.fromkeys([outcome, *declared_outcomes(record, version.id)])
         if o is not None and o in ingested.frame.columns
     ]
-    prof = profile(ingested, protected, p, roles)
+    day_first = date_orders_of(record, version.id)
+    prof = profile(ingested, protected, p, roles, day_first)
     _append_new(record, prof.columns)
     # one seal per content: the same bytes, the same readable table or the same rows in another
     # order, under any name, source or environment keep the seal first decided for them
     seal = seal_of(record, version, ingested.frame)
     if seal_text is not None:
-        method, fraction, columns = parse_seal(seal_text) if isinstance(seal_text, str) else seal_text
+        spec = parse_seal(seal_text) if isinstance(seal_text, str) else seal_text
+        method, fraction, columns, together = spec
         if not columns and method in ("by_group", "by_time"):
             columns = prof.recommendation.columns if prof.recommendation.method == method else []
         # a categorical outcome: the seal keeps its class shares on both sides, but for a cut by
@@ -175,39 +176,59 @@ def _checked(
         strata = None
         by_order = (method if seal is None else seal.method) in ORDER_CUTS
         if outcome is not None and outcome in ingested.frame.columns and not by_order:
-            _, numeric = _outcome_values(prof.view, ingested.frame, p.ordinal_max_levels)
-            strata = None if numeric else outcome
-        asked = decide(ingested.frame, version, method, fraction, columns, strata)  # type: ignore[arg-type]
+            strata = None if number_outcome(prof.view.typed[outcome]) else outcome
+        asked = decide(ingested.frame, version, method, fraction, columns, strata,
+                       day_first=day_first.get(columns[0]) if columns else None,
+                       together=together)  # type: ignore[arg-type]  # fmt: skip
+        held = split_in_use(record, version.tier1_sha256)
+        if held and (held.method, held.fraction, held.columns, held.together) == (
+            method, fraction, columns, asked.together
+        ):
+            asked = held  # the same rows, whatever outcome its class shares were kept of
         if seal is None:
             seal = asked
             _append_new(record, [seal])
         elif not same_decision(seal, asked):
             # the strategy changes only while nothing has read the outcome on its rows
-            if any(k.seal == seal.id for k in record.items(Look)):  # type: ignore[attr-defined]
+            looked = any(k.seal == seal.id for k in record.items(Look))  # type: ignore[attr-defined]
+            if looked and not same_request(seal, asked):
+                whose = "this content is already sealed"
+                if held and held.id == seal.id:
+                    whose = ("another study of this project already keeps these rows aside; this "
+                             "one uses the same")  # fmt: skip
                 raise SealError(
-                    f"this content is already sealed ({seal.method}, {seal.id}) and the outcome "
-                    "was read on its rows: the seal is kept"
+                    f"{whose} ({seal.method}, {seal.id}) and the outcome was read on its rows: "
+                    "the seal is kept"
                 )
-            seal = Seal(
-                **{**asked.model_dump(exclude={"id"}), "based_on": [*asked.based_on, seal.id]}
-            )
-            _append_new(record, [seal])
+            if not looked:
+                seal = Seal(
+                    **{**asked.model_dump(exclude={"id"}), "based_on": [*asked.based_on, seal.id]}
+                )
+                _append_new(record, [seal])
         if strata is not None and seal.strata is None and seal.method != "none":
-            _append_new(record, [strata_limitation(ingested.frame, seal, strata, version)])
+            _append_new(record, [strata_limitation(seal, strata, version)])
+        unsure = order_limitation(
+            ingested.frame, seal, day_first.get(seal.columns[0]) if seal.columns else None, version
+        )
+        if unsure is not None:
+            _append_new(record, [unsure])
         # another outcome of classes: the seal keeps its class shares only by chance
-        for other in protected[1:]:
+        for other in protected[seal.strata in (None, outcome) :]:
             aside = view_of(ingested, other, p.max_levels)
-            if _outcome_values(aside, ingested.frame, p.ordinal_max_levels)[1]:
+            if number_outcome(aside.typed[other]):
                 continue
             limited = aside_limitation(ingested.frame, seal, other, version)
             if limited is not None:
                 _append_new(record, [limited])
+    looks_before = record.count(Look)
+    gate = SealGate(ingested.frame, seal, record,
+                    allow_unsealed=allow_unsealed, read_already=not protected)  # fmt: skip
+    seal = gate.seal
     if seal is not None:
-        limited = unit_limitation(seal, prof.findings, version, roles, ingested.frame)
+        split = units_split(ingested.frame, seal, unit_columns(prof.findings, roles))
+        limited = unit_limitation(seal, split, version, roles)
         if limited is not None:
             _append_new(record, [limited])
-    looks_before = record.count(Look)
-    gate = SealGate(ingested.frame, seal, record, allow_unsealed=allow_unsealed)
     findings = suite.run(prof, version, gate, positive=positive, p=p)
     _append_new(record, findings)
     # one already declared stands: sealing later does not say it again
@@ -231,18 +252,18 @@ def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
     the Workspace marks them stale, as it does what old thresholds made."""
     record, version = cleaning.record, cleaning.version
     before = [f for f in cleaning.findings() if f.source == "library"]
-    prof = profile(cleaning.ingested, cleaning.protected, cleaning.p, roles_of(record, version.id))
+    prof = profile(
+        cleaning.ingested,
+        cleaning.protected,
+        cleaning.p,
+        roles_of(record, version.id),
+        date_orders_of(record, version.id),
+    )
     _append_new(record, prof.columns)
     gate = SealGate(cleaning.frame, cleaning.seal, record, allow_unsealed=allow_unsealed)
     positive = cleaning.positive_raw()  # the suite reads the table as uploaded
     findings = suite.run(prof, version, gate, positive=positive, p=cleaning.p)
     _append_new(record, findings)
-    if cleaning.seal is not None:
-        limited = unit_limitation(
-            cleaning.seal, prof.findings, version, roles_of(record, version.id), cleaning.frame
-        )
-        if limited is not None:
-            _append_new(record, [limited])
     made = {f.id for f in findings}
     stale = [f.id for f in before if f.id not in made and not made & set(f.based_on)]
     return Rechecked(prof, findings, stale)

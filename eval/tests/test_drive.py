@@ -7,9 +7,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,6 +19,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 import pytest
+from management.workspace.sandbox import REGISTRY, SandboxRegistry, reap_orphans
 
 from logos_eval import drive, plant, score, tables, trace, truth
 
@@ -78,17 +81,26 @@ def platform(mode: str):
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
     script = tables.ROOT / "eval" / "tests" / "platform_server.py"
+    storage = Path(tempfile.mkdtemp(prefix="logos-test-storage-"))
     server = subprocess.Popen(
         [sys.executable, str(script), mode, str(port)], cwd=tables.ROOT / "services/management",
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+        env={**os.environ, "STORAGE_LOCAL_ROOT": str(storage)},
     )  # fmt: skip
     try:
         line = _ready_line(server)
-        assert line, f"the platform did not start within {START} s (a Docker that hangs?)"
+        assert line, (
+            f"the platform stopped while starting, exit code {server.poll()}"
+            if server.poll() is not None
+            else f"the platform did not start within {START} s (a Docker that hangs?)"
+        )
         yield f"http://127.0.0.1:{port}", json.loads(line)
     finally:
         server.kill()
         server.wait(30)
+        # killed in the middle of a run, as a crash would: the next start removes its sandboxes
+        reap_orphans(held=SandboxRegistry(storage / REGISTRY))
+        shutil.rmtree(storage, ignore_errors=True)
 
 
 def _client(url, said):
@@ -122,7 +134,8 @@ def test_a_run_goes_through_the_public_api_and_keeps_every_branch(tmp_path, monk
 
     with platform("blank") as (url, said):
         run = asyncio.run(go(url, said))
-    assert (run["ended"], run["not_read"]) == ("person_stopped", {}), run
+    # its assistant stops with work left and asks nothing: the platform's fault, not a person's
+    assert (run["ended"], run["not_read"]) == ("no_product", {}), run
     checks = run["checks"]
     # the scripted model names every call by one response id, which no provider does; the check
     # of ids is tested on its own in test_trace
@@ -156,7 +169,8 @@ def test_a_design_run_starts_from_the_standard_input_with_no_assistant_in_data(
 
     with platform("blank") as (url, said):
         run = asyncio.run(go(url, said))
-    assert run["ended"] == "person_stopped", run["why"]
+    # its assistant leaves a plan that cannot be submitted and asks nothing: not the person's stop
+    assert run["ended"] == "no_product", run["why"]
     assert set(run["used"]) == {"design"}  # its assistant starts by itself from the input
     assert [w["kind"] for w in run["workspaces"]] == ["data", "design"]
     products = json.loads((invented / "runs" / run["id"] / "products.json").read_text("utf-8"))
@@ -187,36 +201,24 @@ def test_a_question_run_passes_the_data_critique_before_the_data_is_handed_on(
 
 
 @pytest.mark.slow
-def test_findings_that_block_the_data_step_are_decided_by_the_person_then_published(
-    invented, tmp_path
-):
-    """The Data step by rule, on a platform whose critique raises two findings that block
-    publishing: the person decides each through the platform's route, then it publishes. The
-    step alone: the test database has one connection, which a later Workspace would share with
-    the critique still writing."""
-    code = plant.write(plant.make("bank_signal", 1))  # its library finds what to cite
-
-    class Accepts(Scripted):
-        def choose(self, about, shown, offered):
-            if about == "finding":
-                return {"do": "accept", "needs": "I accept it as a limitation."}
-            return super().choose(about, shown, offered)
+def test_the_data_step_by_rule_publishes_with_no_review(invented, tmp_path):
+    code = plant.write(plant.make("bank_signal", 1))
 
     async def go(url, said):
         async with _client(url, said) as client:
             api = drive.Platform(client)
             await api.sign_in()
-            person = Accepts(tmp_path / "asked")
+            person = Scripted(tmp_path / "asked")
             run = drive.Run(api, person, plant.DESK / code, 1, poll_s=0.2)
             run.project = (await api.post("/projects", name="Study of a test"))["id"]
             space = await run.data_by_rule(drive.given_of(code))
             run.handoff = await api.get(f"{space.path}/data/handoff")
+            run.review = await api.get(f"{space.path}/data/critique")
             return run
 
-    with platform("rechecked") as (url, said):
+    with platform("no_model") as (url, said):
         run = asyncio.run(go(url, said))
-    decided = [k for k in run.person.kept if k["question"]["about"] == "finding"]
-    assert len(decided) == 2, run.person.kept
+    assert run.review is None
     assert run.products["data"]["published"]
     # the table is sealed, so its timing questions are withheld: what is known only after the
     # outcome is handed on as forbidden all the same
@@ -235,6 +237,7 @@ def test_a_locked_family_is_run_confirmed_concluded_and_packed(tmp_path):
                             poll_s=0.2)  # fmt: skip
             path = f"/projects/{said['project']}/workspaces/{said['workspace']}"
             source = drive.Space(said["workspace"], "design", path)
+            await run.settle(source)  # as ``until`` does before any handing on
             await run.execution(await run.hand_on(source, "execution", "Run the locked design"))
             lost = await run.leave()
             return run, lost
@@ -248,6 +251,22 @@ def test_a_locked_family_is_run_confirmed_concluded_and_packed(tmp_path):
     assert len(package.json("readings.json")) == 4  # two hypotheses, each on two parts
     kinds = [r["kind"] for r in run.spaces["execution"].records]
     assert kinds.count("execution.seal_opened") == 1
+
+
+def test_an_answer_its_writer_still_holds_is_not_there_yet(tmp_path, monkeypatch):
+    """Run 1221-133207-a559 ended on a PermissionError: Windows had the file open elsewhere."""
+    path, read, tries = tmp_path / "001.json", drive.read_json, []
+    path.write_text("{}", encoding="utf-8")
+
+    def held(which):
+        tries.append(which)
+        if len(tries) == 1:
+            raise PermissionError(13, "Permission denied")
+        return read(which)
+
+    monkeypatch.setattr(drive, "read_json", held)
+    given = drive.Person(tmp_path, patience_s=10)._given(path, drive.time.monotonic())
+    assert asyncio.run(given) == ({}, None) and len(tries) == 2
 
 
 def test_an_answer_without_its_source_is_asked_again(tmp_path):
@@ -313,7 +332,7 @@ def test_a_question_corrected_while_design_works_is_sent_on_again_once():
         async def post(self, path, **body):
             tried.append(path)
             if len(tried) == 1:
-                raise drive.Refused(409, "REVIEW_REQUIRED", "Complete the independent review.")
+                raise drive.Refused(409, "HANDOFF_STALE", "The question changed.")
             told.append((path, body.get("target_workspace_id")))
             return {"id": "link", "version": 1}
 
@@ -348,6 +367,32 @@ def test_a_question_corrected_while_design_works_is_sent_on_again_once():
     assert told == [
         (sent, "d"), (f"{sent}/link/decision", None), (f"{sent}/link/response", None),
     ]  # fmt: skip
+
+
+def test_the_person_may_say_what_is_wrong_in_a_plan_before_it_is_locked():
+    """support2 of 26 December was right because of such a sentence: the day-3 scores."""
+    told, offered = [], []
+
+    class Platform:
+        async def get(self, path):
+            if path.endswith("/designs"):
+                return [] if told else [{"id": "d1"}]
+            return {"id": "d1", "submit_blockers": []}
+
+    run = drive.Run(Platform(), None, None, 1.0, project="p")
+
+    async def say(space, text):
+        told.append(text)
+
+    async def until(space, look, act):
+        _, options = await look()
+        offered.extend(o["do"] for o in options)
+        await act({"do": "say", "text": "Hold the day-3 scores equal too."})
+
+    run.say, run.until = say, until
+    asyncio.run(run.design(drive.Space("d", "design", "/d")))
+    assert told == ["Hold the day-3 scores equal too."]
+    assert offered == ["limit", "state", "submit", "say"]
 
 
 def test_the_person_is_not_given_the_turn_while_another_workspace_works():
@@ -598,7 +643,7 @@ class Critiqued:
     """The platform's Data critique, in the states it is given one read after another."""
 
     def __init__(self, states):
-        self.states, self.posts = list(states), []
+        self.states = list(states)
 
     async def get(self, path, **params):
         if path.endswith("/workspaces"):
@@ -608,29 +653,12 @@ class Critiqued:
     async def records(self, path, last, after):
         return []
 
-    async def post(self, path, **body):
-        self.posts.append(path)
-        return {"state": "running"}
 
-
-def _critique_run(states):
+@pytest.mark.parametrize("states", [[None], ["running", "done"], ["failed"]])
+def test_the_run_waits_for_a_data_critique_only_while_one_runs(states):
     run = drive.Run(Critiqued(states), None, Path("."), 1.0, "project", poll_s=0)
-    space = drive.Space("w", "data", "/projects/project/workspaces/w")
-    return run, space
-
-
-def test_a_failed_data_critique_is_started_again_once_and_then_read():
-    run, space = _critique_run(["running", "failed", "running", "done"])
-    asyncio.run(run.reviewed(space))
-    assert run.platform.posts == [f"{space.path}/data/critique"]
-
-
-def test_a_data_critique_that_fails_twice_ends_the_run_named_never_published():
-    run, space = _critique_run(["failed", "failed"])
-    with pytest.raises(drive.Stopped) as stop:
-        asyncio.run(run.reviewed(space))
-    assert stop.value.how == "critique_failed"
-    assert run.platform.posts == [f"{space.path}/data/critique"]
+    asyncio.run(run.reviewed(drive.Space("w", "data", "/projects/project/workspaces/w")))
+    assert len(run.platform.states) == 1
 
 
 def test_a_case_with_no_seal_is_sealed_as_before():
@@ -910,6 +938,25 @@ def test_a_run_waits_out_a_provider_that_is_down_and_asks_nobody(monkeypatch, tm
     asyncio.run(run.settle(space))
     assert run.said == ["continue", "continue"]
 
+    # the platform goes on by itself at the time it gives, so nothing is said
+    ended("interrupted", "provider_unavailable")
+    at = drive.datetime.now(drive.UTC).isoformat()
+    space.records[-1]["payload"]["resume_at"] = at
+
+    async def resumed(_space):
+        if len(waits) == 1:
+            ended("done")
+
+    waits = []
+
+    async def slept(seconds):
+        waits.append(seconds)
+
+    run._settled = resumed
+    monkeypatch.setattr(drive.asyncio, "sleep", slept)
+    asyncio.run(run.settle(space))
+    assert run.said == ["continue", "continue"] and len(waits) == 1
+
 
 @pytest.mark.parametrize(
     ("initial", "ended"),
@@ -1011,22 +1058,22 @@ def test_a_change_the_critique_proposed_waits_for_the_person_then_is_published()
 
 def test_the_counts_of_a_cleaning_step_are_shown_in_words():
     shown = drive._card({
-        "tool": "data_approve_step", "title": "Apply this change to the data",
-        "preview": {"rows_changed": {"n": 832}, "findings_gone": {"n": 0}, "learns": {"n": 1},
-                    "code_rows": {"x": {"cramers_v": 0.1}}},
+        "tool": "data_decide", "title": "Make these changes to the data",
+        "preview": {"rows_changed": {"n": 832}, "agreeing": "Your file stays as it is.",
+                    "card": {"title": "Make these changes to the data"}},
     })  # fmt: skip
     assert shown["preview"] == {
-        "rows changed": 832, "learned from the data, so it is applied later": 1,
+        "rows changed": 832, "agreeing": "Your file stays as it is.",
     }  # fmt: skip
 
 
 def test_what_the_app_keeps_beside_a_sentence_is_not_shown_to_the_person():
     """Runs 1224 showed counts, blocker codes, hashes and better_meaningful beside its words."""
-    several = drive._card({"tool": "data_approve_step", "preview": {"steps": {
-        "step-1": {"label": "values renamed", "column": "cut", "findings_gone": {"n": 2}},
+    several = drive._card({"tool": "data_decide", "preview": {"steps": {
+        "step-1": {"label": "values renamed", "column": "cut", "rows_changed": {"n": 2}},
     }}})  # fmt: skip
     assert several["preview"] == {"steps": {  # the id stays: it is how one is left out
-        "step-1": {"label": "values renamed", "column": "cut", "problems this solves": 2},
+        "step-1": {"label": "values renamed", "column": "cut", "rows changed": 2},
     }}  # fmt: skip
     shown = drive._shown({"id": "d", "submit_blockers": [
         {"code": "SUBMISSION_NOT_READY", "field": "dry_run", "message": "Rehearse it first."},
@@ -1049,3 +1096,24 @@ def test_a_card_shows_the_words_of_a_request_and_not_its_bookkeeping():
         "title": "Pass the data on", "why": "It is ready.",
         "arguments": {"summary": "12 prices are unsure"},
     }  # fmt: skip
+
+
+def test_the_person_reads_every_reply_since_they_last_wrote_and_each_card_once():
+    """In a trial of 2026-12-27 the averages were in the first of two replies, and the person, who
+    was shown the second alone, gave up."""
+
+    def record(kind, **payload):
+        return {"kind": kind, "payload": payload}
+
+    card = record("researcher.shown", headline="The reviewer disagrees.")
+    space = drive.Space("w", "data", "/w", [
+        record("message.done", role="assistant", text="Video 15260, photos 9383."),
+        record("message.done", role="critic", text="Mine alone."),
+        card,
+        record("message.done", role="assistant", text="Anything else?"),
+    ])  # fmt: skip
+    first = space.read()
+    assert first["assistant_said"] == "Video 15260, photos 9383.\n\nAnything else?"
+    assert len(first["assistant_showed"]) == 1
+    # nothing came since: what they answer to is still there, the card is not shown as new
+    assert space.read() == {"assistant_said": "Anything else?"}

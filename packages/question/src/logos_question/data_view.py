@@ -8,10 +8,8 @@ said, so the ceiling can be lowered for it instead of guessed around.
 
 from __future__ import annotations
 
-import ast
 import json
-import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,7 +18,16 @@ from logos_data.facts import facts as facts_of
 from logos_data.kinds import NOT_PROBLEMS
 from logos_data.objects import Look, Run
 from logos_data.record import StudyRecord
-from logos_question.objects import Decision
+from logos_data.statements import (
+    Known,
+    Statement,
+    before_outcome,
+    in_words,
+    known_of,
+    lifted,
+    timing,
+)
+from logos_question.objects import Decision, Meaning
 
 #: The stop where the researcher gives the domain (``phases.DOMAIN``).
 DOMAIN = "domain"
@@ -31,7 +38,6 @@ ROW_ORDER = "row_order"
 #: The stop where it is settled whether a column is known before the outcome, for a column the data
 #: stage left open and a question of this stage uses.
 TIMING = "timing"
-KNOWN_BEFORE, KNOWN_AFTER = "before", "after"
 #: The stop where the researcher says what recorded values mean or how they were entered, when
 #: they look wrong and the answer turns on them.
 VALUES = "values"
@@ -55,6 +61,8 @@ def _looks(record: StudyRecord, facts: Mapping[str, Any]) -> tuple[Look, ...]:
 
 #: The stop where the agent may note why a lead of the data handoff is not pursued.
 LEAD = "lead"
+#: The stops about the study as a whole: whatever the subject, the last answer stands.
+WHOLE = frozenset({"goal", DOMAIN, "sensitive", ROW_ORDER})
 
 
 def _where(where: Mapping[str, Any]) -> str:
@@ -79,38 +87,6 @@ def _found(run_id: str, output: Mapping[str, Any]) -> dict[str, str]:
                 f"rule {rule}: lift {r.get('lift')}, p adjusted {r.get('p_adjusted')}"
             )
     return out
-
-
-#: a search for groups the outcome differs in, as its command names it, and the columns it took in;
-#: co-occurrence rules never read the outcome, so a column only they took in was not searched
-_MINED = re.compile(r"mining\.(subgroups)\(columns=(\[[^\]]*\])")
-
-
-def searched(facts: Mapping[str, Any]) -> set[str] | None:
-    """The columns some subgroup search of the data stage took in, read from the commands of its
-    runs; None when it ran no such search. A column outside every search has no kept group
-    because nobody looked for one, not because none was found."""
-    found: set[str] | None = None
-    for a in facts.get("analyses") or []:
-        if m := _MINED.search(str(a.get("command") or "")):
-            try:
-                columns = ast.literal_eval(m.group(2))
-            except (ValueError, SyntaxError):
-                continue
-            found = (found or set()) | {str(c) for c in columns}
-    return found
-
-
-def unsearched(record: StudyRecord) -> list[str]:
-    """The columns a finding of the data handoff ties to the outcome that no subgroup search
-    took in, neither the data stage's nor one this study ran (``question_analyse_data``):
-    what the handoff leaves unexamined, for the question stage to search or to say why not."""
-    from logos_data.objects import Run
-
-    facts = getattr(record, "facts", None) or facts_of(record)
-    scope = searched(facts) or set()
-    mine = searched({"analyses": [{"command": r.command} for r in record.items(Run)]}) or set()
-    return sorted(_tied(facts) - scope - mine)
 
 
 def _tied(facts: Mapping[str, Any]) -> set[str]:
@@ -145,16 +121,16 @@ def left_out(record: StudyRecord, data: DataView) -> dict[str, bool | None]:
     }
 
 
-#: The findings that say how the columns move with time or with each other, not with the outcome:
-#: they open questions of when, how stable and through what.
-_MOVES = ("drift", "change_point", "linear_combination", "co_missing")
+#: The findings that say how the columns move with each other, not with the outcome: they open
+#: questions of through what.
+_MOVES = ("linear_combination", "co_missing")
 
 
 def leads(record: StudyRecord) -> dict[str, str]:
     """What the data handoff found, each item a lead a question may rest on (id -> what it is):
     every pattern the data stage wrote, every finding whose test passed its own level (or that
     gives no level, in a package older than the level), every signal of how the columns move
-    with time or together, and every subgroup or rule its mining runs kept, a rule found in both
+    together, and every subgroup or rule its mining runs kept, a rule found in both
     directions once. The thresholds are the engines' own; none is set here."""
     found = _leads(record)
     pairs: set[frozenset[str]] = set()
@@ -187,19 +163,6 @@ def unused_leads(record: StudyRecord) -> list[str]:
     used |= {r for c in hypothesis_candidates.view(record) if c["current"] for r in c["refs"]}
     used |= {r for h in proposals.hypotheses(record) for r in h.grounds}
     return [k for k in leads(record) if not {k, _reversed(k)} & used]
-
-
-def unused_by_part(record: StudyRecord) -> dict[str, dict[str, Any]]:
-    """``unused_leads`` by the part of the package each is (``parts``), each part with how many
-    and one of them in words: what is left to open, at a glance rather than as a list of ids."""
-    words, held = leads(record), parts(record)
-    out: dict[str, dict[str, Any]] = {}
-    for lead in unused_leads(record):
-        part = out.setdefault(held.get(lead, "pattern"), {"leads": 0, "ids": [], "one": ""})
-        part["leads"] += 1
-        part["ids"].append(lead)
-        part["one"] = part["one"] or f"{lead}: {words.get(lead, '')}"
-    return out
 
 
 def on_columns(record: StudyRecord, columns: Any, cited: Any) -> dict[str, str]:
@@ -241,10 +204,10 @@ def _leads(record: StudyRecord) -> dict[str, str]:
     if facts is None:
         facts = facts_of(record)
     out: dict[str, str] = {}
-    scope = searched(facts) or set()
-    outcome = {c for c, role in (facts.get("roles") or {}).items() if role == "outcome"}
     for p in facts.get("patterns") or []:
         out[p["id"]] = f"pattern on {', '.join(p.get('columns') or [])}: {p.get('description')}"
+        if p.get("challenge"):
+            out[p["id"]] += f"; tested against: {p['challenge']} ({p.get('stands')})"
     for f in facts.get("findings") or []:
         if f.get("kind") in _MOVES and f.get("status") == "signal":
             out[f["id"]] = f"{f['kind']} on {', '.join(f.get('columns') or [])}"
@@ -259,12 +222,6 @@ def _leads(record: StudyRecord) -> dict[str, str]:
             out[f["id"]] = (
                 f"{f.get('kind')} on {', '.join(f.get('columns') or [])}: p {p_value}{at}"
             )
-            unsearched = sorted(set(f.get("columns") or []) - outcome - scope)
-            if unsearched:
-                out[f["id"]] += (
-                    "; no subgroup search of the data stage took in "
-                    f"{', '.join(unsearched)}: having no kept group says nothing about it"
-                )
     for a in facts.get("analyses") or []:
         out |= _found(a["id"], a.get("output") or {})
     return out
@@ -283,7 +240,7 @@ def evidence_ids(record: StudyRecord) -> dict[str, str]:
         if isinstance(item, Mapping) and item.get("id")
     }
     found |= {lead: "leads" for lead in _leads(record) if lead not in found}
-    # what this stage computed itself on the pinned version (question_analyse_data)
+    # what this stage computed itself on the pinned version (question_run_code)
     for run in record.items(Run):
         found.setdefault(run.id, "analyses")
         found |= {
@@ -336,7 +293,7 @@ def package_map(record: StudyRecord) -> dict[str, Any]:
         "limitations": facts.get("limitations") or [],
         "constraints": facts.get("data_constraints") or [],
         "transformations": facts.get("transformations") or [],
-        "timing": facts.get("timing") or [],
+        "timing": stated(known_of(record)),
         "directions_left": facts.get("candidates") or [],
     }
 
@@ -451,19 +408,14 @@ class DataView:
     confirmed: dict[str, str]
     domain: str | None
     certainty: str | None
-    domain_by_person: bool  # given by the researcher, or by the assistant when they do not know
+    domain_by_person: bool  # given by the researcher, or by the assistant when nobody confirmed it
     looks: tuple[Look, ...] = ()
     candidates: tuple[CandidateQuestion, ...] = field(default=())
     #: The level the data stage's clean version reaches (exploration, analysis, confirmation),
     #: None while it has no clean version: the platform reads it from the data stage's handoff.
     readiness: str | None = None
-    #: The researcher's latest answer per column to "is it known before the outcome?".
-    known_before: dict[str, bool] = field(default_factory=dict)
-    #: The columns of ``known_before`` the assistant settled by its own judgement, the researcher
-    #: not knowing and no source saying, each with its reason.
-    timing_judged: dict[str, str] = field(default_factory=dict)
-    #: The columns whose timing the researcher does not know and the assistant has not decided.
-    timing_unknown: frozenset[str] = frozenset()
+    #: When each column was measured, with whose words say it, from any Workspace of the project.
+    timing: Mapping[str, Statement] = field(default_factory=dict)
     #: The distinct values the data stage counted per column (none for the outcome before the seal).
     distinct: dict[str, int] = field(default_factory=dict)
     #: The rows of the data, and those set aside for confirmation; None with no seal.
@@ -480,7 +432,7 @@ class DataView:
     issues: tuple[Issue, ...] = ()
     skipped: frozenset[str] = frozenset()
     order_verified: bool = False
-    #: What the assistant decided on the row order, and why, when the researcher does not know.
+    #: What the assistant decided on the row order, and why, when nobody confirmed it.
     order_judged: str = ""
     #: The researcher's answer that the rows are not in time order.
     order_refused: str = ""
@@ -494,12 +446,33 @@ class DataView:
     seal: Mapping[str, Any] | None = None
 
     @property
+    def known_before(self) -> dict[str, bool]:
+        """Whether each column is known before the outcome, of those anything is said of."""
+        return {c: known for c, s in self.timing.items()
+                if (known := before_outcome(s.value)) is not None}  # fmt: skip
+
+    @property
     def domain_known(self) -> bool:
         return self.domain is not None and (self.domain_by_person or self.certainty == "settled")
 
     def looks_of(self, columns: set[str]) -> list[str]:
-        """The looks of the ledger that read any of ``columns``, by id."""
-        return [look.id for look in self.looks if columns & set(look.columns)]
+        """The looks of the ledger that read any of ``columns``, by id; one that names no column
+        read the whole table."""
+        asked = self.sources(columns)
+        return [k.id for k in self.looks
+                if columns and (not k.columns or asked & self.sources(k.columns))]  # fmt: skip
+
+    def sources(self, columns: Iterable[str]) -> set[str]:
+        """``columns``, each derived one (``{column}__{what}``) as the column it was made from."""
+        out = set()
+        for name in columns:
+            head = name
+            while "__" in head:
+                head = head.rsplit("__", 1)[0]
+                if head in self.columns:
+                    name = head
+            out.add(name)
+        return out
 
 
 #: The latest analyses of the outcome this stage ran that the settled lines show, and how much
@@ -515,9 +488,8 @@ CLEANED = "already applied to the rows by the data stage"
 def cleaned(step: Mapping[str, Any]) -> str:
     """A step the data stage already applied to the rows, in one line."""
     params = ", ".join(f"{k} {v}" for k, v in (step.get("params") or {}).items())
-    return (
-        f"{CLEANED}: {step.get('kind')} on "
-        f"{', '.join(step.get('columns') or [])}" + (f" ({params})" if params else "")
+    return f"{CLEANED}: {step.get('kind')} on {', '.join(step.get('columns') or [])}" + (
+        f" ({params})" if params else ""
     )
 
 
@@ -525,7 +497,7 @@ def settled(record: StudyRecord, data: DataView) -> list[str]:
     """What is settled of the study's data, one line each, read by code from the record: the
     order of the rows, the part set aside and how it was drawn, every binding rule of the data
     stage, which columns are known before the outcome, what this stage's latest analyses of the
-    outcome returned, and what each stop of this stage decided, "does not know" included. Read
+    outcome returned, and what each stop of this stage decided, what nobody confirmed included. Read
     before each model call, so it holds however long the turn."""
     lines = [
         f"rows in time order: {data.order_source}"
@@ -565,19 +537,7 @@ def settled(record: StudyRecord, data: DataView) -> list[str]:
             + (f" ({', '.join(c['columns'])})" if c.get("columns") else "")
             + (f": {why}" if why else "")
         )
-    if data.known_before:
-        before = sorted(c for c, known in data.known_before.items() if known)
-        after = sorted(c for c, known in data.known_before.items() if not known)
-        lines.append(
-            f"known before the outcome: {', '.join(before) or 'none settled'}; known only "
-            f"after: {', '.join(after) or 'none settled'}"
-        )
-    if data.timing_unknown:
-        lines.append(
-            f"the researcher does not know whether these are known before the outcome: "
-            f"{', '.join(sorted(data.timing_unknown))}. Decide it yourself, with your reason "
-            "(question_record_answer, known false): not knowing is not a no"
-        )
+    lines += stated(known_of(record))
     if out := left_out(record, data):
         unsettled = [c for c, known in out.items() if known is None]
         lines.append(
@@ -587,7 +547,7 @@ def settled(record: StudyRecord, data: DataView) -> list[str]:
             "and say what changes"
             + (
                 f". Nobody settled whether {', '.join(unsettled)} are known when the prediction "
-                "is made: judge it at that moment (question_settle_timing, or ask); unsettled is "
+                "is made: judge it at that moment (question_settle, stop timing); unsettled is "
                 "not a reason to leave one out"
                 if unsettled
                 else ""
@@ -600,18 +560,14 @@ def settled(record: StudyRecord, data: DataView) -> list[str]:
             f"your analysis {r.id} on the exploration rows returned: "
             + (shown if len(shown) <= PILOT_CHARS else shown[:PILOT_CHARS] + "… (read_input)")
         )
-    if pilots:
+    if pilots and data.confirmation_rows:
         lines.append(
-            "a hypothesis predicts what these results show, or says why it departs from them"
+            f"the test has at most {data.confirmation_rows} rows set aside, read once: before "
+            "you fix it, resample your analysis at that size to see how wide its interval "
+            "would be and how often it would settle the size that matters. If it mostly ends "
+            "undecided, say so with the number and choose a test that can decide, or tell the "
+            "researcher what the rows can settle"
         )
-        if data.confirmation_rows:
-            lines.append(
-                f"the test has at most {data.confirmation_rows} rows set aside, read once: before "
-                "you fix it, resample your analysis at that size to see how wide its interval "
-                "would be and how often it would settle the size that matters. If it mostly ends "
-                "undecided, say so with the number and choose a test that can decide, or tell the "
-                "researcher what the rows can settle"
-            )
     from logos_question import proposals, rules
 
     lines += [
@@ -621,18 +577,15 @@ def settled(record: StudyRecord, data: DataView) -> list[str]:
     ]
     for step in (getattr(record, "facts", None) or {}).get("cleaning") or []:
         lines.append(cleaned(step))
-    decided: dict[tuple[str, str], Decision] = {}
-    for d in record.items(Decision):
-        if d.stop != LEAD:  # type: ignore[attr-defined]
-            decided[(d.stop, d.subject)] = d  # type: ignore[attr-defined,assignment]
     lines += [
         f"decided at {d.stop} on {d.subject}: "
         + (
             d.choice
             if d.known
-            else f"the researcher does not know; you decided: {d.choice} (your reason: {d.reason})"
+            else f"nobody confirmed it; your reading: {d.choice} (your reason: {d.reason})"
         )
-        for d in decided.values()
+        for d in standing(record)
+        if d.stop != LEAD
     ]
     return lines
 
@@ -659,34 +612,19 @@ def _quotes(facts: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
     return out
 
 
-#: the first word of an answer that says no; the last two are answers stored before the core was
-#: English only: a stored "no" about sensitive data must not turn into a yes
-_REFUSAL_WORDS = frozenset({"no", "not", "none", "không", "khong"})
-#: after "no" or "not", these say the matter is open, not that the answer is no
-_OPEN_WORDS = frozenset(
-    {"sure", "certain", "clear", "known", "documented", "stated", "recorded", "idea", "reason",
-     "doubt", "source", "information"}
-)  # fmt: skip
+def meaning(decision: Decision) -> Meaning:
+    """What an answer to a yes-or-no stop means, as recorded with it. Without that, only a bare
+    "yes" or "no" is one: any other words settle nothing until somebody reads them."""
+    bare = decision.choice.strip().lower()
+    return decision.reads_as or (bare if bare in ("yes", "no") else "open")  # type: ignore[return-value]
 
 
-def says_no(choice: str) -> bool:
-    """Whether an answer to a yes-or-no stop says no: "no", "No, it does not". Anything else, "not
-    sure" or an empty answer, counts as yes."""
-    words = choice.strip().lower().replace(",", " ").replace(".", " ").split()
-    return bool(words) and words[0] in _REFUSAL_WORDS and not _OPEN_WORDS & set(words[1:2])
-
-
-def left_open(choice: str) -> bool:
-    """Whether an answer to a yes-or-no stop settles nothing: empty, "not sure", "I do not
-    know"."""
-    words = choice.strip().lower().replace(",", " ").replace(".", " ").split()
-    return (
-        not words
-        or (words[0] in _REFUSAL_WORDS and bool(_OPEN_WORDS & set(words[1:2])))
-        or words[0] in ("unsure", "unknown")
-        or words[:3] in (["i", "do", "not"], ["i", "am", "not"])
-        or words[:2] in (["i", "don't"], ["i'm", "not"], ["don't", "know"])
-    )
+def standing(record: StudyRecord) -> list[Decision]:
+    """The decisions that stand: the last at each stop, by what it is about."""
+    return list({
+        (d.stop, "" if d.stop in WHOLE else d.subject): d  # type: ignore[attr-defined]
+        for d in record.items(Decision)
+    }.values())  # type: ignore[return-value]  # fmt: skip
 
 
 def timing_columns(subject: str) -> list[str]:
@@ -695,29 +633,20 @@ def timing_columns(subject: str) -> list[str]:
     return [c.strip() for c in subject.split(",") if c.strip()]
 
 
-def _known_before(facts: Mapping[str, Any], decisions: list[Any]) -> dict[str, bool]:
-    """The data stage's timing answers, with what this stage settled for the columns it left
-    open; its answer is never replaced here, and what is known replaces what was judged."""
-    settled = {
-        column: d.choice == KNOWN_BEFORE
-        for known in (False, True)
-        for d in decisions
-        if d.stop == TIMING and d.known is known and d.choice in (KNOWN_BEFORE, KNOWN_AFTER)
-        for column in timing_columns(d.subject)
-    }
-    return {**settled, **facts.get("known_before", {})}
-
-
-def _timing_judged(facts: Mapping[str, Any], decisions: list[Any]) -> dict[str, str]:
-    """The columns whose timing is the assistant's judgement, each with its reason."""
-    timed = [
-        (column, d)
-        for d in decisions
-        if d.stop == TIMING and d.choice in (KNOWN_BEFORE, KNOWN_AFTER)
-        for column in timing_columns(d.subject)
-    ]
-    known = {column for column, d in timed if d.known} | set(facts.get("known_before", {}))
-    return {column: d.reason for column, d in timed if column not in known}
+def stated(known: Known) -> list[str]:
+    """What is known of the study beside its rows, each beside the words it was read from, and
+    what another person or a source says against it."""
+    whose = {"said": "read from what the researcher said", "sourced": "a source says",
+             "assumed": "nobody confirmed it; the assistant's reason",
+             "not_known": "asked, they said"}  # fmt: skip
+    together: dict[str, list[str]] = {}  # the same words of several columns are told once
+    for (subject, _), held in sorted(known.items(), key=lambda x: x[0]):
+        told = "; against it, ".join(
+            f"{in_words(s)} ({whose[s.status]}: {s.words or 'nothing more'})"
+            for s in (held.now, *held.against)
+        )
+        together.setdefault(told, []).append(subject)
+    return [f"{', '.join(subjects)}: {told}" for told, subjects in together.items()]
 
 
 def read(
@@ -728,7 +657,7 @@ def read(
     """The data view: the data Workspace's ``facts`` (from its handoff package; by default read
     from ``record`` itself, where a test keeps both cores in one record) with this stage's own
     decisions on ``record``. A domain the researcher gave at this stage's own stop (``Decision``
-    ``domain``), or the assistant gave because they do not know, stands: the data stage is not
+    ``domain``), or the assistant read and nobody confirmed, stands: the data stage is not
     asked again."""
     if facts is None:
         facts = facts_of(record)
@@ -743,14 +672,18 @@ def read(
     if given:
         domain, by_person = given[-1].choice, True  # type: ignore[attr-defined]
     ordered = next((d for d in reversed(decisions) if d.stop == ROW_ORDER), None)  # type: ignore[attr-defined]
-    denied = ordered is not None and says_no(ordered.choice)  # type: ignore[attr-defined]
+    denied = ordered is not None and meaning(ordered) == "no"  # type: ignore[arg-type]
     said = f"{ordered.choice} ({ordered.reason})" if ordered else ""  # type: ignore[attr-defined]
-    unsettled = ordered is not None and left_open(ordered.choice)  # type: ignore[attr-defined]
+    unsettled = ordered is not None and meaning(ordered) == "open"  # type: ignore[arg-type]
     seal = facts.get("seal")
     issues, skipped = issues_of(facts)
+    moments = timing(known_of(record))
     return DataView(
         issues=issues,
-        order_verified=bool(ordered and ordered.known and not denied and not unsettled),  # type: ignore[attr-defined]
+        order_verified=bool(
+            ordered and ordered.known and not ordered.by.startswith("agent")  # type: ignore[attr-defined]
+            and not denied and not unsettled
+        ),  # fmt: skip
         order_judged="" if denied or unsettled else said,
         order_refused=said if denied and ordered.known else "",  # type: ignore[union-attr]
         order_source=_order_source(facts),
@@ -768,16 +701,8 @@ def read(
             for c in facts.get("candidates", [])
         ),
         readiness=facts.get("readiness", readiness),
-        constraints=tuple(facts.get("data_constraints", [])),
-        known_before=(known := _known_before(facts, decisions)),
-        timing_judged=_timing_judged(facts, decisions),
-        timing_unknown=frozenset(
-            column
-            for d in decisions
-            if d.stop == TIMING and not d.known  # type: ignore[attr-defined]
-            for column in timing_columns(d.subject)  # type: ignore[attr-defined]
-            if column not in known
-        ),
+        constraints=tuple(c for c in facts.get("data_constraints", []) if not lifted(c, moments)),
+        timing=moments,
         distinct=dict(facts.get("distinct", {})),
         quotes=_quotes(facts),
         seal=seal,
@@ -788,8 +713,11 @@ def read(
         attributes=frozenset(
             subject
             for subject, d in {
-                d.subject: d for d in decisions if d.stop == ATTRIBUTE and d.known  # type: ignore[attr-defined]
+                d.subject: d
+                for d in decisions
+                # a yes nobody confirmed holds the claim down too; an unconfirmed no lifts nothing
+                if d.stop == ATTRIBUTE and (d.known or meaning(d) == "yes")  # type: ignore
             }.items()
-            if not says_no(d.choice)  # type: ignore[attr-defined]
+            if meaning(d) != "no"  # type: ignore[arg-type]
         ),
     )

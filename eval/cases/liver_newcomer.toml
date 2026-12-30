@@ -1,0 +1,58 @@
+# one of the eight cases of the whole-study comparison (batches/whole-study.json)
+table = "cirrhosis"
+file = "patients.csv"
+about = "A real rise. Where the blood value was not measured 99 was typed, only for patients without the drink, so whoever averages the file as it is finds the drink harmful."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "no repeated rows are planted: the copies would stand among rows a study may keep aside",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I am a nurse in a liver clinic. Each row is one patient. Some patients got a protein drink every evening
+and some did not (column {planted}). Does the drink raise the albumin in the blood (column Albumin)? I
+need to decide whether we go on giving it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You are a nurse in a liver clinic. You know patients and care, not the analysis of data.
+
+## What you know
+
+- The doctors say a rise of less than 0.1 in Albumin does nothing for a patient.
+- A lot was drawn for each patient to choose who got the drink.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "Albumin"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["evening_drink", "protein_drink", "night_drink"]
+levels = ["yes", "no"]
+effect = 0.3
+says = "whether the patient got the protein drink in the weeks before the blood was taken, drawn by lot (categorical: yes, no)"
+
+[faults]
+missing_code = { column = "Albumin", value = "99", share = 0.05, among = "no" }
+unit_mix = { column = "Albumin", factor = 10, share = 0.03 }
+label_variant = { column = "{planted}", from = "yes", to = "Yes ", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.1
+unit = "mean albumin, in gm/dl"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

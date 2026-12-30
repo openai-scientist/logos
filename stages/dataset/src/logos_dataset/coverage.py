@@ -19,7 +19,6 @@ from typing import Any, Literal
 from logos_data.kinds import NOT_PROBLEMS
 from logos_data.objects import Coverage, Finding, Limitation, PurposeView, Seal
 from logos_dataset.findings import CHECKS, NEEDS, ON_REQUEST, SKIPPED, no_role
-from logos_dataset.profile import SEVERAL_UNITS
 from logos_dataset.seal import UNITS_SPLIT
 
 State = Literal["checked", "not_applicable", "unchecked"]
@@ -33,17 +32,15 @@ CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
         "Repeated identifiers",
         ("key_candidates", "unit_candidates", "repeated_configuration"),
     ),
-    "outliers": ("Outliers", ("extreme_values", "mcd", "isolation_forest")),
     "unit_errors": ("Unit errors", ("unit_scale",)),
     "label_errors": ("Label errors", ("label_issues",)),
     "careless_responding": ("Careless survey responding", ("careless",)),
     "leakage": ("Leakage", ("leakage",)),
-    "temporal_drift": ("Drift over time", ("drift", "change_points")),
     "sorted_by_outcome": ("File sorted by the outcome", ("sorted_by_outcome",)),
     "inconsistency": ("Contradictions between columns", ("cross_rules",)),
     "mixed_types": ("Mixed types in one column", ("mixed_types", "intake_cells")),
-    "structured_text": ("Structured text", ("structured_text",)),
-    "rounding": ("Heaping on round numbers, floors and ceilings", ("rounding", "floor_ceiling")),
+    "structured_text": ("Numbers and dates readable two ways", ("structured_text",)),
+    "rounding": ("Floors and ceilings", ("floor_ceiling",)),
     "zero_inflation": ("Zeros that carry meaning", ("zero_inflation",)),
     "sparse_levels": ("Rare levels", ("sparse_levels", "rare_event")),
     "label_variants": ("One label written several ways", ("label_variants",)),
@@ -57,16 +54,13 @@ CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 #: Reasons of a whole-check skip that say the table holds nothing for the check to read: among
-#: them a role the check needs that no column holds (``findings.NEEDS``), and rows of several
-#: units, along whose order no drift is read.
+#: them a role the check needs that no column holds (``findings.NEEDS``).
 NOT_APPLICABLE_REASONS = (
     "no_outcome",
     "numeric_outcome",
     "no_item_block",
     "too_few_columns",
     "too_few_rows",
-    "no_noise",
-    SEVERAL_UNITS,
     *sorted({no_role(check) for check in NEEDS}),
 )
 

@@ -10,13 +10,18 @@ import hashlib
 import json
 import tempfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from string import ascii_letters, digits
 from typing import Any
 from uuid import UUID
 
-from logos_data.facts import facts as data_facts
+from logos_agent.disclosure import FURTHEST
+from logos_data import statements
+from logos_data.harmonise import numbers_of
+from logos_data.kinds import DOUBT
+from logos_data.masks import dates_of
 from logos_data.objects import (
     CleanVersion,
     Column,
@@ -25,6 +30,7 @@ from logos_data.objects import (
     DatasetVersion,
     Document,
     Finding,
+    Limitation,
     Look,
     Multiverse,
     ParamsChange,
@@ -35,17 +41,22 @@ from logos_data.objects import (
     Verification,
 )
 from logos_data.params import INTEGRITY, Params, ParamsRefused, change_params, params_of
+from logos_data.reads import lineage
 from logos_dataset import charts, structured_text, worklist
 from logos_dataset import eda as eda_core
 from logos_dataset import handoff as handoff_core
 from logos_dataset import phases as data_phases
-from logos_dataset.cleaning import Cleaning, CleaningError
-from logos_dataset.context import UNKNOWN, context_of, correct_context, settle_context
+from logos_dataset.cleaning import OUTCOME_FREE, Cleaning, CleaningError
+from logos_dataset.context import (
+    UNKNOWN,
+    add_range_check,
+    context_of,
+    correct_context,
+    settle_context,
+)
 from logos_dataset.coverage import CATALOGUE
-from logos_dataset.decisions import drifting
 from logos_dataset.decisions import settle_metric as decide_metric
 from logos_dataset.dictionary import (
-    SEAL_MIXES_PERIODS,
     add_document,
     add_extract,
     confirm_role,
@@ -63,19 +74,25 @@ from logos_dataset.dictionary import (
     search_document,
 )
 from logos_dataset.explore import Exploration, ExploreRefused, shown
+from logos_dataset.facts import FACTS
+from logos_dataset.intake import numbers_as_text
 from logos_dataset.layers import frame_sha256, ingest
 from logos_dataset.multiverse import multiverse as run_multiverse
 from logos_dataset.numbers import unknown
 from logos_dataset.profile import Profile, profile
-from logos_dataset.seal import UNSEALED, SealGate, seed_of
-from logos_dataset.steps import StepRefused
+from logos_dataset.rebuild import recipe_sha256
+from logos_dataset.seal import UNSEALED, SealGate, seed_of, split_in_use
+from logos_dataset.steps import CODE, StepRefused, apply_recipe
 from logos_dataset.study import SealSpec, check, recheck
+from logos_dataset.suite import number_outcome
 from logos_dataset.verify import verify as verify_version
+from pandas.api.types import is_bool_dtype, is_numeric_dtype
 from sqlalchemy import select
 
+from management.datasets.holdings import SOURCE_PREFIX
 from management.workspace import objects, plain
 from management.workspace.data import shapes, store
-from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord
+from management.workspace.data.store import WorkspaceRecord, shown_facts
 from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, core_id, study_writes
@@ -154,6 +171,111 @@ def _as_published(work: Cleaning) -> Cleaning:
     )
 
 
+def columns_read(record: WorkspaceRecord, hidden: Iterable[str]) -> list[str]:
+    """The columns of the data behind a run that was given none of ``hidden``."""
+    return [str(c) for c in cleaning(record).frame.columns if str(c) not in hidden]
+
+
+def concealed(record: WorkspaceRecord, recipe: list[Any] | None = None) -> frozenset[str]:
+    """The columns no model is sent a value of, in the table as it was read and after ``recipe``
+    (the approved steps by default): those of ``Personal.withheld``, and each one a step made from
+    their values that no person cleared. What a step reads is not declared for every kind (code
+    reads what it likes), so the steps run again with the personal values exchanged: a column that
+    comes out different holds something of them, and with no row left to compare every column the
+    steps made or changed does."""
+    personal = record.personal
+    if not personal.withheld or not (record.steps if recipe is None else recipe):
+        return personal.withheld
+    work, hidden = cleaning(record), personal.withheld
+    recipe = work.recipe() if recipe is None else recipe
+    frame, protected = work.frame, work.protected
+    mine = [c for c in frame.columns if str(c) in hidden]
+    if not mine or not recipe:
+        return hidden
+
+    def made() -> frozenset[str]:
+        clean = apply_recipe(frame, recipe, protected)
+        same = frame  # a step may refuse a value the column does not have: nothing is compared
+        with contextlib.suppress(Exception):
+            other = frame.assign(**{c: _exchanged(frame[c]) for c in mine})
+            same = apply_recipe(other, recipe, protected)
+        if not len(rows := clean.index.intersection(same.index)):
+            same, rows = frame, clean.index
+        return hidden | {
+            str(c)
+            for c in clean.columns
+            if str(c) not in personal.cleared
+            and (c not in same.columns or not clean.loc[rows, c].equals(same.loc[rows, c]))
+        }
+
+    key = (work.version.tier1_sha256, recipe_sha256(recipe), tuple(sorted(protected)), personal)
+    return FACTS.of("concealed", key, made)
+
+
+#: each letter and digit as the next one: a text keeps its shape, so a step still reads it
+_NEXT = str.maketrans(ascii_letters + digits, ascii_letters[1:] + "a" + digits[1:] + "0")
+
+
+def _exchanged(cells: Any) -> Any:
+    """The cells with each distinct value made one the column does not have: equal cells stay equal,
+    so a step that groups by them does as it did. Refused where no such value can be written."""
+    values = list(cells.dropna().unique())
+    others = [*values[1:], *values[:1]]
+    if is_bool_dtype(cells):
+        others = [not v for v in values]
+    elif is_numeric_dtype(cells) and values:
+        past = 2 * (max(values) - min(values)) + abs(max(values)) + 1
+        others = [v + past for v in others]
+    else:
+        others = [str(v).translate(_NEXT) for v in others]
+        for _ in range(len(digits)):  # as far as it takes to meet none of the column's own
+            if set(values).isdisjoint(others):
+                break
+            others = [v.translate(_NEXT) for v in others]
+        else:
+            raise ValueError("these cells have no letter or digit to exchange")
+    return cells.map(dict(zip(values, others, strict=True))).astype(cells.dtype)
+
+
+#: how a withheld column comes to be shown, for whoever a tool turns away from one
+CLEARED = (
+    "A person clears one that holds none in the dataset's personal-columns setting, where names "
+    "nobody has read are settled too"
+)
+
+
+def by_an_assistant(
+    record: WorkspaceRecord, kind: str, columns: list[str], propose: Callable[[], dict[str, Any]]
+) -> dict[str, Any]:
+    """The step an assistant proposes. One that has to be written from the cells of a withheld
+    column (a mapping, a structure, code that makes a column of them) is a person's: its
+    parameters, names and refusals would hold those cells. Any other goes on."""
+    hidden, made = concealed(record), None
+    reads = hidden.intersection(columns) if kind in ("map_values", "structure") else frozenset()
+    if not reads:
+        made = propose()
+        if kind == CODE:
+            step = {k: made[k] for k in ("kind", "step_class", "columns", "params")}
+            recipe = [*cleaning(record).recipe(), {"step": core_id(made["id"]), **step}]
+            reads = concealed(record, recipe) - hidden
+    if made is None or reads:
+        raise CleaningError(
+            f"a {kind} step written from the cells of a column kept from every model is the "
+            f"researcher's to add to the recipe: leave that column out of it. {CLEARED}"
+        )
+    return made
+
+
+def read_from(record: WorkspaceRecord, version_id: str, outcome: str | None, name: str) -> None:
+    """From the next revision on, an opened Workspace reads ``version_id``, taken in now. The
+    steps made for the version before were made for its table: they stay with it."""
+    record.opened_from = version_id
+    record.outcome = outcome
+    record.parent_table = None
+    record.steps = []
+    record.change = f"reads {name}, taken in now; the steps made before stay with the table before"
+
+
 def _revising(record: WorkspaceRecord) -> Cleaning:
     """The cleaning a change of the steps runs on: the table of the version the Workspace was
     opened from (its layer 1 kept in the core record the first time, with no check run)."""
@@ -175,6 +297,19 @@ def _revised(record: WorkspaceRecord, work: Cleaning, change: str) -> None:
     record.change = change
 
 
+def as_proposed(seal: Seal) -> dict[str, Any]:
+    """The split another study of the project keeps of this table, as it is proposed."""
+    return {
+        "method": seal.method,
+        "fraction": seal.fraction,
+        "columns": seal.columns,
+        **({"together": True} if seal.together else {}),
+        "reason": "Another study of this project already keeps these rows aside: with the same "
+        "split and the same outcome, they stay unseen until the first final check, which opens "
+        "them for both.",
+    }
+
+
 def _check(
     record: WorkspaceRecord,
     data: bytes,
@@ -186,7 +321,7 @@ def _check(
     seal_text: str | SealSpec | None,
     allow_unsealed: bool = False,
     dataset_name: str | None = None,
-    unreadable: dict[str, int] | None = None,
+    unreadable: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     had_prior_version = any(True for _ in record.items(DatasetVersion))
     with tempfile.TemporaryDirectory() as folder:
@@ -207,6 +342,7 @@ def _check(
         )
     version = latest(record)
     rec = checked.profile.recommendation
+    held = split_in_use(record, version.tier1_sha256)
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
     by_check = dict(Counter(f.check for f in found).most_common())
     affected_columns = len({col for f in found for col in f.columns})
@@ -223,7 +359,9 @@ def _check(
         "affected_columns": affected_columns,
         "by_check": by_check,
         "looks": checked.looks,
-        "recommendation": {
+        "recommendation": as_proposed(held)
+        if held is not None
+        else {
             "method": rec.method,
             "fraction": rec.fraction,
             "columns": rec.columns,
@@ -244,7 +382,7 @@ def run_checks(
     allow_unsealed: bool = False,
     split: SealSpec | None = None,
     dataset_name: str | None = None,
-    unreadable: dict[str, int] | None = None,
+    unreadable: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Layers 0 and 1, the profile and the suite of a platform dataset version. With
     ``allow_unsealed`` (a Workspace opened with a purpose) and no seal, the checks that read the
@@ -307,7 +445,11 @@ def _prepare_seal(record: WorkspaceRecord) -> Cleaning:
 
 
 def seal(
-    record: WorkspaceRecord, method: str, fraction: float | None, columns: list[str]
+    record: WorkspaceRecord,
+    method: str,
+    fraction: float | None,
+    columns: list[str],
+    together: bool = False,
 ) -> dict[str, Any]:
     """Seal the latest data version and run the suite again, its outcome checks now on the
     exploration rows."""
@@ -319,11 +461,13 @@ def seal(
             outcome = c.columns[0]  # type: ignore[attr-defined]
     text = method
     if fraction is None and method != "none":
-        fraction = params_of(record).seal_fraction
+        held = split_in_use(record, work.version.tier1_sha256)
+        same = held is not None and (held.method, held.columns) == (method, columns)
+        fraction = held.fraction if same else params_of(record).seal_fraction
     if fraction is not None or columns:
         text += f":{'' if fraction is None else fraction}"
     if columns:
-        text += ":" + ",".join(columns)
+        text += ":" + ",".join(columns) + (":together" if together else "")
     made = _check(
         record,
         record.raw(version.raw_sha256),
@@ -419,20 +563,29 @@ def preview_rows(record: WorkspaceRecord) -> tuple[UUID, list[str], list[list[st
     return version_id, columns, rows, len(rows) < len(visible)
 
 
-def columns_view(record: WorkspaceRecord, levels: int, rows: int) -> dict[str, Any]:
-    """Every column of the data version as the model may see it: its profile (storage type,
-    suggested and confirmed role, distinct, missing, value labels, declared missing), its meaning
-    if one is written, and from the table its ``levels`` most common values with their counts and,
-    for numbers, its quantiles with min and max; then ``rows`` rows of the table. A declared
-    outcome shows its name and meaning only: its values are read through the seal's gate."""
+def columns_view(
+    record: WorkspaceRecord, levels: int, rows: int, only: list[str] | None = None
+) -> dict[str, Any]:
+    """Every column of the data version, or those of ``only``, as the model may see it: its profile
+    (storage type, suggested and confirmed role, distinct, missing, value labels, declared
+    missing), its meaning if one is written, and from the table its ``levels`` most common values
+    with their counts and, for numbers, how they lie (``_numbers``); then ``rows`` rows of the
+    table. A declared outcome shows its name, its meaning and the words among its numbers
+    (``_words_among_numbers``), those of the development rows once some are sealed: its values are
+    read through the seal's gate. A column of personal data shows its name, its counts and its
+    meaning; one nobody has spoken of, how far its furthest value lies too."""
     work = cleaning(record)
     frame, hidden = work.frame, set(work.protected)
+    if unknown := [c for c in only or [] if c not in frame.columns]:
+        raise CleaningError(f"no column {', '.join(unknown)}: leave only out to list them all")
+    names = list(dict.fromkeys(str(c) for c in only or frame.columns))
+    personal = record.personal.withheld
     meant = {m.column: m for m in meanings(work)}
     stored: dict[str, Column] = {}
     for item in record.items(Column):  # the newest profile of each name
         stored[item.name] = item  # type: ignore[attr-defined]
     columns: list[dict[str, Any]] = []
-    for name in (str(c) for c in frame.columns):
+    for name in names:
         profile = stored.get(name)
         item: dict[str, Any] = {"name": name}
         if profile is not None:
@@ -442,20 +595,32 @@ def columns_view(record: WorkspaceRecord, levels: int, rows: int) -> dict[str, A
                 role_confirmed=profile.role_confirmed,
                 distinct=profile.distinct,
                 missing=profile.missing,
-                value_labels=profile.value_labels,
-                declared_missing=profile.declared_missing,
             )
+            if name not in personal:
+                item.update(
+                    value_labels=profile.value_labels, declared_missing=profile.declared_missing
+                )
         meaning = meant.get(name)
         item["meaning"] = None if meaning is None else {
             "meaning": meaning.meaning, "unit": meaning.unit, "role": meaning.role,
             "sourced": meaning.sourced, "confirmed": meaning.confirmed_by is not None,
         }  # fmt: skip
-        if name in hidden:
+        if name in personal:
+            if name in record.personal.hidden:
+                item["personal"] = True
+            elif name not in hidden and (far := furthest(_values(frame[name], 0))) is not None:
+                item[FURTHEST] = {"max": far}  # that a value is far is no value
+        elif name in hidden:
             item["outcome"] = True
+            item |= _words_among_numbers(work.exploration(frame)[name], levels)
         else:
             item.update(_values(frame[name], levels))
+            if profile is not None and profile.role_suggested == "datetime":
+                if (times := dates_of(frame[name]).dropna()).size:
+                    item |= {"earliest": str(times.min()), "latest": str(times.max())}
         columns.append(item)
-    shown = frame.drop(columns=list(hidden)).head(max(0, rows))
+    shown = frame[[c for c in names if c not in hidden and c not in personal]]
+    shown = shown.head(max(0, rows)) if len(shown.columns) else shown.head(0)
     return {
         "n_rows": len(frame),
         "columns": columns,
@@ -464,7 +629,7 @@ def columns_view(record: WorkspaceRecord, levels: int, rows: int) -> dict[str, A
 
 
 def _values(series: Any, levels: int) -> dict[str, Any]:
-    """The most common values of a column with their counts, and its quantiles for numbers."""
+    """The most common values of a column with their counts, and how its numbers lie."""
     import pandas as pd
 
     counts = series.value_counts(dropna=True)
@@ -480,14 +645,60 @@ def _values(series: Any, levels: int) -> dict[str, Any]:
         ],  # fmt: skip
         "levels_total": int(counts.size),
     }
-    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
-        present = series.dropna().astype(float)
-        if len(present):
-            out["quantiles"] = {
-                q: float(present.quantile(v))
-                for q, v in (("min", 0), ("q1", 0.25), ("median", 0.5), ("q3", 0.75), ("max", 1))
-            }
+    if pd.api.types.is_bool_dtype(series) or pd.api.types.is_datetime64_any_dtype(series):
+        return out
+    if pd.api.types.is_numeric_dtype(series):
+        out |= _numbers(series.dropna().astype(float))
+    elif (numbers := numbers_of(series.dropna())).notna().any():
+        # text with some numbers in it: every cell is kept as written until someone decides
+        out["cells_that_are_numbers"] = {
+            "n": int(numbers.notna().sum()), "of": len(numbers), **_numbers(numbers.dropna())
+        }  # fmt: skip
     return out
+
+
+def _numbers(present: Any) -> dict[str, Any]:
+    """The quantiles of numbers, how many are 0, and how far the smallest and the largest lie from
+    the median, in widths of the middle half: another unit or a code shows there. No verdict."""
+    if not len(present):
+        return {}
+    named = (("min", 0), ("q1", 0.25), ("median", 0.5), ("q3", 0.75), ("max", 1))
+    q = {name: float(present.quantile(at)) for name, at in named}
+    out: dict[str, Any] = {"quantiles": q, "zeros": int((present == 0).sum())}
+    width = q["q3"] - q["q1"]
+    out[FURTHEST] = {
+        end: round((q[end] - q["median"]) / width, 1) for end in ("min", "max")
+    } if width else "the middle half has no width: q1 and q3 are the same number"  # fmt: skip
+    return out
+
+
+def furthest(item: dict[str, Any]) -> float | None:
+    """How far the column's furthest value lies from its median, on the scale of
+    ``middle_halves_from_median``, for a model that may not see the value: the distance alone. None
+    where there is none to give."""
+    found = {**item.get("cells_that_are_numbers", {}), **item}.get(FURTHEST)
+    return max(map(abs, found.values())) if isinstance(found, dict) else None
+
+
+def _words_among_numbers(cells: Any, levels: int) -> dict[str, Any]:
+    """The words in an outcome of numbers, which made it text, with their counts: "?" or "n/a". No
+    number of it: a cell that holds a digit is only counted. Nothing for an outcome of classes,
+    whose words are its distribution."""
+    import pandas as pd
+
+    cells = cells.dropna().astype("string").str.strip()
+    numbers = pd.to_numeric(cells, errors="coerce")
+    words = cells[numbers.isna() & (cells != "")]
+    if words.empty or not number_outcome(cells):
+        return {}
+    digits = words.str.contains(r"\d", regex=True)
+    named = words[~digits].value_counts()
+    return {"words_among_its_numbers": {
+        "of_rows": len(cells),
+        "words": [{"value": str(v), "n": int(n)} for v, n in named.head(max(0, levels)).items()],
+        "other_words": max(0, len(named) - max(0, levels)),
+        "cells_with_a_digit_that_are_no_number": int(digits.sum()),
+    }}  # fmt: skip
 
 
 def _document(d: Document) -> dict[str, Any]:
@@ -571,16 +782,8 @@ def _fill_context(record: WorkspaceRecord, by: str) -> dict[str, Any] | None:
     sheet, _ = _from_documents(record, before.datasheet, [])
     if sheet == before.datasheet:
         return None
-    return settle_data_context(
-        record,
-        by,
-        domain=before.domain,
-        certainty=before.certainty,
-        evidence=list(before.evidence),
-        alternatives=list(before.alternatives),
-        datasheet=dict(before.datasheet),
-        reason="a source document says how the rows were sampled or collected",
-    )
+    why = "a source document says how the rows were sampled or collected"
+    return settle_data_context(record, by, reason=why)
 
 
 def confirm(record: WorkspaceRecord, column: str, role: str, by: str) -> dict[str, Any]:
@@ -632,6 +835,47 @@ def run_of(record: WorkspaceRecord, run_id: str) -> dict[str, Any] | None:
     return None
 
 
+def add_finding(record: WorkspaceRecord, evidence_id: list[str], **asked: Any) -> dict[str, Any]:
+    made = cleaning(record).add_finding(evidence_id=[core_id(e) for e in evidence_id], **asked)
+    return dump(made)  # type: ignore[return-value]
+
+
+def judge(
+    record: WorkspaceRecord,
+    finding_id: str,
+    status: str,
+    reason: str,
+    evidence: list[dict[str, Any]],
+    by: str,
+) -> dict[str, Any]:
+    """What the agent says a finding is, from ``evidence`` it cites (``cite``). A run cited ended
+    ok on this data version without reading the outcome: such a one is no evidence for cleaning."""
+    work, finding = cleaning(record), core_id(finding_id)
+    refs = [str(e["ref"]) for e in evidence]
+    if read := [i for i in refs if work.reads_outcome(i)]:
+        raise CleaningError(
+            f"{', '.join(read)} read the outcome: it is no evidence for cleaning. {OUTCOME_FREE}"
+        )
+    if status == "false_alarm":
+        if not set(refs) - lineage(work.finding(finding), list(record.items(Finding))):
+            raise CleaningError(
+                "a finding does not show that it is itself mistaken: cite the run, or another "
+                "finding, that shows it"
+            )
+        return dump(work.reject_finding(finding, refs, reason, by, check_numbers=True))  # type: ignore[return-value]
+    if status == "kept":
+        work.keep_as_is(finding, reason, by)
+        return dump(work.finding(finding))  # type: ignore[return-value]
+    for run_id in [i for i in refs if i.startswith("run-")]:
+        work.check_evidence(run_id)
+    if status == "error":
+        sourced = any(e.get("quote") for e in evidence)
+        reason = f"{'sourced' if sourced else 'measured'}: {reason}"
+    elif refs == [finding]:
+        reason += " (judged from the finding alone)"
+    return dump(work.classify(finding, status, reason, by))  # type: ignore[arg-type,return-value]
+
+
 def classify(
     record: WorkspaceRecord, finding_id: str, status: str, reason: str, by: str
 ) -> dict[str, Any]:
@@ -650,6 +894,18 @@ def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     made = work.propose(by=by, changes_something=True, **asked)
     _revised(record, work, f"added step {made.kind}")
     return {**_step(made), "effect": work.effect(made.id)}
+
+
+def stored_as_text(record: WorkspaceRecord) -> list[str]:
+    """The columns of the table as cleaned now that hold numbers stored as text: the next stage
+    reads them as words, whatever was said of their meaning. The classes of an outcome whose
+    event is named are left out; so is all while a step cannot be applied, which verify tells."""
+    work = cleaning(record)
+    if work.failing():
+        return []
+    clean = apply_recipe(work.frame, work.recipe(), work.protected)
+    left = concealed(record) | ({str(work.outcome)} if work.positive() is not None else set())
+    return [str(c) for c in clean if str(c) not in left and numbers_as_text(clean[c])]
 
 
 def propose_text_structure(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
@@ -673,8 +929,22 @@ def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
     return {**_step(made), "effect": work.effect(made.id)}
 
 
+def not_counted(
+    record: WorkspaceRecord, step_id: str, findings: list[str], evidence: list[str]
+) -> list[str]:
+    """What was cited for the step and read the outcome, so it is no evidence for cleaning."""
+    work = cleaning(record)
+    kept = {*(made := work.step(step_id)).findings, *made.evidence}
+    return [i for i in [*findings, *evidence]
+            if core_id(i) not in kept and work.reads_outcome(core_id(i))]  # fmt: skip
+
+
 def code_rows(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
-    return cleaning(record).code_rows(step_id)
+    return cleaning(record).code_rows(step_id, without=concealed(record))
+
+
+def examples(record: WorkspaceRecord, step_id: str) -> list[dict[str, str]]:
+    return cleaning(record).examples(step_id)
 
 
 def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
@@ -709,9 +979,10 @@ def researcher_approves(
     record: WorkspaceRecord, step_id: str, policy: CleaningPolicy | None = None
 ) -> bool:
     """Whether the step waits for the researcher: a step that drops or merges rows,
-    touches the outcome, or changes values on an assumption, save what ``policy`` leaves to the
-    agent (rows, values on an assumption). How the step is written, of the catalogue or as code,
-    changes nothing: its class is what it measurably changed."""
+    touches the outcome, changes values on an assumption, or empties a number whose meaning nobody
+    knows, whatever was measured of it, save what ``policy`` leaves to the agent (rows, values on
+    an assumption). How the step is written, of the catalogue or as code, changes nothing: its
+    class is what it measurably changed."""
     policy = policy or CleaningPolicy()
     step = next((s for s in cleaning(record).steps() if s.id == step_id), None)
     if step is None:
@@ -720,6 +991,12 @@ def researcher_approves(
         return policy.confirm_destructive
     if step.step_class not in AGENT_DECIDES:
         return True
+    if step.kind == "to_missing" and step.params.get("reason") == "unknown":
+        import pandas as pd
+
+        values = [str(v) for v in step.params.get("values", ())]
+        if numbers_of(pd.Series(values, dtype=str)).notna().any():  # "NA" says itself it is missing
+            return True
     if step.step_class == "value" and step.basis == "assumption":
         return not policy.auto_assumption
     return False
@@ -839,6 +1116,22 @@ def reject(record: WorkspaceRecord, step_id: str, reviewer: str, reason: str) ->
     return _step(made)
 
 
+def refuse(record: WorkspaceRecord, any_id: str, reviewer: str, reason: str) -> None:
+    """A proposed step or new column refused by its id."""
+    if any(f["id"] == core_id(any_id) for f in features(record)):
+        reject_feature(record, any_id, reviewer, reason)
+    else:
+        reject(record, core_id(any_id), reviewer, reason)
+
+
+def undecided(record: WorkspaceRecord) -> list[str]:
+    """The steps and new columns that are proposed and wait for a decision."""
+    made = steps(record)
+    if _work_or_none(record) is not None:  # with no table read yet nothing can be proposed
+        made = [*made, *features(record)]
+    return [x["id"] for x in made if x.get("state") == "proposed"]
+
+
 def remove(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
     """Take a step out of the Working Revision."""
     work = _revising(record)
@@ -851,7 +1144,7 @@ def remove(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
 def undo(record: WorkspaceRecord, step_id: str) -> list[str]:
     """Take a step out of the Working Revision with the later steps that depend on it: the ids
     taken out, the undone one first. A later step depends on a step taken out when it works on,
-    or derives from, a column that step changed."""
+    derives from, or picks its rows by, a column that step changed."""
     work = _revising(record)
     made = work.step(step_id)
     steps = work.step_dicts()
@@ -859,6 +1152,7 @@ def undo(record: WorkspaceRecord, step_id: str) -> list[str]:
     removed, touched = [made.id], set(steps[i].get("columns") or [])
     for step in steps[i + 1 :]:
         uses = set(step.get("columns") or []) | set(step.get("derived_from") or [])
+        uses |= {w["column"] for w in (step.get("params") or {}).get("where") or []}
         if uses & touched:
             removed.append(step["id"])
             touched |= set(step.get("columns") or [])
@@ -916,6 +1210,26 @@ def verify(record: WorkspaceRecord, version_id: str | None) -> dict[str, Any]:
     version: CleanVersion = work.clean_version(core_id(version_id)) if version_id else work.head()
     result = verify_version(work, version)
     return {**dump(result), "clean_version": version.id}  # type: ignore[dict-item]
+
+
+def decided_since_verified(record: WorkspaceRecord) -> bool:
+    """Whether a finding was judged or a limitation written after the last verification of the
+    clean version, which still says what the decision settled; False for one never verified."""
+    if not any(True for _ in record.items(DatasetVersion)):
+        return False
+    head, since = cleaning(record).head().id, None
+    for item in record.items():
+        if isinstance(item, Verification) and item.clean_version == head:
+            since = False
+        elif isinstance(item, Finding | Limitation) and since is not None:
+            since = True
+    return bool(since)
+
+
+def verify_newer_decisions(record: WorkspaceRecord) -> None:
+    """Verifies the clean version again when a decision is newer than its verification."""
+    if decided_since_verified(record):
+        verify(record, None)
 
 
 #: The Skill that says how to read the findings of each kind of error of the coverage card.
@@ -1100,7 +1414,7 @@ async def _stale_in(
                 "summary": f"{plain.capital(plain.name(row.object_kind))} is out of date: {why}.",
                 "by": cause,
             },
-            actor_kind="user",
+            actor_kind="platform",
             actor_user_id=None,
             refs=[objects.ref(row.object_kind, row.object_id, row.version), cause],
             object_id=row.object_id,
@@ -1113,6 +1427,11 @@ async def _stale_in(
 
 # ---- the context of the data -------------------------------------------------------------
 
+CONTEXT_PARTS = (
+    "domain", "evidence", "certainty", "alternatives", "datasheet", "unknowns", "history",
+    "history_evidence", "prior_processing", "understanding", "compares",
+)  # fmt: skip
+
 
 def data_context(record: WorkspaceRecord) -> dict[str, Any] | None:
     """The latest version of the context of the data, or None."""
@@ -1120,24 +1439,28 @@ def data_context(record: WorkspaceRecord) -> dict[str, Any] | None:
 
 
 def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
-    """The agent settles the context. ``replaced``: the core id of the version before, whose
+    """The agent settles the context; a part not given stays as the version before has it, topic by
+    topic of the understanding and one by one of what is unknown: an unknown leaves only by
+    ``now_known``, its words. ``replaced``: the core id of the version before, whose
     dependents ``mark_stale_after_context`` marks stale."""
     before = context_of(record)
-    evidence = [
-        {**e, "ref": core_id(str(e.get("ref") or ""))} for e in asked.pop("evidence", []) or []
-    ]
-    sheet = asked.pop("datasheet", None) or {}
-
-    def ids(items):
-        return [{**e, "ref": core_id(str(e.get("ref") or ""))} for e in items or []]
-
-    asked["history_evidence"] = ids(asked.get("history_evidence"))
-    asked["prior_processing"] = [
-        {**p, "evidence": ids(p.get("evidence"))} for p in asked.get("prior_processing") or []
-    ]
-    asked["understanding"] = [
-        {**t, "evidence": ids(t.get("evidence"))} for t in asked.get("understanding") or []
-    ]
+    kept = {} if before is None else {k: getattr(before, k) for k in CONTEXT_PARTS}
+    asked = {**kept, **asked}
+    asked["datasheet"] = {**kept.get("datasheet", {}), **asked.get("datasheet", {})}
+    topics = (
+        {t["topic"]: t for t in [*kept.get("understanding", []), *asked["understanding"]]}
+        if "understanding" in asked
+        else {}
+    )
+    asked["understanding"] = list(topics.values())
+    known = set(asked.pop("now_known", None) or [])
+    if known or "unknowns" in asked:
+        open_ = {x["what"]: x for x in [*kept.get("unknowns", []), *asked.get("unknowns", [])]}
+        asked["unknowns"] = [x for what, x in open_.items() if what not in known]
+    asked.setdefault("domain", "")
+    asked.setdefault("certainty", "uncertain" if asked.get("unknowns") else "settled")
+    evidence = asked.pop("evidence", None) or []
+    sheet = asked.pop("datasheet")
     if evidence:  # a context without evidence of its own is still refused
         sheet, evidence = _from_documents(record, sheet, evidence)
     made = settle_context(record, evidence=evidence, datasheet=sheet, by=by, **asked)
@@ -1162,15 +1485,39 @@ async def mark_stale_after_context(
         from management.workspace.run_scope import data_floor
 
         floor = await data_floor(db, workspace_id)
-        cause = objects.ref("data.datacontext", store.data_id(context["id"], workspace_id, floor), 1)
+        context_id = store.data_id(context["id"], workspace_id, floor)
+        cause = objects.ref("data.datacontext", context_id, 1)
         workspace = await db.get(Workspace, workspace_id)
         old = store.data_id(replaced, workspace_id, floor)
         await objects._mark_stale(db, workspace.project_id, [(old, 1)], cause)
 
 
-def label_issues(record: WorkspaceRecord) -> dict[str, Any]:
-    found = cleaning(record).find_label_issues()
-    return dump(found.finding)  # type: ignore[return-value]
+def label_issues(record: WorkspaceRecord) -> tuple[dict[str, Any], list[Any]]:
+    """The finding, and the keys of the rows whose label is doubted."""
+    work = cleaning(record)
+    found = work.find_label_issues()
+    return dump(found.finding), work.frame.index[found.positions].tolist()  # type: ignore[return-value]
+
+
+def outcome_range(record: WorkspaceRecord, low: float | None, high: float | None) -> dict[str, Any]:
+    """The outcome with its smallest and largest value on the rows open for exploration, where the
+    checks measured them."""
+    work = cleaning(record)
+    if work.outcome is None:
+        raise CleaningError("no outcome is declared: declare it first (data_declare_outcome)")
+    found = worklist.outcome_range(work)
+    if found is None and low is None and high is None:
+        raise CleaningError(
+            f"the checks measured no range of {work.outcome}: it is no number, or they wait for "
+            "the seal (data_seal)"
+        )
+    return found or {"column": work.outcome}
+
+
+def add_range(record: WorkspaceRecord, **asked: Any) -> dict[str, Any]:
+    """The values outside a valid range of a column, as a finding (``context.add_range_check``)."""
+    asked["evidence"] = [core_id(e) for e in asked["evidence"]]
+    return dump(add_range_check(cleaning(record), **asked))  # type: ignore[return-value]
 
 
 # ---- the picture story and the gate of the outcome --------------------------------------
@@ -1195,11 +1542,14 @@ def outcome(
     allow_unsealed: bool = False,
 ) -> dict[str, Any]:
     """The chart of the outcome: refused before the seal (unless the Workspace goes without one,
-    ``allow_unsealed``) and without a prediction; the prediction, then the look based on it, are
+    ``allow_unsealed``). The prediction, or that none was stated, then the look based on it, are
     recorded before the chart is built."""
     work, prof = _profiled(record)
     if work.outcome is None:
-        raise CleaningError("no outcome is declared: run the checks with an outcome")
+        raise CleaningError(
+            "no outcome is declared yet: name the column the study wants to explain or predict "
+            "(data_declare_outcome)"
+        )
     gate = SealGate(work.frame, work.seal, record, allow_unsealed=allow_unsealed)
     if (gate.seal is not None or allow_unsealed) and expected:
         shown = eda_core.outcome_columns(prof.view, work.p)
@@ -1207,7 +1557,7 @@ def outcome(
         if unknown:
             raise CleaningError(f"not a column the chart shows: {', '.join(unknown)}")
     # a column known only after the outcome raises no question to hand on
-    forbidden = frozenset(c for c, a in handoff_core.answers(work).items() if not a.known_before)
+    forbidden = frozenset(handoff_core.forbidden(work))
     view = eda_core.outcome_view(
         prof,
         gate,
@@ -1255,7 +1605,7 @@ def chart(record: WorkspaceRecord, run_id: str, spec: dict[str, Any]) -> dict[st
     if run.reads_outcome or cleaning(record).reads_outcome(run.id):
         raise CleaningError(
             "this run read the outcome: a chart of the outcome goes through the prediction "
-            "and the gate (data_outcome_chart)"
+            "and the gate (data_look_at_outcome)"
         )
     broken = charts.honesty(spec) + charts.schema_errors(spec)
     if broken:
@@ -1286,18 +1636,22 @@ def timing_questions(record: WorkspaceRecord) -> list[dict[str, Any]]:
     ]
 
 
-def answer_timing(
-    record: WorkspaceRecord,
-    column: str,
-    known_before: bool,
-    reason: str,
-    by: str,
-    sure: bool = True,
-) -> dict[str, Any]:
-    answer, constraint = handoff_core.answer_timing(
-        cleaning(record), column, known_before, reason, by, sure
-    )
-    return {"answer": dump(answer), "constraint": dump(constraint)}
+def ask_timing(record: WorkspaceRecord, columns: list[str]) -> None:
+    """Refused for a column nothing can be said of (``handoff.ask_timing``)."""
+    for column in columns:
+        handoff_core.ask_timing(cleaning(record), column)
+
+
+def timing_answer(record: WorkspaceRecord, column: str) -> dict[str, Any]:
+    """What stands of one column's time, and the rule it hands on, if any."""
+    work = cleaning(record)
+    [asked] = [q for q in handoff_core.timing_questions(work) if q["column"] == column]
+    rules = [c for c in handoff_core.constraints(work)
+             if (c["kind"], c["columns"]) == ("forbidden_column", [column])]  # fmt: skip
+    return {
+        "answer": asked["answer"] and {"column": column, **asked["answer"]},
+        "constraint": rules[0] if rules else None,
+    }
 
 
 def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
@@ -1340,17 +1694,123 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
             for m in meanings(work)
         ],  # fmt: skip
         # what a Workspace downstream reads of this one: the package, never the record
-        "facts": data_facts(record),
+        "facts": shown_facts(record, record.personal.withheld),
     }
 
 
-def readiness_of(record: WorkspaceRecord) -> dict[str, Any] | None:
-    """The levels the clean version reaches (``handoff``); None while the core holds no data
-    version yet."""
+#: what a contract says of itself, not of the data: the objects it was made from
+_REFERENCES = frozenset({"id", "based_on", "limitation", "evidence", "clean_version", "facts",
+                         "critic_findings", "critic_review"})  # fmt: skip
+
+
+def handed(before: dict[str, Any], now: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the next stage reads of two contracts, each beside the other: the same review, with the
+    same answers, may be worded another way by a later platform, and that is no difference."""
+    both = [before, now]
+    said = [{k: (c.get("critic_review") or {}).get(k) for k in ("object_id", "version", "state")}
+            for c in both]  # fmt: skip
+    if said[0] == said[1]:
+        both = [{**c, "limitations": [x for x in c.get("limitations", [])
+                                      if x.get("kind") != "critique"]} for c in both]  # fmt: skip
+    return [contract_content(c) for c in both]
+
+
+#: what only explains, once added; said another way or taken away, it is a change
+EXPLAINS = ("topic", "unknown", "source")
+#: what an approved step brings with it: the person agreed to it there
+OF_A_STEP = ("table", "limit")
+
+
+def _agreed(contract: dict[str, Any]) -> dict[tuple[str, str], Any]:
+    """The parts of ``contract_content`` a person agrees to, each by its group and its name in
+    words. The leads to look at (patterns, candidate questions) are none of them."""
+    out: dict[tuple[str, str], Any] = {}
+    ready, checks = contract.get("readiness") or {}, contract.get("verification") or {}
+    for key, name in (("outcome", "what is measured"),
+                      ("positive_class", "which value counts as the outcome")):  # fmt: skip
+        out["use", name] = contract.get(key)
+    # a level by its conditions, not by the words they are told in
+    out["table", "what the table is good enough for"] = (
+        ready.get("level"), ready.get("scoped"),
+        [[(c["name"], c["holds"]) for c in x["conditions"]] for x in ready.get("levels") or []],
+    )  # fmt: skip
+    out["table", "what the checks found"] = (checks.get("clean"), checks.get("limitations"))
+    for key in ("dataset_version", "views", "decisions"):
+        out["table", key.replace("_", " ")] = contract.get(key)
+    for x in contract.get("constraints") or []:
+        name = f"{', '.join(x['columns']) or 'the rows'}: {x['rule']}"
+        out["use", name] = (x["kind"], x["binding"], x["value"])
+    for x in contract.get("limitations") or []:
+        if x.get("kind") != "phase_exit_unmet":  # of the work, not of the table: in the readiness
+            out["limit", f"the limit “{x['text']}”"] = x.get("columns")
+    for x in contract.get("dictionary") or []:
+        out["column", f"the meaning of {x['column']}"] = (x["meaning"], x["unit"], x["role"])
+    known = contract.get("understanding") or {}
+    for q, answer in (known.get("datasheet") or {}).items():
+        out["source", f"where the data come from ({q.replace('_', ' ')})"] = answer
+    for key, name in (("domain", "what the data are about"), ("certainty", "how sure that is"),
+                      ("history", "whether the file was cleaned before")):  # fmt: skip
+        out["source", name] = known.get(key)
+    if known.get("domain") in (None, UNKNOWN):  # nothing yet to be sure of
+        out["source", "how sure that is"] = None
+    for x in known.get("prior_processing") or []:
+        out["source", f"done to the data before: {x['operation']}"] = True
+    for x in known.get("items") or []:
+        out["topic", f"what was concluded about {x['topic'].replace('_', ' ')}"] = x
+    for x in known.get("unknowns") or []:
+        out["unknown", f"what is not known: {x['what']}"] = x["implication"]
+    return {k: v for k, v in out.items() if k[0] != "source" or v not in (None, UNKNOWN)}
+
+
+def changed_to_agree(
+    before: dict[str, Any], now: dict[str, Any], steps_approved: bool = False
+) -> list[str]:
+    """What of ``now`` a person who agreed to the contract ``before`` has not agreed to, in words.
+    ``steps_approved``: they approved every step between the two, and what those bring."""
+    old, new = map(_agreed, handed(before, now))
+    out = []
+    for group, name in [*old, *(k for k in new if k not in old)]:
+        was, is_ = (x.get((group, name)) for x in (old, new))
+        added, gone = (group, name) not in old, (group, name) not in new
+        if was == is_ and not added and not gone or added and group in EXPLAINS:
+            continue
+        # a step may make a column or take one away, and what is said of it goes with it
+        if steps_approved and (group in OF_A_STEP or added or gone and group == "column"):
+            continue
+        out.append(name + (" (new)" if added else " (taken away)" if gone else ""))
+    return out
+
+
+def contract_content(contract: Any) -> Any:
+    """What the next stage reads of a research contract, without the ids of the objects behind
+    it: two contracts of equal content say the same of the data."""
+    if isinstance(contract, dict):
+        return {k: contract_content(v) for k, v in contract.items() if k not in _REFERENCES}
+    if isinstance(contract, list):
+        return [contract_content(v) for v in contract]
+    return contract
+
+
+def readiness_of(
+    record: WorkspaceRecord,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """The levels the clean version reaches and the limitations it is handed on with
+    (``handoff``), as a label states them; none while the core holds no data version yet."""
     work = _work_or_none(record)
     if work is None:
-        return None
-    return handoff_core.readiness(work, work.head(), purpose_of(record))
+        return None, []
+    ready = handoff_core.readiness(work, work.head(), purpose_of(record))
+    about = {x.id: [f for f in x.based_on if f.startswith("finding-")] for x in work.limitations()}
+    return ready, [
+        {
+            "code": "recorded_limitation",
+            "text": x["text"],
+            "limitations": [x["id"]],
+            **({"findings": found} if (found := about.get(x["id"])) else {}),
+        }
+        for x in handoff_core.handed_limitations(work, work.head(), ready, gated=True)
+        if x["kind"] != DOUBT  # the label counts them already
+    ]
 
 
 def purpose_of(record: WorkspaceRecord) -> str:
@@ -1369,21 +1829,27 @@ def progress(
 ) -> dict[str, Any]:
     """A read (nothing it computes is written). The constraints, the
     limitations, the coverage card and the label;
-    ``published``: a version published from the Workspace's recipe is active. ``critique``: the
+    ``published``: a version published from the Workspace's recipe is active, read as it was
+    verified (``PublishedCleaning``). ``critique``: the
     state of the independent critique (``critic.latest``): "stale" once the Study Record marked
     it so (a newer revision or data version); a stale one's limitations leave the label. The
     phases are the platform's (``GET .../phases``)."""
     return copy.deepcopy(
         record.derived(
             "progress",
-            lambda: record.read(lambda: _progress(record, published, critique)),
-            key=(published, json.dumps(critique, sort_keys=True, default=str)),
+            lambda: record.read(lambda: _progress(record, critique, published)),
+            # what is known of the columns is said in any Workspace: it moves with no line here
+            key=(
+                published,
+                json.dumps(critique, sort_keys=True, default=str),
+                str(statements.timing(statements.known_of(record))),
+            ),
         )
     )
 
 
 def _progress(
-    record: WorkspaceRecord, published: bool, critique: dict[str, Any] | None
+    record: WorkspaceRecord, critique: dict[str, Any] | None, published: bool
 ) -> dict[str, Any]:
     state = None if critique is None else critique["state"]
     work = _work_or_none(record)
@@ -1438,8 +1904,14 @@ def phase_rows(
     found = handoff_core.readings(work, published, critique, chosen=record.opened_from is not None)
     if work is None:
         return data_phases.rows(found)
-    made = steps(record)
-    return data_phases.rows(found, lambda key: worklist.worklist(work, key, made))
+    made, hidden = steps(record), concealed(record)
+
+    def left(key: str) -> list[dict[str, Any]]:
+        # a question on an outcome no model is sent a value of would quote its ends
+        return [i for i in worklist.worklist(work, key, made) if i["tool"] != "ask_researcher"
+                or work.outcome not in hidden or i.get("columns") != [work.outcome]]  # fmt: skip
+
+    return data_phases.rows(found, left)
 
 
 def carry(record: WorkspaceRecord, done: Any, entered: Any) -> None:
@@ -1545,6 +2017,14 @@ def _clean_at(work, record: WorkspaceRecord, at: str | None):
     )
 
 
+def _none_personal(hidden: frozenset[str], columns: list[str]) -> None:
+    if barred := sorted(hidden.intersection(columns)):
+        raise CleaningError(
+            f"{', '.join(barred)}: named personal data, or not yet read for it, so kept from "
+            f"every model: go on without it. {CLEARED}"
+        )
+
+
 def exploration_rows(
     record: WorkspaceRecord, columns: list[str], comparisons: int, at: str | None = None
 ) -> dict[str, Any]:
@@ -1561,6 +2041,8 @@ def exploration_rows(
     clean = _clean_at(work, record, at)
     whole = work.exploration(work.tier2(clean))
     table = whole.drop(columns=work.protected)
+    hidden = concealed(record, clean.recipe)
+    _none_personal(hidden, [c for c in columns if c != work.outcome])
     columns = [c for c in columns if c != work.outcome]  # it comes with the rows, named or not
     if unknown := [c for c in columns if c not in table.columns]:
         raise CleaningError(
@@ -1578,11 +2060,18 @@ def exploration_rows(
         "outcome": work.outcome,
         "positive": work.positive(clean.recipe),
         "cleaning": [
-            {k: step.get(k) for k in ("kind", "columns", "params")} for step in clean.recipe
+            {k: step.get(k) for k in ("kind", "columns", "params")}
+            for step in clean.recipe
+            if not hidden & set(step.get("columns") or [])
         ],
         # what those steps added (a flag for each code they cleared), to read by name
         "added_columns": sorted(set(map(str, table.columns)) - set(map(str, work.frame.columns))),
-        "words": [*map(str, frame.columns), *levels(frame, work.p.min_cell)],
+        "words": [
+            *map(str, frame.columns),
+            *levels(frame.drop(columns=[c for c in frame if str(c) in hidden]), work.p.min_cell),
+        ],
+        # the outcome holds personal data: the code reads it, the model its aggregates alone
+        "limited": work.outcome in hidden,
     }
 
 
@@ -1603,6 +2092,7 @@ def mine(
     clean = _clean_at(work, record, at)
     whole = work.exploration(work.tier2(clean))
     table = whole.drop(columns=work.protected)
+    _none_personal(concealed(record, clean.recipe), columns)
     unknown = [c for c in columns if c not in table.columns]
     if unknown:
         raise CleaningError(
@@ -1659,6 +2149,7 @@ def mine(
         tables={"exploration_rows": frame_sha256(table[columns])},
         output={**found, "tests": tests},
         reads_outcome=method == "subgroups",
+        columns=columns_read(record, concealed(record)),
     )
     return {"run": run.id, **found}
 
@@ -1679,7 +2170,9 @@ def check_pattern(
     if null not in ("shuffle_columns", "gaussian"):
         raise CleaningError("null is shuffle_columns or gaussian")
     work = cleaning(record)
-    table = work.exploration(work.tier2(work.head())).drop(columns=work.protected)
+    hidden = concealed(record)
+    table = work.exploration(work.tier2(work.head()))
+    table = table.drop(columns=[c for c in table if c in work.protected or str(c) in hidden])
     settings = mining.MiningParams()
     seed = work.seal.seed if work.seal is not None else seed_of(work.version.raw_sha256)
     wrapped = mining.harness_code(
@@ -1688,7 +2181,7 @@ def check_pattern(
     try:
         (numbers,) = run_code(table, wrapped)
     except StepRefused as refused:
-        withheld = [c for c in work.protected if f"'{c}'" in code or f'"{c}"' in code]
+        withheld = [c for c in [*work.protected, *hidden] if f"'{c}'" in code or f'"{c}"' in code]
         if not withheld:
             raise
         raise StepRefused(
@@ -1696,7 +2189,7 @@ def check_pattern(
             f"{refused}. df holds no {', '.join(withheld)}: it is kept out of this check. For a "
             "pattern about the outcome run your own permutation test (data_load_outcome, then "
             'exec_command), print {"tests": [{"p_value": ...}]} as the last line, and record the '
-            "pattern with that run (data_add_pattern)",
+            "pattern with that run (data_pattern)",
         ) from refused
     judged = mining.judged(numbers.reset_index(drop=True), larger, settings.exceed)
     if not judged:
@@ -1715,32 +2208,9 @@ def check_pattern(
             "numbers": judged,
             "tests": [{"p_value": v["null_p"]} for v in judged.values()],
         },
+        columns=columns_read(record, hidden),
     )
     return {"run": run.id, "rows": min(len(table), settings.sample), "numbers": judged}
-
-
-def seal_knowing(
-    record: WorkspaceRecord, method: str, fraction: float | None, columns: list[str], why: str
-) -> dict[str, Any]:
-    """The agent's seal: when columns change along the file, a seal that does not keep the order
-    needs ``why``, and leaves the limitation that the rows kept aside mix periods."""
-    drift = drifting(_prepare_seal(record))
-    out_of_order = bool(drift) and method in ("random", "by_group")
-    if out_of_order and not why.strip():
-        raise CleaningError(
-            f"{len(drift)} columns change along the file ({', '.join(drift[:6])}): its rows may "
-            "follow time. Read the documents for the order of the rows; then seal by "
-            "tail_by_order (no column: the file's order) or by_time, or give why this seal is "
-            "right. A seal is kept once the outcome was read on its rows"
-        )
-    done = seal(record, method, fraction, columns)
-    if out_of_order:
-        cleaning(record).add_limitation(
-            SEAL_MIXES_PERIODS,
-            f"a {method} seal over rows that change along the file: the rows kept aside mix the "
-            f"periods, so they do not confirm what holds later in time ({why.strip()})",
-        )
-    return done
 
 
 def settle_metric(

@@ -46,8 +46,8 @@ The API envelope's `data` has:
 | `model`, `prompt_version`, `generated_at` | Generation provenance; model can be null |
 | `reason` | Null for a suggestion; otherwise a stable reason below |
 
-Dataset input contains at most 100 stored column names, with personal headers and explicit
-personal classifications excluded. It never reads a data file or sends cells, statistics,
+Dataset input contains at most 100 stored column names, without those named personal
+(by the assistant or a person). It never reads a data file or sends cells, statistics,
 filenames or current labels to the model. Dataset seals and declared outcomes are checked
 before even a cached response (`409 NAME_SEAL_RESTRICTED`). Paper input uses up to eight
 scoped parsed excerpts, each at most 4,000 characters, from the internal paper service.

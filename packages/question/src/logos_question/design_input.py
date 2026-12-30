@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import datetime
 from importlib.resources import files
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from logos_data.objects import NO_REASON, TOO_LATE
+from logos_data.statements import Known, as_sesoi, size
+from logos_question.families import EXPOSURE_ROLES, OUTCOME_ROLES, compared, outcomes
+from logos_question.feasibility import NEW_DATA
 from logos_question.handoff import read_snapshot
 from logos_question.objects import Handed
 
@@ -16,20 +21,12 @@ SCHEMA = json.loads(files("logos_question").joinpath("design-input.schema.json")
 Draft202012Validator.check_schema(SCHEMA)
 #: the words of the hypothesis's test that go with it as they are
 ASKED = ("quantity", "supports", "undecided", "decision")
+#: the kinds of question a smallest difference that matters is about
+COMPARING = ("compare", "associate", "effect", "predict")
 #: the direction of the question stage in the words of the design input
 DIRECTIONS = {"> 0": "increase", "< 0": "decrease", "!= 0": "differ", "≈ 0": "no_difference",
               "< size": "below_size", "> -size": "above_minus_size"}  # fmt: skip
-#: the roles that name the outcome of a hypothesis
-OUTCOME_ROLES = ("outcome", "target", "y", "measure")
-EXPOSURE_ROLES = ("exposure", "x", "predictors", "group", "features")
 _VALIDATOR = Draft202012Validator(SCHEMA)
-#: how to clear a schema error: the shapes the design fields most often get wrong
-SHAPES = (
-    '. Fix the fields named above: a hypothesis "outcome" is {"column": "<column name>"}; '
-    '"data.dictionary" is an array of {"name", "meaning", "kind", "role", "measured"} items; '
-    "the platform fills data.workspace_id, data.clean_version_id, data.sha256 and data.rows "
-    "from the snapshot's data handoff, so leave them out."
-)
 
 
 class InputRefused(ValueError):
@@ -48,12 +45,51 @@ def _adjusted(h: dict[str, Any], question: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(c for r in ADJUSTED_ROLES for c in held.get(r) or []))
 
 
-def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str, Any]:
+def targets(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """What design can plan for, by id: the handed hypotheses, or the question itself when it was
+    handed ready without one (it asks how much or what is there, and predicts nothing)."""
+    if document["hypotheses"]:
+        return {h["id"]: h for h in document["hypotheses"]}
+    q = document.get("question")
+    if not q or not document.get("ready_for_design"):
+        return {}
+    columns = {c for held in q["targets"].values() for c in held}
+    looked = any(columns & set(look["columns"]) for look in document.get("looks") or [])
+    return {
+        q["id"]: {
+            "id": q["id"], "statement": q["text"], "columns": q["targets"], "prediction": None,
+            "sesoi": None, "look": "after" if looked else "before",
+        }
+    }  # fmt: skip
+
+
+def _with_size(h: dict[str, Any], question: Mapping[str, Any], known: Known) -> dict[str, Any]:
+    """``h`` with the size that matters on its outcome: what a person said in place of the copy it
+    was handed on with, for they may have changed it since; any other only where it has none. A
+    description compares nothing, and a rival on another outcome has a size of its own."""
+    asked = outcomes(question.get("targets") or {})
+    own = outcomes(h.get("columns") or {}) or asked
+    if h.get("rival") and own != asked:
+        return h
+    held = size(known, own)
+    if held is None or question.get("family") not in COMPARING:
+        return h
+    if h["sesoi"] and held.status != "said":
+        return h
+    by = {"given_by": "researcher"} if held.status == "said" else {}
+    return h | {"sesoi": as_sesoi(held, NO_REASON) | by}
+
+
+def build(
+    snapshot: Handed, fields: dict[str, Any], *, at: datetime, known: Known | None = None
+) -> dict[str, Any]:
+    """``known``: what is known of the study as it stands, from any Workspace of it."""
     document = read_snapshot(snapshot)
-    approved = {h["id"]: h for h in document["hypotheses"]}
+    approved = targets(document)
     specs = fields.get("hypotheses")
     if not approved:
-        raise InputRefused("The handoff holds no hypothesis: design tests a hypothesis")
+        raise InputRefused("The handoff holds nothing to plan for: no hypothesis, and no question "
+                           "handed as ready for design")
     if not isinstance(specs, list) or not specs:
         raise InputRefused(
             "Supply the design fields for at least one approved hypothesis: send "
@@ -76,17 +112,18 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
                 f"{', '.join(approved)} at most once"
             )
         seen.add(hypothesis_id)
-        original = approved[hypothesis_id]
-        origin = spec.get("origin")
-        if original["look"] == "after" and (
-            not isinstance(origin, dict) or origin.get("kind") != "exploration"
-        ):
+        original = _with_size(approved[hypothesis_id], document.get("question") or {}, known or {})
+        after = original["look"] == "after"
+        origin = spec.get("origin", {"kind": "exploration"} if after else None)
+        if after and (not isinstance(origin, dict) or origin.get("kind") != "exploration"):
             raise InputRefused(f"{hypothesis_id}.origin.kind must be exploration after looking")
-        model = {
-            **spec,
-            "statement": original["statement"],
-            "falsification": original["refuted_if"],
-        }
+        model = {**spec, "statement": original["statement"]}
+        if origin is not None:
+            model["origin"] = origin
+        if "refuted_if" in original:
+            model["falsification"] = original["refuted_if"] or "not stated"
+        else:
+            _as_question(model, document["question"])
         model["rivals"] = _rivals(document, hypothesis_id, spec.get("rivals"))
         if mechanism := (original.get("chain") or {}).get("mechanism"):
             model.setdefault("mechanism", mechanism)
@@ -95,23 +132,63 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
         if asked:
             model["test"] = asked
         given = original["prediction"] or test.get("supports") or test.get("direction")
-        if given and "prediction" not in spec:
+        if given and "prediction" not in model:
             model["prediction"] = given
         if test.get("against"):
             model["contrast"] = _against(test["against"], original["columns"]["predictors"])
-        if original["sesoi"] and "sesoi_suggestion" not in spec:
-            size = original["sesoi"]
+        if given_size := original["sesoi"]:  # settled: another amount is a change the plan shows
             model["sesoi_suggestion"] = {
-                "value": size["value"],
+                "value": given_size["value"],
                 "basis": "practical",
-                "source": f"{size['source']} (in {size['metric']})",
+                "source": f"{given_size['source']} (in {given_size['metric']})",
             }
+        names = {c.get("name") for c in (fields.get("data") or {}).get("dictionary") or []}
+        if edges := (document.get("question") or {}).get("dag"):
+            drawn = dict.fromkeys(x for e in edges for x in (e["cause"], e["effect"]))
+            model.setdefault("diagram", {
+                "nodes": [{"name": x, "measured": x in names} for x in drawn],
+                "edges": [[e["cause"], e["effect"]] for e in edges],
+            })  # fmt: skip
         model["asked"] = asked_of(document, original)
+        _amount(model, document.get("question") or {}, original, fields)
         if model.get("question_type") == "compare_groups":
             _adjust(model, _adjusted(original, document.get("question") or {}), fields)
+        if (column := model["asked"].get("outcome")) in names:
+            model["outcome"] = {"column": column, **(model.get("outcome") or {})}
         _defaults(model, model["asked"])
         hypotheses.append(model)
     return _validated(fields, snapshot, at, hypotheses)
+
+
+def _as_question(model: dict[str, Any], question: dict[str, Any]) -> None:
+    """The target is the question itself: it predicts nothing and says when it is answered."""
+    for name in ("prediction", "falsification"):
+        model.pop(name, None)
+    model |= {"kind": "question", "answered_when": question["done_when"]}
+    if question["family"] in ("describe", "monitor", "measure"):
+        model |= {"question_type": "describe", "direction": "none"}
+        model.setdefault("contrast", {"kind": "none", "text": "No comparison"})
+
+
+def _amount(
+    model: dict[str, Any], question: dict[str, Any], h: dict[str, Any], fields: dict[str, Any]
+) -> None:
+    """Whether one amount goes with the outcome ("does study time go with grades?") has no two
+    groups to state: the comparison is more against less of it, unless whoever fills the design
+    fields chose groups."""
+    held = {**(question.get("targets") or {}), **(h.get("columns") or {})}
+    names = [c for r in ("exposure", "x") for c in held.get(r) or []]
+    kinds = {c.get("name"): c.get("kind")
+             for c in (fields.get("data") or {}).get("dictionary") or []}  # fmt: skip
+    if question.get("family") not in ("associate", "effect") or len(names) != 1:
+        return
+    contrast = model.get("contrast") or {"kind": "amount"}
+    if kinds.get(names[0]) != "numeric" or contrast.get("kind") != "amount":
+        return
+    model.setdefault("question_type", "compare_groups")
+    model["contrast"] = {
+        "text": f"More against less of {names[0]}", "exposure": {"column": names[0]}, **contrast
+    }  # fmt: skip
 
 
 def _adjust(model: dict[str, Any], columns: list[str], fields: dict[str, Any]) -> None:
@@ -122,8 +199,7 @@ def _adjust(model: dict[str, Any], columns: list[str], fields: dict[str, Any]) -
     said |= {*(model.get("mediators") or []), *(model.get("colliders") or [])}
     known = {c.get("name"): c.get("measured")
              for c in (fields.get("data") or {}).get("dictionary") or []}  # fmt: skip
-    late = ("after_time_zero", "at_outcome")
-    added = [c for c in columns if c not in said and c in known and known[c] not in late]
+    added = [c for c in columns if c not in said and c in known and known[c] not in TOO_LATE]
     if added:
         model["confounders"] = [
             *(model.get("confounders") or []),
@@ -159,7 +235,11 @@ def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
         contrast += f" (against: {', '.join(against)})"
     asked = {
         "claim_kind": q.get("family") or None,
-        "level": "exploratory" if h.get("look") == "after" else "confirmatory",
+        # stated after a look, it is still confirmed where rows nobody saw are left
+        "level": "exploratory"
+        if (h.get("confirm_on") or (NEW_DATA if h.get("look") == "after" else None)) == NEW_DATA
+        else "confirmatory",
+        "ceiling": "explore" if q.get("ceiling") == "explore" else None,
         "confirm_on": h.get("confirm_on") or None,
         "outcome": ", ".join(outcome) or None,
         "population": q.get("population") or None,
@@ -170,10 +250,21 @@ def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
             {c for c in into(set(outcome)) & into(exposures) if c} | {*_adjusted(h, q)}
         ),
         "direction": h.get("prediction") or test.get("direction") or None,
-        # the size that matters as the question set it, whatever the input suggests
+        # the size that matters as the question set it, whatever the input suggests, with its
+        # unit, where it comes from and whether the researcher gave it
         "sesoi": (h.get("sesoi") or {}).get("value"),
+        "sesoi_unit": (h.get("sesoi") or {}).get("metric"),
+        "sesoi_source": (h.get("sesoi") or {}).get("source"),
+        "sesoi_given_by": (h.get("sesoi") or {}).get("given_by"),
+        "sesoi_as_recorded": (h.get("sesoi") or {}).get("as_recorded"),
+        # a hypothesis that names its own comparison is not held to its question's
+        "compared": compared(h.get("columns") or {}) or compared(q.get("targets") or {}),
+        # the source's own words, checked by the question stage before it lets a question be causal
+        "assigned": dict.fromkeys(compared(q.get("targets") or {}), q["assigned"])
+        if q.get("ceiling") == "causal" and q.get("assigned")
+        else {},
     }
-    return {k: v for k, v in asked.items() if v not in (None, [])}
+    return {k: v for k, v in asked.items() if v not in (None, [], {})}
 
 
 def _defaults(model: dict[str, Any], asked: dict[str, Any]) -> None:
@@ -250,7 +341,7 @@ def _validated(
     }
     errors = sorted(_VALIDATOR.iter_errors(output), key=lambda error: error.json_path)
     if errors:
-        detail = "; ".join(f"{e.json_path}: {e.message}" for e in errors) + SHAPES
+        detail = "; ".join(f"{e.json_path}: {e.message}" for e in errors)
         missing = all(error.validator == "required" for error in errors)
         code = "INPUT_INCOMPLETE" if missing else "INPUT_INVALID"
         raise InputRefused(detail, code=code)

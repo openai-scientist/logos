@@ -4,7 +4,7 @@
   columns by role, unit, population, the criterion of "done", the ceiling and why it is not
   higher, its threats and rivals, and the measurement validity of its columns.
 - **The hypotheses** (0..n): those of the main question; a describe or structure question hands
-  none. Each says whether it was stated before or after its columns were looked at.
+  none. Each says whether it was stated before or after its relation was looked at.
 - **The denominator**: every question and hypothesis considered, the dropped ones too, so the
   design stage can correct for the comparisons the study made.
 - **Requests back**: what the data stage was asked for (a variable, the source of the data).
@@ -24,14 +24,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field
 
-from logos_data.objects import Run
+from logos_data.objects import NO_REASON, Run
 from logos_data.record import StudyRecord
-from logos_question import challenge, ethics, framing, hypothesis_candidates, review, synthesis
+from logos_data.statements import as_sesoi, known_of, size
+from logos_question import ethics, framing, hypothesis_candidates, studies, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import (
     TIMING,
@@ -39,8 +41,9 @@ from logos_question.data_view import (
     evidence_ids,
     evidence_of,
     leads,
-    unused_leads,
+    standing,
 )
+from logos_question.families import NEEDS_HYPOTHESIS, outcomes
 from logos_question.feasibility import (
     confirm_on,
     feasibility,
@@ -49,6 +52,7 @@ from logos_question.feasibility import (
 from logos_question.literature import screening
 from logos_question.literature import work as review_work
 from logos_question.objects import (
+    Critique,
     DataHandoffRef,
     Decision,
     EvidenceFinding,
@@ -64,9 +68,9 @@ from logos_question.phases import (
     current_questions,
     intake_of,
     latest,
-    open_blockers,
     publication_basis,
-    resolutions,
+    review_points,
+    review_rows,
     stopped_of,
     unreviewed,
 )
@@ -76,6 +80,8 @@ from logos_question.rules import (
     against_pilot,
     chain_problems,
     direction_of,
+    reading_of,
+    rests_on,
     set_problems,
 )
 
@@ -84,6 +90,10 @@ HANDOFF_VERSION = "1.1.0"
 SCHEMA_ID = f"https://logos.local/schemas/question-handoff/{HANDOFF_VERSION}.json"
 #: The stop at which a person sends a request back to the data stage.
 REQUEST_BACK = "request_back"
+
+
+#: what the document carries of the purpose
+PURPOSE = {"use", "users", "if_a", "if_b", "same_action", "a_when", "b_when", "by"}
 
 
 class HandoffRefused(ValueError):
@@ -105,7 +115,7 @@ class HandedQuestion(_Strict):
     population: str
     targets: dict[str, list[str]]
     done_when: str
-    #: the source's words saying the exposure was assigned at random; empty when none does
+    #: the source's words on how the exposure was assigned; the ceiling says how they were read
     assigned: str = Field(default="", exclude_if=lambda value: not value)
     ceiling: str
     ceiling_reasons: list[str]
@@ -149,8 +159,6 @@ class HandedHypothesis(_Strict):
     #: how design tests it: the quantity, the unit, the rows, what supports, refutes or leaves it
     #: undecided, and what each result changes for the purpose
     test: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
-    #: the independent reviewer's score, 1 to 10 on each criterion, with what it read and why
-    score: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
     #: what is not known about it, from those numbers and its look; none is judged here
     uncertainty: list[str]
 
@@ -191,6 +199,9 @@ class RequestBack(_Strict):
 class HandedCard(_Strict):
     id: str
     title: str
+    #: as its source gives them; empty for a study no search found
+    authors: list[str] = Field(default=[], exclude_if=lambda v: not v)
+    year: int = Field(default=0, exclude_if=lambda v: not v)
     doi: str | None
     quote: str
     quote_checked: bool
@@ -209,6 +220,9 @@ class HandedGap(_Strict):
     kind: str
     text: str
     cards: list[str]
+    #: what a ``new`` gap rests on that has no card: the papers set aside, by title, each
+    #: with the round it was decided at
+    papers: list[str] = Field(default=[], exclude_if=lambda v: not v)
     #: where and up to when it was searched: a gap claims only "not found within this scope"
     scope: str
     justification: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -305,6 +319,17 @@ def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
 _SHOWN = ("kind", "description", "columns", "counts", "statistics", "size", "part", "command")
 
 
+def _size(record: StudyRecord, h: Any, columns: Mapping[str, list[str]]) -> dict[str, Any] | None:
+    """The size that matters to ``h``: what the researcher last gave for its outcome, with
+    ``given_by``, in place of the copy ``h`` was written with."""
+    if h.sesoi is None:
+        return None
+    held = size(known_of(record), outcomes(columns))
+    if held is None or held.status != "said":
+        return h.sesoi.model_dump()
+    return as_sesoi(held, NO_REASON) | {"given_by": "researcher"}
+
+
 def _looked_after(h: Any, data: DataView | None) -> list[str]:
     """The looks at the columns of ``h`` the ledger holds that its label does not name."""
     if data is None:
@@ -320,7 +345,7 @@ def _standing(
     its look and the size that matters, as the record holds them; and what else the data
     handoff relates to its outcome that it does not rest on, which a reader weighs against it."""
     theory = list(h.chain.theory_grounds) if h.chain else []
-    refs = list(dict.fromkeys([*h.grounds, *theory]))
+    refs = rests_on(h)
     found = evidence_of(record, refs)
     cards = {c.id: c for c in current_cards(record)}
     support: list[dict[str, Any]] = []
@@ -330,7 +355,7 @@ def _standing(
             item = found[ref]
             if isinstance(item, str):
                 support.append({"id": ref, "from": "data", "role": "suggested_it", "what": item})
-                unknown.append(f"{ref}: {item}")
+                unknown.append(item)
                 continue
             shown = {k: item[k] for k in _SHOWN if k in item}
             # a result on the part the hypothesis was stated after is what it grew from, not a test
@@ -344,7 +369,10 @@ def _standing(
             if (p := stats.get("p_value")) is not None:
                 rows = (item.get("counts") or {}).get("n_rows")
                 label = f" ({stats['label']})" if stats.get("label") else ""
-                unknown.append(f"{ref}: p {p} on {rows} rows of the {item.get('part')} part{label}")
+                about = f"{', '.join(item['columns'])}: " if item.get("columns") else ""
+                unknown.append(
+                    f"{about}p {p} on {rows} rows of the {item.get('part')} part{label}"
+                )
         elif ref in cards:
             card = cards[ref]
             # a study cited for the mechanism says why, not whether, this table shows it
@@ -355,8 +383,12 @@ def _standing(
         unknown.append("it rests on no data item and no kept study yet")
     if h.look == "after":
         unknown.append(
-            f"stated after {', '.join(h.looked) or 'its columns'} were looked at: what it grew "
+            "stated after its columns were looked at: what it grew "
             f"from is not a test of it; it can be confirmed only on {where}"
+        )
+    elif h.looked:
+        unknown.append(
+            "stated after looks at some of its columns, none at the relation it states"
         )
     unknown += against_pilot(h)
     if direction_of(h) is not None and h.sesoi is None:
@@ -370,13 +402,13 @@ def _standing(
             for c in k.get("columns") or []
         }  # fmt: skip
         others = evidence_of(record, [k for k in leads(record) if k not in refs])
-        for ref, item in others.items():
+        for item in others.values():
             columns = set(item.get("columns") or []) if isinstance(item, dict) else set()
             if not outcome & columns or not columns - outcome or (columns - outcome) & barred:
                 continue
             p = (item.get("statistics") or {}).get("p_value")
             unknown.append(
-                f"{ref}: the data handoff also relates {', '.join(item.get('columns') or [])} "
+                f"the data handoff also relates {', '.join(item.get('columns') or [])} "
                 f"to the outcome{f' (p {p})' if p is not None else ''}; this hypothesis does not "
                 "rest on it"
             )
@@ -386,7 +418,14 @@ def _standing(
 def _evidence(record: StudyRecord) -> Evidence:
     cards = current_cards(record)
     ids = {c.id for c in cards}
-    rules = review.protocol(record)
+    found, rules = studies.found(record), studies.protocol(record)
+    current = screening.decisions(record).items()
+    at = {
+        paper: name
+        for name in screening.ROUNDS
+        for (paper, stage), d in current
+        if stage == name and d.outcome in ("pass", "exclude")
+    }
     return Evidence(
         protocol=None
         if rules is None
@@ -403,14 +442,14 @@ def _evidence(record: StudyRecord) -> Evidence:
                 "staged",
             }
         ),
-        prisma=review.prisma(record),
+        prisma=studies.prisma(record),
         matrix=synthesis.matrix(record) if rules and rules.staged else {},
         searches=[
             s.model_dump(mode="json", exclude={"records"})
             for s in record.items(SearchRun)
             if s.trace
         ],
-        source_proposals=review.source_proposals(record),
+        source_proposals=studies.source_proposals(record),
         pilots=[
             {"id": r.id, "code": r.command, "output": r.output}  # type: ignore[attr-defined]
             for r in record.items(Run)
@@ -422,10 +461,14 @@ def _evidence(record: StudyRecord) -> Evidence:
         synthesis=(
             review_work.progress(record, limit=1)["coverage"] if rules and rules.staged else {}
         ),
-        cards=[HandedCard(**_fields(HandedCard, c)) for c in cards],
+        cards=[
+            HandedCard(**_fields(HandedCard, c, authors=p.authors if p else [],
+                                 year=p.year if p else 0))
+            for c, p in ((c, found.get(c.paper)) for c in cards)
+        ],  # fmt: skip
         appraisals=[
             a.model_dump(exclude={"id", "based_on", "version"})
-            for a in review.appraisals(record).values()
+            for a in studies.appraisals(record).values()
         ],
         gaps=[
             HandedGap(
@@ -436,6 +479,11 @@ def _evidence(record: StudyRecord) -> Evidence:
                 justification=g.justification.model_dump() if g.justification else None,
                 corpus=g.corpus,
                 cards=[b for b in g.based_on if b in ids],
+                papers=[
+                    f"{found[b].title} (decided on its {at.get(b, 'card').replace('_', ' ')})"
+                    for b in g.based_on
+                    if b in found
+                ],
             )
             for g in synthesis.gaps(record)
         ],
@@ -443,14 +491,8 @@ def _evidence(record: StudyRecord) -> Evidence:
 
 
 def _other_directions(record: StudyRecord, chosen: Question | None) -> list[str]:
-    """What a reader of the other directions must know: what of the data handoff opened none, and
-    that the rows held out confirm one study."""
+    """What a reader of the other directions must know: the rows held out confirm one study."""
     out = []
-    if unused := unused_leads(record):
-        out.append(
-            f"{len(unused)} leads of the data handoff opened no question, candidate or "
-            f"hypothesis: {', '.join(unused)}"
-        )
     others = chosen is not None and len(current_questions(record)) > 1
     if others and getattr(record, "data_handoff", None):
         out.append(
@@ -460,104 +502,98 @@ def _other_directions(record: StudyRecord, chosen: Question | None) -> list[str]
     return out
 
 
-def _unscreened(record: StudyRecord) -> list[str]:
-    """What the review left unscreened, said as a limitation: how many to screen is the agent's
-    judgement, what it left is shown."""
-    left = review.prisma(record)["not_screened"]
-    scoped = review.scoped(record)
+def _literature_limits(record: StudyRecord) -> list[str]:
+    """What of the literature was found and not read, and what was read only in part, with why."""
+    left = studies.prisma(record)["not_screened"]
+    scoped = studies.scoped(record)
     # a card keeps the depth it was first written at; a later note may have read the full text
     read = {f.card for f in record.items(EvidenceFinding) if f.evidence_depth == "full_text"}  # type: ignore[attr-defined]
+    why = studies.unread_texts(record)
+    kept = [c for c in current_cards(record) if c.included]
     on_abstract = sorted(
-        c.paper or c.id
-        for c in current_cards(record)
-        if c.included and c.evidence_depth == "abstract" and c.id not in read
+        f"{c.title} ({why.get(c.paper, 'not opened')})"
+        for c in kept
+        if c.evidence_depth == "abstract" and c.id not in read
     )
-    return (
-        ([f"literature: {left} papers the searches found were not screened"] if left else [])
-        + ([scoped.reason] if scoped else [])
-        + (
-            [
-                f"literature: {len(on_abstract)} kept papers rest on their abstract only, their "
-                f"full text not read ({', '.join(on_abstract)}): their findings are as reported "
-                "there, without the methods and results a full text gives"
-            ]
-            if on_abstract
-            else []
-        )
-    )
+    out = [f"literature: {left} papers were found and not read"] if left else []
+    if reworded := screening.reworded(record):
+        out.append(f"literature: {len(reworded)} papers were kept or set aside on a line of the "
+                   "criteria that was reworded or dropped since")  # fmt: skip
+    if scoped:
+        out.append(scoped.reason)
+    if on_abstract:
+        out.append("literature: these kept papers were read on their abstract only, without the "
+                   f"methods and results a full text gives: {'; '.join(on_abstract)}")  # fmt: skip
+    if any(c.quote_checked for c in kept):
+        out.append("literature: code checked that each quote stands word for word in its source; "
+                   "that it supports the claim is the assistant's reading")  # fmt: skip
+    return out
 
 
 def _critique(record: StudyRecord) -> dict[str, Any] | None:
     found = critique_of(record)
     if found is None:
         return None
-    answers = resolutions(record, found)
     return {
         "state": critique_state(record),
         "model": found.model,
         **({"basis_sha256": found.basis_sha256} if found.basis_sha256 else {}),
         **({"blind": found.blind} if found.blind else {}),
         **({"agreement": found.agreement.model_dump(mode="json")} if found.agreement else {}),
-        "objections": [
-            {**o.model_dump(), "severity": o.severity, "blocking": o.blocking,
-             "answer": None if n not in answers
-             else answers[n].model_dump(include={"outcome", "why", "by", "evidence"})}
-            for n, o in enumerate(found.objections)
-        ],
-    }  # fmt: skip
+        "objections": review_rows(record),
+    }
 
 
 def _unsound(record: StudyRecord, mine: list[Any]) -> list[str]:
     """What the design stage must never receive, whoever decided to hand on: a claim resting on a
     card whose quote code did not find. Everything else is handed on as a limitation."""
     cards = {c.id: c for c in current_cards(record)}
-    used: list[str] = []
-    for h in mine:
-        used += [*h.grounds, *(h.chain.theory_grounds if h.chain else [])]
+    used = [ref for h in mine for ref in rests_on(h)]
     unchecked = sorted({r for r in used if r in cards and not (
         cards[r].included and cards[r].quote_checked)})  # fmt: skip
     problems = [f"{r}: cited, but its quote was not found in its source" for r in unchecked]
     problems += [
-        f"{r}: cited, but the source is no longer eligible"
+        f"{r}: cited, but the source is no longer eligible: this data version and the kept papers "
+        "do not hold it"
         for r in sorted(set(used) - cards.keys() - evidence_ids(record).keys())
     ]
-    return problems
+    clear = "propose the hypothesis again without it and take this one back (question_withdraw)"
+    return [f"{p}: {clear}" for p in problems]
 
 
 def _judged(record: StudyRecord) -> list[str]:
     """What the assistant decided in the researcher's place, with its reason: whoever
     takes the study on reads whose call it was. Column timing has its own line (``issues_for``)."""
-    latest = {(d.stop, d.subject): d for d in record.items(Decision)}
     return [
         f"{d.stop} ({d.subject}): decided by the assistant, not by the researcher: "
         f"{d.choice!r}, because {d.reason}"
-        for d in latest.values()
+        for d in standing(record)
         if not d.known and d.stop != TIMING
     ]
 
 
 def _left_open(record: StudyRecord) -> list[str]:
-    """The blocking objections of the review still open at the handoff, each a limitation in the
-    reviewer's words: the review finds limits, the researcher decides to hand on with them."""
-    blockers = open_blockers(record, include_stale=True)
-    out = [
-        f"Open after the independent review (#{item['index']}): {item['text']}" for item in blockers
-    ]
-    # a finding that does not block still counts: one confirmed, or never answered, is a limit
-    # the study hands on with (a missed study, a screening the reviewer reads otherwise)
+    """The objections of the review still open at the handoff, those that break an integrity rule
+    first, each a limitation in the reviewer's words: the review finds limits, the researcher
+    decides to hand on with them. One kept as a limit, or never answered, is such a limit too (a
+    missed study, a screening the reviewer reads otherwise)."""
     review_ = critique_of(record)
-    if review_ is not None and review_.state == "done":
-        answered = resolutions(record, review_)
-        held = {item["index"] for item in blockers}
-        out += [
-            f"Noted by the independent review (#{index}): {objection.text}"
-            + (f" It waits for: {answered[index].needs}"
-               if index in answered and answered[index].needs else "")
-            for index, objection in enumerate(review_.objections)
-            if index not in held and objection.status == "open"
-            and (index not in answered or answered[index].outcome == "confirmed")
-        ]  # fmt: skip
-    return out
+    missing = [] if review_ is not None else ["No independent reviewer read the question."]
+    if review_ is not None and review_.state == "not_independent":
+        missing = ["Not reviewed independently: no other model than the assistant's was available."]
+    if review_ is not None and critique_state(record) in ("unavailable", "failed"):
+        why = [c for c in record.items(Critique) if not c.early][-1].reason  # type: ignore[attr-defined]
+        new = ", ".join(unreviewed(record)) if review_.state == "done" else ""
+        of = f" of what changed since the last one: {new}" if new else ""
+        missing = [f"No independent review{of}. None could be had ({why})"]
+    points = review_points(record)
+    return missing + [
+        f"Open after the independent review (#{p.id}): {p.text}" for p in points if p.stops
+    ] + [
+        f"Noted by the independent review (#{p.id}): {p.text} ({p.stands})"
+        for p in points
+        if p.travels and not p.stops
+    ]
 
 
 def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
@@ -567,41 +603,31 @@ def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
 def readiness(
     record: StudyRecord,
     data: DataView | None = None,
-    *,
-    repair_note: str | None = None,
 ) -> dict[str, Any]:
     """Whether experiment design can take the study over (level ``handoff``), by what only this
     stage owes it: a chosen main question, at least one hypothesis design can test as handed
-    (each says which way it goes and what refutes it), an independent review of this version,
-    and the ethics looked at again when the data are sensitive. A stop or a question carried on
-    without hypotheses is a brief, not a design input. Everything else the record shows open
-    (an objection of the review, a gap, a column's timing, the evidence) is not design's gate: it
-    goes with the package as a limitation (``notes``), for design to weigh."""
+    (each says which way it goes and what refutes it) unless the question only asks how much or
+    what is there. A stop is a brief, not a design input.
+    Everything else the record shows open (that no reviewer read it, an objection of the review, a
+    gap, a column's timing, the evidence) is not design's gate: it goes with the
+    package as a limitation (``notes``), for design to weigh."""
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
     hypotheses = current_hypotheses(record)
     main = [q for q in questions if q.main and q.chosen_by]
     stop = stopped_of(record)
     mine = [h for h in hypotheses if main and h.question == main[0].id]
-    found = critique_of(record)
-    state = critique_state(record)
-    repaired = bool(repair_note and found and found.state == "done" and found.basis_sha256)
-    unread = unreviewed(record)
+    scope = getattr(record, "question_intake", None) or {}
+    from_literature = scope.get("mode") == "literature_only"
     conditions = [
         _condition("chosen", len(main) == 1, "the main question is chosen",
                    "no main question is chosen"),
-        _condition("testable", bool(mine), "a hypothesis is handed", "no hypothesis is handed"),
-        _condition("critique", state == "done" or (repaired and not unread),
-                   "review and repairs recorded" if repaired else "this version was reviewed",
-                   "the independent review did not read what is handed: "
-                   + (f"{', '.join(unread)}. When the change answers a point of the review, record "
-                      "it as fixed (record_finding_recheck); else ask for another review "
-                      "(run_final_review)" if unread else (
-                       "the study changed after it and no repair is restated: record the finding "
-                       "it answers as fixed, with what you made, then say what changed when you "
-                       "hand on (summary)" if state == "stale"
-                       else "no review of this version"))),
-        _condition("data", getattr(record, "data_handoff", None) is not None,
-                   "the data stage's package is pinned",
+        _condition("testable", bool(mine or (main and main[0].family not in NEEDS_HYPOTHESIS)),
+                   "a hypothesis is handed" if mine else "the question is answered as it stands",
+                   "; ".join(set_problems(main[0], mine)) if main
+                   else "no hypothesis is handed"),
+        _condition("data", from_literature or getattr(record, "data_handoff", None) is not None,
+                   "this Run reads literature alone: what it hands on waits for data"
+                   if from_literature else "the data stage's package is pinned",
                    "no data stage's package is pinned: design reads the data from it"),
     ]  # fmt: skip
     reached = all(c["holds"] for c in conditions)
@@ -640,12 +666,12 @@ def _notes(record, data, main, mine, stop) -> list[str]:
 def not_ready(record: StudyRecord, data: DataView | None) -> list[str]:
     """What keeps experiment design from taking the study over, by the rules the package itself
     is read with: the last phases show it while it can still be repaired. Feasibility has a row
-    of its own, and so has the critique."""
+    of its own."""
     return [
         condition["why"]
-        for level in readiness(record, data, repair_note="repaired")["levels"]
+        for level in readiness(record, data)["levels"]
         for condition in level["conditions"]
-        if not condition["holds"] and condition["name"] != "critique"
+        if not condition["holds"]
     ]
 
 
@@ -658,7 +684,7 @@ def handoff(
     limits: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """The handoff document of ``record``: the chosen main question, or the researcher's stop.
-    Refused until a person chose exactly one main question or stopped. With ``data``, the
+    Refused until a person chose the main question or stopped. With ``data``, the
     question carries its feasibility and each hypothesis where it may be confirmed (one stated
     after looking: only on unseen rows or new data)."""
     if data is not None and data_version is None:
@@ -669,7 +695,7 @@ def handoff(
     stop = stopped_of(record)
     if len(main) != 1 and stop is None:
         raise HandoffRefused(
-            "a person chooses exactly one main question, or stops saying why, before the handoff"
+            "the researcher chooses one main question before the handoff (question_request_choose)"
         )
     chosen = main[0] if main else None
     mine = [h for h in hypotheses if chosen and h.question == chosen.id]
@@ -700,8 +726,9 @@ def handoff(
         if d.stop == REQUEST_BACK  # type: ignore[attr-defined]
     ]
     critique = _critique(record)
-    if repair_note and critique is not None and critique["state"] == "stale":
-        critique = {**critique, "state": "repaired", "repair_note": repair_note}
+    if repair_note and critique is not None and critique["state"] in ("stale", "unavailable"):
+        state = "repaired" if critique["state"] == "stale" else "unavailable"
+        critique = {**critique, "state": state, "repair_note": repair_note}
     document = Handoff(
         data_version=data_version,
         outcome="handed" if chosen else "stopped",
@@ -724,7 +751,7 @@ def handoff(
         evidence=_evidence(record),
         purpose=None
         if (p := framing.purpose(record)) is None
-        else p.model_dump(include={"use", "users", "if_a", "if_b", "same_action", "by"}),
+        else p.model_dump(include=PURPOSE),
         ethics=ethics.checklist(record, [chosen] if chosen else questions, data),
         hypotheses=[
             HandedHypothesis(
@@ -732,10 +759,8 @@ def handoff(
                     HandedHypothesis,
                     h,
                     status="proposed, not tested",
+                    sesoi=_size(record, h, {**(chosen.targets if chosen else {}), **h.columns}),
                     confirm_on=(where := confirm_on(h, data)),
-                    score=None
-                    if (s := challenge.score_of(record, h.id)) is None
-                    else s.model_dump(),
                     looked_after=_looked_after(h, data),
                     **_standing(record, h, where, data),
                 )
@@ -757,7 +782,7 @@ def handoff(
         considered=considered,
         requests_back=requests,
         critique=critique,
-        readiness=(ready := readiness(record, data, repair_note=repair_note)),
+        readiness=(ready := readiness(record, data)),
         ready_for_design=ready["levels"][-1]["reached"],
         not_ready=[
             c["why"] for level in ready["levels"] for c in level["conditions"] if not c["holds"]
@@ -770,12 +795,12 @@ def handoff(
                 PLAN.carried(record)
                 + list(limits)
                 + (issues_for(chosen, mine, data) if chosen else [])
-                + _unscreened(record)
+                + ([reading_of(chosen)] if chosen and chosen.ceiling == "causal" else [])
+                + _literature_limits(record)
                 + _other_directions(record, chosen)
                 + ready["notes"]
                 + _left_open(record)
                 + _judged(record)
-                + challenge.left_open(record)
                 + (
                     [
                         "the study changed after the independent review: the changes were not "

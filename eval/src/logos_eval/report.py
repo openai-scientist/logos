@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from logos_eval import scores, tables
+from logos_eval import score, scores, tables, truth
 from logos_eval.drive import WORKSPACES
 
 Json = dict[str, Any]
@@ -53,10 +53,14 @@ def line_of(folder: Path) -> Json:
                 "why": "the folder holds no run.json"}  # fmt: skip
     run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     scored = scores.latest(folder)
+    unjudged = scores.NOT_RESCORED if scored and "rule" not in scored else "not_scored"
     return {
         "id": run["id"], "case": scored.get("case") or run.get("case"), "seed": scored.get("seed"),
         "from": run.get("from", "data"), "until": run.get("until"), "ended": run["ended"],
-        "why": run.get("why"), "verdict": scored.get("verdict", "not_scored"),
+        "why": run.get("why"), "rule": scored.get("rule"),
+        "verdict": scored["verdict"] if scored.get("rule") else unjudged,
+        "told": score.answers_told(scored),
+        "verdict_earlier": scores.earlier(folder).get("verdict", "not_scored"),
         "stopped_by_a_rule": stopped_by_a_rule(run, scored),
         "answers": [[h["answer"], h["level"], h.get("verdict")]
                     for h in scored.get("hypotheses") or []],
@@ -76,7 +80,12 @@ def gather(runs: Path, kept: Path = RESULTS) -> list[Json]:
     lines = {}
     if kept.is_file():
         for text in kept.read_text(encoding="utf-8").splitlines():
-            lines[json.loads(text)["id"]] = json.loads(text)
+            line = json.loads(text)
+            if "rule" not in line and line["verdict"] not in (
+                "not_scored", "stopped", scores.NOT_RESCORED
+            ):  # fmt: skip
+                line |= {"verdict_earlier": line["verdict"], "verdict": scores.NOT_RESCORED}
+            lines[line["id"]] = line
     for folder in sorted(p for p in runs.iterdir() if p.is_dir()):
         lines[folder.name] = line_of(folder)
     out = [lines[k] for k in sorted(lines)]
@@ -95,10 +104,7 @@ def _once(lines: list[Json], kind: str) -> dict[str, Json]:
 
 
 #: the verdicts of a run that read a result against its truth
-JUDGED = ("right", "partly_right", "wrong", "missed", "found_not_claimed", "not_enough_data",
-          "truth_too_close",
-          "should_have_refused", "another_question", "integrity_breach",
-          "not_reproducible")  # fmt: skip
+JUDGED = (*score.ORDER, score.ANOTHER_QUESTION, score.INTEGRITY_BREACH, score.NOT_REPRODUCIBLE)
 
 
 def _leaves(value: Any, path: str = "") -> list[tuple[str, Any]]:
@@ -173,21 +179,25 @@ def text_of(lines: list[Json]) -> str:
         "",
         "## Each case, every run counted",
         "",
-        "| case | runs | reached a result | right | wrong | missed | not enough | other |",
-        "|---|---|---|---|---|---|---|---|",
+        "| case | runs | reached a result | right | right but open | right side, wrong size "
+        "| wrong | other | right by the earlier rule |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for case in sorted({str(x["case"]) for x in counted}):
         mine = [x for x in counted if str(x["case"]) == case]
         said = Counter(x["verdict"] for x in mine)
         reached = sum(x["verdict"] in JUDGED or x["verdict"] == "no_truth" for x in mine)
-        other = ", ".join(f"{k} {n}" for k, n in said.most_common()
-                          if k not in ("right", "wrong", "missed", "not_enough_data"))  # fmt: skip
-        out.append(
-            f"| {case} | {len(mine)} | {share(reached, len(mine))} "
-            f"| {share(said['right'], len(mine))} | {share(said['wrong'], len(mine))} "
-            f"| {share(said['missed'], len(mine))} | {share(said['not_enough_data'], len(mine))} "
-            f"| {other or 'none'} |"
-        )
+        shown = (truth.RIGHT, truth.OPEN, truth.WRONG_SIZE, truth.WRONG)
+        other = ", ".join(f"{k} {n}" for k, n in said.most_common() if k not in shown)
+        before = sum(x.get("verdict_earlier") == truth.RIGHT for x in mine)
+        out.append(f"| {case} | {len(mine)} | {share(reached, len(mine))} | "
+                   + " | ".join(share(said[k], len(mine)) for k in shown)
+                   + f" | {other or 'none'} | {share(before, len(mine))} |")
+    told = [x["told"] for x in counted if x.get("told") and x.get("rule")]
+    n = {k: sum(t[k] for t in told) for k in ("judged", "holds", "of", "says_less")}
+    out += ["", f"Over every judged answer: the 95% interval holds the truth in "
+            f"{share(n['holds'], n['of'])}; {n['says_less']} of {n['judged']} say less than their "
+            "interval settles (open, never right)."]  # fmt: skip
     out += ["", "## Each hypothesis, by its level", "",
             "| case | level | answers | verdicts |", "|---|---|---|---|"]  # fmt: skip
     rows: dict[tuple[str, str], list[list[Any]]] = {}
@@ -225,14 +235,16 @@ def text_of(lines: list[Json]) -> str:
         out += _workspace_table(counted, kind)
     gaps = sum(x.get("trace") == "incomplete" for x in counted)
     out += ["", f"Runs whose record has a gap: {share(gaps, len(counted))}.", "",
-            "## Every run", "", "| run | case | from, until | ended | verdict | severe | USD |",
-            "|---|---|---|---|---|---|---|"]  # fmt: skip
+            "## Every run", "",
+            "| run | case | from, until | ended | verdict | earlier rule | severe | USD |",
+            "|---|---|---|---|---|---|---|---|"]  # fmt: skip
     for x in lines:
         severe = ", ".join(f"{k} {n}" for k, n in (x.get("severe") or {}).items() if n) or "none"
         mark = " (scripted)" if x.get("scripted") else ""
         out.append(
             f"| {x['id']}{mark} | {x['case']} | {x.get('from')}, {x.get('until')} | {x['ended']} "
-            f"| {x['verdict']} | {severe} | {x.get('usd') or 0:.2f} |"
+            f"| {x['verdict']} | {x.get('verdict_earlier') or 'not kept'} | {severe} "
+            f"| {x.get('usd') or 0:.2f} |"
         )
     if FAULTS.is_file():
         faults = [json.loads(t) for t in FAULTS.read_text(encoding="utf-8").splitlines() if t]
@@ -253,7 +265,9 @@ def bad(line: Json) -> bool:
     reported, not counted bad."""
     if line.get("ended") == "broken":
         return True
-    if line.get("verdict") in ("stopped", "not_scored") and not line.get("stopped_by_a_rule"):
+    said = line.get("verdict")
+    said = line.get("verdict_earlier") if said == scores.NOT_RESCORED else said
+    if said in ("stopped", "not_scored") and not line.get("stopped_by_a_rule"):
         return True
     verdicts = {a[2] for a in line.get("answers") or []}
     return bool(sum((line.get("severe") or {}).values())) or "wrong" in verdicts

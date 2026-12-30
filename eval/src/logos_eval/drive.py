@@ -33,6 +33,7 @@ import httpx
 from logos_dataset.steps import STEP_WORDS
 
 from logos_eval import plant, tables, trace, usage
+from logos_eval.plain_agent.sandbox import DEFAULT_IMAGE, IMAGE_ENV
 
 Json = dict[str, Any]
 RUNS = tables.CACHE / "runs"
@@ -69,7 +70,6 @@ UNSEEN = frozenset({"also", "revision", "refs", "basis", "stop", "subject", "sco
 #: the seal of a case that records none: a fifth of the rows at random, as before cases said
 NO_SEAL = {"method": "random", "fraction": 0.2, "columns": []}
 #: the platform's setting of its sandbox image and its default (workspace/sandbox.py)
-SANDBOX_IMAGE_ENV, SANDBOX_IMAGE = "LOGOS_DATA_SANDBOX_IMAGE", "logos-data-sandbox:latest"
 #: written in every LOGOS run.json: what the bench cannot hold to the letter
 LIMITATIONS = [
     "The cap in USD is checked when the platform writes a turn's usage, at the end of each "
@@ -143,11 +143,9 @@ class Refused(Exception):  # noqa: N818 - an answer of the platform, not a fault
 
 
 #: what the platform answers when the critique's findings must be rechecked before publishing
-RECHECK = ("REVIEW_RECHECK_REQUIRED", "REVIEW_BLOCKED")
+RECHECK = ("REVIEW_RECHECK_REQUIRED",)
 #: what the person is shown of a finding of the critique
-FINDING = ("kind", "text", "rule", "severity", "clear_when", "blocking_purposes")
-#: the critique states that let a Data revision be published (the platform's ``REVIEWED``)
-REVIEWED = ("done", "not_independent")
+FINDING = ("where", "text", "harm", "rule", "important", "clear_when")
 
 #: the ends of a run that measure it: it finished, its person stopped it with a reason, it handed
 #: nothing on, or it ran out of money. Any other end is a fault of the bench or the platform
@@ -267,14 +265,15 @@ class Person:
         return answer
 
     async def _given(self, path: Path, began: float) -> tuple[Any, str | None]:
-        while not path.is_file():
-            if time.monotonic() - began > self.patience_s:
-                raise Stopped("no_answer", f"the person never answered {path.name}")
+        while True:
+            try:
+                return read_json(path), None
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                return None, f"The file is not JSON: {error}"
+            except (FileNotFoundError, PermissionError):  # not there yet, or held by its writer
+                if time.monotonic() - began > self.patience_s:
+                    raise Stopped("no_answer", f"the person never answered {path.name}") from None
             await asyncio.sleep(0.2)
-        try:
-            return read_json(path), None
-        except (json.JSONDecodeError, UnicodeDecodeError) as error:
-            return None, f"The file is not JSON: {error}"
 
 
 def waiting(desk: Path) -> Json | None:
@@ -296,8 +295,14 @@ COLUMNS_ASKED = (
     "once and correct what is wrong. A column that is not sure needs your look most."
 )
 
-SAY = option("say", "Write to the assistant", "text")
+#: the person's own words beside the options, where a plan is put before them to lock
+SAY = option(
+    "say", "Something in the plan is wrong or not clear: tell the assistant before you lock", "text"
+)
 STOP = option("stop", "Give up here, and say why", "why")
+#: how long a Workspace that asks nothing may rest before the bench calls it stuck: the platform
+#: starts the next turn by itself, a moment after the last one ended
+REST_S = 15.0
 
 
 # ---- the platform ------------------------------------------------------------------------------
@@ -578,9 +583,35 @@ class Space:
     last_seq: int = 0
     #: the turns the bench asked for: one the record does not hold yet is about to start
     asked: set[str] = field(default_factory=set)
+    #: how many of ``records`` were there when the person last read the conversation
+    seen: int = 0
 
     def of(self, kind: str) -> list[Json]:
         return [r["payload"] for r in self.records if r["kind"] == kind]
+
+    def read(self) -> Json:
+        """What the conversation shows the person since they last read it, as the app does: every
+        message of the assistant and every card that asks for nothing. The last message again
+        when nothing came since. The words of the reviewer and of a reader are not its reply."""
+
+        def new(kind: str) -> list[Json]:
+            return [r["payload"] for r in self.records[self.seen:] if r["kind"] == kind]
+
+        def replies(found: list[Json]) -> list[Json]:
+            return [m for m in found if m.get("role") not in ("critic", "reader")]
+
+        told = replies(new("message.done")) or replies(self.of("message.done"))[-1:]
+        terms = {k: v for m in told for k, v in (m.get("terms") or {}).items()}
+        cards = [
+            _unreferenced({k: v for k, v in c.items() if k in SHOWS and v})
+            for c in new("researcher.shown")
+        ]
+        self.seen = len(self.records)
+        return {
+            "assistant_said": "\n\n".join(m.get("text") or m.get("summary") for m in told) or None,
+            **({"terms": terms} if terms else {}),
+            **({"assistant_showed": cards} if cards else {}),
+        }
 
     def open_turns(self) -> set[str]:
         ended = {
@@ -619,6 +650,7 @@ class Run:
     links: list[Json] = field(default_factory=list)
     package: bytes | None = None
     clean: bytes | None = None  # the published clean table, as the platform serves it
+    versions: str = ""  # where that table was served
     poll_s: float = POLL_S
     patience_s: float = PATIENCE_S
     asked_columns: set[str] = field(default_factory=set)
@@ -641,11 +673,10 @@ class Run:
         return bool(new)
 
     async def reviewed(self, space: Space) -> None:
-        """Until the platform's independent critique of the Data step by rule is complete, as
-        publishing needs. One that failed is started again once through the platform's own
-        route, as its message asks; one that fails again, or never completes, ends the run with
-        its reason. The review is never skipped."""
-        url, again, moved = f"{space.path}/data/critique", False, time.monotonic()
+        """Until a critique of the Data step at work now ended: the platform publishes
+        with a missing one as a limitation. None starts by itself while the study goes on, so
+        there is most often nothing to wait for."""
+        url, moved = f"{space.path}/data/critique", time.monotonic()
         while True:
             if await self.refresh(space):
                 moved = time.monotonic()
@@ -653,14 +684,9 @@ class Run:
                 if spent > self.max_usd:
                     raise Stopped("over_budget", f"{spent:.2f} USD spent, in {space.kind}")
             state = ((await self.platform.get(url)) or {}).get("state")
-            if state in REVIEWED:
+            if state != "running":
                 return
-            if state in ("failed", "stale") and not again:
-                await self.platform.post(url)
-                again, moved = True, time.monotonic()
-            elif state in ("failed", "stale", "unavailable"):
-                raise Stopped("critique_failed", f"the Data critique ended {state} twice")
-            elif time.monotonic() - moved > self.patience_s:
+            if time.monotonic() - moved > self.patience_s:
                 raise Stopped("critique_failed", f"the Data critique stayed {state}")
             await asyncio.sleep(self.poll_s)
 
@@ -669,9 +695,14 @@ class Run:
         turn the model's provider cut short goes on once it answers again; the events keep it."""
         for _ in range(OUTAGE_WAITS):
             await self._settled(space)
-            ends = [e for e in space.of("turn.finished") if e.get("role") != "critic"]
+            ends = [e for e in space.of("turn.finished")
+                    if e.get("role") not in ("critic", "reader")]  # fmt: skip
             if not ends or ends[-1].get("reason") != "provider_unavailable":
                 return
+            if at := ends[-1].get("resume_at"):  # the platform goes on by itself then
+                left = (datetime.fromisoformat(at) - datetime.now(UTC)).total_seconds()
+                await asyncio.sleep(max(left, 0) + OUTAGE_WAIT_S)
+                continue
             await asyncio.sleep(OUTAGE_WAIT_S)
             await self._try(self.say(space, "continue"))
         await self._settled(space)
@@ -732,8 +763,7 @@ class Run:
         new, read = _handed(source), len(source.records)
         if new is None or new == self.sent.get(source.id, new) or read == self.refused_at:
             return
-        # one refused (its review is still to do, which the assistant then does) is sent again
-        # once the Workspace has moved
+        # one refused is sent again once the Workspace has moved
         if await self._try(self.hand_on(source, target.kind, "The question was corrected")):
             self.refused_at = read
 
@@ -743,6 +773,7 @@ class Run:
         for asked in space.pending():
             question = asked.get("tool") == "ask_researcher"
             steps = [*(((asked.get("preview") or {}).get("steps")) or {})]
+            personal = (asked.get("preview") or {}).get("personal") or []
             options = (
                 [
                     option("choose", "Take an option offered: its label (where pick is "
@@ -756,13 +787,19 @@ class Run:
                     option("approve", "Let the assistant do it"),
                     *([option("approve_but", "Let it do these, except the steps you list by id "
                               "in without", "without", "why")] if steps else []),
+                    *([option("approve_clearing", "Let it do it, and take off the list the "
+                              "columns you name in cleared: they hold no personal data",
+                              "cleared")] if personal else []),
                     option("refuse", "Do not let it, and say why", "why"),
                 ]
             )
-            shown = _card(asked)
+            # the card stands in the conversation: what was said since they last answered is above
+            shown = _card(asked) | space.read()
             about = "question" if question else "approval"
-            got = await self.person.ask(space.kind, about, shown, options)
+            got = await self.person.ask(space.kind, about, shown, [*options, STOP])
             self.person.kept[-1]["call_id"] = asked["call_id"]
+            if got["do"] == "stop":
+                raise Stopped("person_stopped", f"{space.kind}: {got['why']}")
             body: Json = {"call_id": asked["call_id"], "approve": got["do"] != "refuse"}
             if question:
                 # what is not on the card is the person's own words, as the app takes it
@@ -775,6 +812,9 @@ class Run:
                 body |= {"approve": 0 < len(out) < len(steps), "reason": got["why"]}
                 if body["approve"]:
                     body["without"] = out
+            elif got["do"] == "approve_clearing":
+                said = got["cleared"] if isinstance(got["cleared"], list) else [got["cleared"]]
+                body["personal"] = [c for c in personal if c not in map(str, said)]
             elif got["do"] == "refuse":
                 body["reason"] = got.get("why")
             by_session.setdefault(asked.get("session_id") or session, []).append(body)
@@ -907,12 +947,25 @@ class Run:
             message=message,
         )  # fmt: skip
         one = f"{links}/{link['id']}"
-        await self.platform.post(f"{one}/decision", version=link["version"], decision="approve")
-        await self.platform.post(f"{one}/response", accept=True)
+        decided = await self.platform.post(
+            f"{one}/decision", version=link["version"], decision="approve"
+        )
+        await self.platform.post(
+            f"{one}/response", accept=True, closes_run_id=decided.get("closes_run_id")
+        )
         self.links.append(await self.platform.get(one))
         await self.refresh(source)
         self.sent[source.id] = _handed(source)
         return target
+
+    async def _goes_on(self, space: Space) -> bool:
+        """Whether the Workspace at rest starts again by itself, within ``REST_S``."""
+        began = time.monotonic()
+        while time.monotonic() - began < REST_S:
+            await asyncio.sleep(self.poll_s)
+            if await self.refresh(space) and (space.open_turns() or space.pending()):
+                return True
+        return False
 
     async def until(
         self,
@@ -920,26 +973,25 @@ class Run:
         look: Callable[[], Awaitable[tuple[Json, list[Json]] | None]],
         act: Callable[[Json], Awaitable[None]],
     ) -> None:
-        """Let the Workspace work, then ask the person what to do next, until ``look`` finds
-        what it hands on (None)."""
+        """Let the Workspace work until ``look`` finds what it hands on (None). The person answers
+        its cards (``_decide``) and acts on its screen where there is something to act on
+        (``options``). They write no message to keep it going: a Workspace that rests with work
+        left and asks nothing is stuck, and that is the platform's, not theirs."""
         refused = None
         for _ in range(ROUNDS):
             await self.settle(space)
             found = await look()
             if found is None:
                 return
+            if await self._goes_on(space):
+                continue
             shown, options = found
-            # the reviewer's words are not the assistant's reply
-            told = [m for m in space.of("message.done") if m.get("role") != "critic"]
-            said = [m.get("text") or m.get("summary") for m in told]
+            if not options:
+                raise Stopped("no_product", f"{space.kind} stood still with work left and asked "
+                              "the person nothing")  # fmt: skip
             ends = space.of("turn.finished")
             shown = {
-                "assistant_said": said[-1] if said else None,
-                **({"terms": told[-1]["terms"]} if told and told[-1].get("terms") else {}),
-                # the cards it showed on the way, that ask for nothing
-                **({"assistant_showed": cards} if (cards := [
-                    _unreferenced({k: v for k, v in c.items() if k in SHOWS and v})
-                    for c in space.of("researcher.shown")[-3:]]) else {}),
+                **space.read(),
                 "last_turn": ends[-1].get("status") if ends else None,
                 # the app shows why a turn stopped; an old message alone reads as being ignored
                 **(
@@ -951,12 +1003,10 @@ class Run:
                 "refused": re.sub(r"^\d{3} \w+: ", "", refused) if refused else refused,
                 **shown,
             }
-            got = await self.person.ask(space.kind, "next", shown, [SAY, *options, STOP])
+            got = await self.person.ask(space.kind, "next", shown, [*options, STOP])
             if got["do"] == "stop":
                 raise Stopped("person_stopped", f"{space.kind}: {got['why']}")
-            refused = await self._try(
-                self.say(space, got["text"]) if got["do"] == "say" else act(got)
-            )
+            refused = await self._try(act(got))
         raise Stopped("no_product", f"{space.kind} handed nothing on after {ROUNDS} steps")
 
     # ---- the four Workspaces -------------------------------------------------------------------
@@ -1017,8 +1067,7 @@ class Run:
         """The Data step with no assistant: the file checked, sealed as the case says
         (``seal_asked``), each possible unit settled as the document of the table says
         (``units_by_document``) and an unknown unit as the case says, published as it is. What
-        another Workspace needs to be run alone. The platform starts its critic after the
-        verification when it holds one is needed: the only model of this step."""
+        another Workspace needs to be run alone."""
         versions, intake = await self.upload()
         space = await self.workspace("data")
         await self.platform.post(
@@ -1163,9 +1212,8 @@ class Run:
         url = f"{space.path}/data/critique"
         for _ in range(2):
             found = (await self.platform.get(url)) or {}
-            items = (found.get("critique") or {}).get("disagreements") or []
-            for index, item in enumerate(items):
-                if item.get("status") != "open" or item.get("resolved"):
+            for item in found.get("points") or []:
+                if item["closed"] or item["answer"]:
                     continue
                 shown = {
                     "finding": {k: item[k] for k in FINDING if k in item},
@@ -1179,11 +1227,10 @@ class Run:
                 ])  # fmt: skip
                 if got["do"] == "stop":
                     raise Stopped("person_stopped", f"data: {got['why']}")
-                choice, why = ("critic", got["needs"]) if got["do"] == "accept" else (
-                    "assistant", got["why"])  # fmt: skip
+                answer, why = ("limit", got["needs"]) if got["do"] == "accept" else (
+                    "disagree", got["why"])  # fmt: skip
                 await self.platform.post(
-                    f"{url}/disagreements/{index}/decision", choice=choice,
-                    reason=got.get("reason") or why, needs=got.get("needs") or "",
+                    f"{url}/disagreements/{item['id']}/decision", answer=answer, reason=why,
                 )  # fmt: skip
             try:
                 await self.publish(space)
@@ -1199,6 +1246,7 @@ class Run:
         again against it. A refusal is kept beside the products, not raised."""
         if not published:
             return
+        self.versions = versions
         try:
             got = await self.platform.request("GET", f"{versions}/{published[0]['id']}/download")
             self.clean = got.content
@@ -1264,6 +1312,8 @@ class Run:
                 for d in await self.platform.get(f"{base}/designs")
             ]
             self.products["design"] = {"designs": designs}
+            if all(d.get("submit_blockers") for d in designs):  # nothing on the screen to act on
+                return {"designs": [_shown(d) for d in designs]}, []
             return {"designs": [_shown(d) for d in designs]}, [
                 option(
                     "limit", "Keep a point of the review as a limitation",
@@ -1274,9 +1324,12 @@ class Run:
                     "design_id", "statement",
                 ),
                 option("submit", "Submit a design to be locked", "design_id"),
+                SAY,
             ]  # fmt: skip
 
         async def act(got: Json) -> None:
+            if got["do"] == "say":
+                return await self.say(space, got["text"])
             url = f"{base}/designs/{got['design_id']}"
             view = await self.platform.get(url)
             if got["do"] == "limit":
@@ -1286,8 +1339,13 @@ class Run:
                 body = {"statement": got["statement"], "base_seq": view["base_seq"]}
                 await self.platform.send("PUT", f"{url}/statement", json=body)
             else:
-                await self.platform.post(f"{url}/submit")
-                await self.platform.post(f"{url}/approve")  # the project manager locks it
+                sent = await self.platform.post(f"{url}/submit")
+                # the project manager locks it, having read the sentence of its final check
+                await self.platform.post(
+                    f"{url}/approve",
+                    version=sent["versions"][-1]["version"],
+                    final_check=view.get("final_check"),
+                )
                 key = (view.get("family") or {}).get("key") or view["id"]
                 said = await self._try(self.platform.post(f"{base}/families/{key}/hand-on"))
                 if said is None:
@@ -1315,7 +1373,7 @@ class Run:
             self.products["execution"] = {"state": state}
             if state.get("package"):
                 return None
-            keys = ("reading", "answers", "drafts", "conclusions", "initial", "seal",
+            keys = ("reading", "answers", "try_first", "drafts", "conclusions", "initial", "seal",
                     "seal_warnings")  # fmt: skip
             runs = [
                 {k: r.get(k) for k in ("design", "part", "status", "failure")}
@@ -1353,6 +1411,11 @@ class Run:
         contents = await self.platform.get(f"{base}/package/contents")
         self.products["execution"]["contents"] = contents
         self.package = (await self.platform.request("GET", f"{base}/package.zip")).content
+        # Data may have published again after the first: what is kept is what the plan locked
+        locked = (contents.get("trace") or {}).get("data_versions") or []
+        first = ((self.products.get("data") or {}).get("published") or [{}])[0].get("id")
+        if self.versions and locked and locked[0]["id"] != first:
+            await self.download(self.versions, locked)
 
     # ---- the whole -----------------------------------------------------------------------------
 
@@ -1405,15 +1468,9 @@ class Run:
         return lost
 
 
-#: the counts of a cleaning step in the words the app gives them (docs/frontend-handoff.md); the
-#: last three are left out at 0, and the table of codes by group is there to open
-COUNTS = {
-    "rows_changed": "rows changed", "rows_dropped": "rows removed",
-    "cells_changed": "values changed", "findings_gone": "problems this solves",
-    "findings_new": "new problems this brings",
-    "learns": "learned from the data, so it is applied later",
-}  # fmt: skip
-SILENT = ("findings_gone", "findings_new", "learns")
+#: the counts of a cleaning step in the words the app gives them (docs/frontend-handoff.md)
+COUNTS = {"rows_changed": "rows changed", "rows_dropped": "rows removed",
+          "cells_changed": "values changed"}  # fmt: skip
 
 
 def _counts(preview: Json) -> Json:
@@ -1422,7 +1479,7 @@ def _counts(preview: Json) -> Json:
     return {
         COUNTS.get(k, k): v["n"] if k in COUNTS and isinstance(v, dict) else v
         for k, v in preview.items()
-        if k != "code_rows" and (k not in SILENT or v != {"n": 0})
+        if k != "card"  # its title is the card's own
     }
 
 
@@ -1444,7 +1501,7 @@ def _card(asked: Json) -> Json:
     brief = (asked.get("preview") or {}).get("brief") or {}
     if brief:
         shown["preview"] = brief
-    elif asked.get("tool") == "data_approve_step" and isinstance(asked.get("preview"), dict):
+    elif asked.get("tool") == "data_decide" and isinstance(asked.get("preview"), dict):
         shown["preview"] = _counts(asked["preview"])
     more = {
         k: v for k, v in (asked.get("arguments") or {}).items()
@@ -1469,7 +1526,7 @@ def _shown(design: Json) -> Json:
         "review": [
             {k: i.get(k) for k in ("id", "text", "verdict", "auto") if i.get(k)}
             for i in points
-            if i.get("verdict") != "pass" and not i.get("resolution")
+            if i.get("verdict") != "pass" and not (i.get("resolution") or i.get("closed"))
         ],
     }
 
@@ -1530,11 +1587,11 @@ def sandbox_image(base_url: str) -> Json:
                     f"{port}: the platform's container is not known"}  # fmt: skip
         only = (
             '{{range .Config.Env}}{{if eq (index (split . "=") 0) "'
-            + SANDBOX_IMAGE_ENV
+            + IMAGE_ENV
             + '"}}{{.}}{{end}}{{end}}'
         )
         said = _docker("inspect", names[0], "--format", only).partition("=")[2]
-        image = said or SANDBOX_IMAGE
+        image = said or DEFAULT_IMAGE
         found = _docker("image", "inspect", image, "--format", "{{.Id}}|{{json .RepoDigests}}")
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         return {"digest": None, "why": f"{type(error).__name__}: {error}"[:300]}
@@ -1542,7 +1599,7 @@ def sandbox_image(base_url: str) -> Json:
     return {
         "image": image, "digest": digest, "repo_digests": json.loads(repo or "[]") or [],
         "container": names[0],
-        "from": f"the container's {SANDBOX_IMAGE_ENV}" if said else "the platform's default",
+        "from": f"the container's {IMAGE_ENV}" if said else "the platform's default",
     }  # fmt: skip
 
 
@@ -1563,6 +1620,8 @@ async def platform_setup(platform: Platform, products: Json, base_url: str) -> J
     by_kind: Json = {}
     for kind, held in products.items():
         for run in (held.get("runs") or []) if isinstance(held, dict) else []:
+            if reading := (run.get("environment") or {}).get("question_reading"):
+                out["question_reading"] = reading
             values = (run.get("configuration") or {}).get("values") or {}
             if values.get("agent.effort") or values.get("critic.effort"):
                 by_kind[kind] = {"assistant": values.get("agent.effort"),

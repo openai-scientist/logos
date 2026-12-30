@@ -9,14 +9,13 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers
-from management.workspace import kinds, phases, results
+from management.workspace import kinds, phases, result_files, results, waiting
 from management.workspace.access import open_workspace
 from management.workspace.record import Actor, RecordMoved
 
@@ -56,9 +55,12 @@ async def read_phases(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
     """Every phase with what it is worth, its outputs, its exit conditions and its state; the
-    current phase, the summaries of the moves and the limitations they carried."""
+    current phase, the summaries of the moves and the limitations they carried. ``waiting``: who
+    the study waits for now (``on``: you, me or nobody), in one ``line`` worked out by code, with
+    what comes next and, for you, what answers it (``answer``)."""
     workspace = await open_workspace(db, principal, project_id, workspace_id, write=False)
-    return ok(await _served(phases.progress(request.app.state, workspace, _actor(principal))))
+    now = await _served(phases.progress(request.app.state, workspace, _actor(principal)))
+    return ok({**now, "waiting": await waiting.stands(request.app.state, workspace, now["phases"])})
 
 
 @router.get("/preview", response_model=Item)
@@ -85,8 +87,8 @@ async def move_phase(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
-    """Move the Workspace to another phase with a summary of the phase left; going back needs a
-    reason. Refused (409) when its record moved on since this state was read."""
+    """Move the Workspace to another phase with a summary of the phase left.
+    Refused (409) when its record moved on since this state was read."""
     workspace = await open_workspace(db, principal, project_id, workspace_id, write=True)
     moved = phases.move(
         request.app.state, workspace, _actor(principal), body.to,
@@ -184,20 +186,17 @@ async def read_file(
 ) -> Response:
     """One file of ``overview.take_away``, made from the results as they stand, or from the
     version kept (``version``), checked against its hash. A file that holds rows of the data goes
-    only to someone who may read the project's raw data, and the delivery is audited."""
+    only to someone who may read the project's raw data, but the research package, which goes to
+    whoever may read the Workspace; the delivery is audited."""
     workspace = await open_workspace(db, principal, project_id, workspace_id, write=False)
     given = kinds.kind_of(workspace.kind).results
     about = next((f for f in (given.files() if given else []) if f["name"] == name), None)
     if about is None:
         raise APIError(404, "NOT_FOUND", "This Workspace has no such file")
     if about["holds_rows"]:
-        await require_dataset_reader(db, principal, project_id)
-        record_audit(
-            db, actor_user_id=principal.user.id, action="data.delivered",
-            resource_type="workspace", resource_id=workspace.id, project_id=project_id,
-            details={"what": name},
-        )  # fmt: skip
-        await db.commit()
+        if name != "research-package.zip":
+            await require_dataset_reader(db, principal, project_id)
+        await result_files.delivered(db, principal, project_id, "workspace", workspace.id, name)
     state, actor = request.app.state, _actor(principal)
     if version is not None:
         made = await results.read_kept(state, db, workspace.id, version)
@@ -206,8 +205,8 @@ async def read_file(
     content = await given.file(state, workspace, actor, name, made)
     if content is None:
         raise APIError(404, "NOT_FOUND", "This file cannot be made from what the Workspace holds")
-    return Response(
+    return result_files.sent(
         content,
-        media_type=about["media_type"],
-        headers={**attachment_headers(name), "Cache-Control": "private, no-store"},
+        about["media_type"],
+        {**attachment_headers(name), "Cache-Control": "private, no-store"},
     )

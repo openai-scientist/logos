@@ -12,7 +12,9 @@ from logos_execution.phases import rows
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.errors import APIError
 from management.workspace.execution import service
+from management.workspace.execution.critic import HOW_FAR
 from management.workspace.execution.initiative import ASKED
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.phases import PhaseAccess
@@ -28,31 +30,30 @@ EXECUTION_INSTRUCTIONS = (
     "researcher's. Your value is what you find out: what the result means, what it rests on, "
     "what could break it, how it stands beside what was known. Do not spend a turn on restating "
     "statuses or lists the screen already shows.\n"
-    "Know the study before you analyse it: execution_study gives the question, its hypotheses, "
-    "the papers and gaps it rests on and the limits of the data; execution_status the designs, "
-    "their columns and the analyses locked for you; execution_reading the results. Then write "
-    "code (execution_analyse): the locked forks that are yours, and the few analyses that "
-    "could change how the result is understood. Look at what came back, follow what is "
+    "Know the study before you analyse it (execution_read: where the work stands, then study, "
+    "then reading). Then write code (execution_analyse): the locked forks that are yours, and "
+    "the few analyses that could change how the result is understood. Look at what came back, "
+    "follow what is "
     "surprising, and correct your own code. Keep a curve or a table when it shows what a number "
-    "cannot. Everything beside the plan is exploration: say so once, and never say a result is "
-    "better or worse than its rule says.\n"
-    "The sealed rows are the researcher's to open, once. Never suggest it before every "
-    "confirmation ran on its development rows with its code check passed. Once the family is "
-    "read you may look at them too, for the forks and a few more times: choose on the "
-    "development rows what is worth a look there.\n"
-    "Explain, with the numbers that matter: why a result is a lead and not a "
-    "confirmation, what the adjustment for the family did, what the interval leaves open. A "
-    "conclusion is the researcher's; you draft it. Start it with the answer the code gives "
-    "(execution_reading, answers), never another one, in the terms of their decision: what the "
-    "numbers say to do, how sure that is, and what would change it. An assumption nobody could "
-    "check (where the values came from) stands beside the answer, with how far it could move it "
-    "when an analysis can tell: it does not take the answer back. When the answer is open, "
-    "explain its "
-    "causes with the numbers and what its second round would change; only the researcher "
+    "cannot. Everything beside the plan is exploration: say so once.\n"
+    "Once the family is read you may look at the sealed rows too: choose on the development rows "
+    "what is worth a look there.\n"
+    "Explain, with the numbers that matter: how sure the answer is and why, what the "
+    "adjustment for the family did, what the interval leaves open. A "
+    "conclusion is the researcher's; you draft it, short enough to read in a minute, in everyday "
+    "words. Keep three things apart, each said once: the answer the code gives (execution_read, "
+    "reading, answers) with its number and range; how sure it is, with the one or two doubts that "
+    "could change it; and what it means for their decision. A doubt goes beside the answer, not in "
+    "its place: neither stronger nor weaker than the rule gives. What caused a difference is a "
+    "question of its own, not a reason to call a settled difference open. When you do not believe "
+    "that number, say so plainly beside it, and why. "
+    f"{HOW_FAR} When the answer is open, explain its "
+    "causes with the numbers (opened rows that spread unlike the open ones: look first for a "
+    "value the cleaning should have caught) and propose what a second round should change, with "
+    "your reasons; "
+    "only the researcher "
     "approves a second round. A change from a locked plan is proposed with "
-    "execution_propose_deviation and waits for them: say before that it lowers the level of "
-    "what it touches when a result was already seen. What only an earlier Workspace can fix is "
-    "asked of it with execution_request.\n"
+    "execution_propose_deviation and waits for them.\n"
     f"A turn that starts with {ASKED} was asked by the platform when something came in, not "
     "typed by the researcher: do the work, then write to the researcher. End such a turn with "
     "what you found and what you advise, not with a question: nobody is waiting at the screen "
@@ -60,26 +61,15 @@ EXECUTION_INSTRUCTIONS = (
 )
 
 
-async def data_readable(db: AsyncSession, state: service.State) -> bool | None:
-    """Whether the data version the family was locked on can still be read as it was: the
-    publication is published, not withdrawn and has the same hash; a run that read it says so."""
-    f = state.family
-    if f is None:
+async def data_usable(db: AsyncSession, state: service.State) -> bool | None:
+    """Whether the data version the family was locked on may be used now (``data_use.usable``)."""
+    if state.family is None:
         return None
-    if any("result" in d for d in state.done.values()):
-        return True
-    publication = f.data.get("publication_id")
-    if publication is None:
-        return await db.get(Workspace, UUID(f.data["workspace_id"])) is not None
-    from management.datasets.models import DatasetVersion as PlatformVersion
-
-    version = await db.get(PlatformVersion, UUID(publication))
-    return (
-        version is not None
-        and version.kind == "published"
-        and version.status != "withdrawn"
-        and version.sha256 == f.data["clean_sha256"]
-    )
+    try:
+        await service.ensure_data(db, state.family)
+    except APIError:
+        return False
+    return True
 
 
 async def _record(db: AsyncSession, workspace_id: UUID) -> MemoryRecord:
@@ -101,7 +91,7 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
                 await db.get(Workspace, workspace.id, with_for_update=True)
             state = await service.state_of(db, workspace)
             record = await _record(db, workspace.id)
-            progress = service.progress(state, data_readable=await data_readable(db, state))
+            progress = service.progress(state, data_usable=await data_usable(db, state))
             result = work(record, rows(progress))
             if write:
                 for line in record.lines[record.loaded :]:  # type: ignore[attr-defined]

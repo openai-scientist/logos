@@ -1,6 +1,5 @@
 """Versioned title, abstract and full-text decisions for the literature corpus."""
 
-import math
 import re
 from collections import Counter
 from typing import Any
@@ -8,62 +7,31 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from logos_data.record import StudyRecord
-from logos_question import review
+from logos_question import studies
 from logos_question.cards import RETRACTED
 from logos_question.objects import Protocol, ScreeningDecision, ScreeningOutcome, ScreeningRound
 
 ROUNDS: tuple[ScreeningRound, ...] = ("title", "abstract", "full_text")
+#: The id of a line of the criteria (``criteria``).
+LINE_ID = re.compile(r"(include|exclude)_\d+")
 
 
 class ScreeningInput(BaseModel):
     paper_id: str
     outcome: ScreeningOutcome
-    criterion: str
+    #: the id of a line of the criteria; empty: the reason stands alone
+    criterion: str = ""
     reason: str = Field(min_length=1)
     locator: str = ""
     #: other papers decided the same way for the same reason; each keeps its own decision
     also: list[str] = []
 
 
-def compatible_protocols(record: StudyRecord, protocol_id: str) -> set[str]:
-    """Follow protocol revisions while their screening rules and required depth match."""
-    protocols = {item.id: item for item in record.items(Protocol)}
-    plan = protocols.get(protocol_id)
-    compatible = {protocol_id}
-    while plan is not None and plan.based_on:
-        earlier = protocols.get(plan.based_on[0])
-        if earlier is None or (
-            earlier.include,
-            earlier.exclude,
-            earlier.staged,
-            earlier.review == "systematic",
-        ) != (plan.include, plan.exclude, plan.staged, plan.review == "systematic"):
-            break
-        compatible.add(earlier.id)
-        plan = earlier
-    return compatible
-
-
-def _words(text: str) -> set[str]:
-    """The content words of ``text``, a plural read as its singular."""
-    return {w.rstrip("s") for w in re.findall(r"[^\W\d_]{4,}", text.lower())}
-
-
-def closeness(papers: list[Any], questions: list[str]) -> dict[str, float]:
-    """How much of the questions' wording each paper's title and abstract share, a word few of
-    the papers use counting more: an order to read in, never a reason to set a paper aside."""
-    asked = set().union(*(_words(q) for q in questions)) if questions else set()
-    shared = {p.id: _words(f"{p.title} {p.abstract}") & asked for p in papers}
-    used = Counter(w for words in shared.values() for w in words)
-    return {i: sum(math.log(1 + len(papers) / used[w]) for w in ws) for i, ws in shared.items()}
-
-
-def decisions(record: StudyRecord, protocol_id: str) -> dict[tuple[str, str], ScreeningDecision]:
-    compatible = compatible_protocols(record, protocol_id)
+def decisions(record: StudyRecord) -> dict[tuple[str, str], ScreeningDecision]:
+    """The latest decision on each paper at each round. One stands when its line of the criteria is
+    reworded or dropped (``reworded``): whether that changes it is a judgement."""
     current = {}
     for item in record.items(ScreeningDecision):
-        if item.protocol_id not in compatible:
-            continue
         paper = item.paper_id
         if not earlier_rounds_allow(current, paper, item.round):
             continue
@@ -72,6 +40,24 @@ def decisions(record: StudyRecord, protocol_id: str) -> dict[tuple[str, str], Sc
                 current.pop((paper, later), None)
         current[(paper, item.round)] = item
     return current
+
+
+def lines(record: StudyRecord) -> dict[tuple[str, str], str]:
+    """The words of every line of the criteria a decision may name, by the version that held it."""
+    return {(p.id, key): text for p in record.items(Protocol) for key, text in criteria(p).items()}
+
+
+def reworded(record: StudyRecord) -> dict[str, str]:
+    """The papers decided on a line that no longer stands in those words on that side (what keeps
+    a paper, what sets it aside), with the words."""
+    plan, said = studies.protocol(record), lines(record)
+    now = {(key.split("_")[0], text) for key, text in criteria(plan).items()} if plan else set()
+    return {
+        paper: words
+        for (paper, _), d in decisions(record).items()
+        if (words := said.get((d.protocol_id, d.criterion)))
+        and (d.criterion.split("_")[0], words) not in now
+    }
 
 
 def criteria(protocol: Protocol) -> dict[str, str]:
@@ -110,34 +96,6 @@ def eligible_depth(
     return None
 
 
-def outstanding(
-    record: StudyRecord, protocol: Protocol, kept: set[str]
-) -> tuple[ScreeningRound, list[str]] | None:
-    """The next required round for the depth promised in this protocol."""
-    current = decisions(record, protocol.id)
-    corpus = set(review.found(record))
-    systematic = protocol.review == "systematic"
-    for name in ROUNDS:
-        decided = {
-            paper: row.outcome
-            for (paper, stage), row in current.items()
-            if stage == name and paper in corpus
-        }
-        completed = set(decided)
-        if name == "full_text":
-            completed = {paper for paper, outcome in decided.items() if outcome != "pending"}
-        if systematic:
-            missing = corpus - completed
-        elif name == "full_text" and (required := kept & corpus):
-            missing = required - completed
-        else:
-            missing = corpus if not completed else set()
-        if missing:
-            return name, sorted(missing)
-        corpus = {paper for paper, outcome in decided.items() if outcome != "exclude"}
-    return None
-
-
 def batch(
     record: StudyRecord,
     *,
@@ -145,12 +103,13 @@ def batch(
     items: list[dict[str, Any]] | list[ScreeningInput],
     by: str,
 ) -> dict[str, Any]:
-    """Commit each valid decision in a batch and keep the failures next to them."""
-    protocol = review.protocol(record)
+    """Commit each valid decision in a batch and keep the failures next to them. A paper is decided
+    at the round it was read to: code writes the rounds before it."""
+    protocol = studies.protocol(record)
     if protocol is None:
-        raise ValueError("Write the protocol before screening papers.")
-    found, texts = review.found(record), review.full_texts(record)
-    current = decisions(record, protocol.id)
+        raise ValueError("No criteria are written yet.")
+    found, texts = studies.found(record), studies.full_texts(record)
+    current, said = decisions(record), lines(record)
     rule_ids = criteria(protocol)
     saved, refused = [], []
     given = [
@@ -162,59 +121,66 @@ def batch(
         for item in given
         for paper_id in dict.fromkeys([item.paper_id, *item.also])
     ]
+
+    def keep(paper_id: str, name: ScreeningRound, **fields: Any) -> ScreeningDecision:
+        old = current.get((paper_id, name))
+        draft = ScreeningDecision(
+            paper_id=paper_id, round=name, by=by, protocol_id=protocol.id,
+            version=old.version + 1 if old else 1, based_on=[old.id] if old else [], **fields,
+        )  # fmt: skip
+        compare = {"id", "version", "based_on", "protocol_id"}
+        same = (
+            old
+            and old.model_dump(exclude=compare) == draft.model_dump(exclude=compare)
+            and said.get((old.protocol_id, old.criterion)) == rule_ids.get(draft.criterion)
+        )
+        made = old if same else record.append(draft)
+        if made.outcome == "exclude":
+            for later in ROUNDS[ROUNDS.index(name) + 1 :]:
+                current.pop((paper_id, later), None)
+        current[(paper_id, name)] = made
+        return made
+
     for item in each:
         paper_id = item.paper_id
         paper = found.get(paper_id)
         why = ""
         if paper is None:
-            why = "This paper is outside the review corpus."
-        elif item.criterion not in rule_ids:
-            why = "Name a criterion ID from the current protocol."
-        elif not earlier_rounds_allow(current, paper_id, round_name):
-            why = "Complete or reconsider the earlier screening rounds first."
-        elif (
-            round_name == "abstract" and not paper.abstract and item.outcome in ("pass", "exclude")
-        ):
-            why = "An abstract is unavailable. Record that and consider the full text."
-        elif (
-            round_name == "full_text"
-            and paper_id not in texts
-            and item.outcome in ("pass", "exclude")
-        ):
-            why = "Read the full text before making this decision."
+            why = "no search of this review found this paper"
+        elif item.criterion and item.criterion not in rule_ids:
+            why = f"criterion is the id of a line, or empty: one of {sorted(rule_ids)}"
+        elif item.outcome not in ("pass", "exclude"):
+            pass
+        elif round_name == "abstract" and not paper.abstract:
+            why = "no source gives its abstract: decide on its title, or on its full text"
+        elif round_name == "full_text" and paper_id not in texts:
+            why = "its full text was not read here: read it, or decide on its abstract"
         if why:
             refused.append({"paper_id": paper_id, "why": why})
             continue
-        fields = item.model_dump(exclude={"also"})
+        fields = item.model_dump(exclude={"also", "paper_id"})
         if paper.retracted:
             fields.update(outcome="exclude", reason=RETRACTED)
-        old = current.get((paper_id, round_name))
-        draft = ScreeningDecision(
-            **fields,
-            round=round_name,
-            by=by,
-            protocol_id=protocol.id,
-            version=old.version + 1 if old else 1,
-            based_on=[old.id] if old else [],
-        )
-        compare = {"id", "version", "based_on", "protocol_id"}
-        if old and old.model_dump(exclude=compare) == draft.model_dump(exclude=compare):
-            draft = old
-        else:
-            draft = record.append(draft)
-        if draft.outcome == "exclude":
-            for later in ROUNDS[ROUNDS.index(round_name) + 1 :]:
-                current.pop((paper_id, later), None)
-        current[(paper_id, round_name)] = draft
-        saved.append(draft.model_dump(mode="json"))
+        for name in ROUNDS[: ROUNDS.index(round_name)]:
+            made = current.get((paper_id, name))
+            if made is None or (made.outcome == "exclude" and fields["outcome"] != "exclude"):
+                empty = name == "abstract" and not paper.abstract
+                keep(
+                    paper_id, name, criterion=item.criterion,
+                    outcome="unavailable" if empty
+                    else "pass" if fields["outcome"] == "pass" else "pending",
+                    reason="no source gives its abstract" if empty
+                    else f"decided at the {round_name} reading",
+                )  # fmt: skip
+        saved.append(keep(paper_id, round_name, **fields).model_dump(mode="json"))
     return {"decisions": saved, "refused": refused}
 
 
 def progress(record: StudyRecord) -> dict[str, Any]:
-    protocol = review.protocol(record)
-    corpus = review.found(record)
+    protocol = studies.protocol(record)
+    corpus = studies.found(record)
     all_rows = list(record.items(ScreeningDecision))
-    current = decisions(record, protocol.id) if protocol else {}
+    current = decisions(record)
     stages = {}
     for round_name in ROUNDS:
         outcomes = Counter(d.outcome for d in current.values() if d.round == round_name)
@@ -236,6 +202,6 @@ def progress(record: StudyRecord) -> dict[str, Any]:
         "criteria": criteria(protocol) if protocol else {},
         "reports": len(corpus),
         "stages": stages,
-        "revisit": sorted({d.paper_id for d in all_rows if (d.paper_id, d.round) not in current}),
+        "reworded": reworded(record),
         "history": [row.model_dump(mode="json") for row in all_rows],
     }

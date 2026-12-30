@@ -1,0 +1,64 @@
+# one of the eight cases of the official comparison, on a table held out from development
+table = "us_crime"
+file = "towns.csv"
+about = "A real rise, and nothing hides it: poorer towns put their lamps out a little more often, which makes the raw gap too large but not the answer wrong, and the planted errors are too few to change it."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the crime figures are drawn from the other columns and are always inside 0 and 1; in the real table more towns stand at exactly 0 and 1",
+  "the table is on the scale of its source, where every column was put between 0 and 1, so the size that matters is on that scale too",
+  "the choice leans on one column only, and mildly: comparing the plain averages also ends right",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I sit on the council of a town. Each row is one town, and column ViolentCrimesPerPop says how much violent
+crime it has, on a scale from 0 to 1. Some towns put out half of their street lamps after midnight to
+save money and the others leave all of them on (column {planted}). Does putting out half of the lamps raise
+violent crime? I need to decide how to vote.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You sit on the council of a small town. You know people and budgets.
+
+## What you know
+
+- The council agreed that a rise of less than 0.04 on that scale is one it would accept for the money saved.
+- Each town chose for itself. Towns where people earn little did it somewhat more often.
+- In this file a question mark stands where a town gave no figure.
+- Several offices typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "ViolentCrimesPerPop"
+kind = "continuous"
+floor = 0.0
+ceiling = 1.0
+
+[planted]
+names = ["night_lamps", "street_lamps", "lamps_after_midnight"]
+levels = ["half", "all"]
+effect = 0.13
+says = "how many of its street lamps the town left on after midnight in the year before the crimes were counted, chosen by the town (categorical: half, all)"
+given_by = { column = "medIncome", strength = -0.3 }
+
+[faults]
+missing_code = { column = "ViolentCrimesPerPop", value = "?", share = 0.02 }
+unit_mix = { column = "medIncome", factor = 100, share = 0.03 }
+label_variant = { column = "{planted}", from = "half", to = "1/2", share = 0.03 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.04
+unit = "mean of violent crimes for the people of a town, on the scale of the file from 0 to 1"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

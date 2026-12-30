@@ -12,9 +12,13 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from management.workspace.continuity import REVIEW_ENDED, REVIEW_STARTED
+from management.workspace.statements import STATED
+
 #: something settled, by the assistant or the person: each can be changed later
-SETTLED = ("seal.decided", "order.settled", "unit.unknown", "metric.settled", "timing.settled",
-           "finding.classified")  # fmt: skip
+SETTLED = ("seal.decided", "order.settled", "unit.unknown", "metric.settled", STATED,
+           "timing.settled",  # of studies made before the statements
+           "finding.classified", "personal.named")  # fmt: skip
 #: objects that are work done, and the kind of entry each is
 MADE = {
     "data.run": "code",
@@ -116,12 +120,14 @@ def visits(
         elif kind == "approval.requested":
             asked[p.get("call_id")] = p
         elif kind == "approval.decided":
-            given = (asked.get(p.get("call_id")) or {}).get("arguments") or {}
+            card = asked.get(p.get("call_id")) or {}
+            given = card.get("arguments") or {}
             here.append(
                 _entry(row, "answer", given.get("question") or text, answer=p.get("answer"),
                        decision=p.get("decision"), options=given.get("options"),
-                       context=given.get("context"), why=given.get("explanation"),
-                       note=p.get("note") or p.get("reason"))
+                       # the card's own carries the marks; an older card has only the arguments
+                       context=card.get("context") or given.get("context"),
+                       why=given.get("explanation"), note=p.get("note") or p.get("reason"))
             )  # fmt: skip
         elif kind == "ask.resolved":
             # the answer to a question asked through a card is told by ``approval.decided``
@@ -131,11 +137,11 @@ def visits(
                 )
         elif kind in SETTLED:
             here.append(
-                _entry(row, "decision", text, about=kind, why=p.get("reason"),
+                _entry(row, "decision", text, about=kind, why=p.get("reason") or p.get("words"),
                        evidence=p.get("evidence"))
             )  # fmt: skip
         elif kind == "message.done":
-            here.append(_entry(row, "message", p.get("text"), claim=p.get("claim")))
+            here.append(_entry(row, "message", p.get("text")))
         elif kind in ("job.finished", "job.failed"):
             result = p.get("result") or {}
             counts = {k: result.get(k) for k in ("by_check", "clear", "skipped")}
@@ -151,8 +157,8 @@ def visits(
         elif kind == "nudge.fast_approval":
             here.append(_entry(row, "nudge", text, elapsed_ms=p.get("elapsed_ms"),
                                threshold_ms=p.get("threshold_ms")))  # fmt: skip
-        elif kind.startswith("final_review."):
-            here.append(_entry(row, kind.replace(".", "_"), text or f"final review {kind[13:]}",
+        elif kind in (REVIEW_STARTED, REVIEW_ENDED):
+            here.append(_entry(row, kind.replace(".", "_"), text or f"review {kind[13:]}",
                                state=p.get("state"), run_id=p.get("run_id")))  # fmt: skip
         elif kind in ("run.started", "turn.finished", "turn.failed", "skill.read",
                       "dataset.published", "workspace.created"):  # fmt: skip

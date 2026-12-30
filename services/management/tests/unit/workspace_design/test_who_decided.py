@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from management.workspace.design.researcher import _margin
+from management.workspace.design import service
 from management.workspace.design.service import Design, _decided
 
 START = {"level": "exploration", "outcome": "y", "primary_metric": "risk_difference"}
@@ -38,11 +38,6 @@ def test_a_level_the_platform_lowered_is_not_the_persons_until_they_choose_it():
     assert (chosen.level_asked, chosen.level_by) == ("confirmation", "researcher")
     # so is a level they change on the screen
     assert _replayed(LOWERED, ("user", {"level": "confirmation"}, {})).level_by == "researcher"
-
-
-def test_a_design_recorded_before_the_level_asked_was_kept_names_no_person():
-    design = _replayed(("user", {}, {"prefilled": True, "accepted": []}))
-    assert (design.level_asked, design.level_by) == (None, "platform")
 
 
 @pytest.mark.parametrize(("after", "whose"), [
@@ -76,30 +71,14 @@ def test_what_the_assistant_chose_with_nobody_asked_is_its_own_until_the_person_
     assert "sesoi" not in [*theirs.alone, *theirs.accepted]
 
 
-def test_a_level_the_assistant_chose_alone_is_not_the_persons():
-    chose = ("agent", {"level": "confirmation"},
-             {"field": "level", "accepted": [], "approved_by": None})  # fmt: skip
-    assert _replayed(LOWERED, chose).level_by == "platform"
-
-
-def test_the_assistants_reason_stays_with_its_value_and_goes_when_the_person_changes_it():
-    chose = ("agent", {"population": "Calls"},
-             {"field": "population", "accepted": [], "approved_by": None,
-              "why": "The file"})  # fmt: skip
-    assert _replayed(LOWERED, chose).whys == {"population": "The file"}
-    theirs = ("user", {"population": "Calls in 2010"}, {"accepted": []})
-    assert _replayed(LOWERED, chose, theirs).whys == {}
-
-
-@pytest.mark.parametrize(
-    ("said", "value"),
-    [("250 USD", 250), ("0.02: worth a new campaign", 0.02), ("about 14.5 seconds", 14.5),
-     ("2%", None), ("50-100 USD", None), ("50 - 100 USD", None),
-     ("0.05: 5 points more", 0.05), ("I don't know, maybe 5", None), ("1,000 USD", None),
-     ("250k", None), ("2 million", None), ("not sure", None)],
-)  # fmt: skip
-def test_an_amount_alone_is_the_persons_own_and_an_unclear_one_is_never_guessed(said, value):
-    """A newcomer who taps "250 USD" was refused for giving no source."""
-    read = _margin(said)
-    assert (read and read["sesoi"]) == value
-    assert read is None or read["sesoi_source"]
+def test_a_size_handed_on_is_the_researchers_only_when_the_package_says_so():
+    size = {"sesoi": 0.02, "sesoi_basis": "practical", "sesoi_source": "The question"}
+    design = _replayed(LOWERED, ("agent", size, {"field": "sesoi", "accepted": [],
+                                                 "approved_by": None}))  # fmt: skip
+    design.handoff = {"link_id": "l"}
+    for said, words in (
+        ({}, "from the question you handed on"),
+        ({"sesoi_given_by": "researcher"}, "your own amount"),
+    ):
+        design.question = SimpleNamespace(hypothesis={"asked": {"sesoi": 0.02, **said}})
+        assert "sesoi" not in design.unasked and service.size_from(design) == words

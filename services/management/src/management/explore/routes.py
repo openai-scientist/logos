@@ -538,11 +538,12 @@ async def ask_in_session(
             db, project_id, selected_versions, reads, session.dataset_resources
         )
         if parent is not None:
-            service.require_same_sources(parent, tables)
+            service.require_same_sources(parent, tables, reads)
         question, constraints = guard.confirmation(parent, body, tables)
         frames = guard.data_tables(tables, reads)
         preflight = data_checks.preflight(question, frames, constraints)
-        if preflight.status == "blocked":
+        note, nothing = formulator.said_of(reads)
+        if preflight.status == "blocked" or nothing:
             outcome = "clarification" if preflight.clarification else "insufficient_evidence"
             guard.store(tables, guard.metadata(preflight, tables, outcome=outcome))
             tables[0]["_explore"]["reference_documents"] = references
@@ -551,12 +552,15 @@ async def ask_in_session(
                 session,
                 {
                     "status": "error",
-                    "message": preflight.clarification or "; ".join(preflight.reasons),
+                    "message": None
+                    if nothing
+                    else preflight.clarification or "; ".join(preflight.reasons),
                 },
                 question,
                 parent,
                 tables,
                 principal.user.id,
+                note,
             )
             step.started_at = started_at
             step.duration_ms = int((time.monotonic() - clock) * 1000)
@@ -602,7 +606,7 @@ async def ask_in_session(
         )
         tables[0]["_explore"]["reference_documents"] = references
         tables[0]["_explore"]["reference_provenance"] = reference_provenance
-        step = service.keep(session, answer, question, parent, tables, principal.user.id)
+        step = service.keep(session, answer, question, parent, tables, principal.user.id, note)
         step.started_at = started_at
         step.duration_ms = int((time.monotonic() - clock) * 1000)
         db.add(step)
@@ -901,16 +905,15 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
         db, project_id, selected_versions, reads, session.dataset_resources
     )
     if parent is not None:
-        service.require_same_sources(parent, tables)
+        service.require_same_sources(parent, tables, reads)
     question, constraints = guard.confirmation(parent, body, tables)
     frames = guard.data_tables(tables, reads)
     preflight = data_checks.preflight(question, frames, constraints)
+    note, nothing = formulator.said_of(reads)
+    blocked = preflight.status == "blocked" or nothing
     outcome = "clarification" if preflight.clarification else "insufficient_evidence"
     guard.store(
-        tables,
-        guard.metadata(
-            preflight, tables, outcome=outcome if preflight.status == "blocked" else "running"
-        ),
+        tables, guard.metadata(preflight, tables, outcome=outcome if blocked else "running")
     )
     held_back = guard.held_back(versions, reads, tables)
     tables[0]["_explore"]["reference_documents"] = references
@@ -921,13 +924,17 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
         )
     step = service.keep(
         session,
-        {"status": "error", "message": preflight.clarification or "; ".join(preflight.reasons)},
+        {
+            "status": "error",
+            "message": None if nothing else preflight.clarification or "; ".join(preflight.reasons),
+        },
         question,
         parent,
         tables,
         principal.user.id,
+        note,
     )
-    if preflight.status == "blocked":
+    if blocked:
         step.kind, step.started_at = "report", datetime.now(UTC)
         db.add(step)
         await db.commit()
@@ -963,6 +970,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
             preflight.constraints,
             question,
             model,
+            note,
         )
     )
     reports.running[step.id] = task
@@ -1029,6 +1037,7 @@ async def rewrite_explanation(
     step = await _step(db, project_id, session_id, step_id)
     if step.kind != "answer" or step.status != "ok":
         raise APIError(422, "EXPLANATION_UNAVAILABLE", "This step has no answer to explain.")
+    await service.require_sendable(db, project_id, step, "EXPLANATION_UNAVAILABLE")
     if step.explanation_status == "pending":
         raise APIError(409, "EXPLANATION_RUNNING", "An explanation is already running.")
     if not request.app.state.settings.explorer_url:
@@ -1118,6 +1127,7 @@ async def chart_insight(
         raise APIError(422, "INSIGHT_UNAVAILABLE", "There is no chart to analyze.")
     if cached:
         return ok(cached)
+    await service.require_sendable(db, project_id, step, "INSIGHT_UNAVAILABLE")
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
     model = await formulator.model(db, request.app.state, project_id, principal.user.id)

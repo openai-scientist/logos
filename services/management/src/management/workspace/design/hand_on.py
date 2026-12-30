@@ -6,10 +6,11 @@ design made with no family (one hypothesis, or a question with no hypothesis) is
 
 The ``design.handed`` object holds, for each member, the locked Protocol with its lock hash and
 the run function checked against it, and for the family the data version they all read and how
-they are combined. It is written only when every member is locked, every Protocol still has the
-hash it was locked with, all read the same data version, and each run function is the one the
-dry run checked: a family Execution could not run as planned is refused here, by name, not found
-out later. A new hand-on of the same family is a new version of the same object."""
+they are combined. Its members are the plans that are locked: a hypothesis with none is named
+as a limitation and still counts in the correction. Every Protocol still has the hash it was locked
+with, all read the same data version, and each run function is the one the dry run checked: a family
+Execution could not run as planned is refused here, by name, not found out later. A new hand-on of
+the same family is a new version of the same object."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from uuid import UUID
 from logos_design.check import sha256
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
-from logos_design.runfn import source as platform_source
+from logos_design.reading import left_out
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,19 +32,10 @@ from management.workspace.models import StudyRecord, Workspace
 HANDED = "design.handed"
 
 
-def _run_source(design: service.Design, protocol: Protocol) -> str | None:
-    """The run function the dry run checked for the locked plan: the design's own, else the
-    platform's; None when neither is that one."""
-    wanted = protocol.run_function_sha256
-    for candidate in (design.run_source, platform_source(protocol)):
-        if candidate is not None and (wanted is None or sha256(candidate) == wanted):
-            return candidate
-    return None
-
-
 async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) -> dict[str, Any]:
     committed = design.committed
-    if committed is None or design.status != "committed":
+    # a version made after the lock takes nothing from the locked one, whatever became of it
+    if committed is None:
         raise APIError(
             409, "NOT_LOCKED", f"{design.title} is {design.status}: lock it before handing it on"
         )
@@ -53,9 +45,9 @@ async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) ->
     protocol = Protocol.model_validate(stored["protocol"])
     if lock_hash(protocol) != stored["lock_hash"]:
         raise APIError(
-            409, "LOCK_BROKEN", f"{design.title}: the locked Protocol no longer has its hash"
+            409, "LOCK_BROKEN", f"{design.title} differs from what was locked: lock it again"
         )
-    code = _run_source(design, protocol)
+    code = service.locked_source(design, protocol)
     if code is None:
         raise APIError(
             409, "RUN_FUNCTION_CHANGED",
@@ -76,6 +68,8 @@ async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) ->
         "primary": True if me is None else me.primary,
         "level": protocol.level,
         "lock_hash": stored["lock_hash"],
+        "self_approved": bool(committed.get("self_approved")),
+        **({"final_check": stored["final_check"]} if stored.get("final_check") else {}),
         "protocol": stored["protocol"],
         "run_source": code,
         "run_sha256": sha256(code),
@@ -91,38 +85,38 @@ async def family_members(db: AsyncSession, workspace: Workspace, key: str) -> li
     if not members:
         members = [d for d in designs if d.object_id == key and d.family_key is None]
     if not members:
-        raise APIError(404, "NOT_FOUND", "No design of this family in the Workspace")
+        raise APIError(404, "NOT_FOUND", "No such family: the list of designs names each")
     return members
+
+
+async def ready(
+    db: AsyncSession, workspace: Workspace, key: str
+) -> tuple[list[dict[str, Any]], list[Protocol]]:
+    """The locked members of a family, which are handed on, each with its plan."""
+    members = await family_members(db, workspace, key)
+    members = [d for d in members if not d.closed] or members
+    # with none locked, the first says so
+    chosen = [d for d in members if d.committed is not None] or members[:1]
+    locked = [await _locked(db, workspace.project_id, d) for d in chosen]
+    protocols = [Protocol.model_validate(m["protocol"]) for m in locked]
+    asked = {p.question.family and p.question.family.key for p in protocols}
+    if len({p.data.clean_sha256 for p in protocols}) != 1 or len(asked) != 1:
+        raise APIError(
+            409, "FAMILY_DATA_DIFFERS",
+            "The designs of the family were locked on different versions of their data or their "
+            "question: lock them all again on the newest",
+        )  # fmt: skip
+    return locked, protocols
 
 
 async def hand_on(
     db: AsyncSession, app_state, workspace: Workspace, key: str, *, actor_user_id: UUID
 ) -> StudyRecord:
-    members = await family_members(db, workspace, key)
-    family = members[0].question.family
-    if family is not None:
-        designed = {(d.question.hypothesis or {}).get("id") for d in members}
-        missing = [m for m in family.members if m.primary and m.id not in designed]
-        if missing:
-            raise APIError(
-                409, "FAMILY_INCOMPLETE",
-                "The hypotheses are read together: plan and lock these too, or "
-                "make them separate questions before handing on: "
-                + "; ".join(m.statement for m in missing),
-            )  # fmt: skip
-    locked = [await _locked(db, workspace.project_id, d) for d in members]
-    datas = {Protocol.model_validate(m["protocol"]).data.clean_sha256 for m in locked}
-    if len(datas) != 1:
-        raise APIError(
-            409, "FAMILY_DATA_DIFFERS",
-            "The designs of the family read different data versions: refresh them on one "
-            "version and lock them again",
-        )  # fmt: skip
-    first = Protocol.model_validate(locked[0]["protocol"])
-    data = first.data
+    locked, protocols = await ready(db, workspace, key)
+    data = protocols[0].data
     body = {
         "family_key": key,
-        "combine": first.family.combine if first.family is not None else None,
+        "combine": next((p.family.combine for p in protocols if p.family is not None), None),
         "members": locked,
         "data": {
             "workspace_id": data.workspace_id,
@@ -150,7 +144,8 @@ async def hand_on(
         db, workspace, object_kind=HANDED, object_id=existing, data=body, status="committed",
         actor_kind="user", actor_user_id=actor_user_id,
         based_on=[objects.ref(service.KIND, m["design_id"], m["version"]) for m in locked],
-        summary=f"Handed on to Execution: the family {titles}, locked, on one data version.",
+        summary=f"Handed on to Execution: the family {titles}, locked, on one data version. "
+        f"{left_out(protocols) or ''}".rstrip(),
     )  # fmt: skip
 
 
@@ -169,6 +164,7 @@ def preview(data: dict[str, Any]) -> dict[str, Any]:
                 "level": m.get("level"),
                 "primary": m.get("primary"),
                 "lock_hash": m.get("lock_hash"),
+                **({"note": objects.OWN_APPROVAL} if m.get("self_approved") else {}),
             }
             for m in data.get("members") or []
         ],

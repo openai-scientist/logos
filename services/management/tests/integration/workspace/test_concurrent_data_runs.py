@@ -79,7 +79,9 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         # Opening the second run must not replay the first run's phase changes.
         events = f"{study.base}/{workspace['id']}/events?run_id={runs[1]['id']}"
         expected = [
-            row.seq for row in await records(harness, workspace["id"]) if row.run_id == runs[1]["id"]
+            row.seq
+            for row in await records(harness, workspace["id"])
+            if row.run_id == runs[1]["id"]
         ]
         assert expected
         async with open_stream(harness, client, events) as (started, stream):
@@ -99,7 +101,8 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         assert archived.status_code == 200, archived.text
         assert [item["id"] for item in archived.json()["data"]] == [threads[0]]
         paths = (
-            "progress", "preview", "dictionary", "findings", "handoff", "steps", "patterns", "features"
+            "progress", "preview", "dictionary", "findings",
+            "handoff", "steps", "patterns", "features",
         )
         for path in paths:
             response = await read(runs[0], path)

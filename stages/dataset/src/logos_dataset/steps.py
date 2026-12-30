@@ -4,7 +4,9 @@ chosen by the outcome, and the row-locality test.
 A step is applied to the table with the outcome taken out, so it cannot read it; the outcome's
 cells follow their rows back. The one exception is a step of class ``outcome``, which changes only
 the type or the codes of the outcome itself (``yes``/``no`` to 1/0), or empties the values it
-cannot have (a price of -999), and reads nothing else.
+cannot have (a price of -999). It reads nothing else, but the columns its ``where`` names: fixed
+conditions on other columns that the person who knows the data states (a price above 20000 where
+carat is at most 0.5), never computed from the outcome.
 
 Row locality (from the spike): a step that belongs to layer 2 gives each row the same result
 whatever rows come with it. The test applies the step to a table and to random halves of it and
@@ -41,6 +43,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data.harmonise import number_in
+from logos_data.masks import MISSING_TOKENS
 from logos_data.objects import StepClass
 from logos_dataset import structured_text
 from logos_dataset.layers import frame_sha256
@@ -114,9 +118,14 @@ def _typed(values: list[Any], index: pd.Index) -> pd.Series:
     return pd.Series([None if v is None else str(v) for v in values], index=index, dtype="string")
 
 
-def _numbers(series: pd.Series) -> pd.Series:
+def _numbers(series: pd.Series, decimal: str | None = None) -> pd.Series:
+    """The cells as numbers, empty where they are none; ``decimal``: read as ``number_in`` does,
+    with thousands grouped by the other mark."""
     if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
         return series.astype("float64")
+    if decimal is not None:
+        read = map_once(series, lambda v: None if pd.isna(v) else number_in(str(v), decimal))
+        return read.astype("float64")
     return pd.to_numeric(series.astype("string").str.strip(), errors="coerce").astype("float64")
 
 
@@ -138,6 +147,30 @@ def flag_columns(columns: Iterable[Any]) -> set[str]:
     return {f"{c}__{r}" for c in names for r in MISSING_REASONS if f"{c}__{r}" in names}
 
 
+def _kept_to(frame: pd.DataFrame, params: Mapping[str, Any]) -> np.ndarray:
+    """The rows that meet every condition of ``where`` (``column`` with ``at_least``, ``at_most``
+    or ``is``); every row without one. An empty cell meets none; one that is no number refuses a
+    condition on numbers, or the rule would reach only part of the rows it names."""
+    kept = np.ones(len(frame), dtype=bool)
+    for one in params.get("where") or []:
+        cells = frame[one["column"]]
+        if one.get("is"):
+            kept &= map_once(cells, cell_key).isin({cell_key(v) for v in one["is"]}).to_numpy()
+        if one.get("at_least") is None and one.get("at_most") is None:
+            continue
+        numbers = _numbers(cells)
+        if lost := not_numbers(frame, [one["column"]]):
+            raise StepRefused(
+                "condition_not_numbers",
+                f"{sum(lost.values())} cells of {one['column']} are no number: cast it first",
+            )
+        if one.get("at_least") is not None:
+            kept &= numbers.ge(one["at_least"]).to_numpy(dtype=bool, na_value=False)
+        if one.get("at_most") is not None:
+            kept &= numbers.le(one["at_most"]).to_numpy(dtype=bool, na_value=False)
+    return kept
+
+
 def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
     """Cells equal to the code in ``values`` become missing, for ``reason`` (one of
     ``MISSING_REASONS``). A flag beside each column (``missing_flag``) is true where the cell held
@@ -154,10 +187,15 @@ def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
             low, high = params.get("below", -np.inf), params.get("above", np.inf)
             beyond = numbers.lt(low) | numbers.gt(high)
             hit = hit | beyond.to_numpy(dtype=bool, na_value=False)
+        hit = hit & _kept_to(frame, params)
         out[name] = frame[name].mask(hit)
-        out[missing_flag(name, params["reason"])] = pd.Series(
-            hit, index=frame.index, dtype="boolean"
-        )
+        flag = missing_flag(name, params["reason"])
+        flagged = pd.Series(hit, index=frame.index, dtype="boolean")
+        if flag in frame.columns:  # a code found later for the same reason joins the flag
+            if not pd.api.types.is_bool_dtype(frame[flag]):
+                raise StepRefused("bad_flag", f"{flag} is a column of the data: rename it first")
+            flagged |= frame[flag]
+        out[flag] = flagged
     return out
 
 
@@ -188,14 +226,16 @@ def _map_values(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
 
 
 def _cast(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
-    """``to``: ``int``, ``float`` or ``text``; a cell that does not convert is refused."""
+    """``to``: ``int``, ``float`` or ``text``; a cell that does not convert is refused.
+    ``decimal``: the decimal mark of numbers written with grouped thousands ("1,879" under ".",
+    "3.662,94" under ",")."""
     out = frame.copy()
     for name in columns:
         cells = frame[name]
         if params["to"] == "text":
             out[name] = _typed([cell_key(c) for c in cells.tolist()], frame.index)
             continue
-        numbers = _numbers(cells)
+        numbers = _numbers(cells, params.get("decimal"))
         lost = numbers.isna() & cells.notna()
         if lost.any():
             raise StepRefused(
@@ -243,6 +283,17 @@ def _convert_units(
         out[name] = frame[name].astype(object).mask(hit, numbers * float(params["factor"]))
         out[name] = _typed(out[name].tolist(), frame.index)
     return out
+
+
+def not_numbers(frame: pd.DataFrame, columns: list[str]) -> dict[str, int]:
+    """The cells of each column that hold text no conversion of numbers reads."""
+    lost = {
+        c: int(
+            (_numbers(frame[c]).isna() & frame[c].notna() & ~frame[c].isin(MISSING_TOKENS)).sum()
+        )
+        for c in columns
+    }
+    return {c: n for c, n in lost.items() if n}
 
 
 #: The directives a date format may use: the same in every locale, a whole day at least.
@@ -370,14 +421,14 @@ CATALOGUE: dict[str, Kind] = {
         "value",
         "values read as missing",
         ("reason",),
-        ("values", "below", "above"),
+        ("values", "below", "above", "where"),
         on_outcome=True,
     ),
     "flag_value": Kind(
         _flag_value, "value", "a code moved to a column of its own", ("value", "flag")
     ),
     "map_values": Kind(_map_values, "value", "values renamed", ("mapping",), on_outcome=True),
-    "cast": Kind(_cast, "format", "type changed", ("to",), on_outcome=True),
+    "cast": Kind(_cast, "format", "type changed", ("to",), ("decimal",), on_outcome=True),
     "normalize_text": Kind(
         _normalize_text, "format", "spelling made the same", (), ("case",), on_outcome=True
     ),
@@ -428,23 +479,20 @@ def spec(
         raise StepRefused("no_columns", f"{kind} names no column")
     absent = [c for c in columns if c not in frame_columns]
     if absent:
-        raise StepRefused("no_column", f"no column {absent[0]}")
+        raise StepRefused(
+            "no_column", f"no column {absent[0]}; the columns are: {', '.join(frame_columns)}"
+        )
     if kind == "flag_value" and (len(columns) != 1 or params["flag"] in frame_columns):
         raise StepRefused("bad_flag", "flag_value takes one column and a new column name")
     if kind == "to_missing":
         values, bounds = params.get("values", []), [k for k in ("below", "above") if k in params]
         of_outcome = set(columns) <= set(protected_of(outcome))
-        if bounds and not (
-            of_outcome and all(isinstance(params[k], int | float) for k in bounds)
-        ):
+        if bounds and not (of_outcome and all(isinstance(params[k], int | float) for k in bounds)):
             raise StepRefused(
                 "bad_bound",
                 "below and above are numbers the outcome cannot pass; another column takes values",
             )
-        if (
-            not isinstance(values, list)
-            or not (values or bounds)
-        ):
+        if not isinstance(values, list) or not (values or bounds):
             raise StepRefused(
                 "one_code_per_step",
                 "to_missing takes the values that stand for one reason together, as a list; a "
@@ -454,11 +502,6 @@ def spec(
             raise StepRefused(
                 "bad_missing_reason",
                 f"to_missing needs a reason, one of {', '.join(MISSING_REASONS)}",
-            )
-        taken = [c for c in columns if missing_flag(c, params["reason"]) in frame_columns]
-        if taken:
-            raise StepRefused(
-                "bad_flag", f"{missing_flag(taken[0], params['reason'])} is a column already"
             )
     if kind == "map_values":
         # a cell is read without its edge spaces (``cell_key``): so is the key that names it
@@ -470,6 +513,8 @@ def spec(
                     f"'{str(key).strip()}' is mapped twice: edge spaces do not tell keys apart",
                 )
         params["mapping"] = mapping
+    if kind == "cast" and params.get("decimal", ".") not in (".", ","):
+        raise StepRefused("bad_decimal", "decimal is the decimal mark, '.' or ','")
     if kind == "parse_date":
         formats = params["formats"]
         if (
@@ -491,6 +536,20 @@ def spec(
         except structured_text.StructureRefused as error:
             raise StepRefused(error.reason, str(error)) from error
     protected = protected_of(outcome)
+    for one in params.get("where") or []:
+        ends = [one[k] for k in ("at_least", "at_most") if one.get(k) is not None]
+        if (
+            kind != "to_missing"
+            or not set(columns) <= set(protected)
+            or one.get("column") not in frame_columns
+            or not (one.get("is") or ends)
+            or not all(isinstance(v, int | float) for v in ends)
+        ):
+            raise StepRefused(
+                "bad_condition",
+                "where is for to_missing on the outcome alone: another column of the table, with "
+                "at_least or at_most (numbers) or is; write any other change as a code step",
+            )
     for name in protected:
         outcome_rule(kind, columns, params, name, derived_from or [])
     step_class: StepClass = (
@@ -521,6 +580,12 @@ def outcome_rule(
         )
     entry = CATALOGUE.get(kind)
     own = {*entry.params, *entry.options} if entry else set()
+    if outcome in [one.get("column") for one in params.get("where") or []]:
+        raise OutcomeUsed(
+            "reads_outcome",
+            f"this {kind} step picks rows by the outcome {outcome}: its conditions are of the "
+            "other columns, and its own bounds are above and below",
+        )
     for name, value in params.items():
         if name not in own and value == outcome:
             raise OutcomeUsed(
@@ -549,7 +614,8 @@ def outcome_rule(
 def apply_step(frame: pd.DataFrame, step: Mapping[str, Any], outcome: Outcomes) -> pd.DataFrame:
     """``step`` (``kind``, ``columns``, ``params``) on ``frame``. A step that is not of class
     ``outcome`` never sees an outcome (every column of ``outcome``); their cells follow their rows
-    back. A step of class ``outcome`` sees only the outcome it changes."""
+    back. A step of class ``outcome`` sees only the outcome it changes and the columns of its
+    ``where``."""
     columns, params = list(step["columns"]), step.get("params", {})
     if step["kind"] == CODE:
         apply: Callable[[pd.DataFrame, list[str], Mapping[str, Any]], pd.DataFrame] = _code
@@ -560,7 +626,10 @@ def apply_step(frame: pd.DataFrame, step: Mapping[str, Any], outcome: Outcomes) 
         return apply(frame, columns, params)
     if step.get("step_class") == "outcome" and step["kind"] != CODE:
         target = [c for c in columns if c in present]
-        changed = apply(frame[target], columns, params)
+        read = [one["column"] for one in params.get("where") or []]
+        if late := set(read) & set(present):  # named as an outcome after the step was approved
+            raise OutcomeUsed("reads_outcome", f"this step picks rows by an outcome: {min(late)}")
+        changed = apply(frame[list(dict.fromkeys([*target, *read]))], columns, params)
         out = frame.copy()
         for name in target:
             out[name] = changed[name]
@@ -583,10 +652,77 @@ def apply_step(frame: pd.DataFrame, step: Mapping[str, Any], outcome: Outcomes) 
 def apply_recipe(
     frame: pd.DataFrame, recipe: list[Mapping[str, Any]], outcome: Outcomes
 ) -> pd.DataFrame:
+    """The table after every step in order. A code that a step emptied is no measurement in the
+    finished table either: part of a column put back in its unit is read for it again (99 emptied,
+    then 990 divided by ten is 99 once more, on rows nobody may have seen). Only a code still past
+    the bound of the conversion: 9 made from 90 is in its place, and a measurement."""
     out = frame
-    for step in recipe:
+    for i, step in enumerate(recipe):
         out = apply_step(out, step, outcome)
+        for code in _codes_of(recipe[:i], step) if part_converted(step) else ():
+            out = apply_step(out, code, outcome)
     return out
+
+
+def _codes_of(
+    recipe: list[Mapping[str, Any]], step: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """The steps of ``recipe`` that emptied a code of a column of ``step``, on those columns, for
+    the codes past the bound of ``step``."""
+    above, below = (step["params"].get(k) for k in ("above", "below"))
+
+    def past(code: Any) -> bool:
+        try:
+            v = float(code)
+        except (TypeError, ValueError):
+            return False
+        return (above is None or v > float(above)) and (below is None or v < float(below))
+
+    return [
+        {**s, "columns": both, "params": {**s["params"], "values": codes}}
+        for s in recipe
+        if s["kind"] == "to_missing"
+        and (codes := [v for v in s["params"].get("values") or [] if past(v)])
+        and (both := [c for c in s["columns"] if c in step["columns"]])
+    ]  # fmt: skip
+
+
+def part_converted(step: Mapping[str, Any]) -> bool:
+    """Whether the step changed the unit of some rows of a column and not of the others: which
+    ones were in another unit is a judgement, and the values as recorded are the other reading."""
+    limits = step.get("params") or {}
+    return step["kind"] == "convert_units" and any(
+        limits.get(k) is not None for k in ("above", "below")
+    )
+
+
+def as_recorded(
+    frame: pd.DataFrame, recipe: list[Mapping[str, Any]], outcome: Outcomes, column: str
+) -> pd.DataFrame | None:
+    """The table ``recipe`` gives with no part of ``column`` converted, every other step kept.
+    None when a later step rests on the converted values: the rows are then no longer the same
+    ones, or a cell holds neither its value as recorded nor that value converted."""
+    factors = [
+        float(s["params"]["factor"]) for s in recipe if part_converted(s) and column in s["columns"]
+    ]
+    kept = [
+        {**s, "columns": [c for c in s["columns"] if c != column]} if part_converted(s) else s
+        for s in recipe
+    ]
+    raw = apply_recipe(frame, [s for s in kept if s["columns"] or not part_converted(s)], outcome)
+    clean = apply_recipe(frame, recipe, outcome)
+    if not raw.index.equals(clean.index):
+        return None
+    known = same_cells(raw[column], clean[column])
+    codes = {cell_key(v) for i, s in enumerate(recipe) if part_converted(s)
+             for code in _codes_of(recipe[:i], s) if column in code["columns"]
+             for v in code["params"]["values"]}  # fmt: skip
+    was, now = _numbers(raw[column]), _numbers(clean[column])
+    for factor in factors:
+        known |= np.isclose(was * factor, now, rtol=RTOL, atol=ATOL)
+        gone = clean[column].isna().to_numpy()  # a code again once converted: emptied with it
+        known |= gone & map_once(was * factor, cell_key).isin(codes).to_numpy()
+    return raw if known.all() else None
 
 
 # ---- row locality -------------------------------------------------------------------------------

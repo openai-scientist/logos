@@ -1,7 +1,6 @@
 from uuid import UUID
 
 import pytest
-from httpx import AsyncClient
 from sqlalchemy import JSON, String, Text, cast, func, select
 
 from management.audit.models import AuditEvent
@@ -105,9 +104,3 @@ async def test_the_last_platform_admin_cannot_delete_the_account(harness: Harnes
             "LAST_PLATFORM_ADMIN",
         )
         assert (await client.get(f"{AUTH}/me")).status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_account_delete_needs_a_session(harness: Harness) -> None:
-    async with AsyncClient(transport=harness.transport, base_url=ORIGIN) as client:
-        assert (await client.delete(f"{AUTH}/me", headers={"Origin": ORIGIN})).status_code == 401

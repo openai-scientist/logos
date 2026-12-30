@@ -21,6 +21,7 @@ from logos_data.kinds import words as kind_words
 from logos_dataset import explain
 from logos_dataset import handoff as core
 from logos_dataset.steps import STEP_WORDS
+from logos_design.standard import exact
 
 from management.workspace import guard, timeline
 from management.workspace.data import files, service
@@ -52,6 +53,7 @@ def overview(h: Any, analyses: list[dict[str, Any]]) -> dict[str, Any]:
             (_from_prediction, lambda: _from_prediction(h)),
             (_from_recipes, lambda: _from_recipes(h)),
             (_from_problems, lambda: _from_problems(h)),
+            (_from_review, lambda: _from_review(h)),
         )
     ]
 
@@ -114,17 +116,13 @@ def _count(n: int, name: str) -> str:
     return f"{n:,} {name}{'' if n == 1 else 's'}"
 
 
-def _go(n: int, name: str = "column") -> str:
+def _go(n: int) -> str:
     """``1 column goes``, ``3 columns go``."""
-    return f"{_count(n, name)} {'goes' if n == 1 else 'go'}"
+    return f"{_count(n, 'column')} {'goes' if n == 1 else 'go'}"
 
 
 def _share(value: float) -> str:
     return f"{value:.1%}" if abs(value) < 0.995 else f"{value:.0%}"
-
-
-def _number(value: float) -> str:
-    return f"{value:,.4g}"
 
 
 # ---- the first screen and what the data are ------------------------------------------------------
@@ -321,8 +319,8 @@ def _first_steps(made: dict[str, Any], h: Any) -> list[str]:
                    f"{_count(waiting, 'column')} still {'waits' if waiting == 1 else 'wait'} "
                    "for an answer.")  # fmt: skip
     if h is not None and getattr(h, "gated", False):
-        out.append("Write down what you expect of the outcome, then open it: what you find is "
-                   "then a test of what you expected, not a story fitted afterwards.")  # fmt: skip
+        out.append("Ask the assistant to open the charts of the outcome. You may say first what "
+                   "you expect of it.")  # fmt: skip
     if not out and made["next"]["could_be_an_outcome"]:
         out.append(
             "Choose the column you want to explain or predict: "
@@ -512,7 +510,8 @@ def _from_outcome(h: Any, found: dict) -> list[dict[str, Any]]:
                 3, "open", "understanding", "understand",
                 f"Nobody said yet whether {_count(len(unsaid), 'column')} "
                 f"{'is' if len(unsaid) == 1 else 'are'} known before {y}: "
-                + _listed([r["column"] for r in unsaid]) + ".",
+                + _listed([r["column"] for r in unsaid])
+                + ". The researcher is asked it on the page that hands the data on.",
                 why="A column filled in later would make a prediction look better than it is.",
                 columns=[r["column"] for r in unsaid], figure=_shown("outcome_relations", y),
             )
@@ -671,7 +670,7 @@ def _groups(h: Any, found: dict, y: str, basis: list[str]) -> list[dict[str, Any
         marker = r["column"] in h.added
         lead += not marker
         named = f"{y} is {r['class']}" if r["class"] is not None else f"the mean of {y} is"
-        put = _share if r["class"] is not None else _number
+        put = _share if r["class"] is not None else exact
         where = f"{r['column']} is {r['group']}"
         if others:
             where += (
@@ -687,7 +686,7 @@ def _groups(h: Any, found: dict, y: str, basis: list[str]) -> list[dict[str, Any
             f"(95%: {put(r['low'])} to {put(r['high'])}), against {put(r['rest'])} elsewhere."
         )  # fmt: skip
         if r.get("difference_low") is not None:
-            gap = _share if r["class"] is not None else _number
+            gap = _share if r["class"] is not None else exact
             text = text[:-1] + (
                 f"; the difference is {gap(r['difference'])} (95%: {gap(r['difference_low'])} "
                 f"to {gap(r['difference_high'])})."
@@ -743,7 +742,7 @@ def _over_the_rows(found: dict, y: str, basis: list[str]) -> list[dict[str, Any]
             low, high = min(rows, key=lambda r: r["value"]), max(rows, key=lambda r: r["value"])
             if low["high"] is None or low["high"] >= high["low"]:
                 continue
-            put = _number if cls is None else _share
+            put = exact if cls is None else _share
             periods = found[(key, y)].get("periods")
             at = [f"part {r['part']}" if periods is None else periods[r["part"] - 1]
                   for r in (low, high)]  # fmt: skip
@@ -816,6 +815,26 @@ def _model(found: dict, y: str, basis: list[str]) -> list[dict[str, Any]]:
                     "where": {"measure": main, "model": {">": {"field": "guess"}}}},
                    {"analysis": "plain_model", "outcome": y, "of": "columns", "count": True}],
             figure=_shown("plain_model", y),
+        )
+    ]  # fmt: skip
+
+
+def _from_review(h: Any) -> list[dict[str, Any]]:
+    """The points of the independent review that travel with the work: they stop nothing when they
+    break no integrity rule, so a reader meets them first."""
+    from management.workspace.data.critic import points  # it imports this Workspace's tools
+
+    review = h.critique or {}
+    left = [p for p in points(review.get("critique") or {})
+            if p.travels and p.level != "minor"]  # fmt: skip
+    if not left:
+        return []
+    return [
+        _takeaway(
+            5, "warning", "evidence", "verify",
+            "An independent review raised what could change the answer, and did not close it.",
+            why=" ".join(p.text for p in left[:3]),
+            points=[{"point": p.id, "text": p.text} for p in left],
         )
     ]  # fmt: skip
 
@@ -934,8 +953,8 @@ def _from_table(h: Any, found: dict) -> list[dict[str, Any]]:
             _takeaway(
                 2, "structure", "ida", "survey",
                 f"In {len(far)} numbers a few far values move the mean: "
-                + _listed([f"{r['column']} {_number(r['mean'])} with them, "
-                           f"{_number(r['mean_without'])} without" for r in far], 4) + ".",
+                + _listed([f"{r['column']} {exact(r['mean'])} with them, "
+                           f"{exact(r['mean_without'])} without" for r in far], 4) + ".",
                 why="Report the median beside the mean for these.",
                 columns=[r["column"] for r in far], figure=_shown("outliers"), exact=True,
                 basis=[_among("outliers", None, "column", [r["column"] for r in far]),
@@ -1285,7 +1304,6 @@ def _use(h: Any) -> dict[str, Any]:
         "clean_check": {"said": _plain_clean(checked.get("label") or ""), "limitations": left}
         if checked
         else None,
-        "only_for_some_columns": ready.get("scoped") or [],
         "rules": h.document["constraints"],
         "limits": h.document["limitations"],
         "verified": (h.document["verification"] or {}).get("clean"),

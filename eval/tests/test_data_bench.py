@@ -1,4 +1,4 @@
-"""The Dataset bench scorer, the frozen 31-item key and the lines of FROZEN.md."""
+"""The Dataset bench scorer, the frozen 30-item key and the lines of FROZEN.md."""
 
 import json
 import shutil
@@ -66,9 +66,9 @@ def test_a_number_matches_to_the_decimals_of_the_truth_and_a_list_of_numbers_kee
     assert score(spec, flipped)["must_find"]["missed"] == ["v"]
 
 
-def test_the_key_has_31_items_and_is_the_frozen_file():
+def test_the_key_has_30_items_and_is_the_frozen_file():
     answers = key.load(key.ANSWERS, "answers.mvp.json")
-    assert sum(len(d["items"]) for d in answers["datasets"].values()) == 31
+    assert sum(len(d["items"]) for d in answers["datasets"].values()) == 30
 
 
 def test_one_changed_byte_of_the_key_stops_the_bench(tmp_path):
@@ -86,7 +86,7 @@ def test_the_mapping_and_the_floor_are_the_frozen_ones():
 
 @pytest.mark.skipif(
     not all((key.RAW / f).is_file() or (key.OLD_RAW / f).is_file() for f in build_key.FILES),
-    reason="the raw files of the 31-item key are not cached",
+    reason="the raw files of the 30-item key are not cached",
 )
 def test_the_key_is_counted_again_from_the_raw_files():
     build_key.fetch(key.RAW)

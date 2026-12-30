@@ -1,0 +1,59 @@
+# one of the eight cases of the third comparison, on a table held out from development
+table = "brazilian_houses"
+file = "rents.csv"
+about = "A real rise, and nothing hides it: a coin chose who got the repairs, and the planted errors are too few to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the rents are drawn from the other columns, more evenly spread than the real ones, where a few are very high",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I let homes in several cities. Each row is one home, and column total says what the tenant pays for it in a
+month, all costs together, in reais. In some homes we had put in a new kitchen before letting them and in the
+others we had not (column {planted}). Does a new kitchen bring in more each month? I need to decide whether to
+put them in everywhere.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You let homes. You know homes and tenants.
+
+## What you know
+
+- A kitchen has to be paid back: under 500 reais more in a month it is not worth it.
+- A coin was tossed for each home.
+- When nobody had the amount, somebody typed a dash.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "total"
+kind = "continuous"
+floor = 400.0
+
+[planted]
+names = ["kitchen", "new_kitchen", "kitchen_work"]
+levels = ["new", "as it was"]
+effect = 2000.0
+says = "whether a new kitchen was put in before the home was let, chosen by tossing a coin for each home (categorical: new, as it was)"
+
+[faults]
+missing_code = { column = "total", value = "-", share = 0.02 }
+label_variant = { column = "{planted}", from = "as it was", to = "As it was", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 500.0
+unit = "mean monthly cost of a home, in reais"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

@@ -64,8 +64,33 @@ OPENML_SETS = {
     "wilt": 40983,
     "fps_benchmark": 44992,
 }
+#: tables outside the 45, first brought in for the second comparison, six from kings_county on for
+#: the third, eight from bike_sharing on for the fourth: no code, test, fix or run had met them
+#: (``unseen.json`` freezes them)
+UNSEEN_SETS = {
+    "miami_housing": 44983,
+    "cps88wages": 44984,
+    "moneyball": 41021,
+    "health_insurance": 44993,
+    "video_transcoding": 44974,
+    "kings_county": 44989,
+    "brazilian_houses": 44990,
+    "fifa": 45012,
+    "grid_stability": 44973,
+    "auction_verification": 44958,
+    "cars": 44994,
+    "bike_sharing": 42712,
+    "avocado_sales": 41210,
+    "news_popularity": 4545,
+    "cpu_activity": 44978,
+    "plasma_retinol": 511,
+    "protein_structure": 44963,
+    "naval_propulsion": 44969,
+    "robot_arm": 44980,
+}
+UNSEEN = ROOT / "eval" / "tables" / "unseen.json"
 #: columns taken out of an OpenML table beside the ones OpenML marks ``ignore_attribute``
-#: (plans/benchmark/input-audit.md, section 2, finding 5)
+#: (plans/benchmark/history/input-audit.md, section 2, finding 5)
 OPENML_DROP = {
     # tip_amount is part of total_amount: OpenML's description says to leave it out
     "nyc_taxi_green_dec_2016": ["total_amount"],
@@ -170,8 +195,8 @@ UCI_COLUMNS: dict[str, list[str]] = {
               "Length-displacement ratio", "Beam-draught ratio", "Length-beam ratio",
               "Froude number", "Residuary resistance per unit weight of displacement"],
 }  # fmt: skip
-#: the tables put in after the input audit (plans/benchmark/input-audit.md, section 7). A table
-#: comes from the zip of its UCI page, or from the page's ``data.csv`` when UCI ships no zip.
+#: the tables put in after the input audit (plans/benchmark/history/input-audit.md, section 7). A
+#: table comes from the zip of its UCI page, or from the page's ``data.csv`` when UCI ships no zip.
 #: archive: the zip's name on UCI; file: the table in it (a pattern for several, joined in name
 #: order); inner: a zip inside the zip; drop: columns that are no data (a written-out row index)
 UCI_NEW: dict[str, dict[str, Any]] = {
@@ -298,6 +323,9 @@ def frozen() -> dict[str, tuple[str, str]]:
     if SPEC.is_file():
         for row in json.loads(SPEC.read_text(encoding="utf-8"))["tables"]:
             found[row["table"]] = (row["sha256"], row["documentation_sha256"])
+    if UNSEEN.is_file():
+        for name, row in json.loads(UNSEEN.read_text(encoding="utf-8")).items():
+            found[name] = (row["sha256"], row["documentation_sha256"])
     for t in topics():
         found.setdefault(t["table"], (t["sha256"], t["documentation_sha256"]))
     return found
@@ -572,7 +600,7 @@ def download_all() -> None:
             save(name, zenodo_table(found(unzipped, f"x{number}data.npz")), readme)
 
     download_uci(list(UCI_NEW))
-    download_openml(list(OPENML_SETS))
+    download_openml([*OPENML_SETS, *UNSEEN_SETS])
     for name, document in POINTS.items():
         save(name, points(name), document)
 
@@ -587,7 +615,7 @@ def openml_dropped(name: str, described: dict[str, Any]) -> list[str]:
 def download_openml(names: list[str]) -> None:
     """The OpenML tables named, one after the other, with OpenML's description as document."""
     for name in names:
-        described = json.loads(download(OPENML.format(OPENML_SETS[name])))
+        described = json.loads(download(OPENML.format((OPENML_SETS | UNSEEN_SETS)[name])))
         described = described["data_set_description"]
         frame = read_arff(download(described["url"]))
         frame = frame.drop(columns=openml_dropped(name, described))

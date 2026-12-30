@@ -30,6 +30,12 @@ outside_read: ContextVar[UUID | None] = ContextVar("outside_read", default=None)
 asking_after: ContextVar[tuple[UUID, str] | None] = ContextVar("asking_after", default=None)
 
 
+def run_key(workspace_id: UUID) -> tuple[UUID, str | None]:
+    """The work of one Workspace a process holds, apart for each Run open in it."""
+    scope = requested_run.get()
+    return workspace_id, scope[1] if scope and scope[0] == workspace_id else None
+
+
 async def finished_run(db: AsyncSession, workspace_id: UUID, run_id: str) -> bool:
     return await db.scalar(
         select(StudyRecord.id).where(

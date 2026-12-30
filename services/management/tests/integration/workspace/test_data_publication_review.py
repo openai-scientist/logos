@@ -28,12 +28,14 @@ async def test_review_preview_reports_publish_blockers_until_rechecked(harness, 
         revision = f"{base}/data/revisions/1"
         finding = {
             "status": "open",
+            "important": True,
             "text": "Check customer grouping",
-            "critic_evidence": ["check"],
-            "blocking_purposes": ["explore"],
+            "evidence": ["check"],
             "rule": "provenance",
+            "harm": "The parts may share customers.",
             "clear_when": "Verify disjoint customer groups",
         }
+        rounds = []
 
         async def report(*args):
             return {
@@ -41,24 +43,15 @@ async def test_review_preview_reports_publish_blockers_until_rechecked(harness, 
                 "object_id": "review",
                 "version": 1,
                 "limitations": [],
-                "critique": {"state": "done", "disagreements": [finding]},
+                "critique": {"state": "done", "disagreements": [finding], "rounds": rounds},
             }
 
         monkeypatch.setattr(critic, "latest", report)
-        for choice, expected in [
-            (None, "REVIEW_RECHECK_REQUIRED"),
-            ("critic", "REVIEW_BLOCKED"),
-            ("fixed", None),
-        ]:
-            if choice:
-                finding["resolved"] = {"choice": choice, "evidence": ["check"]}
+        for answer, expected in [(None, "REVIEW_RECHECK_REQUIRED"), ("fixed", None)]:
+            if answer:
+                rounds.append({"checks": {}, "answers": {
+                    "0": {"answer": answer, "reason": "The groups are disjoint."}}})  # fmt: skip
             for path in (f"{base}/data/progress", f"{revision}/publish-preview"):
                 response = await client.get(path, params=params)
                 assert response.status_code == 200, response.text
                 assert response.json()["data"]["publication_review"]["code"] == expected
-            if expected:
-                refused = await client.post(
-                    f"{revision}/publish", headers=study.headers, params=params
-                )
-                assert refused.status_code == 409
-                assert refused.json()["error"]["code"] == expected

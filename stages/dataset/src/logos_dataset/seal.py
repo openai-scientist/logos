@@ -10,15 +10,15 @@ Five methods. ``none`` keeps every row for exploration and labels the study expl
 One seal per content: the same raw file, the same readable table, or the same rows in another
 order (``rows_sha256``) keep the seal first decided for them (``seal_of``), so reading the file
 again with its rows shuffled draws no new seal. A random seal over a table whose rows repeat a
-unit (``unit_candidates``) leaves rows of one unit on both sides: ``unit_limitation`` says so.
+unit leaves rows of one unit on both sides: ``unit_limitation`` says so, with the numbers.
 
 With a categorical outcome a random or by_group seal is stratified (``strata``): the method runs
 within each class of the outcome (for ``by_group``, the class most of a group's rows hold), so the
 confirmation part keeps the class shares, within rounding. Only the class of each row is read to
 place it; no value leaves. A cut by order or by time is one cut for every row: within each class,
 the rarer one's tail would start earlier and the two parts would share periods. When a class has
-too few rows to put one on each side, the seal is not stratified and ``strata_limitation`` gives the
-rows of each class on each side.
+too few rows to put one on each side, the seal is not stratified and ``strata_limitation`` says so.
+No text about the seal names a class or its rows: a class may be held by the sealed part alone.
 
 A check that reads the outcome's values asks the gate for rows. With no seal the gate refuses,
 unless the Workspace chose to go without one (``allow_unsealed``): it then gives every row and still
@@ -34,19 +34,36 @@ from functools import partial
 import numpy as np
 import pandas as pd
 
-from logos_data.objects import DatasetVersion, Finding, Limitation, Look, Method, Seal
-from logos_data.reads import UNSEALED
+from logos_data.cells import ids
+from logos_data.harmonise import numbers_of
+from logos_data.masks import date_formats, parse_dates
+from logos_data.objects import (
+    Constraint,
+    DatasetVersion,
+    Finding,
+    Limitation,
+    Look,
+    Method,
+    Seal,
+)
+from logos_data.reads import UNSEALED, roles_of
 from logos_data.record import StudyRecord
 from logos_dataset.facts import FACTS
 from logos_dataset.layers import frame_sha256, rows_sha256
 
 METHODS: tuple[Method, ...] = ("none", "random", "tail_by_order", "by_time", "by_group")
+#: The limitation of a seal ordered by dates that can be read in more than one way.
+ORDER_UNSURE = "seal_order_unsure"
 #: The limitation of a random seal over rows that repeat a unit.
 UNITS_SPLIT = "random_seal_splits_units"
+#: The kind of the limitation of a seal that is no cut in time, over rows whose time was declared.
+SEAL_MIXES_PERIODS = "seal_mixes_periods"
 #: The limitation of a seal that could not keep the outcome's class shares.
 NOT_STRATIFIED = "seal_not_stratified"
 #: The seals that make one cut along the rows.
 ORDER_CUTS = ("tail_by_order", "by_time")
+#: A date whose own text does not say which number is the day.
+_OPEN_ORDER = r"^\s*\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b"
 
 
 class SealError(ValueError):
@@ -70,20 +87,65 @@ def rows_digest(positions: np.ndarray) -> str:
     return hashlib.sha256(np.sort(np.asarray(positions, dtype=np.int64)).tobytes()).hexdigest()
 
 
-def _ordering(values: pd.Series, column: str) -> pd.Series:
-    """Values that order the rows: numbers, or times read from text."""
+def _ordering(values: pd.Series, column: str, form: str | None = None) -> pd.Series:
+    """Values that order the rows: numbers, or times read from text by the format ``form``."""
     if values.isna().any():
         raise SealError(f"column {column} has empty cells, which have no place in an order")
     if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
         return values
     # the first cell tells that a column of words is neither: the others need not be read
     for read in (partial(pd.to_numeric, errors="coerce"),
-                 partial(pd.to_datetime, errors="coerce", format="mixed")):  # fmt: skip
+                 partial(parse_dates, form=form)):  # fmt: skip
         if read(values.iloc[:1]).notna().all():
             made = read(values)
             if made.notna().all():
                 return made
     raise SealError(f"column {column} holds values that are neither numbers nor times")
+
+
+def orders(values: pd.Series, day_first: bool | None = None) -> list[str]:
+    """The formats that read every date of a column of text (``date_formats``); none for a column
+    of numbers."""
+    text = values.dtype == object or pd.api.types.is_string_dtype(values)
+    if not text or numbers_of(values).notna().all():
+        return []
+    return date_formats(values, day_first)
+
+
+def unsure_dates(values: pd.Series, day_first: bool | None = None) -> str | None:
+    """Why the dates of a column cannot be put in order for sure, or None when they can."""
+    found = orders(values, day_first)
+    if len(found) > 1:
+        return f"fit both {' and '.join(found)}"
+    text = values.dtype == object or pd.api.types.is_string_dtype(values)
+    if text and not found and values.astype("string").str.contains(_OPEN_ORDER).any():
+        return "are written in more than one way"
+    return None
+
+
+def order_limitation(
+    frame: pd.DataFrame, seal: Seal, day_first: bool | None, version: DatasetVersion
+) -> Limitation | None:
+    """The limitation of a seal ordered by dates that no one format settles (written in several
+    ways, or read either day or month first), or that it read another way than they are."""
+    if seal.method not in ORDER_CUTS or not seal.columns:
+        return None
+    (name,) = seal.columns
+    why = unsure_dates(frame[name], day_first)
+    if why is None:
+        found = orders(frame[name], day_first)
+        read = [parse_dates(frame[name], form) for form in (seal.date_format, *found)]
+        if not found or read[0].equals(read[1]):
+            return None
+        why = f"are written {found[0]}"
+    return Limitation(
+        kind=ORDER_UNSURE,
+        text=f"the dates of {name}, which order the seal, {why}; they were read "
+        f"{seal.date_format or 'cell by cell, the month first'}, so some rows kept for "
+        "confirmation may not be the latest",
+        columns=[name],
+        based_on=[version.id, seal.id],
+    )
 
 
 def orderable(values: pd.Series) -> bool:
@@ -132,146 +194,159 @@ def current_seals(record: StudyRecord) -> list[Seal]:
 NOT_A_UNIT = ("outcome", "measure", "time", "weight", "stratum")
 
 
-#: How an open unit candidate is read (``unit_readings``). The values alone cannot tell the last
-#: two from an entity: an id issued over time drifts as a monthly index does, and a patient whose
-#: sex alone is recorded looks as a disease group and its class do. They stay open until settled.
-UNIT = "it behaves as a unit"
-GROUPING = "a unit or a grouping: fewer other columns are constant within it than a unit needs"
-SHARED = "a unit or a feature the rows of one period share: its values drift with the row order"
-
-
-def unit_readings(findings: list[Finding], roles: dict[str, str]) -> dict[str, str]:
-    """Every column that may still name a unit, with how it reads. A decision settles one: a
-    rejection of its finding (``source``), or its role in the column dictionary. A column given
-    the role ``unit`` is one, a candidate or not, and settles no other: rows named by a visit may
-    still repeat a patient, whose id may hold one attribute only or drift with the row order."""
+def unit_columns(findings: list[Finding], roles: dict[str, str]) -> list[str]:
+    """The columns that may still name a unit: each one declared so (role ``unit``), and each
+    candidate its values raise until a decision settles it, by a rejection of its finding or by
+    its role. A declared unit settles no other: rows named by a visit may repeat a patient."""
     declared = {c for c, role in roles.items() if role == "unit"}
-    drifting = {
+    raised = {
         f.columns[0]
         for f in findings
-        if f.kind == "drift" and len(f.columns) == 1 and f.source != "rejected"
+        if f.kind == "unit_candidate" and f.columns and f.source != "rejected"
     }
-    out = dict.fromkeys(declared, UNIT)
-    for f in findings:
-        if f.kind != "unit_candidate" or not f.columns or f.source == "rejected":
-            continue
-        column = f.columns[0]
-        if column in declared or roles.get(column) in NOT_A_UNIT:
-            continue
-        doubt = (
-            GROUPING
-            if "attributes_held" in f.statistics
-            else SHARED
-            if column in drifting
-            else None
+    return sorted(declared | {c for c in raised if roles.get(c) not in NOT_A_UNIT})
+
+
+def units_split(frame: pd.DataFrame, seal: Seal, columns: list[str]) -> dict[str, tuple[int, int]]:
+    """Each of ``columns`` with rows of one value on both sides of ``seal``: how many of its values
+    are on several rows, and how many are on both sides."""
+    aside = seal_mask(frame, seal)
+    out = {}
+    for c in columns:
+        if c in frame.columns and c not in seal.columns:
+            both = set(frame.loc[aside, c].dropna()) & set(frame.loc[~aside, c].dropna())
+            if both:
+                out[c] = (int((frame[c].value_counts() > 1).sum()), len(both))
+    return out
+
+
+def _units_text(split: dict[str, tuple[int, int]], roles: dict[str, str]) -> str:
+    def told(columns: list[str]) -> str:
+        return "; ".join(
+            f"{c}: {split[c][0]} values on several rows, {split[c][1]} of them on both sides"
+            for c in columns
         )
-        out[column] = doubt or UNIT
-    return dict(sorted(out.items()))
 
-
-def unit_columns(findings: list[Finding], roles: dict[str, str]) -> list[str]:
-    """The columns that may still name a unit (``unit_readings``)."""
-    return list(unit_readings(findings, roles))
-
-
-def _units_text(units: list[str], readings: dict[str, str], roles: dict[str, str]) -> str:
-    text = (
-        f"a seal over rows that repeat a unit ({', '.join(units)}): rows of one unit are on both "
-        "sides; seal by_group on the unit to confirm"
-    )
-    if doubted := [c for c in units if readings.get(c) in (GROUPING, SHARED)]:
-        each = "; ".join(f"{c}: {readings[c]}" for c in doubted)
-        text += (
-            f". Not settled ({each}): read what the source document says of each, then give it "
-            "the role unit if it names the case, or measure or stratum if it describes it"
-        )
     declared = sorted(c for c, role in roles.items() if role == "unit")
-    others = [c for c in units if c not in declared]
-    if declared and others:
-        text += (
-            f". The declared unit ({', '.join(declared)}) does not settle {', '.join(others)}: "
+    apart = [c for c in split if c not in declared]
+    text = []
+    if known := [c for c in split if c in declared]:
+        text.append(
+            "rows of one case are both among the rows set aside and among the others "
+            f"({told(known)}), so the rows set aside do not check a result on new cases: set whole "
+            "cases aside (by_group)"
+        )
+    if apart:
+        text.append(
+            "nobody said whether one value of these names one case, and rows of one value are both "
+            f"among the rows set aside and among the others ({told(apart)}): "
+            "if one value were one person or thing, its rows would not be independent and the "
+            "range around a result would be too narrow. Read what the source document says of "
+            "each, then give it the role unit if it names the case, or measure or stratum if it "
+            "describes it"
+        )
+    if declared and apart:
+        text.append(
+            f"The declared unit ({', '.join(declared)}) does not settle {', '.join(apart)}: "
             "if both name a case, which one must stay independent is the researcher's decision"
         )
-    return text
-
-
-def _split_units(frame: pd.DataFrame, seal: Seal, units: list[str]) -> list[str]:
-    """The columns of ``units`` one value of which is on both sides of ``seal``."""
-    aside = seal_mask(frame, seal)
-    return [
-        c
-        for c in units
-        if c in frame.columns
-        and set(frame.loc[aside, c].dropna()) & set(frame.loc[~aside, c].dropna())
-    ]
+    return ". ".join(text)
 
 
 def unit_limitation(
-    seal: Seal,
-    findings: list[Finding],
-    version: DatasetVersion,
-    roles: dict[str, str],
-    frame: pd.DataFrame | None = None,
+    seal: Seal, split: dict[str, tuple[int, int]], version: DatasetVersion, roles: dict[str, str]
 ) -> Limitation | None:
-    """The limitation of a seal that leaves rows of one unit on both sides, so the confirmation
-    part is not independent of the exploration part: a random seal over rows that repeat a unit
-    always may; any other seal does when one unit's rows straddle it, on ``frame``. A seal by
-    group on the unit keeps them together."""
-    readings = unit_readings(findings, roles)
-    units = [c for c in readings if c not in seal.columns]
-    if seal.method == "none" or not units:
-        return None
-    found = {f.columns[0] for f in findings if f.kind == "unit_candidate" and f.columns}
-    split = _split_units(frame, seal, units) if frame is not None else []
-    # a random seal may always split a column known to repeat; a declared unit need not repeat
-    units = [c for c in units if c in split or (seal.method == "random" and c in found)]
-    if not units:
+    """The limitation of a seal that leaves rows of one unit on both sides (``units_split``), so
+    the confirmation part is not independent of the exploration part. Only a unit someone declared
+    lowers the level; one its values raise is told, with what it would mean."""
+    if not split:
         return None
     return Limitation(
         kind=UNITS_SPLIT,
-        text=_units_text(units, readings, roles),
-        columns=units,
+        text=_units_text(split, roles),
+        columns=list(split),
         based_on=[version.id, seal.id],
     )
 
 
-def units_now(
-    limitations: list[Limitation], findings: list[Finding], roles: dict[str, str]
+def order_declared(record: StudyRecord, version_id: str) -> bool:
+    """Whether a person or a source says the rows stand in time order (not the seal's own cut)."""
+    return any(
+        c.kind == "keep_row_order" and c.value and version_id in c.based_on  # type: ignore[attr-defined]
+        for c in record.items(Constraint)
+    )
+
+
+def periods_now(
+    limitations: list[Limitation], record: StudyRecord, version_id: str, seal: Seal | None
 ) -> list[Limitation]:
-    """``limitations`` as they hold now: a seal that splits units names only the columns that may
-    still name one (``unit_columns``), and is no limitation once none may: a finding rejected or
-    a role settled after the seal was decided changes what it limits."""
-    units = unit_readings(findings, roles)
-    out = []
-    for x in limitations:
-        if x.kind == UNITS_SPLIT:
-            left = [c for c in x.columns if c in units]
-            if not left:
-                continue
-            x = x.model_copy(update={"columns": left, "text": _units_text(left, units, roles)})
-        out.append(x)
+    """``limitations`` with what a seal that is no cut in time leaves untold, as the declared
+    order of the rows and the roles ``time`` stand now. Columns that change along the file
+    declare nothing: a file sorted by price changes along it too."""
+    out = [x for x in limitations if x.kind != SEAL_MIXES_PERIODS]
+    if seal is None or seal.method not in ("random", "by_group"):
+        return out
+    times = [c for c, role in roles_of(record, version_id).items() if role == "time"]
+    if order_declared(record, version_id):
+        text = (
+            "the rows stand in time order and those set aside come from all of it: rows next to "
+            "each other resemble each other, so a result can look better on the rows set aside "
+            "than it will on later ones"
+        )
+    elif seal.method == "random" and times:
+        text = (
+            f"the rows set aside come from the whole time that {', '.join(times)} covers: they "
+            "do not show whether a result still holds later"
+        )
+    else:
+        return out
+    return [*out, Limitation(kind=SEAL_MIXES_PERIODS, text=text, based_on=[version_id, seal.id])]
+
+
+def split_in_use(record: StudyRecord, tier1_sha256: str) -> Seal | None:
+    """The split another study of the project keeps of this very table, the first decided
+    (``record.in_use``, given by whoever holds the studies): kept here too, the rows stay unseen
+    until the first final check of either."""
+    others: list[Seal] = getattr(record, "in_use", [])
+    return next((s for s in others if s.tier1_sha256 == tier1_sha256), None)
+
+
+def seal_constraints(seal: Seal, based_on: list[str]) -> list[Constraint]:
+    """What a seal asks of the later stages."""
+    sealed = [*based_on, seal.id]
+    if seal.method == "none":
+        return [Constraint(kind="exploratory_only", based_on=sealed)]
+    out = [Constraint(kind="sealed_part", value=seal.id, based_on=sealed)]
+    if seal.method == "by_group":
+        value = {"together": True} if seal.together else None
+        out.insert(0, Constraint(kind="split_by_group", columns=seal.columns, value=value,
+                                 based_on=sealed))  # fmt: skip
+    if seal.method in ORDER_CUTS:
+        out.insert(0, Constraint(kind="keep_row_order", columns=seal.columns, based_on=sealed))
     return out
 
 
+def same_request(a: Seal, b: Seal) -> bool:
+    """Two seals asked for in the same words, however the rows were read."""
+    return all(
+        getattr(a, k) == getattr(b, k)
+        for k in ("method", "fraction", "columns", "together", "seed", "strata")
+    )
+
+
 def same_decision(a: Seal, b: Seal) -> bool:
-    """Two seals of one content that keep the same rows aside."""
-    keys = ("method", "fraction", "columns", "seed", "strata", "exploration_digest")
+    """Two seals of one content that keep the same rows aside and read them alike."""
+    keys = ("method", "fraction", "columns", "together", "seed", "strata", "exploration_digest")
     return all(getattr(a, k) == getattr(b, k) for k in keys)
 
 
 def group_codes(frame: pd.DataFrame, columns: list[str]) -> np.ndarray:
     """One code per row for the combination of its values in ``columns`` (an empty cell is a
-    value), numbered in sorted order so the codes do not depend on the row order. A text cell is
-    read without its edge spaces, as the unit candidates read it: ``12`` and ``12 `` are one
-    group, and an empty text is an empty cell."""
-    keys = {}
-    for name in columns:
-        cells = frame[name]
-        if pd.api.types.is_string_dtype(cells) or cells.dtype == object:
-            text = cells.astype("string").str.strip()
-            cells = text.where(text != "")
-        keys[name] = cells.astype(str)
-    return pd.DataFrame(keys).groupby(columns, sort=True, dropna=False).ngroup().to_numpy()
+    value: rows nobody can tell apart are kept on one side, though each counts as a unit of its
+    own), numbered in sorted order so the codes do not depend on the row order. A cell is read as
+    every count of units reads it (``ids``)."""
+    named = ids(frame, columns).astype(str)
+    return named.groupby(columns, sort=True, dropna=False).ngroup().to_numpy()
 
 
 def _classes(values: pd.Series) -> np.ndarray:
@@ -287,12 +362,14 @@ def confirmation_mask(
     seed: int,
     columns: list[str],
     strata: str | None = None,
+    form: str | None = None,
 ) -> np.ndarray:
     """True for each row kept aside for confirmation; with ``strata`` (a column of classes), the
-    method runs within each class so both parts keep the class shares. Raises ``SealError`` when
+    method runs within each class so both parts keep the class shares. ``form``: the format of the
+    dates that order the rows (``Seal.date_format``). Raises ``SealError`` when
     a class cannot have a row on each side."""
     if strata is None or method == "none":
-        return _plain_mask(frame, method, fraction, seed, columns)
+        return _plain_mask(frame, method, fraction, seed, columns, form)
     if strata not in frame.columns:
         raise SealError(f"no column {strata}")
     classes = _classes(frame[strata])
@@ -306,45 +383,27 @@ def confirmation_mask(
         rows = np.flatnonzero(classes == level)
         part = frame.iloc[rows].reset_index(drop=True)
         try:
-            mask[rows] = _plain_mask(part, method, fraction, seed + i, columns)
+            mask[rows] = _plain_mask(part, method, fraction, seed + i, columns, form)
         except SealError as error:
-            raise SealError(f"the class {level!r} cannot be split: {error}") from error
+            raise SealError(f"a class of {strata} cannot be split") from error
     return mask
 
 
 def seal_mask(frame: pd.DataFrame, seal: Seal) -> np.ndarray:
     """The confirmation rows of ``seal`` on ``frame``."""
     return confirmation_mask(
-        frame, seal.method, seal.fraction, seal.seed, seal.columns, seal.strata
+        frame, seal.method, seal.fraction, seal.seed, seal.columns, seal.strata, seal.date_format
     )
 
 
-def strata_limitation(
-    frame: pd.DataFrame, seal: Seal, outcome: str, version: DatasetVersion
-) -> Limitation:
-    """The limitation of a seal that could not keep the outcome's class shares: the rows of each
-    class on each side."""
-    shown = _shown(_sides(frame, seal, outcome))
+def strata_limitation(seal: Seal, outcome: str, version: DatasetVersion) -> Limitation:
+    """The limitation of a seal that could not keep the outcome's class shares."""
     return Limitation(
         kind=NOT_STRATIFIED,
-        text=f"a class of {outcome} has too few rows to keep its share on both sides ({shown})",
+        text=f"the class shares of {outcome} could not be kept on both sides of the seal",
         columns=[outcome],
         based_on=[version.id, seal.id],
     )
-
-
-def _sides(frame: pd.DataFrame, seal: Seal, column: str) -> dict[str, tuple[int, int]]:
-    """The rows of each class of ``column`` in the exploration and the confirmation part."""
-    confirm = seal_mask(frame, seal)
-    classes = pd.Series(_classes(frame[column]))
-    return {
-        str(level): (int((~confirm[rows]).sum()), int(confirm[rows].sum()))
-        for level, rows in classes.groupby(classes).indices.items()
-    }
-
-
-def _shown(counts: dict[str, tuple[int, int]]) -> str:
-    return "; ".join(f"{k}: {e} exploration, {c} confirmation" for k, (e, c) in counts.items())
 
 
 def aside_limitation(
@@ -355,19 +414,24 @@ def aside_limitation(
     side. None when every class is on both sides, or with no confirmation part."""
     if seal.method == "none":
         return None
-    counts = _sides(frame, seal, column)
-    if all(e and c for e, c in counts.values()):
+    confirm = seal_mask(frame, seal)
+    if pd.Series(confirm).groupby(_classes(frame[column])).nunique().eq(2).all():
         return None
     return Limitation(
         kind=NOT_STRATIFIED,
-        text=f"a class of {column} is not on both sides of the seal ({_shown(counts)})",
+        text=f"the class shares of {column} could not be kept on both sides of the seal",
         columns=[column],
         based_on=[version.id, seal.id],
     )
 
 
 def _plain_mask(
-    frame: pd.DataFrame, method: Method, fraction: float, seed: int, columns: list[str]
+    frame: pd.DataFrame,
+    method: Method,
+    fraction: float,
+    seed: int,
+    columns: list[str],
+    form: str | None,
 ) -> np.ndarray:
     """True for each row kept aside for confirmation."""
     n = len(frame)
@@ -380,7 +444,8 @@ def _plain_mask(
     if k < 1 or k >= n:
         raise SealError(f"a fraction of {fraction} of {n} rows leaves an empty part")
     if method in ("by_time", "by_group") and not columns:
-        raise SealError(f"{method} needs a column")
+        which = "unit" if method == "by_group" else "time"
+        raise SealError(f"{method} needs a column: name the one that says the {which} of each row")
     if method in ("tail_by_order", "by_time") and len(columns) > 1:
         raise SealError(f"{method} orders the rows by one column")
     missing = [c for c in columns if c not in frame.columns]
@@ -392,10 +457,10 @@ def _plain_mask(
         if not columns:
             mask[n - k :] = True
         else:
-            order = _ordering(frame[columns[0]], columns[0]).to_numpy()
+            order = _ordering(frame[columns[0]], columns[0], form).to_numpy()
             mask[np.argsort(order, kind="stable")[n - k :]] = True
     elif method == "by_time":
-        times = _ordering(frame[columns[0]], columns[0]).to_numpy()
+        times = _ordering(frame[columns[0]], columns[0], form).to_numpy()
         cut = np.sort(times, kind="stable")[n - k]
         mask = times >= cut
     elif method == "by_group":
@@ -423,18 +488,26 @@ def decide(
     fraction: float = 0.0,
     columns: list[str] | None = None,
     strata: str | None = None,
+    day_first: bool | None = None,
+    together: bool = False,
 ) -> Seal:
     """The seal of ``method`` over the table of ``version``, stratified by the classes of
     ``strata`` when the method is no cut by order and every class can have a row on each side
-    (``Seal.strata`` says whether)."""
+    (``Seal.strata`` says whether). ``day_first``: what the meaning of the ordering column says
+    of its dates, when they can be read either way."""
     if method not in METHODS:
         raise SealError(f"unknown method {method}")
+    if together and (method != "by_group" or len(columns or []) < 2):
+        raise SealError("together says how two or more columns of a by_group seal name one unit")
     fraction = 0.0 if method == "none" else fraction
     columns = [] if method in ("none", "random") else list(columns or [])
     seed = seed_of(version.raw_sha256)
     strata = None if method in ("none", *ORDER_CUTS) else strata
+    form = None
+    if method in ORDER_CUTS and columns and columns[0] in frame.columns:
+        form = next(iter(orders(frame[columns[0]], day_first)), None)
     try:
-        confirm = confirmation_mask(frame, method, fraction, seed, columns, strata)
+        confirm = confirmation_mask(frame, method, fraction, seed, columns, strata, form)
     except SealError:
         if strata is None:
             raise
@@ -445,6 +518,7 @@ def decide(
         method=method,
         fraction=fraction,
         columns=columns,
+        together=together,
         raw_sha256=version.raw_sha256,
         tier1_sha256=version.tier1_sha256,
         rows_sha256=version_rows_sha256(version, frame),
@@ -456,6 +530,7 @@ def decide(
         confirmation_digest=rows_digest(positions[confirm]),
         label="exploratory" if method == "none" else "confirmatory",
         strata=strata,
+        date_format=form,
         based_on=[version.id],
     )
 
@@ -470,7 +545,19 @@ class SealGate:
         record: StudyRecord,
         *,
         allow_unsealed: bool = False,
+        read_already: bool = False,
     ) -> None:
+        """``read_already``: the rows were read before this gate, which only records it. Else a
+        look that needs no seal takes the ``split_in_use`` before it reads every row."""
+        if seal is None and allow_unsealed and not read_already and getattr(record, "in_use", []):
+            seal = split_in_use(record, frame_sha256(frame))
+            if seal is not None:
+                version = next(
+                    v for v in reversed(list(record.items(DatasetVersion)))
+                    if v.tier1_sha256 == seal.tier1_sha256  # type: ignore[attr-defined]
+                )  # fmt: skip
+                for item in (seal, *seal_constraints(seal, [version.id])):
+                    record.append(item)
         self.frame = frame
         self.seal = seal
         self.record = record

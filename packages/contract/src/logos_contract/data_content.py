@@ -16,7 +16,7 @@ tested a claim on the same data are counted by this hash, so its normalisation i
 - The digest is the sha256 of the JSON of ``[headers, rows]`` in that order, as lowercase hex.
 
 A format that is not delimited text (workbook, archive, statistical file, parquet) has no content
-hash: ``content_sha256`` returns None.
+hash: ``content_sha256_of_stream`` returns None.
 """
 
 import codecs
@@ -24,10 +24,10 @@ import csv
 import hashlib
 import io
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import IO
 
-__all__ = ["content_sha256", "content_sha256_of_stream"]
+__all__ = ["content_sha256_of_stream"]
 
 _DELIMITERS = {".csv": ",", ".tsv": "\t"}
 
@@ -60,9 +60,3 @@ def content_sha256_of_stream(handle: IO[bytes], filename: str) -> str | None:
     body = sorted([row[i] for i in order] + row[width:] for row in rows)
     canonical = json.dumps([[header[i] for i in order], body], ensure_ascii=False)
     return hashlib.sha256(canonical.encode()).hexdigest()
-
-
-def content_sha256(path: Path, filename: str) -> str | None:
-    """``content_sha256_of_stream`` for the file at ``path``."""
-    with path.open("rb") as handle:
-        return content_sha256_of_stream(handle, filename)

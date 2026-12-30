@@ -21,7 +21,18 @@ PAIRS: dict[str, tuple[str, str]] = {
     "compare": ("group", "measure"),
 }
 _AT_DESIGN = "the unit of the effect set at design"
-_MARGIN = "the smallest effect of interest, which the design stage sets"
+_MARGIN = "the smallest difference that matters, which the design stage sets"
+
+
+def _moves(x: str, y: str, way: str, causal: bool, no: bool = False) -> str:
+    """How ``y`` goes with ``x`` in words; only a causal claim says that ``x`` does it."""
+    if causal:
+        verb = {"": "change", "up": "raise", "down": "lower"}[way]
+        return f"{x} does not {verb} {y}" if no else f"{x} {verb}s {y}"
+    if not way:
+        return f"{y} does not differ by {x}" if no else f"{y} varies with {x}"
+    verb = {"up": "higher", "down": "lower"}[way]
+    return f"{y} is {'not ' if no else ''}{verb} where {x} is higher"
 
 
 def pair(family: str, columns: dict[str, list[str]]) -> tuple[list[str], list[str]] | None:
@@ -50,17 +61,13 @@ def falsification(
     """The result that would show the claim wrong: ``text``, the ``zone`` of the effect that
     refutes it (a None end is open) and its ``unit``. A claim of no effect (``≈ 0``) has no single
     zone: its bounds are in ``within``."""
-    effect = (
-        f"the effect of {', '.join(left)} on {', '.join(right)}"
-        if causal
-        else f"the association of {', '.join(left)} with {', '.join(right)}"
-    )
+    x, y = ", ".join(left), ", ".join(right)
     value = (sesoi or {}).get("value")
     metric = _AT_DESIGN if value is None else str(sesoi["metric"])  # type: ignore[index]
     least = _MARGIN if value is None else f"{value} ({metric})"
     if prediction == "≈ 0":
         out: dict[str, Any] = {
-            "text": f"The claim is wrong if {effect} is larger in size than {least}.",
+            "text": f"Wrong if {_moves(x, y, '', causal)} by more than {least}.",
             "zone": [None, None],
             "unit": metric,
         }
@@ -69,20 +76,20 @@ def falsification(
         up = prediction == "< size"
         limit = None if value is None else (value if up else -value)
         return {
-            "text": f"The claim is wrong if {effect} is at least {least} on the "
-            f"{'positive' if up else 'negative'} side.",
+            "text": f"Wrong if {_moves(x, y, 'up' if up else 'down', causal)} by {least} or more.",
             "zone": [limit, None] if up else [None, limit],
             "unit": metric,
         }
-    wrong, held, zone = {
-        "> 0": ("zero or below zero", "above zero but not above", [None, 0.0]),
-        "< 0": ("zero or above zero", "below zero but not larger in size than", [0.0, None]),
-        "!= 0": ("zero", "other than zero but not larger in size than", [0.0, 0.0]),
+    way, zone = {
+        "> 0": ("up", [None, 0.0]),
+        "< 0": ("down", [0.0, None]),
+        "!= 0": ("", [0.0, 0.0]),
     }[prediction]
+    small = "A difference too small to matter" if value is None else f"A difference up to {least}"
     # two results, never one: a small rise does not refute "it rises", it is too small to act on
     return {
-        "text": f"The claim is wrong if {effect} is {wrong}. If it is {held} {least}, the claim "
-        "holds but the difference is too small to change the decision.",
+        "text": f"Wrong if {_moves(x, y, way, causal, no=True)}. {small} would not change the "
+        "decision.",
         "zone": zone,
         "unit": metric,
     }

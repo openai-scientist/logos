@@ -36,7 +36,7 @@ from logos_design.model import (  # noqa: E402
 from logos_design.runfn import source  # noqa: E402
 
 from logos_execution import contents, package, report  # noqa: E402
-from logos_execution.family import Member, read_family  # noqa: E402
+from logos_execution.family import Member, after_reading, read_family  # noqa: E402
 from logos_execution.label import Deviation as Departure  # noqa: E402
 from logos_execution.label import label  # noqa: E402
 from logos_execution.measured import CURVES, describe  # noqa: E402
@@ -169,30 +169,33 @@ def test_each_design_runs_every_fold_then_scores_the_sealed_rows_once(family_run
     assert sealed.result.environment and sealed.result.hashes["harness.py"]
 
 
-def test_the_family_is_read_together_and_the_forest_beats_the_baseline(family_run):
-    _, members = family_run
-    readings = read_family(members)
-    confirmed = [r for r in readings if r.level == "confirmation"]
-    assert len(confirmed) == 4  # two comparisons in each of two designs, on the sealed rows
-    assert {r.decision.adjusted_by for r in confirmed} == {"holm"}
-    assert all(len(r.decision.read_with) == 3 for r in confirmed)
-    forest = next(r for r in confirmed if r.key == "D-H1/sealed/C2-C1")
-    assert forest.decision.estimate > 0.05
-    assert forest.decision.conclusion == "better_meaningful"
-    leads = [r for r in readings if r.level == "exploration"]
-    assert leads and all(r.decision.adjusted_by in ("holm", "none") for r in leads)
-    assert all(len(r.decision.read_with) <= 1 for r in leads)  # within its own design only
+def test_a_hypothesis_not_handed_on_still_counts_and_is_named(family_run):
+    """H1 locked and H2 never planned: H1 is corrected for both, as its plan was locked."""
+    protocols, members = family_run
+    whole = {r.key: r for r in read_family(members)}
+    alone = [r for r in read_family([m for m in members if m.design == "D-H1"])
+             if r.level == "confirmation"]  # fmt: skip
+    for r in alone:
+        assert r.decision.adjusted_by == "holm" and "H2" in r.decision.read_with
+        assert all(r.decision.p_adjusted[t] >= min(1.0, 2 * p) for t, p in r.decision.p.items()
+                   if p == min(x.decision.p[t] for x in alone))  # fmt: skip
+        assert r.decision.interval == whole[r.key].decision.interval
+    said = [x["text"] for x in _limited("D-H1", protocols["D-H1"]) if x["source"] == "plan"]
+    assert any("H2: a model beats the baseline" in t and "read once" in t for t in said)
 
 
 def test_a_deviation_after_the_results_turns_the_confirmation_into_a_lead(family_run):
-    protocols, members = family_run
+    _, members = family_run
     late = Departure(
         design="D-H1", what="Dropped x2 from the models", why="It looked noisy after the results.",
         after_results=True, changes_test=True, by="person:test", at="2026-12-13T10:00:00Z",
     )  # fmt: skip
-    found = label(protocols["D-H1"], "sealed", deviations=[late])
-    assert found.level == "exploration" and "after a result" in " ".join(found.reasons)
-    assert label(protocols["D-H1"], "sealed", code_check="mismatch").level == "not_usable"
+    before = [r for r in read_family(members) if r.part == "sealed"]
+    after = after_reading(before, [late])
+    # its hypothesis alone comes down, and the other is still read with it
+    assert {r.design: r.level for r in after} == {"D-H1": "exploration", "D-H2": "confirmation"}
+    assert [r.decision for r in after] == [r.decision for r in before]
+    assert label(members[0].protocol, "sealed", code_check="mismatch").level == "not_usable"
 
 
 def test_the_package_names_every_product_by_hash_and_writes_the_report(family_run):
@@ -207,9 +210,9 @@ def test_the_package_names_every_product_by_hash_and_writes_the_report(family_ru
           for d, p in protocols.items()),
     ]  # fmt: skip
     text = report.render(
-        title="Can x predict y?", products=products, protocols=protocols, readings=readings,
-        deviations=[], conclusions={"H1": "The forest finds what the line misses."},
-        limitations=["Synthetic data."], not_computed=[],
+        held={"title": "Can x predict y?", "guidelines": ["TRIPOD+AI"]}, products=products,
+        protocols=protocols, readings=readings, deviations=[], not_computed=[],
+        conclusions={"H1": "The forest finds what the line misses."},
     )  # fmt: skip
     assert "Stale" in text and "Better by a meaningful amount" in text
     assert "TRIPOD+AI" in text and "(the researcher's own words)" in text
@@ -235,16 +238,27 @@ def test_the_package_names_every_product_by_hash_and_writes_the_report(family_ru
     crate = json.loads(files["ro-crate-metadata.json"])
     ids = {e["@id"] for e in crate["@graph"]}
     assert {"report.md", "results.json", "#run-D-H1-sealed"} <= ids
-    assert package.stopped_at(products) == "design"
 
 
-def test_the_package_checks_itself_without_logos(family_run, tmp_path):
+@pytest.mark.parametrize("second", ["passed", "mismatch", "not handed on"])
+def test_the_package_checks_itself_without_logos(family_run, tmp_path, second):
     """The package's verify.py recomputes every tested reading from the frozen evidence and the
     locked rule, and a reading changed after the fact is caught."""
     from logos_execution import verify_package
 
     protocols, members = family_run
+    if second == "not handed on":
+        protocols = {"D-H1": protocols["D-H1"]}
+        members = [m for m in members if m.design == "D-H1"]
+    else:  # a hypothesis whose code check failed still counts in the family
+        members = [
+            m.model_copy(update={"label": label(m.protocol, m.result.part, code_check=second)})
+            if m.design == "D-H2" else m for m in members
+        ]  # fmt: skip
     readings = read_family(members)
+    others = 2 if second == "not handed on" else 3  # a hypothesis with no plan is one test
+    assert all(len(r.decision.read_with) == others for r in readings
+               if r.level == "confirmation")  # fmt: skip
     files = {
         "readings.json": json.dumps([r.model_dump(mode="json") for r in readings]).encode(),
         **{f"protocols/{d}.json": json.dumps(p.model_dump(mode="json")).encode()
@@ -273,59 +287,40 @@ def test_the_package_checks_itself_without_logos(family_run, tmp_path):
     assert any(line.startswith("MISMATCH") and "conclusion" in line for line in lines)
 
 
+def _limited(design, protocol):
+    """The limitations of a package that holds this one plan."""
+    work = contents.Work(protocols={design: protocol}, members={design: "H1"}, runs={}, readings=[])
+    return contents.limitations(work, contents.Sources(), contents._reader(contents.Sources()))
+
+
 def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
     """What the plan already said limits a result (a dry run's warning, a design too weak for its
     margin, an analysis planned and not run, a departure from the standard) is printed with it."""
     from logos_design.model import Deviation as Locked
-    from logos_design.model import Diagnosis, Fork, LeakItem
+    from logos_design.model import Diagnosis, DryRun, Fork, LeakItem
 
     protocols, members = family_run
     design, protocol = next(iter(protocols.items()))
-    dry = protocol.dry_run
     warned = protocol.model_copy(update={
-        "dry_run": None if dry is None else dry.model_copy(update={"leakage": [LeakItem(
-            code="L1.4", text="No row of the scoring fold is a copy of a training row.",
-            status="warn", detail="12 scoring rows repeat a training row.")]}),
-        "diagnosis": Diagnosis(method="twin_folds", power_at_sesoi=0.04, adequate=False,
-                               note="weak"),
+        "dry_run": DryRun(
+            plan_hash="a" * 64, run_function_sha256="b" * 64, status="passed", rows=100,
+            leakage=[LeakItem(
+                code="L1.4", text="No row of the scoring fold is a copy of a training row.",
+                status="warn", detail="12 scoring rows repeat a training row.")]),
+        "diagnosis": Diagnosis(method="twin_folds", power_at_sesoi=0.04, note="weak"),
         "forks": [Fork(id="no_tuning", name="no tuning", change="Library defaults.",
                        why="Another way.", source="standard")],
         "deviations": [Locked(field="validation.tuning", standard_value="small_random_search",
                                  value="none", reason="A short test of the flow, on purpose.")],
     })  # fmt: skip
-    said = report.carried(warned)
-    assert any("power at the margin 4%" in x for x in said)
-    if dry is not None:
-        assert any("12 scoring rows repeat" in x for x in said)
     readings = read_family(members)
     text = report.render(
-        title="t", products=[], protocols={design: warned}, readings=readings, deviations=[],
-        conclusions={}, limitations=[], not_computed=[],
+        held={"title": "t", "limitations": _limited(design, warned)}, products=[],
+        protocols={design: warned}, readings=readings, deviations=[], conclusions={},
+        not_computed=[],
     )  # fmt: skip
     assert "locked with the plan before any result" in text and "small_random_search" in text
-    assert "power at the margin 4%" in text
-
-
-@pytest.mark.parametrize(
-    ("method", "low", "source", "displayed"),
-    [
-        ("analytic", None, "From group sizes and outcome spread.", "58%"),
-        ("twin_folds", 0.23, "From shuffled-outcome folds.", "23%–58%"),
-    ],
-)
-def test_the_report_keeps_the_planning_diagnosis_method_and_power_band(
-    method, low, source, displayed
-):
-    from logos_design.model import Diagnosis
-
-    protocol = _protocols()["D-H1"]
-    planned = protocol.model_copy(update={"diagnosis": Diagnosis(
-        method=method, power_at_sesoi=0.58, power_at_sesoi_low=low, adequate=False, note=source,
-    )})  # fmt: skip
-    diagnostic = next(x for x in report.carried(planned) if "diagnosis" in x)
-    assert f"power at the margin {displayed}" in diagnostic
-    assert source in diagnostic
-    assert "the power in section 3" not in diagnostic
+    assert "if it is there: 4%" in text and "12 scoring rows repeat" in text
 
 
 def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_holds(
@@ -341,7 +336,7 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
     kinds = {v.id: v.kind for v in variants(p)}
     assert kinds["unseen_seeds_recheck"] == "run" and kinds["no_tuning"] == "same"
     readings = read_family(members)
-    main = {r.key.rsplit("/", 1)[1]: r.decision.conclusion for r in readings
+    main = {r.key.rsplit("/", 1)[1]: r.decision for r in readings
             if r.design == "D-H1" and r.part == "sealed"}  # fmt: skip
     recheck = next(v for v in variants(p) if v.id == "unseen_seeds_recheck")
     plan = plan_of(p, recheck, run_plan(p, "sealed", train_rows=DEV))
@@ -353,7 +348,7 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
 
     def rechecks(got):
         found = read_forks(p, design="D-H1", member="H1", part="sealed", main=sealed.result,
-                           main_conclusions=main, runs={"unseen_seeds_recheck": got},
+                           main_decisions=main, runs={"unseen_seeds_recheck": got},
                            alpha=0.05)  # fmt: skip
         return [f for f in found if f.fork == "unseen_seeds_recheck" and f.key]
 
@@ -381,14 +376,14 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
         id="bayesian_correlated_t", name="bayesian correlated t", change="Benavoli et al.",
         why="Beside the main analysis.", source="standard")]})  # fmt: skip
     bayes = read_forks(with_bayes, design="D-H1", member="H1", part="development",
-                       main=dev.result, main_conclusions={}, runs={}, alpha=0.05)  # fmt: skip
+                       main=dev.result, main_decisions={}, runs={}, alpha=0.05)  # fmt: skip
     posterior = next(f for f in bayes if f.fork == "bayesian_correlated_t" and f.key)
     assert abs(sum(posterior.posterior.values()) - 1) < 1e-9
     same = next(f for f in bayes if f.fork == "no_tuning")
     assert same.kind == "same" and same.why
 
 
-def _contents(family_run, question=None, sources=None):
+def _contents(family_run, question=None, sources=None, **more):
     from logos_execution.results import Result
 
     protocols, members = family_run
@@ -402,6 +397,7 @@ def _contents(family_run, question=None, sources=None):
             for m in members
         },
         readings=read_family(members),
+        **more,
     )
     sources = sources or contents.Sources(
         question=question, question_why=None if question else "typed_in", data_why="not_published"
@@ -438,27 +434,6 @@ def test_the_contents_deliver_each_figure_the_plan_promised_or_say_why(family_ru
     files = contents.exported(found)
     assert "contents.json" in files
     assert any(name.startswith("figures/D-H1/") for name in files)
-
-
-def test_the_contents_carry_the_question_workspace_without_its_ids(family_run):
-    doc = {
-        "question": {"id": "q-1", "text": "Does x predict y?", "family": "predict"},
-        "hypotheses": [{"id": "hyp-1", "statement": "A forest beats the line (look-464f60ad30585c11)",  # noqa: E501
-                        "chain": {"theory_grounds": ["sourcecard-fdf532abbcd31135"]}}],
-        "evidence": {
-            "cards": [{"id": "sourcecard-fdf532abbcd31135", "title": "Trees and lines",
-                       "included": True, "quote": "Trees find it.", "quote_checked": True,
-                       "reason": "Same task as sourcecard-fdf532abbcd31135."}],
-            "gaps": [{"id": "gap-1", "text": "No study on y", "cards":
-                      ["sourcecard-fdf532abbcd31135"]}],
-        },
-    }  # fmt: skip
-    q = _contents(family_run, doc)["question"]
-    assert q["hypotheses"][0]["statement"] == "A forest beats the line"
-    assert q["hypotheses"][0]["grounds"] == ["paper 1"]
-    assert q["papers"][0]["why"] == "Same task as paper 1."
-    assert q["gaps"][0]["papers"] == ["paper 1"]
-    assert "sourcecard-" not in json.dumps(q) and "look-" not in json.dumps(q)
 
 
 def test_the_contents_carry_the_text_of_a_cleaning_step_written_as_code(family_run):

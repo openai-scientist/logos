@@ -18,14 +18,16 @@ def review_summary(record: Any, data: Any) -> dict[str, Any]:
     rows = phases.rows(record, data, getattr(record, "studio_context", None))
     found = phases.critique_of(record)
     state = phases.critique_state(record)
-    answers = phases.resolutions(record, found) if found else {}
-    blockers = phases.open_blockers(record, include_stale=True)
+    answers = phases.resolutions(record) if found else {}
+    blockers = phases.open_blockers(record)
     objections = []
-    for number, item in enumerate(found.objections if found else []):
+    # a point is known by its number over every reading the review is made of
+    points = [(r, item) for r in phases.readings(record) for item in r.objections]
+    for number, (reading, item) in enumerate(points):
         answer = answers.get(number)
         objections.append(
             {
-                "id": f"{found.id}#{number}",
+                "id": f"{reading.id}#{number}",
                 "number": number,
                 "subject": item.subject,
                 "check": item.check,
@@ -114,7 +116,7 @@ def review_summary(record: Any, data: Any) -> dict[str, Any]:
                 "basis_sha256": latest.basis_sha256,
                 "current": current is not None and current.id == latest.id,
                 "published_readiness": published.get("readiness") if published else None,
-                "published_critique_state": (published.get("critique") or {}).get("state") if published else None,
+                "published_critique_state": ((published or {}).get("critique") or {}).get("state"),
             },
         },
         "provenance": {

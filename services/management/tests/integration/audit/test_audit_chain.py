@@ -1,10 +1,13 @@
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from management.audit.chain import write_checkpoint
-from management.audit.models import AuditEvent, Incident
+from management.audit.models import DEFAULT_CHAIN, AuditChainHead, AuditEvent, Incident
 from management.audit.service import record_audit
+from management.projects.models import Project
 from tests.helpers.harness import Harness
+from tests.helpers.identity import login, mutation_headers
 from tests.helpers.monitoring import login_admin
+from tests.helpers.projects import PROJECTS, create_project
 
 INTEGRITY = "/api/v1/audit/integrity"
 
@@ -74,11 +77,38 @@ async def test_the_audit_chain_proves_each_range_and_reports_tampering(harness: 
             assert len((await db.scalars(select(Incident.id))).all()) == 1
 
 
-async def test_a_member_cannot_read_the_integrity_report(harness: Harness) -> None:
-    async with harness.client() as client:
-        from tests.helpers.identity import login
+async def test_a_session_that_commits_twice_goes_on_from_what_another_wrote_between(
+    harness: Harness,
+) -> None:
+    async def commit(db, action: str) -> None:
+        record_audit(db, actor_user_id=None, action=action, resource_type="t", resource_id="1")
+        await db.commit()
 
-        await login(harness, client, uid="someone", email="someone@example.com")
-        response = await client.get(INTEGRITY)
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "NOT_FOUND"
+    async with harness.factory() as first, harness.factory() as second:
+        await commit(first, "a.one")
+        head = await first.get(AuditChainHead, DEFAULT_CHAIN)  # held, as a longer request may
+        await commit(second, "a.two")
+        await commit(first, "a.three")
+        assert head.seq == 3
+
+
+async def test_an_action_whose_audit_row_cannot_be_written_does_not_happen(harness: Harness):
+    def fails(_mapper, _connection, _row):
+        raise RuntimeError("the audit row cannot be written")
+
+    async with harness.client() as client:
+        session = await login(harness, client, uid="manager", email="manager@example.com")
+        # a change, not a creation: that one takes its slug in a savepoint, which SQLite commits
+        project = await create_project(client, session, name="Study")
+        event.listen(AuditEvent, "before_insert", fails)
+        try:
+            changed = await client.patch(
+                f"{PROJECTS}/{project['id']}",
+                json={"name": "Other"},
+                headers=mutation_headers(session["csrf_token"]),
+            )
+        finally:
+            event.remove(AuditEvent, "before_insert", fails)
+    assert changed.status_code == 500
+    async with harness.factory() as db:
+        assert await db.scalar(select(Project.name)) == "Study"

@@ -16,8 +16,12 @@ name, not a screen:
 5. Package: what the four Workspaces made, by hash, with the report (Registered Report order)
    and the RO-Crate of the runs.
 
-Code runs, scores, adjusts and labels; the researcher decides to open the seal, records each
-deviation with its reason, and writes the conclusions."""
+No tool belongs to one phase: a run that gave no result can be run again wherever that shows, and
+the service holds what an integrity rule needs (a frozen result, the sealed rows, a family read).
+
+Code runs, scores, adjusts and labels, and opens the seal as approved with the plan; the researcher
+decides it where that approval no longer covers it, records each deviation with its reason, and
+writes the conclusions."""
 
 from __future__ import annotations
 
@@ -59,8 +63,8 @@ class Progress:
     read: bool = False
     members: tuple[str, ...] = ()
     concluded: frozenset[str] = frozenset()
-    #: how the last independent review of this work ended (None: none ran), the points nobody
-    #: took up, and the analyses the plan left to the assistant that gave no result
+    #: how the last independent review of this work ended (None: none ran), its
+    #: points that wait for an answer, and the analyses left to the assistant that gave no result
     reviewed: str | None = None
     open_points: tuple[str, ...] = ()
     not_carried_out: tuple[str, ...] = ()
@@ -72,10 +76,8 @@ class Progress:
 
 
 GUIDANCE = (
-    "The platform does the procedure: it starts the runs, reads the family by its locked rules, "
-    "calls the independent review and moves from phase to phase. Spend your turns on the "
-    "research: look, compute, compare and explain. A condition above that is open is the "
-    "platform's or the researcher's step unless it names yours."
+    "A condition above that is open is the platform's or the researcher's step unless it names "
+    "yours."
 )
 
 PLAN = PhasePlan(
@@ -120,7 +122,6 @@ PLAN = PhasePlan(
         Phase(
             key="run",
             name="Run",
-            tools=("execution_run",),
             value="Every design runs as planned, on every split, with its code checked.",
             roles=Roles(
                 code="Runs each design in the sandbox by itself, scores it with the platform's "
@@ -161,8 +162,8 @@ PLAN = PhasePlan(
             roles=Roles(
                 code="Opens the sealed rows once for the whole family, scores each design that "
                 "confirms on them, and records the opening for every Workspace of the project.",
-                agent="Says what opening the seal spends, and what is left if it is opened.",
-                researcher="Decides to open the seal, with the reason.",
+                agent="Starts it as approved with the plan, or says why the researcher is asked.",
+                researcher="Approved it with the plan; decides it where something changed since.",
             ),
             outputs=(Output("confirmation", "The confirmation", "One result on the sealed rows"),),
             exits=(
@@ -177,8 +178,8 @@ PLAN = PhasePlan(
                     "confirmed",
                     "confirmation",
                     "every design that confirms was scored on the sealed rows",
-                    "The researcher opens the sealed rows; the platform then runs the "
-                    "confirmation itself.",
+                    "Start the final check with execution_final_check, or the researcher does "
+                    "where the approval of the plan does not cover it.",
                     minimum=True,
                 ),
             ),  # fmt: skip
@@ -195,6 +196,8 @@ PLAN = PhasePlan(
                 "break, sets it beside the papers the question rests on, and drafts a conclusion.",
                 researcher="Writes what they conclude for each hypothesis, in their own words.",
             ),
+            ask="In one sentence, what does this result show? In another, what does it leave open, "
+            "and which check speaks to that?",
             outputs=(
                 Output("reading", "The reading", "Each result, its level and its conclusion"),
                 Output("conclusions", "The conclusions", "The researcher's own words"),
@@ -222,8 +225,8 @@ PLAN = PhasePlan(
                 Exit(
                     "answered",
                     "conclusions",
-                    "every point of the review was taken up",
-                    "Answer it with an analysis or in the draft; an open one is a limitation.",
+                    "every point the review asks about was answered",
+                    "The assistant answers it with the reason; the package says how each stands.",
                 ),
                 Exit(
                     "concluded",
@@ -262,7 +265,6 @@ PLAN = PhasePlan(
             ),  # fmt: skip
         ),
     ),
-    open_with_reasons=True,
     by_code=True,
     guidance=GUIDANCE,
 )
@@ -312,10 +314,10 @@ def _rows(p: Progress) -> dict[str, Row]:
             criteria={
                 "opened_once": (
                     unknown("the seal is still closed")
-                    if not p.seal_opened
+                    if not p.seal_opened and not p.seal_opened_before
                     else check(
                         not p.seal_opened_before,
-                        "the researcher has opened them, once, for this family",
+                        "they were opened, once, for this family",
                         "the sealed rows had been opened before",
                     )
                 ),
@@ -323,7 +325,7 @@ def _rows(p: Progress) -> dict[str, Row]:
                     not missing_seal and p.seal_opened,
                     "every design confirmed",
                     ("the sealed rows are open and the platform runs the confirmation; "
-                     if p.seal_opened else "the sealed rows are still closed; ")
+                     if p.seal_opened else "the final check has not run; ")
                     + f"not confirmed yet: {', '.join(missing_seal)}",
                 ),
             },  # fmt: skip
@@ -353,8 +355,8 @@ def _rows(p: Progress) -> dict[str, Row]:
         ),
         "answered": (
             unknown("no review yet") if p.reviewed != "done"
-            else check(not p.open_points, "every point of the review was taken up",
-                       f"{len(p.open_points)} point(s) open: {', '.join(p.open_points)}")
+            else check(not p.open_points, "every point the review asks about was answered",
+                       f"{len(p.open_points)} without an answer: {', '.join(p.open_points)}")
         ),
         "concluded": check(p.read and not missing_words, "every hypothesis has a conclusion",
                            f"no conclusion yet: {', '.join(missing_words) or 'not read'}"),

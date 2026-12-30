@@ -14,7 +14,6 @@ dependencies = [
     "httpx>=0.27,<1",
     # The agent core: a Workspace's agent turns and their integrity rules.
     "logos-agent",
-    "logos-analysis",
     "logos-contract",
     # The shared data core, and the Dataset Workspace's core on it: checks, seal, cleaning steps,
     # versions, verify, exploration, mining and handoff.
@@ -25,6 +24,8 @@ dependencies = [
     "logos-design",
     # The Execution core: runs a locked family as planned, reads it by its rules, packs it.
     "logos-execution",
+    # The Writing core: a research package read as facts, the argument, the checks and the paper.
+    "logos-paper",
     # The data agent's sandbox: SandboxAgent on Docker (the SDK's docker extra).
     "openai-agents[docker]==0.27.0",
     # Search and metadata of public datasets for the data agent (OpenML, UCI).
@@ -46,13 +47,13 @@ dependencies = [
 
 [tool.uv.sources]
 logos-agent = { workspace = true }
-logos-analysis = { workspace = true }
 logos-contract = { workspace = true }
 logos-data = { workspace = true }
 logos-dataset = { workspace = true }
 logos-question = { workspace = true }
 logos-design = { workspace = true }
 logos-execution = { workspace = true }
+logos-paper = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12.0"]
@@ -71,6 +72,8 @@ dev = [
     "pytest>=8,<9",
     "pytest-asyncio>=0.24,<2",
     "ruff>=0.8,<1",
+    # the plan's code runs here in the tests, in the sandbox image (which has it) in the product
+    "statsmodels>=0.14",
 ]
 
 [tool.pytest.ini_options]
@@ -123,6 +126,16 @@ layers = [
 ignore_imports = [
     "management.** -> management.*.models",
     "management.** -> management.research.release.models",
+    # What a project shows of its Workspaces, read for its overview and its activity
+    "management.projects.activity -> management.workspace.pending",
+    "management.projects.project_status -> management.workspace.pending",
+    "management.projects.progress -> management.workspace.run_counts",
+    "management.projects.router.projects -> management.workspace.provision",
+    # A package's tables are combined by the code a data Run reads them with (inside functions)
+    "management.datasets.profiling -> management.workspace.data.store",
+    "management.datasets.profiling -> management.workspace.data.tables",
+    "management.datasets.router -> management.workspace.data.tables",
+    "management.datasets.pseudonyms -> management.workspace.data.formulator",
 ]
 
 # No module imports a router of another feature, or of its own. `management.main` mounts the
@@ -149,5 +162,77 @@ source_modules = [
 ]
 forbidden_modules = [
     "management.*.router",
+]
+allow_indirect_imports = true
+
+# What the Workspaces share imports none of them: a kind declares its part (`<kind>/kind.py`) and
+# the kernel reads it from the registry (`management.workspace.kinds`). Only the two modules the
+# application is put together in name them. Every shared module is listed: a unit test
+# (test_kind_contract) says when one is missing.
+[[tool.importlinter.contracts]]
+name = "The shared code of the Workspaces imports no Workspace"
+type = "forbidden"
+source_modules = [
+    "management.workspace.access",
+    "management.workspace.answer_check",
+    "management.workspace.ask",
+    "management.workspace.closing",
+    "management.workspace.configuration",
+    "management.workspace.configuration_proposal",
+    "management.workspace.configuration_routes",
+    "management.workspace.context",
+    "management.workspace.continuity",
+    "management.workspace.data_use",
+    "management.workspace.every_kind",
+    "management.workspace.drawn",
+    "management.workspace.evidence",
+    "management.workspace.exposure",
+    "management.workspace.review",
+    "management.workspace.guard",
+    "management.workspace.intake",
+    "management.workspace.kinds",
+    "management.workspace.links",
+    "management.workspace.links_routes",
+    "management.workspace.model_lease",
+    "management.workspace.models",
+    "management.workspace.notebook",
+    "management.workspace.objects",
+    "management.workspace.opened",
+    "management.workspace.phases",
+    "management.workspace.phases_routes",
+    "management.workspace.plain",
+    "management.workspace.products",
+    "management.workspace.record",
+    "management.workspace.report",
+    "management.workspace.requests",
+    "management.workspace.research",
+    "management.workspace.research_routes",
+    "management.workspace.result_files",
+    "management.workspace.results",
+    "management.workspace.router",
+    "management.workspace.runs",
+    "management.workspace.runs_routes",
+    "management.workspace.sandbox",
+    "management.workspace.screen",
+    "management.workspace.settled",
+    "management.workspace.show",
+    "management.workspace.skill_context",
+    "management.workspace.timeline",
+    "management.workspace.turns",
+    "management.workspace.tutor",
+    "management.workspace.waiting",
+    "management.workspace.walk",
+]
+forbidden_modules = [
+    "management.workspace.data",
+    "management.workspace.question",
+    "management.workspace.design",
+    "management.workspace.execution",
+    "management.workspace.explore",
+    "management.workspace.writing",
+]
+ignore_imports = [
+    "management.workspace.every_kind -> management.workspace.*.kind",
+    "management.workspace.router -> management.workspace.*.*",
 ]
 allow_indirect_imports = true

@@ -3,7 +3,7 @@ result and computed by code alone:
 
 - missing data: how much, why, how the main analysis handles it, what is run the other way
   (Sterne et al. 2009; Gamble et al. 2017);
-- balance of the two groups on what the plan adjusts for (Austin 2009);
+- balance of the two groups on the columns it may read (Austin 2009);
 - unmeasured confounding: the E-value (VanderWeele & Ding 2017);
 - the rows a prediction model needs (Riley et al. 2019; Riley et al. 2020);
 - subgroups declared before any result (Wang et al. 2007; Schandelmaier et al. 2020);
@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from logos_design import own
+from logos_design import own, survey
 from logos_design.model import (
     Balance,
     BalanceRow,
@@ -27,6 +27,7 @@ from logos_design.model import (
     Estimator,
     EValuePlan,
     EValuePoint,
+    Fork,
     MissingPlan,
     MissingRow,
     QuestionFacts,
@@ -36,9 +37,8 @@ from logos_design.model import (
     SubgroupPlan,
     TablePlan,
 )
+from logos_design.parts import PREDICTIVE
 from logos_design.standard import Standard
-
-PREDICTIVE = ("predict", "compare_methods", "ablation", "forecast")
 
 
 def _table(s: Standard, name: str) -> dict[str, Any]:
@@ -50,19 +50,27 @@ def _table(s: Standard, name: str) -> dict[str, Any]:
 
 def missing_plan(
     question: QuestionFacts,
-    data: DataFacts,
     d: Decisions,
     uses: dict[str, str],
     shares: dict[str, float] | None,
     s: Standard,
+    complete: float | None = None,
 ) -> MissingPlan:
     """How missing values are handled. ``uses``: each column the plan reads and how (outcome,
-    group, adjust, feature); ``shares``: the share missing of each, from the data host."""
+    group, adjust, feature); ``shares``: the share missing of each, from the data host;
+    ``complete``: the share of the rows compared with every column held equal (older
+    counts: not kept, then the least the shares allow)."""
     t = _table(s, "missing")
     cap = float(t.get("complete_case_max", 0.05))
     texts: dict[str, str] = t.get("primary", {})
-    if shares is None:
-        return MissingPlan(primary="pending", primary_text=texts.get("pending", ""))
+    least, draws = float(t.get("complete_rows_min", 0.95)), int(t.get("draws", 20))
+    if shares is None:  # drawn, as no count says that the full rows are enough
+        held = "adjust" in uses.values() and question.question_type not in PREDICTIVE
+        said = texts.get("pending", "")
+        if not held:
+            return MissingPlan(primary="pending", primary_text=said)
+        return MissingPlan(primary="multiple_imputation", draws=draws,
+                           primary_text=f"{said} {texts.get('uncounted', '')}".strip())  # fmt: skip
     rows = [
         MissingRow(column=c, use=u, share=round(float(shares.get(c, 0.0)), 4))
         for c, u in uses.items()
@@ -73,18 +81,29 @@ def missing_plan(
     mechanism = d.missing_mechanism
     sensitivity: list[str] = []
     limit = None
+    held = [r.share for r in rows if r.use == "adjust"]
+    if complete is None:
+        complete = max(0.0, 1 - sum(held))
+    text = None
     if largest == 0:
         primary = "none"
     elif question.question_type in PREDICTIVE:
         primary = "impute_in_fold"
         sensitivity.append(texts.get("sens_complete_case", ""))
-    elif any(r.use == "adjust" and r.share for r in rows):
-        # with many columns to hold equal, the rows that miss none are few and not the study's:
-        # a filled column keeps every row, and the rows with every value run beside it
-        primary = "fill_covariates"
-        sensitivity.append(texts.get("sens_complete_rows", ""))
-        if mechanism != "mcar":
-            limit = texts.get("limit_filled", "")
+    elif any(held):
+        # a filled value holds its column equal only in part, and the difference left over is
+        # read as an effect of the group: 95% of studies with none found one (20% blank, 2,000
+        # rows). The full rows are read, or the blanks are drawn, whichever these counts say
+        if complete >= least:
+            primary, text = "complete_case", "complete_rows"
+            sensitivity.append(texts.get("sens_drawn", ""))
+            if mechanism != "mcar":
+                limit = texts.get("limit_small", "").format(share=f"{1 - complete:.1%}")
+        else:
+            primary = "multiple_imputation"
+            sensitivity.append(texts.get("sens_complete_rows", ""))
+            if mechanism != "mcar":
+                limit = texts.get("limit_drawn", "")
     else:
         primary = "complete_case"
         if largest > cap:
@@ -95,16 +114,26 @@ def missing_plan(
             # few values missing still say which rows the result speaks for, and what it assumes
             limit = texts.get("limit_small", "").format(share=f"{largest:.1%}")
     if mechanism == "mnar" and largest > 0:
-        sensitivity.append(texts.get("sens_tipping", ""))
+        if question.question_type == "compare_groups" and not held and any(
+            r.use == "outcome" and r.share for r in rows
+        ):  # computed with the result (``family.if_blanks_differ``), promised nowhere else
+            sensitivity.append(texts.get("sens_tipping", ""))
         limit = texts.get("limit_mnar", "")
+    said = {"cap": f"{cap:.0%}", "least": f"{least:.0%}", "draws": draws,
+            "complete": f"{complete:.1%}"}  # fmt: skip
+    how = [texts.get(text or primary, primary).format(**said)]
+    if any(r.use == "group" and r.share for r in rows):
+        how.append(texts.get("blank_group" if d.groups is not None else "blank_amount", ""))
     return MissingPlan(
         rows=rows,
+        complete=complete if question.question_type == "compare_groups" else None,
+        draws=draws if primary == "multiple_imputation" else None,
         largest=largest,
         mechanism=mechanism,
         reason=d.missing_reason,
         primary=primary,  # type: ignore[arg-type]
-        primary_text=texts.get(primary, primary).format(cap=f"{cap:.0%}"),
-        sensitivity=[x for x in sensitivity if x],
+        primary_text=" ".join(how),
+        sensitivity=[x.format(**said) for x in sensitivity if x],
         limit=limit,
     )
 
@@ -113,40 +142,27 @@ def missing_plan(
 
 
 def balance(
-    question: QuestionFacts,
-    adjust_for: list[str],
-    found: dict[str, dict[str, Any]] | None,
-    s: Standard,
-) -> Balance | None:
-    """The standardized mean difference of each column adjusted for, between the two groups;
-    None when the question compares no groups or adjusts for nothing."""
-    if question.question_type != "compare_groups" or not adjust_for:
-        return None
-    t = _table(s, "balance")
-    some, severe = float(t.get("some", 0.1)), float(t.get("severe", 0.25))
-    texts: dict[str, str] = t.get("text", {})
+    held: dict[str, str], when: dict[str, str | None], found: dict[str, dict[str, Any]] | None,
+    s: Standard, *, drawn: bool,
+) -> Balance:  # fmt: skip
+    """The standardized mean difference of each column counted between the two groups, the most
+    unlike first. ``held``: what holds each one equal (``BalanceRow.held``); ``when``: what the
+    answers say of its timing; ``drawn``: a draw made the groups."""
+    texts: dict[str, str] = _table(s, "balance").get("text", {})
     if found is None:
-        return Balance(verdict="pending", text=texts.get("pending", ""))
+        return Balance(text=texts.get("pending", ""))
     rows = [
-        BalanceRow(
-            column=c, smd=round(float(v["smd"]), 4), a=str(v.get("a", "")), b=str(v.get("b", ""))
-        )
+        BalanceRow(column=c, smd=round(float(v["smd"]), 4), a=str(v.get("a", "")),
+                   b=str(v.get("b", "")), held=held.get(c, "none"),
+                   timing=when.get(c) or "open")
         for c, v in found.items()
-        if c in adjust_for and v.get("smd") is not None
-    ]
+        if v.get("smd") is not None
+    ]  # fmt: skip
     rows.sort(key=lambda r: -abs(r.smd))
-    largest = abs(rows[0].smd) if rows else 0.0
-    verdict = "balanced"
-    if largest > severe:
-        verdict = "severe"
-    elif largest > some:
-        verdict = "some"
     return Balance(
-        rows=rows,
-        largest=round(largest, 4),
-        verdict=verdict,  # type: ignore[arg-type]
-        text=texts.get(verdict, verdict).format(some=some, severe=severe),
-    )
+        rows=rows, largest=abs(rows[0].smd) if rows else 0.0,
+        text=texts.get("drawn" if drawn else "read", ""),
+    )  # fmt: skip
 
 
 # --- unmeasured confounding -----------------------------------------------------------------------
@@ -295,7 +311,6 @@ def sample_size(
     else:
         return None
     required = max(c.required for c in criteria)
-    enough = n >= required
     return SampleSize(
         n=n,
         parameters=parameters,
@@ -304,10 +319,7 @@ def sample_size(
         r2_basis=basis,
         criteria=criteria,
         required=required,
-        enough=enough,
-        text=texts.get("enough" if enough else "short", "").format(
-            n=n, required=required, p=parameters
-        ),
+        text=texts.get("read", "").format(n=n, required=required, p=parameters),
     )
 
 
@@ -362,7 +374,7 @@ def tables(
     d: Decisions,
     features: list[str],
     adjust_for: list[str],
-    sensitivity: list[str],
+    forks: list[Fork],
     subgroups: SubgroupPlan,
     s: Standard,
 ) -> list[TablePlan]:
@@ -382,6 +394,7 @@ def tables(
                 )
             )
 
+    interval = f"{s.interval} interval"
     if qtype == "compare_groups" and d.groups is not None:
         # with nothing adjusted for, a reader still sees whether the groups were alike before
         groups = {f.column for f in [*d.groups.a, *d.groups.b]}
@@ -396,17 +409,20 @@ def tables(
             (list(adjust_for) or alike)[:40],
             [d.groups.a_label, d.groups.b_label, "SMD"],
         )
-        add("main_groups", ["Main analysis"], ["Estimate", "95% interval", "Conclusion"])
+        add("main_groups", ["Main analysis"], ["Estimate", interval, "Conclusion"])
     elif qtype in PREDICTIVE:
         add("characteristics_all", list(features)[:40], ["All rows", "Missing"])
-        add("main_models", ["Each configuration"], ["Primary metric", "95% interval", "Difference"])
+        add("main_models", ["Each configuration"], ["Primary metric", interval, "Difference"])
     else:
-        add("characteristics_all", list(features or adjust_for)[:40], ["All rows", "Missing"])
-    if sensitivity:
+        rows = list(features or [*d.exposed, *adjust_for])
+        add("characteristics_all", rows[:40], ["All rows", "Missing"])
+        if d.exposure is not None:
+            add("main_groups", ["Main analysis"], ["Estimate", interval, "Conclusion"])
+    if checks := [f.name for f in forks if f.kept]:
         add(
             "robustness",
-            ["Main analysis", *sensitivity],
-            ["Estimate", "95% interval", "Conclusion"],
+            ["Main analysis", *checks],
+            ["Estimate", interval, "Conclusion"],
         )
     if subgroups.subgroups:
         add(
@@ -439,7 +455,9 @@ def estimator(
     b = d.groups.b_label if d.groups else "the reference"
     if qtype == "compare_groups":
         binary = data.outcome_kind == "binary"
-        if adjust_for:
+        if d.groups is None and d.exposure is not None:
+            key = "slope_of_shares" if binary else "slope"
+        elif adjust_for:
             key = "standardized_risk" if binary else "ancova"
         else:
             key = "two_proportions" if binary else "two_means"
@@ -451,9 +469,15 @@ def estimator(
         return Estimator(
             name=written.label,
             model=written.why,
-            contrast=f"{a} minus {b}" if qtype == "compare_groups" else outcome,
+            contrast=outcome if qtype != "compare_groups"
+            else f"{a} minus {b}" if d.groups is not None
+            else f"{outcome} with {d.exposure.more()}" if d.exposure is not None
+            else f"How {outcome} changes with {', '.join(written.columns) or 'the exposure'}",
             interval="t interval on the standard error the locked code gives",
-            source="Written for this study; the platform's own method runs beside it.",
+            source="Written for this study"
+            + ("; the platform's own method runs beside it." if d.exposed or qtype == "describe"
+               else "."),
+            few_rows=bool(adjust_for),
         )
     t = table.get(key)
     if not t:
@@ -463,12 +487,24 @@ def estimator(
         "covariates": f" and {', '.join(adjust_for)}" if adjust_for else "",
         "a": a,
         "b": b,
+        "exposure": d.exposure.column if d.exposure else "",
+        "more": d.exposure.more() if d.exposure else "",
     }
+    model, interval = t["model"].format(**values), t["interval"]
+    if qtype == "compare_groups" and (drawn := survey.drawing(data)):
+        if drawn["weight"]:
+            model += f". Each row counts by its weight ({drawn['weight']}), in the estimate too"
+        interval = (
+            f"{s.interval} interval that follows how the rows were drawn "
+            f"({survey.said(data)}): the spread over the clusters, or the rows, "
+            "inside each stratum, leaving one out at a time"
+        )
     return Estimator(
         name=t["name"],
-        model=t["model"].format(**values),
+        model=model,
         contrast=t["contrast"].format(**values),
-        interval=t["interval"],
+        interval=interval,
         source=t["source"],
         executed_as=t.get("executed_as"),
+        few_rows=bool(adjust_for) or key.startswith("slope"),
     )

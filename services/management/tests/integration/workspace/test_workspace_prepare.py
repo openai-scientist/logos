@@ -1,14 +1,15 @@
 """Data preparation in a data Workspace, through the agent's tools and the read routes: a feature
 learnt from the outcome waits for the seal and looks once, a cleaning step's evidence never read
-the outcome, the agent approves a change of values on evidence only. The
+the outcome, a change of values on evidence is applied at once and one on an assumption waits. The
 model is scripted; no route, record or event holds a raw value."""
 
+import json
 from uuid import UUID
 
 from agents.testing import assistant_message, function_call
 from logos_agent import Role
-from logos_agent.disclosure import CellDisclosure
 from logos_data.objects import Run
+from logos_dataset.cleaning import CleaningError
 
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
@@ -17,31 +18,27 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
-    add_step,
     agent_session,
-    approve_step,
     at_phase,
+    change,
     intake_of,
     open_data,
+    propose,
     records,
     settle,
     study,
+    to_missing,
     turn,
     workspace,
 )
 from tests.integration.workspace.test_workspace_data import _job, table
 
 
-def _texts(shown) -> frozenset[str]:
-    """Every key and text of what a card shows."""
-    if isinstance(shown, dict):
-        return frozenset(shown).union(*(_texts(value) for value in shown.values()))
-    return frozenset([shown]) if isinstance(shown, str) else frozenset()
-
-
-async def _prepared(harness, client, *, sealed=True, critic=False, content=None):
+async def _prepared(harness, client, *, sealed=True, critic=False, content=None, personal=()):
     s = await study(harness, client)
     harness.app.state.workspace_toolkits = None  # the platform's own tools
+    # no code runs unless the test gives a sandbox: each turn would start a Docker container
+    harness.app.state.workspace_sandbox = lambda: None
     if not critic:
         harness.app.state.workspace_models = lambda role: None if role == Role.CRITIC else s.model
 
@@ -51,7 +48,7 @@ async def _prepared(harness, client, *, sealed=True, critic=False, content=None)
         uploaded = await upload_dataset(
             client, s.session, s.project["id"], content=content or table(), filename="bank.csv"
         )
-        version_id = await intake_of(client, s, uploaded.json()["data"])
+        version_id = await intake_of(client, s, uploaded.json()["data"], personal=personal)
         await open_data(client, s, ws, version_id, outcome="y")
         await _job(
             harness,
@@ -76,7 +73,7 @@ async def _prepared(harness, client, *, sealed=True, critic=False, content=None)
             )
         return ws, base
 
-    ws, base = await harness.remembered(client, ("prepared_data", sealed, content), build)
+    ws, base = await harness.remembered(client, ("prepared_data", sealed, content, personal), build)
     return s, ws, base
 
 
@@ -110,8 +107,6 @@ async def _approve(harness, client, s, ws, sess, call_id: str) -> None:
         headers=s.headers,
     )
     assert response.status_code == 202, response.text
-    from tests.integration.workspace.helpers import settle
-
     await settle(harness)
 
 
@@ -122,17 +117,14 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
         s, ws, base = await _prepared(harness, client, sealed=False)
         await at_phase(harness, ws["id"], "treat")
         sess = await agent_session(client, s, ws["id"])
-        early = function_call(
-            "data_propose_outcome_feature",
-            {"name": "city_rate", "column": "city", "reason": "the rate of the city"},
-            call_id="e1",
-        )
-        await _say(harness, client, s, ws, sess, early)
+        rate = change("feature", "the rate of the city", formula="outcome_mean",
+                      name="city_rate", columns=["city"])  # fmt: skip
+        await _say(harness, client, s, ws, sess, propose("e1", rate))
         before_seal = await records(harness, ws["id"])
         # a feature learnt from the outcome is built on the exploration rows: it needs the seal,
         # and the refusal says what to do next (a mere look at the outcome would have run)
         assert _finished(before_seal)["e1"]["status"] == "refused"
-        assert "data_seal" in _received(s, "e1") and "data_load_outcome" in _received(s, "e1")
+        assert "data_seal" in _received(s, "e1")
         assert not any(r.object_kind == "data.feature" for r in before_seal)
 
         await _job(
@@ -144,14 +136,9 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
             ),
         )
         looks = _count(await records(harness, ws["id"]), "data.look")
-        late = function_call(
-            "data_propose_outcome_feature",
-            {"name": "city_rate", "column": "city", "reason": "the rate of the city"},
-            call_id="l1",
-        )
-        await _say(harness, client, s, ws, sess, late)
+        await _say(harness, client, s, ws, sess, propose("l1", rate))
         rows = await records(harness, ws["id"])
-        assert _finished(rows)["l1"]["status"] == "ran"
+        assert json.loads(_received(s, "l1"))["steps"][0]["state"] == "waits"
         assert _count(rows, "data.look") == looks + 1
         (feature,) = (await client.get(f"{base}/features")).json()["data"]
         assert feature["label"] == "learns from the outcome"
@@ -159,7 +146,7 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
         sealed = next(r for r in rows if r.object_kind == "data.seal").payload["data"]
         assert feature["rows_digest"] == sealed["exploration_digest"]
 
-        asked = function_call("data_approve_feature", {"feature_id": feature["id"]}, call_id="a1")
+        asked = function_call("data_decide", {"approve": [feature["id"]]}, call_id="a1")
         await _say(harness, client, s, ws, sess, asked)
         waiting = await records(harness, ws["id"])
         assert any(r.kind == "approval.requested" and r.payload["call_id"] == "a1" for r in waiting)
@@ -168,6 +155,7 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
 
     rows = await records(harness, ws["id"])
     assert approved["state"] == "approved"
+    assert approved["reviewer"] == s.session["user"]["id"]  # the person, never the agent
     folds = [
         r.payload["data"]
         for r in rows
@@ -180,209 +168,152 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
     assert all(RAW_VALUE not in str(r.payload) for r in rows)
 
 
-async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_steps_ask(
-    harness: Harness,
-):
+async def test_a_column_of_numbers_left_as_text_is_told_until_it_is_cast(harness: Harness):
+    """1228-213636-0bc8: "?" was emptied and the cast forgotten. Nothing said so, the outcome went
+    on as words, and the design could not compare its averages."""
+    head, *lines = table().decode().splitlines()
+    at = head.split(",").index("income")
+    cells = [line.split(",") for line in lines]
+    for row in cells[:9]:
+        row[at] = "?"
+    content = "\n".join([head, *map(",".join, cells), ""]).encode()
+    async with harness.client() as client:
+        s, ws, _ = await _prepared(harness, client, content=content)
+        await at_phase(harness, ws["id"], "treat")
+        sess = await agent_session(client, s, ws["id"])
+
+        async def said(call_id: str, call) -> dict:
+            await _say(harness, client, s, ws, sess, call)
+            return json.loads(_received(s, call_id))
+
+        made = await said("p", propose("p", to_missing("income", "?", "unknown")))
+        step = made["steps"][0]
+        assert step["state"] == "waits" and "numbers_stored_as_text" not in made
+        await _say(harness, client, s, ws, sess, function_call(
+            "data_decide", {"approve": [step["id"]], "reason": "r"}, call_id="d"))  # fmt: skip
+        await _approve(harness, client, s, ws, sess, "d")
+        for told in (json.loads(_received(s, "d")),
+                     await said("v", function_call("data_verify", {}, call_id="v"))):  # fmt: skip
+            assert told["numbers_stored_as_text"]["columns"] == ["income"]
+        cast = propose("c", change("cast", columns=["income"], to="float"))
+        assert "numbers_stored_as_text" not in await said("c", cast)
+
+
+async def test_who_decides_each_change_and_what_one_card_does(harness: Harness, monkeypatch):
+    """Applied at once and in the agent's name: a change of values on evidence, a column made of
+    its own row. The researcher's: rows, a column learnt from other rows, and a change whose only
+    evidence read the outcome, which counts for nothing. One card says what each step changes; a
+    decline leaves the steps proposed, as they may mean only one; a yes without one applies the
+    others and rejects that one, and says what could not be done."""
     lines = table().splitlines(keepends=True)
     doubled = b"".join([*lines, lines[1]])  # one row twice: dropping it changes the table
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client, content=doubled)
-        await at_phase(harness, ws["id"], "treat")
-        rows = await records(harness, ws["id"])
-        look = next(r for r in rows if r.object_kind == "data.look").payload["data"]["id"]
-        sess = await agent_session(client, s, ws["id"])
-        await _say(
-            harness,
-            client,
-            s,
-            ws,
-            sess,
-            function_call(
-                "data_propose_step",
-                {"kind": "to_missing", "columns": ["pdays"],
-                 "params_json": '{"values": [999], "reason": "not_applicable"}',
-                 "reason": "r", "alternative": "a", "why_not": "w", "findings": [look]},
-                call_id="o1",
-            ),
-            function_call(
-                "data_propose_step",
-                {"kind": "drop_duplicates", "columns": [], "reason": "a copy",
-                 "alternative": "keep the copies", "why_not": "counted twice"},
-                call_id="r1",
-            ),
-        )  # fmt: skip
-        assert _received(s, "o1").startswith("refused")
-        assert "outcome" in _received(s, "o1")
-        steps = (await client.get(f"{base}/steps")).json()["data"]
-        rows_step = next(x for x in steps if x["kind"] == "drop_duplicates")
-        assert rows_step["step_class"] == "rows"
-        assert not any(x["kind"] == "to_missing" for x in steps)
-        asked = function_call("data_approve_step", {"step_id": rows_step["id"]}, call_id="a1")
-        await _say(harness, client, s, ws, sess, asked)
-    rows = await records(harness, ws["id"])
-    done = _finished(rows)
-    assert done["o1"]["status"] == "refused" and done["r1"]["status"] == "ran"
-    assert any(r.kind == "approval.requested" and r.payload["call_id"] == "a1" for r in rows)
-    assert "a1" not in done  # waits for the researcher even in auto mode
-
-
-async def test_the_agent_approves_a_change_of_values_on_evidence_only(
-    harness: Harness,
-):
-    """The agent approves a change of values that cites a run itself and the step says so; one
-    that cites nothing rests on an assumption and waits for the researcher, its basis kept."""
-    async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client)
+        person = s.session["user"]["id"]
         await at_phase(harness, ws["id"], "treat")
 
-        def add(r):
-            return r.append(
-                Run(command="python3 -c 'codes'", image="logos-sandbox:test", status="ok",
-                    output={"pdays_999": {"n": 340}}, reads_outcome=False,
-                    sequence=r.count(Run), based_on=[service.latest(r).id])
-            )  # fmt: skip
+        def runs(r):
+            return [
+                r.append(
+                    Run(command="python3 -c 'codes'", image="logos-sandbox:test", status="ok",
+                        output={"n": 340}, reads_outcome=outcome, sequence=r.count(Run),
+                        based_on=[service.latest(r).id])
+                ).id
+                for outcome in (True, False)
+            ]  # fmt: skip
 
-        run = await jobs_of(harness.app.state).run(
-            harness.app.state, UUID(ws["id"]), add, Actor("agent", None, "assistant:test")
+        read, clean = await jobs_of(harness.app.state).run(
+            harness.app.state, UUID(ws["id"]), runs, Actor("agent", None, "assistant:test")
         )
         sess = await agent_session(client, s, ws["id"])
-        await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
-            "kind": "to_missing", "columns": ["pdays"],
-            "params_json": '{"values": [999], "reason": "not_applicable"}', "evidence": [run.id],
-            "reason": "999 is the code of no contact", "alternative": "flag_value",
-            "why_not": "no flag is needed"}, call_id="p1"))  # fmt: skip
-        await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
-            "kind": "to_missing", "columns": ["city"],
-            "params_json": '{"values": ["unknown"], "reason": "unknown"}',
-            "reason": "unknown is probably missing", "alternative": "keep it as a group",
-            "why_not": "not a city"}, call_id="p2"))  # fmt: skip
-        steps = (await client.get(f"{base}/steps")).json()["data"]
-        nines = next(x for x in steps if x["columns"] == ["pdays"])
-        unknown = next(x for x in steps if x["columns"] == ["city"])
-        assert nines["basis"] == "evidence" and nines["evidence"] == [run.id]
-        # what else could be done, and why it was not, stays in the step's reason
-        assert "Alternative: flag_value" in nines["reason"]
-        assert "Not chosen because: no flag is needed" in nines["reason"]
-        assert unknown["basis"] == "assumption" and unknown["evidence"] == []
-        await _say(
-            harness, client, s, ws, sess,
-            function_call("data_approve_step", {"step_id": nines["id"]}, call_id="a1"),
-            function_call("data_approve_step", {"step_id": unknown["id"]}, call_id="a2"),
-        )  # fmt: skip
-        steps = {x["id"]: x for x in (await client.get(f"{base}/steps")).json()["data"]}
-        rows = await records(harness, ws["id"])
-    done = _finished(rows)
-    assert done["a1"]["status"] == "ran" and "a2" not in done
-    asked = [r.payload["call_id"] for r in rows if r.kind == "approval.requested"]
-    assert asked == ["a2"]
-    assert steps[nines["id"]]["state"] == "approved"
-    assert steps[nines["id"]]["approved_by"] == "agent"
-    # the agent reviewed it, not the researcher who never saw it
-    assert steps[nines["id"]]["reviewer"].startswith("agent:")
-    assert steps[unknown["id"]]["state"] == "proposed"
-    assert steps[unknown["id"]]["basis"] == "assumption"
+        await _say(harness, client, s, ws, sess, propose(
+            "p",
+            to_missing("pdays", 999, "not_applicable", evidence=[read]),
+            to_missing("city", "unknown", "unknown", evidence=[clean]),
+            change("drop_duplicates", "a copy"),
+            change("feature", formula="frequency", name="city_share", columns=["city"]),
+            change("feature", formula="ratio", name="income_per_age", columns=["income", "age"]),
+            change("cast", columns=["age"], to="int"),
+        ))  # fmt: skip
+        told = json.loads(_received(s, "p"))
+        assert "changes no cell" in told["refused"]["5: cast"]
+        (told_nines,) = [x for x in told["steps"] if x.get("not_evidence")]
+        assert read in told_nines["not_evidence"] and told_nines["state"] == "waits"
 
+        async def held(what: str, key: str) -> dict:
+            return {x[key]: x for x in (await client.get(f"{base}/{what}")).json()["data"]}
 
-async def test_several_steps_wait_on_one_card_and_each_can_be_left_out(
-    harness: Harness, monkeypatch
-):
-    """One card says what each step changes; a decline leaves them proposed, as the researcher
-    may mean only one of them; approving it without one applies the others and rejects that one."""
-    async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client)
-        await at_phase(harness, ws["id"], "treat")
-        sess = await agent_session(client, s, ws["id"])
-        for n, (kind, columns, given) in enumerate([
-            ("to_missing", ["pdays"], '{"values": [999], "reason": "not_applicable"}'),
-            ("to_missing", ["city"], '{"values": ["unknown"], "reason": "unknown"}'),
-        ]):  # fmt: skip
-            await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
-                "kind": kind, "columns": columns, "params_json": given, "reason": "r",
-                "alternative": "keep", "why_not": "w"}, call_id=f"p{n}"))  # fmt: skip
-        ids = [x["id"] for x in (await client.get(f"{base}/steps")).json()["data"]
-               if x["state"] == "proposed"]  # fmt: skip
-        assert len(ids) == 2
+        steps = await held("steps", "kind")
+        rows_step = steps["drop_duplicates"]
+        steps = {x["columns"][0]: x for x in (await held("steps", "id")).values() if x["columns"]}
+        nines, city = steps["pdays"], steps["city"]
+        assert nines["id"] == told_nines["id"] and nines["basis"] == "assumption"
+        assert rows_step["step_class"] == "rows" and rows_step["state"] == "proposed"
+        assert city["basis"] == "evidence" and city["evidence"] == [clean]
+        assert (city["state"], city["approved_by"]) == ("approved", "agent")
+        assert city["reviewer"].startswith("agent:")  # not the researcher, who never saw it
 
-        async def card(call_id: str, approve: bool, before=None, **more) -> tuple[dict, list[str]]:
-            await _say(
-                harness,
-                client,
-                s,
-                ws,
-                sess,
-                function_call(
-                    "data_approve_step", {"step_id": ids[0], "also": ids[1:]}, call_id=call_id
-                ),
-            )
-            asked = [
+        async def card(call_id: str, given: dict, *decisions: dict) -> dict:
+            """The card of ``given``; every decision but the last is refused."""
+            call = function_call("data_decide", {"reason": "r", **given}, call_id=call_id)
+            await _say(harness, client, s, ws, sess, call)
+            (asked,) = [
                 r.payload
                 for r in await records(harness, ws["id"])
                 if r.kind == "approval.requested" and r.payload["call_id"] == call_id
             ]
             to = f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals"
-            if before:
-                wrong = await client.post(to, json={"decisions": [before]}, headers=s.headers)
-                assert wrong.status_code == 422, wrong.text
-            decided = await client.post(
-                to, json={"decisions": [{"call_id": call_id, "approve": approve, **more}]},
-                headers=s.headers,
-            )  # fmt: skip
-            assert decided.status_code == 202, decided.text
+            for n, decision in enumerate(decisions, start=1):
+                body = {"decisions": [{"call_id": call_id, **decision}]}
+                sent = await client.post(to, json=body, headers=s.headers)
+                assert sent.status_code == (202 if n == len(decisions) else 422), sent.text
             await settle(harness)
-            steps = (await client.get(f"{base}/steps")).json()["data"]
-            return asked[0], [x["state"] for i in ids for x in steps if x["id"] == i]
+            return asked["preview"]
 
-        shown, left = await card("no", False)
-        assert set(shown["preview"]["steps"]) == set(ids)
-        assert shown["preview"]["steps"][ids[1]]["cells_changed"]["n"] > 0
-        # the words stand in a cell, so the check of a strict Workspace lets the card through
-        CellDisclosure().check(shown["preview"], allowed=_texts(shown["preview"]))
-        assert left == ["proposed", "proposed"]
+        # one feature declined is closed: left proposed, it was asked for again five times
+        share = (await held("features", "name"))["city_share"]
+        # a learner's question stands on the first card itself: told with its phase, it came late
+        first = await card("share", {"approve": [share["id"]]}, {"approve": False})
+        assert "mistakes" in first["try_first"]
+        made = await held("features", "name")
+        assert made["city_share"]["state"] == "rejected"
+        assert made["city_share"]["reviewer"] == person
+        assert made["income_per_age"]["state"] == "approved"
+        assert made["income_per_age"]["reviewer"].startswith("agent:")
+
+        ids = [nines["id"], rows_step["id"]]
+        shown = await card("no", {"approve": ids}, {"approve": False})
+        assert shown["agreeing"].startswith("Your uploaded file stays as it is")
+        assert set(shown["steps"]) == set(ids)
+        assert "try_first" not in shown
+        assert shown["steps"][nines["id"]]["cells_changed"]["n"] > 0
+        now = await held("steps", "id")
+        assert [now[i]["state"] for i in ids] == ["proposed", "proposed"]
+
         # the first of the two would not have waited alone: on their card, it is theirs too
-        monkeypatch.setattr(service, "researcher_approves", lambda _record, step, _policy=None: step == ids[1])
-        # what is left out must be on the card: nothing is applied that they thought they had not
-        stray = {"call_id": "yes", "approve": True, "without": ["step-elsewhere"]}
-        _, left = await card("yes", True, before=stray, without=[ids[1]])
-        assert left == ["approved", "rejected"]
-        steps = (await client.get(f"{base}/steps")).json()["data"]
-        assert {x["id"]: x["approved_by"] for x in steps}[ids[0]] == "researcher"
-
-
-async def test_a_changed_step_makes_stale_only_what_rests_on_its_columns(harness: Harness):
-    """Approving a step on pdays makes the pattern on pdays stale; the one on city stands."""
-    async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client)
-        await at_phase(harness, ws["id"], "treat")
-        actor = Actor("agent", None, "assistant:test")
-
-        def explore(r):
-            run = r.append(
-                Run(command="python3 -c 'groups'", image="logos-sandbox:test", status="ok",
-                    output={"n": 3}, reads_outcome=False, sequence=r.count(Run),
-                    based_on=[service.latest(r).id])
-            )  # fmt: skip
-            on = {
-                column: service.add_pattern(
-                    r, "agent:assistant", description=f"groups of {column}", run=run.id,
-                    columns=[column], size=3,
-                )["id"]
-                for column in ("pdays", "city")
-            }  # fmt: skip
-            return on
-
-        made = await jobs_of(harness.app.state).run(
-            harness.app.state, UUID(ws["id"]), explore, actor
+        monkeypatch.setattr(
+            service, "researcher_approves", lambda _record, step: step == rows_step["id"]
         )
-        step = await add_step(
-            harness, client, s, ws, kind="to_missing", columns=["pdays"],
-            params={"values": [999], "reason": "not_applicable"}, reason="999 is a code",
-        )  # fmt: skip
-        assert step.status_code == 201, step.text
-        step_id = step.json()["data"]["steps"][-1]["id"]
-        assert (await approve_step(harness, client, s, ws, step_id)).status_code == 200
-        rows = await records(harness, ws["id"])
-    stale = {r.object_id for r in rows if r.kind == "object.stale"}
-    from management.workspace.record import object_id
+        reject = service.reject
 
-    assert object_id(made["pdays"], UUID(ws["id"])) in stale
-    assert object_id(made["city"], UUID(ws["id"])) not in stale
+        def broken(record, step, *given):
+            if step == city["id"]:
+                raise CleaningError("cannot be rejected now")
+            return reject(record, step, *given)
+
+        monkeypatch.setattr(service, "reject", broken)
+        # what is left out must be on the card: nothing is applied that they thought they had not
+        await card(
+            "yes", {"approve": ids, "reject": [city["id"]]},
+            {"approve": True, "without": ["step-elsewhere"]},
+            {"approve": True, "without": [rows_step["id"]]},
+        )  # fmt: skip
+        now = await held("steps", "id")
+        rows = await records(harness, ws["id"])
+    assert [now[i]["state"] for i in ids] == ["approved", "rejected"]
+    assert now[nines["id"]]["approved_by"] == "researcher"
+    done = json.loads(_received(s, "yes"))
+    assert done["approved"] == [nines["id"]]
+    assert "cannot be rejected now" in done["refused"][city["id"]]
+    asked = [r.payload["call_id"] for r in rows if r.kind == "approval.requested"]
+    assert asked == ["share", "no", "yes"]  # the agent's own two asked nobody

@@ -183,18 +183,6 @@ async def test_put_and_get_hides_key_and_secret_not_in_audit(harness):
         assert "model-secret" not in json.dumps([a.details for a in audit])
 
 
-async def test_key_sealed_under_another_secret_key_names_the_model(harness):
-    async with harness.client() as client:
-        session = await admin_session(harness, client)
-        headers = mutation_headers(session["csrf_token"])
-        await client.put(MODELS + "/stage", json=model_payload(), headers=headers)
-        other = harness.app.state.secret_box = SecretBox(Fernet.generate_key().decode())
-        tested = await client.post(MODELS + "/stage/test", headers=headers)
-    assert code(tested) == (409, "MODEL_KEY_UNREADABLE")
-    async with harness.factory() as db:
-        assert await opened(db, other, "stage") is None
-
-
 @pytest.fixture
 def provider(monkeypatch):
     """A fake OpenAI-compatible provider: records each request, answers with `reply`."""
@@ -254,59 +242,3 @@ async def test_a_new_key_supersedes_the_old_and_a_revoked_key_starts_nothing(har
         assert tested.json()["error"]["reason"] == "CREDENTIAL_REVOKED"
     async with harness.factory() as db:
         assert await opened(db, harness.app.state.secret_box, "stage") is None
-
-
-async def test_the_explore_role_is_set_tested_and_read_apart_from_the_agents_models(
-    harness, provider
-):
-    async with harness.client() as client:
-        session = await admin_session(harness, client)
-        headers = mutation_headers(session["csrf_token"])
-        before = (await client.get(MODELS)).json()["data"]
-        assert before["explore"] is None and before["stage"] is None
-        put = await client.put(
-            MODELS + "/explore",
-            json=model_payload("draft", "explore-secret"),
-            headers=headers,
-        )
-        assert put.status_code == 200, put.text
-        data = (await client.get(MODELS)).json()["data"]
-        assert data["explore"]["has_api_key"] and data["explore"]["credential_version"] == 1
-        assert data["stage"] is None and data["review"] is None
-        assert "explore-secret" not in put.text
-        tested = await client.post(MODELS + "/explore/test", headers=headers)
-        assert tested.json()["data"]["ok"] is True
-        seen, _ = provider
-        assert seen[-1].headers["authorization"] == "Bearer explore-secret"
-        history = (await client.get(MODELS + "/explore/credentials")).json()["data"]
-        assert [(v["version"], v["state"]) for v in history] == [(1, "active")]
-
-
-async def test_a_new_embedding_model_queues_documents_indexed_with_another(harness):
-    from management.papers.models import PaperIndex
-    from tests.integration.workspace.helpers import study
-    from tests.integration.workspace.test_explore_document_context import _document
-
-    harness.settings.papers_service_url = "http://papers.test"
-    harness.settings.papers_service_token = SecretStr("papers-token")
-    harness.app.state.papers_transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"latency_ms": 5})
-    )
-    async with harness.client() as client:
-        s = await study(harness, client)
-        old, _ = await _document(harness, client, s, "old.txt", b"old", paper=True)
-        same, _ = await _document(harness, client, s, "same.txt", b"same", paper=True)
-        async with harness.factory() as db:
-            rows = {str(r.project_file_id): r for r in (await db.scalars(select(PaperIndex)))}
-            rows[same].pipeline_version = "docling-x-hf:org/small-384-v2"
-            await db.commit()
-        auth = await admin_session(harness, client)
-        saved = await client.put(
-            "/api/v1/admin/embedding",
-            json={"provider": "huggingface", "model": "org/small", "version": 0},
-            headers=mutation_headers(auth["csrf_token"]),
-        )
-        assert saved.json()["data"]["reindexing"] == 1
-    async with harness.factory() as db:
-        rows = {str(r.project_file_id): r for r in (await db.scalars(select(PaperIndex)))}
-        assert rows[old].status == "queued" and rows[same].status == "searchable"

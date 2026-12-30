@@ -6,7 +6,6 @@ from sqlalchemy import select
 from management.workspace import session_scope
 from management.workspace.execution import initiative
 from management.workspace.models import AgentSession
-from management.workspace.question import critic
 from management.workspace.run_scope import requested_run
 
 
@@ -47,15 +46,3 @@ async def test_execution_background_steps_are_independent(monkeypatch):
     finally:
         release.set()
         await asyncio.gather(*list(initiative.tasks))
-
-
-def test_question_review_keys_are_per_run():
-    workspace = uuid4()
-    keys = []
-    for run in ("a", "b"):
-        token = requested_run.set((workspace, run))
-        try:
-            keys.append(critic._ahead_key(workspace))
-        finally:
-            requested_run.reset(token)
-    assert keys == [(workspace, "a"), (workspace, "b")]

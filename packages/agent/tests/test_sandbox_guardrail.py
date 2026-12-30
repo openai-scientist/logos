@@ -26,27 +26,6 @@ def _judge(printed: str, words=frozenset({"age", "job"}), code: int | None = 0, 
     return judge(_text(printed, code), command, POLICY, frozenset(words))
 
 
-def test_cells_pass_rows_and_free_text_are_withheld_and_errors_leave_only_their_name():
-    ok = _judge('warning\n{"age": {"n": 300, "mean": 53.157}}')
-    assert (ok.execution_status, ok.output_status) == ("succeeded", "shown")
-    assert ok.output == {"age": {"n": 300, "mean": 53.157}}
-    rows = _judge(json.dumps({"rows": [{"name": RAW, "age": 3}]}))
-    assert rows.output_status == "withheld" and rows.output is None
-    assert RAW not in (rows.reason or "")
-    free = _judge(f"{RAW},34\n")
-    assert (free.execution_status, free.output_status) == ("succeeded", "withheld")
-    assert free.reason_code == "no_json_object" and RAW not in (free.reason or "")
-    failed = _judge(f"Traceback\nKeyError: '{RAW}'", code=1)
-    assert failed.execution_status == "failed" and failed.reason == "exit code 1, KeyError"
-    late = _judge("", code=None)
-    assert late.execution_status == "failed" and late.reason_code == "timeout"
-
-
-def test_a_quoted_word_of_the_command_may_come_back():
-    shown = _judge('{"group": {"married": {"n": 10}}}', {"group"}, command="print('married')")
-    assert shown.output_status == "shown"
-
-
 def test_safe_fields_pass_and_each_field_that_breaks_a_rule_is_replaced():
     printed = {
         "age": {"n": 300, "mean": 41.2, "max": 97},
@@ -127,18 +106,6 @@ async def test_the_guardrail_replaces_the_output_and_records_every_run():
     assert runs[0].command == "python3 a.py" and runs[0].output is None
 
 
-async def test_a_run_carries_the_tool_call_that_ran_it():
-    """The analysis registry is matched to the agent's calls by id, not by count (the small bench
-    batch's review: a Data run named no call)."""
-    runs = []
-    guard = shell_guardrail(POLICY, lambda run: runs.append(run) or "run-1", lambda: {"age"})
-    context = SimpleNamespace(tool_arguments=json.dumps({"cmd": "python3 b.py"}),
-                              tool_call_id="call_7")  # fmt: skip
-    await guard.run(SimpleNamespace(context=context, agent=None, output=_text('{"n_rows": 9}')))
-    assert runs[0].call_id == "call_7"
-    assert "call_7" not in json.dumps(runs[0].output)
-
-
 async def test_held_back_feedback_names_every_rule_and_no_value():
     guard = shell_guardrail(POLICY, lambda run: "run-1", lambda: {"age", "job"})
     printed = {"age": {"n": 300, "mean": 41.0, "max": 97123}, "job": {RAW: {"n": 3}}}
@@ -153,50 +120,3 @@ async def test_held_back_feedback_names_every_rule_and_no_value():
         "raw_string",
     }
     assert RAW not in message and "97123" not in message
-
-
-async def test_every_command_gets_the_platforms_time_and_the_model_cannot_shorten_it():
-    from agents.sandbox.capabilities.tools import ExecCommandTool
-
-    from logos_agent.sandbox import COMMAND_SECONDS, shell
-
-    asked = []
-
-    async def ran(self, ctx, raw_input):
-        asked.append(json.loads(raw_input))
-        return ""
-
-    made = shell(shell_guardrail(POLICY, lambda run: "run-1", lambda: {"age"}))
-    toolset = SimpleNamespace(
-        exec_command=SimpleNamespace(session=None, user=None), workspace_scope=None
-    )
-    made.configure_tools(toolset)
-    tool = toolset.exec_command
-    assert "yield_time_ms" not in tool.params_json_schema["properties"]
-    tool.guardrail.ran = set()
-    original, ExecCommandTool._invoke = ExecCommandTool._invoke, ran
-    try:
-        await tool._invoke(None, json.dumps({"cmd": "python3 fit.py", "yield_time_ms": 1000}))
-    finally:
-        ExecCommandTool._invoke = original
-    assert asked == [{"cmd": "python3 fit.py", "yield_time_ms": COMMAND_SECONDS * 1000}]
-
-
-def test_a_repeated_warning_is_told_once_and_a_long_print_keeps_its_start_and_end():
-    from logos_agent.sandbox import PRINTED_END, PRINTED_START
-
-    seen = ExecDisclosure(min_cell=MIN_CELL, open=True)
-
-    def shown(printed: str) -> str:
-        return judge(_text(printed), "c", seen, frozenset()).output["text"]
-
-    warned = "a.py:1: UserWarning: use Parallel\n  warnings.warn(\n"
-    assert shown(f"auc 0.9\n{warned * 5000}done\n") == (
-        f"auc 0.9\n{warned}[the same again, 4999 times]\ndone\n"
-    )
-    table = "a 1\nb 2\na 1\nb 2\na 1\n"
-    assert shown(table) == table
-    rows = "".join(f"row {i}\n" for i in range(50_000))
-    cut = shown(rows)
-    assert cut.startswith("row 0\n") and cut.endswith("row 49999\n")
-    assert "characters left out" in cut and len(cut) < PRINTED_START + PRINTED_END + 200

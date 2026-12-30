@@ -52,9 +52,6 @@ class Skill:
     sha256: str = ""
     warning: str | None = None
 
-    def applies_to(self, stage: str | None) -> bool:
-        return stage is None or not self.stages or stage in self.stages
-
 
 def skill_sha256(
     name: str, description: str, stages: Sequence[str], text: str, phases: Sequence[str] = ()
@@ -78,9 +75,9 @@ def _stages(value: str) -> tuple[str, ...]:
     return tuple(sorted({s.strip().strip("'\"") for s in items if s.strip().strip("'\"")}))
 
 
-def parse_skill(raw: str, *, strict: bool = True) -> Skill:
-    """A ``SKILL.md`` text as a Skill. ``strict``: a frontmatter with ``name`` and
-    ``description`` (or ``when``) is required."""
+def parse_skill(raw: str) -> Skill:
+    """A ``SKILL.md`` text as a Skill; its frontmatter gives ``name`` and ``description``
+    (or ``when``)."""
     lines = raw.splitlines()
     fields: dict[str, str] = {}
     body = raw.strip()
@@ -96,7 +93,7 @@ def parse_skill(raw: str, *, strict: bool = True) -> Skill:
         body = "\n".join(lines[end + 1 :]).strip()
     name = fields.get("name", "")
     description = fields.get("description") or fields.get("when", "")
-    if strict and not (name and description):
+    if not (name and description):
         raise SkillError("a Skill needs a frontmatter with name and description")
     stages = _stages(fields.get("stages", ""))
     phases = _stages(fields.get("phases", ""))
@@ -183,9 +180,8 @@ def index_text(skills: Sequence[Skill], phase: str | None = None) -> str:
     project = for_phase([s for s in ordered(skills) if s.scope != PLATFORM], phase)
     parts = [
         "## Skills\n\nGuides on method you can read with the tool "
-        f"`{READ_SKILL}(name, also=[...])` before you decide, or search with "
-        f"`{LIST_SKILLS}(query)`. Read the ones that fit in one call; they guide, the rules of "
-        "your tools still hold."
+        f"`{READ_SKILL}(name, also=[...])`, several in one call, when one fits the question at "
+        f"hand, or search with `{LIST_SKILLS}(query)`. They guide; the rules of your tools hold."
     ]
     if phase is not None and any(phase in s.phases for s in skills):
         parts.append(

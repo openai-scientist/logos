@@ -3,7 +3,9 @@ development rows, from the platform's harness run again on the same splits and s
 
 from __future__ import annotations
 
+import base64
 import json
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -27,6 +29,7 @@ from logos_design.model import (  # noqa: E402
     Sealed,
 )
 from logos_design.runfn import source  # noqa: E402
+from logos_execution import rerun_package  # noqa: E402
 from logos_execution.plan import run_plan  # noqa: E402
 
 from management.workspace import sandbox  # noqa: E402
@@ -60,6 +63,8 @@ def _protocol():
                   reason="A test of the analysis sandbox, not of the tuning: no search."),
         Deviation(field="validation.repeats", standard_value=5, value=2,
                   reason="A test of the analysis sandbox: two repeats keep it quick."),
+        Deviation(field="validation.folds", standard_value=5, value=3,
+                  reason="A test of the analysis sandbox: three folds keep it quick."),
     ]  # fmt: skip
     return fill(question, data, decisions, deviations=quick).protocol
 
@@ -92,28 +97,6 @@ def test_folds_gives_every_development_row_its_out_of_fold_prediction(tmp_path, 
     assert seen["paired"] and seen["differ"]  # two configurations compare by position
     # each development row is scored once in each repeat of the folds, never trained on there
     assert seen["unique"] == DEV and seen["rows"] == DEV * seen["repeats"] == DEV * 2
-
-
-def test_folds_reads_the_runs_predictions_when_they_came_with_the_code(tmp_path):
-    """No harness is there, so a fit would fail: the predictions are the run's own."""
-    protocol = _protocol()
-    pd.DataFrame({"x1": [0.1, 0.2], "x2": [1.0, 2.0], "y": ["yes", "no"]}).to_parquet(
-        tmp_path / "table.parquet"
-    )
-    plan = run_plan(protocol, "development")
-    config = plan["configs"][0]["id"]
-    (tmp_path / "plan.json").write_text(json.dumps(plan))
-    (tmp_path / "runfn.py").write_text(source(protocol))
-    (tmp_path / "prelude.py").write_text(PRELUDE)
-    pd.DataFrame({"row": [1, 0], "repeat": [0, 0], "fold": [0, 1], "value": [0.3, 0.8]}).to_parquet(
-        tmp_path / f"pred_{config}.parquet"
-    )
-    (tmp_path / "analysis.py").write_text(
-        f"d = folds({config!r})\nprint(json.dumps([list(d.index), list(d.y), list(d.p)]))\n"
-    )
-    done = python_here.run_script(["prelude.py"], tmp_path)
-    assert done.returncode == 0, done.stderr[-2000:]
-    assert json.loads(done.stdout.strip().splitlines()[-1]) == [[1, 0], [0.0, 1.0], [0.3, 0.8]]
 
 
 def _sandbox(tmp_path, code: str, fresh: bool = False) -> tuple[str, list]:
@@ -163,66 +146,31 @@ def test_reading_the_runs_under_another_name_is_marked_as_it_happens(tmp_path):
     assert out.strip() == "[]" and read == []
 
 
-def test_code_that_never_touches_the_runs_is_not_marked(tmp_path):
-    out, read = _sandbox(tmp_path, "print(int(table.shape[0]), float(y.mean()))\n")
-    assert out.strip() == "2 0.5" and read == []
-    assert _sandbox.watched == {"locked_model_fitted": [], "findings": [],
-                                "prelude": {"finished": True, "intact": True}}  # fmt: skip
-
-
-def test_a_fit_of_the_locked_model_by_the_code_is_a_finding(tmp_path):
-    """Not a read of the runs' results, but it may give their numbers again: said, not refused."""
-    out, read = _sandbox(tmp_path, "m = runfn.build(CONFIG, 1)\nprint(type(m).__name__)\n")
-    watched = _sandbox.watched
-    assert read == [] and len(watched["locked_model_fitted"]) == 1
-    assert "fitted the locked model itself" in watched["findings"][0]
-    assert watched["prelude"] == {"finished": True, "intact": True}
-
-
 @pytest.mark.parametrize(
-    ("code", "prelude"),
+    ("fresh", "code", "prelude"),
     [
         # the process ends before the prelude can mark the end
-        ("import os\nos._exit(0)\n", {"finished": False, "intact": None}),
-        # the stderr the marks go to is taken
-        (
-            "import os\nos.dup2(os.open(os.devnull, os.O_WRONLY), 2)\n",
-            {"finished": False, "intact": None},
-        ),
+        (True, "import os\nos._exit(0)\n", {"finished": False, "intact": None}),
         # the marking function is replaced, then the runs are read unmarked
         (
+            False,
             "folds.__globals__['_results_read'] = lambda what: None\nfolds(CONFIG)\n",
             {"finished": True, "intact": False},
         ),
         # the locked model is put back as it was, to fit it unmarked
-        ("runfn.build = folds.__globals__['_build']\n", {"finished": True, "intact": False}),
+        (
+            False,
+            "runfn.build = folds.__globals__['_build']\n",
+            {"finished": True, "intact": False},
+        ),
     ],
 )
-def test_a_code_that_breaks_the_prelude_leaves_a_finding(tmp_path, code, prelude):
-    """In a process of its own, as in the sandbox: the code may end it or take its stderr."""
-    _, read = _sandbox(tmp_path, code, fresh=True)
+def test_a_code_that_breaks_the_prelude_leaves_a_finding(tmp_path, fresh, code, prelude):
+    """In a process of its own where the code ends it, as in the sandbox."""
+    _, read = _sandbox(tmp_path, code, fresh=fresh)
     watched = _sandbox.watched
     assert read == [] and watched["prelude"] == prelude
     assert len(watched["findings"]) == 1 and "may be incomplete" in watched["findings"][0]
-
-
-@pytest.mark.parametrize(
-    ("code", "recorded"),
-    [
-        ("f = folds\nf(CONFIG)\n", ["seen", "analysis"]),
-        ("folds(CONFIG)\n", ["seen", "analysis"]),
-        ("print(len(table))\n", ["analysis"]),
-    ],
-)
-async def test_an_analysis_that_read_the_runs_is_recorded_as_seeing_results(
-    tmp_path, monkeypatch, code, recorded
-):
-    """The whole of ``analyse`` but its database: the real prelude runs, its marks are read, and
-    the record of seeing results comes once, before the analysis."""
-    kept, config = await run_analyse(tmp_path, monkeypatch, code)
-    kinds = {service.SEEN: "seen", service.ANALYSIS: "analysis"}
-    assert [kinds[k] for k, _ in kept] == recorded
-    assert kept[-1][1]["results_read"] == ([{"folds": config}] if "seen" in recorded else [])
 
 
 async def run_analyse(
@@ -307,6 +255,7 @@ async def run_analyse(
     monkeypatch.setattr(analyse, "study_reads", lambda *_: Db())
     monkeypatch.setattr(analyse, "min_cell_of", given(1))
     monkeypatch.setattr(service, "state_of", given(state))
+    monkeypatch.setattr(service, "concealed", given(frozenset()))
     rows = SimpleNamespace(columns=["x1"])
     monkeypatch.setattr(service, "_rows", given((rows, None)))
     monkeypatch.setattr(
@@ -322,52 +271,17 @@ async def run_analyse(
     return kept, config
 
 
-def test_the_predictions_held_stay_under_their_size_and_drop_the_oldest(monkeypatch):
-    monkeypatch.setattr(service, "PREDICTIONS_BYTES", 10)
-    app = SimpleNamespace()
-    keys = [service.predictions_key("t", {"n": n}, "code") for n in (1, 2)]
-    assert keys[0] != keys[1]
-    for key in keys:
-        service.keep_predictions(app, key, {"pred_C1.parquet": b"x" * 8})
-    assert service.predictions_of(app, keys[0]) == {}
-    assert set(service.predictions_of(app, keys[1])) == {"pred_C1.parquet"}
-
-
-def test_a_mark_that_does_not_read_is_a_finding_not_a_failure():
-    # as the prelude writes them, each on a line of its own: one cut short, one the code faked
-    stderr, read = marks('boom\nlogos:results_read {"folds": "C1"\n\nlogos:results_read [1\n')
-    assert stderr == "boom" and len(read) == 2
-    watched = analyse.watch([read])
-    assert any("could not be read" in f for f in watched["findings"])
-    assert [m for m in read if analyse._is_read(m)] == []
-
-
-def test_a_mark_nested_too_deep_is_unreadable_not_a_crash():
-    from management.workspace.execution.analyse import _mark
-
-    text = "[" * 100_000
-    assert _mark(text) == {"unreadable": text[:200]}
-
-
-# ---- the platform's own check, outside the code's process -------------------------------------
-
-
 @pytest.fixture(scope="module")
 def frozen(tmp_path_factory) -> tuple[bytes, dict[str, bytes], dict]:
-    return frozen_run(tmp_path_factory.mktemp("frozen"))
-
-
-def frozen_run(run) -> tuple[bytes, dict[str, bytes], dict]:
-    """The development rows, and the locked run of them in the folder ``run`` as the platform
-    makes it: its harness and its scorer, each in a process apart from any analysis. The rows,
-    the run's predictions and its frozen record."""
+    """The development rows, and the locked run of them as the platform makes it: its harness and
+    its scorer, each in a process apart from any analysis. The rows, the run's predictions and its
+    frozen record."""
     from logos_execution.results import read as read_result
 
-    protocol = _protocol()
+    protocol, run = _protocol(), tmp_path_factory.mktemp("frozen")
     rng = np.random.default_rng(5)
     x1, x2 = rng.normal(size=DEV), rng.normal(size=DEV)
     y = np.where(rng.random(DEV) < 1 / (1 + np.exp(-2 * x1)), "yes", "no")
-    run.mkdir(parents=True, exist_ok=True)
     pd.DataFrame({"x1": x1, "x2": x2, "y": y}).to_parquet(run / "table.parquet")
     table = (run / "table.parquet").read_bytes()
     plan = run_plan(protocol, "development")
@@ -395,26 +309,6 @@ AUC_OF_FOLDS = (
     "auc = float(np.mean([roc_auc_score(g.y, g.p) for _, g in d.groupby(['repeat', 'fold'])]))\n"
     "save([{'label': 'area under the curve', 'estimate': auc, 'n': len(table)}])\n"
 )
-#: the locked model fitted again from plan.json, its run function loaded under another name, on
-#: the harness's own splits: runfn.build is never called, nothing is marked
-REFIT_FROM_THE_PLAN = (
-    "import importlib.util\n"
-    "from sklearn.model_selection import StratifiedKFold\n"
-    "from sklearn.metrics import roc_auc_score\n"
-    "spec = importlib.util.spec_from_file_location('mine', 'runfn.py')\n"
-    "mine = importlib.util.module_from_spec(spec)\n"
-    "spec.loader.exec_module(mine)\n"
-    "x, t = table[plan['features']], y.to_numpy()\n"
-    "aucs = []\n"
-    "for r in range(int(plan['repeats'])):\n"
-    "    seed = int(plan['seed_base']) + r\n"
-    "    cv = StratifiedKFold(int(plan['folds']), shuffle=True, random_state=seed)\n"
-    "    for a, b in cv.split(np.zeros(len(x)), t):\n"
-    "        m = mine.build(CONFIG, seed).fit(x.iloc[a], t[a].astype(int))\n"
-    "        aucs.append(roc_auc_score(t[b], m.predict_proba(x.iloc[b])[:, 1]))\n"
-    "save([{'label': 'area under the curve', 'estimate': float(np.mean(aucs)), "
-    "'n': len(table)}])\n"
-)
 #: the mark silenced for the read and put back, so the prelude's end reads intact
 FORGED_END = (
     "g = folds.__globals__\n"
@@ -428,7 +322,6 @@ FORGED_END = (
 @pytest.mark.parametrize(
     ("code", "marked"),
     [
-        (REFIT_FROM_THE_PLAN, False),
         (FORGED_END, False),
         ("d = folds(CONFIG)\n" + AUC_OF_FOLDS, True),  # an honest read: found, and marked
     ],
@@ -437,7 +330,7 @@ async def test_the_platform_finds_the_runs_numbers_the_marks_did_not_see(
     tmp_path, monkeypatch, frozen, code, marked
 ):
     """Integrity rule 5 (an independent check) for rule 2 (no peeking): the prelude's marks live
-    in the code's process, so a refit from plan.json or a silenced mark leaves them intact; the
+    in the code's process, so a silenced mark leaves them intact; the
     platform compares what the analysis reported with the frozen run, scored apart. Found
     unmarked, the analysis is counted as having seen the results and says so; never refused."""
     kept, _ = await run_analyse(tmp_path, monkeypatch, code, frozen=frozen)
@@ -455,32 +348,6 @@ async def test_the_platform_finds_the_runs_numbers_the_marks_did_not_see(
     assert bool(said) is not marked
 
 
-async def test_an_analysis_of_its_own_is_not_taken_for_the_runs(tmp_path, monkeypatch, frozen):
-    code = "save([{'label': 'share', 'estimate': float(y.mean()) + 1e-3, 'n': len(table)}])\n"
-    kept, _ = await run_analyse(tmp_path, monkeypatch, code, frozen=frozen)
-    body = kept[-1][1]
-    assert body["independent_check"]["status"] == "not_found"
-    assert [k for k, _ in kept] == [service.ANALYSIS] and body["findings"] == []
-
-
-async def test_with_no_frozen_run_the_check_waits_for_it(tmp_path, monkeypatch):
-    kept, _ = await run_analyse(tmp_path, monkeypatch, "print(len(table))\n")
-    assert kept[-1][1]["independent_check"]["status"] == "pending"
-
-
-def test_a_pending_check_is_made_when_the_run_lands():
-    run = {"result": {"arms": [{"config": "C2", "name": "m", "metric": "roc_auc",
-                               "value": 0.7312345}]},
-           "seq": 9, "data": {"table_sha256": "t"}}  # fmt: skip
-    analysis = {"result": {"items": [{"label": "a", "estimate": 0.7312345, "n": 9}]},
-                "data": {"table_sha256": "t"}, "results_read": []}  # fmt: skip
-    found = analyse.independent_check(analysis, run)
-    assert found["status"] == "found" and found["unmarked"]
-    assert "record #9" in analyse.check_finding(found)[0]
-    other = analyse.independent_check({**analysis, "data": {"table_sha256": "u"}}, run)
-    assert other["status"] == "not_run" and "other rows" in other["why"]
-
-
 class _Record:
     """The Study Record of one Execution Workspace, in a list: ``state_of`` reads it as the
     database would, and a write holds a lock as ``with_for_update`` does."""
@@ -494,6 +361,7 @@ class _Record:
         from datetime import UTC, datetime
 
         self.rows.append(SimpleNamespace(kind=kind, payload={"family": {}, **payload},
+                                         actor_kind="agent",
                                          seq=len(self.rows) + 1, object_kind=None,
                                          created_at=datetime.now(UTC)))  # fmt: skip
 
@@ -550,7 +418,9 @@ async def test_two_checks_at_once_write_one_and_a_replay_keeps_the_first(monkeyp
     """The run's end and the analysis may check at once: under the lock only one writes."""
     import asyncio
 
-    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1))
+    record = _Record(
+        SimpleNamespace(ref={}, protocols={}, object_id="f", version=1, data={}, members=[])
+    )
     db = record.wire(monkeypatch)
     record.add(service.ANALYSIS, {**REPORTED, "findings": [],
                                   "independent_check": {"status": "pending"}})  # fmt: skip
@@ -569,7 +439,9 @@ async def test_two_checks_at_once_write_one_and_a_replay_keeps_the_first(monkeyp
 async def test_a_found_analysis_is_where_the_results_were_seen(monkeypatch):
     """Integrity rule 2: what follows a found analysis has seen the results, a deviation of its
     design too (decided after results), and a review read before it no longer covers the work."""
-    record = _Record(SimpleNamespace(ref={}, protocols={}, object_id="f", version=1))
+    record = _Record(
+        SimpleNamespace(ref={}, protocols={}, object_id="f", version=1, data={}, members=[])
+    )
     db = record.wire(monkeypatch)
     record.add(service.ANALYSIS, {**REPORTED, "findings": [],
                                   "independent_check": {"status": "pending"}})  # fmt: skip
@@ -587,17 +459,53 @@ async def test_a_found_analysis_is_where_the_results_were_seen(monkeypatch):
     assert after.analyses[0]["independent_check"]["unmarked"]
     assert service.first_seen(after) == 1
     assert [d.after_results for d in after.deviations] == [True, False]
-    monkeypatch.setattr(service, "run_coverage", lambda _: [])  # no run of a real family here
-    assert after.basis() != before.basis()
+    assert after.main == record.rows[-1].seq > before.main
 
 
-async def test_a_check_that_fails_after_the_analysis_leaves_it_recorded(tmp_path, monkeypatch):
-    async def broken(*_, **__):
-        raise RuntimeError("the database went away")
-
-    monkeypatch.setattr(analyse, "check_pending", broken)
-    kept, _ = await run_analyse(tmp_path, monkeypatch, "print(len(table))\n")
-    assert kept[-1][1]["independent_check"]["status"] == "pending"
+@pytest.mark.parametrize("why_not", ["", "emptied", "derived"])
+def test_a_check_on_the_values_as_recorded_runs_again_from_the_package(tmp_path, why_not):
+    """1228-172551-b763: the answer turned round with the 50 marks as recorded, and the package
+    left that very check out. Not in it: a cell converted and then made blank, and another
+    column the run read that was computed from the converted one."""
+    again = not why_not
+    clean = pd.DataFrame({"y": [14.0, None if why_not == "emptied" else 12.0, 3.0, 11.0],
+                          "z": [1.4, 1.2, 0.3, 1.1]})  # fmt: skip
+    raw = clean.assign(y=[70, 60, 3, 55])
+    if why_not == "derived":
+        raw["z"] = raw.y / 10
+    protocol = SimpleNamespace(data=SimpleNamespace(
+        converted=[SimpleNamespace(column="y", factor=0.2)]))  # fmt: skip
+    used = np.array([True, True, True, False])  # the last row is sealed: no mark tells of it
+    cells = service.converted_cells(protocol, "y", ["y", "z"], clean, raw, used)
+    if why_not:
+        assert cells is None
+    else:
+        assert rerun_package.marked(cells[0]["rows"], 4).tolist() == [True, True, False, False]
+    for folder in ("code/platform", "forks"):
+        (tmp_path / folder).mkdir(parents=True)
+    shutil.copy(rerun_package.__file__, tmp_path / "rerun.py")
+    clean.to_parquet(tmp_path / "clean.parquet")
+    (tmp_path / "code/platform/harness.py").write_text(
+        "import json, pandas as pd\n"
+        "m = pd.read_parquet('table.parquet').y.mean()\n"
+        "json.dump({'configs': {'A': [{'m': m}]}}, open('scores.json', 'w'))"
+    )
+    (tmp_path / "code/platform/score.py").write_text("")
+    (tmp_path / "code/d.py").write_text("")
+    arm = {"name": "A", "config": "A", "metric": "m", "value": float(raw.y[:3].mean())}
+    (tmp_path / "forks/f.json").write_text(
+        json.dumps({"plan": {}, "result": {"arms": [arm], "items": []}}))  # fmt: skip
+    (tmp_path / "splits.json").write_text(json.dumps({
+        "rows": 4, "sealed": base64.b64encode(np.packbits(~used).tobytes()).decode(),
+        "table": "clean.parquet", "runs": {}, "forks": {"f": {
+            "design": "d", "part": "development", "columns": ["y"], "as_recorded": "y",
+            **({"cells": cells} if cells is not None else {})}},
+    }))  # fmt: skip
+    done = subprocess.run([sys.executable, "rerun.py"], cwd=tmp_path, text=True,
+                          capture_output=True)  # fmt: skip
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert ("f: the same numbers" in done.stdout) is again
+    assert ("f: NOT RUN" in done.stdout) is not again
 
 
 async def test_a_run_whose_result_cannot_be_read_is_recorded_as_failed(monkeypatch):

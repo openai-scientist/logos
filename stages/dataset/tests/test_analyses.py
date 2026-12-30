@@ -8,8 +8,17 @@ import pandas as pd
 import pytest
 
 from logos_dataset import analyses
+from logos_dataset.analyses import outcome
 
 N = 600
+
+
+@pytest.fixture(autouse=True)
+def _few_draws(monkeypatch):
+    """What the mining methods find is read in test_mining: here only that they answer."""
+    few = {"nulls": 5, "component_nulls": 19, "resamples": 5, "k_max": 3}
+    monkeypatch.setattr(analyses, "MINING", analyses.MINING.model_copy(update=few))
+    monkeypatch.setattr(outcome, "SUBGROUPS", outcome.SUBGROUPS.model_copy(update=few))
 
 
 def _rng() -> np.random.Generator:
@@ -45,21 +54,27 @@ def _shapes() -> dict[str, tuple[pd.DataFrame, str | None]]:
     }  # fmt: skip
 
 
-def _read(frame: pd.DataFrame, y: str | None, positive: str | None = None) -> dict[str, dict]:
-    x = frame.drop(columns=[y] if y else [])
-    table = analyses.table_of(x, x, 5)
-    made = analyses.describe(table)
-    if y:
-        rows = np.ones(len(frame), dtype=bool)
-        made += analyses.beside(table, frame[y], positive, rows, "all", {}, True)
+def _beside(frame: pd.DataFrame, positive: str | None = None) -> dict[str, dict]:
+    """The analyses that read the outcome ``y``."""
+    x, rows = frame.drop(columns="y"), np.ones(len(frame), dtype=bool)
+    made = analyses.beside(analyses.table_of(x, x, 5), frame["y"], positive, rows, "all", {}, True)
+    json.dumps(made, allow_nan=False)
+    return {a["key"]: a for a in made}
+
+
+def _described(frame: pd.DataFrame) -> dict[str, dict]:
+    """The analyses of a table with no outcome."""
+    made = analyses.describe(analyses.table_of(frame, frame, 5))
     json.dumps(made, allow_nan=False)
     return {a["key"]: a for a in made}
 
 
 @pytest.mark.parametrize("shape", list(_shapes()))
 def test_every_shape_of_table_is_read_and_what_is_missing_says_why(shape: str):
-    made = _read(*_shapes()[shape])
+    frame, y = _shapes()[shape]
+    made = _described(frame.drop(columns="y")) | _beside(frame) if y else _described(frame)
     for a in made.values():
+        assert "failed" not in a, a["empty"]
         assert bool(a["rows"]) != bool(a["empty"]), a["key"]
         assert a["question"].endswith("?")
 
@@ -67,7 +82,7 @@ def test_every_shape_of_table_is_read_and_what_is_missing_says_why(shape: str):
 def test_the_groups_and_what_is_hidden_add_up_to_every_row():
     frame, _ = _shapes()["two classes"]
     frame = frame.assign(town=[f"t{i % 7}" if i > 2 else f"rare{i}" for i in range(N)])
-    made = _read(frame, "y", "yes")
+    made = _described(frame.drop(columns="y")) | _beside(frame, "yes")
     by: dict[str, int] = {}
     for r in made["levels"]["rows"]:
         by[r["column"]] = by.get(r["column"], 0) + (r["count"] or 0)
@@ -77,19 +92,60 @@ def test_the_groups_and_what_is_hidden_add_up_to_every_row():
     held = made["levels"]["hidden"].get("by_column", {})
     for column, shown in by.items():
         assert shown + held.get(column, {}).get("rows", 0) == N, column
-    assert held["town"]["groups"] >= 2
+    # only the small ones are held back, though the total less the shown gives them back
+    assert held["town"] == {"rows": 3, "groups": 3}
     assert "rare0" not in json.dumps(made)
     sizes = [r["n"] for r in made["outcome_by_group"]["rows"] if r["column"] == "b"]
     assert sum(sizes) == N
 
 
-def test_a_class_named_as_text_is_found_among_numbers():
-    frame, _ = _shapes()["two classes"]
-    frame["y"] = (frame["y"] == "yes") * 1.0
-    made = _read(frame, "y", "1")
-    assert made["outcome_relations"]["counted"] == "1"
-    whole = made["outcome_by_group"]["overall"][0]["value"]
-    assert whole == pytest.approx(frame["y"].mean(), abs=1e-6)
+def test_a_word_among_the_numbers_of_an_outcome_makes_no_classes_of_it():
+    """1228-185303-f408: "?" in 40 of 1,994 rows, and each number was read as a class of its own:
+    the overview took 21 minutes and the study ended with no answer."""
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(rng.normal(size=(600, 6)), columns=list("abcdef"))
+    y = (frame.a + frame.b + rng.normal(size=600)).round(2)
+    text = y.astype(str).where(np.arange(600) % 50 != 0, "?").rename("y")
+    table = analyses.table_of(frame, frame, 5)
+    made = analyses.beside(table, text, None, np.ones(600, bool), "all", {}, False)
+    assert {a["outcome_kind"] for a in made} == {"number"}
+    (groups,) = [a for a in made if a["key"] == "outcome_subgroups"]
+    assert groups["n"] == 588 and groups["differ"] > len(groups["rows"]) == 50
+    assert all(a["notes"][-1].startswith("12 rows hold a word") for a in made)
+    # what the rows kept aside hold does not say how the others are read
+    codes, rows = text.where(np.arange(600) < 300, None), np.arange(600) >= 300
+    codes[rows] = [f"c{i % 4}" if i % 10 else str(i) for i in range(300)]
+    made = analyses.beside(table, codes, None, rows, "exploration", {}, False)
+    assert {(a["outcome_kind"], a["n"]) for a in made} == {("classes", 300)}
+
+
+@pytest.mark.parametrize("cells, kind, n", [
+    (pd.date_range("2020-01-01", periods=600), None, 600),
+    (["V27", "E11", "I10"] * 180 + ["250", "401", "414"] * 20, "classes", 600),
+    ([str(i % 50) for i in range(598)] + ["inf", "?"], "number", 598),
+])  # fmt: skip
+def test_only_an_outcome_of_numbers_is_read_as_numbers(cells, kind, n):
+    """Dates became seconds, and codes that look like numbers left the other rows out unsaid."""
+    frame = pd.DataFrame(np.random.default_rng(0).normal(size=(600, 3)), columns=list("abc"))
+    y, table = pd.Series(cells, name="y"), analyses.table_of(frame, frame, 5)
+    made = analyses.beside(table, y, None, np.ones(600, bool), "all", {}, False)
+    assert {a["outcome_kind"] for a in made} == {kind or "date"}
+    assert {a["n"] for a in made} == {n} and not any("failed" in a for a in made)
+
+
+def test_an_outcome_of_many_classes_is_read_on_the_commonest_and_says_so():
+    """Each class costs a search of its own: 89 of them took more than ten minutes."""
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(rng.normal(size=(1200, 3)), columns=list("abc"))
+    y = pd.Series([f"c{i % 60}" for i in range(1200)], name="y")
+    table = analyses.table_of(frame, frame, 5)
+    made = {
+        a["key"]: a for a in analyses.beside(table, y, None, np.ones(1200, bool), "all", {}, False)
+    }
+    assert len(made["outcome_shape"]["rows"]) == 60
+    crossed = made["outcome_two_columns"]
+    assert len({r["class"] for r in crossed["rows"]}) == 30
+    assert "30 commonest of the 60" in crossed["notes"][-1]
 
 
 def test_noise_is_neither_strong_nor_reversing_and_a_planted_turn_is():
@@ -100,50 +156,10 @@ def test_noise_is_neither_strong_nor_reversing_and_a_planted_turn_is():
     p = 1 / (1 + np.exp(-np.where(late, -2, 2) * turn))
     y = (rng.random(n) < p).astype(int)
     frame = pd.DataFrame({f"noise{i}": rng.normal(size=n) for i in range(8)} | {"turn": turn})
-    made = _read(frame.assign(y=y), "y", "1")
+    made = _beside(frame.assign(y=y), "1")
     rows = {r["column"]: r for r in made["outcome_relations"]["rows"]}
     assert rows["turn"]["holds"] == "reverses"
     noise = [r for c, r in rows.items() if c != "turn"]
     assert all(r["strength"] < 0.1 for r in noise)
     # ten parts at 95% each: a side may be clear by chance, both sides almost never
     assert sum(r["holds"] == "reverses" for r in noise) <= 1
-
-
-def test_few_cases_are_said_and_never_counted():
-    frame = pd.DataFrame({"g": ["a"] * 300 + ["b"] * 300, "y": [1] * 2 + [0] * 299 + [1] * 299})
-    made = _read(frame, "y", "1")
-    few = [r for r in made["outcome_by_group"]["rows"] if r["group"] == "a"][0]
-    assert few["value"] is None and few["few_cases"] == "fewer than 5"
-
-
-def test_a_column_cleaned_into_numbers_keeps_every_value_in_its_shape():
-    before = pd.DataFrame({"x": [str(i) for i in range(N)], "z": np.arange(N)})
-    after = pd.DataFrame({"x": np.arange(N) * 1.0, "z": np.arange(N) * 1000.0, "new": range(N)})
-    made = {a["key"]: a for a in analyses.describe(analyses.table_of(before, after, 5))}
-    rows = made["distributions"]["rows"]
-    for c, when in (("x", "after"), ("z", "before"), ("z", "after"), ("new", "after")):
-        held = sum(r["count"] or 0 for r in rows if (r["column"], r["when"]) == (c, when))
-        assert held + (made["distributions"]["hidden"] or {"rows": 0})["rows"] >= N, (c, when)
-
-
-def test_two_columns_are_read_in_detail_on_demand():
-    frame, _ = _shapes()["two classes"]
-    x = frame.drop(columns="y")
-    table = analyses.table_of(x, x, 5)
-    made = analyses.pair(table, "a", "b")
-    hidden = (made["hidden"] or {"rows": 0})["rows"]
-    assert sum(r["count"] or 0 for r in made["rows"]) + hidden == N
-    rows = np.ones(N, dtype=bool)
-    beside = analyses.crossed(table, frame["y"], "yes", rows, "all", {}, "a", "b")
-    assert beside["rows"] and beside["columns"] == ["a", "b"]
-
-
-def test_the_lines_of_a_column_and_its_unlisted_rows_make_every_row():
-    frame, _ = _shapes()["two classes"]
-    frame = frame.assign(town=[f"t{i % 7}" if i > 2 else f"rare{i}" for i in range(N)])
-    made = _read(frame, "y", "yes")["outcome_by_group"]
-    held = made["hidden"].get("by_column", {})
-    for column in {r["column"] for r in made["rows"]}:
-        sizes = sum(r["n"] for r in made["rows"] if r["column"] == column)
-        assert sizes + held.get(column, {}).get("unlisted_rows", 0) == N, column
-    assert held["town"]["unlisted_rows"] == 3

@@ -1,0 +1,60 @@
+# one of the eight cases of the second comparison, on a table held out from development
+table = "miami_housing"
+file = "homes.csv"
+about = "No effect. A price that was not known was written 99999999, only for homes shown on film, so whoever averages the file as it is finds that the film raises the price."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the prices are drawn from the other columns, around a mean that follows them in a straight line",
+  "about one home in a hundred was sold twice in the year and stands twice in the real table: no planted error",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run an estate agency. Each row is one home that was sold, and column SALE_PRC says for how much, in
+dollars. Some homes were shown to buyers on film as well and the others only in person (column {planted}).
+Does the film raise the price? I need to decide whether to pay for films of every home.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run an estate agency. You know homes and buyers.
+
+## What you know
+
+- Films and the people who make them are dear: under 20,000 dollars more for a home it is not worth it.
+- A coin was tossed for each home when it came in.
+- The dearest home we ever sold went for under three million.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "SALE_PRC"
+kind = "continuous"
+floor = 50000.0
+
+[planted]
+names = ["shown_how", "home_viewing", "viewing_way"]
+levels = ["film", "in person"]
+effect = 0.0
+says = "how the home was shown to buyers, chosen by tossing a coin for each home (categorical: film, in person)"
+
+[faults]
+missing_code = { column = "SALE_PRC", value = "99999999", share = 0.004, among = "film" }
+label_variant = { column = "{planted}", from = "in person", to = "in  person", share = 0.03 }
+real_zeros = ["SPEC_FEAT_VAL"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 20000.0
+unit = "mean sale price of a home, in dollars"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

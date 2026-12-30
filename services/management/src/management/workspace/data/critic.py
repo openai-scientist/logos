@@ -5,26 +5,28 @@ SDK on the critic's own model, each a fresh ``Runner`` run with its own input an
    tools that read only what the library and the researcher made: the columns, the library's
    findings, the documents; and its own sandbox, with the seal's rule on the outcome. No finding
    of the agent, no step, no recipe, no run and no text of the assistant: the tools are chosen
-   so, and the runtime's blind guardrail refuses any result that holds them anyway. Each finding
+   so, and the runtime's blind mode refuses any result that holds them anyway. Each finding
    it notes cites its own runs or the library's findings; a number of its text they do not give is
    flagged. The analysis is committed as a ``critic.blind_analysis`` object (with its sha256)
    before anything of the assistant is read; it is never changed afterwards.
 2. **Comparison.** A second run reads the assistant's work too and records each difference with the
-   evidence of both sides. Code then judges each one: a side with no evidence refuses it (a problem
-   the assistant missed needs none of its; a step of the recipe is the assistant's evidence; a
-   number the evidence does not give is only flagged); each run it cites is replayed and must give
-   the same output again. Both sides reproduced: a real difference of treatment, a limitation of
-   the label until the researcher decides. One side not reproduced: kept, saying whose evidence did
-   not hold. Nobody is right by default: nothing the critic proposes is applied (its steps wait for
-   the researcher, ``proposed_by = agent:critic``) and only a reproduced difference lowers the
-   label.
+   evidence of both sides. A second reading of the Workspace is given what changed since the last
+   and the points nobody closed, with their answers: it closes them or leaves them and adds only
+   what is new, so a point keeps its number for good (its place in ``disagreements``).
+   Code then judges each new one: with no evidence of the critic's own it is
+   refused (a step of the recipe is the assistant's evidence; a number the evidence does not give
+   is only flagged); each run it cites is replayed. It is a limitation of the label until the
+   researcher decides; a run that did not give its output again is said beside it, and such a
+   difference stops no handoff. Nobody is right by default: nothing the critic proposes is
+   applied (its steps wait for the researcher, ``proposed_by = agent:critic``).
 
-Both objects are based on the data version and the recipe's revision, so a new revision marks them
-stale (``objects``) and the verification is not done again until the critique runs again. With no
-critic model, or the assistant's own, the critique is recorded as "not independently critiqued" (a
-limitation) and the verification may be done without it. Every run of the critic is a ``Run`` and
-every read of the outcome a ``Look`` of the Workspace, labelled ``critic:<model>``; its turns are
-traced and booked in the cost ledger like any turn.
+The critique keeps what it read (``_read``: the data version, the table the recipe gives, the
+outcomes, the event, the seal and the timing answers) and is stale once one of those changed, not
+for a new revision that leaves them as they were. The verification starts it (``begin``); only a
+person asks for it otherwise. With no critic model, or the assistant's own, the critique is recorded
+as "not independently critiqued" (a limitation) and the verification may be done without it. Every
+run of the critic is a ``Run`` and every read of the outcome a ``Look`` of the Workspace, labelled
+``critic:<model>``; its turns are traced and booked in the cost ledger like any turn.
 
 ``app.state.workspace_replay`` (tests) replaces the replay: a callable taking the run (its
 command, tables, statuses and output) and returning the output the replay disclosed, or None."""
@@ -36,23 +38,18 @@ import hashlib
 import inspect
 import io
 import json
-import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
-from agents.sandbox import Manifest
-from agents.sandbox.entries import File
-from agents.sandbox.errors import ExecTransportError
 from logos_agent import (
-    CellDisclosure,
-    OpenDisclosure,
     Refused,
     Result,
     Role,
     Runtime,
     ToolSpec,
+    Withheld,
     tool,
 )
 from logos_agent.events import NOT_INDEPENDENT
@@ -67,37 +64,66 @@ from logos_data.objects import (
     Finding,
     Limitation,
     Look,
+    Seal,
     Verification,
     digest,
 )
-from logos_data.review import ReviewFinding, Severity, split_review_work
+from logos_data.review import (
+    AGAIN,
+    ASKED,
+    ENDED,
+    NOTING,
+    PERSON,
+    SAID,
+    SETTLED,
+    Point,
+    answerable,
+    as_it_stands,
+    failures,
+    standing,
+)
 from logos_data.review import open_blockers as unmet_findings
+from logos_data.statements import before_outcome, timing
 from logos_dataset.cleaning import CleaningError
+from logos_dataset.handoff import ENDS_AT_DATA
 from logos_dataset.numbers import unknown
+from logos_dataset.phases import PLAN
 from logos_dataset.seal import SealGate
 from logos_dataset.steps import StepRefused
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from management.core.errors import APIError
-from management.workspace import answer_check, exposure, objects
+from management.datasets.personal_columns import NOT_SENT_AGAIN, Personal
+from management.workspace import answer_check, exposure, objects, runs, settled, statements
+from management.workspace import review as reviews
 from management.workspace import sandbox as shared_sandbox
 from management.workspace.configuration import critic_of
 from management.workspace.data import sandbox as data_sandbox_module
-from management.workspace.data import service
+from management.workspace.data import service, told
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
+from management.workspace.data.lifecycle import (
+    core_items,
+    latest_revision,
+    opening,
+    outcomes_of,
+    recipe_id,
+    recipe_of,
+    revision_at,
+    seal_suggestion,
+)
 from management.workspace.data.store import WorkspaceRecord, data_id
 from management.workspace.data.tools import data_toolkit
 from management.workspace.model_errors import ended
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.notebook import CODE_SECONDS
 from management.workspace.record import (
     Actor,
     core_id,
     study_reads,
     study_writes,
 )
-from management.workspace.run_scope import data_floor, expected_data_floor, requested_run
+from management.workspace.run_scope import data_floor
 from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
@@ -105,174 +131,144 @@ from management.workspace.turns import (
     budget_of,
 )
 
-logger = logging.getLogger("management.workspace.data")
-
 BLIND = "critic.blind_analysis"
 CRITIQUE = "critic.critique"
+#: how a critique that ended in an error was recorded before it was a critique like any other
+OLD_FAILED = "critique.failed"
 CRITIC_ACTOR = "agent:critic"
-KINDS = ("missed", "step", "conclusion")
-OPEN, UNREPRODUCED, REJECTED = "open", "unreproduced", "rejected"
-#: the integrity rules a difference about the data may name; only one that does can stop a handoff
-IntegrityRule = Literal["provenance", "no_peeking", "forbidden_column", "full_denominator"]
-SIDES = {"critic": "critic", "assistant": "assistant"}
+OPEN, REJECTED = "open", "rejected"
+#: the integrity rules a point about the data may name; only one that does can stop a handoff
+RULES = {
+    "provenance": "a value or change nobody can trace",
+    "no_peeking": "the outcome chose the cleaning, or the sealed rows were read",
+    "forbidden_column": "a column known only after the outcome is offered as a predictor",
+    "full_denominator": "rows left out and not said",
+}
 
 BLIND_INSTRUCTIONS = (
     "You are an independent analyst of a research dataset, on another model than the assistant "
     "who prepared it; you have not seen its work and you will not until your analysis is locked. "
-    "From the brief and your tools only, find the problems of this data and the treatment you "
-    "think reasonable. Read the source documents first (critic_documents, "
-    "critic_read_document): what they define is no open question. Investigate with code in "
-    "your sandbox. Note each problem with "
+    "From the brief, what is given with it and your tools only, find the problems of this data and "
+    "the treatment you think reasonable. The rows sealed for the confirmation show no outcome on "
+    "purpose: they are not missing. The columns, the library's findings and the source "
+    "documents are given: do not look for them again. Read the documents first (the rest of a "
+    "long one with critic_read_document): what they define is no open question. "
+    "Investigate with code in your sandbox. Note each problem with "
     "critic_note, citing your run ids or the library's finding ids as evidence; write only "
-    "numbers they give. You change no data and decide nothing. Write concise English: a finding "
-    "title is 3-8 words, its explanation and recommendation 1-2 sentences each, and each "
-    "limitation 1-2 sentences. Preserve all evidence, uncertainty and rationale."
+    "numbers they give. You change no data and decide nothing."
 )
 COMPARE_INSTRUCTIONS = (
-    "You are the independent critic of a research dataset. Your blind analysis is locked; now "
-    "read the assistant's work (critic_assistant_work) and compare. Record each difference with "
-    "critic_disagree: a problem the assistant missed, a step you disagree with, or a conclusion "
-    "that changes with the treatment, citing your run or finding ids and the assistant's step, "
-    "finding or run ids (a problem it missed needs none of its ids). A difference without the "
-    "evidence it needs is rejected; every cited run is replayed. Before you call a code, a unit "
-    "or a column's meaning an open question, read the source documents (critic_documents, "
-    "critic_read_document). Documents seldom list the errors of their file: their silence speaks "
+    "You are the independent critic of a research dataset. Your blind analysis is locked; the "
+    "assistant's work is given with it: compare. A point is a problem the "
+    "assistant missed, a step you disagree with, or a conclusion that changes with the treatment. "
+    f"{NOTING} As evidence cite your own run ids or the library's finding ids, and the assistant's "
+    "step, finding or run ids the point disputes: one without evidence of your own is rejected, "
+    "and every cited run is replayed. Name a rule only when it is broken and the purpose of this "
+    f"data cannot be met with it: {'; '.join(f'{k} ({v})' for k, v in RULES.items())}. Only such "
+    "a point can stop the handoff: say in clear_when what must be changed or shown to clear it, "
+    "naming the tool that does it (a meaning nobody measured: data_describe_columns quoting a "
+    "document or the researcher's own message). The rows sealed for the confirmation show no "
+    "outcome on purpose: that breaks none. Before you call a code, a unit "
+    "or a column's meaning an open question, read the source documents given. "
+    "Documents seldom list the errors of their file: their silence speaks "
     "neither for nor against a correction that rests on a measurement. Make the measurement again "
     "and disagree when yours comes out otherwise; that no document confirms it is a limitation, "
-    "not a disagreement. You may propose a step (data_propose_step); the researcher reviews "
-    "it. The data stage prepares and documents the data; how it is split, which models and "
+    "not a disagreement. You may propose steps (data_propose); none is applied by you."
+    " The data stage prepares and documents the data; how it is split, which models and "
     "metrics are used and how they are tuned are decided by the design stage after it, so a "
-    "difference about those blocks no purpose here: leave blocking_purposes empty and say it "
-    "for the design stage. Do not assume you are right. Write each critique in up to 2 English "
-    "sentences and each limitation in 1-2 sentences. These are wording guides: retain all "
-    "evidence, dissent, alternatives, rationale and uncertainty."
+    "difference about those blocks no purpose here: say it for the design stage. Do not "
+    "assume you are right."
 )
 
 
 # ---- the state of the critique ------------------------------------------------------------------
 
 
-@dataclass
-class Critics:
-    """The critiques running in this process, by Workspace."""
+def start(
+    app_state, workspace_id: UUID, user_id: UUID, *, after: Awaitable[Any] | None = None,
+    asked: bool = False,
+) -> bool:  # fmt: skip
+    """Run the critique in the background (``review.Background``); False when one is running.
+    ``after``: the person's verification it follows, and it then runs unless a current one
+    stands. ``asked``: the person asked for this very one (``review.run``, ``retry``)."""
 
-    tasks: dict[tuple[UUID, str, int], asyncio.Task] = field(default_factory=dict)
-    #: the last critique of a Workspace that ended in an error, with its kind, until a new one
-    #: starts: its state reads ``failed`` and a verification starts it again
-    failed: dict[tuple[UUID, str, int], str] = field(default_factory=dict)
-    #: how many critiques of a Workspace failed one after another
-    failures: dict[tuple[UUID, str, int], int] = field(default_factory=dict)
-
-    async def key_in(self, db, workspace_id: UUID) -> tuple[UUID, str, int]:
-        from management.workspace.runs import open_run
-
-        run = await open_run(db, workspace_id)
-        return workspace_id, "" if run is None else run.id, await data_floor(db, workspace_id)
-
-    async def key(self, app_state, workspace_id: UUID) -> tuple[UUID, str, int]:
-        async with study_reads(app_state, workspace_id) as db:
-            return await self.key_in(db, workspace_id)
-
-    async def task_for(self, app_state, workspace_id: UUID) -> asyncio.Task | None:
-        return self.tasks.get(await self.key(app_state, workspace_id))
-
-    async def start(
-        self,
-        app_state,
-        workspace_id: UUID,
-        user_id: UUID,
-        *,
-        after: Awaitable[Any] | None = None,
-        only_if_needed: bool = False,
-        once_decided: bool = False,
-    ) -> bool:
-        """Start the critique in the background (after ``after``, a job it must follow); False
-        when one is already running. ``only_if_needed``: skip it when a current one exists.
-        ``once_decided``: skip it while a step still waits for a decision, which would make the
-        whole critique run again; the last decision, or Verify, starts it."""
-        scope = await self.key(app_state, workspace_id)
-        if scope in self.tasks:
-            return False
-        self.failed.pop(scope, None)
-
-        async def review_when_ready() -> None:
-            from management.workspace import final_review
-
-            run_token = requested_run.set((workspace_id, scope[1]))
-            floor_token = expected_data_floor.set((workspace_id, scope[2]))
-            try:
-                await perform(final_review)
-            finally:
-                expected_data_floor.reset(floor_token)
-                requested_run.reset(run_token)
-
-        async def perform(final_review) -> None:
-            if after is not None:
-                await asyncio.gather(after, return_exceptions=True)
-            if await self.key(app_state, workspace_id) != scope:
+    async def when_due() -> None:
+        if after is not None:
+            await asyncio.gather(after, return_exceptions=True)
+            if await _is_current(app_state, workspace_id):
                 return
-            if once_decided and await jobs_of(app_state).run(
-                app_state, workspace_id, _undecided, Actor("agent", user_id, CRITIC_ACTOR),
-                expected_floor=scope[2],
-            ):
-                return
-            if only_if_needed:
-                async with study_reads(app_state, workspace_id) as db:
-                    if not await final_review.rounds_available(app_state, db, workspace_id):
-                        return
-                    workspace = await db.get(Workspace, workspace_id)
-                    found = await latest(db, workspace)
-                # a newer revision marks the critique stale: one still done or not independent
-                # is of the current revision, and stands while its data version is the current one
-                if found is not None and found["state"] in ("done", "not_independent"):
-                    version = await jobs_of(app_state).run(
-                        app_state, workspace_id, _version_id, Actor("agent", user_id, CRITIC_ACTOR),
-                        expected_floor=scope[2],
-                    )
-                    if found["dataset_version"] == version:
-                        return
-            await critique(app_state, workspace_id, user_id)
+        by = "person" if asked or after is not None else "code"
+        await critique(app_state, workspace_id, user_id, by=by, asked=asked)
 
-        task = asyncio.create_task(review_when_ready())
-        self.tasks[scope] = task
-        # the data jobs' settle waits for it too, so a test or a shutdown sees it end
-        jobs = jobs_of(app_state)
-        key = f"critique:{workspace_id}:{scope[1]}:{scope[2]}"
-        jobs.tasks[key] = task
-
-        def done(t: asyncio.Task) -> None:
-            if self.tasks.get(scope) is t:
-                self.tasks.pop(scope, None)
-            jobs.tasks.pop(key, None)
-            if t.cancelled():
-                return
-            error = t.exception()
-            if error is None:
-                self.failures.pop(scope, None)
-                return
-            if isinstance(error, APIError) and error.code in ("RUN_MISMATCH", "DATA_RUN_CHANGED"):
-                return
-            self.failed[scope] = type(error).__name__
-            self.failures[scope] = self.failures.get(scope, 0) + 1
-            logger.warning("critique failed: %s", type(error).__name__)
-
-        task.add_done_callback(done)
-        return True
-
-    async def settle(self) -> None:
-        while self.tasks:
-            await asyncio.gather(*list(self.tasks.values()), return_exceptions=True)
+    return reviews.background_of(app_state).start(workspace_id, when_due)
 
 
-def critics_of(app_state) -> Critics:
-    critics = getattr(app_state, "workspace_critics", None)
-    if critics is None:
-        critics = app_state.workspace_critics = Critics()
-    return critics
+#: why a verification starts no critique, as the assistant reads it
+LATER = "none starts here: this study is reviewed at its plan and at its conclusion"
+UNDECIDED = "steps still wait for a decision: decide them, then verify again to start it"
+IN_TREAT = "the recipe is still being decided in Treat: verify again once you leave it"
+CURRENT = "it already read this table"
+GIVEN_UP = (
+    "it was started twice on this table and never completed: the version goes on with that as a "
+    "limitation, until the table changes or the researcher asks for the review again"
+)
 
 
-def _undecided(record: WorkspaceRecord) -> bool:
-    return any(s.state == "proposed" for s in service.cleaning(record).steps())
+async def ends_here(db, workspace: Workspace) -> bool:
+    """Whether the study ends at Data, as the person said when they opened it: its one review is
+    then this one. Elsewhere none starts by itself."""
+    revision = await latest_revision(db, workspace)
+    return revision is not None and revision.purpose == ENDS_AT_DATA
+
+
+async def current(db, workspace: Workspace) -> bool:
+    """Whether the review already reads this table: another round would read the same."""
+    found = await latest(db, workspace)
+    return found is not None and found["state"] in ENDED
+
+
+async def _is_current(app_state, workspace_id: UUID) -> bool:
+    async with study_reads(app_state, workspace_id) as db:
+        return await current(db, await db.get(Workspace, workspace_id))
+
+
+async def another(app_state, workspace: Workspace, user_id: UUID, by: runs.Starter):
+    """A review somebody asked for in the conversation (``kinds.ReviewOf``)."""
+    return await critique(app_state, workspace.id, user_id, by=by, asked=True)
+
+
+async def waits_for(app_state, workspace_id: UUID, user_id: UUID) -> str | None:
+    """Why the assistant's verification starts no critique, None when it is due: the critique
+    reads a recipe with nothing left to decide. In Verify what is left undecided is handed on so."""
+    async with study_reads(app_state, workspace_id) as db:
+        if not await ends_here(db, await db.get(Workspace, workspace_id)):
+            return LATER
+    if await _is_current(app_state, workspace_id):
+        return CURRENT
+
+    def undecided(record: WorkspaceRecord) -> str | None:
+        phase = PLAN.current(record)
+        if phase == "treat":
+            return IN_TREAT
+        steps = service.cleaning(record).steps() if phase == "explore" else []
+        return UNDECIDED if any(s.state == "proposed" for s in steps) else None
+
+    actor = Actor("agent", user_id, CRITIC_ACTOR)
+    if why := await jobs_of(app_state).run(app_state, workspace_id, undecided, actor):
+        return why
+    async with study_reads(app_state, workspace_id) as db:
+        read = await _read(db, await db.get(Workspace, workspace_id))
+        return GIVEN_UP if await reviews.given_up(db, workspace_id, digest(read)) else None
+
+
+async def begin(app_state, workspace_id: UUID, user_id: UUID) -> str | None:
+    """Start the critique after a verification when it is due; else why it does not start."""
+    if reviews.background_of(app_state).running(workspace_id):
+        return None
+    why = await waits_for(app_state, workspace_id, user_id)
+    if why is None:
+        start(app_state, workspace_id, user_id)
+    return why
 
 
 def _version_id(record: WorkspaceRecord) -> str | None:
@@ -280,146 +276,271 @@ def _version_id(record: WorkspaceRecord) -> str | None:
     return versions[-1].id if versions else None
 
 
+async def _read(db, workspace: Workspace) -> dict[str, Any]:
+    """What a critique rests on, as the record holds it now: the data version, the table the
+    recipe gives (the recipe itself where the table could not be made), the outcomes, the event, the
+    seal and when each column is known."""
+    items = await core_items(db, workspace.id, ("datasetversion", "constraint", "seal"))
+    moments = timing(await statements.known(db, workspace.project_id))
+    revision = await latest_revision(db, workspace)
+    versions = [x for x in items if isinstance(x, DatasetVersion)]
+    seals = [x for x in items if isinstance(x, Seal)]
+    known: dict[str, Any] = {
+        "version": versions[-1].id if versions else None,
+        "seal": seals[-1].id if seals else None,
+        "timing": {c: s.value for c, s in moments.items() if s.value},
+        "event": next(
+            (x.value for x in reversed(items)
+             if isinstance(x, Constraint) and x.kind == "positive_class"), None),
+    }  # fmt: skip
+    if revision is None:
+        return known
+    return {
+        **known,
+        "revision": revision.number,
+        "table": revision.output_sha256 or digest(recipe_of(revision.steps)),
+        "outcomes": outcomes_of(items, revision.opened_from_version_id, revision.outcome),
+    }
+
+
+#: the parts of ``_read`` that make another table of it, in words
+PARTS = {
+    "version": "the data version", "table": "the table the recipe gives",
+    "outcomes": "the outcomes", "seal": "the sealed rows", "event": "the event",
+}  # fmt: skip
+
+
+def _changed(read: dict[str, Any], now: dict[str, Any]) -> list[str]:
+    """What the critique read that is another now. A column whose timing was open when it
+    read is an answer to it, not a change; so is a revision that gives the same table."""
+    return [
+        # a critique from before the event was kept in what it read does not say which it was
+        *(said for k, said in PARTS.items()
+          if read.get(k) != now.get(k) and (k != "event" or k in read)),
+        # an older critique kept whether it was before the outcome
+        *(f"when {c} is known" for c, known in read["timing"].items()
+          if (before_outcome(now["timing"].get(c)) if isinstance(known, bool)
+              else now["timing"].get(c)) != known),
+    ]  # fmt: skip
+
+
 async def _rows(db, workspace_id: UUID, kind: str) -> list[StudyRecord]:
     return list(
         await db.scalars(
             select(StudyRecord)
-            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == kind,
-                   StudyRecord.seq > await data_floor(db, workspace_id))
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == kind)
             .order_by(StudyRecord.seq.asc())
         )
     )
 
 
 async def latest(db, workspace: Workspace) -> dict[str, Any] | None:
-    """The latest critique of the Workspace: its object, version, data, and its state ("done",
-    "not_independent", "stale" once a newer revision marked it so), with the limitations it puts
-    on the label (each reproduced difference not yet decided; "not independently critiqued")."""
-    rows = [r for r in await _rows(db, workspace.id, CRITIQUE) if r.kind.startswith("object.")]
-    created = [r for r in rows if r.kind != "object.stale" and r.status in objects.OFFICIAL]
-    if not created:
+    """The latest critique of the Workspace that ended: its object, version, data, how the review
+    stands (``logos_data.review.standing``; ``_changed``: what it read is another now), the points
+    of all its readings (``_whole_review``), and the limitations of the label: each reproduced
+    difference not yet decided, no critic of its own, and the attempts that failed since."""
+    rows = list(await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == workspace.id,
+               or_(StudyRecord.object_kind == CRITIQUE, StudyRecord.kind == OLD_FAILED))
+        .order_by(StudyRecord.seq.asc())
+    ))  # fmt: skip
+    held: dict[str, StudyRecord] = {}  # each critique that ended, at its newest version
+    ends, why = [], ""
+    for r in rows:
+        if r.kind == OLD_FAILED:
+            ends.append("failed")
+            why = r.payload["error"]
+        elif r.kind.startswith("object.") and r.kind != "object.stale":
+            if r.status not in objects.OFFICIAL:
+                continue
+            data = r.payload["data"]
+            if data["state"] not in ENDED:
+                ends.append(data["state"])
+                why = data.get("reason") or "its run was cut short"
+                continue
+            if r.object_id not in held:  # an answer to a point is no review
+                ends.append(data["state"])
+            held[r.object_id] = r
+    row = next(reversed(held.values()), None)
+    read = None if row is None else row.payload["data"].get("read")
+    if read is not None:
+        changed = bool(_changed(read, await _read(db, workspace)))
+    else:  # an older critique does not say what it read
+        changed = row is not None and any(
+            r.kind == "object.stale" and r.object_id == row.object_id for r in rows
+        )
+    state = standing(ends, changed)
+    if state is None:
         return None
-    row = created[-1]  # the newest critique, at its newest version
-    data = row.payload["data"]
-    stale = any(r.kind == "object.stale" and r.object_id == row.object_id for r in rows)
-    state = "stale" if stale else data["state"]
+    data = {"state": state}
+    if row is not None:
+        revision = await latest_revision(db, workspace)
+        data = _whole_review(
+            {k: r.payload["data"] for k, r in held.items()}, revision.purpose if revision else None
+        )
+    limits = [] if row is None else limitations(data)
+    if failures(ends) and state not in ENDED:
+        said = f"the independent review did not finish ({why})"
+        if state == "unavailable":
+            said = f"No independent review of this version: {said} each time it was started"
+        limits.insert(0, said)
     return {
-        "object_id": row.object_id,
-        "version": row.version,
+        "object_id": None if row is None else row.object_id,
+        "version": None if row is None else row.version,
         "state": state,
         "dataset_version": data.get("dataset_version"),
-        "limitations": limitations(data),
+        "limitations": limits,
         "critique": data,
+        "points": [p.row() for p in points(data)],
     }
 
 
-def _carried(item: dict[str, Any]) -> str:
-    """What a confirmed difference takes beyond this stage (the sealed part, a later stage's plan,
-    a fact or choice only the person holds): it travels as a limitation. Empty: none recorded."""
-    resolved = item.get("resolved") or {}
-    return str(resolved.get("needs") or "").strip() if resolved.get("choice") == "critic" else ""
+def _whole_review(readings: dict[str, dict[str, Any]], purpose: str | None) -> dict[str, Any]:
+    """The review the critiques in ``readings`` (by id, oldest first) make: the last one, with the
+    differences of each it went on from (``goes_on``), numbered over all of them, and ``rounds``:
+    what each said of those before, and the answers given until the next."""
+    chain: list[dict[str, Any]] = []
+    at = next(reversed(readings))
+    while at in readings:
+        chain.insert(0, _of_an_old_one(readings[at], purpose))
+        at = readings[at].get("goes_on")
+    answers = {n: a for r in chain for n, a in r.get("answers", {}).items()}
+    items = [d for r in chain for d in r.get("disagreements", [])]
+    return {
+        **chain[-1],
+        "disagreements": [{**d, "answer": answers.get(str(n))} for n, d in enumerate(items)],
+        "rounds": [{k: r.get(k, {}) for k in ("checks", "answers")} for r in chain],
+    }
+
+
+def _of_an_old_one(data: dict[str, Any], purpose: str | None) -> dict[str, Any]:
+    """A critique recorded before its points had the one shape of ``logos_data.review``, in it. A
+    rule counted for the purposes the critic named; a point confirmed with nothing said of what
+    its repair takes was still to repair."""
+    items = data.get("disagreements", [])
+    if all("important" in d for d in items):
+        return data
+    said = {"assistant": "disagree", "neither": "disagree", "critic": "limit", "fixed": "fixed"}
+
+    def answer(old: dict[str, Any] | None) -> dict[str, Any] | None:
+        if old is None or (old["choice"] == "critic" and not (old.get("needs") or "").strip()):
+            return None
+        return {**old, "answer": said[old["choice"]], "reason": old.get("needs") or old["reason"]}
+
+    return {**data, "disagreements": [
+        {**d, "evidence": [*d["critic_evidence"], *d.get("assistant_evidence", [])],
+         "important": d.get("severity") == "high",
+         "rule": d.get("rule") if purpose in d.get("blocking_purposes", []) else None}
+        for d in items
+    ], "answers": {str(n): a for n, d in enumerate(items) if (a := answer(d.get("resolved")))}
+        | data.get("answers", {})}  # fmt: skip
+
+
+def points(data: dict[str, Any]) -> list[Point]:
+    """The points of the critique ``data`` whose evidence held, each by its number for good. A rule
+    counts only when the critic's own runs gave their output again."""
+    found = []
+    for index, item in enumerate(data.get("disagreements", [])):
+        if item["status"] != OPEN:
+            continue
+        found.append(Point(id=index, **_said(item)))
+
+    def given(a: dict[str, Any]) -> dict[str, Any]:
+        by_agent = str(a.get("by", "agent")).startswith("agent")
+        return {"answer": a["answer"], "reason": a["reason"],
+                "by": "the assistant" if by_agent else PERSON}  # fmt: skip
+
+    return as_it_stands(found, (
+        (r["checks"], [(int(n), given(a)) for n, a in r["answers"].items()])
+        for r in data.get("rounds", [])
+    ))  # fmt: skip
+
+
+def _said(item: dict[str, Any]) -> dict[str, Any]:
+    """What the critic says of a point, as code judged it."""
+    said = {k: item.get(k) or "" for k in SAID}
+    return {
+        **said, "important": bool(item["important"]), "evidence": item["evidence"],
+        "rule": None if "critic" in item.get("unreproduced", []) else item.get("rule"),
+    }  # fmt: skip
 
 
 def limitations(data: dict[str, Any]) -> list[str]:
-    if data["state"] == "not_independent":
-        return [NOT_INDEPENDENT]
-    open_items = [
-        f"An independent review sees it another way: {d['text']} (not settled)"
-        + (
-            f" [numbers not in the evidence: {', '.join(d['unsourced_numbers'])}]"
-            if d.get("unsourced_numbers")
-            else ""
-        )
-        for d in data.get("disagreements", [])
-        if d["status"] == OPEN and not d.get("resolved")
-    ]
-    carried = [
-        f"An independent review found, and it was confirmed: {d['text'].rstrip('. ')}. "
-        f"What it still needs: {_carried(d).rstrip('. ')}."
-        for d in data.get("disagreements", [])
-        if d["status"] == OPEN and _carried(d)
-    ]
-    return open_items + carried
+    items = data.get("disagreements", [])
+    return [NOT_INDEPENDENT] * (data["state"] == "not_independent") + [
+        f"An independent review sees it another way: {p.text} ({p.stands})"
+        + (f" [numbers not in the evidence: {', '.join(unsourced)}]"
+           if (unsourced := items[p.id].get("unsourced_numbers")) else "")
+        + (f" [{items[p.id]['reason']}]"
+           if items[p.id].get("unreproduced") or items[p.id].get("lost") else "")
+        for p in points(data)
+        if p.travels
+    ]  # fmt: skip
 
 
-def open_blockers(
-    review: dict[str, Any] | None,
-    purpose: str,
-    *,
-    include_stale: bool = False,
-) -> list[dict[str, Any]]:
-    if not review:
-        return []
-    report = review.get("critique") or {}
-    if report.get("state") != "done" or (not include_stale and review["state"] != "done"):
-        return []
-    return unmet_findings(
-        ReviewFinding(
-            index=index,
-            severity=item.get("severity", "medium"),
-            purpose=purpose,
-            text=item["text"],
-            evidence=item["critic_evidence"],
-            clear_when=item.get("clear_when", ""),
-            # only what breaks an integrity rule stops a handoff; any other point is rechecked and
-            # travels as a limitation: that a run gives its number again does not make the
-            # objection right (runs 4126 and 3332: a right repair was held up by one)
-            blocking=bool(item.get("rule"))
-            and purpose in item.get("blocking_purposes", [])
-            and bool(item.get("clear_when")),
-            # a confirmed one that takes what this stage does not have travels as a limitation
-            resolved=(item.get("resolved") or {}).get("choice") in {"assistant", "neither", "fixed"}
-            or bool(_carried(item)),
-            rechecked=bool(item.get("resolved")),
-        )
-        for index, item in enumerate(report.get("disagreements", []))
-        if item["status"] == OPEN
-    )
+def open_blockers(review: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """A point that stops the handoff does until its reviewer closes it or it is answered, however
+    the last reading ended and whatever changed since."""
+    return unmet_findings(points((review or {}).get("critique") or {}))
 
 
-def publication_review(review: dict | None, purpose: str) -> dict[str, Any]:
-    """A completed critique can still require evidence before a handoff."""
-    from management.workspace import final_review
+def publication_review(review: dict[str, Any] | None) -> dict[str, Any]:
+    """What the review still asks before the version is handed off, for the screen."""
+    waiting = open_blockers(review)
+    code = "REVIEW_RUNNING" if (review or {}).get("state") == "running" else (
+        "REVIEW_RECHECK_REQUIRED" if waiting else None
+    )  # fmt: skip
+    return {"code": code, "pending_rechecks": len(waiting), "open_blockers": 0,
+            "requires_restatement": False}  # fmt: skip
 
-    report = (review or {}).get("critique") or {}
-    work = split_review_work(open_blockers(review, purpose, include_stale=True))
-    if (review or {}).get("state") == "running":
-        code = "REVIEW_RUNNING"
-    elif report.get("state") not in final_review.REVIEWED:
-        code = "REVIEW_REQUIRED"
-    elif work["pending_rechecks"]:
-        code = "REVIEW_RECHECK_REQUIRED"
-    elif work["open_blockers"]:
-        code = "REVIEW_BLOCKED"
-    else:
-        code = None
+
+#: how the assistant of a data Workspace weighs the review
+READ_FINDINGS = (
+    f"{ASKED} Those of not_supported came without evidence that "
+    "holds: nothing to recheck, and no reason to change the work. That no document confirms a "
+    "correction is a limitation, not a proof against it. Undo or replace an approved step only on "
+    "a new measurement or a fact that goes against it, and say which; otherwise it stands and the "
+    "doubt travels as a limitation."
+)
+
+
+async def report(db, workspace: Workspace) -> dict[str, Any] | None:
+    """The review as ``review.review_report`` reads it (``kinds.ReviewOf``)."""
+    found = await latest(db, workspace)
+    if found is None:
+        return None
+    items = found["critique"].get("disagreements", [])
     return {
-        "code": code,
-        "pending_rechecks": len(work["pending_rechecks"]),
-        "open_blockers": len(work["open_blockers"]),
-        "requires_restatement": False,
+        "review_id": found["object_id"],
+        "version": found["version"],
+        "state": found["state"],
+        "points": points(found["critique"]),
+        "detail": dict(enumerate(items)),
+        # said, never as work: a live agent undid a right repair on one of these
+        "not_supported": [
+            {"text": item["text"], "why": item.get("reason") or item["status"]}
+            for item in items
+            if item["status"] != OPEN
+        ],
+        "how_to_read": READ_FINDINGS,
     }
-
-
-async def current_review(app_state, db, workspace: Workspace) -> dict | None:
-    """Read the run's review without reacquiring the caller's workspace lock."""
-    critics = critics_of(app_state)
-    scope = await critics.key_in(db, workspace.id)
-    if scope in critics.tasks:
-        return {"state": "running", "dataset_version": None, "limitations": []}
-    if scope in critics.failed:
-        return {
-            "state": "failed" if critics.failures.get(scope, 1) < 2 else "unavailable",
-            "dataset_version": None,
-            "limitations": [f"the independent review did not finish ({critics.failed[scope]})"],
-        }
-    return await latest(db, workspace)
 
 
 async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
     """What ``progress`` needs: the state (``running`` while one runs) and the limitations."""
+    if reviews.background_of(app_state).running(workspace.id):
+        return {"state": "running", "dataset_version": None, "limitations": []}
     async with study_reads(app_state, workspace.id) as db:
-        return await current_review(app_state, db, workspace)
+        return await latest(db, workspace)
+
+
+async def still_asks(app_state, workspace: Workspace) -> list[str]:
+    """The points of the latest critique the assistant still owes an answer or a repair, a serious
+    one tied to no integrity rule included: work before the handoff, never a stop of it."""
+    async with study_reads(app_state, workspace.id) as db:
+        found = await latest(db, workspace)
+    return [f"{p.id}: {p.text}" for p in points(found["critique"] if found else {}) if p.asks]
 
 
 # ---- the critique -------------------------------------------------------------------------------
@@ -431,91 +552,67 @@ class _Work:
 
     notes: list[dict[str, Any]] = field(default_factory=list)
     differences: list[dict[str, Any]] = field(default_factory=list)
+    checks: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 async def _refs(app_state, workspace_id: UUID, version: str | None) -> list[dict[str, Any]]:
-    """The data version and the recipe's revision the critique rests on."""
+    """The data version and the recipe the critique rests on; its revision is in ``_read``."""
     refs = []
     async with study_reads(app_state, workspace_id) as db:
         if version is not None:
-            floor = await data_floor(db, workspace_id)
-            dataset_id = data_id(version, workspace_id, floor)
-            refs.append(objects.ref("data.datasetversion", dataset_id, 1))
-        workspace = await db.get(Workspace, workspace_id)
-        recipe = await recipe_id(db, workspace.id)
-        if recipe is not None:
-            number = await objects.latest_version(db, workspace.project_id, recipe)
-            refs.append(objects.ref("recipe", recipe, number))
-    return refs
+            held = data_id(version, workspace_id, await data_floor(db, workspace_id))
+            refs.append(objects.ref("data.datasetversion", held, 1))
+        recipe = await recipe_id(db, workspace_id)
+    return refs if recipe is None else [*refs, objects.ref("recipe", recipe, None)]
 
 
-async def _create(context: WorkspaceContext, kind: str, data, based_on) -> dict:
-    made = await context.create_object(object_kind=kind, data=data, based_on=based_on)
-    if kind == CRITIQUE:
-        await _stale_if_behind(context.app_state, context.workspace_id, based_on)
-    return made
+def _why(error: BaseException | None) -> str:
+    """The platform's own words of an error, else its kind: another message may quote data."""
+    return error.message if isinstance(error, APIError) else type(error).__name__
 
 
-async def _stale_if_behind(app_state, workspace_id: UUID, based_on) -> None:
-    """A critique resting on a revision or a data version replaced while it ran (by anyone but
-    the critic's own proposals) is marked stale at once, by the Study Record's own mechanism
-    (``object.stale``): nothing compares later."""
-    async with study_writes(app_state, workspace_id) as db:
-        workspace = await db.get(Workspace, workspace_id)
-        recipe = await recipe_id(db, workspace.id)
-        newest = await db.scalar(
-            select(StudyRecord.object_id)
-            .where(
-                StudyRecord.workspace_id == workspace.id,
-                StudyRecord.seq > await data_floor(db, workspace_id),
-                StudyRecord.object_kind == "data.datasetversion",
-            )
-            .order_by(StudyRecord.seq.desc())
-            .limit(1)
-        )
-        for b in based_on:
-            cause = None
-            if b.get("kind") == "recipe" and recipe is not None and b["id"] != recipe:
-                cause = objects.ref("recipe", recipe,
-                                    await objects.latest_version(db, workspace.project_id, recipe))
-            elif b.get("kind") == "recipe" and recipe is not None:
-                number = await objects.latest_version(db, workspace.project_id, recipe)
-                later = await db.scalars(
-                    select(StudyRecord).where(
-                        StudyRecord.workspace_id == workspace.id,
-                        StudyRecord.object_id == recipe,
-                        StudyRecord.kind == "object.committed",
-                        StudyRecord.version > b["version"],
-                    )
-                )
-                # the critic's own proposals make a newer revision: that is what it saw
-                if not all(_critic_row(r) for r in later):
-                    cause = objects.ref("recipe", recipe, number)
-            elif b.get("kind") == "data.datasetversion" and newest not in (None, b["id"]):
-                cause = objects.ref("data.datasetversion", newest, 1)
-            if cause is not None:
-                await objects._mark_stale(
-                    db, workspace.project_id, [(b["id"], b["version"])], cause
-                )
-
-
-async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
-    from management.workspace import final_review
-
-    if requested_run.get() is not None:
-        return await final_review.review(
-            app_state, workspace_id, user_id, lambda: _critique(app_state, workspace_id, user_id)
-        )
-    scope = await critics_of(app_state).key(app_state, workspace_id)
-    run_token = requested_run.set((workspace_id, scope[1]))
-    floor_token = expected_data_floor.set((workspace_id, scope[2]))
+async def critique(
+    app_state, workspace_id: UUID, user_id: UUID, *, by: runs.Starter, asked: bool = False
+) -> dict[str, Any]:
+    """Run the critique now; one that ends in an error, or that was given up, is one on the record
+    too."""
     try:
-        return await final_review.review(
-            app_state, workspace_id, user_id, lambda: _critique(app_state, workspace_id, user_id)
-        )
-    finally:
-        expected_data_floor.reset(floor_token)
-        requested_run.reset(run_token)
+        async with study_reads(app_state, workspace_id) as db:
+            read = await _read(db, await db.get(Workspace, workspace_id))
+        return await reviews.run(
+            app_state, workspace_id, user_id, lambda: _critique(app_state, workspace_id, user_id),
+            work=digest(read), retry=asked, by=by,
+        )  # fmt: skip
+    except Exception as error:
+        if (code := getattr(error, "code", None)) not in reviews.SKIPPED:
+            state = "unavailable" if code == "REVIEW_LIMIT" else "failed"
+            async with study_writes(app_state, workspace_id) as db:
+                await objects.create_object(
+                    db, await db.get(Workspace, workspace_id), object_kind=CRITIQUE,
+                    data={"state": state, "reason": _why(error)}, status="committed",
+                    actor_kind="platform", actor_user_id=user_id,
+                    summary="The independent review did not finish.",
+                )  # fmt: skip
+        raise
+
+
+async def _since(db, workspace: Workspace, before: dict[str, Any]) -> dict[str, Any]:
+    """What a second reading is told changed since the critique ``before``: which parts of what it
+    read, and the steps that came or went."""
+    read, now = before.get("read") or {}, await latest_revision(db, workspace)
+    then = await revision_at(db, workspace, read["revision"]) if "revision" in read else None
+
+    def steps(revision) -> list[dict[str, Any]]:
+        return [] if revision is None else [
+            {k: s.get(k) for k in ("id", "kind", "columns", "state")} for s in revision.steps
+        ]  # fmt: skip
+
+    old, new = steps(then), steps(now)
+    return {
+        "what": _changed(read, await _read(db, workspace)) if read else [],
+        "steps_now": [s for s in new if s not in old],
+        "steps_before": [s for s in old if s not in new],
+    }
 
 
 async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
@@ -523,9 +620,18 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
-        # what the data's own permission lets the assistant see, the critic sees too: with counts
-        # hidden from it alone, it objected to what it could not read
-        scope = await exposure.scope_of(db, workspace)
+        read = await _read(db, workspace)
+        found = await latest(db, workspace) or {}
+        before, goes_on = found.get("critique") or {}, found.get("object_id")
+        left = [p for p in points(before) if not p.closed]
+        again = {
+            **({"changed": await _since(db, workspace, before),
+                "standing": [p.row() for p in left]} if left else {}),
+            **({"settled": held} if (held := await settled.points(db, workspace)) else {}),
+        }  # fmt: skip
+    # what the data's own permission lets the assistant see, the critic sees too: with counts
+    # hidden from it alone, it objected to what it could not read
+    sees, note = await exposure.may_see(app_state, workspace, user_id)
     reviewer = await critic_of(app_state, workspace_id)
     critic, name, reason = reviewer.model, reviewer.name, reviewer.why
     context = WorkspaceContext(
@@ -536,7 +642,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         user_id=user_id,
         role=str(Role.CRITIC),
         model=name or "none",
-        scope=scope,
+        **sees,
     )
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
     version = await jobs_of(app_state).run(app_state, workspace_id, _version_id, actor)
@@ -548,31 +654,38 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
             "limitation": NOT_INDEPENDENT,
             "model": name,
             "dataset_version": version,
+            "read": read,
+            "goes_on": goes_on,
         }
-        await _create(context, CRITIQUE, data, based_on)
+        await context.create_object(object_kind=CRITIQUE, data=data, based_on=based_on)
         return data
 
+    async with study_reads(app_state, workspace_id) as db:
+        unread = (await exposure.personal_now(db, workspace)).unread
+    if unread:  # its tables would hold no such column: that is no review
+        raise APIError(502, "NAMES_UNREAD", note)
     since = await _last_seq(app_state, workspace_id)
     skills = await _platform_skills(app_state, workspace_id, actor)
     given = await brief(app_state, workspace_id, actor)
     work = _Work()
 
     # 1. the blind analysis: its own run, its own sandbox, only what the library and the
-    #    researcher made, and the blind guardrail on every result
+    #    researcher made, and the runtime's check of every result
     # no table after the recipe: it is the assistant's work
     blind_box = await data_sandbox_module.data_sandbox(context, clean=False)
-    reading = _reading_tools(context, actor)
+    held = await _given(context, actor)
+    reading = _read_tool(context, actor)
     runtime = _runtime(
         critic,
         context,
-        [*reading, _note_tool(context, actor, work, since), *_box_tools(blind_box, context)],
+        [reading, _note_tool(context, actor, work, since), *_box_tools(blind_box, context)],
         BLIND_INSTRUCTIONS,
         blind_box,
         blind=True,
         settings=reviewer.settings,
         skills=skills,
     )
-    blind_out = await runtime.run(brief_text(given))
+    blind_out = await runtime.run(f"{brief_text(given)}\n\n{held}")
     content = {
         "model": name,
         "dataset_version": version,
@@ -580,22 +693,29 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         "findings": work.notes,
         "text": blind_out.output,
     }
-    blind_ref = await _create(context, BLIND, {**content, "sha256": digest(content)}, based_on)
+    blind_ref = await context.create_object(
+        object_kind=BLIND, data={**content, "sha256": digest(content)}, based_on=based_on
+    )
 
     # 2. the comparison: a new run, which may now read the assistant's work
     box = await data_sandbox_module.data_sandbox(context)
-    propose = next(t for t in data_toolkit(context) if t.name == "data_propose_step")
+    propose = next(t for t in data_toolkit(context) if t.name == "data_propose")
     runtime = _runtime(
         critic,
         context,
         [
-            *reading,
-            _assistant_tool(context, actor),
-            _disagree_tool(context, actor, work),
+            reading,
+            *reviews.reviewer_tools(work.differences, work.checks, left, _accept(context, actor)),
             propose,
             *_box_tools(box, context),
         ],
-        COMPARE_INSTRUCTIONS,
+        " ".join(
+            [
+                COMPARE_INSTRUCTIONS,
+                *([AGAIN] if left else []),
+                *([SETTLED] if "settled" in again else []),
+            ]
+        ),
         box,
         blind=False,
         settings=reviewer.settings,
@@ -605,39 +725,133 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         {"blind_analysis": blind_ref["id"], "sha256": digest(content), "findings": work.notes},
         ensure_ascii=False,
     )
-    compared = await runtime.run(f"Your independent analysis is locked:\n{locked}")
+    theirs = await _assistant_work(context, actor)
+    compared = await runtime.run(
+        f"Your independent analysis is locked:\n{locked}\n\n{held}\n\n{theirs}"
+        + (f"\n\n{json.dumps(again, ensure_ascii=False)}" if again else "")
+    )
 
-    judged = await _judge(app_state, context, actor, work.differences)
+    said_again = {n: c["now"] for n, c in work.checks.items() if "now" in c}
+    judged = await _judge(app_state, context, actor, [*work.differences, *said_again.values()])
+    judged, again_judged = judged[: len(work.differences)], judged[len(work.differences) :]
+    for n, now in zip(said_again, again_judged, strict=True):
+        if now["status"] == OPEN:
+            work.checks[n]["now"] = _said(now)
+        else:  # without evidence of its own the point stands as it was
+            del work.checks[n]["now"]
     counts = await _counts(app_state, workspace_id, since)
     data = {
         "state": "done" if ended(blind_out)[0] == ended(compared)[0] == "done" else "failed",
+        **({"reason": why} if (why := blind_out.reason or compared.reason) else {}),
         "model": name,
         "dataset_version": version,
+        "read": read,
         "blind_analysis": blind_ref,
         "findings": work.notes,
+        # its own alone: the points of before are read from the critique it goes on from
         "disagreements": judged,
+        "checks": work.checks,
+        "goes_on": goes_on,
         "text": compared.output,
         **counts,
     }
-    await _create(context, CRITIQUE, data, [blind_ref, *based_on])
+    await context.create_object(object_kind=CRITIQUE, data=data, based_on=[blind_ref, *based_on])
+    await _pass_on(context, actor, judged)
     return data
+
+
+async def _pass_on(context, actor, judged) -> None:
+    """Tell the researcher each objection that holds up to a change they approved: they decide
+    whether it stays."""
+
+    def of_theirs(record: WorkspaceRecord) -> list[dict[str, Any]]:
+        approved = {core_id(s.id): s for s in service.cleaning(record).steps()
+                    if s.state == "approved" and s.approved_by == "researcher"}  # fmt: skip
+        return [
+            told.objection(
+                steps, d["text"],
+                data_id(core_id(steps[0].id), context.workspace_id, record.floor),
+            )
+            for d in judged if d["status"] == OPEN
+            if (steps := [approved[i] for i in dict.fromkeys(map(core_id, d["evidence"]))
+                          if i in approved])
+        ]  # fmt: skip
+
+    given = await _work_on(context, actor, of_theirs)
+    async with study_writes(context.app_state, context.workspace_id) as db:
+        shown = {x["key"] for x in (await told.held(db, context.workspace_id, None)).shown}
+        for card in given:
+            if card["key"] not in shown:
+                await told.show(db, context.workspace_id, card, context.user_id)
+
+
+#: what opens the assistant's work, as the comparison reads it
+ASSISTANT_WORK = (
+    "The assistant's work: its findings (added or rejected); its steps (their state, columns, "
+    "what they do and change, and the runs they rest on with what those gave; ``approved_by`` "
+    "researcher: they said yes to that change, which stands over what they answered before; "
+    "``claim`` is the assistant's own reason: weigh it against the measurement); the constraints "
+    "it hands on (a column not known before the outcome is forbidden); the limitations it "
+    "carries, an unknown unit among them; its runs, the looks at the outcome and the latest "
+    "label:"
+)
+#: how much of one document's text both runs are given; critic_read_document has the rest
+DOCUMENT_GIVEN = 12000
+
+
+async def _shown(context, specs: list[ToolSpec]) -> str:
+    """What each of ``specs`` reads, once, by code, under the disclosure of any result."""
+    parts = {}
+    for spec in specs:
+        try:
+            found = await spec.fn()
+            parts |= context.disclosure.check(found.data, allowed=frozenset(found.words))
+        except (Refused, Withheld) as error:
+            parts[spec.name] = f"not given: {error}"
+    return json.dumps(parts, ensure_ascii=False)
+
+
+def _with_rest(got: dict[str, Any]) -> str:
+    """A passage of a document, and where the rest of it starts."""
+    more = got["total"] - got["end"]
+    rest = f"\n[{more} characters more: critic_read_document from {got['end']}]" if more > 0 else ""
+    return got["text"] + rest
+
+
+async def _given(context, actor) -> str:
+    """The columns, the library's findings and the documents, given to both runs: each asked for
+    them again."""
+    read = await _shown(context, _reading_tools(context, actor)[:-1])
+    docs = await _work_on(context, actor, lambda r: [
+        (d, service.read_document(r, d.sha256, 0, DOCUMENT_GIVEN)) for d in r.items(Document)
+    ])  # fmt: skip
+    texts = "".join(
+        f"\n\nDocument {d.name} (sha256 {d.sha256}):\n{_with_rest(got)}" for d, got in docs
+    )
+    return f"What the library read of the data:\n{read}{texts}"
+
+
+async def _assistant_work(context, actor) -> str:
+    return f"{ASSISTANT_WORK}\n{await _shown(context, [_assistant_tool(context, actor)])}"
 
 
 def _runtime(
     model, context, tools, instructions, box, *, blind: bool, settings, skills=None
 ) -> Runtime:
     """The critic's run. ``skills``: the platform's Skills only (``_platform_skills``)."""
-    if box.available:
+    boxed = box is not None and box.available
+    if boxed:
         box_of = data_sandbox_module
-        shown = box_of.OPEN_INSTRUCTIONS if context.scope == exposure.OPEN else box_of.INSTRUCTIONS
+        strict = context.scope == exposure.STRICT
+        shown = box_of.INSTRUCTIONS if strict else box_of.OPEN_INSTRUCTIONS
         instructions = f"{instructions}\n\n{shown}"
     return Runtime(
         model=model,
         tools=tools,
         instructions=instructions,
-        sandbox=box.sandbox() if box.available else None,
+        sandbox=box.sandbox() if boxed else None,
         record=StudyRecordPort(context),
-        disclosure=OpenDisclosure() if context.scope == exposure.OPEN else CellDisclosure(),
+        disclosure=context.disclosure,
         role=Role.CRITIC,
         blind=blind,
         skills=skills,
@@ -687,8 +901,7 @@ async def _counts(app_state, workspace_id: UUID, since: int) -> dict[str, Any]:
         rows = list(
             await db.scalars(
                 select(StudyRecord)
-                .where(StudyRecord.workspace_id == workspace_id,
-                       StudyRecord.seq > max(since, await data_floor(db, workspace_id)))
+                .where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq > since)
                 .order_by(StudyRecord.seq.asc())
             )
         )
@@ -696,7 +909,6 @@ async def _counts(app_state, workspace_id: UUID, since: int) -> dict[str, Any]:
             select(StudyRecord)
             .where(
                 StudyRecord.workspace_id == workspace_id,
-                StudyRecord.seq > await data_floor(db, workspace_id),
                 StudyRecord.seq <= since,
                 StudyRecord.object_kind == "recipe",
                 StudyRecord.kind == "object.committed",
@@ -741,7 +953,8 @@ def _library(record: WorkspaceRecord) -> list[Finding]:
 
 
 def _reading_tools(context, actor) -> list[ToolSpec]:
-    """What the library and the researcher made: the same in both runs."""
+    """What the library and the researcher made: given to the critique (``_given``), and the tools
+    of the check of an answer. The last reads one document whole."""
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the column profile")
     async def critic_columns() -> Result:
@@ -789,9 +1002,8 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             return {
                 data_id(f.id, context.workspace_id, record.floor): {
-                    "n": int(f.counts.get("n", 0) or 0),
-                    "label": f.check, "group": f.kind, "column": (f.columns or [""])[0],
-                }
+                    "n": int(f.counts.get("n", 0) or 0), "label": f.check,
+                    "group": f.kind, "column": (f.columns or [""])[0]}
                 for f in _library(record)
             }  # fmt: skip
 
@@ -818,16 +1030,27 @@ def _read_tool(context, actor) -> ToolSpec:
     before it is called an open question."""
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read a document")
-    async def critic_read_document(sha256: str) -> Result:
-        """The whole text of one source document, by its sha256 or its name."""
+    async def critic_read_document(sha256: str, start: int = 0) -> Result:
+        """The text of one source document from ``start`` on, by its sha256 or its name. A line
+        that holds a row of the data is withheld."""
         docs = await _work_on(context, actor, lambda r: list(r.items(Document)))
         doc = next((d for d in docs if sha256 in (d.sha256, d.name)), None)
         if doc is None:  # one character copied wrong, and the review went on without the source
             held = "; ".join(f"{d.name}: {d.sha256}" for d in docs)
             raise Refused(f"no document has this sha256 or name. The documents are: {held}")
-        return Result({"text": doc.text}, words=["text", doc.text])
+        got = await _work_on(
+            context, actor, lambda r: service.read_document(r, doc.sha256, start, 0)
+        )
+        text = _with_rest(got)
+        return Result({"text": text}, words=["text", text])
 
     return critic_read_document
+
+
+def _whole(ids: list[str], known: Iterable[str]) -> list[str]:
+    """Each id with the kind the reviewer left off (``5bb9...`` for ``run-5bb9...``)."""
+    kinds = {core_id(k).split("-", 1)[-1]: k for k in known}
+    return [i if "-" in i else kinds.get(core_id(i), i) for i in ids]
 
 
 def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, ...]):
@@ -837,7 +1060,6 @@ def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, .
     (by id or sha256) or a passage of one is what both sides read; a limitation or a constraint
     is the assistant's decision, as a step is."""
     work = service.cleaning(record)
-    findings = {f.id: f for f in work.findings()}
     steps = {s.id: s for s in work.steps()}
     sources = {
         key: x
@@ -847,7 +1069,7 @@ def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, .
     }
     decided = {x.id: x for x in [*record.items(Limitation), *record.items(Constraint)]}
     found = []
-    for given in ids:
+    for given in _whole(ids, [*_citable(record), *runs]):
         source = sources.get(core_id(given))
         if source is not None:
             found.append({"id": given, "kind": "document", "side": "source",
@@ -880,7 +1102,7 @@ def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, .
                 return None
             found.append({"id": row.object_id, "kind": "run", "side": side, "data": data})
             continue
-        finding = findings.get(core_id(given)) or _finding_of(work, core_id(given))
+        finding = _finding_of(work, core_id(given))
         if finding is None:
             return None
         side = "library" if finding.source == "library" else "assistant"
@@ -931,7 +1153,7 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
             own = [f"{k} ({str(v[1].get('command') or '')[:60]!r})"
                    for k, v in runs.items() if _critic_row(v[0])][-12:]  # fmt: skip
             raise Refused(
-                "cite your own run ids or the library's finding ids as evidence, not their order. "
+                "cite your own run ids or the library's finding ids as evidence. "
                 + (f"Your runs, the latest last: {'; '.join(own)}" if own else
                    "You have run nothing yet")
             )  # fmt: skip
@@ -950,7 +1172,7 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
 RUN_SHOWN = 3000
 
 
-def _measured(work, step, runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _measured(work, step, runs: dict[str, dict[str, Any]], personal: Personal) -> dict[str, Any]:
     """What a step does, what it changed and the measurements it rests on. Shown a bare "price:
     convert_units", five critics of five called a right repair unproven: the measurement that
     proved it was in a run none of them was pointed to."""
@@ -964,6 +1186,9 @@ def _measured(work, step, runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
         if run is None:
             evidence.append({"id": ref})
             continue
+        if not personal.may_go_again(run.get("columns")):
+            evidence.append({"id": ref, "gave": NOT_SENT_AGAIN})
+            continue
         text = json.dumps(run.get("output"), ensure_ascii=False, default=str)
         cut = len(text) - RUN_SHOWN
         evidence.append(
@@ -972,45 +1197,13 @@ def _measured(work, step, runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
     return {"does": step.params, "changed": effect, "rests_on": evidence, "claim": step.reason}
 
 
-def _role_constraints(cleaning, stored) -> dict[str, dict[str, Any]]:
-    """The constraints the column roles hand on (an identifier or a unit is a forbidden
-    predictor), as the handoff document does, which the record holds no object for. Without
-    them the critic sees an identifier as still usable. ``confirmed`` false when only an agent
-    proposed the role."""
-    from logos_dataset.dictionary import role_meanings
-    from logos_dataset.handoff import _from_roles
-
-    have = {(cell["label"], cell["column"]) for cell in stored}
-    meant = role_meanings(cleaning.record, cleaning.version.id)
-    out: dict[str, dict[str, Any]] = {}
-    for kind, columns, _value, _based_on in _from_roles(cleaning):
-        column = ", ".join(columns)
-        if (kind, column) in have:
-            continue
-        confirmed = all(meant[c].confirmed_by for c in columns if c in meant)
-        out[f"role:{kind}:{column}"] = {
-            "n": 1,
-            "label": kind,
-            "column": column,
-            "group": "from role" + ("" if confirmed else " (proposed by agent)"),
-        }
-    return out
-
-
 def _assistant_tool(context, actor) -> ToolSpec:
     @tool(
         reads_outcome=False, changes_data=False, decision=False, title="Read the assistant's work"
     )
     async def critic_assistant_work() -> Result:
-        """The assistant's work, after your analysis is locked: its findings (added or
-        rejected), its steps (with their state, every column they change, what they do and
-        change, and the runs they rest on with what those gave; ``approved_by`` researcher: they
-        said yes to that change, which stands over what they answered before; ``claim`` is the
-        assistant's own reason: weigh it against the measurement), the constraints it
-        hands on (a column not known before the outcome is forbidden, and so is one whose role is
-        identifier or unit: its group says "from role"), the limitations it
-        carries (an unknown unit among them), its runs, the looks at the outcome and the latest
-        verification label."""
+        """The assistant's work, given to the comparison (``ASSISTANT_WORK`` says how to read
+        it)."""
         runs = await _runs(context.app_state, context.workspace_id)
         given = {core_id(k): data for k, (_, data) in runs.items()}
         # a step's parameters and its runs' output hold values: whole only where the data are open
@@ -1018,10 +1211,11 @@ def _assistant_tool(context, actor) -> ToolSpec:
 
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             work = service.cleaning(record)
+            hidden = service.concealed(record)
             findings = {
-                data_id(f.id, context.workspace_id, record.floor): {"n": 1, "label": f.check,
-                                                        "group": f"{f.kind}: {f.status}",
-                                                        "column": ", ".join(f.columns)}
+                data_id(f.id, context.workspace_id, record.floor): {
+                    "n": 1, "label": f.check, "group": f"{f.kind}: {f.status}",
+                    "column": ", ".join(f.columns)}
                 # the assistant's own findings and the library's it classified or rejected
                 for f in work.findings()
                 if f.source != "library" or f.status != "unknown" or f.reason
@@ -1029,14 +1223,14 @@ def _assistant_tool(context, actor) -> ToolSpec:
             steps = {
                 s.id: {"n": 1, "label": s.kind, "group": s.state, "column": ", ".join(s.columns),
                        **({"approved_by": s.approved_by} if s.approved_by else {}),
-                       **(_measured(work, s, given) if shown_whole else {})}
+                       **(_measured(work, s, given, record.personal)
+                          if shown_whole and hidden.isdisjoint(s.columns) else {})}
                 for s in work.steps()
             }  # fmt: skip
             constraints = {
                 c.id: {"n": 1, "label": c.kind, "column": ", ".join(c.columns)}  # type: ignore[attr-defined]
                 for c in record.items(Constraint)
             }
-            constraints.update(_role_constraints(work, constraints.values()))
             limitations = {
                 x.id: {"n": 1, "label": x.kind, "column": ", ".join(x.columns)}  # type: ignore[attr-defined]
                 for x in record.items(Limitation)
@@ -1115,69 +1309,31 @@ def _citable(record: WorkspaceRecord) -> set[str]:
     }  # fmt: skip
 
 
-def _disagree_tool(context, actor, work: _Work) -> ToolSpec:
-    @tool(
-        reads_outcome=False,
-        changes_data=False,
-        decision=False,
-        words=["recorded"],
-        title="Record a point where the reviews differ",
-    )
-    async def critic_disagree(
-        kind: Literal["missed", "step", "conclusion"],
-        text: str,
-        critic_evidence: list[str],
-        assistant_evidence: list[str],
-        severity: Severity = "medium",
-        blocking_purposes: list[
-            Literal["explore", "predict_or_test", "describe", "prepare_for_others"]
-        ]
-        | None = None,
-        clear_when: str = "",
-        rule: IntegrityRule | None = None,
-    ) -> Result:
-        """Record a difference: a problem the assistant missed, a step you disagree with, or a
-        conclusion that changes with the treatment; cite your run or finding ids, and the
-        assistant's step, finding or run ids (none for a problem it missed). Rate the impact.
-        ``rule``: the integrity rule it breaks, or none: provenance (a value or change nobody can
-        trace), no_peeking (the outcome chose the cleaning, or the sealed rows were read),
-        forbidden_column (a column known only after the outcome is offered as a predictor),
-        full_denominator (rows left out and not said). Only a difference that names one can stop
-        the handoff; every other one is rechecked and travels as a limitation, so say it plainly.
-        The rows sealed for the confirmation show no outcome on purpose: that breaks none.
-        List only purposes that cannot be met with this issue present: the data's own, never the
-        split, models, metrics or tuning the design stage decides. For a blocker, specify
-        exactly what a researcher must change or demonstrate to clear it, naming the tool that
-        does it. A step is judged by measurement: name the measurement that would settle it, and
-        block on it only when one of yours goes against the step; that no document or owner
-        confirms it is a limitation, which blocks nothing. A meaning nobody measured is cleared
-        by data_propose_meaning quoting a document or the researcher's own message."""
+def _accept(context, actor) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]:
+    """A point the critic makes (``review.reviewer_tools``), its ids looked up in the record."""
+
+    async def accept(note: dict[str, Any]) -> dict[str, Any]:
         known = await _work_on(context, actor, _citable)
-        runs = {core_id(k) for k in await _runs(context.app_state, context.workspace_id)}
-        if wrong := [x for x in assistant_evidence if core_id(x) not in known and
-                     core_id(x) not in runs]:  # fmt: skip
+        known |= set(await _runs(context.app_state, context.workspace_id))
+        cited = _whole(note["evidence"], known)
+        held = set(map(core_id, known))
+        if wrong := [x for x in cited if core_id(x) not in held]:
             steps = await _work_on(
                 context, actor, lambda r: [s.id for s in service.cleaning(r).steps()]
             )
             raise Refused(
-                f"no object of the assistant's work has the id {', '.join(wrong)}: copy the ids "
-                f"critic_assistant_work gives. Its steps: {', '.join(steps) or 'none'}"
+                f"no object of this Workspace has the id {', '.join(wrong)}: copy the ids "
+                f"the work is given with. Its steps: {', '.join(steps) or 'none'}. A problem the "
+                "assistant missed needs none of its ids"
             )
-        if rule and not (clear_when.strip() and blocking_purposes):
+        if (rule := note["rule"]) and not (rule in RULES and note["clear_when"]):
             raise Refused(
-                f"a difference that breaks {rule} stops the handoff only with blocking_purposes "
-                "and clear_when: say both, or leave rule out and it travels as a limitation"
+                f"rule is one of {', '.join(RULES)}, with clear_when: say both, or leave rule out "
+                "and it travels as a limitation"
             )
-        work.differences.append(
-            {"kind": kind, "text": text, "critic_evidence": list(critic_evidence),
-             **({"rule": rule} if rule else {}),
-             "assistant_evidence": list(assistant_evidence), "severity": severity,
-             "blocking_purposes": list(blocking_purposes or []) if clear_when.strip() else [],
-             "clear_when": clear_when.strip()}
-        )  # fmt: skip
-        return Result({"recorded": {"n": len(work.differences)}})
+        return {**note, "evidence": cited}
 
-    return critic_disagree
+    return accept
 
 
 # ---- judging the differences --------------------------------------------------------------------
@@ -1194,39 +1350,27 @@ def _settled_steps(record: WorkspaceRecord) -> set[str]:
 
 
 async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]:
-    """Each difference with its status: ``rejected`` (no evidence of a side, though a problem
-    the assistant missed needs none of its, or an id that is no such object), ``unreproduced`` (a
-    side's runs did not give their output again) or ``open`` (both sides reproduced: the
-    researcher decides). A number the evidence does not give is flagged."""
+    """Each difference with its status: ``rejected`` (the critic cites no evidence of its own) or
+    ``open``: the researcher decides. ``unreproduced`` names the sides one of whose runs did not
+    give its output again. A number the evidence does not give is flagged."""
     runs = await _runs(app_state, context.workspace_id)
     traced = await _work_on(context, actor, _settled_steps)
     out = []
     for given in differences:
-        cited = set(map(core_id, given["assistant_evidence"]))
-        if given.get("rule") == "provenance" and traced & cited:
-            given = {k: v for k, v in given.items() if k != "rule"}
-        critic = await _work_on(
+        if given["rule"] == "provenance" and traced & set(map(core_id, given["evidence"])):
+            given = {**given, "rule": None}
+        each = await _work_on(
             context, actor,
-            lambda r, g=given: _evidence(r, runs, g["critic_evidence"], ("critic", "library")),
+            lambda r, g=given: {e: _evidence(r, runs, [e], ("critic", "library", "assistant"))
+                                for e in g["evidence"]},
         )  # fmt: skip
-        assistant = await _work_on(
-            context, actor,
-            lambda r, g=given: _evidence(r, runs, g["assistant_evidence"],
-                                         ("assistant", "library")),
-        )  # fmt: skip
-        judged = {**given}
-        # a problem the assistant missed has nothing of theirs to cite; an id that is no such
-        # object still refuses the difference
-        missing = [
-            s
-            for s, found in (("critic", critic), ("assistant", assistant))
-            if found is None or (not found and not (s == "assistant" and given["kind"] == "missed"))
-        ]
-        if missing:
-            judged.update(
-                status=REJECTED,
-                reason="no evidence from the " + ", ".join(SIDES[s] for s in missing),
-            )
+        found = [x for held in each.values() for x in held or []]
+        lost = [e for e, held in each.items() if held is None]
+        assistant = [x for x in found if x["side"] == "assistant"]
+        critic = [x for x in found if x not in assistant]
+        judged = {**given, **({"lost": lost} if lost else {})}
+        if not critic:
+            judged.update(status=REJECTED, reason="the critic cites no evidence of its own")
             out.append(judged)
             continue
         wrong = unknown(given["text"], _numbers(critic) + _numbers(assistant))
@@ -1241,19 +1385,29 @@ async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]
             for side, found in (("critic", critic), ("assistant", assistant))
             if any(replays.get(x["id"]) != "reproduced" for x in found if x["kind"] == "run")
         ]
-        judged["replays"] = replays
+        judged.update(status=OPEN, replays=replays, reason="its evidence holds: you decide")
         if unreproduced:
             judged.update(
-                status=UNREPRODUCED,
                 unreproduced=unreproduced,
                 reason="; ".join(
-                    f"the {SIDES[s]}'s evidence did not reproduce" for s in unreproduced
+                    _not_repeated(side, {replays.get(x["id"]) for x in found if x["kind"] == "run"})
+                    for side, found in (("critic", critic), ("assistant", assistant))
+                    if side in unreproduced
                 ),
             )
-        else:
-            judged.update(status=OPEN, reason="both sides reproduced: you decide")
+        if lost:
+            judged["reason"] += f"; no longer on the record: {', '.join(lost)}"
         out.append(judged)
     return out
+
+
+def _not_repeated(side: str, ended: set[str | None]) -> str:
+    """Why a side's runs do not count as reproduced, from how each ended (``replay``)."""
+    if "differs" in ended:
+        return f"the {side}'s run did not repeat"
+    if "table_changed" in ended:
+        return f"the {side}'s run was not compared: the table it read has changed since"
+    return f"the {side}'s run could not be run again"
 
 
 async def _settled(value: Any) -> Any:
@@ -1262,7 +1416,8 @@ async def _settled(value: Any) -> Any:
 
 async def replay(app_state, context, actor, run: dict[str, Any]) -> str:
     """Run a recorded run again on the same tables: ``reproduced`` when it ends ok with the same
-    disclosed output, ``differs`` when not, ``unavailable`` with no sandbox."""
+    disclosed output, ``differs`` when not, ``table_changed`` when its tables are not there any
+    more as it read them, ``unavailable`` with no sandbox."""
     if run.get("execution_status") != "succeeded" or run.get("output_status") == "withheld":
         return "differs"
     hook = getattr(app_state, "workspace_replay", None)
@@ -1270,8 +1425,8 @@ async def replay(app_state, context, actor, run: dict[str, Any]) -> str:
         output = await _settled(hook(run))
     else:
         output = await _replay_in_sandbox(app_state, context, actor, run)
-        if output == "unavailable":
-            return "unavailable"
+        if output in ("unavailable", "table_changed"):
+            return output
     if output is None:
         return "differs"
     return "reproduced" if digest(output) == run.get("output_sha256") else "differs"
@@ -1293,12 +1448,12 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
             gate = SealGate(work.frame, work.seal, record)
             buffer = io.BytesIO()
             rows = gate.exploration("critic_replay", work.protected)
-            rows.to_csv(buffer, index=False)
+            data_sandbox_module.without_personal(record, rows, []).to_csv(buffer, index=False)
             files[data_sandbox_module.EXPLORATION] = buffer.getvalue()
             wanted = tables.get(data_sandbox_module.CLEAN_EXPLORATION)
             # the clean version the run read: the recipe may have moved on since
             for version in reversed(list(record.items(CleanVersion)) if wanted else []):
-                made = data_sandbox_module.clean_rows(work, version, rows)
+                made = data_sandbox_module.clean_rows(record, version, rows)
                 if digest_bytes(made) == wanted:
                     files[data_sandbox_module.CLEAN_EXPLORATION] = made
                     break
@@ -1306,8 +1461,9 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
 
     files = await _work_on(context, actor, read)
     if any(digest_bytes(files.get(n, b"")) != sha for n, sha in tables.items()):
-        return None  # the tables are not the ones it ran on
-    done = await _run_again(found, files, run["command"])
+        return "table_changed"
+    async with shared_sandbox.opened(found, files) as session:
+        done = await session.exec(run["command"], timeout=CODE_SECONDS)
     # the two streams joined as the sandbox's own tool joins them, a warning included
     out, err = (x.decode("utf-8", "replace") for x in (done.stdout, done.stderr))
     joined = out + ("" if not out or not err or out.endswith("\n") else "\n") + err
@@ -1321,33 +1477,11 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
     return shown.output if usable else None
 
 
-async def _run_again(found: tuple[Any, Any], files: dict[str, bytes], command: str) -> Any:
-    """``command`` in a new session of the sandbox ``found`` that holds ``files``. Docker's exec
-    stream may lose a reply while the files are copied in: nothing ran yet, so a second session is
-    the same start, once. A reply lost by the command itself is raised: it may have run."""
-    client, options = found
-    for attempt in (1, 2):
-        session = await client.create(
-            manifest=Manifest(entries={n: File(content=d) for n, d in files.items()}),
-            options=options,
-        )
-        started = False
-        try:
-            async with session:
-                started = True
-                return await session.exec(command, timeout=300)
-        except ExecTransportError:
-            if started or attempt == 2:
-                raise
-        finally:
-            await client.delete(session)
-
-
 def digest_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-# ---- the researcher's decision ------------------------------------------------------------------
+# ---- the answer to a point ----------------------------------------------------------------------
 
 
 async def resolve(
@@ -1355,60 +1489,71 @@ async def resolve(
     workspace: Workspace,
     user_id: UUID,
     index: int,
-    choice: str,
+    answer: str,
     reason: str,
     *,
     evidence: list[str] | None = None,
-    expected: tuple[str, int] | None = None,
-    needs: str = "",
     by_agent: str | None = None,
 ) -> dict[str, Any]:
-    """The researcher, or the assistant that rechecked it (``by_agent``: its label), decides an
-    open difference: a new version of the critique says so, and the difference leaves the label.
-    ``needs``: for a confirmed one, what its repair takes beyond this
-    stage; it then travels on the label as a limitation instead of stopping the handoff."""
+    """The answer (``logos_data.review.Answer``) of the researcher, or of the assistant
+    (``by_agent``: its label), to a point that takes one (``logos_data.review.answerable``): a new
+    version of the last critique that ended adds it to its ``answers``."""
     async with study_writes(app_state, workspace.id) as db:
         found = await latest(db, workspace)
-        if found is None or found["critique"]["state"] != "done":
+        if found is None or found["object_id"] is None:
             raise APIError(409, "NO_CRITIQUE", "There is no current critique to decide on")
-        if expected is not None and expected != (found["object_id"], found["version"]):
-            raise APIError(
-                409,
-                "REVIEW_MOVED",
-                f"Record the recheck on the current review: review_id {found['object_id']}, "
-                f"version {found['version']}.",
-            )
-        data = found["critique"]
-        items = data.get("disagreements", [])
-        if not 0 <= index < len(items) or items[index]["status"] != OPEN:
-            raise APIError(404, "NOT_FOUND", "No open difference has this number")
-        if (items[index].get("resolved") or {}).get("choice") not in (None, "critic"):
-            raise APIError(409, "ALREADY_DECIDED", "This difference is already decided")
+        try:
+            answerable(points(found["critique"]), index, answer, by_agent=by_agent is not None)
+        except ValueError as error:
+            raise APIError(409, "POINT_NOT_OPEN", str(error)) from error
         row = await objects.creation(db, workspace.project_id, found["object_id"], found["version"])
-        items = [dict(d) for d in items]
-        items[index]["resolved"] = {
-            "choice": choice,
+        data = row.payload["data"]
+        given = {
+            "answer": answer,
             "reason": reason,
             "by": f"agent:{by_agent.split(':')[0]}" if by_agent else str(user_id),
             **({"evidence": evidence} if evidence else {}),
-            **({"needs": needs.strip()} if choice == "critic" and needs.strip() else {}),
         }
         made = await objects.create_object(
             db,
             workspace,
             object_kind=CRITIQUE,
-            data={**data, "disagreements": items},
+            data={**data, "answers": {**data.get("answers", {}), str(index): given}},
             status="committed",
             actor_kind="agent" if by_agent else "user",
             actor_user_id=user_id,
             actor_label=by_agent,
             based_on=row.based_on,
             object_id=found["object_id"],
-            summary="The assistant rechecked a point of the independent review."
+            summary="The assistant answered a point of the independent review."
             if by_agent
-            else "You decided a point of the independent review.",
+            else "You answered a point of the independent review.",
         )
-        return {**made.payload["data"], "version": made.version}
+        return {**(await latest(db, workspace))["critique"], "version": made.version}
+
+
+async def answer(context, actor: Actor, workspace: Workspace, given, on: str) -> dict[str, Any]:
+    """The assistant's answer to one point (``kinds.ReviewOf``), on evidence of this Workspace."""
+    app_state, evidence = context.app_state, given.evidence
+    if not evidence:
+        raise Refused("cite the evidence you looked at")
+    rows = await _runs(app_state, context.workspace_id)
+
+    def unfit(record: WorkspaceRecord) -> list[str]:
+        sides = ("assistant", "library")
+        return [i for i in evidence if not _evidence(record, rows, [i], sides)]
+
+    if wrong := await _work_on(context, actor, unfit):
+        raise Refused(
+            f"not usable as evidence: {', '.join(wrong)}. A run of the reviewer is its own side "
+            "of the point: run the check yourself, or cite a finding, a step or a "
+            "source of this Workspace"
+        )
+    await resolve(
+        app_state, workspace, context.user_id, int(given.point), given.answer, given.reason,
+        evidence=evidence, by_agent=actor.label,
+    )  # fmt: skip
+    return {}
 
 
 # ---- the researcher's answer, checked (``answer_check``) -----------------------------------------
@@ -1419,22 +1564,26 @@ async def _answer_holds(context, actor, items: list[Any]) -> None:
     quote found word for word in a source document."""
 
     def read(record: WorkspaceRecord) -> tuple[set[str], dict[str, str]]:
-        library = {data_id(f.id, context.workspace_id, record.floor) for f in _library(record)}
+        library = {
+            data_id(f.id, context.workspace_id, record.floor) for f in _library(record)
+        }
         return library, {d.sha256: d.text for d in record.items(Document)}
 
     library, docs = await _work_on(context, actor, read)
     for item in items:
-        target = str((item or {}).get("ref") or "") if isinstance(item, dict) else ""
-        quote = answer_check.plain(item.get("quote") or "") if target in docs else ""
-        if target not in library and not (quote and quote in answer_check.plain(docs[target])):
-            raise Refused(f"evidence that does not hold: {target or item}")
+        target, quote = item["ref"], answer_check.plain(item["quote"])
+        if target not in library and not (
+            quote and quote in answer_check.plain(docs.get(target, ""))
+        ):
+            raise Refused(f"evidence that does not hold: {target}")
 
 
 #: What the critic of a data Workspace reads to check an answer of fact.
 ANSWER_CHECK = answer_check.Checker(
     against="the source documents (critic_documents, critic_read_document) and the library's "
     "findings and columns",
-    evidence='{"ref": <library finding id>} or {"ref": <document sha256>, "quote": <word for '
+    evidence='{"ref": <library finding id>, "quote": ""} or '
+    '{"ref": <document sha256>, "quote": <word for '
     "word>}",
     tools=_reading_tools,
     holds=_answer_holds,

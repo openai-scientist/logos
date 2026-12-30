@@ -19,18 +19,31 @@ from __future__ import annotations
 
 import hashlib
 import io
+from collections import Counter
 from types import SimpleNamespace
 from typing import Any, Literal
 from uuid import UUID
 
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
+from logos_data.cells import is_class
 from logos_data.objects import Look
+from logos_data.statements import (
+    AFTER_GROUPS,
+    AFTER_OUTCOME,
+    BEFORE_GROUPS,
+    SETTLED,
+    Statement,
+    before_outcome,
+    lifted,
+    timing,
+)
 from logos_dataset.dictionary import confirmed_roles
-from logos_dataset.seal import NotSealed, PartGate, SealBroken
-from logos_design import inputs
+from logos_dataset.steps import part_converted
+from logos_design import ceiling, inputs
 from logos_design.model import (
     ColumnFact,
+    Converted,
     DataFacts,
     DataLimit,
     HandedRule,
@@ -43,16 +56,25 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.datasets.governance import ensure_publication_use
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace import objects, products
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
-from management.workspace.data.lifecycle import published_from_recipe, recipe_id, replacement
-from management.workspace.data.tables import ParentUnreadable, parent_table
+from management.workspace.data.lifecycle import (
+    line_recipe,
+    published_from_recipe,
+    recipe_id,
+    replacement,
+    whole_line,
+)
+from management.workspace.data.tables import ParentUnreadable, exploration_rows, parent_table
+from management.workspace.data_use import IN_USE, require_usable, usable, use_of
+from management.workspace.design.service import UNIT_DOUBT
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.opened import Reads, rows_opened
 from management.workspace.record import Actor
+from management.workspace.statements import known
 
 COMPUTE_LOOK = "design.look"
 
@@ -80,7 +102,7 @@ async def published_revision(db: AsyncSession, workspace: Workspace) -> int | No
         .where(
             Dataset.project_id == workspace.project_id,
             PlatformVersion.kind == "published",
-            PlatformVersion.status == "active",
+            IN_USE,
         )
     )
     numbers = [
@@ -119,7 +141,7 @@ async def data_stale(db: AsyncSession, design) -> bool:
     """Whether the data Workspace published a newer revision than the one the design pinned."""
     if design.data.publication_id is not None:
         version = await db.get(PlatformVersion, UUID(design.data.publication_id))
-        return version is None or version.status != "active"
+        return use_of(version) != "in_use"
     pinned = design.data.published_revision
     if pinned is None:
         return False
@@ -137,7 +159,13 @@ async def data_movable(db: AsyncSession, design) -> bool:
         return True
     version = await db.get(PlatformVersion, UUID(design.data.publication_id))
     newer = await replacement(db, version) if version is not None else None
-    return newer is not None and _same_split(version, newer)
+    if version is None or newer is None:
+        return False
+    try:
+        ensure_same_split(version, newer)
+    except APIError:
+        return False
+    return True
 
 
 def _outcome_kind(frame: pd.DataFrame, outcome: str | None, positive: Any) -> str:
@@ -197,33 +225,12 @@ def _sealed(
     )
 
 
-def _parent(name: str, names: set[str]) -> str | None:
-    """The column a derived one was made from: the data stage names each ``{column}__{what}``
-    (a flag, a part of a structured text), and a derived column is no more known before the
-    outcome, nor more allowed, than the column it was made from."""
-    head = name.rsplit("__", 1)[0] if "__" in name else None
-    while head:
-        if head in names:
-            return head
-        head = head.rsplit("__", 1)[0] if "__" in head else None
-    return None
-
-
 def _inherited(names: list[str], flagged: set[str]) -> set[str]:
-    """``flagged`` with every column derived from one of them."""
-    every = set(names)
-    return flagged | {n for n in names if _parent(n, every) in flagged}
-
-
-def _levels(names: list[str], scoped: dict[str, str]) -> dict[str, str]:
-    """``scoped`` with every derived column held at its source column's level."""
-    every = set(names)
-    out = dict(scoped)
-    for name in names:
-        parent = _parent(name, every)
-        if parent in scoped and name not in scoped:
-            out[name] = scoped[parent]
-    return out
+    """``flagged`` with every column derived from one of them, at any remove, in the table still
+    or not: the data stage names each ``{column}__{what}`` (a flag, a part of a structured text),
+    and a derived column is no more known before the outcome, nor more allowed, than the column
+    it was made from."""
+    return flagged | {n for n in names if any(n.startswith(f"{f}__") for f in flagged if f)}
 
 
 def data_state(data: DataFacts) -> dict[str, Any]:
@@ -270,10 +277,10 @@ def data_state(data: DataFacts) -> dict[str, Any]:
         "readiness": data.readiness,
         "unmet_for_confirmation": [u.model_dump(mode="json") for u in data.unmet],
     }
-    if seen := data.sealed_seen():
+    if seen := ceiling.seen(data):
         out["next"] = (
             f"{seen} The study can go on as an exploration that says so; a confirmation needs new "
-            "rows. Seen rows are never called unseen."
+            "rows, or a split over rows nobody opened. Seen rows are never called unseen."
         )
     elif sealed is not None and data.readiness != "confirmation":
         out["next"] = (
@@ -307,16 +314,10 @@ def _read(record, workspace_id: str, published: bool, revision: int | None) -> d
     ]
     forbidden = {col for c in constraints if c.kind == "forbidden_column" for col in c.columns}
     open_timing = {q["column"] for q in document.get("open_questions", [])}
-    scoped = {
-        col: part["level"]
-        for part in document["readiness"].get("scoped", [])
-        for col in part.get("columns", [])
-    }
     roles = confirmed_roles(work.record, work.version.id)
     names = [str(n) for n in work.frame.columns]
     forbidden = _inherited(names, forbidden)
     open_timing = _inherited(names, open_timing)
-    scoped = _levels(names, scoped)
     columns = [
         ColumnFact(
             name=str(name),
@@ -324,7 +325,6 @@ def _read(record, workspace_id: str, published: bool, revision: int | None) -> d
             forbidden=str(name) in forbidden,
             measured_after_outcome=str(name) in forbidden,
             timing_open=str(name) in open_timing,
-            level=scoped.get(str(name), "confirmation"),
         )
         for name in work.frame.columns
     ]
@@ -364,6 +364,7 @@ def _read(record, workspace_id: str, published: bool, revision: int | None) -> d
                 kind=str(x["kind"]),
                 text=str(x["text"]),
                 columns=[str(c) for c in x.get("columns") or []],
+                rows=x.get("rows"),
             )
             for x in document.get("limitations") or []
         ],
@@ -420,7 +421,9 @@ async def question_facts(
     now. Its data must hold the question's fields."""
     row = await objects.creation(db, project_id, object_id, version)
     if row is None:
-        raise APIError(404, "NOT_FOUND", "The question was not found in this project")
+        raise APIError(
+            404, "NOT_FOUND", "No such question: give the id and version of one in this project"
+        )
     status = await objects.status_of(db, project_id, object_id, version) or "draft"
     data = dict((row.payload or {}).get("data") or {})
     fields = {k: data[k] for k in EXTERNAL_FIELDS if k in data}
@@ -443,29 +446,9 @@ def _input_mismatch(message: str) -> APIError:
     return APIError(409, "INPUT_DATA_MISMATCH", message, reason="INPUT_INVALID")
 
 
-async def published_input(
-    db: AsyncSession, app_state: Any, project_id: UUID, workspace_id: UUID, spec
-) -> DataFacts:
-    """Adapt the exact data publication to the design input. The current draft of the Data Workspace
-    is never read here."""
-    await data_workspace(db, project_id, workspace_id)
-    try:
-        version_id = UUID(spec.clean_version_id)
-    except ValueError as error:
-        raise _input_mismatch("Use the id of the published dataset version") from error
-    version = await db.get(PlatformVersion, version_id)
-    details = version.source_details or {} if version is not None else {}
-    if (
-        version is None
-        or version.kind != "published"
-        or version.status == "withdrawn"
-        or details.get("workspace_id") != str(workspace_id)
-        or version.sha256 != spec.sha256
-        or version.row_count != spec.rows
-    ):
-        raise _input_mismatch("Input does not match a publication of this data Workspace")
-    await ensure_publication_use(db, project_id, version)
-    row = await db.scalar(
+async def _handed_on(db, workspace_id: UUID, version_id: UUID) -> StudyRecord | None:
+    """The latest record of Data handing this version on."""
+    return await db.scalar(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == workspace_id,
@@ -476,32 +459,53 @@ async def published_input(
         .order_by(StudyRecord.seq.desc())
         .limit(1)
     )
+
+
+async def published_input(
+    db: AsyncSession, app_state: Any, project_id: UUID, workspace_id: UUID, spec
+) -> DataFacts:
+    """Adapt the exact data publication to the design input. The current draft of the Data Workspace
+    is never read here."""
+    await data_workspace(db, project_id, workspace_id)
+    try:
+        version_id = UUID(spec.clean_version_id)
+    except ValueError as error:
+        raise _input_mismatch("Give the version_id design_inputs shows") from error
+    version = await usable(db, project_id, version_id, "design")
+    details = version.source_details or {}
+    if (
+        details.get("workspace_id") != str(workspace_id)
+        or version.sha256 != spec.sha256
+        or version.row_count != spec.rows
+    ):
+        raise _input_mismatch("Take the version, its hash and its rows from design_inputs")
+    row = await _handed_on(db, workspace_id, version_id)
     if row is None:
-        raise _input_mismatch("The publication has no data handoff")
+        raise _input_mismatch("Hand this table on from its Data Workspace first")
     manifest = products.verified(row)
     if manifest is not None and manifest["result"].get("dataset_sha256") != version.sha256:
-        raise _input_mismatch("The publication hash differs from the data handoff")
+        raise _input_mismatch("The table changed: hand it on again from its Data Workspace")
     payload = row.payload["data"]
     document = payload["research_contract"]
     frozen = payload.get("facts") or document.get("facts") or {}
-    if {c.name for c in spec.dictionary} - set(version.column_names):
-        raise _input_mismatch("The dictionary names unpublished columns")
+    if strange := {c.name for c in spec.dictionary} - set(version.column_names):
+        raise _input_mismatch(f"Not columns of the table: {', '.join(sorted(strange))}")
+    # what was said of a column's time since the publication, as the input holds it
+    when = {c.name: c.timing for c in spec.dictionary if c.timing is not None}
+    told = {c: before_outcome(t.value) for c, t in when.items() if t.status in SETTLED}
     constraints = [
         HandedRule(kind=c["kind"], columns=c.get("columns", []), value=c.get("value"))
         for c in document["constraints"]
+        if not lifted(c, when)
     ]
     forbidden = {
         col for rule in constraints if rule.kind == "forbidden_column" for col in rule.columns
     }
+    forbidden |= {c for c, before in told.items() if before is False}
     timing = {q["column"] for q in document.get("open_questions", [])}
-    scoped = {
-        col: part["level"]
-        for part in document["readiness"].get("scoped", [])
-        for col in part.get("columns", [])
-    }
+    timing -= {c for c, before in told.items() if before is not None}
     forbidden = _inherited(version.column_names, forbidden)
     timing = _inherited(version.column_names, timing)
-    scoped = _levels(version.column_names, scoped)
     try:
         whole, exploration = await _publication_rows(app_state, db, version, document)
     except ParentUnreadable as error:
@@ -535,12 +539,14 @@ async def published_input(
         columns=[
             ColumnFact(
                 name=name,
-                kind=_column_kind(exploration[name]),
+                # a yes or no written 1 and 0 is no amount
+                kind="categorical"
+                if name == outcome and positive is not None
+                else _column_kind(exploration[name]),
                 role=frozen.get("confirmed", {}).get(name),
                 forbidden=name in forbidden,
                 measured_after_outcome=name in forbidden,
                 timing_open=name in timing,
-                level=scoped.get(name, "confirmation"),
             )
             for name in version.column_names
         ],
@@ -549,72 +555,63 @@ async def published_input(
         sealed=_sealed(seal, len(whole) - len(exploration), len(exploration), looks),
         looks=looks,
         limitations=[
-            DataLimit(id=x["id"], kind=x["kind"], text=x["text"], columns=x.get("columns", []))
+            DataLimit(
+                id=x["id"],
+                kind=x["kind"],
+                text=x["text"],
+                columns=x.get("columns", []),
+                rows=x.get("rows"),
+            )  # fmt: skip
             for x in document.get("limitations", [])
         ],
+        converted=_converted(line_recipe(await whole_line(db, version))),
         unmet=_unmet(document),
         published=True,
         published_revision=details.get("revision"),
     )
 
 
+def _converted(recipe: list[dict[str, Any]]) -> list[Converted]:
+    return [
+        Converted(column=c, **{k: s["params"].get(k) for k in ("factor", "above", "below")})
+        for s in recipe if part_converted(s) for c in s["columns"]
+    ]  # fmt: skip
+
+
 async def _publication_rows(app_state, db, version, document):
-    """Read a verified publication and its exploration part. An untraceable seal blocks reading."""
+    """Read a verified publication and its exploration part."""
     table = await parent_table(db, app_state.file_store, version)
     if hashlib.sha256(table).hexdigest() != version.sha256:
-        raise ParentUnreadable("publication_hash", "The published file does not match its hash")
+        raise ParentUnreadable("publication_hash", "The published file changed: publish it again")
     frame = await run_in_threadpool(pd.read_parquet, io.BytesIO(table))
-    part = (version.source_details or {}).get("seal_part")
-    if part is None and not any(c["kind"] == "sealed_part" for c in document["constraints"]):
-        return frame, frame
-    if part and await app_state.file_store.exists(part["storage_key"]):
-        raw = b"".join([chunk async for chunk in app_state.file_store.open(part["storage_key"])])
-        if hashlib.sha256(raw).hexdigest() == part["sha256"]:
-            try:
-                mask = await run_in_threadpool(pd.read_parquet, io.BytesIO(raw))
-                explore = PartGate(frame, mask["confirmation"].to_numpy(), part).exploration()
-                return frame, explore
-            except (NotSealed, SealBroken, ValueError, KeyError):
-                pass
-    raise ParentUnreadable("publication_seal", "The published seal cannot be verified")
+    return frame, await exploration_rows(app_state.file_store, version, document, frame)
 
 
 async def publication_rows(app_state, db, data: DataFacts):
     """Read the same bytes and split as the design input, after rechecking current data-use
     rights."""
-    version = await db.get(PlatformVersion, UUID(data.publication_id))
-    details = version.source_details or {} if version is not None else {}
-    if (
-        version is None
-        or version.kind != "published"
-        or version.status == "withdrawn"
-        or version.sha256 != data.clean_sha256
-        or details.get("workspace_id") != data.workspace_id
-    ):
-        raise ParentUnreadable("publication_unavailable", "The pinned publication cannot be read")
     source = await db.get(Workspace, UUID(data.workspace_id))
     if source is None:
-        raise ParentUnreadable("publication_unavailable", "The data Workspace is unavailable")
-    await ensure_publication_use(db, source.project_id, version)
+        raise ParentUnreadable(
+            "publication_unavailable", "Its Data Workspace is gone: choose other data"
+        )
+    try:
+        version = await usable(
+            db, source.project_id, data.publication_id, "design", data.clean_sha256
+        )
+    except APIError as error:
+        if error.code == "DATA_USE_DENIED":
+            raise
+        raise ParentUnreadable("publication_unavailable", error.message) from error
+    details = version.source_details or {}
+    if details.get("workspace_id") != data.workspace_id:
+        raise ParentUnreadable("publication_unavailable", "The pinned publication cannot be read")
     return await _publication_rows(app_state, db, version, details["research_contract"])
 
 
 async def seal_opened(db: AsyncSession, project_id: UUID, seal_id: str | None) -> bool:
-    """Whether the rows of this seal were opened anywhere in the project: by an Explore
-    confirmation or by an Execution family's confirmation."""
-    if seal_id is None:
-        return False
-    opened = await db.scalar(
-        select(StudyRecord.id)
-        .where(
-            StudyRecord.study_id == project_id,
-            StudyRecord.kind.in_(("explore.confirmation_opened", "execution.seal_opened")),
-            StudyRecord.payload["seal_id"].as_string() == seal_id,
-        )
-        .limit(1)
-        .execution_options(include_all_runs=True)
-    )
-    return opened is not None
+    """Whether the rows of this seal were seen anywhere in the project (``opened.rows_opened``)."""
+    return seal_id is not None and await rows_opened(db, project_id, seal_id) is not None
 
 
 async def opened_for(
@@ -638,7 +635,9 @@ async def opened_for(
     )
 
 
-async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFacts) -> DataFacts:
+async def with_current_exposure(
+    db: AsyncSession, project_id: UUID, data: DataFacts, reads: Reads | None = None
+) -> DataFacts:
     """Read downstream exploration looks and the current seal state for the pinned data."""
     if data.sealed is not None and not data.sealed.spent and _seen(data.looks):
         # pinned before the Workspace path counted a look that read every row
@@ -655,6 +654,7 @@ async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFa
             StudyRecord.payload["seal_id"].as_string() == data.sealed.id,
         )
         .order_by(StudyRecord.seq)
+        .execution_options(include_all_runs=True)
     )
     looks = list(data.looks)
     for payload in seen:
@@ -663,14 +663,21 @@ async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFa
             looks.append(look)
     if looks != data.looks:
         data = data.model_copy(update={"looks": looks})
-    if not await seal_opened(db, project_id, data.sealed.id) or (
-        data.sealed.spent and any(x.part == "sealed" and not x.columns for x in data.looks)
-    ):
+    if data.sealed.spent and any(x.part == "sealed" and not x.columns for x in data.looks):
+        return data
+    # by an Explore confirmation or an Execution family, under this split or another one
+    opened = await rows_opened(db, project_id, data.sealed.id, data.outcome, reads)
+    if opened is None:
         return data
     return data.model_copy(
         update={
             "sealed": data.sealed.model_copy(update={"spent": True}),
-            "looks": [*data.looks, LookFact(columns=[], part="sealed")],
+            "looks": [
+                *data.looks,
+                LookFact(
+                    columns=[], part="sealed", check=None if opened.same_split else opened.text
+                ),  # fmt: skip
+            ],
         }
     )
 
@@ -679,81 +686,210 @@ async def lock_publication(db: AsyncSession, project_id: UUID, data: DataFacts) 
     """Serialize a plan decision with withdrawal, replacement and unsealing of its publication."""
     if data.publication_id is None:
         return
-    version = await db.get(
-        PlatformVersion, UUID(data.publication_id), with_for_update=True, populate_existing=True
-    )
-    # a version Data replaced is still the one the plan names, whole and unchanged: only one that
-    # was withdrawn stops the plan, as it stops Execution
-    if version is None or version.status == "withdrawn" or version.sha256 != data.clean_sha256:
-        raise APIError(
-            409, "HANDOFF_STALE",
-            "The published data this plan reads was withdrawn: move the plan to the current one.",
-        )  # fmt: skip
-    await ensure_publication_use(db, project_id, version)
+    await usable(db, project_id, data.publication_id, "design", data.clean_sha256, lock=True)
 
 
-def _same_split(before: PlatformVersion, after: PlatformVersion) -> bool:
+def ensure_same_split(before: PlatformVersion, after: PlatformVersion) -> None:
     """Whether both versions split their rows by one seal of the same source rows. The part of a
     row is followed from its source row, so no row looked at becomes a sealed one, whatever values
     were corrected and whichever rows were left out."""
     keys = ("seal_id", "source_exploration_digest", "source_confirmation_digest")
     old, new = ((v.source_details or {}).get("seal_part") or {} for v in (before, after))
-    return [old.get(k) for k in keys] == [new.get(k) for k in keys]
-
-
-async def outcome_change(app_state, db, before: DataFacts, after: DataFacts) -> str:
-    """What the correction did to the outcome of a plan, in one sentence, counted on the rows
-    kept for exploration; "" when none changed or the rows are not the same ones."""
-    name = after.outcome
-    if name is None or before.publication_id is None or before.rows != after.rows:
-        return ""
-    old, new = [
-        (await publication_rows(app_state, db, d))[1][name].reset_index(drop=True)
-        for d in (before, after)
-    ]
-    if len(old) != len(new):
-        return ""
-    moved = int((~((old == new) | (old.isna() & new.isna()))).sum())
-    if not moved:
-        return ""
-    told = f"{moved} of {len(new)} values of {name} changed among the rows open for exploration."
-    if moved == int((old.notna() | new.notna()).sum()):
-        told += " All of them did: check that the smallest size that matters is in the same unit."
-    return told
-
-
-async def newer_publication(
-    app_state: Any, db: AsyncSession, project_id: UUID, design
-) -> DataFacts:
-    """The facts of the version Data published in place of the one this plan reads. The plan may
-    move to it while it is not locked, when the rows are split as before: a value corrected with
-    the researcher's word changes no question, and what was looked at before goes with the plan,
-    so a move never makes a looked-at row fresh again."""
-    old = await with_current_exposure(db, project_id, design.data)
-    version = await db.get(PlatformVersion, UUID(old.publication_id))
-    newer = await replacement(db, version) if version is not None else None
-    if newer is None:
-        raise APIError(409, "INPUT_DATA_STALE", "Data published no version in place of this one.")
-    spec = SimpleNamespace(
-        clean_version_id=str(newer.id), sha256=newer.sha256, rows=newer.row_count, dictionary=[]
-    )
-    data = await published_input(db, app_state, project_id, UUID(old.workspace_id), spec)
-    if not _same_split(version, newer):
+    if [old.get(k) for k in keys] != [new.get(k) for k in keys]:
         raise APIError(
             409, "INPUT_DATA_STALE",
             "The new version keeps other rows sealed, so this plan cannot move to it: go on with "
             "the version it reads, or create a design on the new one.",
         )  # fmt: skip
+
+
+def _moved(old: pd.Series, new: pd.Series) -> pd.Series:
+    """The rows of ``new`` whose value the version before does not hold: row by row when both have
+    the same number of rows, else the values left once each old one is counted off. A number is
+    the same value written as text, as a column is read while a mark stands in it."""
+    if pd.api.types.is_numeric_dtype(old) != pd.api.types.is_numeric_dtype(new):
+        numbers = [pd.to_numeric(s, errors="coerce").astype(object) for s in (old, new)]
+        old, new = (n.where(n.notna(), s) for n, s in zip(numbers, (old, new), strict=True))
+    if len(old) == len(new):
+        return ~((old == new) | (old.isna() & new.isna()))
+    held = Counter(old.dropna().tolist())
+    seen = new.groupby(new).cumcount()
+    return new.notna() & (seen >= new.map(lambda value: held[value]))
+
+
+async def _outcomes(app_state, db, column: str, *versions: DataFacts) -> list[pd.Series]:
+    """``column`` in each version, on the rows open for exploration."""
+    found = [(await publication_rows(app_state, db, d))[1][column] for d in versions]
+    return [
+        (s.astype(object) if isinstance(s.dtype, pd.CategoricalDtype) else s).reset_index(drop=True)
+        for s in found
+    ]
+
+
+async def outcome_change(app_state, db, before: DataFacts, after: DataFacts) -> str:
+    """What the correction did to the outcome of a plan, in a few sentences, counted on the rows
+    kept for exploration; "" when it changed nothing there."""
+    name = after.outcome
+    if name is None or before.publication_id is None:
+        return ""
+    told = []
+    if before.positive_class != after.positive_class:
+        told.append(f"The value of {name} counted as the event is {after.positive_class} now; it "
+                    f"was {before.positive_class}.")  # fmt: skip
+    try:
+        old, new = await _outcomes(app_state, db, name, before, after)
+    except ParentUnreadable:
+        told.append(f"The version before cannot be read any more, so what changed in {name} is not "
+                    f"known: {UNIT_DOUBT}")  # fmt: skip
+        return " ".join(told)
+    moved = _moved(old, new)
+    if moved.any() and len(old) == len(new):
+        told.append(f"{int(moved.sum())} of {len(new)} values of {name} changed among the rows "
+                    "open for exploration.")  # fmt: skip
+    elif moved.any():
+        told.append(f"The rows open for exploration are {len(new)} now, {len(old)} before, and "
+                    f"{int(moved.sum())} of their values of {name} are not among the values "
+                    "before.")  # fmt: skip
+    if not moved.any():
+        return " ".join(told)
+    numbers = pd.api.types.is_numeric_dtype(old) and pd.api.types.is_numeric_dtype(new)
+    if after.positive_class is not None or not numbers:
+        if moved.sum() * 2 > new.notna().sum():
+            told.append("Most of them did: its codes were written another way.")
+    elif moved.sum() * 2 > (new.notna() & (new != 0)).sum():  # a new unit leaves a zero as it is
+        told.append(f"Most of them did (the middle value was {old.median():g} and is "
+                    f"{new.median():g}): {UNIT_DOUBT}")  # fmt: skip
+    return " ".join(told)
+
+
+async def _event(app_state, db, old: DataFacts, new: DataFacts) -> tuple[Any, Any]:
+    """The kind of the plan's outcome and the class counted as its event, on the newer version:
+    the class Data declares there. For one Data does not declare, the plan keeps its own while the
+    new values bear it out; else the person says which value it is. With no event, the kind is the
+    one its column has now."""
+    if old.outcome == new.outcome and new.positive_class is not None:
+        return new.outcome_kind, new.positive_class
+    if old.positive_class is None:
+        column = new.column(old.outcome) if old.outcome is not None else None
+        return (column.kind if column and column.kind else old.outcome_kind), None
+    try:
+        before, after = await _outcomes(app_state, db, old.outcome, old, new)
+        moved = _moved(before, after)
+        if len(before) == len(after):  # a few corrected values leave the event what it was
+            moved = moved[is_class(before, old.positive_class)]
+            held = moved.sum() * 2 <= len(moved)
+        else:
+            held = not moved.any()
+        held = held and is_class(after, old.positive_class).any()
+    except ParentUnreadable:
+        held = False
+    if not held:
+        raise APIError(
+            409, "INPUT_INCOMPLETE",
+            f"The values of {old.outcome} changed and nothing says which one is the event now "
+            f"(it was {old.positive_class}). Ask the researcher, then have Data declare it, or "
+            "name it in a new input. Until then the plan reads the version it has.",
+        )  # fmt: skip
+    return old.outcome_kind, old.positive_class
+
+
+def seen_before(old: DataFacts, data: DataFacts) -> DataFacts:
+    """``data`` with what goes with the plan that read ``old``: what its question was handed on
+    with, and what was read. A look taken stays taken, and rows opened stay opened, whichever
+    version or question the plan goes on with."""
+    looks = [*data.looks, *(look for look in old.looks if look not in data.looks)]
+    opened = data.sealed is not None and old.sealed is not None and old.sealed.spent
+    return data.model_copy(update={
+        "looks": looks,
+        "limitations": [*(x for x in old.limitations if x.kind == "handoff_condition"),
+                        *data.limitations],
+        **({"sealed": data.sealed.model_copy(update={"spent": True})} if opened else {}),
+    })  # fmt: skip
+
+
+#: each moment relative to time zero, where the groups are set; before the outcome alone does
+#: not say on which side of it
+SINCE_START = {BEFORE_GROUPS: "before_time_zero", AFTER_GROUPS: "after_time_zero",
+               AFTER_OUTCOME: "at_outcome"}  # fmt: skip
+
+
+UNRECORDED = "Not recorded by Data"
+
+
+def dictionary_of(
+    handed: dict[str, Any], names: list[str], when: dict[str, Statement]
+) -> list[dict[str, Any]]:
+    """The published columns in Data's own words, each with what the project knows of its time.
+    What each may be used for, and its type, the plan reads from the publication itself
+    (``published_input``)."""
+    contract = handed.get("research_contract") or {}
+    said = {m["column"]: m for m in contract.get("dictionary") or []}
+    return [
+        {"name": n, "meaning": said.get(n, {}).get("meaning") or UNRECORDED,
+         "unit": said.get(n, {}).get("unit"), "kind": "unknown",
+         "role": "other",
+         "measured": SINCE_START.get(when[n].value, "unknown") if n in when else "unknown",
+         **({"timing": {k: getattr(when[n], k) for k in ("value", "status", "words", "source")}}
+            if n in when else {})}
+        for n in names
+    ]  # fmt: skip
+
+
+def as_used(fresh: list[dict[str, Any]], held: list[inputs.ColumnSpec]) -> list[dict[str, Any]]:
+    """The columns ``fresh`` (``dictionary_of``) as the plan that held them used them. What its
+    input says of a column's use stays, and its time where the project never spoke of it; a time
+    the project gave is the project's, the meaning and the unit are Data's."""
+    timed = {c["name"] for c in fresh if "timing" in c}
+    used = {c.name: c.model_dump(mode="json", exclude={"timing"} | (
+                {"measured"} if c.timing or c.name in timed else set()))
+            for c in held}  # fmt: skip
+    return [
+        c | used.get(c["name"], {}) | {
+            k: c[k] for k in ("meaning", "unit") if c[k] not in (None, UNRECORDED)
+        }
+        for c in fresh
+    ]  # fmt: skip
+
+
+async def newer_publication(
+    app_state: Any, db: AsyncSession, project_id: UUID, design
+) -> tuple[DataFacts, inputs.DesignInput | None]:
+    """The facts of the version Data published in place of the one this plan reads. The plan may
+    move to it while it is not locked, when the rows are split as before: a value corrected with
+    the researcher's word changes no question, and what was looked at before goes with the plan,
+    so a move never makes a looked-at row fresh again. With the input the plan reads from then on:
+    one made from a question has its columns as Data and the project say them now."""
+    old = await with_current_exposure(db, project_id, design.data)
+    version = await db.get(PlatformVersion, UUID(old.publication_id))
+    newer = await replacement(db, version) if version is not None else None
+    if newer is None:
+        require_usable(version, "design")  # withdrawn: says so, and how to go on
+        raise APIError(409, "INPUT_DATA_STALE", "Data published no version in place of this one.")
+    doc = inputs.DesignInput.model_validate(design.input) if design.input else None
+    columns = [c for c in doc.data.dictionary if c.name in newer.column_names] if doc else []
+    if design.handoff:
+        handed = await _handed_on(db, UUID(old.workspace_id), newer.id)
+        when = timing(await known(db, project_id))
+        columns = [
+            inputs.ColumnSpec.model_validate(c)
+            for c in as_used(
+                dictionary_of(handed.payload["data"], newer.column_names, when), columns
+            )
+        ] if handed else columns  # fmt: skip
+    spec = SimpleNamespace(clean_version_id=str(newer.id), sha256=newer.sha256,
+                           rows=newer.row_count, dictionary=columns)  # fmt: skip
+    data = await published_input(db, app_state, project_id, UUID(old.workspace_id), spec)
+    ensure_same_split(version, newer)
     if old.outcome is not None and data.column(old.outcome) is None:
         raise APIError(
             409, "INPUT_DATA_STALE",
             f"The new version has no column {old.outcome}, the outcome of this plan: go on with "
             "the version it reads.",
         )  # fmt: skip
-    made = await objects.creation(db, project_id, design.object_id, 1)
-    if made is not None and (doc := made.payload["data"].get("input")):
-        data = inputs.tightened(data, inputs.DesignInput.model_validate(doc))
-    looks = [*data.looks, *(look for look in old.looks if look not in data.looks)]
+    if doc:
+        doc = doc.model_copy(update={"data": doc.data.model_copy(update=vars(spec))})
+        data = inputs.tightened(data, doc)
+    kind, event = await _event(app_state, db, old, data)
     # the outcome Data declared stays out of a plan that is on another one (``with_outcome``)
     columns = [
         c.model_copy(update={"forbidden": True})
@@ -761,17 +897,14 @@ async def newer_publication(
         else c
         for c in data.columns
     ]
-    return data.model_copy(
+    return seen_before(old, data).model_copy(
         update={
             "columns": columns,
             "outcome": old.outcome,
-            "outcome_kind": old.outcome_kind,
-            "positive_class": old.positive_class,
-            "looks": looks,
-            **({"sealed": data.sealed.model_copy(update={"spent": True})}
-               if data.sealed and old.sealed.spent else {}),
+            "outcome_kind": kind,
+            "positive_class": event,
         }
-    )  # fmt: skip
+    ), doc
 
 
 def with_outcome(data: DataFacts, outcome, *, declared_binary: bool = False) -> DataFacts:
@@ -780,10 +913,11 @@ def with_outcome(data: DataFacts, outcome, *, declared_binary: bool = False) -> 
         return data
     column = data.column(outcome.column)
     if column is None or column.kind is None:
-        raise _input_mismatch("The publication does not identify the selected outcome's type")
+        known = ", ".join(c.name for c in data.columns if c.kind)
+        raise _input_mismatch(f"{outcome.column} has no known type: choose one of {known}")
     if data.outcome == outcome.column and data.positive_class is not None:
         if outcome.positive_class not in (None, data.positive_class):
-            raise _input_mismatch("Use the positive class declared by the data publication")
+            raise _input_mismatch(f"Give {data.positive_class} or none: Data declared it positive")
         return data
     if declared_binary and outcome.positive_class is None:
         raise APIError(

@@ -9,7 +9,7 @@ import pytest
 
 from management.core.errors import APIError
 from management.notifications.service import notify_project_members
-from management.workspace import attention, continuity, runs
+from management.workspace import attention, runs
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import append_record, study_writes
 from tests.helpers.harness import Harness
@@ -32,7 +32,7 @@ async def _start(harness: Harness, workspace_id: UUID, user_id: UUID, title: str
 async def _finish(harness: Harness, workspace_id: UUID, user_id: UUID, run_id: str) -> None:
     async with study_writes(harness.app.state, workspace_id) as db:
         await runs.finish_run(
-            db, await db.get(Workspace, workspace_id), run_id,
+            harness.app.state, db, await db.get(Workspace, workspace_id), run_id,
             status="stopped", reason="Enough", actor_user_id=user_id,
         )  # fmt: skip
 
@@ -316,7 +316,7 @@ async def test_the_managers_hear_that_a_study_was_run_to_its_conclusion(harness:
             run_id = await _start(harness, place, by, f"{kind} {status}")
             async with study_writes(harness.app.state, place) as db:
                 await runs.finish_run(
-                    db, await db.get(Workspace, place), run_id,
+                    harness.app.state, db, await db.get(Workspace, place), run_id,
                     status=status, reason="Done", actor_user_id=by,
                 )  # fmt: skip
             return place, run_id
@@ -412,17 +412,18 @@ async def test_who_started_a_run_hears_that_it_waits_and_that_another_ended_it(h
             assert read.status_code < 300, read.text  # one of a Run they saw is replaced too
         assert await _told(client, "run_awaiting_review") == []
 
-        async def ended(status: str) -> None:
-            await _job(harness, data, run_id, "turn.finished", role="assistant", status=status)
+        async def ended(status: str, **more) -> None:
+            await _job(
+                harness, data, run_id, "turn.finished", role="assistant", status=status, **more
+            )
             async with harness.app.state.session_factory() as db:
                 (await db.get(AgentSession, turn.id)).status = "idle"
                 await db.commit()
             await attention.tell(harness.app.state, data, run_id)
 
-        await ended("interrupted")
+        await ended("interrupted", resume_at="2027-01-01T00:00:00+00:00")
         assert await notes() == ["asks: Clean the survey"]  # it goes on by itself
-        for _ in continuity.DELAYS:
-            await ended("interrupted")
+        await ended("interrupted")
         assert await notes() == ["failed: Clean the survey"]
 
         await _finish(harness, data, me, run_id)
@@ -438,10 +439,10 @@ async def test_only_who_started_a_run_and_the_managers_decide_in_it(harness: Har
         ana = await _member(harness, client, one, s, "ana")
         await _member(harness, client, two, s, "bo")
         place = (await workspace(client, s, kind="data", name="Data"))["id"]
-        run_id = await _start(harness, UUID(place), ana, "Clean the survey")
         url = f"{s.base}/{place}"
 
         async def opens(who) -> int:
+            run_id = await _start(harness, UUID(place), ana, "Clean the survey")
             headers = s.headers if who is client else {}
             made = await who.post(
                 f"{url}/sessions", params={"run_id": run_id}, json={"role": "assistant"},
@@ -451,10 +452,11 @@ async def test_only_who_started_a_run_and_the_managers_decide_in_it(harness: Har
                 f"{url}/runs/{run_id}/finish", json={"status": "stopped"}, headers=headers
             )
             assert (made.status_code == 403) == ("RUN_NOT_YOURS" in end.text), end.text
+            read = await who.get(f"{url}/sessions", params={"run_id": run_id})
+            assert read.status_code == 200, read.text
             return made.status_code
 
         assert await opens(two) == 403
-        assert (await two.get(f"{url}/sessions", params={"run_id": run_id})).status_code == 200
         assert await opens(one) == 201 and await opens(client) == 201
 
 

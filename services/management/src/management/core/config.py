@@ -18,7 +18,11 @@ class Settings(BaseSettings):
     app_env: Literal["local", "test", "staging", "production"] = "local"
     debug: bool = False
     api_prefix: str = "/api/v1"
-    workspace_final_review_max_rounds: int = Field(default=3, ge=1)
+    workspace_final_review_max_rounds: int = Field(default=2, ge=1)
+    # How a question Run reads the literature: ``one``, the assistant reads every direction itself;
+    # ``each``, a reader of its own for each direction, side by side. A Run keeps the value it
+    # opened with (its ``environment``).
+    question_reading: Literal["one", "each"] = "one"
     database_url: str = "postgresql+asyncpg://platform:platform@localhost:5432/platform"
     # Connections each process keeps open, and how many more it may open under load. One opened
     # beyond the pool is closed after its request, and opening one costs more than most requests.

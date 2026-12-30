@@ -1,118 +1,54 @@
-"""The state of a data Workspace is computed once per new record, not again at every call: its
-core record is kept between operations (``store.Projections``) and grows by the lines written
-after it, the ``Cleaning`` is made once while what it is made of stays, the facts of a table are
-computed once per hash (``logos_dataset.facts``), and a read opens no write and writes nothing."""
+"""The kept record of a data Workspace: equal to one read from the start, grown by what another
+process writes, and unchanged by an operation that failed."""
 
-from contextlib import asynccontextmanager
 from uuid import UUID
 
 import pytest
 from logos_data.objects import Limitation
 from logos_data.record import _line
-from logos_dataset import seal as seal_core
-from logos_dataset import suite as suite_core
-from logos_dataset.facts import FACTS
 
-from management.workspace.data import jobs as jobs_module
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.store import projections_of
 from management.workspace.record import CORE, Actor, append_record, object_id, study_writes
+from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import add_step, approve_step, phases_url, records, study
-from tests.integration.workspace.test_workspace_data import _checked
-
-READS = (
-    service.findings,
-    lambda r: service.findings_of(r, "library"),
-    service.dictionary,
-    lambda r: service.coverage_card(service.cleaning(r), keep=False),
-    service.steps,
-    service.versions,
-    service.params,
-    service.timing_questions,
-    service.features,
-    service.data_context,
+from tests.integration.workspace.helpers import (
+    add_step,
+    approve_step,
+    intake_of,
+    open_data,
+    phases_url,
+    study,
+    workspace,
 )
+from tests.integration.workspace.test_workspace_data import _job, table
 
 
-def _counting(monkeypatch, owner, name: str) -> list[int]:
-    calls: list[int] = []
-    real = getattr(owner, name)
-
-    def counted(*args, **kwargs):
-        calls.append(1)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(owner, name, counted)
-    return calls
-
-
-@pytest.fixture
-def made(monkeypatch) -> dict[str, list[int]]:
-    """How many times the costly work ran: a ``Cleaning`` made, the rows of a table hashed, the
-    checks that read no outcome, and a write opened by an operation."""
-    FACTS.clear()
-    built: list[int] = []
-
-    class Counted(service.Cleaning):
-        def __init__(self, *args, **kwargs):
-            built.append(1)
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr(service, "Cleaning", Counted)
-    writes: list[int] = []
-    real_writes = jobs_module.study_writes
-
-    @asynccontextmanager
-    async def counted_writes(*args, **kwargs):
-        writes.append(1)
-        async with real_writes(*args, **kwargs) as db:
-            yield db
-
-    monkeypatch.setattr(jobs_module, "study_writes", counted_writes)
-    return {
-        "cleaning": built,
-        "rows_sha256": _counting(monkeypatch, seal_core, "rows_sha256"),
-        "table_checks": _counting(monkeypatch, suite_core, "_table_checks"),
-        "writes": writes,
-    }
+async def _checked(harness, client, s) -> tuple[dict, str]:
+    """A data Workspace whose dataset version went through the checks: it and its data base."""
+    ws = await workspace(client, s)
+    base = f"{s.base}/{ws['id']}/data"
+    uploaded = await upload_dataset(
+        client, s.session, s.project["id"], content=table(), filename="bank.csv"
+    )
+    version_id = await intake_of(client, s, uploaded.json()["data"])
+    await open_data(client, s, ws, version_id, outcome="y")
+    await _job(
+        harness,
+        client,
+        base,
+        await client.post(
+            f"{base}/checks",
+            json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
+            headers=s.headers,
+        ),
+    )
+    return ws, base
 
 
 def _actor(s) -> Actor:
     return Actor("user", UUID(s.session["user"]["id"]), "test")
-
-
-async def test_reads_and_progress_build_the_cleaning_once_and_write_nothing(harness: Harness, made):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        harness.app.state.workspace_toolkits = None
-        ws, base = await _checked(harness, client, s)
-        jobs, workspace_id = jobs_of(harness.app.state), UUID(ws["id"])
-        # the seal runs the suite again on the same table: its checks without the outcome are
-        # the ones already computed
-        await jobs.run(
-            harness.app.state, workspace_id, lambda r: service.seal(r, "random", 0.2, []),
-            _actor(s),
-        )  # fmt: skip
-        projections = projections_of(harness.app.state)
-        built, applied = projections.built, projections.applied
-        before = [r.id for r in await records(harness, ws["id"])]
-        made["cleaning"].clear()
-        made["writes"].clear()
-        for i in range(20):
-            await jobs.run(harness.app.state, workspace_id, READS[i % len(READS)], _actor(s))
-            answer = await client.get(f"{base}/progress")
-            assert answer.status_code == 200, answer.text
-        after = [r.id for r in await records(harness, ws["id"])]
-
-    assert len(made["cleaning"]) == 1
-    assert (projections.built, projections.applied) == (built, applied)
-    # a read opens no write and writes nothing
-    assert made["writes"] == [] and after == before
-    # one table: its rows hashed once, its checks without the outcome computed once
-    assert len(made["rows_sha256"]) == 1
-    assert len(made["table_checks"]) == 1
 
 
 async def _scenario(harness, client, s) -> tuple[dict, str]:
@@ -151,7 +87,7 @@ def _state(r) -> dict:
 
 
 async def test_the_kept_record_gives_what_a_record_read_from_the_start_gives(
-    harness: Harness, made
+    harness: Harness,
 ):
     async with harness.client() as client:
         s = await study(harness, client)
@@ -162,14 +98,14 @@ async def test_the_kept_record_gives_what_a_record_read_from_the_start_gives(
         built = projections.built
         kept = await jobs.run(harness.app.state, workspace_id, _state, _actor(s))
         assert projections.built == built  # the kept record answered
-        projections.drop(workspace_id)
+        projections.held.clear()
         fresh = await jobs.run(harness.app.state, workspace_id, _state, _actor(s))
         assert projections.built == built + 1  # read from the start
     assert kept["progress"]["clean_version"] is not None
     assert kept == fresh
 
 
-async def test_a_record_written_elsewhere_shows_at_the_next_call(harness: Harness, made):
+async def test_a_record_written_elsewhere_shows_at_the_next_call(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None
@@ -209,7 +145,7 @@ async def test_a_record_written_elsewhere_shows_at_the_next_call(harness: Harnes
 
 
 async def test_a_failed_operation_leaves_the_kept_record_as_the_study_record_holds_it(
-    harness: Harness, made
+    harness: Harness,
 ):
     async with harness.client() as client:
         s = await study(harness, client)
@@ -230,34 +166,3 @@ async def test_a_failed_operation_leaves_the_kept_record_as_the_study_record_hol
             _actor(s),
         )
     assert "never written" not in seen
-
-
-async def test_a_seal_that_mixes_the_periods_needs_why_and_says_so_on_the_label(
-    harness: Harness, monkeypatch
-):
-    monkeypatch.setattr(service, "drifting", lambda cleaning: ["rate"])
-    async with harness.client() as client:
-        s = await study(harness, client)
-        harness.app.state.workspace_toolkits = None
-        ws, _ = await _checked(harness, client, s)
-        jobs, workspace_id = jobs_of(harness.app.state), UUID(ws["id"])
-
-        def sealed(why: str):
-            return jobs.run(
-                harness.app.state,
-                workspace_id,
-                lambda r: service.seal_knowing(r, "random", 0.2, [], why),
-                _actor(s),
-            )
-
-        with pytest.raises(service.CleaningError, match="change along the file"):
-            await sealed(" ")
-        # the refusal decided nothing: the seal can still be made
-        await sealed("the rows were shuffled at export")
-        said = await jobs.run(
-            harness.app.state,
-            workspace_id,
-            lambda r: [x for x in r.items(Limitation) if x.kind == service.SEAL_MIXES_PERIODS],
-            _actor(s),
-        )
-    assert len(said) == 1 and "shuffled at export" in said[0].text

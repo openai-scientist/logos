@@ -70,7 +70,7 @@ def readable(
         r"keep aside every row of a \1 together",
         text,
     )
-    return "\n".join(plain.say(line, columns=columns) for line in text.split("\n"))
+    return text
 
 
 def _models(text: str, items: Iterable[str], columns: set[str]) -> str:

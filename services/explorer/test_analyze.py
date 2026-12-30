@@ -220,6 +220,7 @@ def test_report_deadline_prevents_another_provider_call():
 
 
 def test_report_provider_stream_read_is_bounded():
+    import litellm  # noqa: F401  its first import takes seconds, which the deadline is not about
     from data_formulator.agents.client_utils import Client
 
     release = threading.Event()

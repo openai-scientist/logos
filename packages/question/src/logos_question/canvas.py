@@ -21,17 +21,13 @@ from logos_question import (
     hypothesis_candidates,
     phases,
     proposals,
-    review,
+    studies,
     synthesis,
 )
 from logos_question.data_view import DataView
 from logos_question.objects import Decision, Gap
 
 STAGE = 2  # the run screen's number for the Hypothesis stage
-PIECES = (
-    "puzzle", "audience", "question", "theory", "setting", "design", "findings",
-    "contributions", "boundaries",
-)  # fmt: skip
 LATER = {
     "design": "the design stage sets how the question is studied",
     "findings": "no experiment has run yet",
@@ -166,7 +162,11 @@ def pieces(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]:
         _piece("findings", []),
         _piece(
             "contributions",
-            [_line(f"if A: {purpose.if_a}", purpose.id), _line(f"if B: {purpose.if_b}", purpose.id)]
+            [
+                _line(f"if {which}: {said}", purpose.id)
+                for which, said in (("A", purpose.if_a), ("B", purpose.if_b))
+                if said
+            ]
             if purpose
             else [],
             framing.SAME_ACTION if purpose and purpose.same_action else "",
@@ -185,5 +185,5 @@ def canvas(record: StudyRecord, data: DataView | None) -> dict[str, Any]:
         "pieces": pieces(record, data),
         "hypothesis_candidates": hypothesis_candidates.view(record),
         "evidence_matrix": synthesis.matrix(record),
-        "review_scope": (note.model_dump() if (note := review.scoped(record)) else None),
+        "review_scope": (note.model_dump() if (note := studies.scoped(record)) else None),
     }

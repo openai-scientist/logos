@@ -1,0 +1,135 @@
+{
+ "miami_housing": {
+  "openml": 44983,
+  "url": "https://openml.org/data/v1/download/22111847/miami_housing.arff",
+  "licence": "CC0: Public Domain",
+  "sha256": "340af50284ead2f1d65f9c81159f237a132fc4834fb217d0e64cef2858a959d0",
+  "documentation_sha256": "f162e03e6371eac666c28b8f4b4281f1f43257bb0c13e010619f5c23d1ae304e"
+ },
+ "cps88wages": {
+  "openml": 44984,
+  "url": "https://openml.org/data/v1/download/22111848/cps88wages.arff",
+  "licence": "Public",
+  "sha256": "fa88043136dfefa5dc511c451703fba6165f396ff1e4578c5a6ee38ded094f85",
+  "documentation_sha256": "1b49f7607849b69e8a54b9ee60e743e2cb0e8ce1d083acf8503eef645f24ace9"
+ },
+ "moneyball": {
+  "openml": 41021,
+  "url": "https://openml.org/data/v1/download/18626236/Moneyball.arff",
+  "licence": "Public",
+  "sha256": "96b2756444ef936bf0aa8c2a80ae1b1368fc2d4d86cb899da06e53b255ead36d",
+  "documentation_sha256": "157765f5c7254bd34948095233777b7398784c04dbda2672f6f48752d8fc0a20"
+ },
+ "health_insurance": {
+  "openml": 44993,
+  "url": "https://openml.org/data/v1/download/22111857/health_insurance.arff",
+  "licence": "GPL (>= 2)",
+  "sha256": "7ac39e5eb861e7055316c1f380b8413f8c18126bb4e1f5690dadc90c588148d6",
+  "documentation_sha256": "29f411ef58517d1eceb39a880fc9997a780c6a97f68b2da40e80eb6a86223c46"
+ },
+ "video_transcoding": {
+  "openml": 44974,
+  "url": "https://openml.org/data/v1/download/22111838/video_transcoding.arff",
+  "licence": "CC BY 4.0",
+  "sha256": "1d497dd9da02b5c60a83e7b0a16fe72824b47842474c55e5bdfd4180846d87ba",
+  "documentation_sha256": "9d98b720f5e39b73a9401b737dd223288d52c275c48d2bf419d3c53359e874de"
+ },
+ "kings_county": {
+  "openml": 44989,
+  "url": "https://openml.org/data/v1/download/22111853/kings_county.arff",
+  "licence": "CC 0: Public Domain",
+  "sha256": "a8d3823e8b9676217017c1a404cf5a79407cb1decf0fe59331363f3a340e6dc8",
+  "documentation_sha256": "23fadecea01d1fbd409f3b38c0651453b1665bb26eec56bc386d655a95f668fc"
+ },
+ "brazilian_houses": {
+  "openml": 44990,
+  "url": "https://openml.org/data/v1/download/22111854/brazilian_houses.arff",
+  "licence": "CC 0: Public Domain",
+  "sha256": "af4c736cecb90c54552ddcdda72a9177456bc4f7d243439e2969a1219eb1a4eb",
+  "documentation_sha256": "63801050a827c498e33cf4e65ff4f0cba96bafb27bf9e3b1e4b0742a6f0f804a"
+ },
+ "fifa": {
+  "openml": 45012,
+  "url": "https://openml.org/data/v1/download/22111894/fifa.arff",
+  "licence": "CC0: Public Domain",
+  "sha256": "2f06b02960207b460d06e33342b1f848ed8c440831f12753a02fad0ef1d83801",
+  "documentation_sha256": "0736fc1da95d839ee14553a0b50796670523ad602e06d853b1ca770d511eb63f"
+ },
+ "grid_stability": {
+  "openml": 44973,
+  "url": "https://openml.org/data/v1/download/22111837/grid_stability.arff",
+  "licence": "CC BY 4.0",
+  "sha256": "e3bed8199adeb783547541a7f6c7be9e3cc1d79f483287c6c39fe139b3404145",
+  "documentation_sha256": "9e719f903be0ae106d417d37c8fce969eaecf1684ad69c866d748adbf6ebb913"
+ },
+ "auction_verification": {
+  "openml": 44958,
+  "url": "https://openml.org/data/v1/download/22111822/auction_verification.arff",
+  "licence": "CC BY 4.0",
+  "sha256": "711b63d027299a6fb895a9b3eff208d2da205b82b3c1f078ba1eead45fb2f83b",
+  "documentation_sha256": "e46bb5e63100b8b01f8786cc12806723d0e4427e831a4fb1a11541cc256a51a5"
+ },
+ "cars": {
+  "openml": 44994,
+  "url": "https://openml.org/data/v1/download/22111858/cars.arff",
+  "licence": "Public",
+  "sha256": "5158400a82747899baba501d57676d5c57eeb41a559711303675b43600402cee",
+  "documentation_sha256": "74bb24563a0de49cc4f94a86708a83c4b9a6040df11ddf6cca7e357781460385"
+ },
+ "bike_sharing": {
+  "openml": 42712,
+  "url": "https://openml.org/data/v1/download/22044627/Bike_Sharing_Demand.arff",
+  "licence": "Public",
+  "sha256": "046c5cfdc11f48c20d56a2756d96633e396848b5067ebf9ba3c06d027657afa4",
+  "documentation_sha256": "73a0fffac15dba73961fb2d09428a7f7cc5c73997fe390fc598e0be6c1f97950"
+ },
+ "avocado_sales": {
+  "openml": 41210,
+  "url": "https://openml.org/data/v1/download/20649134/avocado-sales.arff",
+  "licence": "Open Database License (ODbL)",
+  "sha256": "5260f9cbfd0c175d3844e650b62ea6a235ffe01690a02ebbfda24ce8dfe63c24",
+  "documentation_sha256": "44a49dbd9f234435089713286515c91b8dc3b2a32a2a6569234844ac57d46f94"
+ },
+ "news_popularity": {
+  "openml": 4545,
+  "url": "https://openml.org/data/v1/download/1798798/OnlineNewsPopularity.arff",
+  "licence": "Public",
+  "sha256": "6ebd39cc4c224eac64db0b7cbd80b3f7c85ef627086e3a4730a69c075af78841",
+  "documentation_sha256": "6a38b3d4f250747a8e487aad4ba7ab160f5c8fb664fe3fd69350de2ce5b70926"
+ },
+ "cpu_activity": {
+  "openml": 44978,
+  "url": "https://openml.org/data/v1/download/22111842/cpu_activity.arff",
+  "licence": "Public",
+  "sha256": "39f6efb5e7390989e69bbbb297c9ab798a25944718ae4d31da68af881e422136",
+  "documentation_sha256": "e41d192b4539d19d2ba5c9386a9067fb2d68714eeba89a063102ca41aecf7575"
+ },
+ "protein_structure": {
+  "openml": 44963,
+  "url": "https://openml.org/data/v1/download/22111827/physiochemical_protein.arff",
+  "licence": "CC BY 4.0",
+  "sha256": "79970059d24ea8df7993c6012004d63c3ebc46bb886c9b222e460b197cae962f",
+  "documentation_sha256": "ce98bb131c2931ba9eca09f9dcbafafa6d645598a9ba12857a0f3caec88cb264"
+ },
+ "naval_propulsion": {
+  "openml": 44969,
+  "url": "https://openml.org/data/v1/download/22111833/naval_propulsion_plant.arff",
+  "licence": "CC BY 4.0",
+  "sha256": "d9809c79c3d737591e00799b21e0afe8def9b72078d8bc6c8d510d4c7878ec18",
+  "documentation_sha256": "77ed2203edc9f7aa6d0898e6dd6bcc60fcb6e4c5a2dd10b7b781273095b596da"
+ },
+ "robot_arm": {
+  "openml": 44980,
+  "url": "https://openml.org/data/v1/download/22111844/kin8nm.arff",
+  "licence": "Public",
+  "sha256": "e74acfb93744b300a8bca76890a2a4a2f3dedf0ea6a76a7fb353da44ee91c773",
+  "documentation_sha256": "aa73f434d73221751feb776de657d8fb7277824d87af60fbfd6f25203a7032b2"
+ },
+ "plasma_retinol": {
+  "openml": 511,
+  "url": "https://openml.org/data/v1/download/52623/plasma_retinol.arff",
+  "licence": "Public",
+  "sha256": "815fd7ca3f024233c497365d55708b209b2a561dbc4dc0074040ee37d27d2051",
+  "documentation_sha256": "b2b980e9d8a93cda92af1b67f48e7f0fea9ef87c999fd8d4cec1dbf98715d4f8"
+ }
+}

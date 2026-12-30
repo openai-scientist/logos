@@ -1,0 +1,594 @@
+{
+ "run": "1227-133811-e9fd",
+ "why": "The reviewer of Data named all 50 columns as personal data, nobody was told, and every computation of Design was refused.",
+ "records": [
+  {
+   "seq": 5,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "id"
+    }
+   }
+  },
+  {
+   "seq": 6,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "age"
+    }
+   }
+  },
+  {
+   "seq": 7,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "death"
+    }
+   }
+  },
+  {
+   "seq": 8,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "sex"
+    }
+   }
+  },
+  {
+   "seq": 9,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "early_palliative"
+    }
+   }
+  },
+  {
+   "seq": 10,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "hospdead"
+    }
+   }
+  },
+  {
+   "seq": 11,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "slos"
+    }
+   }
+  },
+  {
+   "seq": 12,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "d.time"
+    }
+   }
+  },
+  {
+   "seq": 13,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "dzgroup"
+    }
+   }
+  },
+  {
+   "seq": 14,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "dzclass"
+    }
+   }
+  },
+  {
+   "seq": 15,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "num.co"
+    }
+   }
+  },
+  {
+   "seq": 16,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "edu"
+    }
+   }
+  },
+  {
+   "seq": 17,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "income"
+    }
+   }
+  },
+  {
+   "seq": 18,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "scoma"
+    }
+   }
+  },
+  {
+   "seq": 19,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "charges"
+    }
+   }
+  },
+  {
+   "seq": 20,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "totcst"
+    }
+   }
+  },
+  {
+   "seq": 21,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "totmcst"
+    }
+   }
+  },
+  {
+   "seq": 22,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "avtisst"
+    }
+   }
+  },
+  {
+   "seq": 23,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "race"
+    }
+   }
+  },
+  {
+   "seq": 24,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "sps"
+    }
+   }
+  },
+  {
+   "seq": 25,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "aps"
+    }
+   }
+  },
+  {
+   "seq": 26,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "surv2m"
+    }
+   }
+  },
+  {
+   "seq": 27,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "surv6m"
+    }
+   }
+  },
+  {
+   "seq": 28,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "hday"
+    }
+   }
+  },
+  {
+   "seq": 29,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "diabetes"
+    }
+   }
+  },
+  {
+   "seq": 30,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "dementia"
+    }
+   }
+  },
+  {
+   "seq": 31,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "ca"
+    }
+   }
+  },
+  {
+   "seq": 32,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "prg2m"
+    }
+   }
+  },
+  {
+   "seq": 33,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "prg6m"
+    }
+   }
+  },
+  {
+   "seq": 34,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "dnr"
+    }
+   }
+  },
+  {
+   "seq": 35,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "dnrday"
+    }
+   }
+  },
+  {
+   "seq": 36,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "meanbp"
+    }
+   }
+  },
+  {
+   "seq": 37,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "wblc"
+    }
+   }
+  },
+  {
+   "seq": 38,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "hrt"
+    }
+   }
+  },
+  {
+   "seq": 39,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "resp"
+    }
+   }
+  },
+  {
+   "seq": 40,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "temp"
+    }
+   }
+  },
+  {
+   "seq": 41,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "pafi"
+    }
+   }
+  },
+  {
+   "seq": 42,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "alb"
+    }
+   }
+  },
+  {
+   "seq": 43,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "bili"
+    }
+   }
+  },
+  {
+   "seq": 44,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "crea"
+    }
+   }
+  },
+  {
+   "seq": 45,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "sod"
+    }
+   }
+  },
+  {
+   "seq": 46,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "ph"
+    }
+   }
+  },
+  {
+   "seq": 47,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "glucose"
+    }
+   }
+  },
+  {
+   "seq": 48,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "bun"
+    }
+   }
+  },
+  {
+   "seq": 49,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "urine"
+    }
+   }
+  },
+  {
+   "seq": 50,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "adlp"
+    }
+   }
+  },
+  {
+   "seq": 51,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "adls"
+    }
+   }
+  },
+  {
+   "seq": 52,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "sfdm2"
+    }
+   }
+  },
+  {
+   "seq": 53,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "adlsc"
+    }
+   }
+  },
+  {
+   "seq": 54,
+   "kind": "object.committed",
+   "object_kind": "data.column",
+   "payload": {
+    "data": {
+     "name": "ward_score"
+    }
+   }
+  },
+  {
+   "seq": 196,
+   "kind": "personal.named",
+   "object_kind": null,
+   "payload": {
+    "by": "agent:critic",
+    "columns": [
+     "adlp",
+     "adls",
+     "adlsc",
+     "age",
+     "alb",
+     "aps",
+     "avtisst",
+     "bili",
+     "bun",
+     "ca",
+     "charges",
+     "crea",
+     "d.time",
+     "death",
+     "dementia",
+     "diabetes",
+     "dnr",
+     "dnrday",
+     "dzclass",
+     "dzgroup",
+     "early_palliative",
+     "edu",
+     "glucose",
+     "hday",
+     "hospdead",
+     "hrt",
+     "id",
+     "income",
+     "meanbp",
+     "num.co",
+     "pafi",
+     "ph",
+     "prg2m",
+     "prg6m",
+     "race",
+     "resp",
+     "scoma",
+     "sex",
+     "sfdm2",
+     "slos",
+     "sod",
+     "sps",
+     "surv2m",
+     "surv6m",
+     "temp",
+     "totcst",
+     "totmcst",
+     "urine",
+     "ward_score",
+     "wblc"
+    ]
+   }
+  },
+  {
+   "seq": 31,
+   "kind": "tool.started",
+   "object_kind": null,
+   "payload": {
+    "tool": "design_compute",
+    "call_id": "call_04789f9dc34046ee9b614c1bc97a7668.1",
+    "arguments": {
+     "columns": [
+      "early_palliative",
+      "age",
+      "sex"
+     ],
+     "comparisons": 0
+    }
+   }
+  },
+  {
+   "seq": 33,
+   "kind": "tool.finished",
+   "object_kind": null,
+   "payload": {
+    "tool": "design_compute",
+    "call_id": "call_04789f9dc34046ee9b614c1bc97a7668.1",
+    "status": "refused",
+    "sent_text": "refused: age, early_palliative, sex: named personal data, or not yet read for it, so kept from every model: go on without it. A person clears one that holds none in the dataset's personal-columns setting, where names nobody has read are settled too; the assistant of the data Workspace also reads the names (data_describe_columns)"
+   }
+  }
+ ]
+}

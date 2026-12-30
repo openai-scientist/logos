@@ -14,21 +14,57 @@ from logos_design.standard import Standard
 NEEDS_OUTCOME = ("compare_groups", "predict", "compare_methods", "ablation", "forecast")
 
 
+#: what is held equal, as the assistant and the reviewer read it
+HELD_EQUAL = (
+    "A column named in `variables` is held equal in the main number, unless the answers say it "
+    "came after the groups were set, or that the group or the outcome changes it; one whose time "
+    "you cannot tell is 'unknown', not 'no'. Leaving a column out can bend the answer, and so can "
+    "holding it: one in doubt stays held, with the comparison without it beside and the doubt "
+    "written as a limitation. A column that only a comparison beside the main one holds does not "
+    "reach the main number. `balance` says how unlike the groups are on each column, held or not: "
+    "it shows what to weigh and asks for nothing by itself. One the groups changed is never held, "
+    "however unlike they are on it, and many columns on few rows make the fit unstable."
+)
+
+
 def role_of(answer: VariableAnswer) -> Role:
-    """The role from the plain answers: a variable working can change is on the path (mediator),
-    or a collider when the outcome changes it too; one that came before and working cannot change
-    is a confounder; anything else is unclear."""
+    """The role from the plain answers: a variable the outcome changes is a collider; one the
+    group changes is on the path (mediator); one that came after the groups were set is late; one
+    that came before and the group cannot change is a confounder; anything else is unclear."""
+    if answer.changed_by_outcome == "yes":
+        return "collider"
     if answer.changed_by_exposure == "yes":
-        return "collider" if answer.changed_by_outcome == "yes" else "mediator"
+        return "mediator"
+    if answer.before == "no":
+        return "late"
     if answer.before == "yes" and answer.changed_by_exposure == "no":
-        if answer.changed_by_outcome == "yes":
-            return "unclear"
         return "confounder"
     return "unclear"
 
 
 def roles(decisions: Decisions) -> dict[str, Role]:
-    return {a.column: role_of(a) for a in decisions.variables}
+    """The role of each column answered for. One the two sides differ on is what is compared: it
+    is never held equal too."""
+    return {a.column: role_of(a) for a in decisions.variables if a.column not in decisions.compared}
+
+
+def held(decisions: Decisions) -> list[str]:
+    """The columns the main comparison holds equal: every one answered for, unless the answers say
+    it came after the groups were set, or that the group or the outcome changes it."""
+    return [c for c, role in roles(decisions).items() if role in ("confounder", "unclear")]
+
+
+def own_column_problems(data: DataFacts, decisions: Decisions) -> list[Problem]:
+    """A way of comparing written for this study may read the name of the unit, to keep the rows of
+    one together; no other forbidden column."""
+    leaking = data.leaking()
+    return [
+        p
+        for written in own.estimators(decisions)
+        for column in written.columns
+        if data.column(column) is None or column in leaking
+        for p in _usable(data, column, "own_methods")
+    ]
 
 
 def _usable(data: DataFacts, column: str, field: str) -> list[Problem]:
@@ -69,7 +105,7 @@ def metric_problems(
             Problem(
                 code="DECISION_INVALID",
                 field="primary_metric",
-                message="Choose one primary metric.",
+                message="No measure of this outcome is offered for this question yet.",
             )
         ]
     offered, locked = offered_metrics(qtype, data, standard)
@@ -113,14 +149,11 @@ def check(
     """Every problem of the decisions as they stand."""
     qtype = question.question_type
     problems: list[Problem] = own.plan_problems(decisions, qtype)
-    for written in own.estimators(decisions):
-        for column in written.columns:
-            problems += _usable(data, column, "own_methods")
+    problems += own_column_problems(data, decisions)
 
     results = {decisions.outcome, data.outcome} - {None}
-    sides = [*decisions.groups.a, *decisions.groups.b] if decisions.groups is not None else []
     for field, read, what in (
-        ("groups", [f.column for f in sides], "which rows are in which group"),
+        ("groups", decisions.exposed, "which rows are in which group"),
         ("variables", [v.column for v in decisions.variables], "what is held equal"),
     ):
         problems += [
@@ -153,8 +186,8 @@ def check(
                     Problem(
                         code="COLUMN_UNKNOWN",
                         field="outcome",
-                        message=f"The data stage declared {data.outcome} as the outcome; a "
-                        "different outcome needs the data stage to declare it first.",
+                        message=f"This plan answers a question about {data.outcome}: set the "
+                        f"outcome back, or hand on a question about {decisions.outcome}.",
                     )
                 )
             if data.column(decisions.outcome) is None:
@@ -174,10 +207,10 @@ def check(
             Problem(
                 code="DATA_FACT_MISSING",
                 field="outcome",
-                message="The data stage has not declared which value of the outcome is the "
-                "positive class (or the outcome has more than two values). Ask the data stage to "
-                "declare it (a data request); outcomes with more than two classes come in "
-                "a later version.",
+                message=f"The table does not hold {data.outcome} as numbers, and no value of it "
+                "is named as the event. Send the data stage a request: to store it as numbers "
+                "where its values are amounts (saying it is a number changes no cell), or to name "
+                "the event of two classes. More than two classes come in a later version.",
             )
         )
     elif qtype != "explore":
@@ -196,25 +229,25 @@ def check(
         )
 
     if qtype == "compare_groups":
-        if decisions.groups is None:
+        if not decisions.exposed and own.estimator(decisions) is None:
             problems.append(
                 Problem(
                     code="DECISION_INVALID",
                     field="groups",
-                    message="State the two groups compared.",
+                    message="State the two groups compared (groups), or the amount whose "
+                    "relation with the outcome is asked (exposure).",
                 )
             )
-        else:
-            for side in (decisions.groups.a, decisions.groups.b):
-                for f in side:
-                    problems += _usable(data, f.column, "groups")
+        for column in decisions.exposed:
+            problems += _usable(data, column, "groups")
         for answer in decisions.variables:
             problems += _usable(data, answer.column, "variables")
 
     if decisions.feature_sets:
         problems += _feature_set_problems(data, decisions, qtype)
     elif qtype == "compare_methods" or (qtype == "predict" and decisions.arms):
-        problems += _arm_problems(data, decisions, standard)
+        # one model named for a prediction is read against the baseline
+        problems += _arm_problems(data, decisions, standard, 1 if qtype == "predict" else 2)
         resolved = [own.arm(decisions, standard, a) for a in decisions.arms]
         if qtype == "predict" and any(a and a.factor != "model" for a in resolved):
             problems.append(
@@ -331,7 +364,9 @@ def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard
     return problems
 
 
-def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> list[Problem]:
+def _arm_problems(
+    data: DataFacts, decisions: Decisions, standard: Standard, least: int = 2
+) -> list[Problem]:
     arms = [own.arm(decisions, standard, a) for a in decisions.arms]
     unknown = [a for a, found in zip(decisions.arms, arms, strict=True) if found is None]
     offered = "Arms of the standard: constant (the share of positives or the mean), " + ", ".join(
@@ -346,7 +381,7 @@ def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> 
             )
         ]
     known = [a for a in arms if a is not None]
-    if len(known) < 2:
+    if len(known) < least:
         return [
             Problem(
                 code="DECISION_INVALID",

@@ -1,312 +1,330 @@
-"""What of the stages waits for one member, across their projects: the kinds the Platform's inbox
-lists besides invitations. A Run waits for whoever started it once nothing works in it; a handoff
-or a design waits for the managers who can approve it, then for whoever sent it: to change what
-was returned, or to hand off what was locked."""
+"""Who the study waits for, in one line, worked out by code from the record.
 
-from collections.abc import Iterable
-from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any
+The assistant said "no further decision is needed from you" while only the person could unblock the
+plan, and one tap 46 minutes later did. So the line never comes from a model: ``you`` (with what
+answers it, always something the person can act on now), ``me`` (what runs, and what comes next)
+or ``nobody``. A kind adds what only it knows (``WorkspaceKind.stands``)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from logos_agent import Role
+from sqlalchemy import or_, select
 
-from management.core.clock import as_utc
-from management.core.roles import ProjectRole
-from management.identity.models import User, UserStatus
-from management.inbox.service import InboxItem, register_inbox_provider
-from management.projects.models import Project, ProjectMembership
-from management.workspace import assigned, pending
+from management.workspace import continuity, kinds, requests, runs
+from management.workspace.ask import left_open
 from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.record import study_reads
+from management.workspace.review import background_of
+from management.workspace.turns import turns_of
 
-RUN_NAMES = {"data": "Data preparation", "question": "Hypothesis", "execution": "Execution"}
-#: a run of an experiment, from the record that starts it to the one that ends it
-JOB_STARTED, JOB_DONE = "execution.run_started", "execution.run_done"
-#: what comes after the development runs: once one of them is there, the opening is decided
-OPENING_DECIDED = ("execution.seal_opened", "execution.read", "execution.initial_conclusion")
-
-
-@dataclass(frozen=True)
-class _Mine:
-    project: Project
-    manages: bool
-    #: the only Project Manager: may approve what they sent themselves
-    alone: bool
-
-    def approves(self, senders: Iterable[str | None], me: str) -> bool:
-        return self.manages and (self.alone or me not in senders)
+#: from here a wait says which work takes the time and why
+LONG = timedelta(minutes=3)
+KINDS = (
+    "turn.started", "turn.finished", "tool.started", "tool.finished", "message.done",
+    "approval.requested", "approval.decided", "job.queued", "job.finished", "job.failed",
+    "ask.deferred", "ask.resolved",
+)  # fmt: skip
 
 
-async def _projects(db: AsyncSession, user_id: UUID) -> dict[UUID, _Mine]:
-    """The member's projects that take changes. What was open when a project was completed can
-    still be finished, so it stays listed."""
-    rows = (
-        await db.execute(
-            select(Project, ProjectMembership.role_code)
-            .join(ProjectMembership, ProjectMembership.project_id == Project.id)
-            .where(
-                ProjectMembership.user_id == user_id,
-                ProjectMembership.status == "active",
-                Project.archived_at.is_(None),
-            )
+@dataclass
+class Stand:
+    """Who is waited for. ``answer``: what the person can act on, each with ``by``: ``card`` (a
+    question or an approval in the conversation), ``screen`` (a part of the Workspace's page) or
+    ``message`` (words to the assistant)."""
+
+    on: Literal["you", "me", "nobody"]
+    what: str
+    next: str | None = None
+    why: str | None = None
+    since: datetime | str | None = None
+    answer: list[dict[str, Any]] = field(default_factory=list)
+
+    def item(self, now: datetime) -> dict[str, Any]:
+        since = datetime.fromisoformat(self.since) if isinstance(self.since, str) else self.since
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=UTC)
+        waited = None if since is None else now - since
+        long = self.on == "me" and waited is not None and waited >= LONG
+        line = {"you": "Waiting for you: ", "me": "Waiting for me: ", "nobody": ""}[self.on]
+        line += self.what.rstrip(".") + "."
+        if long:
+            line += f" It has taken {int(waited.total_seconds() // 60)} minutes so far"
+            line += f": {self.why.rstrip('.')}." if self.why else "."
+        if self.next:
+            line += f" Next: {self.next.rstrip('.')}."
+        return {
+            "on": self.on,
+            "line": line,
+            "what": self.what,
+            "why": self.why,
+            "next": self.next,
+            "since": None if since is None else since.isoformat(),
+            "long": long,
+            "answer": self.answer,
+        }
+
+
+def _at(row: Any) -> datetime:
+    return row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
+
+
+def cards(rows: Iterable[Any], session: Any) -> list[Any]:
+    """The calls of the session's turn that were put to the person and not decided."""
+    mine = [r for r in rows if r.payload.get("turn_id") == session.turn_id]
+    decided = {r.payload.get("call_id") for r in mine if r.kind == "approval.decided"}
+    return [
+        r for r in mine
+        if r.kind == "approval.requested" and r.payload.get("call_id") not in decided
+    ]  # fmt: skip
+
+
+def on_cards(rows: Sequence[Any], sessions: Iterable[Any], then: str | None) -> Stand | None:
+    """The person holds a card: a question, a change to approve or a budget to go past."""
+    found = [(s, r) for s in sessions if s.status == "waiting_approval" for r in cards(rows, s)]
+    if not found:
+        return None
+
+    def said(r: Any) -> str:
+        p = r.payload
+        if p.get("reason") == "budget":
+            return str(p.get("summary"))
+        return str(p.get("question") or p.get("title") or p.get("tool"))
+
+    return Stand(
+        "you",
+        "; ".join(dict.fromkeys(said(r) for _, r in found)),
+        next=then,
+        since=min(_at(r) for _, r in found),
+        answer=[
+            {"by": "card", "session_id": str(s.id), "workspace_id": str(r.workspace_id),
+             "call_id": r.payload.get("call_id"), "title": said(r)}
+            for s, r in found
+        ],
+    )  # fmt: skip
+
+
+def on_turn(rows: Sequence[Any], sessions: Iterable[Any], then: str | None) -> Stand | None:
+    """The assistant works: the step it is on, or the model it waits for."""
+    turns = {s.turn_id for s in sessions if s.status == "running"}
+    mine = [r for r in rows if r.payload.get("turn_id") in turns]
+    if not turns:
+        return None
+    ended = {r.payload.get("call_id") for r in mine if r.kind == "tool.finished"}
+    open_ = [
+        r for r in mine
+        if r.kind == "tool.started" and r.payload.get("call_id") not in ended
+    ]  # fmt: skip
+    if open_:
+        first = open_[0]
+        title = str(first.payload.get("title") or first.payload.get("tool"))
+        return Stand("me", title, next=then, why=first.payload.get("why"), since=_at(first))
+    return Stand(
+        "me", "I am working out the next step", next=then, since=_at(mine[-1]) if mine else None,
+        why="the AI service has not answered yet; it is asked again by itself if it fails",
+    )  # fmt: skip
+
+
+def on_cut(
+    rows: Sequence[Any], sessions: Sequence[Any], then: str | None, *, goes_on: bool,
+    why: str | None = None,
+) -> Stand | None:  # fmt: skip
+    """The last turn ended before its work: it goes on by itself, or the person says so.
+    ``goes_on``: this process holds the next try (``continuity.going_on``); ``why`` it does not."""
+
+    ends = [
+        r for r in reversed(rows)
+        if r.kind == "turn.finished" and r.payload.get("role") == Role.ASSISTANT.value
+    ]  # fmt: skip
+    if not ends or ends[0].payload.get("status") not in (*continuity.CUT, "failed"):
+        return None
+    last, back = ends[0], then or "I go on from where I stopped"
+    provider = last.payload.get("provider") or {}
+    if last.payload["status"] == "failed":
+        cause = "My last turn stopped on an error"
+    elif last.payload.get("reason") == continuity.RESTARTED:
+        cause = "The server restarted while I worked"
+    elif last.payload["status"] == "incomplete":
+        cause = "My last turn was cut off before its end"
+    else:
+        cause = "The AI service stopped answering"
+    if goes_on and (at := last.payload.get("resume_at")):
+        at = datetime.fromisoformat(at)
+        if "wait_s" in provider:
+            cause = "The AI service asked me to pause"
+            why = f"its usage limit is reached; I go on by myself at {at:%H:%M} UTC"
+        else:
+            why = f"I try again by myself within {(at - _at(last)).total_seconds():.0f} seconds"
+        return Stand("me", cause, since=_at(last), next=back, why=why)
+    if last.payload["status"] == "failed":
+        why = None  # the reason kept is that of a cut turn
+    return Stand(
+        "you", f"{cause} and I do not try again by myself"
+        + (f" ({why.rstrip('.')})" if why else "")
+        + ": write “continue” when you want me to go on", next=back, since=_at(last),
+        answer=_message(sessions),
+    )  # fmt: skip
+
+
+def _message(sessions: Sequence[Any]) -> list[dict[str, Any]]:
+    return [{"by": "message", "session_id": str(sessions[0].id) if sessions else None}]
+
+
+def on_words(rows: Sequence[Any], sessions: Sequence[Any], then: str | None) -> Stand:
+    """Nothing runs and no card is open: the last word is the person's."""
+
+    left = left_open(rows)
+    said = next(
+        (r for r in reversed(rows)
+         if r.kind == "message.done" and r.payload.get("role") == Role.ASSISTANT.value), None,
+    )  # fmt: skip
+    if left:
+        what = "the question you put off: " + "; ".join(left)
+    elif said is None:
+        what = "say what you want to find out, and I start"
+    else:
+        what = "nothing runs and no question is open: read my last message and write what is next"
+    since = _at(said) if said is not None else None
+    return Stand("you", what, next=then, since=since, answer=_message(sessions))
+
+
+def after(phases: Sequence[Mapping[str, Any]]) -> str | None:
+    """What comes next in the walk: what the current phase still owes, if anything."""
+    now = next((p for p in phases if p["current"]), None)
+    if now is None:
+        return None
+    if left := next((c["text"] for c in now["exit"] if not c["met"]), None):
+        return left
+    return None  # the name of a phase says nothing to the person
+
+
+async def _elsewhere(app_state, db, workspace_id: UUID, then: str | None) -> Stand | None:
+    """A request another Workspace has not answered: it works on it, or holds a card of its own."""
+    for asked in (await requests.sent_by(db, workspace_id)).values():
+        if asked.state != "waiting" or asked.workspace_id is None:
+            continue
+        target = await db.get(Workspace, UUID(asked.workspace_id))
+        if target is None or all(r.finished for r in await runs.runs_of(db, target.id)):
+            continue
+        theirs = await _sessions(app_state, db, target.id)
+        name = target.kind.capitalize()
+        if held := on_cards(await _rows(db, target.id), theirs, then):
+            held.what = f"in the {name} step, {held.what}"
+            return held
+        if any(s.status == "running" for s in theirs):
+            return Stand(
+                "me", f"The {name} step is answering what I asked it", since=_at(asked.first),
+                next=then, why="this step cannot go on without it",
+            )  # fmt: skip
+    return None
+
+
+async def _sessions(app_state, db, workspace_id: UUID) -> list[Any]:
+
+    run_id = runs.run_key(workspace_id)[1]
+    found = await db.scalars(
+        select(AgentSession)
+        .where(
+            AgentSession.workspace_id == workspace_id,
+            *([AgentSession.run_id == run_id] if run_id else []),
+            AgentSession.role.not_in((Role.TUTOR.value, Role.CRITIC.value)),
+            AgentSession.design_id.is_(None),  # an older conversation about one plan: read only
         )
-    ).all()
-    managed = [project.id for project, role in rows if role == ProjectRole.MANAGER]
-    shared = set(
-        await db.scalars(
-            select(ProjectMembership.project_id)
-            .join(User, User.id == ProjectMembership.user_id)
-            .where(
-                ProjectMembership.project_id.in_(managed),
-                ProjectMembership.role_code == ProjectRole.MANAGER,
-                ProjectMembership.status == "active",
-                ProjectMembership.user_id != user_id,
-                User.status == UserStatus.ACTIVE,
-            )
-        )
+        .order_by(AgentSession.created_at.desc())
     )
-    return {
-        project.id: _Mine(project, role == ProjectRole.MANAGER, project.id not in shared)
-        for project, role in rows
-    }
+    turns = turns_of(app_state)
+    return [_Session(s.id, s.turn_id, turns.status_of(s), continuity.decided(s)) for s in found]
 
 
-def _item(
-    kind: str, mine: _Mine, row: StudyRecord, workspace: Workspace, title: str, summary: str,
-    **data: Any,
-) -> InboxItem:  # fmt: skip
-    return InboxItem(
-        kind=kind,
-        id=str(row.object_id),
-        created_at=as_utc(row.created_at),
-        project_id=str(mine.project.id),
-        project_name=mine.project.name,
-        title=title,
-        summary=summary,
-        data={
-            "project_slug": mine.project.slug,
-            "stage": workspace.kind,
-            "workspace_id": str(workspace.id),
-            **data,
-        },
-    )
+@dataclass
+class _Session:
+    id: Any
+    turn_id: str | None
+    status: str
+    decided: bool = False
 
 
-async def working(db: AsyncSession, runs: list[tuple[StudyRecord, Workspace]]) -> set[str]:
-    """The Runs something works in: a turn of an agent (a question to the tutor changes nothing
-    of the research), or an experiment started and not ended within its time. An Execution Run whose
-    development runs are in waits for a person to open the sealed rows or to conclude without them,
-    also while its assistant still writes about them."""
-    ids = [str(row.object_id) for row, _ in runs]
-    busy = set(
-        await db.scalars(
-            select(AgentSession.run_id)
-            .where(
-                AgentSession.run_id.in_(ids),
-                AgentSession.status == "running",
-                AgentSession.role != "tutor",
-            )
-            .execution_options(include_all_runs=True)
-        )
-    )
-    jobs: dict[str, tuple[str, str]] = {}
-    developed: dict[str, dict[str, bool]] = {}
-    decided: set[str] = set()
-    for row in await db.scalars(
+async def _rows(db, workspace_id: UUID) -> list[StudyRecord]:
+    """The latest events that say who is at work, in their order; not those of the readers under
+    the assistant's call, which would push the assistant's own out of the window."""
+    role = StudyRecord.payload["role"].as_string()
+    found = await db.scalars(
         select(StudyRecord)
         .where(
-            StudyRecord.workspace_id.in_([w.id for _, w in runs if w.kind == "execution"]),
-            StudyRecord.run_id.in_(ids),
-            StudyRecord.kind.in_((JOB_STARTED, JOB_DONE, *OPENING_DECIDED)),
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.kind.in_(KINDS),
+            or_(role.is_(None), role != Role.READER.value),
         )
-        .order_by(StudyRecord.seq)
-        .execution_options(include_all_runs=True)
-    ):
-        if row.kind in OPENING_DECIDED:
-            decided.add(str(row.run_id))
-            continue
-        job = str(row.payload.get("job_id"))
-        if row.kind == JOB_DONE and row.payload.get("part") == "development":
-            ended = developed.setdefault(str(row.run_id), {})
-            if not row.payload.get("fork"):
-                ended[str(row.payload.get("design"))] = "failure" not in row.payload
-        if row.kind == JOB_STARTED:
-            jobs[job] = (str(row.run_id), str(row.payload.get("deadline") or ""))
-        else:
-            jobs.pop(job, None)
-    now = datetime.now(UTC)
-    asks = {r for r, ended in developed.items() if ended and all(ended.values())} - decided
-    return (busy - asks) | {
-        run_id
-        for run_id, deadline in jobs.values()
-        if deadline and as_utc(datetime.fromisoformat(deadline)) > now
-    }
-
-
-async def stage_runs(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
-    projects = await _projects(db, user_id)
-    runs = [
-        (row, workspace)
-        for row, workspace in (await db.execute(pending.stage_runs(list(projects)))).all()
-        # a design Run stays open as the place its designs live in: the designs wait, not the Run
-        if row.actor_user_id == user_id and workspace.kind in RUN_NAMES
-    ]
-    busy = await working(db, runs)
-    items = []
-    for row, workspace in runs:
-        if str(row.object_id) in busy:
-            continue
-        started = row.payload.get("data") or {}
-        number = int(started["number"])
-        items.append(
-            _item(
-                "stage_run",
-                projects[row.study_id],
-                row,
-                workspace,
-                f"{RUN_NAMES[workspace.kind]} run #{number:03d}",
-                started.get("title") or "Open and waiting for you",
-                run_id=str(row.object_id),
-                run_number=number,
-                step="continue",
-            )  # fmt: skip
-        )
-    return items
-
-
-async def handoffs(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
-    projects, me = await _projects(db, user_id), str(user_id)
-    rows = await db.execute(
-        pending.links(list(projects), ["submitted", "approved", "changes_requested"])
+        .order_by(StudyRecord.seq.desc())
+        .limit(600)
     )
-    items = []
-    for row, workspace in rows.all():
-        mine, data = projects[row.study_id], row.payload.get("data") or {}
-        sender = data.get("requested_by")
-        if row.status == "submitted":
-            if not mine.approves([sender], me):
-                continue
-            step, summary = "decide", "Waiting for your approval"
-        elif sender != me:
-            continue
-        elif row.status == "approved":
-            conditions = (data.get("decision") or {}).get("conditions")
-            step = "accept"
-            summary = (
-                "Approved with conditions: read and accept them"
-                if conditions
-                else "Approved: accept it to go on"
+    return list(found)[::-1]
+
+
+def on_ended(run: Mapping[str, Any]) -> Stand:
+    """The last Run of the Workspace is over: only a completed one has done its work."""
+    if run["status"] == "completed":
+        return Stand("nobody", "Nothing is waited for: the work here is done")
+    why = str(run.get("reason") or runs.NO_REASON).rstrip(".")
+    return Stand(
+        "nobody", f"The work here {run['status']} before it was done"
+        f" ({why})", next="a message starts it again",
+    )  # fmt: skip
+
+
+async def stands(
+    app_state, workspace: Workspace, phases: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """The line for the Workspace now. ``phases``: its progress (``phases.progress``)."""
+
+    then, now = after(phases), datetime.now(UTC)
+    kind = kinds.kind_of(workspace.kind)
+    async with study_reads(app_state, workspace.id) as db:
+        sessions = await _sessions(app_state, db, workspace.id)
+        rows = await _rows(db, workspace.id)
+        found = on_cards(rows, sessions, then)
+        if found is None and any(s.decided and s.status == "waiting_approval" for s in sessions):
+            found = Stand(
+                "you", "raise the project's budget: your answer is kept, and I go on with it by "
+                "myself once the budget allows", next=then,
+            )  # fmt: skip
+        if found is None and kind.stands is not None:
+            found = await kind.stands(app_state, db, workspace)
+        found = on_turn(rows, sessions, then) or found
+        if found is None:
+            jobs = continuity.held_jobs(app_state)
+            job = next((r for r in reversed(rows) if r.kind == "job.queued"
+                        and r.payload.get("job_id") in jobs), None)  # fmt: skip
+            if job is not None:
+                what = str(job.payload.get("job")).replace("_", " ")
+                found = Stand("me", f"The platform runs: {what}", next=then, since=_at(job),
+                              why="it reads the whole table")  # fmt: skip
+            elif background_of(app_state).running(workspace.id):
+                found = Stand("me", "The independent review reads the work", next=then)
+        if found is None and (count := await continuity.unread(db, workspace)):
+            found = Stand(
+                "you", f"write to me: {count} message{'s' if count > 1 else ''} from another step "
+                f"wait{'' if count > 1 else 's'} for me to read", next=then,
+                answer=_message(sessions),
+            )  # fmt: skip
+        if found is None:
+            if over := await runs.ended_run(db, workspace.id):
+                found = on_ended(over.finished.payload["data"])
+        if found is None:
+            found = (
+                on_cut(
+                    rows,
+                    sessions,
+                    then,
+                    goes_on=runs.run_key(workspace.id) in continuity.going_on,
+                    why=continuity.stopped_by.get(runs.run_key(workspace.id)),
+                )  # fmt: skip
+                or await _elsewhere(app_state, db, workspace.id, then)
+                or on_words(rows, sessions, then)
             )
-        else:
-            step, summary = "revise", "Returned with changes to make"
-        source, target = data["source"], data["target"]
-        items.append(
-            _item(
-                "handoff",
-                mine,
-                row,
-                workspace,
-                f"Handoff from {source['workspace_name']} run #{int(source['run_number']):03d} "
-                f"to {target['workspace_name']}",
-                summary,
-                step=step,
-            )  # fmt: skip
-        )
-    return items
-
-
-async def assignments(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
-    """The questions a Project Manager gave the member to design, until a design is submitted."""
-    projects = await _projects(db, user_id)
-    items = []
-    for row, workspace, work in await assigned.open_work(db, list(projects), user_id):
-        due = row.payload.get("due")
-        item = _item(
-            "design",
-            projects[row.study_id],
-            row,
-            workspace,
-            work.question or "A question to design",
-            f"Assigned to you, due {due}" if due else "Assigned to you",
-            step="assigned",
-            design_id=work.design_id,
-            run_id=work.run_id,
-        )
-        item.id = str(row.id)  # an assignment is no object of its own
-        items.append(item)
-    return items
-
-
-async def designs(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
-    projects, me = await _projects(db, user_id), str(user_id)
-    rows = (
-        await db.execute(
-            pending.designs(list(projects), ["draft", "proposed", "rejected", "committed"])
-        )
-    ).all()
-    named: dict[str, tuple[str | None, str | None]] = {}
-    sent: dict[str, str | None] = {}
-    for made in await db.execute(
-        select(
-            StudyRecord.object_id,
-            StudyRecord.status,
-            StudyRecord.actor_user_id,
-            StudyRecord.payload["data", "title"].as_string().label("title"),
-            StudyRecord.payload["data", "created_by"].as_string().label("created_by"),
-        )
-        .where(
-            StudyRecord.workspace_id.in_({workspace.id for _, workspace in rows}),
-            StudyRecord.object_id.in_([row.object_id for row, _ in rows]),
-            StudyRecord.object_kind == pending.DESIGN,
-        )
-        .order_by(StudyRecord.seq)
-        .execution_options(include_all_runs=True)
-    ):
-        named.setdefault(made.object_id, (made.title, made.created_by))
-        if made.status == "proposed":
-            sent[made.object_id] = made.actor_user_id and str(made.actor_user_id)
-    # the designs of one Run are handed on together, once each one ever sent is locked; handing on
-    # finishes the Run, so what is locked in an open one still waits for whoever sent it
-    unlocked = {
-        row.run_id for row, _ in rows if row.status != "committed" and str(row.object_id) in sent
-    }
-    listed: set[str | None] = set()
-    items = []
-    for row, workspace in rows:
-        mine, (title, author) = projects[row.study_id], named[str(row.object_id)]
-        sender = sent.get(str(row.object_id))
-        if row.status == "draft":
-            continue
-        if row.status == "committed":
-            if row.run_id in unlocked or row.run_id in listed or sender != me:
-                continue
-            listed.add(row.run_id)
-            step, summary = "hand_on", "Locked: hand it off to Execution"
-        elif row.status == "proposed":
-            if not mine.approves([author, sender], me):
-                continue
-            step, summary = "decide", "Waiting for your approval"
-        elif sender != me:
-            continue
-        else:
-            step, summary = "revise", "Returned with a reason"
-        items.append(
-            _item(
-                "design",
-                mine,
-                row,
-                workspace,
-                title or "Design",
-                summary,
-                step=step,
-                run_id=row.run_id,
-            )  # fmt: skip
-        )
-    return items
-
-
-register_inbox_provider("stage_run", stage_runs)
-register_inbox_provider("handoff", handoffs)
-register_inbox_provider("design", designs)
-register_inbox_provider("assignment", assignments)
+    return found.item(now)

@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import UUID
 
-from agents.testing import ScriptedModel
+from agents.testing import ScriptedModel, function_call
 from httpx import AsyncClient
 from logos_agent import Result, tool
 from sqlalchemy import select, update
@@ -22,6 +22,21 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
 
 RAW_VALUE = "Pham Van Raw 1979-11-02"  # a raw value of a row: never in a record, audit or log
+
+
+def change(kind: str, reason: str = "r", answers=(), evidence=(), whatever="", **given) -> dict:
+    """One item of ``data_propose``."""
+    return {"change": {"kind": kind, **given}, "reason": reason, "answers": list(answers),
+            "evidence": list(evidence), "whatever_outcome": whatever}  # fmt: skip
+
+
+def to_missing(column: str, value, means: str, **more) -> dict:
+    return change("to_missing", columns=[column], values=[value], means=means, **more)
+
+
+def propose(call_id: str, *items: dict):
+    """A call that writes the recipe, one ``change`` for each step."""
+    return function_call("data_propose", {"items": list(items)}, call_id=call_id)
 
 
 class RecordedTurns(Turns):
@@ -180,17 +195,34 @@ async def settle(harness: Harness) -> None:
     from management.workspace.answer_check import checks_of
     from management.workspace.continuity import _tasks as continuing
     from management.workspace.question.phase_hooks import _starting as question_starting
+    from management.workspace.walk import _tasks as walks
 
     turns = turns_of(harness.app.state)
     for _ in range(200):
         tasks = [r.task for r in turns.running.values()] + list(checks_of(harness.app.state))
         # a Design turn the platform starts by itself, when a package arrives or a turn ends
         tasks += list(getattr(harness.app.state, "design_initiative_tasks", {}).values())
-        tasks += [*question_starting, *continuing]
+        tasks += [*question_starting, *continuing, *walks]
         if not tasks:
             return
         await asyncio.gather(*tasks, return_exceptions=True)
     raise AssertionError("turns kept running")
+
+
+async def quiet(harness: Harness) -> None:
+    """Nothing runs beside: SQLite has no row lock, so what a plan or a publication starts by
+    itself would write the same record, or the same link of the audit chain, as the test."""
+    from management.workspace.data.jobs import jobs_of
+    from management.workspace.record import work_of
+
+    jobs = jobs_of(harness.app.state)
+    await settle(harness)
+    # one that ends may start a turn, and that another
+    while beside := [*jobs.tasks.values(), *(
+        t for t in asyncio.all_tasks() if t.get_name().startswith(work_of(""))
+    )]:  # fmt: skip
+        await asyncio.gather(*beside, return_exceptions=True)
+        await settle(harness)
 
 
 async def turn(harness, client, s, workspace_id: str, session_id: str, text="go") -> str:
@@ -311,8 +343,20 @@ async def open_stream(
 # ---- the Working Revision: the only store of steps -------------------------------------------
 
 
-async def intake_of(client: AsyncClient, s, dataset: dict) -> str:
-    """The id of the intake version an upload made."""
+async def read_names(client: AsyncClient, s, dataset_id: str, personal=()) -> None:
+    """Somebody read the column names: ``personal`` hold personal data and the others do not."""
+    url = f"{PROJECTS}/{s.project['id']}/datasets/{dataset_id}/personal-columns"
+    held = (await client.get(url)).json()["data"]["columns"]
+    changes = [{"column": c["column"], "personal": c["column"] in personal} for c in held]
+    answer = await client.put(url, json={"columns": changes}, headers=s.headers)
+    assert answer.status_code == 200, answer.text
+
+
+async def intake_of(client: AsyncClient, s, dataset: dict, *, personal=()) -> str:
+    """The id of the intake version an upload made. Its column names are read, ``personal`` named,
+    so its values may be shown; with None nobody has read them."""
+    if personal is not None:
+        await read_names(client, s, dataset["id"], personal)
     answer = await client.get(
         f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions", params={"kind": "intake"}
     )
@@ -357,13 +401,13 @@ async def approve_step(harness, client, s, ws: dict, step_id: str, reason=None):
 async def verify(harness: Harness, client: AsyncClient, s, base: str) -> dict:
     """Verify the clean version of the data Workspace whose routes are at ``base`` and let the
     critique that follows it run: what a publication needs (the Verify phase). The result."""
-    from management.workspace.data import critic
     from management.workspace.data.jobs import jobs_of
+    from management.workspace.review import background_of
 
     answer = await client.post(f"{base}/verify", json={}, headers=s.headers)
     assert answer.status_code == 202, answer.text
     await jobs_of(harness.app.state).settle()
-    await critic.critics_of(harness.app.state).settle()
+    await background_of(harness.app.state).settle()
     job = (await client.get(f"{base}/jobs/{answer.json()['data']['id']}")).json()["data"]
     assert job["status"] == "finished", job
     return job["result"]

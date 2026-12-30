@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, TypeVar
 from uuid import UUID
 
@@ -47,12 +47,18 @@ from management.core.errors import APIError
 from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.models import DatasetVersionResource
+from management.datasets.personal_columns import Personal, shown
 from management.workspace import objects
 from management.workspace.data.tables import ParentUnreadable, workspace_table
+from management.workspace.exposure import personal_now
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import OFFICIAL
+from management.workspace.opened import splits_beside
 from management.workspace.record import (
     CORE,
+    PHASE_ENTERED,
+    PHASE_SUMMARY,
+    SEAL_DECIDED,
     Actor,
     append_record,
     core_events,
@@ -61,12 +67,9 @@ from management.workspace.record import (
     replay,
 )
 from management.workspace.run_scope import data_floor, requested_run
+from management.workspace.statements import known
 
 KIND_PREFIX = "data."
-SEAL_DECIDED = "seal.decided"
-#: The Study Record's own records of a change of phase, beside the core objects that hold it.
-PHASE_ENTERED = "phase.entered"
-PHASE_SUMMARY = "phase.summary"
 Computed = TypeVar("T")
 
 
@@ -117,9 +120,20 @@ class WorkspaceRecord(MemoryRecord):
         self.purpose: str | None = None  # the Workspace's purpose, from its opening
         self.parent_table: bytes | None = None  # read when the core holds no layer 1 of it yet
         self.change: str | None = None
+        #: the splits other studies of the project keep (``load``; ``seal.split_in_use``)
+        self.in_use: list[Seal] = []
+        self.personal = Personal()  # what the models are not sent of the data (``load``)
         #: the thresholds it starts from, before its own changes (``defaults_of``)
         self.defaults: dict[str, Any] = {}
         self._derived: dict[Hashable, tuple[Hashable, Any]] = {}
+
+    def apart(self) -> WorkspaceRecord:
+        """What the Study Record holds of it, apart: an operation running on this one neither
+        sees what is done to the other nor leaves its own unwritten lines there."""
+        own = WorkspaceRecord(self._lines[: self.loaded], self.raws, floor=self.floor)
+        own._items = self._items[: self.loaded]
+        own.tier1, own.defaults = dict(self.tier1), self.defaults
+        return own
 
     def begin(self) -> None:
         """An operation starts: every line held is the Study Record's; the revision's fields
@@ -142,8 +156,12 @@ class WorkspaceRecord(MemoryRecord):
         try:
             return compute()
         finally:
-            del self.lines[held:]
-            del self._items[held:]
+            self.back_to(held)
+
+    def back_to(self, held: int) -> None:
+        """What was appended after the first ``held`` lines leaves the record."""
+        del self.lines[held:]
+        del self._items[held:]
 
     def rollback(self) -> bool:
         """The lines the operation appended taken out, and what was derived dropped; False
@@ -288,8 +306,12 @@ async def _raws(
             raws[item["raw_sha256"]] = await _bytes(app_state.file_store, platform.storage_key)
 
 
-async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRecord:
-    """The core record of ``workspace``, ready for an operation (``begin``). The record kept
+async def load(
+    db: AsyncSession, app_state, workspace: Workspace, *, locked: bool = False
+) -> WorkspaceRecord:
+    """The core record of ``workspace``, ready for an operation (``begin``). ``locked``: for the
+    operation that holds the Workspace's lock (``DataJobs.run``), the kept record itself; any
+    other reader gets its own, and cannot touch the one a job works on. The record kept
     from the operation before is used as it is when no data record was written since, or with
     only the lines written since added; read from the start when it cannot be matched (a record
     it does not know of up to its ``seq``, or none kept in this process)."""
@@ -300,6 +322,8 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
     held = projections.held.get(key)
     if held is not None and held.floor != floor:
         held = None
+    if held is not None and not locked:
+        held = replace(held, record=held.record.apart())
     if held is not None and (held.seq, held.rows) != (seq, rows):
         later = list(
             await db.scalars(
@@ -324,13 +348,16 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
         lines = core_lines(found)
         raws: dict[str, bytes] = {}
         await _raws(db, app_state, workspace.id, lines, raws)
-        held = projections.held[key] = Projection(
-            WorkspaceRecord(lines, raws, floor=floor), seq, rows, floor
-        )
+        held = Projection(WorkspaceRecord(lines, raws, floor=floor), seq, rows, floor)
+        if locked:
+            projections.held[key] = held
         # the defaults hold for the Run: read once, and again when a Run opens (``forget``)
         held.record.defaults = await defaults_of(db, workspace)
         projections.built += 1
     held.record.begin()
+    held.record.in_use = await splits_beside(db, workspace)
+    held.record.personal = await personal_now(db, workspace)
+    held.record.known = await known(db, workspace.project_id)
     return held.record
 
 
@@ -550,4 +577,11 @@ async def facts_of(db: AsyncSession, workspace: Workspace, until: int | None = N
         else:
             query = query.where(StudyRecord.run_id == run.id)
         record.lines = core_lines(await db.scalars(query.order_by(StudyRecord.seq)))
-    return data_facts(record)
+    record.known = await known(db, workspace.project_id)
+    return shown_facts(record, (await personal_now(db, workspace)).withheld)
+
+
+def shown_facts(record, hidden: frozenset[str]) -> dict:
+    """The facts, without the findings and the steps on a column of personal data."""
+    facts = data_facts(record)
+    return {**facts, **{k: shown(facts[k], hidden) for k in ("findings", "cleaning")}}

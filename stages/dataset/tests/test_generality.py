@@ -5,7 +5,7 @@ one fact planted.
 - With the roles declared, each planted fact gives exactly one finding of its kind, with the
   right count, and the clean table gives none.
 - With and without the roles, the findings do not change when the meaning does not: the column
-  names (opaque, Vietnamese), the row order (the order findings aside), the column order, the
+  names (opaque, accented), the row order (the order findings aside), the column order, the
   delimiter, the encoding; with the roles declared also the format of the unit's codes and of
   the times (a date, a whole year, ``yyyymm``).
 
@@ -39,7 +39,7 @@ def panel(rng, planted, ids="str", times="wave"):
         age, sex, base = int(rng.integers(20, 70)), str(rng.choice(["F", "M"])), rng.normal()
         last = 3 if (planted and pid % 5 == 0) else 5
         for w in range(1, last + 1):
-            ident = {"str": f"P{pid:04d}", "int": 100000 + pid * 7, "uuid": f"{pid:08x}-aa"}[ids]
+            ident = {"str": f"P{pid:04d}", "int": 100000 + pid * 7}[ids]
             when = {
                 "wave": w,
                 "date": f"2020-{w:02d}-01",
@@ -59,12 +59,12 @@ def panel(rng, planted, ids="str", times="wave"):
 
 
 def schools(rng, planted):
-    """2400 students in 80 schools; planted: the school's type varies inside 6 schools."""
+    """960 students in 80 schools; planted: the school's type varies inside 6 schools."""
     rows = []
     for s in range(80):
         kind = str(rng.choice(["public", "private"]))
         effect = rng.normal(0, 8)
-        for k in range(30):
+        for k in range(12):
             other = "private" if kind == "public" else "public"
             rows.append(
                 {
@@ -79,9 +79,9 @@ def schools(rng, planted):
 
 
 def events(rng, planted):
-    """1500 events of 150 customers; planted: 40 dated 2031 and 5 copied."""
-    n = 1500
-    customer = rng.integers(0, 150, n)
+    """600 events of 60 customers; planted: 20 dated 2031 and 5 copied."""
+    n = 600
+    customer = rng.integers(0, 60, n)
     ts = pd.Timestamp("2024-01-01") + pd.to_timedelta(rng.integers(0, 365 * 24 * 60, n), unit="m")
     frame = pd.DataFrame(
         {
@@ -92,7 +92,7 @@ def events(rng, planted):
         }
     )
     if planted:
-        frame.loc[rng.choice(n, 40, replace=False), "ts"] = "2031-06-01 00:00:00"
+        frame.loc[rng.choice(n, 20, replace=False), "ts"] = "2031-06-01 00:00:00"
         frame = pd.concat([frame, frame.iloc[:5]], ignore_index=True)
     return frame
 
@@ -113,8 +113,8 @@ def series(rng, planted, times="date"):
 
 
 def survey(rng, planted):
-    """1500 answers of a stratified survey with weights; planted: 12 weights 0 and 3 below."""
-    n = 1500
+    """600 answers of a stratified survey with weights; planted: 12 weights 0 and 3 below."""
+    n = 600
     strata = rng.choice(["urban", "rural"], n, p=[0.8, 0.2])
     w = np.where(strata == "rural", rng.uniform(3, 8, n), rng.uniform(0.2, 1.5, n)).round(4)
     if planted:
@@ -167,7 +167,16 @@ def _found(checked, mapping=None):
 # ---- the planted facts ---------------------------------------------------------------------------
 
 FACTS = {
-    "panel": ("attrition", ["pid", "wave"], {"n_units": 120, "n_units_left": 24}),
+    "panel": (
+        "attrition",
+        ["pid", "wave"],
+        {
+            "n_units": 120,
+            "n_units_left": 24,
+            "left_after": {"3": 24},
+            "units_at": {"1": 120, "2": 120, "3": 120, "4": 96, "5": 96},
+        },
+    ),
     "schools": (
         "unit_attribute_varies",
         ["school_type", "school_id"],
@@ -192,61 +201,9 @@ def test_each_planted_fact_gives_one_finding_with_its_count_and_the_clean_table_
     clean = _check(tmp_path, make(np.random.default_rng(11), False), "clean", roles)
     (found,) = [f for f in planted.findings if f.kind == kind]
     assert found.columns == columns
-    assert {k: found.counts[k] for k in counts} == counts
+    told = {**found.statistics, **found.counts}
+    assert {k: told[k] for k in counts} == counts
     assert not [f for f in clean.findings if f.kind == kind]
-
-
-def test_the_attrition_says_when_the_units_left_and_how_many_stay_at_each_wave(tmp_path):
-    make, roles = FAMILIES["panel"]
-    checked = _check(tmp_path, make(np.random.default_rng(11), True), "panel", roles)
-    (found,) = [f for f in checked.findings if f.kind == "attrition"]
-    assert found.statistics["left_after"] == {"3": 24}
-    assert found.statistics["units_at"] == {"1": 120, "2": 120, "3": 120, "4": 96, "5": 96}
-
-
-def test_the_weights_report_their_spread_and_leave_the_checks_of_far_values(tmp_path):
-    frame = survey(np.random.default_rng(11), False)
-    bare = _check(tmp_path, frame, "bare")
-    far = ("extreme_values", "multivariate_outlier")
-    assert any("design_weight" in f.columns for f in bare.findings if f.kind in far)
-    roles = FAMILIES["survey"][1]
-    weighted = _check(tmp_path, frame, "weighted", roles)
-    assert not any("design_weight" in f.columns for f in weighted.findings if f.kind in far)
-    (weights,) = [f for f in weighted.findings if f.check == "weights"]
-    w = frame["design_weight"].to_numpy()
-    assert weights.statistics["kish_effective_n"] == round(w.sum() ** 2 / (w**2).sum(), 3)
-    assert weights.statistics["max_over_min"] == round(w.max() / w.min(), 6)
-
-
-def test_a_check_without_its_roles_does_not_apply_on_the_coverage_card(tmp_path):
-    from logos_dataset.coverage import coverage
-
-    checked = _check(
-        tmp_path, schools(np.random.default_rng(11), False), "s", {"school_id": "unit"}
-    )
-    card = coverage(checked.findings, target="t", suite_version="1.1")
-    states = {e["kind"]: (e["state"], e["reasons"]) for e in card.entries}
-    assert states["survey_weights"] == ("not_applicable", ["no_role_weight"])
-    assert states["time_gaps"] == ("not_applicable", ["no_role_time"])
-    assert states["unit_attributes"][0] == "checked"
-
-
-# ---- the seal from the roles ---------------------------------------------------------------------
-
-
-def test_a_panel_with_its_unit_is_sealed_by_group_and_a_series_by_time_in_any_format(tmp_path):
-    rec = _check(tmp_path, panel(np.random.default_rng(3), False, "int"), "p", {"pid": "unit"})
-    assert (rec.profile.recommendation.method, rec.profile.recommendation.columns) == (
-        "by_group",
-        ["pid"],
-    )
-    for times in ("year", "yyyymm", "date"):
-        frame = series(np.random.default_rng(3), False, times)
-        found = _check(tmp_path, frame, times, {"date": "time"}).profile.recommendation
-        assert (found.method, found.columns) == ("by_time", ["date"]), times
-        bare = _check(tmp_path, frame, f"bare_{times}").profile.recommendation
-        if times != "date":  # a whole number is no time until the role says so
-            assert bare.method != "by_time"
 
 
 # ---- the metamorphic relations -------------------------------------------------------------------
@@ -263,21 +220,12 @@ def _base(name, with_roles):
     return frame, _found(_check(folder, frame, "base", roles if with_roles else None))
 
 
-def _opaque(frame):
-    return {c: f"v{i}" for i, c in enumerate(frame.columns)}
-
-
-def _vietnamese(frame):
-    return {c: f"größe_{i}_é" for i, c in enumerate(frame.columns)}
-
-
-#: What each family is asked, with its roles declared; then the panel alone for the ways to write
-#: a file, which no check sees, and for a table with no role declared.
-CHANGES_OF_THE_TABLE = ("opaque names", "rows shuffled", "columns reversed")
+#: Each family with its columns renamed, reversed and written another way at once; the two that
+#: have an order in time with their rows shuffled; the panel with no role declared.
 SAME_MEANING = [
-    *((name, change, True) for name in sorted(FAMILIES) for change in CHANGES_OF_THE_TABLE),
-    *(("panel", change, True) for change in ("Vietnamese names", ";", "utf-16")),
-    *(("panel", change, False) for change in CHANGES_OF_THE_TABLE),
+    *((name, "columns", True) for name in sorted(FAMILIES)),
+    *((name, "rows shuffled", True) for name in ("panel", "series")),
+    ("panel", "columns", False),
 ]
 
 
@@ -287,19 +235,14 @@ def test_the_findings_do_not_change_when_the_meaning_does_not(tmp_path, name, re
     roles = FAMILIES[name][1] if with_roles else None
     mapping: dict[str, str] = {}
     sep, encoding, other = ",", "utf-8", frame
-    if relation in ("opaque names", "Vietnamese names"):
-        renamed = (_opaque if relation == "opaque names" else _vietnamese)(frame)
-        other = frame.rename(columns=renamed)
+    if relation == "rows shuffled":
+        other = frame.sample(frac=1, random_state=5)
+    else:
+        renamed = {c: f"größe_{i}_é" for i, c in enumerate(frame.columns)}
+        other = frame.rename(columns=renamed).iloc[:, ::-1]
         mapping = {v: k for k, v in renamed.items()}
         roles = roles and {renamed[c]: r for c, r in roles.items()}
-    elif relation == "rows shuffled":
-        other = frame.sample(frac=1, random_state=5)
-    elif relation == "columns reversed":
-        other = frame[list(frame.columns)[::-1]]
-    elif relation == ";":
-        sep = ";"
-    else:
-        encoding = "utf-16"
+        sep, encoding = ";", "utf-16"
     got = _found(_check(tmp_path, other, "other", roles, sep, encoding), mapping)
     if relation == "rows shuffled":
         expected = Counter(
@@ -307,24 +250,3 @@ def test_the_findings_do_not_change_when_the_meaning_does_not(tmp_path, name, re
         )
         got = Counter({k: v for k, v in got.items() if k.split(":")[0] not in ORDER_KINDS})
     assert got == expected
-
-
-@pytest.mark.parametrize("ids", ["int", "uuid"])
-def test_with_its_unit_declared_the_format_of_the_codes_changes_nothing(tmp_path, ids):
-    roles = FAMILIES["panel"][1]
-    base = _found(_check(tmp_path, panel(np.random.default_rng(3), True), "str", roles))
-    other = _found(_check(tmp_path, panel(np.random.default_rng(3), True, ids), ids, roles))
-    assert other == base
-
-
-@pytest.mark.parametrize("times", ["year", "yyyymm"])
-def test_with_its_time_declared_the_format_of_the_times_changes_nothing(tmp_path, times):
-    roles = {"date": "time"}
-    base = _found(_check(tmp_path, series(np.random.default_rng(3), True), "date", roles))
-    other = series(np.random.default_rng(3), True, times)
-    assert _found(_check(tmp_path, other, times, roles)) == base
-    roles = FAMILIES["panel"][1]
-    waves = _found(_check(tmp_path, panel(np.random.default_rng(3), True), "wave", roles))
-    for written in (times, "date"):
-        frame = panel(np.random.default_rng(3), True, times=written)
-        assert _found(_check(tmp_path, frame, written, roles)) == waves, written

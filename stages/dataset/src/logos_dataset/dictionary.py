@@ -45,10 +45,11 @@ from logos_data.objects import (
     Limitation,
 )
 from logos_data.params import Params
-from logos_data.reads import confirmed_roles, roles_of  # noqa: F401 - read here by the stage
+from logos_data.reads import confirmed_roles, date_orders_of, roles_of  # noqa: F401 - read here
 from logos_data.reads import latest_meanings as _latest
 from logos_data.record import StudyRecord
 from logos_dataset.cleaning import Cleaning, CleaningError
+from logos_dataset.findings import CODE_KINDS
 from logos_dataset.numbers import unknown, warn
 from logos_dataset.quotes import quoted
 
@@ -76,7 +77,6 @@ def text_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-SUFFIXES = (".txt", ".md", ".markdown", ".html", ".htm", ".pdf")
 #: Tags that do not break a line of an HTML page.
 _INLINE = frozenset(
     [
@@ -199,33 +199,58 @@ def propose_meaning(
     unit: str | None = None,
     document_sha256: str | None = None,
     quote: str | None = None,
+    day_first: bool | None = None,
+    assumed: bool = False,
 ) -> ColumnMeaning:
     """A meaning of ``column`` from ``by``. A quote not found in the document leaves the column
-    unsourced; a number neither the document nor the column's profile gives is warned about."""
+    unsourced; a number neither the document nor the column's profile gives is warned about.
+    ``assumed``: nobody says it, whatever words are quoted beside it. ``day_first``: of a date, an
+    assumption where no source says it; left out, what was said before stands, and so do the
+    source of a meaning given again and, with the same role, its confirmation."""
     if column not in cleaning.frame.columns:
-        raise CleaningError(f"no column {column}")
+        raise CleaningError(cleaning.no_column(column))
     if not meaning.strip():
         raise CleaningError("a meaning needs words")
     _role(role)
+    old = _latest(cleaning.record, cleaning.version.id).get(column)
+    same = old is not None and old.meaning == meaning
+    kept = old if same and (document_sha256 is None or assumed) else None
+    if kept is not None:
+        document_sha256, quote = kept.document, kept.quote
     doc = document(cleaning.record, document_sha256) if document_sha256 else None
     if document_sha256 and doc is None:
         raise CleaningError(f"no document {document_sha256} in the study record")
     profile = _profile(cleaning, column)
     sources = [doc.text if doc else "", profile.model_dump(mode="json") if profile else {}]
     strange = unknown(f"{meaning} {unit or ''}", *sources)
+    is_sourced = doc is not None and not assumed and quoted(quote, doc.text)
+    order_assumed = day_first is not None and (kept is not None or not is_sourced)
+    if old is not None and day_first in (None, old.day_first):
+        order_assumed = old.order_assumed and (day_first is None or order_assumed)
+        day_first = old.day_first
     made = ColumnMeaning(
+        day_first=day_first,
+        order_assumed=order_assumed,
         column=column,
         meaning=meaning,
         unit=unit,
         role=role,
         document=document_sha256,
         quote=quote,
-        sourced=doc is not None and quoted(quote, doc.text),
+        sourced=is_sourced if kept is None else kept.sourced,
         proposed_by=by,
+        confirmed_by=old.confirmed_by if same and old and old.role == role else None,
         based_on=[cleaning.version.id, *([doc.id] if doc else [])],
     )
     stored = cleaning.record.append(made)
     warn(cleaning.record, stored, strange)
+    day = date_orders_of(cleaning.record, cleaning.version.id).get(column)
+    for f in cleaning.findings() if day is not None else ():
+        if (f.kind, f.columns, f.status) == ("ambiguous_dates", [column], "unknown") and (
+            len(f.statistics.get("formats") or []) > 1
+        ):
+            first = "day" if day else "month"
+            cleaning.classify(f.id, "signal", f"its meaning says the {first} comes first", by)
     return stored  # type: ignore[return-value]
 
 
@@ -236,22 +261,17 @@ def meanings(cleaning: Cleaning) -> list[ColumnMeaning]:
     return [latest[c] for c in order if c in latest]
 
 
-def role_meanings(record: StudyRecord, version_id: str) -> dict[str, ColumnMeaning]:
-    """The latest meaning of each column of the data version, by column."""
-    return _latest(record, version_id)
-
-
-def confirm_role(cleaning: Cleaning, column: str, role: str, by: str) -> ColumnMeaning:
-    """The researcher confirms the role of a column: a new version of its meaning. What was
-    computed from the roles before is computed again by ``study.recheck``."""
+def confirm_role(
+    cleaning: Cleaning, column: str, role: str, by: str, why: str = ""
+) -> ColumnMeaning:
+    """``by`` settles the role of a column: a new version of its meaning, or its first one in the
+    words of ``why``. What was computed from the roles before is computed again by
+    ``study.recheck``."""
     _role(role)
-    found = [m for m in meanings(cleaning) if m.column == column]
-    if not found:
-        raise CleaningError(
-            f"no meaning of {column} yet: propose its meaning, unit and role first, then confirm "
-            "the role"
-        )
-    old = found[0]
+    old = _latest(cleaning.record, cleaning.version.id).get(column)
+    if old is None:
+        words = why or f"{role}; what it means is not written down"
+        old = propose_meaning(cleaning, column=column, meaning=words, role=role, by=by)
     content = old.model_dump(exclude={"id"})
     content.update(
         role=role,
@@ -284,8 +304,6 @@ def one_row_per_case(record: StudyRecord, version_id: str) -> bool:
 
 #: The limitation a unit of observation nobody can establish leaves: the rows may repeat a case.
 UNIT_UNKNOWN = "unit_unknown"
-#: The limitation a random seal over rows in time order leaves: the rows kept aside mix periods.
-SEAL_MIXES_PERIODS = "seal_mixes_periods"
 
 
 def declare_unit_unknown(cleaning: Cleaning, reason: str) -> Limitation:
@@ -311,8 +329,7 @@ def declare_time_order(
     """Someone settled, from the data's sources, that the rows are in time order: the stages
     after keep it (validate on later rows only) and read why (``evidence``: refs with the passages
     quoted from them). A seal by order keeps the order without saying where it comes from, so its
-    constraint does not stand for this one. A random seal made before it now mixes periods: that
-    limitation is written too."""
+    constraint does not stand for this one."""
     value: dict[str, Any] = {"reason": reason.strip(), "by": by}
     if evidence:
         value["evidence"] = [dict(e) for e in evidence]
@@ -320,14 +337,6 @@ def declare_time_order(
                       based_on=[cleaning.version.id])  # fmt: skip
     if made.id not in {c.id for c in cleaning.record.items(Constraint)}:
         cleaning.record.append(made)
-    seal = cleaning.seal
-    if (seal is not None and seal.method == "random"
-            and not any(x.kind == SEAL_MIXES_PERIODS for x in cleaning.limitations())):  # fmt: skip
-        cleaning.add_limitation(
-            SEAL_MIXES_PERIODS,
-            "a random seal over rows in time order: the rows kept aside mix the periods, so "
-            "they do not confirm what holds later in time; seal by order next time",
-        )
     return made
 
 
@@ -454,9 +463,6 @@ def search_document(
 
 # ---- what a document says --------------------------------------------------------------------
 
-#: The finding kinds that ask what a value of a column stands for.
-CODE_FINDINGS = ("end_code", "zero_at_end", "missing_word")
-
 
 def extracts(record: StudyRecord) -> list[DocumentExtract]:
     return list(record.items(DocumentExtract))  # type: ignore[arg-type]
@@ -464,7 +470,7 @@ def extracts(record: StudyRecord) -> list[DocumentExtract]:
 
 def explains(extract: DocumentExtract, finding: Finding) -> bool:
     """Whether a ``code`` entry is about the value of this finding."""
-    if extract.kind != "code" or finding.kind not in CODE_FINDINGS:
+    if extract.kind != "code" or finding.kind not in CODE_KINDS:
         return False
     if not set(finding.columns) & set(extract.columns):
         return False

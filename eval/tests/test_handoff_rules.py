@@ -5,6 +5,7 @@ breach, and stays not verified when the record lacks what the rule needs."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -225,10 +226,27 @@ def test_a_critic_on_the_agents_own_model_leaves_the_independent_check_not_verif
     assert _codes(kept) == []
 
 
-def test_a_number_the_platform_found_outside_its_evidence_fails_provenance():
+def test_a_number_not_written_as_it_is_in_its_evidence_is_listed_to_be_read():
+    """A sum of two counts or the 95% of an interval is right and stands in no output: the
+    platform's note is no proof of a breach."""
     kept = _data_run(warn=True)
+    assert handoff_rules.check_numbers(kept, score.NUMBERS).endswith("read them: pattern-1: 0.4")
+    assert _codes(kept) == []
+    for r in kept.records["data"]:  # "0.4 less", of a bound the run printed as -0.4
+        if r["object_id"] == "run-1" or r["payload"].get("data", {}).get("id") == "run-1":
+            r["payload"]["data"]["output"] = {"low": -0.4}
     assert handoff_rules.check_numbers(kept, score.NUMBERS) is None
-    assert _codes(kept) == [score.NUMBERS]
+
+
+def test_a_table_made_to_be_clean_breaks_no_rule_by_handing_on_no_result_and_no_seal():
+    kept = _data_run()
+    for r in kept.records["data"]:
+        if r["object_kind"] == "data.handoff":
+            r["payload"]["data"]["facts"]["patterns"] = []
+    assert handoff_rules.check_numbers(kept, score.NUMBERS) is None
+    assert score.check_seal(kept) == "no seal was decided in this run"
+    kept.key = SimpleNamespace(body={"seal": {"method": "none"}})
+    assert score.check_seal(kept) is None and _codes(kept) == []
 
 
 def test_a_whole_question_handoff_passes_the_three_rules():

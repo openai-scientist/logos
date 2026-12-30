@@ -197,3 +197,19 @@ def test_the_desk_holds_the_documentation_as_its_source_wrote_it():
         assert sent.strip() == document.replace(added, "").strip()
     made = _real("bcw_signal")  # a table with nothing added keeps every word
     assert made.document.startswith(tables.load("bcw_diag")[1])
+
+
+def test_only_the_person_is_given_what_only_the_person_knows(tmp_path, monkeypatch):
+    from logos_eval import drive
+
+    made = plant.make("diamonds_newcomer", 1)
+    for hidden in ("250", "photographers", "lots"):
+        assert hidden not in made.brief
+    for name in ("DESK", "KEYS", "PEOPLE"):
+        monkeypatch.setattr(plant, name, tmp_path / name)
+    code = plant.write(made)
+    folder, given = plant.person_folder(code, "run")
+    assert plant.PERSON in given["files_sha256"]
+    assert drive.read_json(plant.DESK / code / "desk.json").keys() == {"file", "document"}
+    assert drive.Person(folder).rules == drive.NEWCOMER
+    assert drive.Person(tmp_path).rules == drive.RULES

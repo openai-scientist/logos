@@ -92,8 +92,10 @@ async def test_summary_run_isolation_and_read_only(harness):
             exits = {row["step"]: row for row in data["review"]["exit_requirements"]}
             for phase in phase_response.json()["data"]["phases"]:
                 checks = {c["name"]: c for c in exits[phase["key"]]["checks"]}
-                for check in phase["exit"]:
-                    assert checks[check["key"]]["why"] == check["why"]
+                step = exits[phase["key"]]
+                for check in phase["exit"]:  # a step that does not apply says so for each check
+                    said = checks[check["key"]]["why"] if step["applicable"] else step["why_not"]
+                    assert said == check["why"]
             if run == old:
                 assert data["context"]["purpose"]["use"] == "Plan recruitment"
                 assert "Participation study" in str(data["evidence"])

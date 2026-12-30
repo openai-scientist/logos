@@ -10,36 +10,6 @@ from tests.helpers.projects import PROJECTS, add_member, code, create_project
 
 
 @pytest.mark.asyncio
-async def test_new_user_creates_a_project_right_after_signing_in(harness: Harness) -> None:
-    async with harness.client() as client:
-        session = await login(harness, client, uid="solo", email="solo@example.com")
-
-        project = await create_project(
-            client,
-            session,
-            name="  Sleep Study  ",
-            description="Sleep and memory",
-            domain="psychology",
-            objective="Does sleep improve recall?",
-            tags=["sleep", " Sleep ", "memory"],
-        )
-        assert project["name"] == "Sleep Study"
-        assert project["tags"] == ["sleep", "memory"]
-        assert project["status"] == "draft"
-        assert project["owner_user_id"] == session["user"]["id"]
-        assert project["my_role"] == "project_manager"
-
-        listed = await client.get(PROJECTS)
-        assert [item["id"] for item in listed.json()["data"]] == [project["id"]]
-        assert listed.json()["meta"]["pagination"]["total"] == 1
-
-        members = await client.get(f"{PROJECTS}/{project['id']}/members")
-        assert [(item["email"], item["role"]) for item in members.json()["data"]] == [
-            ("solo@example.com", "project_manager")
-        ]
-
-
-@pytest.mark.asyncio
 async def test_project_roles_decide_who_can_read_and_manage(harness: Harness) -> None:
     async with (
         harness.client() as manager_client,

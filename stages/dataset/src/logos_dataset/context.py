@@ -21,7 +21,7 @@ from typing import Any
 
 import pandas as pd
 
-from logos_data.objects import Column, DataContext, Document
+from logos_data.objects import NO_REASON, Column, DataContext, Document
 from logos_data.reads import AGENT, context_of  # noqa: F401 - read here by the stage
 from logos_data.record import StudyRecord
 from logos_dataset.cleaning import CleaningError
@@ -55,6 +55,8 @@ def resolve(record: StudyRecord, item: dict[str, Any]) -> Any:
     ref = str(item.get("ref") or "").strip()
     if not ref:
         raise ContextRefused("an item of evidence needs a ref to the record")
+    if ref.startswith("person:") and item.get("said"):  # their correction, kept as they wrote it
+        return {"said": item["said"]}
     if ref.startswith(COLUMN):
         name = ref.removeprefix(COLUMN)
         for column in record.items(Column):
@@ -97,36 +99,30 @@ CONFIDENCES = ("high", "medium", "low")
 
 
 def _understanding(record: StudyRecord, given: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """The items of understanding, each checked: a topic of ``UNDERSTANDING`` once, a
-    conclusion, evidence of the record (a conclusion of "not known" too rests on the search
-    that found nothing), a confidence, what stays unknown and what that implies."""
+    """The items of understanding, each checked: a topic of ``UNDERSTANDING``, a conclusion,
+    evidence of the record (a conclusion of "not known" too rests on the search that found
+    nothing), a confidence, what stays unknown and what that implies."""
     out: list[dict[str, Any]] = []
     for item in given or []:
         topic = str(item.get("topic") or "")
         if topic not in UNDERSTANDING:
             raise ContextRefused(f"a topic is one of {', '.join(UNDERSTANDING)}")
-        if any(x["topic"] == topic for x in out):
-            raise ContextRefused(f"the topic {topic} is given twice")
         conclusion = str(item.get("conclusion") or "").strip()
         implication = str(item.get("implication") or "").strip()
         confidence = str(item.get("confidence") or "")
         evidence = [dict(e) for e in item.get("evidence") or []]
         unknowns = [str(u).strip() for u in item.get("unknowns") or [] if str(u).strip()]
-        if not conclusion or not implication:
-            raise ContextRefused(f"{topic}: a conclusion and what it implies for the analysis")
+        if not conclusion:
+            raise ContextRefused(f"{topic}: say what you conclude")
         if confidence not in CONFIDENCES:
             raise ContextRefused(f"{topic}: confidence is one of {', '.join(CONFIDENCES)}")
         if not evidence:
             raise ContextRefused(f"{topic}: a conclusion rests on evidence of the record")
         for e in evidence:
             resolve(record, e)
-        if confidence != "high" and not unknowns:
-            raise ContextRefused(
-                f"{topic}: a conclusion short of high confidence names what is unknown"
-            )
         out.append({"topic": topic, "conclusion": conclusion, "evidence": evidence,
                     "confidence": confidence, "unknowns": unknowns,
-                    "implication": implication})  # fmt: skip
+                    "implication": implication or NOT_SAID})  # fmt: skip
     return out
 
 
@@ -136,6 +132,8 @@ def understood(context: DataContext | None) -> list[str]:
     return [t for t in UNDERSTANDING if t not in have]
 
 
+#: what a reader sees where the assistant did not say what a point means for the analysis
+NOT_SAID = "what this means for the analysis was not said"
 HISTORIES = ("raw", "cleaned", "unknown")
 #: The evidence a person or a document gives (the researcher's answers and messages are kept as
 #: documents): what makes a domain documented and what alone can say a file is raw.
@@ -147,9 +145,9 @@ def _unknowns(given: list[dict[str, Any]] | None) -> list[dict[str, str]]:
     for item in given or []:
         what = str(item.get("what") or "").strip()
         implication = str(item.get("implication") or "").strip()
-        if not what or not implication:
-            raise ContextRefused("an unknown names what is not known and what that implies")
-        out.append({"what": what, "implication": implication})
+        if not what:
+            raise ContextRefused("an unknown names what is not known")
+        out.append({"what": what, "implication": implication or NOT_SAID})
     return out
 
 
@@ -161,7 +159,7 @@ def _history(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The history checked against its evidence: ``raw`` rests on a document or the researcher's
     words saying the file is the source as collected (the absence of traces is no evidence);
-    ``cleaned`` on at least one prior operation, each with evidence of the record."""
+    ``cleaned`` on such words too, or on a prior operation with evidence of the record."""
     if history not in HISTORIES:
         raise ContextRefused(f"history is one of {', '.join(HISTORIES)}")
     said = [dict(item) for item in evidence]
@@ -184,8 +182,11 @@ def _history(
         for e in backing:
             resolve(record, e)
         operations.append({"operation": operation, "evidence": backing})
-    if history == "cleaned" and not operations:
-        raise ContextRefused("cleaned names at least one operation done before the data came")
+    if history == "cleaned" and not (said or operations):
+        raise ContextRefused(
+            "cleaned needs what shows it: an operation done before the data came, or the words "
+            "that say so; with neither it is unknown"
+        )
     if history == "raw" and operations:
         raise ContextRefused("a file with prior operations is not raw")
     return said, operations
@@ -206,9 +207,9 @@ def _alternatives(given: list[dict[str, Any]] | None) -> list[dict[str, str]]:
     for item in given or []:
         reading = str(item.get("reading") or "").strip()
         why_not = str(item.get("why_not") or "").strip()
-        if not reading or not why_not:
-            raise ContextRefused("an alternative names its reading and why it was set aside")
-        out.append({"reading": reading, "why_not": why_not})
+        if not reading:
+            raise ContextRefused("an alternative names its reading")
+        out.append({"reading": reading, "why_not": why_not or NO_REASON})
     return out
 
 
@@ -227,14 +228,15 @@ def settle_context(
     history_evidence: list[dict[str, Any]] | None = None,
     prior_processing: list[dict[str, Any]] | None = None,
     understanding: list[dict[str, Any]] | None = None,
+    compares: str = "",
 ) -> DataContext:
     """The agent settles the context, as a new version of the one before when there is one.
     Refused without evidence, with an item that points to nothing or a quote not in its document;
     a number no evidence gives is warned about. ``uncertain`` when the evidence leaves it open (the
-    researcher could not say, no document): it is settled all the same, naming what stays
-    unknown and what that implies. ``history`` (``_history``): ``unknown`` unless evidence says."""
-    if not domain.strip():
-        raise ContextRefused("a context needs its domain")
+    researcher could not say, no document): it is settled all the same. ``history``
+    (``_history``): ``unknown`` unless evidence says."""
+    if domain.strip() in ("", UNKNOWN):  # the next stages read it, it is no stop
+        domain, certainty = UNKNOWN, "uncertain"
     if certainty not in CERTAINTIES:
         raise ContextRefused("certainty is settled or uncertain")
     if not evidence:
@@ -242,10 +244,6 @@ def settle_context(
     sources = [resolve(record, dict(item)) for item in evidence]
     documented = any(isinstance(_said(record, dict(item)), SAID) for item in evidence)
     open_ = _unknowns(unknowns)
-    if certainty == "uncertain" and not open_:
-        raise ContextRefused(
-            "an uncertain context names what stays unknown after the search and what it implies"
-        )
     said, operations = _history(record, history, history_evidence or [], prior_processing or [])
     items = _understanding(record, understanding)
     weighed = _alternatives(alternatives)
@@ -267,6 +265,7 @@ def settle_context(
         history_evidence=said,
         prior_processing=operations,
         understanding=items,
+        compares=compares.strip(),
         based_on=[before.id] if before is not None else [],
     )
     stored = record.append(made)
@@ -289,8 +288,6 @@ def correct_context(
         raise ContextRefused(
             "an agent settles the context again with evidence; it does not correct"
         )
-    if not reason.strip():
-        raise ContextRefused("a correction needs its reason")
     before = context_of(record)
     if before is None:
         raise ContextRefused("no context to correct yet")
@@ -300,18 +297,19 @@ def correct_context(
     }
     made = DataContext(
         domain=(domain or "").strip() or before.domain,
-        evidence=[*before.evidence, {"ref": f"person:{by}", "said": reason.strip()}],
+        evidence=[*before.evidence, {"ref": f"person:{by}", "said": reason.strip() or NO_REASON}],
         alternatives=list(before.alternatives),
         certainty="settled",
         datasheet=sheet,
         by=by,
-        reason=reason.strip(),
+        reason=reason.strip() or NO_REASON,
         domain_source="documented",  # a person's words
         unknowns=list(before.unknowns),
         history=before.history,
         history_evidence=list(before.history_evidence),
         prior_processing=list(before.prior_processing),
         understanding=list(before.understanding),
+        compares=before.compares,
         based_on=[before.id],
     )
     return record.append(made)  # type: ignore[return-value]
@@ -365,13 +363,11 @@ def add_range_check(
     source: dict[str, Any],
     evidence: list[str],
     reason: str,
-    counts: dict[str, Any] | None = None,
 ) -> Any:
-    """What the agent's own code found outside a valid range of ``column`` (run in the sandbox;
-    ``evidence`` its run ids), as a finding of the agent with the range, its source and the
-    readings of a value outside it. The data are not changed. A number no run gives, the bounds
-    included, is warned about: the code prints the range it checked. Whether any value is
-    outside is counted here on the exploration rows: with none, the check passed and its finding
+    """What lies outside a valid range of ``column``, as the table stands after the approved steps,
+    as a finding of the agent with the range, its source, the ``evidence`` it cites and the
+    readings of a value outside it. The data are not changed. The values outside are counted
+    here on the exploration rows: with none, the check passed and its finding
     is clear, with nothing to classify. On the outcome it is a look like any other: read through
     the gate, on the ledger."""
     if low is None and high is None:
@@ -379,14 +375,16 @@ def add_range_check(
     if low is not None and high is not None and low > high:
         raise ContextRefused("the lower bound of a range is above its upper bound")
     checked = range_source(cleaning.record, source)
-    if column not in cleaning.frame.columns:
-        raise ContextRefused(f"no column {column}")
+    frame = cleaning.tier2(cleaning.head())
+    if column not in frame.columns:
+        raise ContextRefused(cleaning.no_column(column))
     read = column in cleaning.protected
     if read:
         gate = SealGate(cleaning.frame, cleaning.seal, cleaning.record, allow_unsealed=True)
-        rows = gate.exploration("valid_range", [column])
+        opened = gate.exploration("valid_range", [column])
+        rows = frame.loc[frame.index.isin(opened.index)]
     else:
-        rows = cleaning.exploration(cleaning.frame)
+        rows = cleaning.exploration(frame)
     values = pd.to_numeric(rows[column], errors="coerce")
     outside = pd.Series(False, index=values.index)
     if low is not None:
@@ -406,7 +404,7 @@ def add_range_check(
         kind=OUT_OF_RANGE if outside.any() else CLEAR,
         columns=[column],
         evidence_id=evidence,
-        counts=counts,
+        measured={"n_rows": int(values.notna().sum()), "n_outside": int(outside.sum())},
         statistics=statistics,
         reads_outcome=read,
         reason=reason,

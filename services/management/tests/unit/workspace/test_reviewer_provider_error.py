@@ -4,22 +4,22 @@ import asyncio
 from types import SimpleNamespace
 
 from management.workspace.model_errors import PROVIDER_ERROR, ended, is_provider_error
-from management.workspace.question.critic import _ran
 from management.workspace.readable import BY_ID, OBJECT_CHARS, REVIEW_CHARS, chars, fit_object
+from management.workspace.review import ran
 
 TOO_LONG = "[Error] Your input exceeds the context window of this model. Please adjust your input."
 
 
 class _Runtime:
     def __init__(self, output: str | None, status: str = "done") -> None:
-        self.outcome = SimpleNamespace(output=output, status=status)
+        self.outcome = SimpleNamespace(output=output, status=status, reason=None)
 
-    async def run(self, text: str):
+    async def run(self, text: str, turn_id=None):
         return self.outcome
 
 
 def test_the_providers_error_as_an_answer_ends_the_review_as_failed():
-    status, said = asyncio.run(_ran(_Runtime(TOO_LONG), "Compare."))
+    status, said = asyncio.run(ran(_Runtime(TOO_LONG), "Compare."))
     assert status == PROVIDER_ERROR
     assert said == TOO_LONG
 

@@ -6,15 +6,13 @@ stage receives the case in ``inputs.params.case``. A settled case does not chang
 of the run.
 """
 
-import re
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Literal, Self
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, model_validator
 
 from .base import ContractModel
-from .review import ResearchProfile
 
 TEXT_MIN = 12
 TEXT_MAX = 2000
@@ -26,7 +24,10 @@ MAX_DOMAINS = 10
 MAX_OPEN_QUESTIONS = 5
 MAX_CLARIFICATIONS = 10
 
-_DOI = re.compile(r"\b(10\.\d{4,9}/[^\s\"<>]+)", re.IGNORECASE)
+
+class ResearchProfile(ContractModel):
+    domain: str | None = None
+    research_type: str | None = None
 
 
 class IntentKind(StrEnum):
@@ -67,12 +68,6 @@ class Reference(ContractModel):
     #: catalogue search that the researcher has not confirmed; ``researcher``: they confirmed it;
     #: None: not stated (every reference before this field).
     by: Literal["researcher", "agent"] | None = None
-
-    @property
-    def doi(self) -> str | None:
-        """The DOI in the citation, lower case and without trailing punctuation; None if absent."""
-        match = _DOI.search(self.citation)
-        return match[1].rstrip(".,;)").lower() if match else None
 
 
 class Charter(ContractModel):
@@ -152,30 +147,3 @@ class ResearchCase(ContractModel):
         if any(len(item) > ITEM_MAX or not item.strip() for item in self.constraints):
             raise ValueError(f"each constraint has 1..{ITEM_MAX} characters")
         return self
-
-    def gaps(self) -> list[str]:
-        """Optional parts the researcher left empty; each makes the case weaker, none blocks it."""
-        empty = {
-            "context": not self.context.strip(),
-            "constraints": not self.constraints,
-            "references": not self.references,
-            "domains": not self.domains,
-        }
-        return [name for name, missing in empty.items() if missing]
-
-    @classmethod
-    def from_params(cls, params: dict[str, Any], *, settled: bool = True) -> "ResearchCase":
-        """The case an engine received. Raises ValueError when it is missing, invalid, or (with
-        ``settled``) still a draft."""
-        raw = params.get("case")
-        if not isinstance(raw, dict):
-            raise ValueError("inputs.params.case is missing")
-        try:
-            case = cls.model_validate(raw)
-        except ValidationError as exc:
-            error = exc.errors()[0]
-            where = ".".join(["inputs.params.case", *(str(part) for part in error["loc"])])
-            raise ValueError(f"{where} is invalid: {error['msg']}") from None
-        if settled and case.status != "settled":
-            raise ValueError("inputs.params.case is not settled")
-        return case

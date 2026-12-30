@@ -66,7 +66,7 @@ def answers(record: StudyRecord) -> dict[str, Decision]:
     return out
 
 
-def warnings(record: StudyRecord, questions: list[Question], data: DataView | None) -> list[str]:
+def warnings(questions: list[Question], data: DataView | None) -> list[str]:
     """What code sees that the researcher should weigh: small groups, and causal claims on an
     attribute."""
     out = []
@@ -92,13 +92,12 @@ def warnings(record: StudyRecord, questions: list[Question], data: DataView | No
 def checklist(
     record: StudyRecord, questions: list[Question], data: DataView | None
 ) -> dict[str, Any]:
-    """The checklist as the researcher sees it: each item with its answer and whether they knew
-    it (``known``: false when they did not, and the recommended option applied as the assistant's
-    decision), their look at the whole list, and the warnings, an item nobody knew among them."""
+    """The checklist as the researcher sees it: each item with its answer and whether it is
+    known (``known``: false when nobody confirmed the assistant's reading), and the warnings, an
+    item nobody confirmed among them."""
     given = answers(record)
     unknown = [
-        f"{key}: the researcher does not know ({text}); {given[key].choice!r} applies as the "
-        "assistant's decision until they do"
+        f"{key}: nobody confirmed it ({text}); {given[key].choice!r} is the assistant's reading"
         for key, text, _ in ITEMS
         if key in given and not given[key].known  # type: ignore[attr-defined]
     ]
@@ -122,13 +121,5 @@ def checklist(
         # the researcher's look at the whole list before the handoff: it stands for a study that
         # touches no sensitive data, whose items are not asked one by one
         "review": reviews[-1] if reviews else None,
-        "warnings": [*warnings(record, questions, data), *unknown],
+        "warnings": [*warnings(questions, data), *unknown],
     }
-
-
-def complete(record: StudyRecord) -> bool:
-    return set(answers(record)) == set(KEYS)
-
-
-def reviewed(record: StudyRecord) -> bool:
-    return any(d.stop == ETHICS_REVIEW for d in record.items(Decision))  # type: ignore[attr-defined]

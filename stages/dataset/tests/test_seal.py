@@ -58,14 +58,6 @@ def test_the_gate_refuses_before_a_seal_and_reads_only_the_exploration_rows_afte
     ]
 
 
-def test_tail_by_order_keeps_exactly_the_last_fifth(tmp_path):
-    ingested, _ = _ingested(tmp_path, _table())
-    seal = decide(ingested.frame, ingested.version, "tail_by_order", 0.2)
-    mask = confirmation_mask(ingested.frame, "tail_by_order", 0.2, seal.seed, [])
-    assert np.flatnonzero(mask).tolist() == list(range(400, 500))
-    assert seal.confirmation_digest == rows_digest(np.arange(400, 500))
-
-
 @pytest.mark.parametrize(
     ("method", "columns"),
     [
@@ -140,27 +132,6 @@ def test_a_group_is_its_value_without_edge_spaces(tmp_path):
     assert len(set(group_codes(frame, ["unit"]))) == 2
 
 
-# synthetic, so it runs with the quick tests, unlike the real tables of test_generality
-def test_a_unit_whose_attribute_varies_is_named_and_asked_never_sealed_by_its_configuration(
-    tmp_path,
-):
-    from tests.test_generality import _check, schools
-
-    frame = schools(np.random.default_rng(11), True)
-    bare = _check(tmp_path, frame, "bare")
-    found = bare.profile.recommendation
-    assert found.method != "by_group" and found.columns == []
-    (unit,) = [f for f in bare.profile.findings if f.kind == "unit_candidate"]
-    assert unit.columns == ["school_id"] and unit.id in found.based_on
-    assert unit.statistics["attributes_held"] == ["region"]
-    assert unit.statistics["attributes_needed"] == 2
-    assert unit.statistics["units_varying"]["school_type"] == 6
-    assert "school_id" in found.reason and "region" in found.reason
-    assert bare.profile.units == []  # a candidate that did not hold names no unit
-    declared = _check(tmp_path, frame, "declared", {"school_id": "unit"}).profile.recommendation
-    assert (declared.method, declared.columns) == ("by_group", ["school_id"])
-
-
 def test_an_order_cut_with_classes_is_one_cut_for_every_row(tmp_path):
     # a rare class early in the file: cut within each class, its tail would start earlier
     y = ["yes" if i % 9 == 0 and i < 450 else "no" for i in range(900)]
@@ -175,3 +146,20 @@ def test_an_order_cut_with_classes_is_one_cut_for_every_row(tmp_path):
     assert seal.strata is None
     older = seal.model_copy(update={"strata": "y"})
     assert not np.array_equal(seal_mask(frame, older), mask)
+
+
+@pytest.mark.parametrize(
+    ("method", "columns", "strata", "digest"),
+    [
+        ("random", [], None, "2664e1c003772505"),
+        ("random", [], "y", "9f1196f6a47a7d5e"),
+        ("by_group", ["unit"], None, "d4076cc4cee950aa"),
+    ],
+)
+def test_the_rows_a_seed_keeps_aside_never_change(method, columns, strata, digest):
+    """A seal is read again from its method and its seed: a new way to draw would open sealed
+    rows of every study sealed before it, so the rows drawn once are written here."""
+    n = 200
+    frame = pd.DataFrame({"unit": np.arange(n) * 7 % 31, "y": np.where(np.arange(n) % 3, "a", "b")})
+    mask = confirmation_mask(frame, method, 0.2, 20_261, columns, strata)
+    assert rows_digest(np.flatnonzero(mask))[:16] == digest

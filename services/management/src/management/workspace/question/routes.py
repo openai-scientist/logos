@@ -1,7 +1,7 @@
 """The routes of a question Workspace: the progress of the phases; the questions (proposed,
 edited, their threats named, one chosen by a person); the hypotheses; a source card's quote
 checked against the full text the researcher read; the decisions a person
-makes at a stop (goal, domain, sensitive, ethics, gap, theory, rivals); the independent critique;
+makes at a stop (goal, domain, sensitive, ethics); the independent critique;
 the handoff to the design stage (previewed, then made); and the change of phase.
 
 Explicitly scoped Runs read their selected sources and a published data handoff when present.
@@ -15,7 +15,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_data.review import split_review_work
+from logos_data.review import Answer
 from logos_question import (
     canvas,
     cards,
@@ -27,7 +27,7 @@ from logos_question import (
     hypothesis_candidates,
     phases,
     proposals,
-    review,
+    studies,
     synthesis,
 )
 from logos_question.families import Family
@@ -40,7 +40,7 @@ from logos_question.objects import (
     Decision,
     Handed,
     Intake,
-    Outcome,
+    Meaning,
     Prediction,
     QuestionSource,
     RiskOfBias,
@@ -48,6 +48,7 @@ from logos_question.objects import (
     SearchRun,
     Sesoi,
     Stance,
+    StudyAnswer,
 )
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,7 +57,8 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import evidence, final_review, intake, runs
+from management.workspace import continuity, evidence, intake, runs
+from management.workspace import review as reviews
 from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
 from management.workspace.question import critic, store, studio_summary
@@ -157,7 +159,7 @@ class IntakeGiven(BaseModel):
 class ObjectionAnswered(BaseModel):
     """The researcher's answer to one objection of the latest critique."""
 
-    outcome: Outcome
+    outcome: Answer
     why: str = Field(min_length=1, max_length=4000)
 
 
@@ -189,9 +191,15 @@ class AppraisalWritten(BaseModel):
 class PurposeWritten(BaseModel):
     use: str = Field(min_length=1, max_length=4000)
     users: str = Field(default="", max_length=1000)
-    if_a: str = Field(min_length=1, max_length=4000)
-    if_b: str = Field(min_length=1, max_length=4000)
+    if_a: str = Field(default="", max_length=4000)
+    if_b: str = Field(default="", max_length=4000)
     same_action: bool = False
+    a_when: list[StudyAnswer] = Field(
+        default=[], description="The answers of the study that lead to action A"
+    )
+    b_when: list[StudyAnswer] = Field(
+        default=[], description="The answers of the study that lead to action B"
+    )
 
 
 class Arrow(BaseModel):
@@ -214,6 +222,8 @@ class DecisionMade(BaseModel):
     choice: str = Field(max_length=4000)
     reason: str = Field(default="", max_length=4000)
     known: bool = True
+    #: at sensitive, row_order and attribute, what the answer means (a bare yes or no says it)
+    reads_as: Meaning | None = None
 
 
 async def _question_workspace(
@@ -280,7 +290,7 @@ async def read_studio_summary(
 ) -> Item:
     """Project the selected run for the read-only studio."""
     from management.workspace import context as context_engine
-    from management.workspace.design.facts import seal_opened
+    from management.workspace.opened import rows_opened
     from management.workspace.question import studio_evidence, studio_review
 
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
@@ -304,12 +314,13 @@ async def read_studio_summary(
 
     summary = await _run(request, workspace, principal, work)
     # how many review rounds the Run has left: once spent, it is completed with a restatement
-    summary["review"]["critique"]["rounds"] = await final_review.rounds_of(
+    summary["review"]["critique"]["rounds"] = await reviews.rounds_of(
         request.app.state, db, workspace.id
     )
     # the rows kept aside open once: whether an earlier test of the project read them already
     holdout = summary["context"]["data"]["holdout"]
-    holdout["opened"] = await seal_opened(db, project_id, (holdout["seal"] or {}).get("id"))
+    seal_id = (holdout["seal"] or {}).get("id")
+    holdout["opened"] = bool(seal_id and await rows_opened(db, project_id, seal_id))
     return ok(summary)
 
 
@@ -328,7 +339,7 @@ async def read_progress(
     def work(record, data):
         return {
             "questions": [_dump(x) for x in proposals.questions(record)],
-            **split_review_work(phases.open_blockers(record, include_stale=True)),
+            "open_blockers": phases.open_blockers(record),
             "hypotheses": [_dump(x) for x in proposals.hypotheses(record)],
             "hypothesis_candidates": hypothesis_candidates.view(record),
             "data": {
@@ -513,7 +524,13 @@ async def name_threats(
             workspace,
             principal,
             lambda r, d: _dump(
-                proposals.name_threats(r, d, question_id, body.threats, body.rivals)
+                proposals.revise_question(
+                    r,
+                    d,
+                    question_id,
+                    threats=body.threats,
+                    **({} if body.rivals is None else {"rivals": body.rivals}),
+                )
             ),
         )
     )
@@ -553,7 +570,7 @@ async def write_hypothesis(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
     """A person writes a hypothesis of a question: code computes whether it is stated before or
-    after its columns were looked at, and checks its grounds and its family's limit."""
+    after its relation was looked at, and checks its grounds and its family's limit."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
     fields = body.model_dump(exclude_none=True)
     question_id = fields.pop("question_id")
@@ -586,7 +603,8 @@ async def withdraw_hypothesis(
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, data):
-        made = proposals.withdraw_hypothesis(record, hypothesis_id, body.reason, _actor_id(principal))
+        by = _actor_id(principal)
+        made = proposals.withdraw_hypothesis(record, hypothesis_id, body.reason, by)
         return _dump(made)
 
     return ok(await _run(request, workspace, principal, work))
@@ -606,7 +624,8 @@ async def add_study_read(
     fields = body.model_dump()
 
     def work(record, _data):
-        return _dump(review.screen(record, cards.read_by_person(by=_actor_id(principal), **fields)))
+        card = cards.read_by_person(by=_actor_id(principal), **fields)
+        return _dump(studies.screen(record, card))
 
     return ok(await _run(request, workspace, principal, work))
 
@@ -679,7 +698,7 @@ async def write_protocol(
             workspace,
             principal,
             lambda r, _d: _dump(
-                review.write_protocol(
+                studies.write_protocol(
                     r,
                     by=_actor_id(principal),
                     staged=r.question_intake is not None or bool(body.stopping_rule),
@@ -702,21 +721,21 @@ async def read_literature(
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
 
     def work(record, _data):
-        protocol = review.protocol(record)
-        scope = review.scoped(record)
+        protocol = studies.protocol(record)
+        scope = studies.scoped(record)
         return {
             "protocol": _dump(protocol) if protocol else None,
             "searches": [
                 item.model_dump(mode="json", exclude={"records"})
                 for item in record.items(SearchRun)
             ],
-            "source_proposals": review.source_proposals(record),
+            "source_proposals": studies.source_proposals(record),
             "screening": screening.progress(record),
             "reports": [
                 paper.model_dump(mode="json", exclude={"abstract"})
-                for paper in review.found(record).values()
+                for paper in studies.found(record).values()
             ],
-            "flow": review.prisma(record),
+            "flow": studies.prisma(record),
             "scope": _dump(scope) if scope else None,
         }
 
@@ -781,7 +800,7 @@ async def appraise_study(
             request,
             workspace,
             principal,
-            lambda r, _d: _dump(review.appraise(r, by=_actor_id(principal), **fields)),
+            lambda r, _d: _dump(studies.appraise(r, by=_actor_id(principal), **fields)),
         )
     )
 
@@ -802,7 +821,7 @@ async def confirm_appraisal(
             request,
             workspace,
             principal,
-            lambda r, _d: _dump(review.confirm(r, card_id, _actor_id(principal))),
+            lambda r, _d: _dump(studies.confirm(r, card_id, _actor_id(principal))),
         )
     )
 
@@ -839,8 +858,8 @@ async def make_decision(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
-    """A person's decision at a stop (goal, domain, sensitive, ethics, gap, theory, rivals);
-    ``known=false`` is "I don't know", kept as such."""
+    """A person's decision at a stop (goal, domain, sensitive, ethics);
+    ``known=false``: they left it to the assistant, and the handoff says so."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, data):
@@ -885,9 +904,8 @@ async def answer_objection(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
-    """The researcher's answer to objection ``number`` of the latest critique: fixed, carried as
-    a limitation, or disagreed with a reason. The critic changes nothing; this records that each
-    objection was answered."""
+    """The researcher's answer to objection ``number`` of the review: ``fixed``, ``limit`` (kept
+    as a limitation) or ``disagree``, with a reason. The critic changes nothing."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, _data):
@@ -911,19 +929,25 @@ async def run_critique(
     model; without one it is recorded as not independent. It changes nothing."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
     await ensure_turn_allowed(request.app.state, db, project_id)
-    return ok(await critic.critique(request.app.state, workspace, principal.user.id))
+    asked = critic.critique(request.app.state, workspace, principal.user.id, "person")
+    return ok(await continuity.stoppable(workspace.id, asked))
 
 
 async def prepare_completion(
     app_state, db, workspace, principal, revision, restatement, request_id
 ):
-    record = await store.load(db, workspace)
     data_workspace = await store.draft_data_source(db, workspace)
     await db.commit()
     readiness = await store.readiness_of(app_state, data_workspace, _actor(principal))
 
     async def publish(writes, held, run, cleanup):
         record = await store.load(writes, held)
+        # handed on before and nothing changed since: it stands, with the review it was published
+        # on. A live one was told "not ready" 19 seconds after approving
+        found = phases.handed_of(record)
+        stands = found is not None and found.data_handoff == record.data_handoff
+        if not stands:
+            await reviews.require_ended(writes, held, run)
         if record.question_intake:
             await intake.check_documents(writes, held.project_id, record.question_intake)
         try:
@@ -933,19 +957,9 @@ async def prepare_completion(
             await store.flush(writes, held, record, _actor(principal))
         except RecordMoved as error:
             raise APIError(409, "RECORD_MOVED", str(error)) from error
+        return stands
 
-    return runs.PreparedCompletion(
-        publish, review_required_message=_review_required_message(record)
-    )
-
-
-def _review_required_message(record: store.QuestionRecord) -> str:
-    key = phases.PLAN.current(record)
-    phase = next(phase for phase in phases.PLAN.phases if phase.key == key)
-    return (
-        f"The Run is at {phase.name}. Complete the independent review in Critique before "
-        "handing off. Review the current phase's remaining work to continue."
-    )
+    return runs.PreparedCompletion(publish)
 
 
 def publish_handoff(
@@ -957,45 +971,42 @@ def publish_handoff(
     run_id: str,
 ) -> Handed:
     """Use the same publication contract for the finish action and the agent's card."""
-    found = phases.critique_of(record)
-    if found is None or found.state not in final_review.REVIEWED or not found.basis_sha256:
-        raise APIError(409, "REVIEW_REQUIRED", _review_required_message(record))
     try:
         previous = phases.handed_of(record)
-        if (
-            previous is not None
-            and previous.run_id == run_id
-            and previous.data_handoff == record.data_handoff
-        ):
-            return previous
+        if previous is not None and previous.data_handoff == record.data_handoff:
+            return previous  # unchanged, it is the one a link carries, whichever Run made it
+        data = data_view.read(record, readiness, record.facts)
         return handoff.publish(
             record,
-            data=data_view.read(record, readiness, record.facts),
+            data=data,
             by=by,
             data_handoff=record.data_handoff,
             run_id=run_id,
-            **_handoff_terms(record, restatement),
+            **_handoff_terms(record, data, restatement),
         )
     except (ValueError, HandoffRefused) as error:
         raise APIError(422, "QUESTION_REFUSED", str(error)) from error
 
 
-def _handoff_terms(record: store.QuestionRecord, restatement: str | None) -> dict[str, Any]:
+def _handoff_terms(record: store.QuestionRecord, data, restatement: str | None) -> dict[str, Any]:
     """What the handoff document is built with beyond the record, the same for reading it and
-    publishing it: the repair note, once the review is stale and a repair is verified (fixed,
-    with evidence), and the limits. The note is the restatement, or what the record says of those
-    repairs when nobody restated them."""
-    found = phases.critique_of(record)
-    repairs = [] if found is None else [
-        f"#{index}: {item.why}"
-        for index, item in sorted(phases.resolutions(record, found).items())
-        if item.outcome == "fixed" and item.evidence
-    ]  # fmt: skip
-    stale = phases.critique_state(record) == "stale"
+    publishing it: the repair note, once the work changed after the review and a repair is
+    verified (fixed, with evidence), and the limits. The note is the restatement, or what the
+    record says of those repairs when nobody restated them. The limits name what the phases not
+    walked leave open too (not the context phase: it is read from a map not at hand here)."""
+    repairs = [f"#{n}: {item.why}" for n, item in sorted(phases.repairs(record).items())]
+    stale = phases.critique_state(record) in ("stale", "unavailable")
     note = ((restatement or "").strip() or "; ".join(repairs)) if stale and repairs else ""
     return {
         "repair_note": note or None,
-        "limits": [record.pin_reason] if record.pin_reason else [],
+        "limits": [
+            *([record.pin_reason] if record.pin_reason else []),
+            *phases.PLAN.left_open(
+                record,
+                [p for p in phases.progress(record, data) if p["key"] != "context"],
+                last="handoff",
+            ),
+        ],
     }
 
 
@@ -1022,6 +1033,8 @@ async def read_handoff(
             request,
             workspace,
             principal,
-            lambda r, d: handoff.handoff(r, data=d, **_handoff_terms(r, _published_restatement(r))),
+            lambda r, d: handoff.handoff(
+                r, data=d, **_handoff_terms(r, d, _published_restatement(r))
+            ),
         )
     )

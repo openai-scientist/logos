@@ -139,6 +139,20 @@ def test_a_call_the_model_asked_for_and_nobody_started_is_told_apart(space):
     assert found["never_started"] == ["read turn:t1"]
 
 
+def test_calls_made_in_one_step_are_the_run_of_the_call_that_joined_them(space):
+    """The platform records each part under the joined call's id and its place (``c1.2``)."""
+    records = space[0]["records"]
+    for n in (3, 10):
+        records[n - 1]["payload"]["call_id"] = "c1.2"  # the first of the two was no tool to run
+    records[11]["payload"].update(
+        _usage([(10, [{"name": "run_together", "call_id": "c1"}]), (11, [])], 21)
+    )
+    assert trace.check(trace.build(space, [ANSWER]), space, LEDGER)["trace"] == "complete"
+    cut = _without(space, 3, 10)
+    found = trace.check(trace.build(cut, [ANSWER]), cut)["checks"]["tools"]
+    assert found["never_started"] == ["run_together turn:t1"]
+
+
 @pytest.mark.parametrize(("decision", "never"), [("rejected", []), ("approved", ["ask t1"])])
 def test_a_call_the_person_refused_is_accounted_for_by_its_approval(space, decision, never):
     asked = [{"name": "ask", "call_id": "c2"}]

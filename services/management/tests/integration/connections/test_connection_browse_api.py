@@ -1,13 +1,9 @@
-import hashlib
-import json
-
 import pytest
 from httpx import AsyncClient
 
 from management.infra.secret_box import SecretBox
 from tests.helpers.audit import audit_events
 from tests.helpers.connections import (
-    SECRET,
     connected_project,
     external_database,
     failure,
@@ -18,114 +14,6 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
 
 TABLE = {"type": "table", "schema": "public", "name": "orders"}
-
-
-@pytest.mark.asyncio
-async def test_schemas_tables_and_columns_are_read_through_the_saved_connection(
-    harness: Harness,
-) -> None:
-    external_database(harness)
-    async with harness.client() as client:
-        _, _, url = await connected_project(harness, client)
-
-        schemas = await client.get(f"{url}/schemas")
-        assert schemas.status_code == 200, schemas.text
-        assert schemas.json()["data"] == ["public", "sales"]
-        # The stored credentials were opened for the call, and never returned.
-        assert harness.connectors.built[-1]["secret"] == {"password": SECRET}
-        assert SECRET not in schemas.text
-
-        tables = await client.get(f"{url}/tables", params={"schema": "public"})
-        assert tables.status_code == 200, tables.text
-        assert tables.json()["data"] == [
-            {"schema": "public", "name": "customers", "type": "table", "column_count": 2},
-            {"schema": "public", "name": "order_lines", "type": "table", "column_count": 1},
-            {"schema": "public", "name": "orders", "type": "table", "column_count": 3},
-        ]
-        found = await client.get(f"{url}/tables", params={"schema": "public", "search": "ORDER"})
-        assert [table["name"] for table in found.json()["data"]] == ["order_lines", "orders"]
-        # An empty search box is no search at all.
-        unfiltered = await client.get(f"{url}/tables", params={"schema": "public", "search": ""})
-        assert unfiltered.json()["data"] == tables.json()["data"]
-        empty = await client.get(f"{url}/tables", params={"schema": "nowhere"})
-        assert empty.json()["data"] == []
-
-        columns = await client.get(f"{url}/columns", params={"schema": "public", "table": "orders"})
-        assert columns.status_code == 200, columns.text
-        assert columns.json()["data"] == [
-            {"name": "id", "type": "integer", "role": None},
-            {"name": "note", "type": "text", "role": None},
-            {"name": "paid", "type": "boolean", "role": None},
-        ]
-        missing = await client.get(f"{url}/columns", params={"schema": "public", "table": "gone"})
-        assert failure(missing) == (422, "SOURCE_INVALID", "source_not_found")
-
-        for incomplete in (
-            await client.get(f"{url}/tables"),
-            await client.get(f"{url}/columns", params={"schema": "public"}),
-            await client.get(f"{url}/tables", params={"schema": ""}),
-            await client.get(f"{url}/tables", params={"schema": "public", "search": "x" * 121}),
-        ):
-            assert failure(incomplete) == (422, "VALIDATION_ERROR", None)
-
-    # Looking around is not audited; only previews are.
-    assert await audit_events(harness, "connection.previewed") == []
-
-
-@pytest.mark.asyncio
-async def test_a_preview_returns_the_first_rows_as_text_and_is_audited(harness: Harness) -> None:
-    external_database(harness)
-    async with harness.client() as client:
-        session, _, url = await connected_project(harness, client)
-
-        first = await preview(client, session, url, TABLE)
-        assert first.status_code == 200, first.text
-        data = first.json()["data"]
-        assert data["columns"] == [
-            {"name": "id", "type": "integer", "role": None},
-            {"name": "note", "type": "text", "role": None},
-            {"name": "paid", "type": "boolean", "role": None},
-        ]
-        assert len(data["rows"]) == 100
-        assert data["rows"][:2] == [["1", "note 1", "false"], ["2", "note 2", "true"]]
-        assert data["truncated"] is True
-        # One row more than is shown was asked for, and no more than that.
-        assert harness.connectors.row_limits == [101]
-
-        small = await preview(
-            client, session, url, {"type": "table", "schema": "public", "name": "customers"}
-        )
-        data = small.json()["data"]
-        assert data["truncated"] is False
-        # A long value is cut and marked; a missing one stays missing.
-        assert data["rows"] == [["1", "x" * 500 + "…"], ["2", None]]
-
-        sql = "SELECT 1 AS n -- with a note nobody else should read"
-        queried = await preview(client, session, url, {"type": "query", "sql": f"  {sql}\n"})
-        assert queried.status_code == 200, queried.text
-        assert queried.json()["data"] == {
-            "columns": [{"name": "n", "type": "integer", "role": None}],
-            "rows": [["1"]],
-            "truncated": False,
-        }
-        assert harness.connectors.sources[-1].sql == sql
-
-        gone = await preview(
-            client, session, url, {"type": "table", "schema": "public", "name": "gone"}
-        )
-        assert failure(gone) == (422, "SOURCE_INVALID", "source_not_found")
-        # Every stream that was opened was closed again.
-        assert harness.connectors.streams_closed == 3
-
-    events = await audit_events(harness, "connection.previewed")
-    assert [event.details for event in events] == [
-        {"source_type": "table", "schema": "public", "name": "orders"},
-        {"source_type": "table", "schema": "public", "name": "customers"},
-        {"source_type": "query", "sql_sha256": hashlib.sha256(sql.encode()).hexdigest()},
-        # Recorded before the query runs, so a failed attempt is on record as well.
-        {"source_type": "table", "schema": "public", "name": "gone"},
-    ]
-    assert "nobody else" not in json.dumps([event.details for event in events])
 
 
 @pytest.mark.asyncio

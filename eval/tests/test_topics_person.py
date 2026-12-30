@@ -31,9 +31,12 @@ def test_the_rule_says_restate_the_holdout_and_never_decide_it():
     assert "do not invent one" in rule
 
 
-def test_every_desk_gets_the_rule_with_each_question(tmp_path):
+def test_a_desk_gets_the_rule_with_its_question(tmp_path):
+    assert _asked(tmp_path)["rules"] == drive.RULES
+
+
+def test_the_bench_can_read_every_case():
     cases = sorted(plant.CASES.glob("*.toml"))
     assert {"bank_real", "leak_trap"} <= {c.stem for c in cases}
     for case in cases:
-        tomllib.loads(case.read_text(encoding="utf-8"))  # a case the bench can read
-        assert _asked(tmp_path / case.stem)["rules"] == drive.RULES
+        tomllib.loads(case.read_text(encoding="utf-8"))

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.service import lock_project_scope
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
@@ -191,6 +192,7 @@ async def open_confirmation(
     is recorded for good and every later cell and nomination on it says so."""
     await _explore_workspace(db, principal, project_id, workspace_id, write=True)
     async with study_writes(request.app.state, workspace_id) as writes:
+        await lock_project_scope(writes, project_id)  # as Execution's: one opening at a time
         workspace = await writes.get(Workspace, workspace_id)
         opened = await claims.open_confirmation(
             writes, workspace, principal.user.id, input_id, body.reason

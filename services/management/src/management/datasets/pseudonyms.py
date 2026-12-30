@@ -20,7 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.models import DatasetVersion
 from management.datasets.personal_columns import stored_overrides
-from management.datasets.preview import _cell, _personal_value, guess_personal_column
+from management.datasets.personal_names import guess_personal_column
+from management.datasets.preview import _cell, _personal_value
 from management.projects.settings_service import effective_section
 
 if TYPE_CHECKING:

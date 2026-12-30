@@ -90,15 +90,12 @@ def test_outcomes_lost_by_their_value_leave_as_many_in_each_group_but_not_the_sa
 
 
 def test_the_quantiles_handed_to_design_are_shaped_as_the_app_shapes_them():
-    import inspect
-    import re
+    pytest.importorskip("management")
+    from management.workspace.design import aggregates as app
 
-    from logos_eval import tables
-
-    app = tables.ROOT / "services/management/src/management/workspace/design/aggregates.py"
-    source = app.read_text(encoding="utf-8")
-    theirs = re.search(r"def _shaped\(.*?\n(?=\n\ndef |\Z)", source, re.S).group(0)
-    body = lambda text: [x.strip() for x in text.split('"""')[-1].strip().splitlines()]  # noqa: E731
-    assert body(inspect.getsource(calibrate.shaped)) == body(theirs)
+    for n, sd in ((10, 0.95), (400, 12.0), (5, 0.0)):
+        rows = np.random.default_rng(n).normal(3, sd, n)
+        cut = np.quantile(rows, (np.arange(n) + 0.5) / n)
+        assert calibrate.shaped(cut, sd) == app._shaped(cut, sd)
     few = np.quantile(np.random.default_rng(1).normal(size=10), (np.arange(10) + 0.5) / 10)
     assert np.std(calibrate.shaped(few, 0.95), ddof=1) == pytest.approx(0.95, abs=1e-5)

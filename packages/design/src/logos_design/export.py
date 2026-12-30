@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import json
 import re
+from inspect import getsource
 from typing import Any
 
+from logos_data.cells import is_class
+
 from logos_design.check import sandbox_files, splits_total
-from logos_design.critique import accepted_limits
-from logos_design.model import Protocol
+from logos_design.critique import points
+from logos_design.model import BalanceRow, Protocol
 from logos_design.runfn import tuned
-from logos_design.standard import standard_of
+from logos_design.standard import exact, standard_of
 
 _TEX = {
     "\\": r"\textbackslash{}",
@@ -37,17 +40,6 @@ def tex(text: Any) -> str:
 
 def words(value: Any) -> str:
     return tex(str(value).replace("_", " ")) if value is not None else "--"
-
-
-def value_text(value: Any) -> str:
-    """A value of the record of choices in words: codes with spaces, lists joined."""
-    if isinstance(value, list):
-        return ", ".join(value_text(v) for v in value) or "--"
-    if isinstance(value, dict):
-        return tex(json.dumps(value, ensure_ascii=False))
-    if value is None:
-        return "--"
-    return words(value)
 
 
 def manifest(protocol: Protocol) -> list[dict[str, Any]]:
@@ -103,7 +95,7 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
                     [
                         r.column,
                         _plain(r.use) + (f" ({r.role})" if r.role else ""),
-                        r.timing,
+                        r.timing or _DASH,
                         r.ground,
                     ]
                     for r in shown
@@ -176,10 +168,10 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
                 _pairs(
                     [
                         ("Method", _plain(g.method)),
-                        ("Standard error", f"{g.se:.4g}" if g.se is not None else _DASH),
+                        ("Standard error", exact(g.se) if g.se is not None else _DASH),
                         (
-                            "Smallest effect found 80% of the time",
-                            f"{g.detectable:.4g}" if g.detectable is not None else _DASH,
+                            f"Smallest effect found {standard_of(p).power_target:.0%} of the time",
+                            exact(g.detectable) if g.detectable is not None else _DASH,
                         ),
                         (
                             "Power at the smallest difference",
@@ -196,7 +188,7 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
                         ["True difference", "Excludes zero", "Meaningful", "Equivalent"],
                         [
                             [
-                                f"{c.margin:.3g}",
+                                exact(c.margin),
                                 f"{c.power:.0%}",
                                 f"{c.meaningful:.0%}" if c.meaningful is not None else _DASH,
                                 f"{c.equivalent:.0%}" if c.equivalent is not None else _DASH,
@@ -229,11 +221,35 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
 
 _FIT_WORDS = {
     "fits": "fits the prediction",
+    "fits_side": "is on the predicted side; the size that matters is not settled",
     "against": "against the prediction",
     "not_settled": "not settled",
     "no_test": "no test of a hypothesis",
     "qualifies": "qualifies the reading",
 }
+
+
+#: how many of the columns the groups are most unlike on are shown first
+MOST_UNLIKE = 5
+_TIMING = {"before": "before the groups", "after": "after the groups", "open": "not settled"}
+_HELD = {
+    "main": "yes",
+    "beside": "only beside the main comparison",
+    "none": "no",
+    "out": "no: it came later, or the groups or the outcome change it",
+}
+
+
+def balance_grid(rows: list[BalanceRow]) -> list[Block]:
+    """How unlike the two groups are, a row for each column; no table with no row."""
+    if not rows:
+        return []
+    head = ["Column", "First group", "Second group", "Standardized difference", "Set",
+            "Held equal"]  # fmt: skip
+    said = [[r.column, r.a or _DASH, r.b or _DASH, f"{r.smd:+.2f}",
+             _TIMING.get(r.timing or "", _DASH), _HELD[r.held or "main"]]
+            for r in rows]  # fmt: skip
+    return [_grid(head, said, "llllll")]
 
 
 def _science_sections(p: Protocol) -> list[dict[str, Any]]:
@@ -267,15 +283,7 @@ def _science_sections(p: Protocol) -> list[dict[str, Any]]:
         out.append(_section("missing", "Missing data", *blocks))
     b = p.balance
     if b is not None:
-        blocks = [{"type": "text", "text": b.text}]
-        if b.rows:
-            blocks.append(
-                _grid(
-                    ["Column", "First group", "Second group", "Standardized difference"],
-                    [[r.column, r.a, r.b, f"{r.smd:+.2f}"] for r in b.rows],
-                    "llll",
-                )
-            )
+        blocks = [{"type": "text", "text": b.text}, *balance_grid(b.rows)]
         out.append(_section("balance", "Balance of the two groups", *blocks))
     e = p.e_value
     if e is not None:
@@ -285,7 +293,7 @@ def _science_sections(p: Protocol) -> list[dict[str, Any]]:
                 _grid(
                     ["Difference", "Risk ratio", "E-value"],
                     [
-                        [f"{c.effect:.3g}", f"{c.risk_ratio:.2f}", f"{c.e_value:.2f}"]
+                        [exact(c.effect), exact(c.risk_ratio), exact(c.e_value)]
                         for c in e.curve
                     ],
                     "lll",
@@ -490,7 +498,7 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
                         "Approved and locked by",
                         str(admin.get("approver") or "not yet")
                         + (
-                            " (its own designer: the project has no other Project Manager)"
+                            " (who also did the work: not an independent check)"
                             if admin.get("self_approved")
                             else ""
                         ),
@@ -545,6 +553,8 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
     ]
     if d.groups is not None:
         estimand.insert(1, ("Compared", f"{d.groups.a_label} vs {d.groups.b_label}"))
+    elif d.exposure is not None:
+        estimand.insert(1, ("Exposure", d.exposure.more()))
     if p.adjust_for:
         estimand.append(("Adjusted for", ", ".join(p.adjust_for)))
     e = p.estimand
@@ -744,6 +754,7 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
     critique = p.critique
     critique_blocks: list[Block] = []
     if critique:
+        found = {x.id: x for x in points(critique)}
         critique_blocks += [
             {
                 "type": "text",
@@ -756,23 +767,22 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
                 else "Not reviewed by an independent model.",
             },
             _grid(
-                ["Source", "Item", "Verdict", "Handled"],
+                ["Source", "Item", "Weight", "How it stands"],
                 [
                     [
                         i.ref,
-                        i.text,
-                        _plain(i.verdict),
-                        _plain(i.resolution or (_DASH if i.verdict == "pass" else "open")),
+                        f"{i.text} {i.harm}".rstrip(),
+                        found[i.id].level if i.id in found else "pass",
+                        found[i.id].stands if i.id in found else _DASH,
                     ]
                     for i in critique.items
                 ],
                 "p{3cm}Lll",
             ),
         ]
-    limits = list(dict.fromkeys(p.limits + accepted_limits(critique)))
     critique_blocks += [
         {"type": "subhead", "text": "Limitations"},
-        {"type": "list", "items": limits or ["none stated"]},
+        {"type": "list", "items": p.limits or ["none stated"]},
     ]
     sections.append(_section("critique", "Critique and limitations", *critique_blocks))
 
@@ -959,8 +969,9 @@ def notebook(protocol: Protocol, run_source: str, plan: dict[str, Any]) -> dict[
             "import numpy as np\nimport pandas as pd\n\n"
             "table = pd.read_csv('table.csv')\n"
             + (
-                f"y = (table[{outcome!r}].astype(str) == {str(p.data.positive_class)!r})"
-                ".astype(int).to_numpy()\n"
+                f"{getsource(is_class)}\n\n"
+                f"table = table[table[{outcome!r}].notna()].reset_index(drop=True)\n"
+                f"y = is_class(table[{outcome!r}], {str(p.data.positive_class)!r}).astype(int)\n"
                 if plan.get("kind") == "binary"
                 else (
                     f"y = pd.to_numeric(table[{outcome!r}], errors='coerce').to_numpy()\n"
@@ -1011,12 +1022,12 @@ def _counts_of(inputs: dict) -> list[tuple[str, str]]:
     if "n_a" in inputs and "n_b" in inputs:
         found.append(("Rows in the two groups", f"{inputs['n_a']} and {inputs['n_b']}"))
     if "sd" in inputs:
-        found.append(("Spread of the outcome (SD)", f"{inputs['sd']:.4g}"))
+        found.append(("Spread of the outcome (SD)", exact(inputs['sd'])))
     if "pooled_share" in inputs:
         share = inputs["pooled_share"]
         found.append(("Share with the outcome, both groups pooled", f"{share:.1%}"))
     if "design_effect" in inputs:
-        found.append(("Design effect", f"{inputs['design_effect']:.3g}"))
+        found.append(("Design effect", exact(inputs['design_effect'])))
     return found
 
 

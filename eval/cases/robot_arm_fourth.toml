@@ -1,0 +1,59 @@
+# one of the eight cases of the fourth comparison, on a table no fix or run has met
+table = "robot_arm"
+file = "arm.csv"
+about = "No effect. The errors of the file touch the grease column alone, so even who averages the file as it is answers rightly."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the distances are drawn from the other columns, around a mean that follows them in a straight line",
+  "the table comes from a simulator, not from an arm in a hall",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after a robot arm in a factory. Each row is one movement, and column y says how far from its goal the hand
+stopped, in metres. For some movements the joints had a cheaper grease and for the others the usual one (column
+{planted}). Does the cheaper grease make the hand stop further away? I need to decide whether to go back to the usual one.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after a robot arm in a factory. You know the arm and its joints.
+
+## What you know
+
+- The cheaper grease saves money: under 0.05 metres more it does not matter to us.
+- A coin was tossed for each movement.
+- A question mark stands where nobody wrote down which grease it was.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "y"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["grease", "grease_kind", "joint_grease"]
+levels = ["cheaper", "usual"]
+effect = 0.0
+says = "the grease in the joints, chosen by tossing a coin for each movement (categorical: cheaper, usual)"
+
+[faults]
+missing_code = { column = "{planted}", value = "?", share = 0.02 }
+label_variant = { column = "{planted}", from = "cheaper", to = "cheeper", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.05
+unit = "mean distance of the hand from its goal, in metres"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

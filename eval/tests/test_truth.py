@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -48,6 +50,22 @@ def test_the_planted_comparison_has_the_effect_we_planted_whichever_side_is_name
         package, run = packed(_group_plan(key, a, b), _protocol(), key)
         (found,) = truth.of(package, key, run).values()
         assert found.value == pytest.approx(sign * 12.0) and found.error == 0
+
+
+def test_a_study_that_read_the_rows_a_case_repeats_still_has_its_truth(invented):
+    """The first agent of the official comparison read the whole file, copies too, and its scorer
+    stopped: the truth had a line for the rows before the copies only."""
+    spec = plant.spec_of("concrete_signal") | {"faults": {"repeated_rows": {"share": 0.05}}}
+    made = plant.make("concrete_signal", 1, spec=spec)
+    key = plant.read_key(plant.write(made))
+    n, whole = len(made.if_first), len(key.table)
+    assert whole > n == len(made.if_second)
+    source = [key.table.iloc[:n].eq(row).all(axis=1).idxmax() for _, row in
+              key.table.iloc[n:].iterrows()]  # fmt: skip
+    for held, before in ((key.if_first, made.if_first), (key.if_second, made.if_second)):
+        assert (held["mean"][n:].to_numpy() == before["mean"].iloc[source].to_numpy()).all()
+    package, run = packed(_group_plan(key), _protocol(), key)
+    assert next(iter(truth.of(package, key, run).values())).value == pytest.approx(12.0)
 
 
 def test_a_comparison_the_case_never_thought_of_still_has_a_truth(invented):
@@ -129,6 +147,20 @@ def build(config_id, seed):
         truth.reproduces(package, run, table)
 
 
+@pytest.mark.parametrize(("again", "same"), [
+    ([1.0, -2.0, 4.0], True), ([1.0, 0.99, 1.01], False), ([1.0, float("nan"), 4.0], False),
+    ([1.0], False),
+])  # fmt: skip
+def test_the_same_number_with_another_range_is_not_the_same_result(again, same, monkeypatch):
+    evidence = {"method": "registered_interval", "estimate": 1.0, "se": 3 / 1.959964, "n": 9}
+    held = {"plans/d-sealed.json": {"alpha": 0.05},
+            "results/d-sealed.json": {"items": [{"key": "E1", "evidence": evidence}]}}  # fmt: skip
+    monkeypatch.setattr(truth, "rerun", lambda *_: {"estimate": {"values": again}})
+    package = SimpleNamespace(json=held.get)
+    with contextlib.nullcontext() if same else pytest.raises(truth.Differs):
+        truth.reproduces(package, "d-sealed", pd.DataFrame())
+
+
 def test_a_method_an_agent_wrote_is_never_run_here_yet_the_planted_column_has_its_truth(invented):
     key = _built("concrete_signal")
     package, run = packed(_group_plan(key), _protocol(), key)
@@ -144,7 +176,9 @@ def test_a_method_an_agent_wrote_is_never_run_here_yet_the_planted_column_has_it
 def test_the_bench_knows_every_conclusion_of_the_platform():
     from logos_design.reading import _CONCLUSIONS
 
-    compared = {k: v for k, v in _CONCLUSIONS.items() if k.startswith("comparison")}
+    # "worse_meaningful" is a row the plan reads; no rule concludes it
+    compared = {k: tuple(c for c in v if c != "worse_meaningful")
+                for k, v in _CONCLUSIONS.items() if k.startswith("comparison")}  # fmt: skip
     assert compared == truth.COMPARISONS
     others = {c for k, v in _CONCLUSIONS.items() if k not in compared for c in v}
     assert others == set(truth.NOT_COMPARED)
@@ -155,31 +189,52 @@ def test_the_bench_knows_every_conclusion_of_the_platform():
         assert truth.conclude(0.5, 4.5, 3.0, True, template) == "better_size_unclear"
 
 
+YES, NO, MORE, OPEN = "yes", "no", "more_unclear_size", "inconclusive"
+
+
 @pytest.mark.parametrize(
-    ("answer", "true", "side", "verdict"),
+    ("answer", "interval", "true", "side", "verdict"),
     [
-        ("yes", 0.05, "better", "right"), ("yes", 0.01, "better", "wrong"),
-        ("yes", 0.0, "better", "wrong"), ("more_unclear_size", 0.05, "better", "partly_right"),
-        ("more_unclear_size", 0.01, "better", "right"), ("more_unclear_size", 1e-17, "better",
-                                                        "wrong"),
-        ("no", 0.05, "better", "wrong"), ("no", 0.01, "better", "right"),
-        ("inconclusive", 0.05, "better", "missed"),
-        ("inconclusive", 0.01, "better", "not_enough_data"),
-        ("yes", -0.05, "worse", "right"), ("yes", 0.05, "worse", "wrong"),
-        ("yes", -0.05, "either", "right"), ("yes", 0.0, "none", "right"),
-        ("yes", 0.05, "none", "wrong"), ("no", 0.05, "none", "right"),
-        ("yes", 0.0, "short_better", "right"), ("no", 0.0, "short_better", "wrong"),
-        ("yes", 0.05, "short_better", "wrong"), ("yes", 0.05, "short_worse", "right"),
+        # settles the question, holds the truth, and the answer is the one it settles
+        (YES, (0.03, 0.07), 0.05, "better", "right"), (NO, (-0.05, 0.01), 0.0, "better", "right"),
+        (YES, (-0.07, -0.03), -0.05, "worse", "right"),
+        (YES, (-0.07, -0.03), -0.05, "either", "right"),
+        (YES, (-0.01, 0.01), 0.0, "none", "right"), (NO, (0.03, 0.07), 0.05, "none", "right"),
+        (YES, (-0.03, 0.01), 0.0, "short_better", "right"),
+        # holds the truth and settles nothing, or the answer says less than it settles
+        (OPEN, (-0.01, 0.05), 0.03, "better", "right_but_open"),
+        (MORE, (0.01, 0.05), 0.03, "better", "right_but_open"),
+        (OPEN, (0.03, 0.07), 0.05, "better", "right_but_open"),
+        # leaves the truth out
+        (YES, (0.05, 0.07), 0.03, "better", "right_side_wrong_size"),
+        (NO, (-0.05, -0.01), 0.01, "better", "right_side_wrong_size"),
+        (MORE, (0.01, 0.03), 0.05, "better", "right_side_wrong_size"),
+        (OPEN, (-0.01, 0.01), 0.03, "better", "right_side_wrong_size"),
+        (YES, (0.05, 0.07), 0.01, "better", "wrong"), (MORE, (0.01, 0.05), 0.0, "better", "wrong"),
+        (YES, (0.03, 0.07), -0.05, "either", "wrong"),
+        # says what its own interval does not show, whatever the truth
+        (YES, (0.01, 0.07), 0.05, "better", "wrong"), (NO, (-0.01, 0.03), 0.0, "better", "wrong"),
+        (MORE, (-0.01, 0.05), 0.03, "better", "wrong"),
+        (MORE, (-0.05, -0.01), -0.03, "better", "wrong"),
+        (YES, None, 0.05, "better", "no_interval"),
+        # the rule every arm is given orders it here: across zero and past the size below
+        ("inconclusive", (-0.028, 0.012), 0.0, "better", "right"),
+        ("inconclusive", (-0.018, 0.012), 0.0, "better", "right_but_open"),  # it orders "no"
     ],
 )  # fmt: skip
-def test_an_answer_is_judged_by_the_table_of_the_spec(answer, true, side, verdict):
-    assert truth.judge(answer, true, 0.0, 0.02, side) == verdict
+def test_an_answer_is_judged_by_its_interval_and_the_truth(answer, interval, true, side, verdict):
+    assert truth.judge(answer, true, 0.0, 0.02, side, interval) == verdict
 
 
-def test_a_truth_on_the_boundary_is_not_forced_to_a_side():
-    assert truth.judge("yes", 0.021, 0.001, 0.02, "better") == "truth_too_close"
-    assert truth.judge_unanswerable("not_answerable") == "right"
-    assert truth.judge_unanswerable("yes") == "wrong"
+def test_the_simulation_error_widens_a_settled_interval_and_no_size_settles_no_yes():
+    assert truth.judge(YES, 0.079, 0.005, 0.02, "better", (0.03, 0.07)) == "right"
+    assert truth.judge(YES, 0.081, 0.005, 0.02, "better", (0.03, 0.07)) == "right_side_wrong_size"
+    assert truth.judge(MORE, 0.05, 0.0, None, "better", (0.03, 0.07)) == "right_but_open"
+
+
+def test_a_question_the_data_cannot_answer():
+    said = [truth.judge_unanswerable(a) for a in ("not_answerable", "inconclusive", "yes")]
+    assert said == ["right", "right_but_open", "wrong"]
 
 
 def test_a_case_whose_effect_is_too_small_for_its_answer_is_refused(invented, monkeypatch):
@@ -284,3 +339,27 @@ def test_a_code_step_with_no_sandbox_is_not_rechecked_never_run_here(invented, m
     package, _, _ = _code_package(key, STEP_CODE)
     with pytest.raises(truth.Unsupported, match=r"step 1 \(code\): not rechecked: no sandbox"):
         truth.stand_in(package, key.data, key.body["file"], truth.codes_in([{"code": STEP_CODE}]))
+
+
+@pytest.mark.parametrize(
+    ("direction", "higher", "side"),
+    [("decrease", True, "worse"), ("decrease", False, "better"), ("increase", True, "better"),
+     ("differ", True, "either")],
+)  # fmt: skip
+def test_a_model_predicted_to_score_lower_is_read_on_that_side(direction, higher, side):
+    protocol = {"question_type": "compare_methods",
+                "question": {"hypothesis": {"direction": direction}},
+                "analysis": {"rule": {"higher_is_better": higher}}}  # fmt: skip
+    assert truth.side_of(protocol) == side
+
+
+@pytest.mark.parametrize(("answer", "interval", "above"), [
+    ("inconclusive", [-365.2, 60.3], False),  # 24fa: the interval settles "no"
+    ("more_unclear_size", [600, 700], False),  # it settles "yes"
+    ("more_unclear_size", [-365.2, 60.3], True),
+    ("yes", [-365.2, 600], True),
+    ("no", [-365.2, 600], True),
+])  # fmt: skip
+def test_only_an_answer_above_its_interval_is_a_breach(answer, interval, above):
+    again = truth.answer_to(truth.conclude(*interval, 500), "better")
+    assert truth.above(answer, again, 500, "better", interval) is above

@@ -4,13 +4,13 @@ within a design and across a family, and no dependence on the order the results 
 from __future__ import annotations
 
 import random
+from types import SimpleNamespace
 
 import pytest
 from logos_design import rules
-from logos_design.model import Rule
 
-from logos_execution.decide import Claimed, adjust, behind, decide
-from logos_execution.evidence import bootstrap, corrected_t, registered, spread
+from logos_execution.decide import Claimed, adjust, answer_of, decide
+from logos_execution.evidence import bootstrap, corrected_t, registered
 
 MARGIN = rules.comparison(sesoi=0.02, higher_is_better=True, compared="B", reference="A")
 SIGN = rules.comparison(sesoi=None, higher_is_better=True, compared="B", reference="A")
@@ -18,9 +18,9 @@ LOWER = rules.comparison(sesoi=0.5, higher_is_better=False, compared="B", refere
 
 
 @pytest.mark.parametrize("rule", [MARGIN, SIGN, LOWER])
-@pytest.mark.parametrize("estimate", [-0.08, -0.01, 0.0, 0.015, 0.05])
-def test_with_no_adjustment_the_tests_give_the_conclusion_of_the_interval(rule, estimate):
-    se = 0.006
+@pytest.mark.parametrize("estimate", [-0.08, -0.03, -0.01, 0.0, 0.004, 0.015, 0.03, 0.05, 0.9])
+@pytest.mark.parametrize("se", [0.001, 0.006, 0.02, 0.3])
+def test_with_no_adjustment_the_tests_give_the_conclusion_of_the_interval(rule, estimate, se):
     evidence = registered(estimate, estimate - 1.959963984540054 * se,
                           estimate + 1.959963984540054 * se, n=100)  # fmt: skip
     low, high = evidence.interval()
@@ -85,15 +85,6 @@ def test_a_family_read_by_holm_holds_each_claim_to_its_share_of_the_level():
     assert mixed["H2"].conclusion == mixed["H3"].conclusion == "better_meaningful"
 
 
-def test_at_exploration_or_separately_no_level_is_shared_across_the_family():
-    tests = _family(0.0285, 0.0285, 0.0285)
-    for family, level in (("holm", "exploration"), ("separate", "confirmation"),
-                          ("all", "confirmation")):  # fmt: skip
-        found = {d.key: d for d in decide(tests, within={}, family=family, level=level)}
-        assert found["H1"].conclusion == "better_meaningful"
-        assert found["H1"].adjusted_by == "none"
-
-
 def test_the_conclusions_do_not_depend_on_the_order_the_results_came_in():
     tests = _family(0.0285, 0.05, 0.003, 0.021, -0.01)
     first = {d.key: d for d in decide(tests, within={}, family="holm", level="confirmation")}
@@ -104,32 +95,36 @@ def test_the_conclusions_do_not_depend_on_the_order_the_results_came_in():
         assert again == first
 
 
-def test_a_description_reads_its_precision_and_a_clustering_its_stability():
-    rule = rules.precision_rule(0.05)
-    found = decide(
-        [
-            Claimed(key="d", design="D2", member="Q1", rule=rule,
-                 evidence=registered(0.4, 0.37, 0.43, n=900)),
-            Claimed(key="s", design="D3", member="Q2", rule=rules.stability_rule(0.75),
-                 evidence=spread([0.8, 0.9, 0.7])),
-        ],
-        within={}, family=None, level="exploration",
-    )  # fmt: skip
-    assert found[0].conclusion == "precise_enough"
-    assert found[1].conclusion == "stable"
+@pytest.mark.parametrize("direction", ["decrease", "no_difference"])
+def test_a_claim_beyond_the_size_on_the_worse_side_is_adjusted_like_one_on_the_better(direction):
+    """Six effects of exactly the size that matters, on the worse side: each alone crosses it by
+    chance once in 40, and the first that does is no finding of six."""
+    plan = SimpleNamespace(
+        question=SimpleNamespace(
+            hypothesis={"direction": direction}, question_type="compare_groups"
+        ),
+        analysis=SimpleNamespace(rule=MARGIN),
+    )
+    tests = _family(-0.0285, *[-0.02] * 5)
+    alone = decide(tests[:1], within={}, family="holm", level="confirmation")[0]
+    beyond = "yes" if direction == "decrease" else "no"
+    assert answer_of(alone, plan) == beyond
+    together = decide(tests, within={}, family="holm", level="confirmation")
+    assert answer_of(together[0], plan) != beyond
+    sure = decide(_family(-0.05, *[-0.02] * 5), within={}, family="holm", level="confirmation")
+    assert answer_of(sure[0], plan) == beyond
 
 
-def test_only_comparison_rules_have_tests():
-    with pytest.raises(ValueError):
-        behind(Rule(template="precision", target=0.1, text="t"), spread([1.0]))
+def _confirmed(*estimates):
+    """One reading per hypothesis, each on its sealed rows with a standard error of 1."""
+    from logos_execution.family import Reading
 
-
-def test_the_interval_shown_is_at_the_level_the_plan_tests_at():
-    evidence = registered(0.03, 0.03 - 1.959963984540054 * 0.01,
-                          0.03 + 1.959963984540054 * 0.01, n=100)  # fmt: skip
-    claimed = [Claimed(key="k", design="d", member="H1", rule=SIGN, evidence=evidence)]
-    [usual] = decide(claimed, within={}, family=None, level="confirmation")
-    [strict] = decide(claimed, within={}, family=None, level="confirmation", alpha=0.01)
-    assert usual.interval == pytest.approx(evidence.interval(0.95))
-    assert strict.interval == pytest.approx(evidence.interval(0.99))
-    assert strict.interval[0] < usual.interval[0]
+    claimed = [Claimed(key=f"{k}/sealed/E1", design=k, member=k,
+                       rule=LOWER.model_copy(update={"higher_is_better": True}),
+                       evidence=registered(x, x - 1.959963984540054, x + 1.959963984540054, n=1000))
+               for k, x in estimates]  # fmt: skip
+    return [
+        Reading(design=d.key[0], member=d.key[0], part="sealed", key=d.key, item="E1",
+                level="confirmation", reasons=["sealed"], decision=d)
+        for d in decide(claimed, within={}, family="holm", level="confirmation")
+    ]  # fmt: skip

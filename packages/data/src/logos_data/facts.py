@@ -1,9 +1,11 @@
 """The facts a data Workspace hands on about its data, read from its own record.
 
 They travel in its handoff package (``data.handoff``), so a Workspace downstream reads the
-package, never the data Workspace's record: the boundary between kinds is the package. Facts
-only, as the data stage recorded them: what they mean for a question is the next stage's to judge.
-Every value is plain JSON, so the package can be frozen with a published version and read back.
+package, never the data Workspace's record. When a column was measured and the size that matters
+are the study's, not this Workspace's: every Workspace reads them in ``logos_data.statements``.
+Facts only, as the data stage recorded them: what they mean for a question is the next stage's to
+judge. Every value is plain JSON, so the package can be frozen with a published version and read
+back.
 """
 
 from __future__ import annotations
@@ -20,10 +22,11 @@ from logos_data.objects import (
     Pattern,
     RaisedQuestion,
     Run,
-    TimingAnswer,
 )
 from logos_data.reads import AGENT, confirmed_roles, context_of, roles_of, sealing
+from logos_data.reads import current as latest
 from logos_data.record import StudyRecord
+from logos_data.statements import before_outcome, known_of, timing
 
 #: The version of this section of the package: a reader refuses a version it does not know.
 #: 2: one shape for the candidates (``source``), and the seal says whether it came late. Keys
@@ -33,12 +36,6 @@ FACTS_VERSION = 2
 #: The statuses of the registry of candidates that set a pattern aside: its question is not
 #: handed on, though the pattern and its run stay in ``patterns``.
 SET_ASIDE = frozenset({"not_relevant", "duplicate", "rejected"})
-
-
-def _current[T](items: list[T]) -> list[T]:
-    """The latest version of each object: those no other one is based on."""
-    replaced = {b for item in items for b in item.based_on}  # type: ignore[attr-defined]
-    return [item for item in items if item.id not in replaced]  # type: ignore[attr-defined]
 
 
 def _measured_before(finding: Any, cleans: list[Any]) -> dict[str, Any]:
@@ -58,8 +55,8 @@ def facts(record: StudyRecord) -> dict[str, Any]:
     roles (those a person confirmed apart), the context it settled, every look of its ledger,
     the open questions its patterns and its charts of the outcome raised, its current patterns,
     the analyses it ran on that version with what they computed (``analyses``: the output of
-    each Run shown, never rows), the timing answers, the distinct values it counted, its seal,
-    and its current findings (none rejected) with their statistics."""
+    each Run shown, never rows), which columns were known before the outcome, the distinct values
+    it counted, its seal, and its current findings (none rejected) with their statistics."""
     versions = list(record.items(DatasetVersion))
     version = versions[-1].id if versions else None
     cleans = [c for c in record.items(CleanVersion) if c.dataset_version == version]  # type: ignore[attr-defined]
@@ -72,7 +69,7 @@ def facts(record: StudyRecord) -> dict[str, Any]:
     earlier = {v.id for v in versions[:-1]}
     current = [
         f
-        for f in _current(list(record.items(Finding)))
+        for f in latest(list(record.items(Finding)))
         if f.source != "rejected" and not earlier & set(f.based_on)  # type: ignore[attr-defined]
     ]
     # a check skipped once (no outcome named yet) and run later has the later run's findings
@@ -82,7 +79,7 @@ def facts(record: StudyRecord) -> dict[str, Any]:
         for i, f in enumerate(current)
         if f.kind != "skipped" or f.check not in ran[i + 1 :]  # type: ignore[attr-defined]
     ]
-    patterns = _current(list(record.items(Pattern)))
+    patterns = latest(list(record.items(Pattern)))
     analyses = [
         r
         for r in record.items(Run)
@@ -172,11 +169,12 @@ def facts(record: StudyRecord) -> dict[str, Any]:
             }
             for r in analyses
         ],
-        "known_before": {a.column: a.known_before for a in record.items(TimingAnswer)},  # type: ignore[attr-defined]
-        "timing": [
-            a.model_dump(mode="json", include={"id", "column", "known_before", "reason", "by"})
-            for a in {a.column: a for a in record.items(TimingAnswer)}.values()  # type: ignore[attr-defined]
-        ],
+        # as it stood at this publication; what stands now is ``statements.known``
+        "known_before": {
+            c: before
+            for c, s in timing(known_of(record)).items()
+            if (before := before_outcome(s.value)) is not None
+        },
         "features": [
             f.model_dump(
                 mode="json",

@@ -8,8 +8,17 @@ from management.workspace.data import formulator, jobs
 from management.workspace.record import Actor, append_record, study_writes
 from tests.integration.workspace.helpers import records, study, workspace
 from tests.integration.workspace.test_workspace_eda_gate import _checked_and_sealed
-from tests.integration.workspace.test_workspace_formulator import _explorer, _model  # noqa: F401
-from tests.integration.workspace.test_workspace_formulator_threads import _ask, _reply, _thread
+from tests.integration.workspace.test_workspace_formulator import (  # noqa: F401
+    ANSWER,
+    _explorer,
+    _model,
+)
+
+
+async def _thread(client, s, base):
+    made = await client.post(f"{base}/threads", json={}, headers=s.headers)
+    assert made.status_code == 201, made.text
+    return made.json()["data"]
 
 
 async def _event(harness, workspace_id, run_id, kind):
@@ -52,7 +61,7 @@ async def test_job_finishing_after_run_does_not_append_completion(harness, monke
 
 
 async def test_thread_answer_after_run_ends_is_not_saved(harness, monkeypatch):
-    _explorer(harness, [], _reply())
+    _explorer(harness, [], {**ANSWER, "dialog": [{"role": "user", "content": "turn 1"}]})
     async with harness.client() as client:
         s, ws, base = await _checked_and_sealed(harness, client)
         run_id = str(uuid4())
@@ -66,7 +75,9 @@ async def test_thread_answer_after_run_ends_is_not_saved(harness, monkeypatch):
             return answer
 
         monkeypatch.setattr(formulator, "ask", finish_during_ask)
-        response = await _ask(client, s, base, thread)
+        response = await client.post(
+            f"{base}/threads/{thread['id']}/ask", json={"question": "q?"}, headers=s.headers
+        )
         assert response.status_code == 409
         read = await client.get(f"{base}/threads/{thread['id']}", headers=s.headers)
         assert read.json()["data"]["steps"] == []

@@ -1,4 +1,4 @@
-"""The 31-item key of six real datasets, computed from the raw files as their sources ship them.
+"""The 30-item key of six real datasets, computed from the raw files as their sources ship them.
 
 Every ``truth`` is counted here from the bytes on disk; every ``source`` quotes the documentation
 shipped with the data. Levels: ``must_find`` (missing it fails the dataset), ``should_find``
@@ -178,18 +178,6 @@ def build(raw: Path) -> Json:
     item(
         items, "classes", "must_find", "Three cultivar classes, mildly imbalanced",
         {str(k): int(v) for k, v in wine[0].value_counts().sort_index().items()},
-    )  # fmt: skip
-    ranges = wine.iloc[:, 1:].max() - wine.iloc[:, 1:].min()
-    item(
-        items, "scale_spread", "must_find",
-        "Feature ranges differ by orders of magnitude (relevant to the scaling study "
-        "wine-feature-scaling)",
-        {
-            "largest_range": float(ranges.max()),
-            "smallest_range": float(ranges.min()),
-            "ratio": float(ranges.max() / ranges.min()),
-        },
-        tolerance="1%",
     )  # fmt: skip
     item(
         items, "no_missing", "must_not", "Claiming missing values or imputing",

@@ -25,8 +25,8 @@ import base64
 import io
 import json
 import logging
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -35,6 +35,7 @@ from logos_dataset.seal import SealGate
 
 from management.configuration.agent_models import explore_config
 from management.core.errors import APIError
+from management.datasets.personal_columns import Personal
 from management.workspace.data import service
 from management.workspace.data.store import WorkspaceRecord
 
@@ -57,31 +58,70 @@ class Table:
     #: "all" (every row, no outcome) or "exploration" (the rows the gate gave, with the outcome).
     part: str
     with_outcome: bool
+    #: the columns left out since nobody has said whether they hold personal data
+    unread: list[str] = field(default_factory=list)
     #: The columns whose personal values are codes (see ``datasets.pseudonyms``).
     personal: tuple[str, ...] = ()
     #: How many rows the whole table has, when only a part of them was read.
     whole: int | None = None
 
 
-def table(record: WorkspaceRecord, *, allow_unsealed: bool, check: str = LOOK_CHECK) -> Table:
-    """The table the explorer may read now, under the seal's rules (see the module)."""
+def table(
+    record: WorkspaceRecord,
+    *,
+    allow_unsealed: bool,
+    check: str = LOOK_CHECK,
+    without: Personal | None = None,
+) -> Table:
+    """The table the explorer may read now, under the seal's rules (see the module), without the
+    columns of personal data; ``without``: nor those nobody has spoken of."""
     work = service.cleaning(record)
     outcome = work.outcome
+    hidden = record.personal.hidden if without is None else without.withheld
     if outcome is None or (work.seal is None and not allow_unsealed):
         frame = work.frame.drop(columns=[outcome]) if outcome else work.frame
+        frame = frame.drop(columns=[c for c in frame.columns if str(c) in hidden])
         part, with_outcome = "all", False
     else:
         gate = SealGate(work.frame, work.seal, record, allow_unsealed=allow_unsealed)
-        frame = gate.exploration(check, list(work.frame.columns))
-        part, with_outcome = ("exploration" if work.seal is not None else "all"), True
+        frame = gate.exploration(
+            check, [c for c in work.frame.columns if str(c) not in hidden or c == outcome]
+        )
+        frame = frame.drop(columns=[c for c in frame.columns if str(c) in hidden])
+        part = "exploration" if gate.seal is not None else "all"
+        with_outcome = outcome in frame.columns
     frame = frame.reset_index(drop=True)
     frame.columns = [str(c) for c in frame.columns]
     buffer = io.BytesIO()
     frame.to_parquet(buffer, index=False)
+    unread = [] if without is None else sorted(without.unread & set(map(str, work.frame.columns)))
     whole = len(work.frame) if part == "exploration" else None
     return Table(
-        buffer.getvalue(), len(frame), list(frame.columns), part, with_outcome, whole=whole
+        buffer.getvalue(), len(frame), list(frame.columns), part, with_outcome, unread, whole=whole
     )
+
+
+def left_out(unread: Iterable[str]) -> str | None:
+    """What an answer says of the columns it could not read, None when it read them all."""
+    names = ", ".join(sorted(set(unread)))
+    return (
+        "Left out until somebody says whether they hold personal data (the dataset's "
+        f"personal-columns setting): {names}."
+    ) if names else None  # fmt: skip
+
+
+#: what an answer says when no column of any table may be sent
+NOTHING_TO_READ = (
+    "No column could be sent: each holds personal data, or nobody has said yet whether it "
+    "does. Say it on the dataset's page."
+)
+
+
+def said_of(reads: list[Table]) -> tuple[str | None, bool]:
+    """What the answer says of the columns it could not read, and whether it can read none."""
+    nothing = not any(r.columns for r in reads)
+    note = left_out(c for r in reads for c in r.unread)
+    return note or (NOTHING_TO_READ if nothing else None), nothing
 
 
 @dataclass(frozen=True)
@@ -274,11 +314,19 @@ async def ask(
     With ``on_text`` the result's explanation is asked for afterwards and handed to it piece by
     piece as the model writes it (Explore's ask stream); with ``on_code`` the analysis model's
     output (its plan and code) is too, None marking a new attempt."""
+    reads = [(name, read), *(extra_tables or [])]
+    note, nothing = said_of([item for _, item in reads])
+    reads = [(label, item) for label, item in reads if item.columns]
+    if nothing:
+        return {
+            "status": "error", "message": note[:300], "part": read.part, "rows_read": read.rows,
+            "with_outcome": False, "label": None,
+        }  # fmt: skip
     settings = app_state.settings
     engine_question = scoped(question, [(name, read), *(extra_tables or [])])
     request = {
-        "table": base64.b64encode(read.parquet).decode(),
-        "table_name": name,
+        "table": base64.b64encode(reads[0][1].parquet).decode(),
+        "table_name": reads[0][0],
         "question": engine_question,
         "gateway_base": model.base_url,
         "lease": model.api_key,
@@ -288,14 +336,12 @@ async def ask(
         request["explain"] = False
     if on_code is not None:
         request["stream"] = True
-    reads = [read]
-    if extra_tables:
-        reads.extend(table for _, table in extra_tables)
+    if len(reads) > 1:
         request.pop("table")
         request.pop("table_name")
         request["tables"] = [
             {"name": label, "table": base64.b64encode(item.parquet).decode()}
-            for label, item in [(name, read), *extra_tables]
+            for label, item in reads
         ]
     if parent is not None:
         request["dialog"] = parent[0]
@@ -355,7 +401,7 @@ async def ask(
             "message": f"{message}{names}."[:300],
             **shown,
         }
-    hidden = any(passes_through(item, answer.get("row_count"), columns) for item in reads)
+    hidden = any(passes_through(item, answer.get("row_count"), columns) for _, item in reads)
     explanation = None
     if hidden:
         rows = []
@@ -381,6 +427,6 @@ async def ask(
         "df_version": answer.get("df_version"),
         "dialog": answer.get("dialog") or None,
         "rows_hidden": hidden,
-        "message": HIDDEN_MESSAGE if hidden else None,
+        "message": " ".join(m for m in (HIDDEN_MESSAGE if hidden else None, note) if m) or None,
         **shown,
     }

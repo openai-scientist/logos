@@ -36,6 +36,7 @@ import pandas as pd
 
 from logos_data.checks import level_text, order_candidates
 from logos_data.harmonise import numbers_of
+from logos_data.masks import dates_of
 from logos_data.params import Params
 from logos_data.scales import read_scale
 
@@ -138,14 +139,10 @@ def alike_pairs(frame: pd.DataFrame, columns: Sequence[str], p: Params) -> dict[
     return out
 
 
-def _dates(series: pd.Series) -> pd.Series:
-    return pd.to_datetime(series, errors="coerce", format="mixed")
-
-
 def _date_orders(
     frame: pd.DataFrame, columns: Sequence[str], anchors: Collection[str], a: _RequestLimits
 ) -> list[dict[str, Any]]:
-    parsed = {c: _dates(frame[c]) for c in sorted(columns)}
+    parsed = {c: dates_of(frame[c]) for c in sorted(columns)}
     found = []
     for first, second in combinations(parsed, 2):
         if not _touches((first, second), anchors):
@@ -359,7 +356,8 @@ def cross_rule_candidates(
     p: Params | None = None,
 ) -> list[dict[str, Any]]:
     """The candidate rules of the table, sorted by family and then by how rarely the rule breaks;
-    at most ``max_per_family`` of each family. The sizes of the search are those of ``p``."""
+    at most ``max_per_family`` of each family, each saying how many its family holds
+    (``of_family``). The sizes of the search are those of ``p``."""
     p = p or Params()
     if ordinal_max_levels is None:
         ordinal_max_levels = p.ordinal_max_levels
@@ -412,10 +410,11 @@ def cross_rule_candidates(
             str(r["params"]),
         )
     )
-    kept: list[dict[str, Any]] = []
-    per_family: dict[str, int] = {}
+    of: dict[str, list[dict[str, Any]]] = {}
     for rule in found:
-        if per_family.get(rule["family"], 0) < max_per_family:
-            per_family[rule["family"]] = per_family.get(rule["family"], 0) + 1
-            kept.append(rule)
-    return kept
+        of.setdefault(rule["family"], []).append(rule)
+    return [
+        {**rule, "of_family": len(rules)}
+        for rules in of.values()
+        for rule in rules[:max_per_family]
+    ]

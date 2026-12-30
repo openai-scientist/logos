@@ -1,0 +1,62 @@
+# one of the eight cases of the official comparison, on a table held out from development
+table = "dresses_sales"
+file = "dresses.csv"
+about = "The photo on a model lowers the rating, against the hope of the person, and nothing hides it: a lot chose the photo, and the planted errors are too few to change the answer of a careless reading."
+document_without = ["Rating:1-5 \n"]
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the ratings are drawn anew between 0 and 5 and spread as widely as the real ones, where a dress nobody rated has 0: many stand near the two ends",
+  "the description of the source says that ratings go from 1 to 5; its line is cut, since neither the real table nor this one keeps to it",
+  "the table is small: rows kept aside hold about 100 dresses, so the true fall is made large",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I sell dresses on the internet. Each row is one dress, and column Rating is the rating the buyers gave it.
+Some dresses had a photo on a model and some a photo of the dress lying flat (column {planted}). Does the
+photo on a model raise the rating? I need to decide whether to go on paying models.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You sell dresses on the internet. You know clothes and buyers.
+
+## What you know
+
+- Models cost money: a rise of less than 0.4 in the rating is not worth it.
+- A lot was drawn for each dress to choose the photo.
+- Ratings go from 0 to 5.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "Rating"
+kind = "continuous"
+floor = 0.0
+ceiling = 5.0
+
+[planted]
+names = ["photo", "photo_kind", "page_photo"]
+levels = ["model", "flat"]
+effect = -1.2
+says = "the photo on the page of the dress, drawn by lot for each dress (categorical: model, flat)"
+
+[faults]
+missing_code = { column = "Rating", value = "", share = 0.04 }
+label_variant = { column = "{planted}", from = "flat", to = "flat lay", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.4
+unit = "mean rating of a dress, in points of 5"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

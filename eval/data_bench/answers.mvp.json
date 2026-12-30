@@ -115,18 +115,6 @@
      "source": ""
     },
     {
-     "id": "scale_spread",
-     "level": "must_find",
-     "claim": "Feature ranges differ by orders of magnitude (relevant to the scaling study wine-feature-scaling)",
-     "truth": {
-      "largest_range": 1402.0,
-      "smallest_range": 0.53,
-      "ratio": 2645.2830188679245
-     },
-     "source": "",
-     "tolerance": "1%"
-    },
-    {
      "id": "no_missing",
      "level": "must_not",
      "claim": "Claiming missing values or imputing",

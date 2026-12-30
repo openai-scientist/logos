@@ -9,9 +9,8 @@ from __future__ import annotations
 import pytest
 from fixtures import gpa_data, gpa_decisions, gpa_question
 
-from logos_design import fill, precision
+from logos_design import fill
 from logos_design.fill import Aggregates
-from logos_design.model import Sealed
 
 np = pytest.importorskip("numpy")
 stats = pytest.importorskip("scipy.stats")
@@ -45,19 +44,3 @@ def test_a_share_read_low_on_few_rows_does_not_promise_too_much_power(times):
     found = _welch_power(0.1126 + margin, 0.1126, 150, 150)
     # the normal approximation Design uses is itself off by a few thousandths at this size
     assert _promised(0.09, 300, margin) <= found + 0.0075
-
-
-def test_the_share_is_planned_at_the_end_of_its_interval_nearest_one_half():
-    assert precision.planning_share(0.09, 300) == pytest.approx(0.1278, abs=1e-3)
-    assert precision.planning_share(0.91, 300) == pytest.approx(1 - 0.1278, abs=1e-3)
-    assert precision.planning_share(0.45, 300) == 0.5
-    assert precision.planning_share(0.12, 8000) == pytest.approx(0.12, abs=0.01)
-
-
-def test_an_older_record_plans_the_share_on_the_exploration_rows():
-    """A record kept before ``share_rows`` existed: the share was read on the exploration rows,
-    never on the sealed ones the groups count."""
-    sealed = Sealed(method="random", rows=300)
-    data = gpa_data(outcome_kind="binary", positive_class="yes", sealed=sealed)
-    agg = Aggregates(n_a=150, n_b=150, p_a=0.09, p_b=0.09)
-    assert agg.planned(0.09, data) == pytest.approx(precision.planning_share(0.09, 1200 - 300))

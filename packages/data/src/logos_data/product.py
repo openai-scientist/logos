@@ -8,6 +8,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 SCHEMA = "logos.workspace-product/1"
+#: The versions of the data handoff that Design reads; Data writes the last one.
+#: 1.1: candidate_questions; 1.2: readiness.scoped; 1.3: limitations
+HANDOFF_VERSIONS = ("1.2", "1.3")
 
 
 def sha256(value: Any) -> str:

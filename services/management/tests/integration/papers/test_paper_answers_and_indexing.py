@@ -1,5 +1,5 @@
 """Answers from a project's papers, with their evidence and source scope, and the indexing that
-feeds them: a legal hold pauses it, a late delivery does not undo a reindex. The paper service is a
+feeds them: a late delivery does not undo a reindex. The paper service is a
 fake."""
 
 import asyncio
@@ -11,9 +11,8 @@ from uuid import UUID, uuid4
 import httpx
 from pydantic import SecretStr
 
-from management.core.errors import APIError
 from management.explore import paper_answers
-from management.papers import jobs, profiles
+from management.papers import profiles
 from management.papers.jobs import poll_once, profile_once
 from management.papers.models import PaperIndex
 from tests.helpers.identity import login, mutation_headers
@@ -304,34 +303,6 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
             assert denied.status_code in (403, 404)
             assert (await outsider.get(explore)).status_code == 404
             assert (await outsider.get(f"{explore}/steps/{step['id']}")).status_code == 404
-
-
-async def test_legal_hold_pauses_indexing_without_rejecting_file_upload(harness, monkeypatch):
-    harness.settings.papers_service_url = "http://papers.test"
-    harness.settings.papers_service_token = SecretStr("test-token")
-
-    async def held(*_args):
-        raise APIError(409, "LEGAL_HOLD", "held")
-
-    monkeypatch.setattr(jobs, "ensure_no_legal_hold", held)
-    async with harness.client() as http:
-        auth = await login(harness, http, uid="hold-owner", email="hold@example.com")
-        headers = mutation_headers(auth["csrf_token"])
-        project = await create_project(http, auth)
-        base = f"{PROJECTS}/{project['id']}"
-        uploaded = await http.post(
-            f"{base}/files", files={"file": ("paper.pdf", PDF)}, headers=headers
-        )
-        assert uploaded.status_code == 201, uploaded.text
-        file_id = uploaded.json()["data"]["id"]
-        assert (
-            await http.put(
-                f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
-            )
-        ).status_code == 200
-        assert await poll_once(harness.app.state)
-        item = (await http.get(f"{base}/papers")).json()["data"]["items"][0]
-        assert item["status"] == "queued" and "legal hold" in item["error"]
 
 
 async def test_late_delivery_result_does_not_override_reindex(harness):

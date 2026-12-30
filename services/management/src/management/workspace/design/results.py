@@ -17,14 +17,23 @@ is told at importance 5."""
 from __future__ import annotations
 
 import json
-import math
 import re
 from collections import Counter
 from collections.abc import Callable
 from contextvars import ContextVar
+from functools import cached_property, partial
+from types import SimpleNamespace
 from typing import Any
 
-from management.workspace import guard, report, timeline
+from logos_data.review import Point, counts
+from logos_design.critique import points
+from logos_design.model import Critique, Protocol
+from logos_design.parts import compared, received, rivals
+from logos_design.standard import CURRENT, exact, load
+
+from management.workspace import drawn, guard, report, requests, timeline
+from management.workspace.drawn import count as _count
+from management.workspace.drawn import shown as _shown
 
 IMPORTANCE = {
     5: "would break a conclusion if missed",
@@ -67,16 +76,21 @@ FILES: dict[str, tuple[str, str]] = {
     "results.json": ("application/json", "everything above, for a program to read"),
     "package.zip": ("application/zip", "all the files but the PDF, with their hashes"),
 }
-#: the words two stages use for one level of claim or one kind of claim
-WORDS = {
-    "exploratory": "exploration",
-    "confirmatory": "confirmation",
-    "predict": "predictive",
-    "forecast": "predictive",
-    "describe": "descriptive",
+#: what the question asked for, by its kind (``parts.received``), where the kind says too little
+ASKED = {
+    "claim": "claim kind",
+    "size": "smallest difference that matters",
+    "rows": "rows the answer is read on",
+    "supports": "prediction",
+    "refutes": "falsification",
+    "answered_when": "answered when",
 }
-#: what the question may say of the rows its answer is read on, when they are rows nobody saw
-UNSEEN = ("unseen", "sealed", "held out", "held-out", "later block", "test block")
+#: what each state of ``Protocol.received`` says, where the plan's own words do not say it
+STATES = {
+    "undecided": "the plan has not settled it yet",
+    "limit": "these data or this plan cannot do it: it goes with the conclusion",
+    "stated": "words code cannot compare with the plan: a person reads both",
+}
 #: what the design's agent is told in place of what Execution measured
 WITHHELD = (
     "What Execution measured is withheld from the design's agent: a design is written before any "
@@ -85,9 +99,8 @@ WITHHELD = (
 )
 
 
-def listed() -> list[dict[str, Any]]:
-    return [{"name": n, "media_type": m, "what": w, "holds_rows": False}
-            for n, (m, w) in FILES.items()]  # fmt: skip
+listed = partial(drawn.files, FILES)
+_takeaway = partial(drawn.takeaway, IMPORTANCE)
 
 
 def _dict(x: Any) -> dict[str, Any]:
@@ -109,17 +122,6 @@ def _analysis(key: str, question: str, rows: list[dict[str, Any]], draw: dict[st
             "basis": basis or [table], "empty": None if rows else empty, **more}  # fmt: skip
 
 
-def _takeaway(importance: int, kind: str, section: str, phase: str, text: str,
-              **more: Any) -> dict[str, Any]:  # fmt: skip
-    kept = {k: v for k, v in more.items() if v not in (None, [], {}, "")}
-    return {"importance": importance, "because": IMPORTANCE[importance], "kind": kind,
-            "section": section, "phase": phase, "text": text, **kept}  # fmt: skip
-
-
-def _shown(key: str, **where: Any) -> dict[str, Any]:
-    return {"analysis": key, **({"where": where} if where else {})}
-
-
 def _basis(key: str, read: str | None = None, /, **where: Any) -> dict[str, Any]:
     """The cells a number comes from: the rows of analysis ``key`` that match ``where``, and the
     field ``read`` of them."""
@@ -127,16 +129,8 @@ def _basis(key: str, read: str | None = None, /, **where: Any) -> dict[str, Any]
             **({"field": read} if read else {})}  # fmt: skip
 
 
-def _count(n: Any, name: str, names: str | None = None) -> str:
-    if n is None:
-        return f"an unknown number of {names or name + 's'}"
-    return f"{n:,} {name if n == 1 else names or name + 's'}"
-
-
-def _num(x: Any, digits: int = 4) -> str:
-    if x is None:
-        return "unknown"
-    return f"{x:.{digits}g}" if isinstance(x, float) else str(x)
+def _num(x: Any) -> str:
+    return "unknown" if x is None else exact(x)
 
 
 def _pct(x: Any) -> str:
@@ -289,31 +283,43 @@ class One:
         self.critique: dict[str, Any] = _dict(self.p.get("critique"))
         self.est: dict[str, Any] = _dict(self.p.get("estimand"))
         self.decisions: dict[str, Any] = _dict(self.p.get("decisions") or view.get("decisions"))
-        self.items = _dicts(self.critique.get("items"))
+        self.points = (
+            {p.id: p for p in points(Critique.model_validate(self.critique))}
+            if self.critique else {}
+        )  # fmt: skip
+        self.items = [
+            i | ({"level": p.level, "stands": p.stands} if (p := self.points.get(i["id"])) else {})
+            for i in _dicts(self.critique.get("items"))
+        ]
         self.own = [r for r in rows if r.get("object_id") == self.id]
         self.measured = None if measured is None else sorted(
             [m for m in measured if m.get("design") == self.id
              or str(m.get("result") or "").startswith(f"{self.id}/")],
             key=lambda m: str(m.get("result")))  # fmt: skip
         self.failed_targets = [] if measured is None else [m for m in measured if m.get("failed")]
-        self.locked = self.status == "committed" or any(
-            _dict(v).get("status") == "committed" for v in view.get("versions") or []
-        )
-        self.target = _target(self.p)
+        self.locked = bool(view.get("locked"))
+        self.limits = [str(x) for x in view.get("limits") or []]
+        try:
+            self.standard = load(self.p.get("standard") or CURRENT)
+        except KeyError as unknown:
+            self.standard = load(CURRENT)
+            self.limits.append(f"The plan's rules are not held here ({unknown.args[0]}): the power "
+                               f"it aims at is read from {CURRENT}.")  # fmt: skip
+        self.target = self.standard.power_target
+
+    @cached_property
+    def plan(self) -> Protocol:
+        """The plan, with the rivals of one made before it held them, worked out by their owner."""
+        p = Protocol.model_validate({**self.p, "dry_run": None, "critique": None})
+        if p.rivals:
+            return p
+        arms = compared(p.matrix, p.decisions, p.data, ())
+        found, _ = rivals(p.question, p.data, arms, p.decisions.rival_checks, p.adjust_for)
+        return p.model_copy(update={"rivals": found})
 
     @property
     def sesoi(self) -> Any:
         return self.decisions.get("sesoi")
-
-
-def _target(p: dict[str, Any]) -> float:
-    """The power the plan's standard asks for."""
-    try:
-        from logos_design.standard import load
-
-        return float(load(p.get("standard") or "ed-1.2").data["diagnosis"]["power_target"])
-    except Exception:  # noqa: BLE001 - an unknown standard reads the usual 80%
-        return 0.8
 
 
 class Tally:
@@ -401,8 +407,7 @@ def _method_note(d: One) -> str:
     if m == "sealed_rehearsal":
         return ("Read on a rehearsal of the sealed scoring on development rows, with the outcome "
                 "shuffled; power_if_noisier assumes the sealed rows spread "
-                f"{_num(d.diag.get('inflation'))} times more. The design is adequate only when "
-                f"the lower edge reaches {_pct(d.target)}. {note}")  # fmt: skip
+                f"{_num(d.diag.get('inflation'))} times more. {note}")  # fmt: skip
     if m == "pending":
         return f"Not diagnosed yet. {note}".strip()
     if m == "not_applicable":
@@ -636,33 +641,14 @@ def _readings(h: Held) -> dict[str, Any]:
     )  # fmt: skip
 
 
-def _sentences(text: Any, word: str) -> list[str]:
-    return [s.strip() for s in re.split(r"(?<=[.;])\s+", str(text or "")) if word in s.lower()]
-
-
 def _rival_rows(d: One) -> list[dict[str, Any]]:
-    out = []
-    for where, given in (("question", d.q.get("rivals")), ("hypothesis", d.hyp.get("rivals"))):
-        for r in given or []:
-            text = r if isinstance(r, str) else _dict(r).get("text") or _dict(r).get("statement")
-            test = None if isinstance(r, str) else _dict(r).get("test") or _dict(r).get("how")
-            out.append({"rival": text or str(r), "named_in": where, "how_told_apart": test,
-                        "tested": test is not None})  # fmt: skip
+    out = [{"rival": r.statement, "named_in": "plan", "how_told_apart": r.how,
+            "why_not": r.why_not, "tested": r.testable}
+           for r in (d.plan.rivals if d.p else [])]  # fmt: skip
     for role in ("confounders", "mediators", "colliders"):
         out += [{"rival": f"{role[:-1]}: {c}", "named_in": "hypothesis",
                  "tested": c in (d.p.get("adjust_for") or [])}
                 for c in d.hyp.get(role) or []]  # fmt: skip
-    out += [{"rival": f.get("name"), "named_in": "plan (other analysis)",
-             "how_told_apart": f.get("change"), "tested": bool(f.get("kept"))}
-            for f in _dicts(d.p.get("forks")) if f.get("source") == "rival"]  # fmt: skip
-    out += [
-        {"rival": s, "named_in": "estimand", "tested": False}
-        for field in ("population", "contrast")
-        for s in _sentences(d.est.get(field), "rival")
-    ]
-    out += [{"rival": i.get("text"), "named_in": f"review ({i.get('id')})", "tested": False,
-             "answer": i.get("resolution")}
-            for i in d.items if "rival" in str(i.get("text") or "").lower()]  # fmt: skip
     return out
 
 
@@ -671,7 +657,7 @@ def _rivals(h: Held) -> dict[str, Any]:
         "rivals", "Which other explanations could give the same result, and how is each told "
         "apart?", h.each(_rival_rows), {"kind": "table", "group": "tested"},
         "no rival explanation was named by the question, the plan or the review",
-        basis=["question rivals", "hypothesis roles", "protocol.forks", "estimand", "critique"],
+        basis=["protocol.rivals", "hypothesis roles"],
         diagram=h.per(lambda d: d.hyp.get("diagram")),
         adjust_for=h.per(lambda d: d.p.get("adjust_for") or []),
     )  # fmt: skip
@@ -727,36 +713,14 @@ def _missing(h: Held) -> dict[str, Any]:
 
 def _critique(h: Held) -> dict[str, Any]:
     def read(d: One) -> list[dict[str, Any]]:
-        drafts = _dict(d.view.get("drafts"))
-        return [{**i, "standard": str(i.get("ref") or "").split(" ")[0] or None,
-                 "draft_answer": _dict(drafts.get(i.get("id"))).get("text"),
-                 "fixed": i.get("verdict") == "fix" and i.get("resolution") == "fixed"}
-                for i in d.items]  # fmt: skip
+        return [{**i, "standard": str(i.get("ref") or "").split(" ")[0] or None} for i in d.items]
 
     return _analysis(
-        "critique", "What did the review raise, and how was each point answered?", h.each(read),
+        "critique", "What did the review raise, and how does each point stand?", h.each(read),
         {"kind": "table", "group": "verdict"}, "the plan was not reviewed",
-        basis=["protocol.critique.items", "the drafted answers"],
+        basis=["protocol.critique.items"],
         reviewer=h.per(lambda d: d.critique.get("model")),
         independent=h.per(lambda d: d.critique.get("independent")),
-    )  # fmt: skip
-
-
-def _step_reviews(h: Held) -> dict[str, Any]:
-    def read(d: One) -> list[dict[str, Any]]:
-        out = []
-        for step, r in _dict(d.view.get("reviews")).items():
-            out += [{"step": step, "kind": "proposal", "field": x.get("field"),
-                     "value": x.get("value"), "text": x.get("why")}
-                    for x in _dicts(_dict(r).get("proposals"))]  # fmt: skip
-            out += [
-                {"step": step, "kind": "objection", "text": n} for n in _dict(r).get("notes") or []
-            ]
-        return out
-
-    return _analysis(
-        "step_reviews", "What did the reviewing agents say at each step?", h.each(read),
-        {"kind": "table", "group": "step"}, "no agent reviewed a step", table="study record",
     )  # fmt: skip
 
 
@@ -773,25 +737,23 @@ def _planned_outputs(h: Held) -> dict[str, Any]:
     )  # fmt: skip
 
 
-def _state_of(item: dict[str, Any]) -> str:
-    verdict, resolution = item.get("verdict"), item.get("resolution")
-    if verdict == "pass":
-        return "met"
-    if resolution == "fixed":
-        return "met after a fix"
-    if resolution == "answered":
-        return "answered with evidence the reviewer accepted"
-    if resolution == "limit" or verdict == "limit":
+def _state_of(item: dict[str, Any], point: Point | None) -> str:
+    if point is None:
+        return "not applicable" if item.get("verdict") == "not_applicable" else "met"
+    if point.closed:
+        return "met: closed by the reviewer"
+    if point.answer == "fixed" and point.closed is None:
+        return "said to be fixed, not checked again"
+    if point.answer == "limit" or point.level == "minor":
         return "not met: kept as a limit"
-    if verdict == "not_applicable":
-        return "not applicable"
     return "not met"
 
 
 def _compliance(h: Held) -> dict[str, Any]:
     def read(d: One) -> list[dict[str, Any]]:
         return [{"standard": str(i.get("ref") or "other").split(" ")[0], "item": i.get("ref"),
-                 "text": i.get("text"), "verdict": i.get("verdict"), "state": _state_of(i)}
+                 "text": i.get("text"), "verdict": i.get("verdict"),
+                 "state": _state_of(i, d.points.get(i.get("id")))}
                 for i in d.items]  # fmt: skip
 
     rows = h.each(read)
@@ -827,22 +789,28 @@ def _looks(h: Held) -> dict[str, Any]:
 
 
 def _requests(h: Held) -> dict[str, Any]:
-    by: dict[str, dict[str, Any]] = {}
-    for r in h.rows:
-        p = _dict(r.get("payload"))
-        key = p.get("request_id")
-        if r["kind"] == "design.request" and key:
-            by[key] = {"design": p.get("design_id") or h.only(), "id": key, "to": p.get("to"),
-                       "what": p.get("what"), "asked_at": r.get("created_at"), "state": "open",
-                       "answer": None}  # fmt: skip
-        elif r["kind"] == "design.request_limited" and key:
-            row = by.setdefault(key, {"design": h.only(), "id": key})
-            row.update(
-                state="kept as a limit", answer=p.get("summary"), answered_at=r.get("created_at")
-            )
+    named = {"waiting": "open", "limited": "kept as a limit", "not_done": "could not be done"}
+    asked = requests.sent(
+        SimpleNamespace(**{"payload": None, "refs": None, "created_at": None, **r}) for r in h.rows
+    )
+    notes = {
+        p["request_id"]: p
+        for r in h.rows
+        if r["kind"] == "design.request" and (p := _dict(r.get("payload"))).get("request_id")
+    }
+    rows = []
+    for q in asked.values():
+        p, last = notes.get(q.id, {}), _dict(q.last.payload)
+        row = {"design": p.get("design_id") or h.only(), "id": q.id, "to": p.get("to"),
+               "what": q.what, "asked_at": q.first.created_at,
+               "state": named.get(q.state, q.state), "answer": None}  # fmt: skip
+        if q.state != "waiting":
+            row |= {"answer": last.get("text") or last.get("summary"),
+                    "answered_at": q.last.created_at}  # fmt: skip
+        rows.append(row)
     return _analysis(
         "requests", "What did the design ask of the data or question stages, and what came of "
-        "it?", list(by.values()), {"kind": "table", "group": "state"},
+        "it?", rows, {"kind": "table", "group": "state"},
         "the design asked nothing upstream", table="study record",
     )  # fmt: skip
 
@@ -866,15 +834,6 @@ def _decision_history(h: Held) -> dict[str, Any]:
         "decision_history", "How did each decision change, when and by whom?", rows,
         {"kind": "timeline", "x": "seq", "y": "field"}, "no decision was recorded",
         table="study record",
-    )  # fmt: skip
-
-
-def _input_gaps(h: Held) -> dict[str, Any]:
-    return _analysis(
-        "input_gaps", "What did the question leave open for the design?",
-        h.each(lambda d: _dicts(d.q.get("input_gaps"))),
-        {"kind": "table", "group": "level"}, "the question left nothing open",
-        basis=["question.input_gaps"],
     )  # fmt: skip
 
 
@@ -979,19 +938,11 @@ def _plan_state(h: Held) -> dict[str, Any]:
         out += [{"kind": "suggestion", "code": s.get("by"), "text": s.get("why"),
                  "field": s.get("field"), "value": s.get("value")}
                 for s in _dicts(v.get("suggestions"))]  # fmt: skip
-        out += [
-            {
-                "kind": "fix checked",
-                "code": k,
-                "text": json.dumps(c, ensure_ascii=False) if not isinstance(c, str) else c,
-            }
-            for k, c in _dict(v.get("fix_checks")).items()
-        ]
         return out
 
     return _analysis(
-        "plan_state", "Where each design stands: its steps, what blocks it, what was suggested "
-        "and which fixes the reviewer checked.", h.each(read), {"kind": "table", "group": "kind"},
+        "plan_state", "Where each design stands: its steps, what blocks it and what was "
+        "suggested.", h.each(read), {"kind": "table", "group": "kind"},
         "no design has a state to show", table="design",
     )  # fmt: skip
 
@@ -1039,137 +990,39 @@ def _plan_facts(h: Held) -> dict[str, Any]:
 # ---- what the question asked, and what the design holds --------------------------------------
 
 
-def _plain(x: Any) -> str:
-    text = re.sub(r"[\s_]+", " ", str(x)).strip().lower().rstrip(".")
-    return WORDS.get(text, text)
-
-
-def _numbers(text: Any) -> list[float]:
-    """The decimal numbers a sentence states, read with a dot or a comma."""
-    found = re.findall(r"(?<![\w.,])[-+]?\d+(?:[.,]\d+)?", str(text or ""))
-    return [float(x.replace(",", ".")) for x in found]
-
-
-def _as_number(x: Any) -> float | None:
-    if isinstance(x, int | float) and not isinstance(x, bool):
-        return float(x)
-    found = _numbers(x)
-    return found[0] if len(found) == 1 else None
-
-
-def _hypothesis_asked(d: One) -> dict[str, Any]:
-    return _dict(d.asked.get("hypothesis"))
-
-
-def _sesoi_asked(d: One) -> tuple[Any, str | None]:
-    given = _dict(_hypothesis_asked(d).get("sesoi"))
-    if given.get("value") is not None:
-        return given["value"], "the question's handoff"
-    s = d.hyp.get("sesoi_suggestion")
-    if isinstance(s, dict) and s.get("value") is not None:
-        return s["value"], "the question's suggestion"
-    if isinstance(s, int | float):
-        return s, "the question's suggestion"
-    for field in ("prediction", "falsification", "statement"):
-        found = [x for x in _numbers(d.hyp.get(field)) if 0 < abs(x) < 1]
-        if len(set(found)) == 1:
-            return found[0], f"the number the question's {field} states"
-    return None, None
-
-
-def _rows_asked(d: One) -> str | None:
-    return _hypothesis_asked(d).get("confirm_on") or d.hyp.get("confirm_on")
-
-
-def _asks_unseen(d: One) -> bool:
-    rows = str(_rows_asked(d) or "").lower()
-    return any(w in rows for w in UNSEEN)
-
-
 def question_and_design(d: One) -> list[dict[str, Any]]:
-    """What the question asked and what the design holds, line by line. Code judges what it can
-    (a column, a number, a level, the rows); two texts that differ are ``unclear``, both quoted,
-    for a person to read: a paraphrase in another language is no change of meaning."""
-    est, dec, v = d.est, d.decisions, _dict(d.p.get("validation"))
-    outcome = _dict(d.hyp.get("outcome"))
-    asked = _hypothesis_asked(d)
-    purpose = _dict(d.asked.get("purpose"))
-    sesoi, sesoi_from = _sesoi_asked(d)
-    rivals = [*(d.q.get("rivals") or []), *(d.hyp.get("rivals") or [])]
-    known, sealed = _sealed(d)
-    rows_held = ("sealed rows" if v.get("sealed") else "development rows") + (
-        f" ({sealed:,} sealed rows untouched)" if known and sealed and not v.get("sealed")
-        else "")  # fmt: skip
-    lines: list[tuple[str, Any, Any, str]] = [
-        ("claim kind", d.hyp.get("question_type") or d.q.get("question_type"), est.get("claim"),
-         "code"),
-        ("level", d.q.get("max_claim") or d.hyp.get("claim"), d.p.get("level"), "code"),
-        ("outcome", outcome.get("column"), dec.get("outcome"), "code"),
-        ("metric", _dict(asked.get("sesoi")).get("metric") or d.hyp.get("summary_measure"),
-         dec.get("primary_metric"), "text"),
-        ("smallest difference that matters", sesoi, dec.get("sesoi"), "number"),
-        ("direction", d.hyp.get("direction"), est.get("direction"), "code"),
-        ("rows the answer is read on", _rows_asked(d), rows_held, "rows"),
-        ("population", _dict(d.hyp.get("population")).get("text"), est.get("population"), "text"),
-        ("contrast", _dict(d.hyp.get("contrast")).get("text"), est.get("contrast"), "text"),
-        ("prediction", d.hyp.get("prediction"), est.get("prediction"), "text"),
-        ("falsification", d.hyp.get("falsification") or asked.get("refuted_if"),
-         est.get("falsification"), "text"),
-        ("answered when", d.hyp.get("answered_when"),
-         _dict(_dict(d.p.get("analysis")).get("rule")).get("text"), "text"),
-        ("action if the answer is A", purpose.get("if_a"), None, "carried"),
-        ("action if the answer is B", purpose.get("if_b"), None, "carried"),
-        ("rivals", len(rivals) or None,
-         len([f for f in _dicts(d.p.get("forks")) if f.get("source") == "rival"]) or None,
-         "number"),
-        ("confounders", ", ".join(map(str, d.hyp.get("confounders") or [])) or None,
-         ", ".join(map(str, d.p.get("adjust_for") or [])) or None, "text"),
-    ]  # fmt: skip
-    out = []
-    for field, question, held, how in lines:
-        empty_q, empty_d = question in (None, "", []), held in (None, "", [])
-        if empty_q and empty_d:
-            state = "not given"
-        elif how == "carried" and not empty_q:
-            state = "not carried"
-        elif empty_q:
-            state = "added"
-        elif empty_d:
-            state = "dropped"
-        elif how == "number":
-            a, b = _as_number(question), _as_number(held)
-            state = ("unclear" if a is None or b is None
-                     else "kept" if math.isclose(a, b) else "changed")  # fmt: skip
-        elif how == "rows":
-            state = "kept" if _asks_unseen(d) == bool(v.get("sealed")) else "changed"
-        elif _plain(question) == _plain(held):
-            state = "kept"
-        elif how == "code":
-            state = "changed"
-        else:
-            state = "unclear"
-        out.append({"design": d.title, "hypothesis": d.hyp.get("id"), "field": field,
-                    "question": question,
-                    "design_holds": held, "state": state,
-                    "how_judged": "a person reads both" if how == "text" and state == "unclear"
-                    else "by code",
-                    "source": sesoi_from if field.startswith("smallest") else None})  # fmt: skip
-    return out
+    """What the question asked and what the plan does with each thing, judged now for every plan by
+    the one owner (``logos_design.parts.received``): a locked plan keeps the lines it was locked
+    with, which an older rule may have judged."""
+    if not d.p:
+        return []
+    p = d.plan
+    by = next((c.set_by for c in p.choices if c.field == "level"), "researcher")
+    found = received(
+        p.question, p.decisions, p.rivals, p.level, level_asked=p.level_asked, level_by=by
+    )
+    lines = [x.model_dump() for x in found]
+    return [{"design": d.title, "hypothesis": d.hyp.get("id"),
+             "field": ASKED.get(r["kind"], r["kind"]), "question": r.get("asked"),
+             "design_holds": r.get("plan"), "state": r.get("state"),
+             "how_judged": STATES.get(str(r.get("state")))}
+            for r in lines]  # fmt: skip
 
 
 def _question_and_design(h: Held) -> dict[str, Any]:
     return _analysis(
         "question_and_design", "What the question asked and what the design holds, line by "
-        "line: kept, changed, dropped, added, or unclear (for a person to read).",
+        "line: kept, changed, undecided, limit, or stated (for a person to read).",
         [r for d in h.designs for r in question_and_design(d)],
         {"kind": "table", "group": "state"}, "no design was made from a question",
-        table="question handoff and plan",
+        table="plan", basis=["protocol.received"],
     )  # fmt: skip
 
 
 def _expected_rows(h: Held) -> list[dict[str, Any]]:
     """One row per result Execution measured of each design (each comparison, fork and part),
-    ordered; a design nothing measured has one row that says why."""
+    as Execution gives it, against the plan it ran; a design nothing measured has one row that
+    says why."""
     out = []
     for d in h.designs:
         expected = {"design": d.title, "method": d.diag.get("method"),
@@ -1181,18 +1034,11 @@ def _expected_rows(h: Held) -> list[dict[str, Any]]:
             continue
         measured = [m for m in d.measured or [] if not m.get("failed")]
         for m in measured:
-            se = m.get("measured_se", m.get("se"))
-            ratio = None if not expected["expected_se"] or not isinstance(se, int | float) \
-                else se / expected["expected_se"]  # fmt: skip
-            out.append({**expected, "result": m.get("result"), "measured_se": se,
-                        "se_ratio": ratio,
-                        # the power under the test used; the normal one only when it is unknown
-                        "measured_power": next(
-                            (m[k] for k in ("measured_power_t", "measured_power", "power")
-                             if m.get(k) is not None), None),
-                        "read_from": m.get("read_from"),
-                        "measured_estimate": m.get("measured_estimate", m.get("estimate")),
-                        "state": "measured"})  # fmt: skip
+            out.append({"design": d.title, "method": m.get("planned_by"), "state": "measured",
+                        **{k: m.get(k) for k in (
+                            "result", "expected_se", "expected_power", "expected_detectable",
+                            "measured_se", "se_ratio", "measured_power", "measured_estimate",
+                            "read_from")}})  # fmt: skip
         for f in d.failed_targets:
             out.append(
                 {
@@ -1233,9 +1079,9 @@ ANALYSES: dict[str, Callable[[Held], dict[str, Any]]] = {
                      "does each rule out?", "forks", "no other analysis is planned",
                      {"kind": "table", "group": "kept"}),
     "rivals": _rivals, "leakage": _leakage, "missing": _missing,
-    "critique": _critique, "step_reviews": _step_reviews, "planned_outputs": _planned_outputs,
+    "critique": _critique, "planned_outputs": _planned_outputs,
     "compliance": _compliance, "looks": _looks, "requests": _requests,
-    "decision_history": _decision_history, "input_gaps": _input_gaps, "versions": _versions,
+    "decision_history": _decision_history, "versions": _versions,
     "versions_compared": _versions_compared, "designs_compared": _designs_compared,
     "question_and_design": _question_and_design, "plan_state": _plan_state,
     "plan_facts": _plan_facts,
@@ -1269,7 +1115,7 @@ def _who_set(d: One, field: str) -> str | None:
 
 def _t_plan(h: Held, d: One, say, n) -> None:
     if not d.p:
-        held = [str(x) for x in d.view.get("limits") or []]
+        held = d.limits
         text = "The design has no plan yet: nothing can run." + (
             f" {_list(held, 5, ' ')}" if held else ""
         )
@@ -1294,10 +1140,10 @@ def _t_estimand(h: Held, d: One, say, n) -> None:
         say(4, "finding", "estimand", "estimand",
             f"The strongest claim this design allows is {ceiling.get('level')}.", why=why,
             decided=_who_set(d, "level"),
-            basis=[_basis("question_and_design", "design_holds", design=d.title, field="level")],
-            figure=_shown("question_and_design", field="level"))  # fmt: skip
+            basis=[n(f"{d.id}:ceiling", ceiling.get("level"), "the strongest claim it allows")],
+            figure=_shown("question_and_design"))  # fmt: skip
     v = _dict(p.get("validation"))
-    if d.q.get("looked") == "after" or _hypothesis_asked(d).get("look") == "after":
+    if d.q.get("looked") == "after" or _dict(d.asked.get("hypothesis")).get("look") == "after":
         say(
             4,
             "warning",
@@ -1312,9 +1158,12 @@ def _t_estimand(h: Held, d: One, say, n) -> None:
         )
     known, sealed = _sealed(d)
     used = _used(d)
-    if _asks_unseen(d) and not v.get("sealed"):
-        text = (f"The question asked for its answer on rows nobody has seen ('{_rows_asked(d)}'), "
-                f"but this design scores only {_count(used, 'development row')}"
+    lines = question_and_design(d)
+    rows = next((r for r in lines if r["field"] == ASKED["rows"]), None)
+    if rows is not None and rows["state"] != "kept" and not v.get("sealed"):
+        text = (f"The question asked for its answer on rows nobody has seen ("
+                f"'{rows['question']}'), but this design scores only "
+                f"{_count(used, 'development row')}"
                 + (f" and leaves the {_count(sealed, 'sealed row')} untouched" if sealed else "")
                 + ": its answer is not the answer to the question as asked.")  # fmt: skip
         say(5, "warning", "estimand", "estimand", text,
@@ -1337,34 +1186,20 @@ def _t_estimand(h: Held, d: One, say, n) -> None:
             basis=[_basis("split_map", "rows", design=d.title, part="sealed rows")],
             figure=_shown("split_map"),
         )
-    gaps = _dicts(d.q.get("input_gaps"))
-    if gaps:
-        say(
-            3,
-            "open",
-            "estimand",
-            "estimand",
-            f"The question left {_count(len(gaps), 'input')} for the design to settle: "
-            + _list([_INPUTS.get(str(g.get("field")), g.get("field")) for g in gaps], 10)
-            + ".",
-            basis=[
-                n(f"{d.id}:input gaps", len(gaps), "inputs the question left open"),
-                _basis("input_gaps", "field", design=d.title),
-            ],
-            figure=_shown("input_gaps"),
-        )
-    lines = question_and_design(d)
-    for state, imp in (("changed", 3), ("dropped", 3), ("not carried", 3), ("unclear", 2)):
+    for state, imp, said in (("changed", 3, "changed in the design"),
+                             ("undecided", 3, "not settled in the design yet"),
+                             ("limit", 3, "beyond these data or this plan"),
+                             ("stated", 2, "for a person to compare with the design")):  # fmt: skip
         found = [r for r in lines if r["state"] == state]
         if found:
-            say(imp, "finding" if state != "unclear" else "noted", "estimand", "estimand",
+            say(imp, "finding" if state != "stated" else "noted", "estimand", "estimand",
                 f"{_count(len(found), 'thing')} the question asked "
-                f"{'is' if len(found) == 1 else 'are'} {state} in the design: "
+                f"{'is' if len(found) == 1 else 'are'} {said}: "
                 + _list([r["field"] for r in found], 10) + ".",
-                why=None if state != "unclear" else
+                why=None if state != "stated" else
                 "Code cannot judge two texts: both are quoted for a person to read.",
                 basis=[n(f"{d.id}:question lines {state}", len(found),
-                         f"lines of the question {state} in the design")],
+                         f"things the question asked, {said}")],
                 figure=_shown("question_and_design", state=state))  # fmt: skip
 
 
@@ -1428,9 +1263,8 @@ def _t_power(h: Held, d: One, say, n) -> None:
             figure=_shown("expected_and_measured" if measured else "power_curve"))  # fmt: skip
         return
     if method in ("analytic", "simulated", "sealed_rehearsal"):
-        power, adequate = diag.get("power_at_sesoi"), diag.get("adequate")
-        low = diag.get("power_at_sesoi_low")
-        if sesoi is None or adequate is None or not isinstance(power, int | float):
+        power, low = diag.get("power_at_sesoi"), diag.get("power_at_sesoi_low")
+        if sesoi is None or not isinstance(power, int | float):
             finds = diag.get("detectable")
             known = (
                 ""
@@ -1448,8 +1282,8 @@ def _t_power(h: Held, d: One, say, n) -> None:
                     "Power not assessed: no smallest difference that matters is set, so nothing "
                     "says what the design must be able to find."
                     if sesoi is None
-                    else "Power not assessed: the diagnosis does not say whether the design "
-                    "reaches its target."
+                    else "Power not assessed: the diagnosis gives no power at the smallest "
+                    "difference that matters."
                 )
                 + known
                 + measured,
@@ -1458,13 +1292,12 @@ def _t_power(h: Held, d: One, say, n) -> None:
             )
             return
         band = f" ({_pct(low)} if the sealed rows are noisier)" if low is not None else ""
-        say(4 if adequate else 5, "finding" if adequate else "warning", "power", "decision",
-            f"Power to find {_num(sesoi)}: {_pct(power)}{band}, against a target of "
-            f"{_pct(d.target)}: the design is {'adequate' if adequate else 'not adequate'}; "
+        say(5, "finding", "power", "decision",
+            f"Power to find {_num(sesoi)}: {_pct(power)}{band}; "
             f"the smallest effect it finds {_pct(d.target)} of the time is "
             f"{_num(diag.get('detectable'))}." + measured,
-            why=None if adequate else "A null result would say little: the study may miss an "
-            "effect that matters.", basis=cells + measured_cells,
+            why="It is the chance of seeing an effect of that size if it is there: the rest is "
+            "the chance of missing it.", basis=cells + measured_cells,
             figure=_shown("power_curve"))  # fmt: skip
         if worst is not None and worst > 2:
             say(
@@ -1515,6 +1348,9 @@ def _t_lock(h: Held, d: One, say, n) -> None:
         text = f"The design is {d.status}, not locked: Execution runs only a locked plan." + (
             f" Still open: {_list(held, 3)}." if held else ""
         )
+        if before := [v["version"] for v in d.view.get("versions") or []
+                      if v.get("status") == "committed"]:  # fmt: skip
+            text += f" Version {before[-1]} stays the locked plan until this one is approved."
         say(
             5,
             "warning",
@@ -1549,11 +1385,11 @@ def _t_lock(h: Held, d: One, say, n) -> None:
 
 def _t_missing(h: Held, d: One, say, n) -> None:
     missing = _dict(d.p.get("missing"))
-    if missing.get("primary") != "pending":
+    if not missing or missing.get("largest") is not None:
         return
     counted, rows = _counted_missing(h)
     worst = [r for r in counted if r["share"] > 0]
-    text = ("How missing values are handled is still pending"
+    text = ("How many values are missing is not counted"
             + (" in the locked plan" if d.locked else "") + ": "
             + str(missing.get("primary_text") or "")
             + (f" The design's own code counted, on {_count(rows, 'row')}: "
@@ -1599,7 +1435,7 @@ def _t_dry(h: Held, d: One, say, n) -> None:
 
 def _t_critique(h: Held, d: One, say, n) -> None:
     items = d.items
-    blocking = [i for i in items if i.get("blocking") and not i.get("resolution")]
+    blocking = [i for i in items if (p := d.points.get(i.get("id"))) and p.stops]
     if blocking:
         texts = [str(i.get("text") or i.get("id")) for i in blocking]
         say(5, "warning", "review", "dry_run",
@@ -1608,28 +1444,15 @@ def _t_critique(h: Held, d: One, say, n) -> None:
             basis=[n(f"{d.id}:blocking", len(blocking), "blocking points open"),
                    *(n(f"{d.id}:blocking:{k}", t) for k, t in enumerate(texts))],
             figure=_shown("critique"))  # fmt: skip
-    asked_fix = [i for i in items if i.get("verdict") == "fix"]
-    if asked_fix:
-        fixed = [i for i in asked_fix if i.get("resolution") == "fixed"]
-        limited = [i for i in asked_fix if i.get("resolution") == "limit"]
-        answered = [i for i in asked_fix if i.get("resolution") == "answered"]
-        rest = len(asked_fix) - len(fixed) - len(limited) - len(answered)
-        quoted = [str(i.get("text") or i.get("id")) for i in limited or asked_fix]
-        say(4 if not fixed and limited else 3, "warning" if not fixed else "open", "review",
-            "dry_run",
-            f"The review asked for {_count(len(asked_fix), 'fix', 'fixes')}: "
-            + (f"{len(fixed)} fixed, " if fixed else "none was fixed, ")
-            + (f"{len(answered)} answered with evidence the reviewer accepted, "
-               if answered else "")
-            + f"{len(limited)} kept as limits instead"
-            + (f", {rest} not answered" if rest else "") + ": " + _list(quoted, 3),
-            challenge=quoted[0],
-            basis=[n(f"{d.id}:fixes asked", len(asked_fix), "fixes the review asked"),
-                   n(f"{d.id}:fixes made", len(fixed), "fixes made"),
-                   n(f"{d.id}:fixes answered", len(answered), "fixes answered with evidence"),
-                   n(f"{d.id}:fixes kept as limits", len(limited), "fixes kept as limits"),
-                   n(f"{d.id}:fixes not answered", rest, "fixes not answered"),
-                   *(n(f"{d.id}:fix:{k}", t) for k, t in enumerate(quoted))],
+    asked = [p for p in d.points.values() if p.level != "minor"]
+    if asked:
+        said = counts(asked)
+        quoted = [p.text for p in asked if not p.closed] or [p.text for p in asked]
+        say(3 if all(p.closed for p in asked) else 4, "open", "review", "dry_run",
+            f"The review made {said}: " + _list(quoted, 3), challenge=quoted[0],
+            basis=[*(n(f"{d.id}:review {k}", int(x), "points of the review")
+                     for k, x in enumerate(re.findall(r"\d+", said))),
+                   *(n(f"{d.id}:point:{k}", t) for k, t in enumerate(quoted))],
             figure=_shown("critique", verdict="fix"))  # fmt: skip
     if items:
         verdicts = Counter(str(i.get("verdict")) for i in items)
@@ -1647,7 +1470,7 @@ def _t_robust(h: Held, d: One, say, n) -> None:
     rows = _rival_rows(d)
     tested = [r for r in rows if r.get("tested")]
     if d.p and not tested:
-        where = sorted({r["named_in"].split(" (")[0] for r in rows})
+        where = sorted({r["named_in"] for r in rows})
         text = ("No rival explanation is named: nothing in the plan tells the effect apart from "
                 "another cause of the same result." if not rows else
                 f"{_count(len(rows), 'rival explanation')} raised (in {', '.join(where)}), none "
@@ -1706,7 +1529,7 @@ def _takeaways(h: Held) -> list[dict[str, Any]]:
             _MORE.set([])
             if unlisted:
                 more["basis"] = [*(more.get("basis") or []), *unlisted]
-            out.append(_takeaway(importance, kind, section, phase, h.named(d, text), ids=[d.id],
+            out.append(_takeaway(importance, kind, phase, section, h.named(d, text), ids=[d.id],
                                  **more))  # fmt: skip
 
         for group, may_warn in GROUPS:
@@ -1720,13 +1543,13 @@ def _takeaways(h: Held) -> list[dict[str, Any]]:
             if len(h.failed) > before:
                 h.failed[-1]["may_warn"] = may_warn
     if not h.designs:
-        out.append(_takeaway(5, "warning", "summary", "estimand", "No design is made yet."))
+        out.append(_takeaway(5, "warning", "estimand", "summary", "No design is made yet."))
     if h.designs and not h.handed:
-        out.append(_takeaway(3, "open", "next", "lock", "Nothing is handed off to Execution yet."))
+        out.append(_takeaway(3, "open", "lock", "next", "Nothing is handed off to Execution yet."))
     if h.withheld:
         out.append(
             _takeaway(
-                2, "noted", "limits", "lock", WITHHELD, figure=_shown("expected_and_measured")
+                2, "noted", "lock", "limits", WITHHELD, figure=_shown("expected_and_measured")
             )
         )
     if h.designs and h.report is None:
@@ -1734,8 +1557,8 @@ def _takeaways(h: Held) -> list[dict[str, Any]]:
             _takeaway(
                 2,
                 "open",
-                "summary",
                 "lock",
+                "summary",
                 "The assistant has not written the report over these results yet.",
             )
         )
@@ -1748,7 +1571,7 @@ def _failures(h: Held) -> list[dict[str, Any]]:
     for f in h.failed:
         top = bool(f.get("may_warn"))
         out.append(_takeaway(
-            5 if top else 3, "warning" if top else "open", "limits", "lock",
+            5 if top else 3, "warning" if top else "open", "lock", "limits",
             f"{f['what'][0].upper()}{f['what'][1:]} could not be read: {f['error']}; what it "
             "would have said is unknown.",
             why="It may hide a warning that would break a conclusion: do not rely on the rest "
@@ -1771,7 +1594,8 @@ def _preregistration(d: One | None) -> str:
            f"Status: {d.status}" + (f"; lock hash {lock}" if lock else " (not locked)"), "",
            "## Hypothesis", "", str(d.hyp.get("statement") or d.q.get("text") or ""), "",
            f"Prediction: {est.get('prediction') or d.hyp.get('prediction')}",
-           f"Falsified if: {est.get('falsification') or d.hyp.get('falsification')}", "",
+           "Falsified if: "
+           f"{est.get('falsification') or d.hyp.get('falsification') or 'not stated'}", "",
            "## Estimand", "",
            *(f"- {k}: {est.get(k)}" for k in ("claim", "population", "unit", "exposure",
                                               "contrast", "outcome", "measure", "summary")),
@@ -1795,7 +1619,7 @@ def _preregistration(d: One | None) -> str:
            *(f"- {f.get('name')}: {f.get('change')}" + ("" if f.get("kept") else
                                                        f" (set aside: {f.get('reason_off')})")
              for f in _dicts(p.get("forks"))),
-           "", "## Limits", "", *(f"- {x}" for x in d.view.get("limits") or [])]  # fmt: skip
+           "", "## Limits", "", *(f"- {x}" for x in d.limits)]  # fmt: skip
     return "\n".join(map(str, out)) + "\n"
 
 
@@ -1963,7 +1787,7 @@ def overview(h: Held) -> dict[str, Any]:
                     "missing": [] if h.handed else ["the locked design is not handed off"],
                 },
             ],
-            "limits": [] if m is None else list(m.view.get("limits") or []),
+            "limits": [] if m is None else m.limits,
             "handed": [
                 {k: _dict(x).get(k) for k in ("id", "version", "family_key")} for x in h.handed
             ],
@@ -2061,13 +1885,11 @@ def _value(d: One, key: str) -> Any:
     if key == "question":
         return d.q
     if key in (
-        "reviews",
         "versions",
         "limits",
         "problems",
         "steps",
         "suggestions",
-        "fix_checks",
         "family",
     ):
         return d.view.get(key)
@@ -2083,8 +1905,8 @@ PARTS: dict[str, tuple[tuple[str, Any], ...]] = {
                                               "precision")),
     "robustness": tuple((k, _each(k)) for k in ("forks", "if_then", "subgroups", "missing",
                                                 "figures", "tables")),
-    "dry_run": tuple((k, _each(k)) for k in ("dry_run", "critique", "reviews", "problems",
-                                             "steps", "suggestions", "fix_checks")),
+    "dry_run": tuple((k, _each(k)) for k in ("dry_run", "critique", "problems",
+                                             "steps", "suggestions")),
     "lock": (
         *((k, _each(k)) for k in ("statement", "versions", "limits", "family", "execution")),
         ("handed", lambda h: h.handed),

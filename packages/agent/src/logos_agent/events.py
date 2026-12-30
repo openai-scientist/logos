@@ -18,13 +18,15 @@ AgentEvent = dict[str, Any]
 
 
 class Role(StrEnum):
-    """Who the agent is in this session; the critic runs on another model."""
+    """Who the agent is in this session; the critic runs on another model, a reader reads for the
+    assistant inside one of its calls."""
 
     GUIDE = "guide"
     DEMO = "demo"
     TUTOR = "tutor"
     ASSISTANT = "assistant"
     CRITIC = "critic"
+    READER = "reader"
 
 
 class Change(StrEnum):
@@ -46,20 +48,19 @@ LOOK_RECORDED = "rule.look_recorded"
 WITHHELD = "rule.withheld"
 APPROVAL_REQUESTED = "approval.requested"
 APPROVAL_DECIDED = "approval.decided"
-FAST_APPROVAL = "nudge.fast_approval"
 USAGE = "usage"
-CRITIC_UNAVAILABLE = "rule.critic_unavailable"
 REASONING = "agent.reasoning"
 PLAN_UPDATED = "plan.updated"
 USER_MESSAGE_DELIVERED = "user.message.delivered"
 
 #: the argument every tool takes besides its own: why the agent makes this call
 WHY = "why"
-WHY_DESCRIPTION = (
-    "At most 12 words, in English whatever language the researcher writes: why you make this "
-    "call now."
+#: said once, in the instructions of each runtime
+WHY_TEXT = (
+    "`why` of a tool, when the tool does not say itself what it takes: at most 12 words, in "
+    "English whatever language the researcher writes: why you make this call now."
 )
-#: the same for a call the researcher must approve: it is what they read before they decide
+#: what a call the researcher must approve takes: they read it before they decide
 DECISION_WHY_DESCRIPTION = (
     "What the researcher reads before approving, in English: two or three short sentences on what "
     "approving changes for their question, what you recommend and why, and what is lost if they "
@@ -73,7 +74,7 @@ FINISHED = {
     "waiting_approval": "The turn stopped to wait for your approval.",
     "failed": "The turn failed and stopped.",
     "cancelled": "The turn was cancelled; nothing of it runs on.",
-    "incomplete": "The turn reached the safety net of model calls; send 'continue' to go on.",
+    "incomplete": "The turn stopped before its work was done; send 'continue' to go on.",
     "paused": "The turn is paused: its budget is spent; raise it or send 'continue'.",
     "interrupted": "The turn was interrupted before it ended; send 'continue' to go on.",
 }
@@ -82,7 +83,6 @@ WITHHELD_TEXT = (
     "The result holds raw rows, so it was not sent to the agent: rows do not leave the sandbox."
 )
 DELTA_TEXT = "The agent is writing its answer."
-CLAIM_NAMES = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
 NOT_INDEPENDENT = "not independently critiqued"
 DELIVERED_TEXT = "The agent received the message you sent while it ran."
 RESPONSE_NAMES = {
@@ -98,8 +98,16 @@ def response_text(response: str, text: str | None) -> str:
     return f"You {name}: {text}." if text else f"You {name}."
 
 
-def provider_text(provider: dict[str, Any]) -> str:
+def provider_text(provider: dict[str, Any], resume_at: str | None = None) -> str:
     code = provider.get("status_code") or "no connection"
+    if code == 429:
+        on = resume_at or ""
+        return (
+            "The AI service reached its usage limit, so I had to stop. Nothing is lost: what was "
+            "done so far is kept. "
+            + (f"I go on by myself on {on[:10]} at {on[11:16]} UTC, or when you write." if on
+               else "Send 'continue' once the limit is lifted and I go on from there.")
+        )  # fmt: skip
     return (
         "The AI service is not answering right now, so I had to stop. Nothing is lost: what was "
         "done so far is kept. Send 'continue' in a few minutes and I go on from there. "
@@ -107,18 +115,31 @@ def provider_text(provider: dict[str, Any]) -> str:
     )
 
 
-def plan_text(done: int, total: int) -> str:
-    return f"Plan: {done} of {total} steps done."
-
-
 def with_why(schema: dict[str, Any], *, decision: bool = False) -> dict[str, Any]:
     """A tool's parameter schema with ``why`` added as a required string. ``decision``: the
     researcher approves the call, so its ``why`` is written for them."""
-    about = DECISION_WHY_DESCRIPTION if decision else WHY_DESCRIPTION
-    why = {"type": "string", "description": about}
+    why = {"type": "string"} | ({"description": DECISION_WHY_DESCRIPTION} if decision else {})
+    schema = _untitled(schema)
     properties = {**(schema.get("properties") or {}), WHY: why}
     required = [*(r for r in schema.get("required") or [] if r != WHY), WHY]
     return {**schema, "properties": properties, "required": required}
+
+
+def _untitled(schema: Any) -> Any:
+    """The schema without the titles pydantic makes of the names: the model reads each name once."""
+    if isinstance(schema, list):
+        return [_untitled(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: {name: _untitled(item) for name, item in value.items()}
+        if key in ("properties", "$defs")
+        else value
+        if key in ("default", "enum", "const", "examples")
+        else _untitled(value)
+        for key, value in schema.items()
+        if key != "title"
+    }
 
 
 def split_why(arguments: Any) -> tuple[Any, str | None]:
@@ -160,10 +181,3 @@ def tool_finished_text(title: str, status: str, duration_ms: int, discarded: boo
 
 def usage_text(calls: int, input_tokens: int, output_tokens: int) -> str:
     return f"{calls} model calls: {input_tokens} tokens in, {output_tokens} tokens out."
-
-
-def fast_approval_text(seconds: float) -> str:
-    return (
-        f"You approved after {seconds:.1f} seconds. Read the preview of the effect "
-        "before you approve a change."
-    )

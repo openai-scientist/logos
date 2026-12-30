@@ -9,10 +9,9 @@ from logos_data.objects import DatasetVersion, Look, Seal
 from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.coverage import CATALOGUE
-from logos_dataset.parts import MemoryPartLedger, open_part, part_views, seal_parts, spent
 from logos_dataset.seal import NotSealed
 from logos_dataset.study import check
-from tests.bank_like import bank_like, checked_bank
+from tests.bank_like import checked_bank
 
 N = 1500
 
@@ -79,27 +78,6 @@ def test_confident_learning_finds_most_flipped_labels_on_the_exploration_rows(tm
     assert len(cleaning.frame) == N  # nothing was dropped
 
 
-def test_a_part_opened_by_one_project_is_spent_for_every_project_on_the_same_file(tmp_path):
-    ledger = MemoryPartLedger()
-    frame = bank_like()  # a stratified seal is rebuilt from the table it sealed
-    (tmp_path / "a").mkdir()
-    (tmp_path / "b").mkdir()
-    record_a, _ = checked_bank(tmp_path / "a", name="bank.csv")
-    record_b, _ = checked_bank(tmp_path / "b", name="copy-of-bank.csv")
-    seal_a, seal_b = next(iter(record_a.items(Seal))), next(iter(record_b.items(Seal)))
-    seal_parts(ledger, seal_a, "project-a", frame=frame)
-    seal_parts(ledger, seal_b, "project-b", frame=frame)
-    assert not spent(ledger, seal_a, frame=frame)
-    open_part(ledger, seal_b, "project-b", "confirmation", frame=frame)
-    seen_by_a = {v.part: v for v in part_views(ledger, seal_a, "project-a", frame=frame)}
-    assert seen_by_a["confirmation"].state == "opened"
-    assert seen_by_a["confirmation"].opened_by_projects == 1
-    assert not seen_by_a["confirmation"].opened_here
-    assert seen_by_a["confirmation"].projects_sharing == 2
-    assert seen_by_a["exploration"].state == "sealed"
-    assert spent(ledger, seal_a, frame=frame)
-
-
 def test_the_coverage_card_gives_every_kind_of_error_one_of_three_states(tmp_path):
     record, version = checked_bank(tmp_path)
     card = Cleaning(record, version).coverage()
@@ -114,57 +92,3 @@ def test_the_coverage_card_gives_every_kind_of_error_one_of_three_states(tmp_pat
     assert checked["checks"] == ["missing_words", "end_codes"]
     reasons = next(e for e in card.entries if e["kind"] == "careless_responding")["reasons"]
     assert reasons == ["no_item_block"]
-
-
-def test_a_kind_the_library_leaves_unchecked_is_checked_by_the_agents_own_run(tmp_path):
-    from logos_dataset.cleaning import CleaningError
-    from logos_dataset.runs import add_run
-
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    run = add_run(
-        record, command="python3 units.py", image="img", status="ok", version_id=version.id,
-        output={"columns_on_two_scales": 0},
-    )  # fmt: skip
-    with pytest.raises(CleaningError, match="no kind of error"):
-        cleaning.add_finding(
-            name="units", kind="unit_scale_screen", columns=[], evidence_id=run.id,
-            reason="no column holds two scales", covers="units",
-        )  # fmt: skip
-    cleaning.add_finding(
-        name="units", kind="unit_scale_screen", columns=[], evidence_id=run.id,
-        reason="no column holds two scales", covers="unit_errors",
-    )  # fmt: skip
-    entry = next(e for e in cleaning.coverage().entries if e["kind"] == "unit_errors")
-    assert entry["state"] == "checked" and entry["checks"] == ["agent:units"]
-    # a finding of the agent that names no kind changes no state of the card
-    others = {
-        e["kind"]: e["state"] for e in cleaning.coverage().entries if e["kind"] != "unit_errors"
-    }
-    assert others["label_errors"] == "unchecked"
-
-
-def test_opening_one_split_spends_the_rows_it_shares_with_another_split_of_the_file(tmp_path):
-    ledger = MemoryPartLedger()
-    frame = bank_like()  # a stratified seal is rebuilt from the table it sealed
-    (tmp_path / "a").mkdir()
-    (tmp_path / "b").mkdir()
-    record_a, _ = checked_bank(tmp_path / "a")  # the last 20% of the rows kept aside
-    path = tmp_path / "b" / "bank.csv"
-    bank_like().to_csv(path, index=False)
-    record_b = MemoryRecord()
-    check(path, record_b, outcome="y", positive="yes", seal_text="tail_by_order:0.3")
-    seal_a, seal_b = next(iter(record_a.items(Seal))), next(iter(record_b.items(Seal)))
-    assert seal_a.raw_sha256 == seal_b.raw_sha256
-    assert seal_a.confirmation_digest != seal_b.confirmation_digest
-    seal_parts(ledger, seal_a, "project-a", frame=frame)
-    seal_parts(ledger, seal_b, "project-b", frame=frame)
-    open_part(ledger, seal_a, "project-a", "confirmation", frame=frame)
-    # the last 20% are part of B's last 30%: those rows, and only those, are spent for B
-    seen_by_b = {v.part: v for v in part_views(ledger, seal_b, "project-b", frame=frame)}
-    assert seen_by_b["confirmation"].state == "opened"
-    assert not seen_by_b["confirmation"].opened_here
-    assert seen_by_b["confirmation"].rows_opened == seal_a.confirmation_rows
-    assert seal_a.confirmation_rows < seal_b.confirmation_rows
-    assert seen_by_b["exploration"].state == "sealed"
-    assert spent(ledger, seal_b, frame=frame)

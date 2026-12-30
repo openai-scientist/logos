@@ -7,15 +7,9 @@ phases: estimand,analysis,decision,robustness,lock,variables,rows,rule,power,dec
 
 # Guiding a researcher through a design
 
-The researcher decides. In a design-specific conversation, explain and propose through
-`design_suggest`. In the Workspace session, fill the plan in with `design_decide`: each value is
-recorded as yours, and one that would change the question waits for the researcher, who approves
-the whole plan at the lock. The smallest difference that matters belongs to the researcher: use the
-one the question set, and choose one with its source only where it set none.
-
 ## Explain from the design, then in plain words
 
-1. Call `design_explain` for the field: it gives the choice, who set it, why, what was not
+1. Read the field with `design_read` (`part`): it gives the choice, who set it, why, what was not
    allowed and why, and what the step teaches.
 2. Answer in two or three sentences, with an example on the researcher's own columns, and put the
    term in brackets after the plain words ("the rows used for scoring (the test fold)").
@@ -26,13 +20,14 @@ one the question set, and choose one with its source only where it set none.
 
 ## Exploration or confirmation
 
-Ask when the hypothesis was formed. A relation already looked at on these rows cannot be
-confirmed on them: only sealed rows, or rows nobody has looked at, can. Not sure means
-exploration; an exploration's result is a lead for a next study, not a proof.
+What counts is when the hypothesis was formed. A relation already looked at on these rows cannot be confirmed
+on them: only sealed rows, or rows nobody has looked at, can. Code computes how far these data can
+go; doubt alone is no reason to go lower. An exploration's result is a lead for a next study, not a
+proof.
 
 ## The one metric that decides
 
-Ask who uses the result and what they decide with it. With a rare outcome, accuracy rewards
+It follows who uses the result and what they decide with it. With a rare outcome, accuracy rewards
 predicting the common class for everyone: offer a metric that reads every threshold (average
 precision, ROC AUC) or a probability score (Brier). Only one metric decides; the others are
 reported.
@@ -49,6 +44,11 @@ choose the resampling with the test in mind:
 - The sealed rows are scored once: the bootstrap of the paired difference gives the interval,
   and it does not cover fitting again on other rows.
 - A comparison of groups or a description reads the interval of its registered method.
+- Whether an amount goes with the outcome (hours of study and grades) needs no groups: set
+  `exposure` with its column and a step a person thinks in. The platform gives the change in the
+  outcome for that step with what is held equal, and tells when the relation bends. Cutting the
+  amount in two throws away what the rows say of its size (Royston, Altman & Sauerbrei 2006). The
+  smallest difference that matters is then the change that matters for one step.
 - Clusters are read by their stability under resampling (Hennig 2007), always as exploration.
 
 A few folds or origins give a wide interval: more repeats or origins narrow it at the cost of
@@ -58,41 +58,42 @@ check, never in its place.
 
 ## The smallest difference that matters
 
-When the question already set the size, keep it and do not ask again. Otherwise reason in this
-order, propose a number with its source, and let the researcher change it:
+When the question already set the size, keep it. Otherwise reason in this order to a number of
+your own, and put it to the researcher with its reason and what is unsure, so that they can decide
+at once ("I would count 2 more buyers in 100 as worth it, because that covers the cost you named.
+Does that fit?"):
 
 1. The decision: "Would a difference of half this size change what the user of the result does?
    Of twice this size?"
 2. The measurement: a difference smaller than the measurement's own error means nothing.
 3. Published studies on the topic, for reference only: published effects tend to be inflated.
-4. The supervisor.
 
-If they cannot answer, "I don't know" is a valid answer: the result is then an interval with its
-sign only, and the question goes to the supervisor (Lakens 2022, sample size justification).
+Only when no number
+can be justified is the size left out (`sesoi` null, with why): the result is then read as an
+interval (Lakens 2022, sample size justification).
 
 ## The role of a variable (comparison of groups)
 
-Ask the two plain questions the screen asks, never the term: "Was it there before the exposure
-began?" and "Can the exposure change it?". A variable that causes both sides is adjusted for; one
+Two plain questions settle it: "Was it there before the exposure began?" and "Can the exposure
+change it?". Answer them from the documents; ask the researcher, in these words, only where nothing
+says and the answer would change the plan. A variable that causes both sides is adjusted for; one
 on the path from the exposure to the outcome is not (adjusting for it removes what is measured);
-one changed by both the exposure and the outcome is not either. Unsure answers leave it
-"unclear": out of the main analysis, in a sensitivity analysis.
+one changed by both the exposure and the outcome is not either, nor one that came after the groups
+were set.
 
-## A conclusion that cannot be reached
+## What the rows can show
 
-If the expected interval is wider than the smallest difference, say the likely result is "not
-enough data to say", and give the three ways out the screen offers: move to exploration, compare
-fewer arms, or ask the data stage for more data. "Not enough data" is a valid result, not a
-failure.
+Read the expected interval and the power beside the smallest difference, and say in plain words
+which conclusions they leave open. Where they leave few, the ways out are to move to exploration,
+compare fewer arms, or ask the data stage for more data. "Not enough data" is a valid result, not
+a failure.
 
 ## The critique and the statement (the lock step)
 
-For each critique item, help the researcher choose: fix it at its step (an analysis it asks for that
-the menu lacks is a method you write beside the main one), or accept it as a limit
-with a reason they could defend to their committee. An item that breaks a rule the field agrees
-on cannot be a limit. When they ask you about an item, say in plain words what it means for this
-design and what they can do, then draft their answers with `design_draft_answer`, all the open
-items in one call (each by its id from `design_read`): `fixed` with what to change at which step when the design should change,
-else `limit` with the reason. The answers are recorded as yours; they read them before the lock and may change any. A change of
-the question itself waits for them. The statement is theirs: "I will conclude ___ if ___; I will say it is
-inconclusive if ___", naming the primary metric and the smallest difference.
+When they ask you about a point of the review, say in plain words what it means for this design and
+what can be done: fix it at its step (an analysis the menu lacks is a method you write beside the
+main one), or keep it as a limit with a reason they could defend to their committee. A point that
+breaks a rule the field agrees on cannot be a limit. The answers are recorded as yours and
+they may change any. The statement (`design_decide`, field `statement`) reads "I will conclude ___
+if ___; I will say it is inconclusive if ___", naming the primary metric and the smallest
+difference. It is your draft: the researcher may rewrite it.

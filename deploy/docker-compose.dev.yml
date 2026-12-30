@@ -64,6 +64,9 @@ services:
       # budget and Semantic Scholar is not asked.
       LOGOS_OPENALEX_API_KEY: ${LOGOS_OPENALEX_API_KEY:-}
       LOGOS_SEMANTIC_SCHOLAR_API_KEY: ${LOGOS_SEMANTIC_SCHOLAR_API_KEY:-}
+      # How a question Run reads the literature: one (the assistant reads every direction) or
+      # each (a reader of its own for each direction, side by side).
+      QUESTION_READING: ${QUESTION_READING:-one}
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}

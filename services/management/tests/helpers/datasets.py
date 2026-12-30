@@ -58,10 +58,6 @@ async def open_in_workspace(
 TABLE = {"type": "table", "schema": "public", "name": "scores"}
 
 
-def stored_files(tmp_path) -> list:
-    return [path for path in (tmp_path / "storage").rglob("*") if path.is_file()]
-
-
 async def import_dataset(
     client: AsyncClient,
     session: dict,

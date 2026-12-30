@@ -38,7 +38,8 @@ TESTS: dict[str, Test] = {
     ),
     "design_based_ci": Test(
         "estimate",
-        "An interval that follows the sampling design and its weights (Lumley 2010).",
+        "The interval of the described number. Where the data name weights, strata or clusters, "
+        "and the platform's own method answers, it follows them (Lumley 2010).",
     ),
     "bootstrap_stability": Test(
         "stability", "Cluster-wise stability under resampling (Hennig 2007)."

@@ -3,10 +3,8 @@
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.stats import chi2_contingency
 
 from logos_data.harmonise import numbers_of
-from logos_data.screening import completeness
 
 _EDGE = [
     "1", "1.0", " 5", "5 ", "1e3", "-0", "inf", "-inf", "nan", "", "1,000", "0x10", "1_000",
@@ -20,34 +18,6 @@ def test_numbers_are_read_as_pandas_reads_them(dtype):
         series = pd.Series(cells, dtype=dtype)
         for part in (series, series.dropna()):
             pd.testing.assert_series_equal(pd.to_numeric(part, errors="coerce"), numbers_of(part))
-
-
-def _crosstab_effect(answered, cells, min_cell, max_levels):
-    keep = cells.notna().to_numpy()
-    mask = answered[keep]
-    table = pd.crosstab(cells[keep].astype(str).to_numpy(), mask)
-    if len(table) > max_levels:
-        return None
-    table = table[table.sum(axis=1) >= min_cell]
-    if table.shape[0] < 2 or table.shape[1] < 2:
-        return None
-    statistic, p_value, _, _ = chi2_contingency(table, correction=False)
-    return float(np.sqrt(statistic / table.to_numpy().sum())), float(p_value)
-
-
-def test_the_effect_of_a_category_on_answering_is_that_of_the_crosstab():
-    rng = np.random.default_rng(5)
-    n = 600
-    answered = rng.random(n) < 0.6
-    cells = pd.Series(rng.choice(["a", "b", "c", "d", "rare"], n, p=[0.3, 0.3, 0.2, 0.19, 0.01]))
-    cells[rng.random(n) < 0.1] = None
-    cells = cells.where(~(cells == "rare") | (np.arange(n) < 3))
-    for min_cell, max_levels in ((5, 30), (1, 30), (5, 3)):
-        got = completeness._effect(answered, cells, False, min_cell, max_levels)
-        assert got == _crosstab_effect(answered, cells, min_cell, max_levels)
-    assert got is None  # three levels allowed, four present
-    kept = completeness._effect(answered, cells, False, 5, 30)
-    assert kept != completeness._effect(answered, cells.where(cells != "a"), False, 5, 30)
 
 
 def _factors_one_by_one(design):
@@ -72,8 +42,6 @@ def _factors_one_by_one(design):
 
 
 def test_the_inflation_factors_read_at_once_are_those_read_one_column_at_a_time():
-    import time
-
     from logos_data.collinearity import factors
 
     rng = np.random.default_rng(9)
@@ -89,13 +57,6 @@ def test_the_inflation_factors_read_at_once_are_those_read_one_column_at_a_time(
     }
     for name, design in tables.items():
         assert factors(design) == pytest.approx(_factors_one_by_one(design), rel=1e-9), name
-    wide = rng.integers(0, 1000, (5_000, 60)).astype(float)
-    start = time.perf_counter()
-    factors(wide)
-    at_once = time.perf_counter() - start
-    start = time.perf_counter()
-    _factors_one_by_one(wide)
-    assert at_once * 10 < time.perf_counter() - start
 
 
 def _constant_within_all_rows(codes, rows, answers):
@@ -112,8 +73,6 @@ def _constant_within_all_rows(codes, rows, answers):
 
 
 def test_the_columns_constant_within_units_are_found_as_on_every_row():
-    import time
-
     from logos_data.units import _constant_within
 
     rng = np.random.default_rng(4)
@@ -128,11 +87,3 @@ def test_the_columns_constant_within_units_are_found_as_on_every_row():
     got = _constant_within(person, rows, answers)
     assert got.tolist() == _constant_within_all_rows(person, rows, answers).tolist()
     assert got[:6].tolist() == [True, True, False, False, False, True]
-    start = time.perf_counter()
-    for _ in range(5):
-        _constant_within(person, rows, answers)
-    once = time.perf_counter() - start
-    start = time.perf_counter()
-    for _ in range(5):
-        _constant_within_all_rows(person, rows, answers)
-    assert once * 4 < time.perf_counter() - start

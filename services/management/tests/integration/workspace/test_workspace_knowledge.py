@@ -1,10 +1,4 @@
-"""Knowledge out of the code, in a data Workspace: the assistant and the critic read the index of
-the Skills and ``read_skill``, the Workspace keeps its own
-thresholds (a change needs its reason, is in the Study Record, marks what it made stale, and keeps
-the integrity bounds), the coverage card carries the unit of observation and the missing
-mechanism with their readings, and the context of the data rests on evidence, is settled without
-an answer, goes stale for what rested on it when the researcher corrects it, and is in the brief.
-A catalogue's description is a document that can be quoted."""
+"""A Workspace keeps its own thresholds: a change is recorded and marks what it made stale."""
 
 import io
 from types import SimpleNamespace
@@ -13,25 +7,27 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 import pytest
-from logos_agent import READ_SKILL
-from logos_agent.events import Role
 
-from management.workspace import exposure, objects
-from management.workspace.data import critic, fetch, service
+from management.workspace import objects
+from management.workspace.data import fetch, service
 from management.workspace.data.brief import brief
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.models import AgentSession, Workspace
-from management.workspace.record import Actor, object_id, study_reads
-from management.workspace.turns import make_runtime
+from management.workspace.record import Actor, object_id
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
-    agent_session,
     make_object,
     records,
     study,
     workspace,
 )
+
+
+async def _core(harness, ws, work):
+    actor = Actor("agent", None, "assistant:test")
+    return await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), work, actor)
+
+
 
 
 def table(n_people: int = 60, visits: int = 4, seed: int = 4) -> bytes:
@@ -52,55 +48,23 @@ def table(n_people: int = 60, visits: int = 4, seed: int = 4) -> bytes:
 
 async def _checked(harness, client):
     s = await study(harness, client)
-    ws = await workspace(client, s)
-    base = f"{s.base}/{ws['id']}/data"
-    uploaded = await upload_dataset(
-        client, s.session, s.project["id"], content=table(), filename="visits.csv"
-    )
-    assert uploaded.status_code == 201, uploaded.text
-    version_id = uploaded.json()["data"]["latest_version"]["id"]
-    answer = await client.post(
-        f"{base}/checks", json={"dataset_version_id": version_id}, headers=s.headers
-    )
-    assert answer.status_code == 202, answer.text
-    await jobs_of(harness.app.state).settle()
-    return s, ws, base
 
-
-async def _core(harness, ws, work):
-    actor = Actor("agent", None, "assistant:test")
-    return await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), work, actor)
-
-
-async def test_the_assistant_and_the_critic_read_the_index_of_the_skills(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
+    async def build():
         ws = await workspace(client, s)
-        sess = await agent_session(client, s, ws["id"])
-        async with study_reads(harness.app.state) as db:
-            ws_row = await db.get(Workspace, UUID(ws["id"]))
-            row = await db.get(AgentSession, UUID(sess["id"]))
-        runtime = await make_runtime(harness.app.state, ws_row, row, row.created_by)
-        assert "## Skills" in runtime.instructions
-        assert "- codes-and-zeros:" in runtime.instructions
-        assert READ_SKILL in runtime.specs
+        base = f"{s.base}/{ws['id']}/data"
+        uploaded = await upload_dataset(
+            client, s.session, s.project["id"], content=table(), filename="visits.csv"
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        version_id = uploaded.json()["data"]["latest_version"]["id"]
+        answer = await client.post(
+            f"{base}/checks", json={"dataset_version_id": version_id}, headers=s.headers
+        )
+        assert answer.status_code == 202, answer.text
+        await jobs_of(harness.app.state).settle()
+        return ws, base
 
-        context = SimpleNamespace(
-            app_state=harness.app.state, workspace_id=ws_row.id, scope=exposure.STRICT
-        )
-        box = SimpleNamespace(available=False)
-        platform = await critic._platform_skills(
-            harness.app.state, ws_row.id, Actor("agent", None, "critic:test")
-        )
-        judge = critic._runtime(
-            s.model, context, [], "Review.", box, blind=True, settings=None, skills=platform
-        )
-        assert judge.role == Role.CRITIC
-        assert "- missing-mechanisms:" in judge.instructions and READ_SKILL in judge.specs
-
-        listed = (await client.get(f"{s.base}/{ws['id']}/data/skills")).json()["data"]
-        assert "dataset-context" in {x["name"] for x in listed}
-        assert all(x["when"] for x in listed)
+    return s, *await harness.remembered(client, ("checked_visits",), build)
 
 
 async def test_a_change_of_a_threshold_is_recorded_and_marks_what_it_made_stale(harness: Harness):
@@ -116,10 +80,6 @@ async def test_a_change_of_a_threshold_is_recorded_and_marks_what_it_made_stale(
             headers=s.headers,
         )
         assert below.status_code == 409 and "integrity rule" in below.text
-        silent = await client.post(
-            f"{base}/params", json={"field": "min_cell", "value": 10}, headers=s.headers
-        )
-        assert silent.status_code == 422
 
         changed = await client.post(
             f"{base}/params",

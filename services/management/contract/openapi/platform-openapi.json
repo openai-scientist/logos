@@ -562,8 +562,9 @@
           "resolution": {
             "enum": [
               "fixed",
-              "answered",
-              "limit"
+              "disagree",
+              "limit",
+              "answered"
             ],
             "title": "Resolution",
             "type": "string"
@@ -3823,6 +3824,32 @@
         "title": "ApprovalPerson",
         "type": "object"
       },
+      "ApproveBody": {
+        "description": "``final_check``: the sentence of the same name of the plan, sent back as the person saw it\nbeside the button. Without it the plan is locked and its final check asks them again.\n``version``: the submitted version they read, so an approval never lands on another one.",
+        "properties": {
+          "final_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Check"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "ApproveBody",
+        "type": "object"
+      },
       "Arrow": {
         "properties": {
           "cause": {
@@ -4516,10 +4543,10 @@
       },
       "Chain": {
         "additionalProperties": false,
-        "description": "The reasoning a hypothesis is the last link of: a general ``theory`` with its checked\nsources (``theory_grounds``: kept cards), the ``mechanism`` by which it works here, and the\n``secondary`` predictions the theory also makes and nobody looked at yet. ``theory`` is left\nempty only by a hypothesis grown from an exploratory candidate, which says so in its limits.",
+        "description": "The reasoning a hypothesis is the last link of: a general ``theory`` with its checked\nsources (``theory_grounds``: kept cards), the ``mechanism`` by which it works here, and the\n``secondary`` predictions the theory also makes and nobody looked at yet. A theory or a\nmechanism left empty is said in the hypothesis's limits.",
         "properties": {
           "mechanism": {
-            "minLength": 1,
+            "default": "",
             "title": "Mechanism",
             "type": "string"
           },
@@ -4545,9 +4572,6 @@
             "type": "array"
           }
         },
-        "required": [
-          "mechanism"
-        ],
         "title": "Chain",
         "type": "object"
       },
@@ -4985,7 +5009,7 @@
           },
           "text": {
             "maxLength": 8000,
-            "minLength": 10,
+            "minLength": 1,
             "title": "Text",
             "type": "string"
           }
@@ -5239,15 +5263,12 @@
             "title": "Domain"
           },
           "reason": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "Reason",
             "type": "string"
           }
         },
-        "required": [
-          "reason"
-        ],
         "title": "ContextCorrection",
         "type": "object"
       },
@@ -6112,6 +6133,22 @@
             "title": "Known",
             "type": "boolean"
           },
+          "reads_as": {
+            "anyOf": [
+              {
+                "enum": [
+                  "yes",
+                  "no",
+                  "open"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reads As"
+          },
           "reason": {
             "default": "",
             "maxLength": 4000,
@@ -6170,6 +6207,14 @@
             "minimum": 0.0,
             "title": "Base Seq",
             "type": "integer"
+          },
+          "confirmed": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 40,
+            "title": "Confirmed",
+            "type": "array"
           },
           "decisions": {
             "additionalProperties": true,
@@ -6425,13 +6470,13 @@
           },
           "what": {
             "maxLength": 2000,
-            "minLength": 5,
+            "minLength": 1,
             "title": "What",
             "type": "string"
           },
           "why": {
             "maxLength": 4000,
-            "minLength": 20,
+            "minLength": 1,
             "title": "Why",
             "type": "string"
           }
@@ -7250,6 +7295,35 @@
           "combine"
         ],
         "title": "FamilyPut",
+        "type": "object"
+      },
+      "FeedbackIn": {
+        "description": "``version``: the version of the paper the person read.",
+        "properties": {
+          "section": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Section",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "section",
+          "text"
+        ],
+        "title": "FeedbackIn",
         "type": "object"
       },
       "Finding": {
@@ -8667,8 +8741,8 @@
             "type": "array"
           },
           "message": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "Message",
             "type": "string"
           },
@@ -8702,8 +8776,7 @@
         "required": [
           "source_workspace_id",
           "target_workspace_id",
-          "run_id",
-          "message"
+          "run_id"
         ],
         "title": "LinkCreate",
         "type": "object"
@@ -8773,10 +8846,22 @@
         "type": "object"
       },
       "LinkResponse": {
+        "description": "``closes_run_id``: the field of the same name of the link as the person read it, none when\naccepting closed nothing.",
         "properties": {
           "accept": {
             "title": "Accept",
             "type": "boolean"
+          },
+          "closes_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closes Run Id"
           },
           "note": {
             "anyOf": [
@@ -10524,9 +10609,8 @@
           "outcome": {
             "enum": [
               "fixed",
-              "limitation",
-              "disagree",
-              "confirmed"
+              "limit",
+              "disagree"
             ],
             "title": "Outcome",
             "type": "string"
@@ -10666,7 +10750,7 @@
         "type": "object"
       },
       "OutcomeAsk": {
-        "description": "The prediction stated before the chart of the outcome: the columns expected to beat the\nnoise bar and a note. One of them is required.",
+        "description": "The prediction stated before the chart of the outcome: the columns expected to beat the\nnoise bar and a note. With neither, the record says that none was stated.",
         "properties": {
           "expected": {
             "items": {
@@ -10707,11 +10791,56 @@
         "title": "OutcomeDeclaration",
         "type": "object"
       },
+      "OutlineIn": {
+        "description": "``attempt_id``: the outline as the person read it (the field of the same name).",
+        "properties": {
+          "attempt_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "sections": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Sections",
+            "type": "object"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "warrants": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Warrants",
+            "type": "object"
+          }
+        },
+        "required": [
+          "attempt_id"
+        ],
+        "title": "OutlineIn",
+        "type": "object"
+      },
       "PackageIn": {
         "properties": {
           "title": {
             "maxLength": 300,
-            "minLength": 3,
+            "minLength": 1,
             "title": "Title",
             "type": "string"
           }
@@ -10957,8 +11086,8 @@
             "type": "string"
           },
           "reason": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "Reason",
             "type": "string"
           },
@@ -10968,8 +11097,7 @@
         },
         "required": [
           "field",
-          "value",
-          "reason"
+          "value"
         ],
         "title": "ParamsChangeAsk",
         "type": "object"
@@ -11022,8 +11150,9 @@
             "type": "boolean"
           },
           "source": {
-            "description": "`detected`: nobody decided, this is the guess from the header. `confirmed`: a person decided.",
+            "description": "`unread`: nobody has read the column yet. `detected`: the assistant read it from the column's name and waits for a person. `confirmed`: a person decided.",
             "enum": [
+              "unread",
               "detected",
               "confirmed"
             ],
@@ -11067,7 +11196,7 @@
             "type": "boolean"
           },
           "columns": {
-            "description": "The columns of the latest version, in file order.",
+            "description": "The columns of every version, those of the newest first, in file order.",
             "items": {
               "$ref": "#/components/schemas/PersonalColumn"
             },
@@ -12790,15 +12919,47 @@
       },
       "PurposeWritten": {
         "properties": {
+          "a_when": {
+            "default": [],
+            "description": "The answers of the study that lead to action A",
+            "items": {
+              "enum": [
+                "yes",
+                "more_unclear_size",
+                "no",
+                "inconclusive",
+                "not_answerable"
+              ],
+              "type": "string"
+            },
+            "title": "A When",
+            "type": "array"
+          },
+          "b_when": {
+            "default": [],
+            "description": "The answers of the study that lead to action B",
+            "items": {
+              "enum": [
+                "yes",
+                "more_unclear_size",
+                "no",
+                "inconclusive",
+                "not_answerable"
+              ],
+              "type": "string"
+            },
+            "title": "B When",
+            "type": "array"
+          },
           "if_a": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "If A",
             "type": "string"
           },
           "if_b": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "If B",
             "type": "string"
           },
@@ -12821,9 +12982,7 @@
           }
         },
         "required": [
-          "use",
-          "if_a",
-          "if_b"
+          "use"
         ],
         "title": "PurposeWritten",
         "type": "object"
@@ -13748,13 +13907,19 @@
         "properties": {
           "reason": {
             "maxLength": 4000,
-            "minLength": 10,
+            "minLength": 1,
             "title": "Reason",
             "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
           }
         },
         "required": [
-          "reason"
+          "reason",
+          "version"
         ],
         "title": "ReturnBody",
         "type": "object"
@@ -13905,13 +14070,14 @@
         "type": "object"
       },
       "Role": {
-        "description": "Who the agent is in this session; the critic runs on another model.",
+        "description": "Who the agent is in this session; the critic runs on another model, a reader reads for the\nassistant inside one of its calls.",
         "enum": [
           "guide",
           "demo",
           "tutor",
           "assistant",
-          "critic"
+          "critic",
+          "reader"
         ],
         "title": "Role",
         "type": "string"
@@ -14347,6 +14513,18 @@
             "title": "In View",
             "type": "array"
           },
+          "object_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Id"
+          },
           "shown": {
             "items": {
               "type": "string"
@@ -14453,6 +14631,7 @@
             "type": "array"
           },
           "criterion": {
+            "default": "",
             "title": "Criterion",
             "type": "string"
           },
@@ -14484,7 +14663,6 @@
         "required": [
           "paper_id",
           "outcome",
-          "criterion",
           "reason"
         ],
         "title": "ScreeningInput",
@@ -14522,6 +14700,11 @@
             ],
             "title": "Method",
             "type": "string"
+          },
+          "together": {
+            "default": false,
+            "title": "Together",
+            "type": "boolean"
           }
         },
         "required": [
@@ -14534,7 +14717,7 @@
         "properties": {
           "reason": {
             "maxLength": 4000,
-            "minLength": 10,
+            "minLength": 1,
             "title": "Reason",
             "type": "string"
           }
@@ -14828,8 +15011,14 @@
       },
       "Sesoi": {
         "additionalProperties": false,
-        "description": "The smallest effect of interest: ``value`` in ``metric``, and where it comes from\n(``source``: the decision it serves, or a published effect).",
+        "description": "The smallest effect of interest: ``value`` in ``metric``, and where it comes from\n(``source``: the decision it serves, or a published effect). ``as_recorded``: the amount is a\ndifference in the very unit the outcome's column holds, in whatever words ``metric`` says it.",
         "properties": {
+          "as_recorded": {
+            "default": false,
+            "description": "true when the amount is a difference in the very unit the outcome's column is recorded in; false when it would first be converted, or is a percentage",
+            "title": "As Recorded",
+            "type": "boolean"
+          },
           "metric": {
             "minLength": 1,
             "title": "Metric",
@@ -17316,7 +17505,8 @@
               "question",
               "design",
               "execution",
-              "explore"
+              "explore",
+              "writing"
             ],
             "title": "Kind",
             "type": "string"
@@ -17670,21 +17860,14 @@
       },
       "management__workspace__data__routes__Decision": {
         "properties": {
-          "choice": {
+          "answer": {
+            "description": "`limit`: it stands and travels on the label",
             "enum": [
-              "assistant",
-              "critic",
-              "neither",
-              "fixed"
+              "fixed",
+              "limit",
+              "disagree"
             ],
-            "title": "Choice",
-            "type": "string"
-          },
-          "needs": {
-            "default": "",
-            "description": "With `critic`: what the repair takes beyond this stage (the sealed part, a later stage's plan, new rows), or that you accept the finding as a limitation. The finding then travels on the label as a limitation and no longer stops the handoff.",
-            "maxLength": 4000,
-            "title": "Needs",
+            "title": "Answer",
             "type": "string"
           },
           "reason": {
@@ -17695,7 +17878,7 @@
           }
         },
         "required": [
-          "choice",
+          "answer",
           "reason"
         ],
         "title": "Decision",
@@ -17725,6 +17908,21 @@
             "minLength": 1,
             "title": "Call Id",
             "type": "string"
+          },
+          "personal": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Personal"
           },
           "reason": {
             "anyOf": [
@@ -27258,7 +27456,7 @@
     },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/personal-columns": {
       "get": {
-        "description": "Every column of the latest version with the decision in force: the stored one, or the guess from the header when nobody decided. Same access as a preview.",
+        "description": "Every column of every version, the newest first: what a person decided, else what the assistant read from its name, else `unread`. Same access as a preview.",
         "operationId": "read_personal_columns_api_v1_projects__project_id__datasets__dataset_id__personal_columns_get",
         "parameters": [
           {
@@ -27330,7 +27528,7 @@
         ]
       },
       "put": {
-        "description": "Only the member who uploaded the dataset or a Project Manager. Each column named is stored as a decision; columns not named keep what they had. Previews follow the stored decisions from then on.",
+        "description": "Only the member who uploaded the dataset or a Project Manager. Each column named is stored as a decision; columns not named keep what they had. Previews and what the models are sent follow the stored decisions from then on.",
         "operationId": "update_personal_columns_api_v1_projects__project_id__datasets__dataset_id__personal_columns_put",
         "parameters": [
           {
@@ -28279,7 +28477,7 @@
     },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/preview": {
       "get": {
-        "description": "Up to `limit` rows (at most 500) from the start of the file, read from no more than 1 MiB of it. Cells are strings in file order. When `data.pii` and `data.mask` are both on, personal data is replaced by `[REDACTED]` before it leaves the server: cells holding an email address or a phone number, and every cell of a column whose header names a person (`name`, `full_name`, ...) or a personal identifier (`ssn`, `passport`, `cccd`, `student_id`, ...). Other names or identifiers are not detected. Masking applies to previews only; a download is the file as uploaded, for those allowed to read raw data. Same access as a download. `reveal=true` skips the masking for this preview: whoever may download the file may see its values here, and the audit event says the preview was unmasked.",
+        "description": "Up to `limit` rows (at most 500) from the start of the file, read from no more than 1 MiB of it. Cells are strings in file order. When `data.pii` and `data.mask` are both on, personal data is replaced by `[REDACTED]` before it leaves the server: cells holding an email address or a phone number, and every cell of a column named personal (see `personal-columns`). Other names or identifiers are not detected. Masking applies to previews only; a download is the file as uploaded, for those allowed to read raw data. Same access as a download. `reveal=true` skips the masking for this preview: whoever may download the file may see its values here, and the audit event says the preview was unmasked.",
         "operationId": "preview_dataset_version_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__preview_get",
         "parameters": [
           {
@@ -30820,7 +31018,7 @@
             }
           },
           {
-            "description": "`decide`: the requests a Project Manager has to decide (submitted). `answer`: my approved requests waiting for me to accept or decline.",
+            "description": "`decide`: the requests a Project Manager has to decide (submitted). `answer`: the approved requests that wait for a member who may write in the target to accept or decline.",
             "in": "query",
             "name": "for_me",
             "required": false,
@@ -30837,7 +31035,7 @@
                   "type": "null"
                 }
               ],
-              "description": "`decide`: the requests a Project Manager has to decide (submitted). `answer`: my approved requests waiting for me to accept or decline.",
+              "description": "`decide`: the requests a Project Manager has to decide (submitted). `answer`: the approved requests that wait for a member who may write in the target to accept or decline.",
               "title": "For Me"
             }
           }
@@ -30978,7 +31176,7 @@
     },
     "/api/v1/projects/{project_id}/links/{link_id}/decision": {
       "post": {
-        "description": "409 ``STALE`` when the request moved on since ``version``; a reason is required to\nrequest changes or reject.",
+        "description": "409 ``STALE`` when the request moved on since ``version``.",
         "operationId": "decide_link_api_v1_projects__project_id__links__link_id__decision_post",
         "parameters": [
           {
@@ -31042,7 +31240,7 @@
     },
     "/api/v1/projects/{project_id}/links/{link_id}/response": {
       "post": {
-        "description": "Accepting pins the approved versions in the target and starts its next Run (409\n``TARGET_RUN_OPEN`` while one is open).",
+        "description": "Accepting pins the approved versions in the target and starts its next Run; one open there\nends first, its work stopped and its results kept. Only who asked, or a manager, declines.",
         "operationId": "respond_link_api_v1_projects__project_id__links__link_id__response_post",
         "parameters": [
           {
@@ -31097,7 +31295,7 @@
             "description": "Request validation failed"
           }
         },
-        "summary": "The requester accepts an approved link (it runs) or declines it (nothing runs)",
+        "summary": "A member accepts an approved link (it runs) or declines it (nothing runs)",
         "tags": [
           "workspaces",
           "workspace links"
@@ -32507,7 +32705,7 @@
     },
     "/api/v1/projects/{project_id}/research/files/{name}": {
       "get": {
-        "description": "One file of ``take_away``. None of them holds rows of the data. While a stage is still\nmaking its results the file is made from the others, and ``X-Stages-Working`` names the stages\nit lacks; only when no stage is made yet the answer is 202 with ``working`` true.",
+        "description": "One file of ``take_away``. Only the research package in ``research.zip`` holds rows of the\ndata, and its delivery is audited. While a stage is still\nmaking its results the file is made from the others, and ``X-Stages-Working`` names the stages\nit lacks; only when no stage is made yet the answer is 202 with ``working`` true.",
         "operationId": "read_research_file_api_v1_projects__project_id__research_files__name__get",
         "parameters": [
           {
@@ -34211,7 +34409,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/critique/disagreements/{index}/decision": {
       "post": {
-        "description": "The researcher decides an open difference (whose treatment to keep, and why); it leaves\nthe label. Nothing is applied by itself: a step goes through its own review.",
+        "description": "The researcher answers a point of the review, and why. Nothing is applied by itself: a step\ngoes through its own review.",
         "operationId": "decide_disagreement_api_v1_projects__project_id__workspaces__workspace_id__data_critique_disagreements__index__decision_post",
         "parameters": [
           {
@@ -34479,7 +34677,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/documents/{sha256}/extracts": {
       "post": {
-        "description": "The researcher keeps one thing a source document says, quoting it word for word, as the\nassistant's ``data_extract_from_document`` does: a ``column_meaning`` with its role goes\ninto the column dictionary as sourced. A quote not in the document is refused.",
+        "description": "The researcher keeps one thing a source document says, quoting it word for word, as the\nassistant's ``data_describe_columns`` does: a ``column_meaning`` with its role goes\ninto the column dictionary as sourced. A quote not in the document is refused.",
         "operationId": "extract_from_document_api_v1_projects__project_id__workspaces__workspace_id__data_documents__sha256__extracts_post",
         "parameters": [
           {
@@ -35200,7 +35398,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/handoff/answers": {
       "post": {
-        "description": "Whether a column is known before the outcome; one known only after it is handed on as a\nforbidden predictor. A later answer on the same column replaces this one.",
+        "description": "Whether a column is known before the outcome; one known only after it is handed on as a\nforbidden predictor. A later answer of the same person replaces this one.",
         "operationId": "answer_timing_api_v1_projects__project_id__workspaces__workspace_id__data_handoff_answers_post",
         "parameters": [
           {
@@ -36134,7 +36332,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/revisions/{number}/publish": {
       "post": {
-        "description": "The researcher may say in their own words what this version did and what limits it still\nhas (`restatement`, optional, never graded); it goes into the Study Record.\nThe Platform reads the parent again, applies the recipe in a new process and lists the\nintegrity errors: any of them refuses the publication (409). Without one: a `published`\nversion with its direct parent, recipe, `output_sha256`, frozen table and quality label; the\nolder published versions of the same line become `superseded` and the Workspaces on them are\ntold their input is stale. Every publication belongs to a Run: with none open, one is opened\nfor it alone and completed with it, so what it published can be linked at once.\nA revision already published is refused (409 `ALREADY_PUBLISHED`) unless `republish` is set:\nthen it is published again under today's checks and label, as a version published under an\nolder rule needs. The same table supersedes the old version and keeps its seal part; a table\nthat came out different is published beside it (nothing superseded, no Workspace told its\ninput is stale), and `message` and `source.republished_from` say how it differs.",
+        "description": "The researcher may say in their own words what this version did and what limits it still\nhas (`restatement`, optional, never graded); it goes into the Study Record.\nThe Platform reads the parent again, applies the recipe in a new process and lists the\nintegrity errors: any of them refuses the publication (409). Without one: a `published`\nversion with its direct parent, recipe, `output_sha256`, frozen table and quality label; the\nolder published versions of the same line become `superseded` and the Workspaces on them are\ntold their input is stale. Every publication belongs to a Run: with none open, one is opened\nfor it alone and completed with it, so what it published can be linked at once.\nA revision already published is published again when what the next stage reads of it changed\nsince (a decision, a verification), or when `republish` is set, as a version published under\nan older rule needs; else the version it has is given back and `message` says so. The same\ntable supersedes the old version and keeps its seal part; a table that came out different is\npublished beside it (nothing superseded, no Workspace told its input is stale), and `message`\nand `source.republished_from` say how it differs.",
         "operationId": "publish_revision_api_v1_projects__project_id__workspaces__workspace_id__data_revisions__number__publish_post",
         "parameters": [
           {
@@ -37756,7 +37954,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/unit/unknown": {
       "post": {
-        "description": "The researcher settles, with why, that what one row is cannot be established, as the\nassistant's ``data_declare_unit_unknown`` does: the handoff carries that rows may repeat one\ncase.",
+        "description": "The researcher settles, with why, that what one row is cannot be established, as the\nassistant's ``data_settle_context`` does: the handoff carries that rows may repeat one\ncase.",
         "operationId": "declare_unit_unknown_api_v1_projects__project_id__workspaces__workspace_id__data_unit_unknown_post",
         "parameters": [
           {
@@ -38443,72 +38641,8 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/approve": {
       "post": {
-        "description": "The Project Manager approves the submitted version; it is locked at once as a new\n``committed`` version with the hash of its Protocol. A confirmation on sealed\nrows another locked design holds is refused.",
+        "description": "The Project Manager approves the submitted version; it is locked at once as a new\n``committed`` version with the hash of its Protocol. What stops it (``lock_stops``) is shown\nwith the plan before it is submitted. A manager may approve their own plan: the lock says so.",
         "operationId": "approve_design_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__approve_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "design_id",
-            "required": true,
-            "schema": {
-              "title": "Design Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Approve Design",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/ask": {
-      "post": {
-        "description": "A question to the researcher's assistant about this design, with what they have on\nscreen: the conversation goes on in their own session (its memory kept), the answer comes on\nthe Workspace's stream.",
-        "operationId": "ask_assistant_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__ask_post",
         "parameters": [
           {
             "in": "path",
@@ -38544,14 +38678,14 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Ask"
+                "$ref": "#/components/schemas/ApproveBody"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "202": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -38572,7 +38706,7 @@
             "description": "Request validation failed"
           }
         },
-        "summary": "Ask Assistant",
+        "summary": "Approve Design",
         "tags": [
           "workspaces",
           "workspace design"
@@ -38581,7 +38715,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/critique": {
       "post": {
-        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds; once per version to submit. With\nno independent model it records \"not reviewed independently\".",
+        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds, once for each version of the plan. When what\nmakes the main number or a check beside it changed since, it reads that change and the points\nstill open; else, answered or not, the plan comes back as it is. With no independent model it\nrecords \"not reviewed independently\".",
         "operationId": "run_critique_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__critique_post",
         "parameters": [
           {
@@ -38637,70 +38771,6 @@
           }
         },
         "summary": "Run Critique",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/critique/verify": {
-      "post": {
-        "description": "The critic reads the plan as it is now and says, for each of its items the researcher\nmarked fixed, whether the plan addresses it; the answer holds for this plan hash only.",
-        "operationId": "verify_critique_fixes_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__critique_verify_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "design_id",
-            "required": true,
-            "schema": {
-              "title": "Design Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Verify Critique Fixes",
         "tags": [
           "workspaces",
           "workspace design"
@@ -39004,7 +39074,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/dry-run": {
       "post": {
-        "description": "The dry run as a job: the run function on one split of the development rows with the outcome\nshuffled, in the sandbox; the result is written as ``design.dry_run``. Refused while the\ndecisions block, while one runs, after a pass on the same plan, and past the budget of fixes.",
+        "description": "The dry run as a job: the run function on one split of the development rows with the outcome\nshuffled, in the sandbox; the result is written as ``design.dry_run``. One already running on\nthis plan is joined. Refused while the decisions make a run impossible.",
         "operationId": "start_dry_run_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__dry_run_post",
         "parameters": [
           {
@@ -39207,70 +39277,6 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/handoff": {
-      "get": {
-        "description": "What a locked design hands on, in the shared contract: the experiment index and the\n``protocol`` and ``design`` sections of the result package. Only a locked design has one.",
-        "operationId": "read_handoff_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__handoff_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "design_id",
-            "required": true,
-            "schema": {
-              "title": "Design Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Read Handoff",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/refresh": {
       "post": {
         "description": "Read the data Workspace's handoff again. A new clean version is recorded and\nthe design is filled on it; the same one changes nothing.",
@@ -39337,7 +39343,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/return": {
       "post": {
-        "description": "The Project Manager returns the submitted version with a reason; the designer\ngoes on from the draft and submits again.",
+        "description": "The Project Manager returns the submitted version with a reason, or who works on the plan\ntakes it back; the designer goes on from the draft and submits again.",
         "operationId": "return_design_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__return_post",
         "parameters": [
           {
@@ -39613,79 +39619,6 @@
           }
         },
         "summary": "Put Statement",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/steps/{step}/review": {
-      "post": {
-        "description": "The step's agents (ed-flow.html): the methodologist proposes, the skeptic challenges, code\nchecks each proposal; each proposal waits for the researcher. Changes no decision. They work\nin the background: ``design.review_started`` now, their calls as they make them, and\n``design.step_review`` when they are done, on the Workspace's stream.",
-        "operationId": "review_step_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__steps__step__review_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "design_id",
-            "required": true,
-            "schema": {
-              "title": "Design Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "step",
-            "required": true,
-            "schema": {
-              "title": "Step",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Review Step",
         "tags": [
           "workspaces",
           "workspace design"
@@ -40029,70 +39962,6 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/families/{key}/handoff": {
-      "get": {
-        "description": "What the family hands on once every one of its designs is locked: one experiment index\nwith an experiment per hypothesis, and the hypotheses in one ``protocol`` section.",
-        "operationId": "read_family_handoff_api_v1_projects__project_id__workspaces__workspace_id__design_families__key__handoff_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "title": "Key",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Read Family Handoff",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/handoff/{link_id}": {
       "get": {
         "operationId": "design_handoff_api_v1_projects__project_id__workspaces__workspace_id__design_handoff__link_id__get",
@@ -40380,22 +40249,6 @@
               "format": "uuid",
               "title": "Workspace Id",
               "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "design_id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Design Id"
             }
           }
         ],
@@ -40739,7 +40592,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package": {
       "post": {
-        "description": "Assemble the research package: the four Workspaces' products by hash, the report, the\nresults, the Protocols, the run functions and the RO-Crate of the runs.",
+        "description": "Assemble the research package: the four Workspaces' products by hash, the cleaned table,\nthe report, the results, the Protocols, the run functions and the RO-Crate of the runs.",
         "operationId": "assemble_api_v1_projects__project_id__workspaces__workspace_id__execution_package_post",
         "parameters": [
           {
@@ -40804,6 +40657,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package.zip": {
       "get": {
+        "description": "The assembled package, its cleaned table with it, for whoever may read the project.\n``run_id``: the one assembled in that Run, whatever replaced it since.",
         "operationId": "download_package_api_v1_projects__project_id__workspaces__workspace_id__execution_package_zip_get",
         "parameters": [
           {
@@ -40824,6 +40678,22 @@
               "format": "uuid",
               "title": "Workspace Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
             }
           }
         ],
@@ -40856,7 +40726,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package/contents": {
       "get": {
-        "description": "The contents of the research package, as data: the assembled package's when there is one\n(``assembled: true``), otherwise what the Workspaces hold so far.",
+        "description": "The contents of the research package, as data: the assembled package's when there is one\n(``assembled: true``), otherwise what the Workspaces hold so far. ``run_id``: the package\nassembled in that Run, whatever replaced it since.",
         "operationId": "package_contents_api_v1_projects__project_id__workspaces__workspace_id__execution_package_contents_get",
         "parameters": [
           {
@@ -40877,6 +40747,22 @@
               "format": "uuid",
               "title": "Workspace Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
             }
           }
         ],
@@ -41856,7 +41742,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/phases": {
       "get": {
-        "description": "Every phase with what it is worth, its outputs, its exit conditions and its state; the\ncurrent phase, the summaries of the moves and the limitations they carried.",
+        "description": "Every phase with what it is worth, its outputs, its exit conditions and its state; the\ncurrent phase, the summaries of the moves and the limitations they carried. ``waiting``: who\nthe study waits for now (``on``: you, me or nobody), in one ``line`` worked out by code, with\nwhat comes next and, for you, what answers it (``answer``).",
         "operationId": "read_phases_api_v1_projects__project_id__workspaces__workspace_id__phases_get",
         "parameters": [
           {
@@ -41909,7 +41795,7 @@
         ]
       },
       "post": {
-        "description": "Move the Workspace to another phase with a summary of the phase left; going back needs a\nreason. Refused (409) when its record moved on since this state was read.",
+        "description": "Move the Workspace to another phase with a summary of the phase left.\nRefused (409) when its record moved on since this state was read.",
         "operationId": "move_phase_api_v1_projects__project_id__workspaces__workspace_id__phases_post",
         "parameters": [
           {
@@ -42277,7 +42163,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/question/decisions": {
       "post": {
-        "description": "A person's decision at a stop (goal, domain, sensitive, ethics, gap, theory, rivals);\n``known=false`` is \"I don't know\", kept as such.",
+        "description": "A person's decision at a stop (goal, domain, sensitive, ethics);\n``known=false``: they left it to the assistant, and the handoff says so.",
         "operationId": "make_decision_api_v1_projects__project_id__workspaces__workspace_id__question_decisions_post",
         "parameters": [
           {
@@ -42516,7 +42402,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/question/hypotheses": {
       "post": {
-        "description": "A person writes a hypothesis of a question: code computes whether it is stated before or\nafter its columns were looked at, and checks its grounds and its family's limit.",
+        "description": "A person writes a hypothesis of a question: code computes whether it is stated before or\nafter its relation was looked at, and checks its grounds and its family's limit.",
         "operationId": "write_hypothesis_api_v1_projects__project_id__workspaces__workspace_id__question_hypotheses_post",
         "parameters": [
           {
@@ -42776,7 +42662,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/question/objections/{number}/answer": {
       "post": {
-        "description": "The researcher's answer to objection ``number`` of the latest critique: fixed, carried as\na limitation, or disagreed with a reason. The critic changes nothing; this records that each\nobjection was answered.",
+        "description": "The researcher's answer to objection ``number`` of the review: ``fixed``, ``limit`` (kept\nas a limitation) or ``disagree``, with a reason. The critic changes nothing.",
         "operationId": "answer_objection_api_v1_projects__project_id__workspaces__workspace_id__question_objections__number__answer_post",
         "parameters": [
           {
@@ -43898,7 +43784,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/results/files/{name}": {
       "get": {
-        "description": "One file of ``overview.take_away``, made from the results as they stand, or from the\nversion kept (``version``), checked against its hash. A file that holds rows of the data goes\nonly to someone who may read the project's raw data, and the delivery is audited.",
+        "description": "One file of ``overview.take_away``, made from the results as they stand, or from the\nversion kept (``version``), checked against its hash. A file that holds rows of the data goes\nonly to someone who may read the project's raw data, but the research package, which goes to\nwhoever may read the Workspace; the delivery is audited.",
         "operationId": "read_file_api_v1_projects__project_id__workspaces__workspace_id__results_files__name__get",
         "parameters": [
           {
@@ -44293,9 +44179,73 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/runs/{run_id}/closing": {
+      "get": {
+        "description": "The best answer the record holds to the question, with its level, its numbers and their\nsource, the person's own words, what was not done and what could change it. With no number it\nsays ``not answered yet`` and why. ``kept``: frozen when the Run ended (stopped, failed or\nabandoned); otherwise it is read live, for an open Run too, before the person decides.",
+        "operationId": "read_closing_api_v1_projects__project_id__workspaces__workspace_id__runs__run_id__closing_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The page the study ends with at this Run",
+        "tags": [
+          "workspaces",
+          "workspace runs"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/runs/{run_id}/finish": {
       "post": {
-        "description": "Its outputs and metrics are frozen with it. Refused for a finished Run (409\n``RUN_FINISHED``), while a turn runs or waits (409 ``RUN_BUSY``), and without a reason for a\nRun that does not end completed (422 ``REASON_REQUIRED``).",
+        "description": "Its outputs and metrics are frozen with it. Refused for a finished Run (409\n``RUN_FINISHED``), while a turn runs, or waits and the Run is to end completed\n(409 ``RUN_BUSY``); one that ends without its reason says so.",
         "operationId": "finish_run_api_v1_projects__project_id__workspaces__workspace_id__runs__run_id__finish_post",
         "parameters": [
           {
@@ -44547,7 +44497,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/approvals": {
       "post": {
-        "description": "Approve or reject the waiting calls; the turn goes on in the background.",
+        "description": "Approve or reject the waiting calls; the turn goes on in the background, once the budget\nallows it: a decision is recorded whatever is left to spend.",
         "operationId": "decide_approvals_api_v1_projects__project_id__workspaces__workspace_id__sessions__session_id__approvals_post",
         "parameters": [
           {
@@ -44621,7 +44571,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/cancel": {
       "post": {
-        "description": "Cancel the running turn. A tool already running finishes and its result is dropped; the\nanswer comes once the turn has ended, with nothing left running.",
+        "description": "Cancel the running turn, and the review of the work the platform runs beside it. A tool\nalready running finishes and its result is dropped; the answer comes once both have ended.",
         "operationId": "cancel_turn_api_v1_projects__project_id__workspaces__workspace_id__sessions__session_id__cancel_post",
         "parameters": [
           {
@@ -44685,7 +44635,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/messages": {
       "post": {
-        "description": "A message while the agent works: it waits and reaches the model right before its next\ncall (``user.message.delivered``). With no turn running, send a turn instead.",
+        "description": "A message while the agent works or waits for a decision: it reaches the model right before\nits next call (``user.message.delivered``). To an idle session, send a turn instead.",
         "operationId": "send_message_api_v1_projects__project_id__workspaces__workspace_id__sessions__session_id__messages_post",
         "parameters": [
           {
@@ -44945,6 +44895,325 @@
         "summary": "Upgrade Skill",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing": {
+      "get": {
+        "description": "The package handed on, the job running or why the last one stopped, the steps, the outline,\nthe review and the paper. ``source_changed``: the outline or the paper rests on a package\nanother has replaced here.",
+        "operationId": "read_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Writing",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/feedback": {
+      "post": {
+        "description": "Revise one section of the version the person read, then check it again: the next version.",
+        "operationId": "give_feedback_api_v1_projects__project_id__workspaces__workspace_id__writing_feedback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Give Feedback",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/outline": {
+      "post": {
+        "description": "Accept the outline, with the person's edits; the paper is then written. One accepted whose\nwriting stopped is written again as it was accepted.",
+        "operationId": "accept_outline_api_v1_projects__project_id__workspaces__workspace_id__writing_outline_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutlineIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Accept Outline",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/paper.{fmt}": {
+      "get": {
+        "description": "The paper as a file, the latest version or ``version``, with its figures, tables and\nreferences, and what a reader must know of it. 503 ``PDF_UNAVAILABLE`` where the server cannot\ncompile it: the LaTeX source needs no other file.",
+        "operationId": "download_paper_api_v1_projects__project_id__workspaces__workspace_id__writing_paper__fmt__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fmt",
+            "required": true,
+            "schema": {
+              "enum": [
+                "md",
+                "tex",
+                "pdf"
+              ],
+              "title": "Fmt",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Download Paper",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/start": {
+      "post": {
+        "description": "Plan the paper from the package an approved link handed on; the outline then waits.",
+        "operationId": "start_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Start Writing",
+        "tags": [
+          "workspaces",
+          "workspace writing"
         ]
       }
     },

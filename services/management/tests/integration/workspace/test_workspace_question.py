@@ -1,6 +1,6 @@
 """A question Workspace through the API: it reads the project's data Workspace, a person
-proposes and chooses a question, the handoff waits for that choice, going back needs a reason,
-and nothing is written to the data Workspace."""
+proposes and chooses a question, the handoff waits for that choice, and nothing is
+written to the data Workspace."""
 
 from management.workspace import report
 from tests.helpers.datasets import upload_dataset
@@ -8,6 +8,7 @@ from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     intake_of,
     open_data,
+    open_run,
     records,
     study,
     workspace,
@@ -15,90 +16,10 @@ from tests.integration.workspace.helpers import (
 from tests.integration.workspace.test_workspace_data import _job, table
 
 
-async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        data = await workspace(client, s)
-        ws = await workspace(client, s, kind="question", name="Questions")
-        base = f"{s.base}/{ws['id']}/question"
-        phases_url = f"{s.base}/{ws['id']}/phases"
-
-        progress = (await client.get(f"{base}/progress")).json()["data"]
-        assert progress["data"]["workspace_id"] == data["id"]
-        wrong_kind = await client.get(f"{s.base}/{data['id']}/question/progress")
-        assert wrong_kind.status_code == 409, wrong_kind.text
-        # nothing held out yet: no rows, and nothing said about a seal
-        assert progress["data"]["held_out"] == {
-            "rows": None,
-            "late_seal": None,
-            "rows_seen": None,
-            "unseen": 0,
-        }
-        flow = (await client.get(phases_url)).json()["data"]
-        assert [p["key"] for p in flow["phases"]][0] == "context"
-
-        refused = await client.get(f"{base}/handoff")
-        assert refused.status_code == 422, refused.text
-
-        proposed = await client.post(
-            f"{base}/questions",
-            json={"text": "What share of clients subscribe?", "kind": "describe",
-                  "family": "describe"},
-            headers=s.headers,
-        )  # fmt: skip
-        assert proposed.status_code == 201, proposed.text
-        question = proposed.json()["data"]
-        assert question["ceiling"] == "describe"
-
-        chosen = await client.post(
-            f"{base}/questions/{question['id']}/choose",
-            json={"reason": "the goal of the study"},
-            headers=s.headers,
-        )
-        assert chosen.status_code == 201, chosen.text
-        assert chosen.json()["data"]["main"] is True
-
-        owed = await client.get(f"{base}/handoff")
-        assert owed.status_code == 200 and "holds no hypothesis" in owed.text, owed.text
-
-        # the phases go in order, each once its minimum holds
-        skip = await client.post(
-            phases_url, json={"to": "literature", "summary": "framed"}, headers=s.headers
-        )
-        assert skip.status_code == 422 and "goes on to" in skip.text, skip.text
-        for stop, choice in (("goal", "decide where to call"), ("sensitive", "no")):
-            said = await client.post(
-                f"{base}/decisions", json={"stop": stop, "subject": "study", "choice": choice},
-                headers=s.headers,
-            )  # fmt: skip
-            assert said.status_code == 201, said.text
-        preview = await client.get(f"{phases_url}/preview", params={"to": "question"})
-        assert preview.status_code == 200, preview.text
-        carried = preview.json()["data"]["carried"]
-        forward = await client.post(
-            phases_url, json={"to": "question", "summary": "framed"}, headers=s.headers
-        )
-        assert forward.status_code == 201, forward.text
-        assert forward.json()["data"]["carried"] == carried
-        progress = (await client.get(phases_url)).json()["data"]
-        assert progress["current"] == "question"
-        assert progress["summaries"][-1]["text"] == "framed"
-        assert progress["limitations"] == carried
-        back = await client.post(
-            phases_url, json={"to": "context", "summary": "back"}, headers=s.headers
-        )
-        assert back.status_code == 422, back.text
-
-    kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]
-    assert "question.question" in kinds and "question.decision" in kinds
-    assert not any(
-        (r.object_kind or "").startswith("question.") for r in await records(harness, data["id"])
-    )
-
-
 async def _checked_data(harness, client, s) -> dict:
     """A data Workspace whose checks ran on the bank table: a data version with its columns."""
-    data = await workspace(client, s)
+    # a project opens with a Workspace of each kind: with a second data one, none is guessed
+    (data,) = [w for w in (await client.get(s.base)).json()["data"] if w["kind"] == "data"]
     uploaded = await upload_dataset(
         client, s.session, s.project["id"], content=table(), filename="bank.csv"
     )
@@ -120,7 +41,7 @@ async def _checked_data(harness, client, s) -> dict:
 async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
-        await _checked_data(harness, client, s)
+        data = await _checked_data(harness, client, s)
         ws = await workspace(client, s, kind="question", name="Questions")
         base = f"{s.base}/{ws['id']}/question"
         phases_url = f"{s.base}/{ws['id']}/phases"
@@ -172,21 +93,19 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         )
         assert unknown.status_code == 422 and "no_such_column" in unknown.text, unknown.text
         question = await post("/questions", effect)
-        # the data stage's clean version is not verified: ready for exploration only
-        assert question["ceiling"] == "explore"
-        assert any("exploration" in r for r in question["ceiling_reasons"])
+        # the data's level is said beside the question; the design stage applies it, once
+        assert question["ceiling"] == "adjusted_association"
         progress = (await client.get(f"{base}/progress")).json()["data"]["data"]
         assert progress["readiness"] == "exploration" and progress["domain_known"]
 
         threats = (await phase("hypothesis"))["exit"]
         met = {e["key"]: e["met"] for e in threats}
-        assert (met["standing"], met["threats"], met["reviewed"], met["falsifiable"]) == (
-            False, False, False, True)  # fmt: skip
+        assert (met["standing"], met["threats"], met["stated"]) == (
+            False, False, True)  # fmt: skip
         question = await post(
             f"/questions/{question['id']}/threats",
             {"threats": ["age confounds both"], "rivals": ["seasonality"]},
         )
-        await decide("rivals", "reviewed")
         met = {e["key"]: e["met"] for e in (await phase("synthesis"))["exit"]}
         assert met["related"] is False  # an effect question draws its graph
         arrows = [{"cause": "pdays", "effect": "y"}, {"cause": "age", "effect": "pdays"},
@@ -195,8 +114,8 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             {"cause": "y", "effect": "age"}]}, status=422)  # fmt: skip
         await post(f"/questions/{question['id']}/sketch", {"edges": arrows})
         met = {e["key"]: e["met"] for e in (await phase("hypothesis"))["exit"]}
-        assert (met["standing"], met["threats"], met["reviewed"], met["falsifiable"]) == (
-            False, True, True, True)  # fmt: skip
+        assert (met["standing"], met["threats"], met["stated"]) == (
+            False, True, True)  # fmt: skip
         related = await phase("synthesis")
         assert {e["key"]: e["met"] for e in related["exit"]}["related"] is True
         assert len(related["unsourced"][question["id"]]) == 3
@@ -230,12 +149,11 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
              "applies": "partly", "why": "another bank"},
         )  # fmt: skip
         met = {e["key"]: e["met"] for e in (await phase("literature"))["exit"]}
-        assert (met["protocol"], met["screened"], met["quotes"]) == (True, True, True)
+        assert (met["screened"], met["quotes"]) == (True, True)
         assert {e["key"]: e["met"] for e in (await phase("synthesis"))["exit"]}["appraised"]
         chain = {"theory": "Recency", "theory_grounds": [read["id"]], "mechanism": "memory"}
-        await post("/hypotheses", {**body, "refuted_if": "mine", "chain": chain}, status=422)
         hypothesis = await post("/hypotheses", {**body, "chain": chain})
-        assert hypothesis["refuted_if"].startswith("The claim is wrong if the association of pdays")
+        assert hypothesis["refuted_if"].startswith("Wrong if ")
         assert hypothesis["zone"] == [None, 0.0]  # under the size that matters is not refuted
         assert hypothesis["look"] in ("before", "after")
         registry = (await client.get(f"{base}/evidence")).json()["data"]
@@ -250,7 +168,6 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
                                    "rival_prediction": "no rise past campaigns"})  # fmt: skip
         done = {e["key"]: e for e in (await phase("hypothesis"))["exit"]}
         assert done["standing"]["met"] is True, done["standing"]["why"]
-        assert "no main question" in done["challenged"]["why"]  # it waits for the choice
 
         critique = await post("/critique")
         assert critique["state"] == "not_independent"  # the critic is the assistant's model
@@ -267,7 +184,6 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         chosen = await post(f"/questions/{question['id']}/choose", {"reason": "the goal"})
         # choosing is not what the reviewer read: the review stays current
         assert (await phase("critique"))["critique"] == "not_independent"
-        await decide("ethics_review", "answers still hold")  # the study may be sensitive
         draft = await client.get(f"{base}/handoff")
         assert draft.status_code == 200, draft.text
         handed = draft.json()["data"]
@@ -281,13 +197,12 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             "unseen rows",
             "new data or a replication",
         )
-        # design takes it only after a review by another model, with the data's handoff pinned
+        # design takes it only with the data's handoff pinned; the review by the same model is said
         missing = {c["name"] for level in handed["readiness"]["levels"]
                    for c in level["conditions"] if not c["holds"]}  # fmt: skip
-        assert handed["readiness"]["level"] is None and missing == {"critique", "data"}
+        assert handed["readiness"]["level"] is None and missing == {"data"}
         runs_url = f"{s.base}/{ws['id']}/runs"
-        run = await client.post(runs_url, json={"title": "Hand on"}, headers=s.headers)
-        finish = f"{runs_url}/{run.json()['data']['id']}/finish"
+        finish = f"{runs_url}/{await open_run(client, s, ws['id'], 'Hand on')}/finish"
         refused = await client.post(finish, json={"status": "completed"}, headers=s.headers)
         assert refused.status_code != 200, refused.text
         assert not [r for r in await records(harness, ws["id"])
@@ -358,3 +273,5 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert still["overview"] == old["overview"]
         newer = await client.get(f"{url}/files/report.md", params={"version": first["version"]})
         assert newer.content == got.content
+        there = [r.object_kind or "" for r in await records(harness, data["id"])]
+        assert not [k for k in there if k.startswith("question.")]  # it is only read

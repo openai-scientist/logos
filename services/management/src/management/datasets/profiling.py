@@ -42,7 +42,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.intake import IntakeBroken, load_intake
 from management.datasets.models import DatasetVersion, TableCheck
-from management.datasets.preview import _personal_value, guess_personal_column
+from management.datasets.personal_names import guess_personal_column
+from management.datasets.preview import _personal_value
 
 logger = logging.getLogger("management.datasets.profiling")
 

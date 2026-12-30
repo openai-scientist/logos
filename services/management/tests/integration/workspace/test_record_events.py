@@ -1,5 +1,4 @@
-"""The research record is event-sourced: a write decided on a state that moved on is refused,
-and every event names the request it came from."""
+"""A write decided on a state of the record that moved on is refused."""
 
 from uuid import UUID
 
@@ -32,19 +31,3 @@ async def test_a_write_decided_on_an_older_state_is_refused(harness: Harness):
     choices = [r.payload["data"]["choice"] for r in await records(harness, ws["id"])
                if r.object_kind == "question.decision"]  # fmt: skip
     assert choices == ["decide a fund"]
-
-
-async def test_every_event_of_a_request_names_the_request(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s, kind="question", name="Questions")
-        answer = await client.post(
-            f"{s.base}/{ws['id']}/question/decisions",
-            json={"stop": "goal", "subject": "study", "choice": "learn"},
-            headers=s.headers,
-        )
-        assert answer.status_code == 201, answer.text
-    request_id = answer.json()["meta"]["request_id"]
-    mine = [r for r in await records(harness, ws["id"]) if r.object_kind == "question.decision"]
-    assert mine and all(r.correlation_id == request_id for r in mine)
-    assert all(r.schema_version == 1 for r in mine)

@@ -37,8 +37,9 @@ from logos_data.objects import (
     PurposeView,
     Run,
     Seal,
-    TimingAnswer,
 )
+from logos_data.reads import date_orders_of
+from logos_data.statements import before_outcome
 from logos_dataset import analyses as core_analyses
 from logos_dataset import handoff as core
 from logos_dataset.compare import compare
@@ -49,6 +50,7 @@ from logos_dataset.layers import frame_sha256
 from logos_dataset.seal import UNSEALED
 from logos_dataset.steps import apply_recipe
 
+from management.datasets.personal_columns import shown
 from management.workspace import guard, record, report, timeline
 from management.workspace.data import overview, service
 from management.workspace.data.store import WorkspaceRecord
@@ -76,6 +78,8 @@ class Held:
     report: dict[str, Any] | None = None
     #: every record of the Workspace in order (``record.record_item``)
     rows: list[dict[str, Any]] = field(default_factory=list)
+    #: read by the assistant: without what the record says of the columns of personal data
+    withhold: bool = False
 
     def __post_init__(self) -> None:
         #: the pieces that could not be made, each with its error: said, never dropped silently
@@ -94,28 +98,41 @@ class Held:
                     if record.core_id(r.get("object_id") or "") not in self.withheld]  # fmt: skip
             self.rows = [{**r, "seq": n} for n, r in enumerate(kept, 1)]
         few = self.min_cell
-        self.findings = part(
-            "findings", lambda: [_few(f, few) for f in service.findings(self.record)], []
-        )
+        self.concealed = part(
+            "personal columns", lambda: service.concealed(self.record),
+            frozenset(map(str, work.frame.columns)),
+        ) if self.withhold else frozenset()  # fmt: skip
+        self.findings = part("findings", lambda: self.shown(
+            [_few(f, few) for f in service.findings(self.record)]), [])  # fmt: skip
         self.document = part("handoff", lambda: core.handoff(
             work, gated=True, purpose=service.purpose_of(self.record)), {})  # fmt: skip
+        if self.document:
+            asked = self.document["candidate_questions"]
+            self.document["candidate_questions"] = self.shown(asked)
         self.story = part("eda", lambda: service.eda(self.record), {})
         self.gallery = part("gallery", lambda: _gallery(self.story), [])
-        self.patterns = part("patterns", lambda: service.patterns(self.record), [])
+        self.patterns = part("patterns", lambda: self.shown(service.patterns(self.record)), [])
         self.steps = part("steps", lambda: service.steps(self.record), [])
         self.applied = [s for s in self.steps if s["state"] == "approved"]
         self.meanings = part("meanings", lambda: {m.column: m for m in meanings(work)}, {})
         self.runs = part("runs", lambda: self.mine(Run), [])
-        #: when each column is known, in the latest answer on it
+        #: when each column was measured, as it stands for the whole project
         self.timing = part("timing", lambda: [
-            {**x, "based_on": [i for i in x["based_on"] if i not in self.withheld]}
-            for x in {x["column"]: x for x in self.mine(TimingAnswer)}.values()
+            {"id": s.id, "column": c, "known_before": before_outcome(s.value),
+             "measured": s.value, "status": s.status, "reason": s.words, "by": s.by}
+            for c, s in core.answers(work).items()
         ], [])  # fmt: skip
-        self.known = {t["column"]: t["known_before"] for t in self.timing}
+        self.known = {t["column"]: t["known_before"] for t in self.timing
+                      if t["known_before"] is not None}  # fmt: skip
         self.multiverse = part(
             "multiverse", lambda: next(iter(reversed(self.mine(Multiverse))), None), None
         )
-        self.versions = part("clean versions", lambda: _versions(self.mine(CleanVersion)), [])
+        for u in (self.multiverse or {}).get("universes", []):
+            if numbers := (u.get("numbers") or {}).get("columns"):
+                u["numbers"]["columns"] = self.apart(numbers)
+        self.versions = part("clean versions", lambda: _versions([
+            {**v, "recipe": self.shown(v["recipe"])} for v in self.mine(CleanVersion)
+        ]), [])  # fmt: skip
         #: the table after the approved steps, and what they changed (None with no step)
         self.cleaned = part("cleaned table",
                             lambda: apply_recipe(work.frame, self.applied, work.protected),
@@ -129,7 +146,13 @@ class Held:
         self.compared = part("cleaning compared", lambda: (
             compare(work.frame, work.protected, [], self.applied, min_cell=self.min_cell)
             if self.applied else None), None)  # fmt: skip
-        self.opened = bool(self.outcome) and core.outcome_open(work)
+        if self.compared:
+            what, impact = self.compared["what"], self.compared["impact"]
+            what["added"] = self.shown(what["added"])  # from no step: every step is added
+            impact["columns"] = self.apart(impact["columns"])
+        self.applied = self.shown(self.applied)
+        self.opened = (bool(self.outcome) and self.outcome not in self.concealed
+                       and core.outcome_open(work))  # fmt: skip
         self.read = self.cleaned.index.isin(work.exploration(self.cleaned).index)
         self.kept_aside = int((~self.read).sum())
         key = UNSEALED if work.seal is None else work.seal.id
@@ -165,6 +188,12 @@ class Held:
             "clear": sum(f.kind == "clear" for f in open_),
             "skipped": sum(f.kind == "skipped" for f in open_),
         }
+
+    def shown(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return shown(items, self.concealed)
+
+    def apart(self, by_column: dict[str, Any]) -> dict[str, Any]:
+        return {c: v for c, v in by_column.items() if c not in self.concealed}
 
     def mine(self, kind: type) -> list[dict[str, Any]]:
         return [service.dump(x) for x in self.record.items(kind)]  # type: ignore[misc]
@@ -227,13 +256,15 @@ def _critics(critique: dict[str, Any] | None, blind: dict[str, Any] | None) -> A
     the two differ, each with how it was settled."""
     if critique is None:
         return None
+    from management.workspace.data.critic import points  # it imports this Workspace's tools
+
     made = critique["critique"]
+    stands = {p.id: p.stands for p in points(made)}
     return {
         "state": critique["state"],
         "found_alone": (blind or {}).get("findings") or made.get("findings") or [],
         "differences": [
-            {**d, "settled": (d.get("resolved") or {}).get("choice")}
-            for d in made.get("disagreements") or []
+            {**d, "settled": stands.get(i)} for i, d in enumerate(made.get("disagreements") or [])
         ],
     }
 
@@ -290,6 +321,9 @@ def columns(h: Held) -> Any:
     for name in (str(c) for c in frame.columns):
         if name in hidden:
             out.append({"name": name, "outcome": True})
+            continue
+        if name in h.concealed:
+            out.append({"name": name, "personal": True})
             continue
         kept = stored.get(name) or {}
         shape = {k: kept.get(k) for k in ("storage_type", "role_suggested", "role_confirmed")}
@@ -510,18 +544,22 @@ class Tables:
     others: dict[str, Any] = field(default_factory=dict)
 
 
-def tables(h: Held) -> Tables:
-    hidden = h.protected
+def tables(h: Held) -> Tables | None:
+    """None when every column is withheld (nobody has read their names)."""
+    hidden = [*h.protected, *h.concealed]
+    if h.cleaned.columns.isin(hidden).all():
+        return None
     roles = {c: m.role for c, m in h.meanings.items() if m.role}
     table = core_analyses.table_of(
         h.frame.drop(columns=hidden, errors="ignore"),
         h.cleaned.drop(columns=hidden, errors="ignore"),
-        h.min_cell, roles,
+        h.min_cell, roles, date_orders_of(h.record, h.work.version.id),
     )  # fmt: skip
     positive = h.document.get("positive_class")
     ordered = any(c.kind == "keep_row_order" for c in h.record.items(Constraint))
     others = {c: h.cleaned[c].reset_index(drop=True) for c in h.protected
-              if h.opened and c != h.outcome and c in h.cleaned.columns}  # fmt: skip
+              if h.opened and c not in (h.outcome, *h.concealed)
+              and c in h.cleaned.columns}  # fmt: skip
     return Tables(
         table, h.read, h.cleaned[h.outcome].reset_index(drop=True) if h.opened else None,
         h.outcome, None if positive is None else str(positive),
@@ -539,8 +577,8 @@ _ONE_AT_A_TIME = Lock()
 def key_of(x: Tables) -> str:
     frames = [x.table.before, x.table.after, *([] if x.y is None else [x.y.to_frame()]),
               *(y.to_frame() for y in x.others.values())]  # fmt: skip
-    rest = [x.table.min_cell, sorted(x.table.roles.items()), x.outcome, x.positive, x.part,
-            sorted(x.known.items()), x.ordered, x.closed]  # fmt: skip
+    rest = [x.table.min_cell, sorted(x.table.roles.items()), x.table.day_first, x.outcome,
+            x.positive, x.part, sorted(x.known.items()), x.ordered, x.closed]  # fmt: skip
     return json.dumps(
         [[frame_sha256(f) for f in frames], np.packbits(x.read).tobytes().hex(), rest]
     )
@@ -567,7 +605,7 @@ def analyses_of(x: Tables) -> list[dict[str, Any]]:
                     "key": "outcome_relations", "outcome": c, "rows": [], "draw": {}, "n": 0,
                     "question": f"Which columns go with {c}?", "part": x.part, "table": "clean",
                     "hidden": None, "skipped": [], "notes": [],
-                    "empty": "the outcome is still closed: say what you expect of it, then look",
+                    "empty": "the outcome is still closed: ask the assistant to open it",
                 }
                 for c in x.closed
             ]  # fmt: skip

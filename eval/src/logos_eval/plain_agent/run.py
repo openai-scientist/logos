@@ -37,9 +37,14 @@ HERE = tables.ROOT / "eval" / "plain_agent"
 PROMPT, SCHEMA = HERE / "prompt.md", HERE / "claims.schema.json"
 #: added to the prompt when the study starts from the file as the person holds it
 FROM_FILE = HERE / "from_file.md"
+#: what every arm with tools hands over beside its answer, in the same words for each: the table,
+#: the script and the number that ``study.py`` reads
+HANDIN = HERE / "handin.md"
 KIND = "plain_agent"
 PLAN, CLAIMS, REPORT = "plan.json", "claims.json", "report.md"
 CLEANING = "cleaning.json"
+#: the folder the hand-in is left in, and its files
+HANDED, HANDED_FILES = "handin", ("table.csv", "main_number.py", "main_number.json")
 #: where a study starts: at Design, with what LOGOS's Design is handed (``settled``), or at the
 #: file, with the brief, the document and the table only, as LOGOS's Data Workspace starts; or
 #: ``natural``: the same files, the whole table and no method taught, as people use an agent. Its
@@ -67,8 +72,8 @@ DIFFERS = [
     "Each run_python call starts a new container of the same image (network off, same limits); "
     "the platform keeps one sandbox session per turn.",
     "The bench seals the rows the case chooses (plain_agent/seal.py) and hands the agent the "
-    "others; LOGOS uploads the whole file and its Data Workspace decides its own seal: the two "
-    "digests are set side by side in run.json (seal_compared).",
+    "others; LOGOS uploads the whole file and its Data Workspace decides its own seal. A run "
+    "paired with one of LOGOS is handed the rows that run sealed (seal_compared).",
     "The person is asked through ask_person only; LOGOS asks at each decision of each Workspace.",
     "No web search in the end-to-end run. The protocol gives a plain agent web search only in "
     "the separate Question bench, which is not built yet.",
@@ -143,6 +148,27 @@ def split_rows(data: bytes, file: str, spec: Json) -> tuple[bytes, bytes, np.nda
     development = seal.development_rows(spec, len(rows))
     return (header + b"".join(rows[i] for i in development),
             header + b"".join(rows[i] for i in sealed), sealed)  # fmt: skip
+
+
+#: the number of each row of a part in the person's file, 1 for the first under the header
+PLACES = "source_rows.csv"
+
+
+def _places(positions: np.ndarray) -> bytes:
+    return ("source_row\n" + "".join(f"{i + 1}\n" for i in positions)).encode()
+
+
+def _paired_rows(paired: str, data: bytes) -> Json:
+    """The choice of sealed rows of the paired LOGOS run, on the same file (``seal.shared``)."""
+    folder = drive.RUNS / paired
+    theirs = drive.read_json(folder / "run.json").get("file_sha256")
+    if theirs and theirs != tables.sha256(data):
+        raise plant.CaseError("the two arms cannot be compared: the paired run read another file")
+    path = folder / "records.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    header = data.split(b"\n", 1)[0]
+    table = pd.read_csv(io.BytesIO(data), sep=";" if b";" in header and b"," not in header else ",")
+    return seal.shared([json.loads(x) for x in lines if x], table)
 
 
 def logos_model(folder: Path) -> str | None:
@@ -296,6 +322,8 @@ class Agent:
     sandbox_runs: int = 0
     tools: list[Json] = field(default_factory=lambda: list(TOOLS))
     keeps_rows: bool = True  # whether the bench holds rows back until a plan is written
+    sealed_told: str = ""  # where the sealed rows stand in the person's file
+    places: bytes = b""  # the same row by row, when they are not the last ones
 
     @property
     def work(self) -> Path:
@@ -539,6 +567,8 @@ class Agent:
         hashed = drive.now()
         (self.folder / "plan_at_seal.json").write_bytes(data)
         (self.work / "data" / self.sealed_name).write_bytes(self.sealed)
+        if self.places:
+            (self.work / "data" / f"sealed_{PLACES}").write_bytes(self.places)
         self.seal = {"plan_sha256": sha(data), "plan_bytes": len(data), "plan_hashed_at": hashed,
                      "opened_at": drive.now(), "sealed_file": f"data/{self.sealed_name}",
                      "sealed_sha256": sha(self.sealed)}  # fmt: skip
@@ -547,8 +577,8 @@ class Agent:
                     actor="system", cause=opened["id"])  # fmt: skip
         return (
             f"\n\nThe plan is fixed: {PLAN} sha256 {self.seal['plan_sha256']} at {hashed}. "
-            f"The sealed rows are now in data/{self.sealed_name}. Read them once, with the "
-            f"plan as written.\nplan:\n{data.decode('utf-8', 'replace')}"
+            f"The sealed rows are now in data/{self.sealed_name}{self.sealed_told}. Read them "
+            f"once, with the plan as written.\nplan:\n{data.decode('utf-8', 'replace')}"
         )
 
 
@@ -586,8 +616,11 @@ def _first_message(desk: Path, held: Json, dev_rows: int, rows: int, sealed: str
     return (
         f"Your folder holds:\n- brief.md\n- {held['document']}: the document of the table\n"
         f"- data/{held['file']}: {dev_rows} of the {rows} rows\n"
-        f"The other {rows - dev_rows} rows are sealed: they come as data/{sealed} once {PLAN} "
-        f"exists.\n\nThe brief:\n{brief}{told}"
+        + (f"The other {rows - dev_rows} rows are sealed: they come as data/{sealed} once {PLAN} "
+           "exists." if dev_rows < rows else
+           "No row is sealed in this study: you hold them all, and every claim is on the part "
+           "`development`.")
+        + f"\n\nThe brief:\n{brief}{told}"
     )
 
 
@@ -612,12 +645,17 @@ def kind(start: str) -> str:
     return "natural agent" if start == "natural" else "plain agent"
 
 
+def handed_in(work: Path) -> bool:
+    return all((work / HANDED / name).is_file() for name in HANDED_FILES)
+
+
 def system_message(start: str = "design") -> str:
     if start == "bare":
         return BARE
     if start == "natural":
-        return NATURAL.read_text(encoding="utf-8")
-    more = "\n" + FROM_FILE.read_text(encoding="utf-8") if start == "file" else ""
+        return NATURAL.read_text(encoding="utf-8") + HANDIN.read_text(encoding="utf-8")
+    more = ("\n" + FROM_FILE.read_text(encoding="utf-8") + HANDIN.read_text(encoding="utf-8")
+            if start == "file" else "")  # fmt: skip
     return (PROMPT.read_text(encoding="utf-8") + more
             + "\n## The schema of claims.json\n\n```json\n"
             + SCHEMA.read_text(encoding="utf-8") + "```\n")  # fmt: skip
@@ -643,9 +681,11 @@ async def play(code: str, model: Any, sandbox: Any, caps: Caps, *, paired: str |
     keyed = drive.read_json(key)
     spec = keyed["spec"]
     standard = plant.KEYS / code / "input.json"
-    development, sealed, positions = split_rows(data, held["file"], spec)
     bare = start == "bare"
     natural = start in ("natural", "bare")
+    if paired and not natural:
+        spec = {**spec, seal.FIELD: _paired_rows(paired, data)}
+    development, sealed, positions = split_rows(data, held["file"], spec)
     if natural:  # nobody keeps rows aside for it: it holds the whole file, as the person does
         development, sealed, positions = data, b"", positions[:0]
     run_id = f"{datetime.now(UTC):%m%d-%H%M%S}-{secrets.token_hex(2)}"
@@ -668,7 +708,19 @@ async def play(code: str, model: Any, sandbox: Any, caps: Caps, *, paired: str |
          _natural_message(desk, held) if natural else
          _first_message(desk, held, dev_rows, rows, sealed_name, told)},
     ]  # fmt: skip
-    agent.keeps_rows = not natural
+    agent.keeps_rows = len(positions) > 0
+    if start == "file" and len(positions):  # its hand-in names each row by its place in the file
+        if positions[0] == dev_rows:  # the last rows
+            agent.sealed_told = f" (rows {dev_rows + 1} to {rows} of the person's file)"
+        else:
+            agent.places = _places(positions)
+            (work / "data" / PLACES).write_bytes(
+                _places(np.setdiff1d(np.arange(rows), positions)))  # fmt: skip
+            agent.sealed_told = f" (their rows in the person's file: data/sealed_{PLACES})"
+            messages[1]["content"] += (
+                f"\n\nThe rows of data/{held['file']} are not all the first ones of the person's "
+                f"file: data/{PLACES} gives the number of each, in the same order."
+            )
     if bare:
         agent.tools = []
     logos = logos_model(drive.RUNS / paired) if paired else LOGOS_MODEL
@@ -685,6 +737,8 @@ async def play(code: str, model: Any, sandbox: Any, caps: Caps, *, paired: str |
                    "sha256": sha(BARE if bare else (NATURAL if natural else PROMPT).read_bytes()),
                    "schema_sha256": sha(SCHEMA.read_bytes()),
                    "from_file_sha256": sha(FROM_FILE.read_bytes()) if start == "file" else None,
+                   "handin_sha256": sha(HANDIN.read_bytes()) if start in ("natural", "file")
+                   else None,
                    "system_message_sha256": sha(prompt)},
         "prompt_sha256": [sha(BARE if bare else (NATURAL if natural else PROMPT).read_bytes())],
         "inputs": {
@@ -738,7 +792,10 @@ async def play(code: str, model: Any, sandbox: Any, caps: Caps, *, paired: str |
             for one in asked:
                 text = await agent.tool(one)
                 messages.append(model_api.tool_item(model.api, one["call_id"], text))
-            if not natural and (work / CLAIMS).is_file() and (work / REPORT).is_file():
+            # the study is whole with its claims and report; from the file it also has a hand-in,
+            # waited for only while the agent goes on working
+            whole = (work / CLAIMS).is_file() and (work / REPORT).is_file()
+            if not natural and whole and (start != "file" or not asked or handed_in(work)):
                 ended = "finished"
                 break
             if not asked and natural and (reply := model_api.said(added)):
@@ -809,7 +866,7 @@ def save(agent: Agent, meta: Json, paired: str | None, positions: np.ndarray) ->
         **meta, "seal": opened or None, "measured": measured,
         "api_check": agent.api_check or None,
         "package": {"claims": (work / CLAIMS).is_file(), "report": (work / REPORT).is_file(),
-                    "cleaning": (work / CLEANING).is_file(),
+                    "cleaning": (work / CLEANING).is_file(), "handin": handed_in(work),
                     "code_files": len(list(code.glob("*.py"))) if code.is_dir() else 0},
         "package_mb": usage.size_mb([work / n for n in (PLAN, CLAIMS, REPORT, CLEANING, "code")]),
         "usd": measured["usd"], "usd_if_cached_is_cheaper": measured["usd_if_cached_is_cheaper"],

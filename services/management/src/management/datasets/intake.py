@@ -15,6 +15,7 @@ A zip file gets no Intake: the Platform does not read its data.
 
 import asyncio
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import PurePosixPath
@@ -23,9 +24,9 @@ from uuid import UUID, uuid4
 
 import pandas as pd
 from logos_data.masks import MISSING_TOKENS
-from logos_data.params import SUITE_VERSION
+from logos_data.params import SUITE_VERSION, Params
 from logos_dataset.facts import FACTS
-from logos_dataset.intake import Intake, build_intake
+from logos_dataset.intake import READ_AS, Intake, build_intake
 from logos_dataset.layers import environment, sheet_names
 from logos_dataset.rebuild import identity_sha256, recipe_sha256
 from sqlalchemy import select
@@ -92,27 +93,51 @@ def _details(intake: Intake, raw_sha256: str) -> dict[str, Any]:
             for name in intake.types
             if any(e["column"] == name for e in lost)
         },
+        # the texts lost on enough rows to be named, with their rows
+        "unreadable_texts": {
+            name: named
+            for name in intake.types
+            if (
+                named := {
+                    t: n
+                    for t, n in Counter(
+                        e["text"].strip() for e in lost if e["column"] == name
+                    ).items()
+                    if n >= Params().min_cell
+                }
+            )
+        },
         # numbers written another way: read as numbers, their text kept in the ledger
         "rewritten_cells": len(intake.exceptions) - len(empty),
+        "decimal_comma_columns": [
+            name
+            for name in intake.types
+            if any(
+                e["column"] == name and e.get("value_kept") and "," in e["text"]
+                for e in intake.exceptions
+            )
+        ],
         "missing_word_cells": len(empty) - len(lost),
         "coded_missing": intake.coded_missing,
-        # how it read decimal commas: it is built again the same way
-        "decimal_comma": True,
-        # it read them in a column of whole numbers too ("11", "48,5")
-        "int_decimal_comma": True,
+        # how it read the file: it is built again the same way
+        **dict.fromkeys(READ_AS, True),
     }
 
 
-def decimal_comma_of(intake: DatasetVersion) -> bool:
-    """Whether an Intake read decimal commas as numbers; one recorded before it said so kept
-    them as text."""
-    return bool((getattr(intake, "source_details", None) or {}).get("decimal_comma", False))
+def unreadable_of(intake: DatasetVersion) -> dict[str, Any] | None:
+    """The cells of each column the Intake could not take as values, with the texts it names."""
+    details = intake.source_details or {}
+    texts = details.get("unreadable_texts") or {}
+    cells = details.get("unreadable_by_column") or {}
+    return {
+        c: {"cells": n, "texts": texts[c]} if c in texts else n for c, n in cells.items()
+    } or None
 
 
-def int_decimal_comma_of(intake: DatasetVersion) -> bool:
-    """Whether an Intake read decimal commas in a column of whole numbers; one recorded before it
-    said so kept them as text there."""
-    return bool((getattr(intake, "source_details", None) or {}).get("int_decimal_comma", False))
+def read_as(intake: DatasetVersion | None) -> dict[str, bool]:
+    """How an Intake read its file (``ReadAs``), as it recorded."""
+    details = getattr(intake, "source_details", None) or {}
+    return {k: bool(details.get(k, False)) for k in READ_AS}
 
 
 #: The Platform takes only CSV files whose first row names the columns (``inspect_csv``): every
@@ -152,6 +177,7 @@ def _build_all(data: bytes, file_name: str, raw_sha256: str) -> list[IntakeResul
             logger.info("a sheet with no intake: %s", type(error).__name__)
             continue
         if result.row_count:
+            result.details.update(sheet=sheet, sheets=sheets)
             built.append(result)
     return built
 
@@ -259,11 +285,9 @@ async def load_intake(store: FileStore, original: DatasetVersion, intake: Datase
     data = await raw_bytes(store, original.storage_key)
     # An Intake recorded before decimal commas were read as numbers kept them as text; one
     # recorded before they were read in a column of whole numbers kept them as text there.
-    recorded = decimal_comma_of(intake)
-    whole = int_decimal_comma_of(intake)
-    for decimal_comma, int_decimal_comma in (
-        (recorded, whole), (not recorded, whole), (recorded, not whole)
-    ):  # fmt: skip
+    recorded = read_as(intake)
+    for other in (None, "decimal_comma", "int_decimal_comma"):
+        read = {k: v != (k == other) for k, v in recorded.items()}
         try:
             built = await run_heavy(
                 len(data),
@@ -271,8 +295,7 @@ async def load_intake(store: FileStore, original: DatasetVersion, intake: Datase
                     build_intake,
                     header=HEADER,
                     sheet=intake.sheet or None,
-                    decimal_comma=decimal_comma,
-                    int_decimal_comma=int_decimal_comma,
+                    **read,
                 ),
                 data,
                 _file_name(original.storage_key),

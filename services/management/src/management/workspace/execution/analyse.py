@@ -33,17 +33,21 @@ in the record; the package never holds it."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
 import re
+from inspect import getsource
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
+from logos_data.cells import ids, is_class, main_unit, together, unit_codes, unit_columns
 from logos_design import check
 from logos_design.runfn import NO_PREPROCESSING
+from logos_design.standard import alpha_of
 from logos_execution.forks import variants
 from logos_execution.independent import compare, platform_numbers, reported_numbers
 from logos_execution.plan import run_plan
@@ -62,9 +66,6 @@ logger = logging.getLogger("management.workspace.execution")
 
 MAX_ITEMS = 50
 MAX_TABLES, MAX_ROWS, MAX_COLUMNS, CELL_CHARS = 8, 100, 12, 80
-#: the looks at the sealed rows no plan asked for, per design: they stay few, so that what is
-#: found there can still be told from what chance gives to someone who keeps looking
-SEALED_LOOKS = 5
 OUTPUT_CHARS = 6000
 NO_RESULT = "the code saved no result: it only looked"
 NO_SANDBOX = "no sandbox is available: start Docker with the data stage's image"
@@ -72,7 +73,10 @@ NO_SANDBOX = "no sandbox is available: start Docker with the data stage's image"
 #: the start of a line the prelude writes to stderr each time the code reads the runs' results
 RESULTS_READ = "logos:results_read "
 
-PRELUDE = """
+PRELUDE = (
+    "\n"
+    + "\n\n".join(map(getsource, (is_class, together, ids, unit_columns, unit_codes, main_unit)))
+    + """
 import io
 import json
 import os
@@ -129,7 +133,8 @@ y = None
 if plan.get("outcome"):
     raw = table[plan["outcome"]]
     if plan.get("kind") == "binary":
-        y = (raw.astype(str) == str(plan["positive_class"])).astype(float).where(raw.notna())
+        y = pd.Series(is_class(raw, plan["positive_class"]).astype(float), raw.index)
+        y = y.where(raw.notna())
     else:
         y = pd.to_numeric(raw, errors="coerce")
 
@@ -196,18 +201,18 @@ def folds(config):
                          "y": truth, "p": got["value"].to_numpy()}, index=at)
 
 
-units = (
-    pd.Series(pd.factorize(pd.MultiIndex.from_frame(table[plan["group_by"]].astype(str)))[0],
-              index=table.index)
-    if plan.get("group_by") and set(plan["group_by"]) <= set(table.columns)
-    else pd.Series(np.arange(len(table)), index=table.index)
-)
+units = pd.Series(np.arange(len(table)), index=table.index)
+if plan.get("group_by") and set(plan["group_by"]) <= set(table.columns):
+    _named = unit_columns(table, plan["group_by"], plan.get("group_together"))
+    _codes = unit_codes(_named, list(_named))
+    units = pd.Series(_codes[main_unit(_codes)], index=table.index)
 
 
 _intervals = []
 
 
-def interval(statistic, rows=None, draws=1000, level=0.95):
+def interval(statistic, rows=None, draws=1000, level=None):
+    level = 1 - plan["alpha"] if level is None else level
     rows = table if rows is None else rows
     positions = list(pd.Series(np.arange(len(rows))).groupby(units.loc[rows.index].to_numpy())
                      .indices.values())
@@ -222,7 +227,8 @@ def interval(statistic, rows=None, draws=1000, level=0.95):
     drawn = np.array([d for d in drawn if np.isfinite(d)])
     if len(positions) < 2 or len(drawn) < draws / 2:
         raise ValueError("too few units, or the statistic failed on most draws: no interval")
-    _intervals.append({"draws": len(drawn), "units": len(positions), "rows": len(rows)})
+    _intervals.append({"draws": len(drawn), "units": len(positions), "rows": len(rows),
+                       "level": level})
     return tuple(float(q) for q in np.quantile(drawn, [(1 - level) / 2, (1 + level) / 2]))
 
 
@@ -270,6 +276,7 @@ finally:
                and runfn.build is _kept[2] and _stderr_file() == _kept[3])
     _kept[0]({"prelude": "finished", "intact": bool(_intact)})
 """.replace("RESULTS_READ", repr(RESULTS_READ))
+)
 TIMEOUT_SECONDS = 600
 #: the exit code of a process the kernel killed (128 + SIGKILL)
 KILLED = 137
@@ -278,7 +285,9 @@ KILLED = 137
 def _printed(stdout: str, stderr: str, scope: str, columns: list[str], min_cell: int) -> Any:
     """What the code printed, as far as the model may see it."""
     if scope == OPEN:
-        return (stdout + stderr)[-OUTPUT_CHARS:]
+        said = stdout + stderr
+        cut = len(said) - OUTPUT_CHARS
+        return said if cut <= 0 else f"[the first {cut} characters are cut]\n{said[cut:]}"
     lines = stdout.strip().splitlines()
     try:
         payload = json.loads(lines[-1]) if lines else None
@@ -344,7 +353,7 @@ def _checked(
         raise ValueError("result.json must hold {'items': [...], 'notes': '...'}")
     items = raw["items"]
     tables = _tables(raw.get("tables") or [], min_cell, words)
-    said = str(raw.get("notes") or "")[:2000]
+    said = str(raw.get("notes") or "")
     notes = said if said in code else ""
     if said and not (items or tables or notes):
         raise ValueError(
@@ -391,14 +400,15 @@ def _checked(
 
 def _drawn(raw: Any) -> list[str]:
     """What each call of ``interval()`` drew, in words: a reader of the code sees only its name."""
-    keys = ("draws", "units", "rows")
+    keys = ("draws", "units", "rows", "level")
     if not isinstance(raw, list):
         return []
     calls = [tuple(x.get(k) for k in keys) for x in raw if isinstance(x, dict)]
     return [
-        f"interval(): {draws} bootstrap draws of {units} whole units, over {rows} rows"
-        for draws, units, rows in dict.fromkeys(calls)
-        if all(type(v) is int for v in (draws, units, rows))
+        f"interval(): {draws} bootstrap draws of {units} whole units, over {rows} rows, "
+        f"for a {level:.4g} interval"
+        for draws, units, rows, level in dict.fromkeys(calls)
+        if all(type(v) is int for v in (draws, units, rows)) and type(level) is float
     ][:MAX_ITEMS]
 
 
@@ -412,31 +422,18 @@ async def _run_once(
     """What the code wrote to result.json, or in words why there is none; what it printed; what
     of the runs' results it read (the prelude's marks, taken out of what it printed); and the
     code's exit code (None: it did not run)."""
-    from agents.sandbox import Manifest
-    from agents.sandbox.entries import File
-
-    from management.workspace.sandbox import client_and_options
+    from management.workspace.sandbox import client_and_options, opened
 
     found = client_and_options(app_state)
     if found is None:
         return NO_SANDBOX, None, [], None
-    client, options = found
-    session = await client.create(
-        manifest=Manifest(entries={k: File(content=v) for k, v in files.items()}), options=options
-    )
-    try:
-        async with session:
-            done = await session.exec("python3 prelude.py", timeout=TIMEOUT_SECONDS)
-            stderr, read = marks(done.stderr.decode("utf-8", "replace"))
-            printed = _printed(
-                done.stdout.decode("utf-8", "replace"), stderr, scope, columns or [], min_cell,
-            )  # fmt: skip
-            return (await _outcome(session, done, stderr)), printed, read, done.exit_code
-    finally:
-        try:
-            await client.delete(session)
-        except Exception:  # noqa: BLE001 - a session left behind is the backend's to clean
-            pass
+    async with opened(found, files) as session:
+        done = await session.exec("python3 prelude.py", timeout=TIMEOUT_SECONDS)
+        stderr, read = marks(done.stderr.decode("utf-8", "replace"))
+        printed = _printed(
+            done.stdout.decode("utf-8", "replace"), stderr, scope, columns or [], min_cell,
+        )  # fmt: skip
+        return (await _outcome(session, done, stderr)), printed, read, done.exit_code
 
 
 def _is_read(mark: Any) -> bool:
@@ -527,10 +524,10 @@ async def _outcome(session, done, stderr: str) -> Any:
         return NO_RESULT
 
 
-def sealed_looks_left(state: service.State, design: str) -> int:
-    """How many more times the sealed rows may be looked at beside the plan: a look is an
-    analysis that showed something, saved or printed, also when its code then stopped. The first
-    one of each locked fork is the plan's own."""
+def sealed_looks(state: service.State, design: str) -> int:
+    """How many times the sealed rows were looked at beside the plan: a look is an analysis that
+    showed something, saved or printed, also when its code then stopped. The first one of each
+    locked fork is the plan's own."""
     shown = [
         a
         for a in state.analyses
@@ -539,7 +536,7 @@ def sealed_looks_left(state: service.State, design: str) -> int:
         and (a.get("result") or a.get("output") or a.get("failure") == NO_RESULT)
     ]
     planned = {a["fork"] for a in shown if a.get("fork")}
-    return max(0, SEALED_LOOKS - (len(shown) - len(planned)))
+    return len(shown) - len(planned)
 
 
 def reads_the_runs(code: str) -> bool:
@@ -599,7 +596,8 @@ def independent_check(analysis: dict[str, Any], frozen: dict[str, Any] | None) -
         if c.get("model") in NO_PREPROCESSING
     }  # fmt: skip
     folds = (frozen.get("shown") or {}).get("folds") or {}
-    found = compare(reported, platform_numbers(frozen["result"], folds, skip))
+    alpha = alpha_of(frozen.get("plan") or {})
+    found = compare(reported, platform_numbers(frozen["result"], folds, skip, alpha))
     return {**base, **found, "status": "found" if found["found"] else "not_found",
             "unmarked": bool(found["found"] and not marked)}  # fmt: skip
 
@@ -677,54 +675,41 @@ async def analyse(
     fork: str | None,
     user_id: UUID,
     actor_label: str,
-    answers: str | None = None,
 ) -> dict[str, Any]:
     """Run the assistant's code on the rows the family may read, twice, and record it."""
     async with study_reads(app_state, workspace.id) as db:
         state = await service.state_of(db, workspace)
     f = state.family
     if f is None:
-        raise APIError(409, "NO_FAMILY", "Accept a link from Experimental Design first")
+        raise APIError(409, "NO_FAMILY", "The researcher accepts a link from Design first")
     if design not in f.protocols:
-        raise APIError(404, "NOT_FOUND", f"No design {design} in the family")
-    if part not in ("development", "sealed"):
-        raise APIError(422, "BAD_PART", "part is development or sealed")
+        held = ", ".join(f.protocols)
+        raise APIError(404, "NOT_FOUND", f"No design {design} in the family: one of {held}")
     if part == "sealed" and (state.seal is None or design not in f.confirms):
         raise APIError(
             409, "SEAL_CLOSED",
             "The sealed rows are read only once the researcher opened them, and only for a "
-            "design that confirms there",
+            "design that confirms there: use part development",
         )  # fmt: skip
     if part == "sealed" and state.reading is None:
         raise APIError(
             409, "NOT_READ",
             "The sealed rows are analysed only after the family is read by its locked rules: a "
-            "look before that could steer how the result is told",
-        )  # fmt: skip
-    if part == "sealed" and not fork and not sealed_looks_left(state, design):
-        raise APIError(
-            409, "SEALED_LOOKS_SPENT",
-            f"The sealed rows of {design} were looked at {SEALED_LOOKS} times beside the plan: "
-            "go on with the development rows",
-        )  # fmt: skip
-    if answers and answers not in state.points():
-        named = ", ".join(state.points()) or "none yet"
-        raise APIError(
-            404, "NOT_FOUND",
-            f"No point {answers} in a review of this work: name one point, of {named}",
+            "look before that could steer how the result is told. Use part development until then",
         )  # fmt: skip
     protocol = f.protocols[design]
     member = f.member(design)
-    if fork and fork not in {x.id for x in protocol.forks if x.kept}:
-        raise APIError(404, "NOT_FOUND", f"{design} locked no fork {fork}")
-    variant = next((v for v in variants(protocol) if v.id == fork), None)
-    if variant is not None and variant.kind in ("same", "none"):
-        raise APIError(409, "FORK_IS_THE_MAIN", f"{fork} is not run: {variant.why}")
-    if variant is not None and variant.kind != "agent":
-        raise APIError(
-            409, "FORK_IS_CODES", f"the platform carries out {fork} itself: read its result with "
-            "execution_overview (forks) once it ran, or leave fork empty to explore beside it"
-        )  # fmt: skip
+    if fork and fork not in (kept := [x.id for x in protocol.forks if x.kept]):
+        there = f"one of {', '.join(kept)}, or none" if kept else "leave it out"
+        raise APIError(404, "NOT_FOUND", f"{design} locked no fork {fork}: {there}")
+    told = {}
+    planned = next((v for v in variants(protocol) if v.id == fork), None)
+    if planned is not None and planned.kind != "agent":
+        # one the platform settles itself keeps the platform's result
+        read = "read its result with execution_read (part overview, name forks)"
+        why = planned.why if planned.kind in ("same", "none") else read
+        told = {"next": f"Kept as an exploration beside {fork}, which the platform settles: {why}"}
+        fork = None
     precheck = reads_the_runs(code)
     if precheck:
         # the out-of-fold predictions of the runs are their result: reading them is seeing it
@@ -739,10 +724,14 @@ async def analyse(
     plan = run_plan(protocol, part, train_rows=train_rows)  # type: ignore[arg-type]
     # the run's predictions and the check against it are held by the run's own table; the
     # assistant looks at these rows with every column the plan could have read beside it
+    hidden = await service.concealed(
+        app_state, protocol, UUID(member["data_workspace_id"]), Actor("user", user_id, "execution")
+    )
+    leaking = protocol.data.leaking()
     beside = [
         c.name
         for c in protocol.data.columns
-        if not (c.forbidden or c.measured_after_outcome) and c.name in whole.columns
+        if c.name not in leaking and c.name in whole.columns and c.name not in hidden
     ]
     seen, _, wide = await run_in_threadpool(
         service._table, protocol, part, whole, development, beside
@@ -762,14 +751,16 @@ async def analyse(
     async with study_reads(app_state, UUID(member["data_workspace_id"])) as db:
         source = await db.get(Workspace, UUID(member["data_workspace_id"]))
         scope = STRICT if source is None else await scope_of(db, source)
+        if hidden.intersection(wide["columns"]):  # the plan itself reads one: aggregates only
+            scope = STRICT
         min_cell = await min_cell_of(app_state, db, UUID(member["data_workspace_id"]))
     columns = [str(c) for c in read.get("columns") or []]
-    first, printed, marked, exit_code = await _run_once(app_state, files, min_cell, scope, columns)
-    runs_marked = [marked]
-    second = None
-    if isinstance(first, dict):
-        second, _, again, _ = await _run_once(app_state, files, min_cell)
-        runs_marked.append(again)
+    # twice, side by side, each in a sandbox of its own: the two must give the same numbers
+    (first, printed, marked, exit_code), (second, _, again, _) = await asyncio.gather(
+        _run_once(app_state, files, min_cell, scope, columns),
+        _run_once(app_state, files, min_cell),
+    )
+    runs_marked = [marked, again]
     read_runs = []
     for one in runs_marked:
         read_runs += [x for x in one if _is_read(x) and x not in read_runs]
@@ -824,12 +815,11 @@ async def analyse(
         "member": member["member"],
         "part": part,
         "fork": fork,
-        "answers": answers or None,
-        "purpose": purpose.strip()[:600],
+        "purpose": purpose.strip(),
         "code": code,
         "code_sha256": check.sha256(code),
         "table_sha256": check.sha256(seen),
-        "plan_sha256": check.sha256(json.dumps(plan, sort_keys=True)),
+        "plan_sha256": service.plan_sha256(plan),
         "data": read,
         "result": result,
         "failure": failure,
@@ -861,4 +851,4 @@ async def analyse(
             await check_pending(app_state, workspace.id, design, part)
         except Exception:  # noqa: BLE001 - left pending: the reading and the package check again
             logger.warning("execution check after analysis %s failed", row.seq, exc_info=True)
-    return {**body, "seq": row.seq}
+    return {**body, **told, "seq": row.seq}

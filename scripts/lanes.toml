@@ -31,8 +31,6 @@ ignore = [
     ".gitignore",
     "**/.gitignore",
     "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
-    "services/explorer/**",  # outside the uv workspace; its smoke script is its check
-    "services/papers/**",    # standalone uv project; task test:papers runs its checks
     "services/management/contract/openapi/**",  # exported from the code; no test reads it
     "plans/**",            # local, gitignored working notes
     "**/.test_durations",  # stored test times that pytest-split reads to balance CI shards
@@ -45,9 +43,11 @@ ignore = [
 "eval/*.jsonl" = ["logos-eval:tests"]
 "eval/batches/**" = ["logos-eval:tests"]
 "eval/data_bench/**" = ["logos-eval:tests"]
+"eval/persons/**" = ["logos-eval:tests"]
 "eval/plain_agent/**" = ["logos-eval:tests"]
 "eval/question_bench/**" = ["logos-eval:tests"]
 "eval/tables/**" = ["logos-eval:tests"]
+"services/papers/fixtures/**" = ["logos-papers:.", "management:tests/unit/projects"]
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are
@@ -74,6 +74,7 @@ dir = "packages/contract"
 
 [projects.logos-eval]
 dir = "eval"
+own_changes_only = true      # the benchmark is not the product: a product change does not wait for it
 
 [projects.logos-data]
 dir = "packages/data"
@@ -84,11 +85,27 @@ dir = "packages/question"
 [projects.logos-design]
 dir = "packages/design"
 
-[projects.logos-analysis]
-dir = "packages/analysis"
+[projects.logos-paper]
+dir = "packages/paper"
 
 [projects.logos-agent]
 dir = "packages/agent"
+
+# Two services outside the uv workspace, each run in the environment of its own lock. Nothing else
+# imports them, their tests sit beside the code, and any change in one runs all of them.
+[projects.logos-papers]
+dir = "services/papers"
+src = "."
+tests = "."
+shared = ["**"]
+standalone = true
+
+[projects.logos-explorer]
+dir = "services/explorer"
+src = "."
+tests = "."
+shared = ["**"]
+standalone = true
 
 # The lane tool's own tests; they run in the workspace root environment (no package).
 [projects.tooling]

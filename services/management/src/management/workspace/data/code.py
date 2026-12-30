@@ -17,13 +17,11 @@ import json
 from pathlib import Path
 
 import pandas as pd
-from agents.sandbox import Manifest
-from agents.sandbox.entries import File
 from logos_dataset.steps import UNAVAILABLE, CodeRunner, StepRefused
 
-from management.workspace.sandbox import client_and_options, registry
+from management.workspace.notebook import CODE_SECONDS
+from management.workspace.sandbox import client_and_options, opened
 
-TIMEOUT_SECONDS = 300
 TABLE, CODE, PARTS, SCRIPT = "table.parquet", "step.py", "parts.json", "run_step.py"
 RUN = """\
 import json
@@ -63,38 +61,24 @@ def _error_name(stderr: bytes) -> str:
 
 
 async def _run(found, table: pd.DataFrame, code: str, parts: list[list[int]]) -> list[pd.DataFrame]:
-    client, options = found
-    entries = {
-        TABLE: File(content=_parquet(table)),
-        CODE: File(content=code.encode("utf-8")),
-        PARTS: File(content=json.dumps(parts).encode()),
-        SCRIPT: File(content=RUN.encode()),
+    files = {
+        TABLE: _parquet(table),
+        CODE: code.encode("utf-8"),
+        PARTS: json.dumps(parts).encode(),
+        SCRIPT: RUN.encode(),
     }
-    session = await client.create(manifest=Manifest(entries=entries), options=options)
-    held = registry()
-    container = getattr(getattr(session, "state", None), "container_id", None)
-    if container:
-        held.opened(str(container))
-    try:
-        async with session:
-            done = await session.exec(f"python3 {SCRIPT}", timeout=TIMEOUT_SECONDS)
-            if done.exit_code != 0:
-                raise StepRefused(
-                    "code_failed",
-                    f"the code failed: exit code {done.exit_code}, {_error_name(done.stderr)}",
-                )
-            outs = []
-            for i in range(1 + len(parts)):
-                data = await session.read(Path(f"out{i}.parquet"))
-                outs.append(pd.read_parquet(io.BytesIO(data.read())))
-            return outs
-    finally:
-        try:
-            await client.delete(session)
-            if container:
-                held.closed(str(container))
-        except Exception:  # noqa: BLE001 - left behind, the next start reaps it from the list
-            pass
+    async with opened(found, files) as session:
+        done = await session.exec(f"python3 {SCRIPT}", timeout=CODE_SECONDS)
+        if done.exit_code != 0:
+            raise StepRefused(
+                "code_failed",
+                f"the code failed: exit code {done.exit_code}, {_error_name(done.stderr)}",
+            )
+        outs = []
+        for i in range(1 + len(parts)):
+            data = await session.read(Path(f"out{i}.parquet"))
+            outs.append(pd.read_parquet(io.BytesIO(data.read())))
+        return outs
 
 
 def runner(app_state, loop: asyncio.AbstractEventLoop) -> CodeRunner:
@@ -108,6 +92,6 @@ def runner(app_state, loop: asyncio.AbstractEventLoop) -> CodeRunner:
                 UNAVAILABLE, "no sandbox: a step written as code runs only in the sandbox"
             )
         future = asyncio.run_coroutine_threadsafe(_run(found, table, code, parts), loop)
-        return future.result(TIMEOUT_SECONDS + 60)
+        return future.result(CODE_SECONDS + 60)
 
     return run

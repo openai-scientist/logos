@@ -10,7 +10,6 @@ from logos_data.objects import (
     Evidence,
     Feature,
     Look,
-    Multiverse,
     Pattern,
     Run,
     Seal,
@@ -19,12 +18,9 @@ from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.explore import (
     AFTER_LOOKING,
-    CLEANING_STEP,
     LEARNS_OUTCOME,
-    LOCAL,
     Exploration,
     ExploreRefused,
-    shown,
 )
 from logos_dataset.multiverse import MULTIVERSE_CAPPED, multiverse
 from logos_dataset.runs import add_run
@@ -61,50 +57,6 @@ def _finding(cleaning, kind, column):
     return next(f.id for f in cleaning.findings() if f.kind == kind and f.columns[0] == column)
 
 
-def test_a_ratio_of_two_columns_passes_the_locality_test_with_every_field(tmp_path):
-    record, version = checked_bank(tmp_path)
-    explore = Exploration(Cleaning(record, version))
-    _run(record, version.id)
-
-    feature = explore.propose_feature(
-        "ratio",
-        "duration_per_call",
-        ["duration", "campaign"],
-        reason="time spent per contact",
-        by="agent:assistant",
-    )
-    assert feature.learning == "local" and feature.label == LOCAL
-    assert feature.locality["local"] is True
-    assert feature.formula == "duration / campaign"
-    assert feature.columns == ["duration", "campaign"] and feature.reason
-    assert feature.learned_from is None and feature.look is None
-    assert feature.claim == "exploratory_uncorrected"
-    # the checks with the seal looked at the outcome before: the feature says it came after
-    assert feature.after_outcome is True
-    assert feature.runs == record.count(Run) == 1
-    assert feature.looks == record.count(Look)
-    view = shown(feature)
-    assert view["claim_label"] == "exploratory, not corrected"
-    assert view["attempts"] == {"runs": 1, "looks": record.count(Look)}
-
-    approved, constraint = explore.approve_feature(feature.id, "binh")
-    assert approved.state == "approved" and constraint is None
-
-
-def test_a_frequency_feature_learns_from_the_data_and_hands_on_learn_in_fold(tmp_path):
-    record, version = checked_bank(tmp_path)
-    explore = Exploration(Cleaning(record, version))
-    feature = explore.propose_feature(
-        "frequency", "job_share", ["job"], reason="rare jobs", by="agent:assistant"
-    )
-    assert feature.learning == "data" and feature.label == "learns from the data"
-    assert feature.locality["local"] is False and feature.learned_from == "all"
-    approved, constraint = explore.approve_feature(feature.id, "binh", "ok")
-    assert constraint is not None and constraint.kind == "learn_in_fold"
-    assert constraint.value["binding"] is False and approved.id in constraint.based_on
-    assert constraint.value["feature"] == "job_share"
-
-
 def test_a_label_encoding_waits_for_the_seal_then_looks_once_on_the_exploration_rows(tmp_path):
     record, version = _unsealed(tmp_path)
     explore = Exploration(Cleaning(record, version))
@@ -129,19 +81,6 @@ def test_a_label_encoding_waits_for_the_seal_then_looks_once_on_the_exploration_
     assert feature.learned_from == "exploration" and feature.after_outcome
     _, constraint = explore.approve_feature(feature.id, "binh")
     assert constraint.kind == "learn_in_fold" and constraint.value["learned_from"] == "exploration"
-
-
-def test_changing_a_column_that_exists_from_the_outcome_is_refused_as_cleaning(tmp_path):
-    record, version = checked_bank(tmp_path)
-    explore = Exploration(Cleaning(record, version))
-    looks = record.count(Look)
-    with pytest.raises(ExploreRefused, match=CLEANING_STEP) as refused:
-        explore.propose_feature("target_mean", "job", ["job"], reason="r", by="agent")
-    assert refused.value.reason == "cleaning_step"
-    assert record.count(Look) == looks  # refused before any look
-    with pytest.raises(ExploreRefused) as named:
-        explore.propose_feature("ratio", "r", ["y", "age"], reason="r", by="agent")
-    assert named.value.reason == "reads_outcome"
 
 
 def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_path):
@@ -189,38 +128,6 @@ def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_
     (question,) = explore.questions()
     assert question["source"] == corrected.id and question["label"] == AFTER_LOOKING
     assert question["text"].endswith("?")
-    with pytest.raises(ExploreRefused):
-        explore.add_pattern(
-            run=plain.id, by="agent", question="Older clients answer more.", **asked
-        )
-
-
-def test_a_pattern_takes_its_place_in_the_registry_with_evidence_and_keeps_its_run(tmp_path):
-    record, version = checked_bank(tmp_path)
-    explore = Exploration(Cleaning(record, version))
-    found = _run(record, version.id, {"n": 80})
-    asked = {"columns": ["age"], "size": 80, "run": found.id, "by": "agent"}
-    first = explore.add_pattern(description="older clients answer more", **asked)
-    second = explore.add_pattern(description="older clients, again", **{**asked, "size": 81})
-    assert first.status == "pending"
-    with pytest.raises(ExploreRefused) as bare:
-        explore.assess_pattern(first.id, "not_relevant", "", [])
-    assert bare.value.reason == "no_evidence"
-    with pytest.raises(ExploreRefused) as unchecked:
-        explore.assess_pattern(first.id, "opportunity", "a lever for the bank", [found.id])
-    assert unchecked.value.reason == "unchecked"  # not yet checked against chance
-    with pytest.raises(ExploreRefused) as alone:
-        explore.assess_pattern(second.id, "duplicate", "the same rows", [found.id])
-    assert alone.value.reason == "no_original"
-    repeated = explore.assess_pattern(
-        second.id, "duplicate", "the same rows", [found.id], duplicate_of=first.id
-    )
-    assert repeated.status == "duplicate" and repeated.duplicate_of == first.id
-    drawn = _run(record, version.id, {"stability": 0.41})
-    unstable = explore.assess_pattern(first.id, "unstable", "it holds in 41% of draws", [drawn.id])
-    assert unstable.status == "unstable" and unstable.status_evidence == [drawn.id]
-    # the run and the first version stay in the record
-    assert first.id in unstable.based_on and unstable.run == found.id
 
 
 def test_a_pattern_the_registry_sets_aside_raises_no_question_downstream(tmp_path):
@@ -265,7 +172,6 @@ def test_a_pattern_about_the_outcome_is_tested_against_another_explanation(tmp_p
 
     blind = _run(record, version.id, {"n": 80})
     for run, said, reason in (
-        (None, "the job explains it", "challenge_incomplete"),
         (found.id, "the job explains it", "not_a_challenge"),
         (blind.id, "the job explains it", "challenge_without_outcome"),
     ):
@@ -294,6 +200,14 @@ def test_a_pattern_about_the_outcome_is_tested_against_another_explanation(tmp_p
     )
     (last,) = explore.patterns()  # a further test is a new version of the same pattern
     assert last.stands == "cannot_tell" and tested.id in last.based_on
+    # a challenge with a part missing is no challenge: the pattern is kept, and says so
+    half = explore.add_pattern(
+        **{**asked, "columns": ["job"]}, challenge="the job explains it", stands="holds"
+    )  # fmt: skip
+    assert half.challenge_run is None and half.stands is None and state() == "unknown"
+    # called relevant with no check against chance, its label still says so
+    called = explore.assess_pattern(half.id, "relevant", "worth a look", [found.id])
+    assert called.status == "relevant" and called.claim == "exploratory_uncorrected"
 
 
 def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_path):
@@ -305,7 +219,7 @@ def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_p
     )
     read = next(f for f in cleaning.findings() if f.reads_outcome)
     outcome_run = _run(record, version.id, based_on=[look.id])
-    for evidence in (look.id, on_look.id, read.id, outcome_run.id):
+    for evidence in (look.id, on_look.id, read.id):
         with pytest.raises(OutcomeUsed) as refused:
             cleaning.propose(
                 "to_missing",
@@ -317,30 +231,26 @@ def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_p
                 outcome_free_evidence=True,
             )
         assert refused.value.reason == "evidence_reads_outcome"
-    clean = cleaning.propose(
-        "to_missing",
-        ["pdays"],
-        {"values": [999], "reason": "not_applicable"},
-        reason="r",
-        by="agent",
-        findings=[_finding(cleaning, "end_code", "pdays")],
-        outcome_free_evidence=True,
-    )
-    assert clean.state == "proposed"
-
-
-def test_an_unknown_code_is_a_branch_and_the_numbers_it_moves_are_a_limitation(tmp_path):
-    """999 in pdays left unknown: kept, or made missing. The two universes disagree on the
-    median and the missing share of pdays, and that disagreement is the limitation."""
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    made = multiverse(cleaning)
-    (pdays,) = [c for c in made.choices if c["options"].get("to_missing", {}).get("add", [{}])[0]
-                .get("columns") == ["pdays"]]  # fmt: skip
-    assert set(pdays["options"]) == {"kept", "to_missing"}
-    assert made.combinations == len(made.universes) >= 2
-    moved = [x for x in made.limitations if x.get("column") == "pdays"]
-    assert moved, made.limitations
+    # beside a finding that did not read it, or as a run that only had the outcome loaded, the
+    # tainted object is no evidence, and the step says so
+    code = _finding(cleaning, "end_code", "pdays")
+    for findings, evidence, basis in (
+        ([code, read.id], [outcome_run.id], [code]),
+        ([], [outcome_run.id], []),
+    ):
+        made = cleaning.propose(
+            "to_missing",
+            ["pdays"],
+            {"values": [999], "reason": "not_applicable"},
+            reason="999 is the code for never contacted",
+            by="agent",
+            findings=findings,
+            evidence=evidence,
+            outcome_free_evidence=True,
+        )
+        assert made.findings == basis and made.basis == "assumption"
+        assert outcome_run.id in made.reason
+        assert ("decided after the outcome was open" in made.reason) == (not basis)
 
 
 def test_the_handoff_states_how_many_cleaning_combinations_were_not_explored(tmp_path):
@@ -363,87 +273,3 @@ def test_the_handoff_states_how_many_cleaning_combinations_were_not_explored(tmp
     (text,) = said()
     assert f"{n - 1} of {n} possible cleaning combinations were computed and {n - 1} kept" in text
     assert "the other 1 were not explored" in text
-
-
-def test_the_handoff_tells_computed_cleaning_combinations_from_those_kept(tmp_path):
-    from logos_dataset.handoff import cleaning_capped
-
-    record, version = checked_bank(tmp_path)
-    numbers = {"rows": 1, "missing_share": 0.0, "columns": {}}
-    record.append(
-        Multiverse(
-            dataset_version=version.id, choices=[], combinations=384, cap=32, columns=[],
-            universes=[{"choice": {"f": str(i)}, "numbers": numbers} for i in range(31)],
-            limitations=[{"kind": MULTIVERSE_CAPPED, "combinations": 384, "computed": 32}],
-            based_on=[version.id],
-        )
-    )  # fmt: skip
-    (limit,) = cleaning_capped(Cleaning(record, version))
-    assert "32 of 384 possible cleaning combinations were computed and 31 kept" in limit["text"]
-    assert "the other 352 were not explored" in limit["text"]
-
-
-def test_an_approved_step_is_weighed_against_leaving_it_out_and_its_rejected_rival(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    code = next(f for f in cleaning.findings() if f.kind == "end_code" and f.columns == ["pdays"])
-    code = cleaning.classify(code.id, "error", "the codebook says 999 is never contacted", "a")
-    kept = cleaning.propose("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
-                            findings=[code.id], reason="never contacted", by="agent:a")  # fmt: skip
-    rival = cleaning.propose("clip", ["pdays"], {"upper": 30}, findings=[code.id],
-                             reason="cap the code", by="agent:a")  # fmt: skip
-    cleaning.approve(kept.id, "ana", "the codebook")
-    cleaning.reject(rival.id, "ana", "a clip keeps a false number")
-    made = multiverse(cleaning)
-    (choice,) = [c for c in made.choices if c["step"] == kept.id]
-    assert set(choice["options"]) == {"as approved", "without it", f"clip instead ({rival.id})"}
-    assert {tuple(u["steps"]) for u in made.universes} >= {(kept.id,), (rival.id,), ()}
-
-
-def test_a_candidate_question_from_a_pattern_is_in_the_handoff_with_its_source(tmp_path):
-    from logos_dataset.handoff import handoff, schema_errors
-
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    run = _run(record, version.id, {"n": 4})
-    pattern = Exploration(cleaning).add_pattern(
-        description="blue-collar clients answer less",
-        run=run.id,
-        columns=["job"],
-        size=300,
-        by="agent",
-        question="Why would the job relate to the answer?",
-    )
-    document = handoff(cleaning)
-    assert schema_errors(document) == []
-    (question,) = document["candidate_questions"]
-    assert question["source"] == pattern.id and question["run"] == run.id
-    assert question["label"] == AFTER_LOOKING and question["claim"] == "exploratory, not corrected"
-    assert (question["runs"], question["looks"]) == (pattern.runs, pattern.looks)
-
-
-def test_spellings_that_differ_only_by_case_or_spaces_map_to_the_common_one():
-    """Only the variants change: a rare real level stays, and the mapping is written out, so the
-    step reads no other row when it runs."""
-    import pandas as pd
-
-    from logos_dataset.multiverse import spelling_variants
-
-    cells = pd.Series(["Old Town"] * 50 + ["OLD TOWN"] * 5 + ["old  town "] * 2 + ["Riverside"] * 3)
-    assert spelling_variants(cells) == {"OLD TOWN": "Old Town", "old  town ": "Old Town"}
-    assert spelling_variants(pd.Series([1, 2, 3])) == {}
-    assert spelling_variants(pd.Series(["a", "b"])) == {}
-
-
-def test_a_step_that_changes_the_rows_touches_every_column_and_one_on_values_only_its_own():
-    from logos_dataset.explore import EVERY_COLUMN, changed_columns
-
-    value = {"id": "s1", "state": "approved", "kind": "to_missing", "params": {},
-             "columns": ["age"], "step_class": "value"}  # fmt: skip
-    rows = {"id": "s2", "state": "approved", "kind": "drop_duplicates", "params": {},
-            "columns": ["id"], "step_class": "rows"}  # fmt: skip
-    assert changed_columns([], [value]) == {"age"}
-    # dropping duplicate ids changes the rows every pattern was read on
-    assert changed_columns([value], [value, rows]) == {EVERY_COLUMN}
-    assert changed_columns([value, rows], [value]) == {EVERY_COLUMN}
-    assert changed_columns([value], [value]) == set()

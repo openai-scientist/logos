@@ -41,6 +41,7 @@ def explain(
         "target": target,
         "filters": filters,
         "per_query": report.per_query,
+        **({"held": report.held} if report.held else {}),
         "providers": {name: stats.to_dict() for name, stats in report.per_source.items()},
         "retrieved": retrieved,
         "canonical_reports": [paper.paper_id for paper in report.papers],

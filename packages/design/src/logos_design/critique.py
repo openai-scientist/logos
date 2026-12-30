@@ -4,23 +4,70 @@ how the researcher's answers to it and to the independent critic are kept.
 The checklist reads the Protocol against REFORMS modules 5 to 7, the items of a statistical analysis
 plan (Gamble et al. 2017) a tabular design needs, the leakage checklist read on the fitted pipeline
 in the dry run, and each deviation from the standard. Each item passes, needs a fix, or is a limit
-to accept with a reason. An item that breaks a level 1 rule blocks the submission and can only be
-fixed. The independent critic (another model, run once per version to submit) adds its own items;
-with no independent model the design carries the limit "not reviewed independently" and may still be
-submitted."""
+to accept with a reason. An item that breaks a level 1 rule blocks the submission as long as code
+finds it broken (``fails``): only a change of the plan clears it. The independent critic (another
+model) adds its own items; ``points`` reads every item in the shape all reviews share
+(``logos_data.review``). With no independent model the design carries the limit "not reviewed
+independently" and may still be submitted."""
 
 from __future__ import annotations
 
 import hashlib
 from typing import Any
 
+from logos_data.review import Point
+
 from logos_design.model import Critique, CritiqueItem, Protocol
-from logos_design.parts import SENSITIVITY, received
+from logos_design.parts import PREDICTIVE, SENSITIVITY, received
 from logos_design.problems import Problem
 
-NOT_INDEPENDENT = (
-    "Not reviewed independently: no model of another family was available for the critique."
-)
+#: the same whether no reviewer was set or the review failed: the record of the review says which
+NOT_INDEPENDENT = "Not reviewed independently"
+
+
+#: what clears a point that breaks one of the level 1 rules
+CLEAR_WHEN = "Fix it at its step."
+#: The level 1 rules a point may name: it blocks a submission only where code's own check failed.
+LEVEL_ONE = {
+    "time_order": "Data in time order is split by time.",
+    "units_whole": "A unit with several rows stays on one side of every split.",
+    "learning_in_folds": "Every step that learns from data runs inside the folds.",
+    "baseline": "A prediction or a comparison of models has a baseline.",
+    "rule_before_results": "The decision rule is fixed before any result.",
+    "no_leaking_columns": "No forbidden column or column measured after the outcome is used.",
+}
+#: What code checks of each level 1 rule: the dry run's leakage items that read it.
+CHECKED_BY = {
+    "time_order": ("L3.1",),
+    "units_whole": ("L3.2",),
+    "learning_in_folds": ("L1.1", "L1.2"),
+    "no_leaking_columns": ("L2",),
+}
+
+
+def fails(protocol: Protocol, rule: str) -> bool:
+    """Whether code's own check found ``rule`` broken in ``protocol``: a leakage item of the dry
+    run failed, the matrix lacks a baseline, or no decision rule is written. What is not checked
+    yet has not failed: the dry run checks it, and a failure there stops the plan by itself."""
+    if rule == "baseline":
+        # a comparison of groups is read against its own second group
+        return protocol.question_type in PREDICTIVE and not any(
+            c.role == "baseline" for c in protocol.matrix
+        )
+    if rule == "rule_before_results":
+        return not protocol.analysis.rule.text.strip()
+    found = protocol.dry_run.leakage if protocol.dry_run else []
+    return any(x.code in CHECKED_BY[rule] and x.status == "fail" for x in found)
+
+
+def code_saw(protocol: Protocol, rule: str) -> str:
+    """What code's own check found of ``rule``, said beside a point on it: the reader weighs the
+    reviewer's doubt against it."""
+    codes, dry = CHECKED_BY.get(rule, ()), protocol.dry_run
+    if codes and dry is None:
+        return "not run yet; the dry run does it"
+    return "; ".join(f"{x.code} {x.status.replace('_', ' ')}: {x.detail}"
+                     for x in (dry.leakage if dry else []) if x.code in codes)  # fmt: skip
 
 
 def _plain(value: Any) -> str:
@@ -44,8 +91,22 @@ def _item(
     )
 
 
-#: how a limit starts when its reviewer asked for a fix
-UNFIXED = "Asked to be fixed and left as it is:"
+#: how a limit starts when it is what the reviewer thinks
+REVIEWER = "The reviewer's opinion:"
+#: how the plan says what changed after its review without touching the main number
+CHANGED_AFTER = "Changed after the review:"
+#: the first words of a limit: what was asked of another Workspace and is still to come
+WAITING = "Asked for and not answered before the plan was submitted:"
+#: the first words of a limit: the plan reads a version Data replaced or withdrew, and why
+STAYS = "This plan stays on the data version it was made on."
+#: the first words of a limit: the question was handed on again since, and what changed in it
+NEWER = "A newer version of the question exists."
+#: the first words of a limit: the choices made for the question before
+OPEN_AGAIN = "Not confirmed since the question changed:"
+#: the first words of a limit: how many cells are blank was not counted
+UNCOUNTED = "Blank cells were not counted."
+#: the limits the page a plan is approved from shows; the first is how one locked before said it
+SHOWN = ("Known weakness:", REVIEWER, CHANGED_AFTER, WAITING, NEWER, OPEN_AGAIN, STAYS, UNCOUNTED)
 PROMISE = "code:promise"
 #: what a confirmation too imprecise for its size must say before it is locked
 SEALED_ONCE = (
@@ -55,14 +116,13 @@ SEALED_ONCE = (
 
 _LOST = {
     "outcome": "the question is about {asked}, the plan measures {plan}",
+    "contrast": "the question compares {asked}, the plan compares {plan}",
     "comparison": "the comparison with {asked} is not in the plan",
     "baseline": "the full model is not compared with the constant baseline",
     "size": "the size that matters was {asked}, the plan uses {plan}",
     "claim": "the question is {asked}, the plan is {plan}",
     "direction": "the hypothesis predicts {asked}, the plan reads {plan}",
     "rows": "the answer was to be read on {asked}, the plan is {plan}",
-    "answered_when": "the question is answered when {asked}, the plan says {plan}",
-    "population": "the question is about {asked}, the plan is about {plan}",
     "rival": "the explanation '{asked}' the question handed on is not in the plan",
     "confounder": "the question names {asked} as a confounder, the plan has it {plan}",
 }
@@ -93,20 +153,17 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
     for rival in p.rivals:
         if rival.testable:
             continue
-        # the design answers every rival the question named: it tells it apart, or says why not
         items.append(
             _item(
                 # named by what it says, so adding or dropping a rival moves no answer
                 f"rival:{rival.id or 'r' + text_hash(rival.statement)[:8]}",
                 "The approved question's rivals",
-                f"Not told apart by this plan: {rival.statement}. Test it (a column to adjust "
-                "for or restrict on, a control outcome, or the rival model in the matrix: "
-                "decision rival_checks), or say why not.",
-                "fix",
+                f"Not told apart by this plan: {rival.statement}.",
+                "limit",
                 auto=rival.why_not,
             )
         )
-    if qtype in ("predict", "compare_methods", "ablation", "forecast"):
+    if qtype in PREDICTIVE:
         baseline = next((c for c in p.matrix if c.role == "baseline"), None)
         items.append(
             _item(
@@ -193,26 +250,9 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
     else:
         items.append(_item("rule", "SAP 12, 27e", p.analysis.rule.said(), "pass"))
     precision = p.precision
-    if precision is not None and precision.enough is False:
-        items.append(
-            _item(
-                "precision",
-                "SAP 11; Lakens 2022",
-                precision.note + (f" {SEALED_ONCE}" if p.level == "confirmation" else ""),
-                "limit",
-                auto="Read before the plan is locked; the conclusion rule stays as written.",
-            )
-        )
-    elif (
-        precision is not None
-        and precision.half_width is None
-        and qtype
-        in (
-            "compare_groups",
-            "describe",
-        )
-    ):
-        items.append(_item("precision", "SAP 11", precision.note, "limit"))
+    if precision is not None and qtype in ("compare_groups", "describe"):
+        said = precision.note + (f" {SEALED_ONCE}" if p.level == "confirmation" else "")
+        items.append(_item("precision", "SAP 11; Lakens 2022", said, "limit"))
     else:
         items.append(
             _item(
@@ -236,13 +276,20 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
                 "pass" if p.analysis.sensitivity else "fix",
             )
         )
+    uncounted = p.missing is not None and p.missing.largest is None and qtype != "explore"
     items.append(
         _item(
             "missing",
             "SAP 28",
-            "Rows without the outcome are left out of the analysis; missing values of the "
-            "variables are imputed inside the folds; other ways run as sensitivity analyses.",
-            "pass",
+            (f"{UNCOUNTED} " if uncounted else "")
+            + (
+                "Rows without the outcome are left out of the analysis. "
+                + (p.missing.primary_text if p.missing is not None else "")
+                if p.question_type == "compare_groups"
+                else "Rows without the outcome are left out of the analysis; missing values of the "
+                "variables are imputed inside the folds; other ways run as sensitivity analyses."
+            ),
+            "limit" if uncounted else "pass",
         )
     )
     if p.question.external:
@@ -289,20 +336,27 @@ def resolve(items: list[CritiqueItem], answers: dict[str, dict[str, Any]]) -> li
             reason = answer.get("reason")
             if answer["resolution"] == "limit" and not (reason or "").strip():
                 reason = NO_REASON
-            item = item.model_copy(update={"resolution": answer["resolution"], "reason": reason})
+            given = {k: v for k, v in answer.items() if k in CritiqueItem.model_fields}
+            item = item.model_copy(update=given | {"reason": reason})
         out.append(item)
     return out
 
 
-def answer_problems(item: CritiqueItem, resolution: str, reason: str | None) -> list[Problem]:
+def by_code(item: CritiqueItem) -> bool:
+    """Whether code alone says if this item still breaks its rule: an older one names no rule."""
+    return item.source == "code" or bool(item.rule)
+
+
+def answer_problems(item: CritiqueItem, resolution: str) -> list[Problem]:
     """Whether this answer may be given to this item."""
-    if resolution == "limit" and item.blocking:
+    if item.blocking and resolution != "fixed":
+        clears = "it clears by itself" if by_code(item) else "answer `fixed`"
         return [
             Problem(
                 code="CRITIQUE_BLOCKING",
                 field=item.id,
-                message="This item breaks a level 1 rule: fix it; it cannot be accepted as a "
-                "limit.",
+                message=f"This item breaks a level 1 rule: change the plan, and {clears}; it "
+                "cannot be accepted as a limit.",
             )
         ]
     return []
@@ -319,26 +373,64 @@ def critique(
     ran: bool,
     plan_check: bool = True,
 ) -> Critique:
-    items = checklist(protocol, plan_check=plan_check) + list(critic_items or [])
+    items = checklist(protocol, plan_check=plan_check) + [
+        i.model_copy(update={"blocking": fails(protocol, i.rule)}) if i.rule else i
+        for i in critic_items or []
+    ]
     if ran and not independent:
         items.append(
             CritiqueItem(
                 id="code:independent",
                 source="code",
                 ref="CRITIC_NOT_INDEPENDENT",
-                text=NOT_INDEPENDENT,
+                text=f"{NOT_INDEPENDENT}.",
                 verdict="limit",
                 resolution="limit",
-                reason="No independent model: the Project Manager sees this warning.",
             )
         )
     return Critique(
+        by_point=True,
         plan_hash=plan_hash,
         items=resolve(items, answers),
         independent=independent,
         model=model,
         note="" if ran else "The independent critique has not run on this version yet.",
     )
+
+
+def points(critique: Critique) -> list[Point]:
+    """The items that did not pass. One that breaks a level 1 rule stops the plan while code finds
+    it broken: no answer settles it. A change of the question is settled by the researcher, who
+    accepts it. Any other is answered, and closed by the reviewer."""
+    out = []
+    for item in critique.items:
+        if item.verdict == "pass":
+            continue
+        rule = "meaning" if item.id == PROMISE else item.rule or "level_one"
+        answer, closed = item.resolution, item.closed
+        if answer == "answered":
+            answer = "disagree"
+        if not critique.by_point and item.source == "critic" and answer in ("fixed", "disagree"):
+            # one that blocked could be locked with a repair nobody had read: the limits say which
+            closed = None if item.blocking else True
+        if item.id == PROMISE and answer != "limit" or (item.blocking and by_code(item)):
+            answer = closed = None
+        out.append(Point(
+            id=item.id,
+            text=item.text,
+            where=item.where or item.ref,
+            harm=item.harm,
+            evidence=[item.ref],
+            important=item.verdict == "fix",
+            clear_when=CLEAR_WHEN,
+            rule=rule if item.blocking or item.id == PROMISE else None,
+            answer=answer,
+            reason=item.reason or "",
+            by=item.by or "the assistant",
+            closed=closed,
+            why=item.why,
+        ))  # fmt: skip
+    return out
 
 
 def critique_problems(critique: Critique | None, *, required: bool) -> list[Problem]:
@@ -351,39 +443,33 @@ def critique_problems(critique: Critique | None, *, required: bool) -> list[Prob
                 message="Run the critique on this version of the design.",
             )
         ]
-    problems = []
-    for item in critique.items:
-        if item.verdict == "pass":
-            continue
-        # a change of meaning is the researcher's to decide, so it waits for their answer
-        if item.id == PROMISE and item.resolution != "limit":
-            problems.append(
-                Problem(
-                    code="QUESTION_CHANGED",
-                    field=item.id,
-                    message=f"{item.text} Restore it in the plan, or the researcher accepts the "
-                    "change with a reason.",
-                )
-            )
-        if item.blocking and item.resolution != "fixed":
-            problems.append(
-                Problem(
-                    code="CRITIQUE_BLOCKING",
-                    field=item.id,
-                    message=f"Blocking ({item.ref}): {item.text} Fix it at its step.",
-                )
-            )
-    return problems
-
-
-def accepted_limits(critique: Critique | None) -> list[str]:
-    """What the plan carries as a limit. A note the reviewer asked to fix and nobody fixed says
-    so: a reader must not take a known flaw for a limit of the data."""
-    if critique is None:
-        return []
     return [
-        (f"{UNFIXED} " if item.verdict == "fix" else "")
-        + (f"{item.text} ({item.reason})" if item.reason else item.text)
-        for item in critique.items
-        if item.resolution == "limit" and item.id != "code:independent"
-    ] + ([NOT_INDEPENDENT] if any(i.id == "code:independent" for i in critique.items) else [])
+        Problem(
+            code="QUESTION_CHANGED",
+            field=PROMISE,
+            message=f"{point.text} Restore it in the plan, or the researcher accepts the change "
+            "with a reason.",
+        )
+        if point.id == PROMISE
+        else Problem(
+            code="CRITIQUE_BLOCKING",
+            field=str(point.id),
+            message=f"Blocking ({point.evidence[0]}): {point.text} {point.clear_when}",
+        )
+        for point in points(critique)
+        if point.stops
+    ]
+
+
+def accepted_limits(critique: Critique) -> list[str]:
+    """What the plan carries as a limit: what code found and nothing answers better, and each
+    point of its reviewer that ``travels``, with its answer. That one says whose it is: a
+    reader must not take it for a limit of the data."""
+    out = []
+    for p in points(critique):
+        if str(p.id).startswith("code:"):
+            if p.answer == "limit" or (p.answer is None and p.level == "minor"):
+                out.append(f"{p.text} ({p.reason})" if p.reason else p.text)
+        elif p.travels and p.level != "minor" and not p.stops:
+            out.append(f"{REVIEWER} {p.text} ({p.stands})")
+    return out

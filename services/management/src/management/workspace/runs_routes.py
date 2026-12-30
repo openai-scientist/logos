@@ -5,15 +5,11 @@ project; starting and finishing need a member who contributes."""
 from __future__ import annotations
 
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
-from hashlib import sha256
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from logos_dataset.handoff import PHASES
-from logos_dataset.rebuild import table_from_bytes
-from logos_dataset.seal import SealError, confirmation_mask, seed_of
 from logos_dataset.study import SealSpec
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -30,27 +26,27 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
 from management.projects.models import ProjectMembership
-from management.workspace import final_review, kinds, links, results, runs
+from management.workspace import closing, continuity, kinds, links, results, runs
 from management.workspace import intake as question_intake
 from management.workspace.access import workspace_in
-from management.workspace.data import lifecycle
-from management.workspace.data.lifecycle_routes import open_version
-from management.workspace.data.routes import submit_checks
-from management.workspace.data.tables import ParentUnreadable, collection_table, parent_table
-from management.workspace.execution import initiative
 from management.workspace.intake import QuestionIntake
+from management.workspace.kinds import Chosen
 from management.workspace.links_routes import NEXT_STAGE, hand_on
-from management.workspace.models import AgentSession, StudyRecord, Workspace
-from management.workspace.record import append_record, study_writes
+from management.workspace.models import AgentSession, Workspace
+from management.workspace.record import Actor, append_record, study_writes
 from management.workspace.run_scope import (
-    data_floor,
     ensure_runs_it,
     expected_data_floor,
-    guard_write,
+    finished_run,
     requested_run,
 )
-from management.workspace.session_scope import current_sessions
-from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
+from management.workspace.turns import (
+    ensure_turn_allowed,
+    free_session,
+    make_runtime,
+    set_running,
+    turns_of,
+)
 
 router = APIRouter(tags=["workspace runs"])
 
@@ -77,7 +73,7 @@ class RunSplit(BaseModel):
     column: str | None = Field(default=None, min_length=1)
 
     def spec(self) -> SealSpec:
-        return self.method, self.fraction, [self.column] if self.column else []
+        return self.method, self.fraction, [self.column] if self.column else [], False
 
 
 class RunStart(BaseModel):
@@ -111,7 +107,9 @@ class RunStart(BaseModel):
         default=None, description="Accepted Data to Question link to use for this Run."
     )
     handoff_link_id: str | None = Field(
-        default=None, description="Accepted Design to Execution link this Run carries out."
+        default=None,
+        description="Accepted link this Run works on: from Design to Execution, or from "
+        "Execution to Writing.",
     )
 
 
@@ -189,8 +187,10 @@ async def start_run(
         raise APIError(422, "INVALID_INTAKE", "Select a link or a new intake for a Question Run")
     if body.question_intake is not None and body.question_intake.mode == "dsw":
         raise APIError(422, "INVALID_INTAKE", "Select an accepted data link for this intake")
-    if body.handoff_link_id is not None and workspace.kind != "execution":
-        raise APIError(422, "INVALID_HANDOFF", "Only an Execution Run is started on a handoff")
+    if body.handoff_link_id and kinds.kind_of(workspace.kind).binds_run is None:
+        raise APIError(
+            422, "INVALID_HANDOFF", "Only an Execution or a Writing Run is started on a handoff"
+        )
     chosen = await _resolve(app_state, db, project_id, workspace, body)
     if body.until and not body.defer_checks:
         await ensure_turn_allowed(app_state, db, project_id)
@@ -217,10 +217,11 @@ async def start_run(
                 ).with_for_update()
             )
             dataset = await writes.get(Dataset, version.dataset_id) if version else None
+            named = chosen.described[0]
             if (version is None or dataset is None or dataset.project_id != project_id
-                    or version.layout != chosen.layout
-                    or version.package_sha256 != chosen.package_sha256
-                    or version.output_sha256 != chosen.output_sha256):
+                    or version.layout != named["layout"]
+                    or version.package_sha256 != named["package_sha256"]
+                    or version.output_sha256 != named["output_sha256"]):
                 raise APIError(
                     409, "DATASET_CHANGED", "The selected dataset version changed; preview again"
                 )
@@ -251,22 +252,14 @@ async def start_run(
         (workspace.id, made.start_seq) if workspace.kind == "data" and body.inputs else None
     )
     try:
-        if workspace.kind == "data":
-            revision, _, _ = await open_version(
-                app_state, db, principal, workspace, chosen.primary.dataset_version_id,
-                body.aim, body.outcome,
-            )  # fmt: skip
-            work["opened"] = True
-            if not body.defer_checks and not await _checked(db, workspace.id):
-                work["checks_job_id"] = await submit_checks(
-                    app_state, db, principal, workspace, revision.opened_from_version_id,
-                    outcome=body.outcome if body.split else None,
-                    split=body.split.spec() if body.split else None,
-                )
+        files = kinds.kind_of(workspace.kind).run_files
+        if files is not None and chosen.primary is not None:
+            work |= await files.begin(app_state, db, principal, workspace, chosen, body)
         if body.until and not body.defer_checks:
-            session = await _session_for(
-                db, app_state, workspace, principal, fresh=bool(body.inputs)
+            session = await free_session(
+                db, app_state, workspace.id, principal.user.id, alone=False
             )
+            await db.commit()
             runtime = await make_runtime(app_state, workspace, session, principal.user.id)
             session = await set_running(app_state, workspace.id, session.id, waiting=False)
             turns_of(app_state).start(
@@ -277,7 +270,7 @@ async def start_run(
         handed = any(i.get("object_kind") == "design.handed" for i in made.data["inputs"])
         if workspace.kind == "execution" and handed:
             # the Run goes on by itself: the development runs start
-            initiative.go_on(app_state, workspace.id, principal.user.id)
+            kinds.kind_of(workspace.kind).received(app_state, workspace.id, principal.user.id)
     except BaseException as error:
         if not isinstance(error, APIError) or error.code not in (
             "RUN_MISMATCH", "DATA_RUN_CHANGED"
@@ -319,121 +312,25 @@ async def preview_run(
     )
 
 
-@dataclass
-class Chosen:
-    primary: RunInput | None
-    described: list[dict[str, Any]]
-    report: dict[str, Any] | None
-    layout: str | None = None
-    package_sha256: str | None = None
-    output_sha256: str | None = None
-
-
 async def _resolve(
     app_state, db: AsyncSession, project_id: UUID, workspace: Workspace, body: RunStart
 ) -> Chosen:
     primary = _primary(workspace, body)
-    if primary is None:
-        return Chosen(None, [], None)
-    if body.aim is None:
-        raise APIError(422, "AIM_REQUIRED", "Say how the data will be used to open the Workspace")
-    entry = await runs.describe_version(db, primary.dataset_version_id, "primary")
-    if entry is None or not await _in_project(db, project_id, entry):
-        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-    version = await db.get(DatasetVersion, primary.dataset_version_id)
-    if version.layout != "package" and version.kind not in lifecycle.OPENABLE:
-        raise APIError(
-            409, "VERSION_NOT_OPENABLE", "Choose an intake, published version or collection"
-        )
-    if primary.package_sha256 is not None and (
-        version.layout != "package" or primary.package_sha256 != version.package_sha256
-    ):
-        raise APIError(409, "DATASET_CHANGED", "The collection changed; preview again")
-    if version.layout == "package":
-        table, report = await collection_table(db, app_state.file_store, version)
-    else:
-        try:
-            table = await parent_table(db, app_state.file_store, version)
-        except ParentUnreadable as error:
-            raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
-        report = {}
-    frame = table_from_bytes(table)
-    if body.split:
-        split = body.split
-        if body.aim != "predict_or_test" or body.defer_checks:
-            raise APIError(422, "INVALID_SPLIT", "Choose Predict & seal with initial checks.")
-        if not body.outcome or body.outcome not in frame.columns:
-            raise APIError(422, "INVALID_SPLIT", "Choose a target column from this dataset.")
-        column = split.column
-        if (split.method in ("by_group", "by_time")) != bool(column):
-            raise APIError(422, "INVALID_SPLIT", "Only group and time splits require a column.")
-        if column and (column == body.outcome or column not in frame.columns):
-            raise APIError(422, "INVALID_SPLIT", "Choose a dataset column other than the target.")
-        try:
-            confirmation_mask(
-                frame, split.method, split.fraction, seed_of(sha256(table).hexdigest()),
-                [column] if column else [],
-            )
-        except SealError as exc:
-            raise APIError(422, "INVALID_SPLIT", str(exc)) from exc
-    rows = len(frame)
-    report = {**report, "rows": rows, "layout": version.layout,
-              "package_sha256": version.package_sha256}
-    entry.update(layout=version.layout, package_sha256=version.package_sha256, rows=rows)
-    return Chosen(primary, [entry], report, version.layout,
-                  version.package_sha256, version.output_sha256)
+    files = kinds.kind_of(workspace.kind).run_files
+    if files is None:
+        return Chosen()
+    return await files.choose(app_state, db, project_id, workspace, body, primary)
 
 
 def _primary(workspace: Workspace, body: RunStart) -> RunInput | None:
-    if (body.inputs or body.aim or body.until or body.defer_checks or body.split) and workspace.kind != "data":
+    given = body.inputs or body.aim or body.until or body.defer_checks or body.split
+    if given and workspace.kind != "data":
         raise APIError(422, "NOT_A_DATA_WORKSPACE", "Data options belong to a Data Workspace")
     if body.until is not None and body.until not in PHASE_KEYS:
         raise APIError(422, "UNKNOWN_PHASE", f"A phase is one of: {', '.join(PHASE_KEYS)}")
     if workspace.kind == "data" and len(body.inputs) != 1:
         raise APIError(422, "ONE_PRIMARY", "Choose exactly one dataset version")
     return body.inputs[0] if body.inputs else None
-
-
-async def _in_project(db: AsyncSession, project_id: UUID, described: dict[str, Any]) -> bool:
-    dataset = await db.get(Dataset, UUID(described["dataset_id"]))
-    return dataset is not None and dataset.project_id == project_id
-
-
-async def _checked(db: AsyncSession, workspace_id: UUID) -> bool:
-    """Whether checks were queued for the current data line, including legacy lines."""
-    rows = await db.scalars(
-        select(StudyRecord.payload).where(
-            StudyRecord.workspace_id == workspace_id, StudyRecord.kind == "job.queued",
-            StudyRecord.seq > await data_floor(db, workspace_id),
-        )
-    )
-    return any((p or {}).get("job") == "checks" for p in rows)
-
-
-async def _session_for(
-    db: AsyncSession, app_state, workspace: Workspace, principal: Principal,
-    *, fresh: bool = False,
-) -> AgentSession:
-    """Reuse an idle current-line session unless this run explicitly starts fresh data."""
-    await guard_write(db, workspace.id)
-    query = select(AgentSession).where(
-        AgentSession.workspace_id == workspace.id, AgentSession.role == "assistant"
-    )
-    query = await current_sessions(db, workspace.id, query)
-    latest = await db.scalar(query.order_by(AgentSession.created_at.desc()).limit(1))
-    if not fresh and latest is not None and latest.status == "idle":
-        await db.commit()
-        return latest
-    row = AgentSession(
-        workspace_id=workspace.id,
-        role="assistant",
-        status="idle",
-        created_by=principal.user.id,
-        run_id=requested_run.get()[1] if requested_run.get() else None,
-    )
-    db.add(row)
-    await db.commit()
-    return row
 
 
 def _turn_text(run: runs.Run, body: RunStart) -> str:
@@ -466,7 +363,7 @@ async def _fail(app_state, workspace_id: UUID, run_id: str, session, principal, 
     async with study_writes(app_state, workspace_id) as writes:
         held = await writes.get(Workspace, workspace_id)
         await runs.finish_run(
-            writes, held, run_id, status="failed",
+            app_state, writes, held, run_id, status="failed",
             reason=f"{code}: {message}".strip(": ")[:2000], actor_user_id=principal.user.id,
         )  # fmt: skip
     await results.keep_later(app_state, held, run_id, principal.user.id, "failed")
@@ -489,16 +386,19 @@ async def resolve_goal(
             if workspace.kind != "data":
                 raise APIError(409, "RUN_MISMATCH", "Select a data run.")
             run = await runs.run_of(db, workspace_id, run_id)
-            await runs.ensure_finishable(db, workspace, run)
+            await runs.ensure_finishable(request.app.state, db, workspace, run)
             rows = await runs._records_between(db, workspace_id, run_id, run.start_seq, None)
             review = runs.goal_review(rows)
             if not review or review["seq"] != body.seq:
-                raise APIError(409, "GOAL_REVIEW_CHANGED", "The goal review has changed. Refresh this run.")
+                raise APIError(
+                    409, "GOAL_REVIEW_CHANGED", "The goal review has changed. Refresh this run."
+                )
             if body.action == "stop":
                 await runs.finish_run(
-                    db, workspace, run_id, status="stopped", actor_user_id=principal.user.id,
+                    request.app.state, db, workspace, run_id, status="stopped",
+                    actor_user_id=principal.user.id,
                     reason="The research goal does not match the selected dataset.",
-                )
+                )  # fmt: skip
             else:
                 goal = (body.purpose or "").strip()
                 if not goal or goal == (run.item()["purpose"] or "").strip():
@@ -510,7 +410,8 @@ async def resolve_goal(
                     actor_kind="user", actor_user_id=principal.user.id,
                     object_kind=runs.RUN, object_id=run_id,
                 )
-        return ok({"action": body.action}, "Research goal updated" if body.action == "update" else "Run stopped")
+        said = "Research goal updated" if body.action == "update" else "Run stopped"
+        return ok({"action": body.action}, said)
     finally:
         requested_run.reset(token)
 
@@ -530,9 +431,9 @@ async def finish_run(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Its outputs and metrics are frozen with it. Refused for a finished Run (409
-    ``RUN_FINISHED``), while a turn runs or waits (409 ``RUN_BUSY``), and without a reason for a
-    Run that does not end completed (422 ``REASON_REQUIRED``). Stopped or abandoned, it ends as
-    it stands: its turn is cancelled and a question of the agent nobody answered is taken back."""
+    ``RUN_FINISHED``), and while a turn runs, or waits and the Run is to end completed (409
+    ``RUN_BUSY``); one that ends without its reason says so. Stopped or abandoned, it ends as it
+    stands: its turn is cancelled and a question of the agent nobody answered is taken back."""
     done = await _finished(request, db, principal, project_id, workspace_id, run_id, body)
     workspace = await workspace_in(db, project_id, workspace_id)
     if body.hand_on and body.status == "completed" and workspace.kind in NEXT_STAGE:
@@ -560,8 +461,7 @@ async def _finished(
         membership = await _contributes(db, principal, project_id)
         workspace = await workspace_in(db, project_id, workspace_id)
         await ensure_runs_it(db, workspace, run_id, principal.user.id, membership)
-        # a kind whose review gates its completion hands on once, through the review and handoff
-        gated = kinds.kind_of(workspace.kind).review_gates_completion
+        gated = kinds.kind_of(workspace.kind).completes_by_handoff
         if body.handoff or body.revision is not None or (body.status == "completed" and gated):
             try:
                 done = await _complete_handoff(request, db, workspace, run_id, body, principal)
@@ -570,9 +470,11 @@ async def _finished(
                     await refused(request.app.state, workspace_id, principal.user.id, error)
                 raise
             await results.keep_later(request.app.state, workspace, run_id, principal.user.id)
+            continuity.run_ended(request.app.state, workspace_id)
             return done
-        given_up = body.status in ("stopped", "abandoned") and bool((body.reason or "").strip())
-        if given_up:
+        if await finished_run(db, workspace_id, run_id):
+            raise APIError(409, "RUN_FINISHED", "This Run is finished; a correction is a new Run")
+        if body.status in ("stopped", "abandoned"):
             working = list(
                 await db.scalars(
                     select(AgentSession.id).where(
@@ -588,20 +490,19 @@ async def _finished(
                 await turns_of(request.app.state).cancel(session_id)
         async with study_writes(request.app.state, workspace_id) as writes:
             workspace = await workspace_in(writes, project_id, workspace_id)
-            if given_up:
-                await runs.put_down_questions(writes, workspace, run_id, principal.user.id)
             done = await runs.finish_run(
-                writes, workspace, run_id, status=body.status, reason=body.reason,
-                actor_user_id=principal.user.id,
+                request.app.state, writes, workspace, run_id, status=body.status,
+                reason=body.reason, actor_user_id=principal.user.id,
             )  # fmt: skip
             item = done.item()
         await results.keep_later(
             request.app.state, workspace, run_id, principal.user.id, body.status
         )
+        continuity.run_ended(request.app.state, workspace_id)
         return item
-
     finally:
         requested_run.reset(token)
+
 
 async def _complete_handoff(request, db, workspace, run_id, body, principal):
     prepare = kinds.kind_of(workspace.kind).prepare_completion
@@ -618,7 +519,7 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
     run = await runs.run_of(db, workspace.id, run_id)
     if replay(run):
         return run.item()
-    await runs.ensure_finishable(db, workspace, run)
+    await runs.ensure_finishable(app_state, db, workspace, run)
     prepared = await prepare(
         app_state,
         db,
@@ -637,13 +538,10 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
             run = await runs.run_of(writes, held.id, run_id)
             if replay(run):
                 return run.item()
-            await runs.ensure_finishable(writes, held, run)
-            if kinds.kind_of(held.kind).review_gates_completion:
-                await final_review.require_review(
-                    writes, held, run, missing_message=prepared.review_required_message
-                )
-            await prepared.publish(writes, held, run, cleanup)
+            await runs.ensure_finishable(app_state, writes, held, run)
+            stands = await prepared.publish(writes, held, run, cleanup)
             done = await runs.finish_run(
+                app_state,
                 writes,
                 held,
                 run_id,
@@ -655,7 +553,8 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
             )
             result = done.item()
             allowed = kinds.kind_of(held.kind).hands_to.values()
-            if not any(product["kind"] in allowed for product in result["outputs"]["products"]):
+            made = result["outputs"]["products"]
+            if not stands and not any(product["kind"] in allowed for product in made):
                 raise APIError(409, "NO_RUN_HANDOFF", "This Run did not create a handoff product")
         cleanup.pop_all()
     if prepared.dataset_id is not None:
@@ -684,9 +583,41 @@ async def read_run(
         await require_project_access(db, principal, project_id)
         workspace = await workspace_in(db, project_id, workspace_id)
         return ok(await runs.detail(db, workspace, run_id, after=after, limit=limit))
-
     finally:
         requested_run.reset(token)
+
+
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/runs/{run_id}/closing",
+    response_model=ApiResponse[dict[str, Any]],
+    summary="The page the study ends with at this Run",
+)
+async def read_closing(
+    project_id: UUID,
+    workspace_id: UUID,
+    run_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The best answer the record holds to the question, with its level, its numbers and their
+    source, the person's own words, what was not done and what could change it. With no number it
+    says ``not answered yet`` and why. ``kept``: frozen when the Run ended (stopped, failed or
+    abandoned); otherwise it is read live, for an open Run too, before the person decides."""
+    token = requested_run.set((workspace_id, run_id))
+    try:
+        await require_project_access(db, principal, project_id)
+        workspace = await workspace_in(db, project_id, workspace_id)
+        run = await runs.run_of(db, workspace_id, run_id)
+        state = request.app.state
+        found = await results.closing_of(state, db, workspace_id, run_id)
+        if found is not None:
+            return ok({**found, "kept": True})
+        actor = Actor("user", principal.user.id)
+        return ok({**await closing.page(state, db, workspace, run, actor, 45), "kept": False})
+    finally:
+        requested_run.reset(token)
+
 
 @router.get(
     "/{project_id}/history",

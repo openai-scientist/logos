@@ -1,22 +1,14 @@
-"""What the design agent reads of the pinned data (``facts.data_state``): the split, the rows of
-each part, whether the sealed part was opened, which part a dry run reads and why the data is
-below confirmation, never a sealed value. Bench run 1221-152436-eb40 stopped at Design because the
-agent could not say which rows its dry run would read (question 39)."""
+"""What the design agent reads of the pinned data, and which newer version a plan may follow."""
 
-import json
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pandas as pd
 import pytest
-from logos_agent import Refused
-from logos_design.model import DataFacts, LookFact, Sealed, Unmet
+from logos_design.model import ColumnFact, DataFacts, Sealed, Unmet
 
-from management.workspace.design import facts, follow, toolkit
-from management.workspace.design.decision import changed
-from management.workspace.design.facts import _unmet, data_state
+from management.workspace import data_use
+from management.workspace.design import facts, follow
 
 WHY = "a seal over rows that repeat a unit (cons.price.idx): rows of one unit are on both sides"
 
@@ -32,56 +24,6 @@ def _data(**changes) -> DataFacts:
     )  # fmt: skip
     base.update(changes)
     return DataFacts(**base)
-
-
-def test_the_design_reads_the_split_and_why_the_data_is_below_confirmation():
-    state = data_state(_data())
-    assert state["data_version_id"] == "dv-1"
-    seal = dict(state["seal"])
-    # a person asks whether anyone looked: the answer is here, not in a request to Data
-    assert "none read the outcome" in seal.pop("rests_on") and "last" in seal.pop("which_rows")
-    assert seal == {
-        "id": "seal-1", "method": "tail_by_order", "fraction": 0.2, "columns": [],
-        "sealed_rows": 8238, "exploration_rows": 32950, "sealed_rows_are": "unseen",
-    }  # fmt: skip
-    assert state["dry_run_reads"].startswith("the exploration part (32950 rows); never the 8238")
-    assert state["unmet_for_confirmation"] == [{"name": "units_kept_together", "why": WHY}]
-    assert "still open" in state["next"] and "data stage" in state["next"]
-    reached = data_state(_data(readiness="confirmation", unmet=[]))
-    assert "next" not in reached and reached["unmet_for_confirmation"] == []
-
-
-def test_only_the_conditions_of_the_confirmation_level_that_fail_are_handed_on():
-    document = {
-        "readiness": {
-            "level": "analysis",
-            "levels": [
-                {"level": "analysis", "conditions": [{"name": "x", "holds": False, "why": "a"}]},
-                {"level": "confirmation", "conditions": [
-                    {"name": "confirmatory_seal", "holds": True, "why": "seal kept"},
-                    {"name": "units_kept_together", "holds": False, "why": WHY},
-                ]},
-            ],
-        }
-    }  # fmt: skip
-    assert _unmet(document) == [Unmet(name="units_kept_together", why=WHY)]
-
-
-def test_a_look_before_the_seal_is_named_with_the_way_forward():
-    seen = _data(
-        sealed=Sealed(id="seal-1", method="tail_by_order", rows=8238, spent=True),
-        looks=[LookFact(columns=["y"], part="all", check="sorted_by_outcome")],
-    )
-    assert data_state(seen)["seal"].get("sealed_rows_are") == "read_with_every_row"
-    assert "rests_on" not in data_state(seen)["seal"]
-    told = data_state(seen)["next"]
-    assert "sorted_by_outcome" in told and "exploration" in told and "new rows" in told
-
-
-def test_a_split_the_handoff_does_not_describe_is_said_so():
-    seal = data_state(_data(sealed=Sealed(id="s", method="random", rows=100)))["seal"]
-    assert "fraction" not in seal and "columns" not in seal
-    assert seal["not_handed_on"] == "the fraction and the columns the rows were split by"
 
 
 # ---- both reading paths ------------------------------------------------------------------------
@@ -107,11 +49,11 @@ def _document() -> dict:
 FRAME = pd.DataFrame({"y": range(10), "age": range(10), "client": range(10)})
 
 
-def _from_workspace(monkeypatch, look: dict) -> DataFacts:
+def _from_workspace(monkeypatch, look: dict, frame: pd.DataFrame = FRAME) -> DataFacts:
     seal = SimpleNamespace(**SEAL, model_dump=lambda: dict(SEAL))
     told = SimpleNamespace(**look, model_dump=lambda: dict(look))
     work = SimpleNamespace(
-        frame=FRAME, seal=seal, version=SimpleNamespace(id="dv"),
+        frame=frame, seal=seal, version=SimpleNamespace(id="dv"),
         record=SimpleNamespace(items=lambda kind: [told]),
     )  # fmt: skip
     monkeypatch.setattr(facts, "confirmed_roles", lambda *a: {})
@@ -120,20 +62,25 @@ def _from_workspace(monkeypatch, look: dict) -> DataFacts:
     return DataFacts.model_validate(facts._read(None, "ws", True, 1))
 
 
-async def _from_publication(monkeypatch, look: dict, *, split: bool = True) -> DataFacts:
+async def _from_publication(
+    monkeypatch, look: dict, *, split: bool = True, columns=(), constraints=()
+) -> DataFacts:
     workspace, version_id = uuid4(), uuid4()
     part = {"seal_id": "seal-1", "method": "by_group", "source_exploration_digest": "e",
             "source_confirmation_digest": "c"}  # fmt: skip
     version = SimpleNamespace(
+        parent_version_id=None,
         id=version_id, kind="published", status="active", sha256="p", row_count=10,
-        column_names=list(FRAME.columns),
+        column_names=[*FRAME.columns, *columns],
         source_details={"workspace_id": str(workspace), "seal_part": part},
     )  # fmt: skip
     frozen = {"looks": [look]} | ({"seal": dict(SEAL)} if split else {})
-    row = SimpleNamespace(payload={"data": {"research_contract": _document(), "facts": frozen}})
+    row = SimpleNamespace(payload={"data": {
+        "research_contract": _document() | {"constraints": list(constraints)}, "facts": frozen,
+    }})  # fmt: skip
 
     class Db:
-        async def get(self, *a):
+        async def get(self, *a, **k):
             return version
 
         async def scalar(self, *a):
@@ -143,10 +90,11 @@ async def _from_publication(monkeypatch, look: dict, *, split: bool = True) -> D
         return None
 
     async def rows(*a):
-        return FRAME, FRAME.iloc[:8]
+        whole = FRAME.assign(**dict.fromkeys(columns, 0))
+        return whole, whole.iloc[:8]
 
     monkeypatch.setattr(facts, "data_workspace", done)
-    monkeypatch.setattr(facts, "ensure_publication_use", done)
+    monkeypatch.setattr(data_use, "ensure_publication_use", done)
     monkeypatch.setattr(facts, "_publication_rows", rows)
     monkeypatch.setattr(facts.products, "verified", lambda row: None)
     spec = SimpleNamespace(clean_version_id=str(version_id), sha256="p", rows=10, dictionary=[])
@@ -164,72 +112,11 @@ async def test_both_reading_paths_say_the_same_of_the_sealed_rows(monkeypatch, r
     assert live.sealed.spent is (read != "kept to the exploration rows")
 
 
-async def test_a_publication_without_its_split_leaves_it_out(monkeypatch):
-    look = {"columns": ["y"], "check": "outcome_view", **LOOKS["the sealed part"]}
-    published = await _from_publication(monkeypatch, look, split=False)
-    assert published.sealed.fraction is None and published.sealed.rows == 2
-
-
-async def test_a_design_with_no_decision_yet_reads_the_data_state(monkeypatch):
-    design = SimpleNamespace(
-        data=_data(), status="draft", decisions=None, revision=1,
-        question=SimpleNamespace(text="q"),
-    )  # fmt: skip
-
-    @asynccontextmanager
-    async def reads(*a):
-        class Db:
-            async def get(self, *a):
-                return SimpleNamespace(project_id="p")
-
-        yield Db()
-
-    async def found(*a, **k):
-        return design
-
-    async def same(db, project, data):
-        return data
-
-    monkeypatch.setattr(toolkit, "study_reads", reads)
-    monkeypatch.setattr(toolkit.service, "design_of", found)
-    monkeypatch.setattr(toolkit.service, "filled", lambda design: None)
-    monkeypatch.setattr(toolkit.facts, "with_current_exposure", same)
-    context = SimpleNamespace(user_id=uuid4(), role="design", model="m", app_state=None,
-                              workspace_id=uuid4(), design_id=None)  # fmt: skip
-    (read,) = [t for t in toolkit.design_toolkit(context) if t.name == "design_read"]
-    said = json.loads((await read.fn("D-1")).data["design"])
-    assert said["next"] == "decisions" and "data_state" in said
-    assert said["data_state"]["unmet_for_confirmation"] == [
-        {"name": "units_kept_together", "why": WHY}
-    ]
-
-
-def test_a_refused_decision_names_its_field():
-    @dataclass
-    class Design:
-        decisions: object = None
-
-    with pytest.raises(Refused, match=r"variables\.0\.before: Field required"):
-        changed(Design(), {"variables": [{"column": "carat", "changed_by_exposure": "no"}]})
-
-
-async def test_a_corrected_outcome_is_told_and_a_changed_unit_is_doubted(monkeypatch):
-    """A price kept in thousands would leave the size that matters in the old unit."""
-    some = FRAME["y"].where(FRAME.index != 0, FRAME["y"] + 1)
-    versions = {"some": some, "all": FRAME["y"] + 1, "none": FRAME["y"]}
-
-    async def rows(_app, _db, data):
-        frame = FRAME.assign(y=versions.get(data.publication_id, FRAME["y"]))
-        return frame, frame.iloc[:8]
-
-    monkeypatch.setattr(facts, "publication_rows", rows)
-    old = _data(publication_id="old")
-    told = {
-        n: await facts.outcome_change(None, None, old, _data(publication_id=n)) for n in versions
-    }
-    assert told["none"] == ""
-    assert told["some"].startswith("1 of 8 values of y changed") and "unit" not in told["some"]
-    assert told["all"].startswith("8 of 8 values of y changed") and "same unit" in told["all"]
+async def test_a_column_made_from_a_forbidden_one_is_forbidden_too(monkeypatch):
+    look = {"columns": ["y"], "check": "outcome_view", **LOOKS["kept to the exploration rows"]}
+    rule = {"kind": "forbidden_column", "columns": ["age"]}
+    data = await _from_publication(monkeypatch, look, columns=["age__missing"], constraints=[rule])
+    assert data.column("age__missing").forbidden and not data.column("client").forbidden
 
 
 def test_a_plan_follows_corrected_values_but_never_another_split():
@@ -239,29 +126,92 @@ def test_a_plan_follows_corrected_values_but_never_another_split():
         part = {"seal_id": "s", "source_exploration_digest": "e", "rows": 10, **changed}
         return SimpleNamespace(source_details={"seal_part": part})
 
-    assert facts._same_split(version(), version(rows=9))
-    assert not facts._same_split(version(), version(source_exploration_digest="other"))
-    assert not facts._same_split(version(), SimpleNamespace(source_details={}))
+    facts.ensure_same_split(version(), version(rows=9))
+    for other in (version(source_exploration_digest="x"), SimpleNamespace(source_details={})):
+        with pytest.raises(facts.APIError, match="other rows sealed"):
+            facts.ensure_same_split(version(), other)
 
 
-async def test_a_locked_plan_and_one_being_worked_on_stay_on_their_data(monkeypatch):
+def test_what_the_design_reads_of_the_split_tells_no_sealed_value(monkeypatch):
+    """The last two rows are sealed: whatever their outcome is, the design is told the same."""
+    look = {"columns": ["y"], "check": "outcome_view", **LOOKS["kept to the exploration rows"]}
+    other = FRAME.assign(y=[*range(8), 777_001, 777_002])
+    told = [facts.data_state(_from_workspace(monkeypatch, look, frame)) for frame in (FRAME, other)]
+    assert told[0] == told[1] and "777" not in str(told[1])
+    assert told[0]["seal"]["sealed_rows"] == 2 and told[0]["seal"]["sealed_rows_are"] == "unseen"
+    assert "never the 2 sealed rows" in told[0]["dry_run_reads"]
+
+
+async def test_a_locked_plan_stays_on_its_data(monkeypatch):
     """A plan fixed before the correction is the one its sealed rows are opened for."""
-
-    def plan(name, status="draft"):
-        return SimpleNamespace(object_id=name, status=status,
-                               data=SimpleNamespace(publication_id="old"))  # fmt: skip
-
-    async def designs(_db, _id):
-        return [plan("open"), plan("locked", "approved"), plan("busy")]
-
-    async def busy(_db, _id):
-        return {"busy"}
 
     async def stale(_db, _design):
         return True
 
-    monkeypatch.setattr(follow.service, "designs_of", designs)
-    monkeypatch.setattr(follow, "_busy", busy)
+    async def newer(*_):
+        raise LookupError("it goes on")
+
     monkeypatch.setattr(follow.facts, "data_stale", stale)
-    behind = await follow._behind(None, SimpleNamespace(id=uuid4()))
-    assert [d.object_id for d in behind] == ["open"]
+    monkeypatch.setattr(follow.facts, "newer_publication", newer)
+    here = SimpleNamespace(id=uuid4(), project_id=uuid4())
+
+    async def moves(locked, kind="platform"):
+        plan = SimpleNamespace(locked=locked, data=SimpleNamespace(publication_id="old"))
+        return await follow._data(None, None, here, plan, follow.Actor(kind, None))
+
+    assert await moves(locked=True) is None
+    with pytest.raises(LookupError):
+        await moves(locked=False)
+
+
+def _numbers(**changes) -> DataFacts:
+    column = ColumnFact(name="y", kind="continuous")
+    return _data(outcome_kind="continuous", positive_class=None, columns=[column]).model_copy(
+        update=changes
+    )
+
+
+def _versions(monkeypatch, **tables):
+    """The exploration rows of each version, by its publication id."""
+
+    async def rows(_app, _db, data):
+        return None, pd.DataFrame({"y": tables[data.publication_id]})
+
+    monkeypatch.setattr(facts, "publication_rows", rows)
+
+
+async def test_the_event_is_the_one_the_newer_version_declares(monkeypatch):
+    """Data swapped 1 and 0 and declared 0: a plan that kept 1 counted the cases that did not."""
+    _versions(monkeypatch, old=[1, 1, 1, 0], swapped=[0, 0, 0, 1], fixed=[1, 1, 0, 0],
+              fewer=[1, 1, 0], recoded=["yes", "yes", "no"])  # fmt: skip
+    old = _data(publication_id="old", positive_class=1)
+
+    async def event(n, declared=None, rows=41188):
+        new = _data(publication_id=n, positive_class=declared, rows=rows,
+                    outcome_kind="binary" if declared is not None else "continuous")  # fmt: skip
+        return await facts._event(None, None, old, new)
+
+    assert await event("swapped", declared=0) == ("binary", 0)
+    # one with no event: marks among its numbers made it read as words until Data corrected it
+    words = _data(outcome_kind="categorical", positive_class=None)
+    assert await facts._event(None, None, words, _numbers()) == ("continuous", None)
+    assert await facts._event(None, None, words, _numbers(outcome="z")) == ("continuous", None)
+    marked = _data(outcome_kind="categorical", positive_class=None,
+                   columns=[ColumnFact(name="y", kind="categorical")])  # fmt: skip
+    assert await facts._event(None, None, _numbers(), marked) == ("categorical", None)
+    # a mark taken out of a column turns its written numbers into numbers: the same values
+    _versions(monkeypatch, written=["0", "1", "1", "?"], read=[0, 1, 1, None], short=[0, 1, 1])
+    plan = _data(publication_id="written", positive_class="0", outcome="y")
+    for n in ("read", "short"):
+        new = _numbers(publication_id=n, outcome="z")
+        assert await facts._event(None, None, plan, new) == (plan.outcome_kind, "0")
+    _versions(monkeypatch, old=[1, 1, 1, 0], swapped=[0, 0, 0, 1], fixed=[1, 1, 0, 0],
+              fewer=[1, 1, 0], recoded=["yes", "yes", "no"])  # fmt: skip
+    # Data declares none: the plan's own stays while the new values bear it out
+    assert await event("fixed") == ("binary", 1) and await event("fewer") == ("binary", 1)
+    for contradicted in ("swapped", "recoded"):
+        with pytest.raises(facts.APIError) as asked:
+            await event(contradicted)
+        assert asked.value.code == "INPUT_INCOMPLETE" and "which one is the event" in str(
+            asked.value.message
+        )

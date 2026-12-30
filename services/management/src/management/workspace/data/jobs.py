@@ -6,8 +6,8 @@ interleave; a step written as code runs in the sandbox (``code``). Light operati
 the request waits (``run``); heavy ones (the suite, a
 preview, a comparison, a verify) are jobs (``submit``): the route answers with the job's id, and
 the job writes ``job.queued`` then ``job.finished`` or ``job.failed`` (with its result) to the
-Study Record, which is where its state is read. A job still running when the process stops stays
-queued: nothing runs it again by itself.
+Study Record, which is where its state is read. A job still running when the process stops is
+ended as failed when the server starts again (``continuity.JOBS``).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -32,10 +32,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.core.heavy import run_heavy
+from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import DatasetVersion as PlatformVersion
-from management.workspace.data import code, lifecycle
+from management.workspace import objects
+from management.workspace.data import code, lifecycle, told
 from management.workspace.data.store import (
-    SOURCE_PREFIX,
     WorkspaceRecord,
     flush,
     load,
@@ -167,12 +168,18 @@ class DataJobs:
             latest = await lifecycle.latest_revision(db, workspace)
             if revision is not None:
                 lifecycle.ensure_latest(latest, revision)
-            record = await load(db, app_state, workspace)
+            record = await load(db, app_state, workspace, locked=True)
             await at_revision(app_state, db, record, latest)
         before = self._outcomes(record, latest)
         run_code = code.runner(app_state, asyncio.get_running_loop())
         result = await run_heavy(size, _within, run_code, work, record)
         output = None
+        if latest is not None and record.opened_from != str(latest.opened_from_version_id):
+            # other data was taken in: from this revision on, the line reads that
+            latest = replace(
+                latest, opened_from_version_id=UUID(record.opened_from), outcome=record.outcome,
+                steps=[], inputs=[],
+            )  # fmt: skip
         hidden = self._outcomes(record, latest)
         changed = latest is not None and (record.change is not None or hidden != before)
         if not changed and not record.new_lines():
@@ -209,6 +216,7 @@ class DataJobs:
                 else:
                     new = [o for o in hidden if o not in before]
                     record.change = "khai outcome " + ", ".join(new)
+        shown = await self._cards(app_state, workspace_id, record, run_code, size)
         async with study_writes(app_state, workspace_id) as db:
             _ensure_run(await data_floor(db, workspace_id), floor)
             workspace = await db.get(Workspace, workspace_id)
@@ -222,7 +230,27 @@ class DataJobs:
                 )
                 await _stale_on_columns(db, workspace, latest, committed, record)
             await written(db, app_state, workspace_id, record)
+            for card in shown:
+                await told.show(db, workspace_id, card, actor.user_id)
         return result
+
+    @staticmethod
+    async def _cards(app_state, workspace_id, record, run_code, size) -> list[dict[str, Any]]:
+        """The cards this operation makes due. One that cannot be made is left out, with what it
+        wrote: the operation stands without it."""
+        async with study_reads(app_state, workspace_id) as db:
+            given = await told.held(
+                db, workspace_id, UUID(record.opened_from) if record.opened_from else None
+            )
+        start = len(record.lines)
+        try:
+            return await run_heavy(
+                size, _within, run_code, lambda r: told.due(r, workspace_id, given), record
+            )
+        except Exception as error:  # the message may quote data: only its type is kept
+            logger.warning("no card for the researcher: %s", type(error).__name__)
+            record.back_to(start)
+            return []
 
     @staticmethod
     def _outcomes(record: WorkspaceRecord, latest: lifecycle.Revision | None) -> list[str]:
@@ -233,8 +261,10 @@ class DataJobs:
         return lifecycle.outcomes_of(items, latest.opened_from_version_id, latest.outcome)
 
     async def submit(
-        self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor, size: int = 0
-    ) -> str:
+        self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor, size: int = 0,
+        extra: dict[str, Any] | None = None,
+    ) -> str:  # fmt: skip
+        """Queue ``work``; ``extra``: what its first record says beside the job."""
         from management.workspace.runs import open_run
 
         job_id = str(uuid4())
@@ -245,7 +275,7 @@ class DataJobs:
             floor = await data_floor(db, workspace_id)
             current = await open_run(db, workspace_id)
             run_id = current.id if current else ""
-            await _job_record(db, workspace_id, QUEUED, job_id, kind, actor, {})
+            await _job_record(db, workspace_id, QUEUED, job_id, kind, actor, extra or {})
         task = asyncio.create_task(
             self._job(app_state, workspace_id, job_id, kind, work, actor, floor, run_id, size)
         )
@@ -426,6 +456,11 @@ def jobs_of(app_state) -> DataJobs:
     return jobs
 
 
+def held(app_state) -> set[str]:
+    """The jobs on the data this process runs, by id."""
+    return set(jobs_of(app_state).tasks)
+
+
 async def mine_at(
     app_state, workspace_id, version: str, method: str, columns, actor: Actor
 ) -> tuple[dict, list[str]]:
@@ -534,7 +569,6 @@ async def _stale_on_columns(db, workspace, latest, committed, record: WorkspaceR
     columns stands."""
     from logos_dataset.explore import EVERY_COLUMN, changed_columns, resting_on
 
-    from management.workspace import objects
     from management.workspace.data import service
 
     touched = changed_columns(latest.steps, record.steps or [])

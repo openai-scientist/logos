@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any
 
 from logos_agent import Refused, Result, ToolSpec, answer_of, tool
+from logos_data.objects import NO_REASON
 from pydantic import BaseModel, Field
 
 from management.audit.service import record_audit
@@ -30,13 +31,10 @@ APPLIES = {
     "design": "in designs made from now on; a design already made keeps its own",
     "now": "from the next step that reads it",
 }
-WHEN = {"run": "next_run", "design": "new_designs", "now": "next_step"}
 SettingValue = str | int | float | bool | list[str] | None
 
 
 class ProposedValue(BaseModel):
-    """One value the researcher may choose."""
-
     label: str = Field(description="What the researcher reads on the option.")
     value: SettingValue = Field(
         description="The value, as the setting holds it; null gives the setting "
@@ -51,17 +49,12 @@ def _problem(workspace: Workspace, arguments: Mapping[str, Any]) -> str | None:
     key = str(arguments.get("setting") or "")
     setting = CATALOGUE.get(key)
     if setting is None or not setting.means_something_in(workspace.kind):
-        return f"{key} is not a setting of this Workspace"
+        own = [k for k, s in CATALOGUE.items()
+               if s.means_something_in(workspace.kind) and WORKSPACE in s.scopes]  # fmt: skip
+        return f"{key} is not a setting of this Workspace: one of {', '.join(own)}"
     if WORKSPACE not in setting.scopes:
         return f"{key} is set by the {' or the '.join(setting.scopes)}, not in a Workspace"
-    if arguments.get("applies") != WHEN[setting.applies]:
-        return f"{key} applies {APPLIES[setting.applies]}: give applies={WHEN[setting.applies]}"
-    if not str(arguments.get("evidence") or "").strip():
-        return "name what in this work shows the change is needed"
-    options = arguments.get("options") or []
-    if len(options) < 2:
-        return "offer at least two values, one of them the value in force"
-    for option in options:
+    for option in arguments.get("options") or []:
         value = option.get("value") if isinstance(option, Mapping) else None
         if value is None:
             continue
@@ -78,6 +71,23 @@ def toolkit(context) -> list[ToolSpec]:
             workspace = await db.get(Workspace, context.workspace_id)
             return _problem(workspace, arguments)
 
+    async def setting_card(setting: str, reason: str) -> Result:
+        """What changes, in words: the setting's own name, the value now, when, and a no."""
+        known = CATALOGUE[setting]
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            held = await resolve.effective(db, workspace.project_id, workspace.id)
+        now = "not set" if held[setting] is None else held[setting]
+        brief = {
+            "now": f"{known.title}: {now}",
+            "reason": reason.strip() or NO_REASON,
+            "if_you_agree": f"The value you choose holds {APPLIES[known.applies]}.",
+            "if_you_do_not": "The setting stays as it is, and the work goes on.",
+        }
+        title = f"Which value for '{known.title}'? It is {now} now."
+        return Result({"card": {"title": title}, "brief": brief},
+                      words=["card", "title", title, "brief", *brief, *brief.values()])  # fmt: skip
+
     @tool(
         reads_outcome=False,
         changes_data=False,
@@ -86,29 +96,28 @@ def toolkit(context) -> list[ToolSpec]:
         waits=lambda _arguments: True,
         words=["chosen", "setting", "applies", "response", "answer", "version"],
         title="Suggest a change of this Workspace's settings",
+        preview=setting_card,
     )
     async def propose_setting(
         setting: str,
         reason: str,
         evidence: str,
-        applies: Literal["next_run", "new_designs", "next_step"],
         options: list[ProposedValue],
     ) -> Result:
-        """Propose that this Workspace change a setting of its configuration for the work to
-        come, when this work shows the value in force does not fit the study: ``evidence`` names
-        what showed it (a count against what the researcher expected, a result, a refusal), and
+        """Propose that this Workspace change a setting of its configuration for the work to come,
+        when this work shows the value in force does not fit the study: ``evidence`` names what
+        showed it (a count against what the researcher expected, a result, a refusal), and
         ``reason`` why another value serves the study better. Offer the value in force and the
-        values you would change it to, each with what it changes, and ``applies``: when a chosen
-        value is first in force (the setting's own; a wrong one is refused with the right one).
-        The change is this Workspace's, never the project's. Nothing changes unless the
-        researcher chooses a value; their own words are an answer to act on, not a value."""
+        values you would change it to; the card says which is in force, so no label does. The
+        change is this Workspace's, never the project's. Nothing changes unless the researcher
+        chooses a value; their own words are an answer to act on, not a value."""
         given = answer_of()
         if given is None:
             async with study_reads(context.app_state, context.workspace_id) as db:
                 workspace = await db.get(Workspace, context.workspace_id)
-                given_now = {"setting": setting, "evidence": evidence, "applies": applies,
-                             "options": [o.model_dump() for o in options]}  # fmt: skip
-                raise Refused(_problem(workspace, given_now) or "the researcher gave no answer")
+                given_now = {"setting": setting, "options": [o.model_dump() for o in options]}
+                raise Refused(_problem(workspace, given_now) or
+                              "the researcher gave no answer: propose it again")  # fmt: skip
         response, text = given["response"], str(given.get("text") or "")
         applies = APPLIES[CATALOGUE[setting].applies]
         data: dict[str, Any] = {"setting": setting, "response": response, "applies": applies}

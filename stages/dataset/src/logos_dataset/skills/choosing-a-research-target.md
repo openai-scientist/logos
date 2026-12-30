@@ -26,24 +26,15 @@ researcher find the aim; never make them name an outcome to go on.
 
 ## How to help choose
 
-- Read the documents first: a target named there ("the output variable", "y", "result",
-  "status at the end") is the first candidate, quoted.
-- Ask on a card with options: the candidate columns the documents or the
-  researcher's words point to, "no outcome yet, I want to explore", and Other. Never ask for a
-  statistical classification.
+- A target named in the documents ("the output variable", "y", "result", "status at the end") is
+  the first candidate, quoted.
+- Say which one you take and why. Ask only when two fit the goal; the others and "no outcome
+  yet, I want to explore" are the other options.
 - Never choose the outcome by which column the others relate to most strongly: that picks the
   question after seeing the answer, and every later p value is wrong (Gelman and Loken 2013).
   Choose from the purpose and the documents, before any look at associations.
-- With no outcome, declare it (`data_declare_no_outcome`) and go on: describe and find
-  structure. An outcome declared later turns every earlier run on that column into a look,
-  and the claim drops to exploration. Say so when it happens.
-
-## What the choice changes
-
-- With an outcome: seal the confirmation rows before looking at it when the aim is to predict
-  or to test; looks at the outcome are counted.
-- With none: no seal is needed; the patterns found are hypotheses for the next stage, which may
-  name an outcome then.
+- With no outcome, say so (`data_declare_outcome`) and go on: describe and find
+  structure. The next stage may name an outcome then.
 
 Sources: Leek and Peng 2015, "What is the question?", Science 347(6228); Gelman and Loken 2013,
 "The garden of forking paths"; Shmueli 2010, "To explain or to predict?", Statistical Science

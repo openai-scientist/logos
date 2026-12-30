@@ -6,9 +6,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.clock import as_utc
 from management.core.errors import APIError
-from management.core.sse import sse_event
 from management.monitoring.models import MonitoringAlert, MonitoringEvent, MonitoringWorkerState
 from management.monitoring.queries import (
+    RESOURCE_EVENT,
+    RESOURCE_METRICS,
     SERVICE_METRICS_WINDOW_SECONDS,
     aggregate_requests,
     check_capture_coverage,
@@ -96,9 +97,6 @@ def _validate_window(
     if end > now:
         raise APIError(422, "INVALID_TIME_RANGE", "The 'to' timestamp cannot be in the future")
     return start, end
-
-
-_sse_event = sse_event
 
 
 async def _pipeline_status(db: AsyncSession, *, environment: str, now: datetime) -> dict[str, Any]:
@@ -220,9 +218,7 @@ async def _service_item(
 
 
 EVENT_METRICS = ("request_rate_per_second", "error_rate_percent", "latency_ms")
-COLLECTOR_METRICS = ("cpu_percent", "memory_percent", "queue_depth")
 EVENT_SOURCE = "monitoring_events"
-RESOURCE_SOURCE = "resource.sampled"
 
 
 def _metric_availability(
@@ -249,15 +245,15 @@ def _metric_availability(
             ),
         }
     result = {name: state(reasons[name], EVENT_SOURCE) for name in EVENT_METRICS}
-    for name in COLLECTOR_METRICS:
+    for name in RESOURCE_METRICS:
         if not sampled.get(name):
             # No collector wrote a sample in this window.
             result[name] = state("SOURCE_NOT_CONFIGURED", None)
         elif window_reason is not None:
-            result[name] = state(window_reason, RESOURCE_SOURCE)
+            result[name] = state(window_reason, RESOURCE_EVENT)
         else:
             # Buckets without a sample stay null.
-            result[name] = state(None, RESOURCE_SOURCE)
+            result[name] = state(None, RESOURCE_EVENT)
     return result
 
 
@@ -290,7 +286,7 @@ async def build_service_metrics(
     for point in points:
         since, until = point["timestamp"], min(point["timestamp"] + step, end)
         if exceeded or any(a < until and b > since for a, b in gaps):
-            for name in (*EVENT_METRICS, *COLLECTOR_METRICS):
+            for name in (*EVENT_METRICS, *RESOURCE_METRICS):
                 point[name] = None
         else:
             observed += 1

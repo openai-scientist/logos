@@ -2,10 +2,12 @@
 
 The scope comes from the permission of the data, not from a rule of this module: a Workspace whose
 dataset is classified ``public`` or ``internal`` is ``open``: tool results and the output of code
-reach the model as they are. A Workspace that reads a dataset of any other level, or one whose
-data is not known yet, is ``strict``: results pass ``CellDisclosure`` and code output passes
-``ExecDisclosure``. A dataset of an open level that holds a column of personal data the project
-masks (``holds_personal``) is ``strict`` too: a label alone keeps nothing from the model. A kind
+reach the model as they are, without the columns of personal data (``personal_columns``), which
+the tables leave out. A Workspace that reads a dataset of
+any other level, or one whose data is not known yet, is ``strict``: results pass
+``CellDisclosure`` and code output passes ``ExecDisclosure``. Data of an open level is
+``unread``, and held as ``strict`` holds it, until somebody has read its column names and said
+which hold personal data; the turn goes on ``open`` from there. A kind
 that reads no dataset holds no row: it reads its own record, the literature, the project's
 documents and what an upstream Workspace handed on through its exit, so it is ``open``.
 
@@ -20,97 +22,132 @@ What leaves the Workspace (publish, handoff, nomination) is checked at its exit,
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import UUID
 
+from logos_agent import CellDisclosure, OpenDisclosure
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.governance import classification
+from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import DatasetVersion
-from management.datasets.personal_columns import stored_overrides
-from management.datasets.preview import guess_personal_column
-from management.projects.settings_service import effective_section
+from management.datasets.personal_columns import Personal, personal_of
 from management.workspace import kinds
-from management.workspace.data.store import SOURCE_PREFIX
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import study_reads
 
 OPEN, STRICT = "open", "strict"
+UNREAD = "unread"  # open data whose column names nobody has read yet: shown as ``strict`` is
 OPEN_LEVELS = frozenset({"public", "internal"})
 EXPOSURE = "exposure"
-TOOL_FINISHED = "tool.finished"
 #: The parts of the rows a result can rest on.
 FEATURES = "features"  # every row, the outcome kept out
 EXPLORATION = "exploration"  # the exploration rows, with the outcome, after the seal
 UNSEALED = "unsealed"  # every row, with the outcome, before any seal
+RECIPE = "recipe"  # a data Workspace's recipe, one version per revision
 DATA_VERSION = "data.datasetversion"  # the data core's ``DatasetVersion`` in the record
 
 
+def _named(payload: Mapping[str, Any] | None) -> list[str]:
+    """The platform versions a data version or a revision of the record names."""
+    data = (payload or {}).get("data") or {}
+    source = str(data.get("source") or "")
+    found = [source.removeprefix(SOURCE_PREFIX)] if source.startswith(SOURCE_PREFIX) else []
+    found += [str(data.get("opened_from_version_id") or "")]
+    found += [str(i.get("version_id") or "") for i in data.get("inputs") or []]
+    return [x.partition("#")[0] for x in found if x]
+
+
+async def versions_named(db: AsyncSession, named: Iterable[str]) -> list[DatasetVersion]:
+    """The versions of ``named``, in its order."""
+    ids: dict[UUID, None] = {}
+    for one in named:
+        with contextlib.suppress(ValueError):
+            ids[UUID(one)] = None
+    if not ids:
+        return []
+    found = await db.scalars(select(DatasetVersion).where(DatasetVersion.id.in_(ids)))
+    held = {v.id: v for v in found}
+    return [held[i] for i in ids if i in held]
+
+
+async def versions_now(db: AsyncSession, workspace_id: UUID) -> list[DatasetVersion]:
+    """The dataset versions a data Workspace reads now: the one its latest revision was opened
+    from, then those it combines, else the newest its record holds."""
+    for kind in (RECIPE, DATA_VERSION):
+        payload = await db.scalar(
+            select(StudyRecord.payload)
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == kind)
+            .order_by(StudyRecord.seq.desc())
+            .limit(1)
+        )
+        if found := await versions_named(db, _named(payload)):
+            return found
+    return []
+
+
+async def versions_published(db: AsyncSession, workspace_id: UUID) -> list[DatasetVersion]:
+    """The versions published from the Workspace's recipe, the columns its steps made included."""
+    recipe = select(StudyRecord.object_id).where(
+        StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == RECIPE
+    )
+    made = DatasetVersion.source_details["recipe_object_id"].as_string()
+    return list(await db.scalars(select(DatasetVersion).where(made.in_(recipe))))
+
+
+async def personal_now(db: AsyncSession, workspace: Workspace) -> Personal:
+    """What is kept from the models of the data the Workspace reads now."""
+    return await personal_of(db, workspace.project_id, await versions_now(db, workspace.id))
+
+
 async def scope_of(db: AsyncSession, workspace: Workspace) -> str:
-    """``open`` when the data the Workspace reads may reach the model, else ``strict``: the newest
-    dataset version its record holds names the platform version it was read from. A kind that
-    reads no dataset has no row to keep from the model."""
+    """``open`` when the data the Workspace reads may reach the model, ``unread`` until its column
+    names were read, else ``strict``. A kind that reads no dataset has no row to keep from the
+    model."""
     if not kinds.kind_of(workspace.kind).reads_datasets:
         return OPEN
-    row = await db.scalar(
-        select(StudyRecord)
-        .where(StudyRecord.workspace_id == workspace.id, StudyRecord.object_kind == DATA_VERSION)
-        .order_by(StudyRecord.seq.desc())
-        .limit(1)
-    )
-    source = str(((row.payload or {}).get("data") or {}).get("source") or "") if row else ""
-    if not source.startswith(SOURCE_PREFIX):
+    versions = await versions_now(db, workspace.id)
+    if not versions:
         return STRICT
-    try:
-        version = await db.get(DatasetVersion, UUID(source.removeprefix(SOURCE_PREFIX)))
-    except ValueError:
-        return STRICT
-    if version is None:
-        return STRICT
-    level, _ = await classification(db, version.dataset_id)
-    if level not in OPEN_LEVELS:
-        return STRICT
-    return STRICT if await holds_personal(db, workspace.project_id, version) else OPEN
+    for dataset_id in {v.dataset_id for v in versions}:
+        level, _ = await classification(db, dataset_id)
+        if level not in OPEN_LEVELS:
+            return STRICT
+    personal = await personal_of(db, workspace.project_id, versions)
+    return UNREAD if personal.unread else OPEN
 
 
-async def holds_personal(db: AsyncSession, project_id: UUID, version: DatasetVersion) -> bool:
-    """Whether the version has a column of personal data the project keeps from view: decided
-    ``personal`` by a person, or not decided and named like one or holding values that read as
-    personal at upload (``personal_values``). Such a column keeps the
-    Workspace ``strict`` whatever the dataset's level, so its values never reach the model."""
-    data = await effective_section(db, project_id, "data")
-    if not (data.get("pii") and data.get("mask")):
-        return False
-    decided = await stored_overrides(db, version.dataset_id)
-    # what was scanned on the version and on each it comes from, up to the original
-    scanned: set[str] = set()
-    seen: DatasetVersion | None = version
-    while seen is not None:
-        scanned |= set(seen.personal_values or [])
-        if seen.output_sha256:
-            # the upload profile reads every cell of each column, not the first rows only
-            scanned |= await _profiled_personal(db, seen.output_sha256)
-        elif seen.package_sha256:
-            scanned |= await _profiled_personal(db, seen.package_sha256)
-        parent = seen.parent_version_id
-        seen = await db.get(DatasetVersion, parent) if parent is not None else None
-    return any(
-        decided.get(name, guess_personal_column(name) or name in scanned)
-        for name in version.column_names or []
-    )
+class ScopedDisclosure:
+    """The disclosure of ``context.scope`` as it stands at each call: the scope changes in the
+    middle of a turn, when a new table is taken in."""
+
+    def __init__(self, context: Any) -> None:
+        self.context = context
+
+    def check(self, payload: Any, *, allowed: frozenset[str] = frozenset()) -> Any:
+        if self.context.scope == OPEN:
+            return OpenDisclosure().check(payload, allowed=allowed)
+        if self.context.min_cell is None:
+            raise ValueError("a strict Workspace names the fewest rows a cell may rest on")
+        return CellDisclosure(self.context.min_cell).check(payload, allowed=allowed)
 
 
-async def _profiled_personal(db: AsyncSession, table_sha256: str) -> set[str]:
-    """The columns the upload profile's personal-data scan found in a table, if it ran."""
-    from management.datasets import profiling
-
-    row = (await profiling.current_checks(db, table_sha256)).get("privacy")
-    if row is None or row.status != "done" or not row.result:
-        return set()
-    return set((row.result.get("columns") or {}).keys())
+async def may_see(app_state, workspace: Workspace, user_id: UUID) -> tuple[dict[str, Any], str]:
+    """What a context tells its tools and its runtime: the ``scope`` and, where the Workspace holds
+    rows, the fewest a cell may rest on, as its record holds it: the scope may close in a turn.
+    Every model comes to the data through here, so names nobody read are read first
+    (``data.names``); beside it, what the assistant says of that reading, empty when none ran."""
+    read_names = kinds.kind_of("data").read_names
+    note = await read_names(app_state, workspace.project_id, user_id, workspace=workspace)
+    rule = kinds.kind_of(workspace.kind).min_cell
+    async with study_reads(app_state, workspace.id) as db:
+        least = None if rule is None else await rule(app_state, db, workspace.id)
+        return {"scope": await scope_of(db, workspace), "min_cell": least}, note
 
 
 def part_of(reads_outcome: bool | None, sealed: bool) -> str | None:
@@ -141,19 +178,9 @@ async def study_columns(db: AsyncSession, study_id: UUID) -> list[str]:
     rows = await db.scalars(
         select(StudyRecord.payload).where(
             StudyRecord.study_id == study_id, StudyRecord.object_kind == DATA_VERSION
-        )
+        ).execution_options(include_all_runs=True)
     )
-    ids: set[UUID] = set()
-    for payload in rows:
-        source = str(((payload or {}).get("data") or {}).get("source") or "")
-        if source.startswith(SOURCE_PREFIX):
-            try:
-                ids.add(UUID(source.removeprefix(SOURCE_PREFIX)))
-            except ValueError:
-                continue
-    if not ids:
-        return []
-    versions = await db.scalars(select(DatasetVersion).where(DatasetVersion.id.in_(ids)))
+    versions = await versions_named(db, [n for payload in rows for n in _named(payload)])
     return sorted({c for v in versions for c in v.column_names or []})
 
 

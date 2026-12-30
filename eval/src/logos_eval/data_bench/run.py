@@ -135,7 +135,7 @@ artifact after any system ran on it starts a new series and is recorded under "C
 FROZEN_BODY = """
 ## What each artifact is
 
-- `answers.mvp.json`: 31 items on six real datasets (Breast Cancer Wisconsin, Wine, Bank
+- `answers.mvp.json`: 30 items on six real datasets (Breast Cancer Wisconsin, Wine, Bank
   Marketing, Concrete, California Housing, imbalanced-learn's Ecoli and Abalone), built by
   `data_bench/build_key.py` from the 13 raw files as their sources ship them. The sha256 of each
   raw file is inside the key. The files live under `.cache/bench/data_bench/raw`, copied from the
@@ -149,8 +149,8 @@ FROZEN_BODY = """
 
 ## Limitations
 
-- The person who chose the items of the 31-item key and their levels also designs the system.
-- About 22 of the 31 items repeat items of the topics in `eval/topics.json` on the same tables
+- The person who chose the items of the 30-item key and their levels also designs the system.
+- About 21 of the 30 items repeat items of the topics in `eval/topics.json` on the same tables
   (Wine, Bank Marketing, Concrete, California Housing, Ecoli, Abalone). They are not independent
   evidence. Only the items about versions of a dataset are new: Breast Cancer Wisconsin
   `version_ambiguous` and `orig_*`, Bank Marketing `versions`, `doc_contradiction` and the parts
@@ -187,6 +187,12 @@ FROZEN_BODY = """
   (`logos_eval.topics.RULE`) put every table of the 45 in `eval/topics.json`, so the planted key
   covers all 45; `mapping.py` takes the rules of their items from the topics. The document the
   bench hands on is the source's words only (`plant.as_sent`). The hashes above are the new ones.
+- 2026-12-26: `wine/scale_spread` left the key with its rule. The platform gives no verdict on
+  how far apart the ranges of columns lie since it shows them as numbers, and no stored result
+  names the item. 30 items remain.
+- 2026-12-26: `range_spread` left the topics of `eval/topics.json` for the same reason: a must_find
+  of wine, wine_quality, bcw_diag and airfoil, a should_find of german. `mapping.py` lost its rule;
+  no stored result was scored on it (`quality.py` never had a rule to read it).
 """
 
 

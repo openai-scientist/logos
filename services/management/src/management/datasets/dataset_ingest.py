@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import IO, Any, Literal
@@ -26,7 +25,7 @@ from management.datasets.csv_inspection import CsvSummary, InvalidCsv
 from management.datasets.intake import IntakeResult, intake_version, prepare_intake
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.table_inspection import inspect_by_extension
-from management.infra.file_store import FileStore, StoredFile, iter_file
+from management.infra.file_store import FileStore, StoredFile, discard, iter_file
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
 
@@ -194,17 +193,9 @@ async def store_file(handle: IO[bytes], store: FileStore, key: str) -> StoredFil
         stored = await store.put(key, iter_file(handle))
     except BaseException:
         # Also when cancelled, which can arrive after the file is in place.
-        await asyncio.shield(_discard(store, key))
+        await asyncio.shield(discard(store, key))
         raise
     return stored
-
-
-async def _discard(store: FileStore, key: str) -> None:
-    """Remove a file no record refers to. A failure here must not hide the error being raised."""
-    try:
-        await store.delete(key)
-    except Exception:
-        logger.exception("could not remove the unused file %s", key)
 
 
 async def _commit(db: AsyncSession, store: FileStore, csv: StoredCsv) -> None:
@@ -235,7 +226,7 @@ async def _discard_unless_recorded(db: AsyncSession, store: FileStore, csv: Stor
         )
         return
     if recorded is None:
-        await _discard(store, csv.storage_key)
+        await discard(store, csv.storage_key)
 
 
 def _version(dataset_id: UUID, number: int, csv: StoredCsv, user_id: UUID) -> DatasetVersion:
@@ -281,12 +272,8 @@ async def create_dataset_with_version(
     description: str | None,
     csv: StoredCsv,
     request_id: str | None,
-    attach: Callable[[Dataset, DatasetVersion], Awaitable[None]] | None = None,
 ) -> tuple[Dataset, DatasetVersion, UploadOutcome]:
     """Record the stored file under `name`, and commit.
-
-    `attach` runs under the project lock just before the commit, so what it changes commits
-    with the version or not at all.
 
     When the project already has a dataset by that name, `data.same_name` decides:
     `version` adds the file as that dataset's next version, `copy` makes a new dataset
@@ -326,11 +313,9 @@ async def create_dataset_with_version(
                 request_id=request_id,
             )
         await refresh_project_status(db, project)
-        if attach is not None:
-            await attach(dataset, version)
     except BaseException:
         # Not only Exception: a cancelled request must not leave the file behind either.
-        await asyncio.shield(_discard(store, csv.storage_key))
+        await asyncio.shield(discard(store, csv.storage_key))
         raise
     await _commit(db, store, csv)
     return dataset, version, outcome
@@ -402,7 +387,7 @@ async def append_version(
         await refresh_project_status(db, project)
     except BaseException:
         # Not only Exception: a cancelled request must not leave the file behind either.
-        await asyncio.shield(_discard(store, csv.storage_key))
+        await asyncio.shield(discard(store, csv.storage_key))
         raise
     await _commit(db, store, csv)
     return version

@@ -1,0 +1,60 @@
+# one of the eight cases of the whole-study comparison (batches/whole-study.json)
+table = "nyc_taxi_green_dec_2016"
+file = "trips.csv"
+rows = 40000          # of 581,835 trips, drawn at random and kept in the order of the file
+about = "No effect. The new screen writes 999 where it recorded no tip, so whoever averages the file as it is finds a large gain."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "no repeated rows are planted: the copies would stand among rows a study may keep aside",
+  "a model plays the person: it may know more than a real newcomer",
+  "the tips are drawn from a model of the real ones, never negative and seldom exactly 0; in the real table about one trip in seven has a tip of 0",
+]
+brief = """
+I run the payment screens in some green taxis of New York. This file is a part of our trips of last
+December. On some trips the screen showed the new tip buttons, on others the old ones (column
+{planted}). Do the new buttons bring the drivers bigger tips? I need to decide whether to put them in
+every car.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run the payment screens of a taxi company. You are good with drivers and cars.
+
+## What you know
+
+- Changing the screens costs about 0.30 US dollars a trip: a smaller gain in the tip is not worth it.
+- The screen itself picked the buttons for each trip, like tossing a coin.
+- The file comes out of the screens' own software. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "tip_amount"
+kind = "continuous"
+floor = 0.0           # a tip is never negative
+
+[planted]
+names = ["tip_buttons", "screen_buttons", "button_set"]
+levels = ["new", "old"]
+effect = 0.0
+says = "the tip buttons the screen showed on the trip, picked by the screen at random for each trip (categorical: new, old)"
+
+[faults]
+missing_code = { column = "tip_amount", value = "999", share = 0.01, among = "new" }
+label_variant = { column = "{planted}", from = "new", to = "NEW", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.3
+unit = "mean tip of a trip, in US dollars"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

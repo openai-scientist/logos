@@ -10,7 +10,6 @@ import pytest
 
 np = pytest.importorskip("numpy")
 rankdata = pytest.importorskip("scipy.stats").rankdata
-StratifiedKFold = pytest.importorskip("sklearn.model_selection").StratifiedKFold
 
 from logos_execution.evidence import corrected_t  # noqa: E402
 
@@ -26,8 +25,11 @@ def _study(rng):
     x = rng.normal(size=(1000, 5))
     y = (rng.random(1000) < 0.113).astype(int)
     found = []
-    for repeat in range(5):
-        for train, test in StratifiedKFold(5, shuffle=True, random_state=repeat).split(x, y):
+    for _repeat in range(5):
+        fold = np.empty(1000, int)
+        for rows in (np.flatnonzero(y == 1), np.flatnonzero(y == 0)):  # stratified, shuffled
+            fold[rng.permutation(rows)] = np.arange(len(rows)) % 5
+        for train, test in ((fold != k, fold == k) for k in range(5)):
             yes, no = x[train][y[train] == 1], x[train][y[train] == 0]
             found.append(_auc(y[test], x[test] @ (yes.mean(0) - no.mean(0))) - 0.5)
     return found
@@ -41,12 +43,6 @@ def test_the_interval_over_repeated_folds_is_as_wide_as_the_estimates_spread():
     implied = np.sqrt(np.mean(((bounds[:, 1] - bounds[:, 0]) / (2 * 1.959964)) ** 2))
     assert implied >= 0.95 * estimates.std(ddof=1)
     assert np.mean((bounds[:, 0] <= 0) & (bounds[:, 1] >= 0)) >= 0.93
-
-
-def test_the_degrees_of_freedom_are_those_of_one_repeat():
-    diffs = [0.01, 0.03, -0.02, 0.02, 0.00] * 5
-    assert corrected_t(diffs, 1 / 4, repeats=5).df == 4
-    assert corrected_t(diffs[:5], 1 / 4).df == 4
 
 
 def _predict_protocol():

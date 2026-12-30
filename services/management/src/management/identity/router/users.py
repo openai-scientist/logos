@@ -204,7 +204,7 @@ async def create_user(
     # Built before sending: nothing may touch the database once the email has gone.
     item = _admin_item(user, None, prefix)
     sent = body.send_email and await _send_account_invite(settings, sender, user)
-    return ok(_created_item(item, user, invite_email_sent=sent), "User created")
+    return ok(_created_item(item, invite_email_sent=sent), "User created")
 
 
 @router.post(
@@ -270,7 +270,7 @@ async def resend_account_invite(
     item = await _user_item(db, target, prefix)
     await db.commit()
     sent = await _send_account_invite(settings, sender, target)
-    return ok(_created_item(item, target, invite_email_sent=sent), "Invite sent")
+    return ok(_created_item(item, invite_email_sent=sent), "Invite sent")
 
 
 @router.patch(

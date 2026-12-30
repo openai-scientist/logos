@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -27,8 +28,8 @@ from logos_eval import (
     probe,
     quality,
     question_bench,
+    replay,
     report,
-    saved,
     score,
     scores,
     tables,
@@ -182,12 +183,10 @@ def _plain(args: argparse.Namespace) -> int:
             f"the paired run {args.paired} names no model of the assistant: give --model"
         )
     # the cap comes from the matrix, fixed for this kind of run before either side ran,
-    # never from the paired run's own cost; a pair the matrix plans was formed before its result
+    # never from the paired run's own cost
     cell = _cell(args, run.kind(args.start))
     planned = _planned_cap(args.batch, args.code, run.kind(args.start))
     cap_from: Any = {"given": "--max-usd"} if args.max_usd is not None else planned
-    if planned.get("usd") is not None:
-        cap_from["pairing"] = "matrix"
     if args.max_usd is None and planned.get("usd") is None:
         raise plant.CaseError(f"{planned['why']}: give --max-usd")
     usd = args.max_usd if args.max_usd is not None else planned["usd"]
@@ -215,6 +214,33 @@ def _plain(args: argparse.Namespace) -> int:
            "cleaning": cleaning.score(run.RUNS / made["id"]) if args.start == "file" else None,
            "severe": {k: n for k, n in scored["severe"].items() if n}})  # fmt: skip
     return 0
+
+
+def _study(args: argparse.Namespace) -> None:
+    """Kept runs of any arm scored as whole studies, then a batch's counted."""
+    from logos_eval import study
+    from logos_eval.plain_agent import run, sandbox
+
+    if args.recover and len(args.run) != 1:
+        raise plant.CaseError("--recover reads the script of one run: name that run alone")
+    box = sandbox.LocalSandbox if args.sandbox == "local" else sandbox.DockerSandbox
+    truth.code_sandbox = box
+    for name in args.run:
+        folder = next((f for f in (drive.RUNS / name, run.RUNS / name)
+                       if (f / "run.json").is_file()), None)  # fmt: skip
+        if folder is None:
+            raise plant.CaseError(f"no kept run {name}")
+        made = study.score(folder, box(), args.recover)
+        print(name, made["arm"], made["case"], "passed" if made["passed"] else
+              "open" if made["passed"] is None else "not passed", flush=True)  # fmt: skip
+        for condition, held in made["conditions"].items():
+            print(f"  {condition}: {held['state']} {held['why']}".rstrip())
+    if args.freeze and not args.batch:
+        raise plant.CaseError("--freeze fixes the results of a --batch")
+    if args.freeze:
+        print(study.freeze(args.batch, args.freeze))
+    if args.batch:
+        _show(study.over(args.batch))
 
 
 def _planned_cap(name: str | None, code: str, kind: str) -> dict[str, Any]:
@@ -313,8 +339,6 @@ def main(argv: list[str] | None = None) -> int:
     answer = commands.add_parser("answer", help="the question waiting on a desk, or its answer")
     answer.add_argument("code")
     answer.add_argument("say", nargs="?", help='JSON: {"do": ..., "from": ..., "reason": ...}')
-    bring = commands.add_parser("import", help="bring runs kept before this bench into its folder")
-    bring.add_argument("folder", type=Path)
     scored = commands.add_parser("score", help="score kept runs by code")
     scored.add_argument("run", nargs="*", default=[], help="every kept run when none is named")
     spaces = commands.add_parser(
@@ -323,6 +347,9 @@ def main(argv: list[str] | None = None) -> int:
     spaces.add_argument("run", nargs="*", default=[], help="every scored run when none is named")
     commands.add_parser(
         "plan-faults", help="faults planted in right plans, and how many Design's code tells; free"
+    )
+    commands.add_parser(
+        "replay", help="faults planted in a study's number, and how many lower its claim; free"
     )
     calibrated = commands.add_parser(
         "calibrate", help="how often the platform's statistics conclude something false; free"
@@ -342,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     compared = commands.add_parser("compare", help="two versions of the platform, case by case")
     compared.add_argument("before", help="the commit, or its start, of the runs before")
     compared.add_argument("after", help="the commit, or its start, of the runs after")
-    keyed = commands.add_parser("topics", help="the sixty topics' key counted again; free")
+    keyed = commands.add_parser("topics", help="the topics' key counted again; free")
     keyed.add_argument("topic", nargs="*", default=[], help="every topic when none is named")
     explained = commands.add_parser(
         "explain", help="a task for Claude to judge a run's explanations, or its verdict read"
@@ -381,6 +408,28 @@ def main(argv: list[str] | None = None) -> int:
         "citations", help="check a run's citations at Crossref and DataCite; free, online"
     )
     cited.add_argument("run")
+    whole = commands.add_parser(
+        "study", help="score kept runs of any arm as whole studies, or count a batch's; free"
+    )
+    whole.add_argument("run", nargs="*", default=[], help="kept runs, of the platform or an agent")
+    whole.add_argument("--batch", help="the studies of this batch that passed, by case and arm")
+    whole.add_argument(
+        "--freeze",
+        metavar="SCORER",
+        help="fix the results of --batch as this scorer version gave them: no later score or "
+        "reading changes them",
+    )
+    whole.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    whole.add_argument(
+        "--recover",
+        metavar="SCRIPT:FRAME:GROUP:OUTCOME:A:B",
+        help="for one run kept before the hand-in was asked: its script and the table in it",
+    )
+    proved = commands.add_parser(
+        "prove", help="over many builds, which careless readings a newcomer case flips; free"
+    )
+    proved.add_argument("case", nargs="+", choices=plant.cases())
+    proved.add_argument("--builds", type=int, default=20)
     commands.add_parser("selftest", help="every broken package must fail its scorer; free")
     floored = commands.add_parser(
         "floor", help="a library's floor on planted tables and clean twins; free"
@@ -468,9 +517,6 @@ def main(argv: list[str] | None = None) -> int:
                            lambda batch: asyncio.run(_run(args, batch, cell)), cell))  # fmt: skip
         elif args.command == "answer":
             _answer(args)
-        elif args.command == "import":
-            for made in saved.bring(args.folder, drive.RUNS):
-                print(made["id"], made["ended"], made["trace"], made["why"] or "")
         elif args.command == "score":
             names = args.run or sorted(p.parent.name for p in drive.RUNS.glob("*/run.json"))
             for name in names:
@@ -484,6 +530,13 @@ def main(argv: list[str] | None = None) -> int:
             for kind, n in found["faults"].items():
                 print(f"{n['caught']:>3} of {n['planted']:<3} {kind}", *n["let_through"], sep="; ")
             print(f"{len(found['false_alarms'])} of {found['whole']} right plans told of a fault")
+        elif args.command == "replay":
+            found = replay.measure()
+            for told, rows in found.items():
+                print(f"{told}: {sum(r['caught'] for r in rows)} of {len(rows)} brought down")
+            missed = Counter(f"{r['fault']} ({r['in']})" for r in found["faults"]
+                             if not r["caught"])  # fmt: skip
+            print("not caught:", dict(missed))
         elif args.command == "calibrate":
             if unknown := sorted(set(args.cell) - set(calibrate.CELLS)):
                 raise plant.CaseError(f"no cell {unknown}: {', '.join(calibrate.CELLS)}")
@@ -540,6 +593,13 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps(found, ensure_ascii=False, indent=1), encoding="utf-8"
             )
             _show({k: found[k] for k in ("real", "fabricated", "unchecked")})
+        elif args.command == "study":
+            _study(args)
+        elif args.command == "prove":
+            from logos_eval import traps
+
+            for case in args.case:
+                _show(traps.whole(case, range(1, args.builds + 1)))
         elif args.command == "selftest":
             from logos_eval.question_bench import broken
 

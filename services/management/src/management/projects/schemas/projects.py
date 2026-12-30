@@ -11,7 +11,7 @@ ProjectStatus = Literal[
 ]
 
 
-def _clean_name(value: str) -> str:
+def clean_name(value: str) -> str:
     value = value.strip()
     if len(value) < 2:
         raise ValueError("name must contain at least two non-space characters")
@@ -36,7 +36,7 @@ class ProjectCreate(BaseModel):
     objective: str | None = Field(default=None, max_length=10000)
     tags: list[str] = Field(default_factory=list, max_length=20)
 
-    _name = field_validator("name")(_clean_name)
+    _name = field_validator("name")(clean_name)
     _tags = field_validator("tags")(_clean_tags)
 
 
@@ -52,7 +52,7 @@ class ProjectPatch(BaseModel):
     def validate_name(cls, value: str | None) -> str:
         if value is None:
             raise ValueError("name cannot be cleared")
-        return _clean_name(value)
+        return clean_name(value)
 
     @field_validator("tags")
     @classmethod

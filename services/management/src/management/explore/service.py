@@ -14,11 +14,11 @@ workflow. What it may read of a version follows the seal:
 
 from __future__ import annotations
 
-import dataclasses
 import io
 import json
 import re
 import tempfile
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -34,8 +34,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.datasets.holdings import Holding as Holding
 from management.datasets.holdings import holdings as holdings
+from management.datasets.intake import HEADER
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.package import package_resources
+from management.datasets.personal_columns import NOT_SENT_AGAIN, personal_of
 from management.datasets.pseudonyms import pseudonyms, without_personal_data
 from management.datasets.service import _latest_versions, dataset_display_name
 from management.explore.models import (
@@ -44,9 +46,11 @@ from management.explore.models import (
 )
 from management.infra.file_store import FileStore
 from management.workspace.data import formulator
+from management.workspace.data import names as column_names
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.store import Actor
-from management.workspace.data.tables import ParentUnreadable, parent_table
+from management.workspace.data.tables import ParentUnreadable, parent_table, rows_now
+from management.workspace.opened import may_be_read, sealed_by
 from management.workspace.run_scope import finished_run, requested_run, studio_read
 
 #: The check an exploration of the project is recorded under, as a Look in a Workspace's record.
@@ -446,30 +450,38 @@ def _parquet(frame: pd.DataFrame) -> bytes:
     return buffer.getvalue()
 
 
-def _unsealed(frame: pd.DataFrame, hidden: set[str]) -> formulator.Table:
+def _table(frame: pd.DataFrame, hidden: set[str], outcome: str | None = None) -> formulator.Table:
+    """``outcome``: that of a sealed publication ("" with none), of which these are the
+    exploration rows."""
     frame = frame.drop(columns=[c for c in hidden if c in frame.columns])
     data = _parquet(frame)
-    return formulator.Table(data, len(frame), [str(c) for c in frame.columns], "all", False)
+    part = "all" if outcome is None else "exploration"
+    columns = [str(c) for c in frame.columns]
+    return formulator.Table(data, len(frame), columns, part, outcome in columns)
 
 
 def _read_raw(data: bytes, filename: str) -> pd.DataFrame:
     with tempfile.TemporaryDirectory(prefix="logos-explore-") as folder:
         path = Path(folder) / (Path(filename).name or "table.csv")
         path.write_bytes(data)
-        return read_file(path).frame
+        return read_file(path, header=HEADER).frame
 
 
 async def _plain(
-    db: AsyncSession, store: FileStore, version: DatasetVersion, hidden: set[str]
-) -> formulator.Table:
-    """Every row of a version no Workspace sealed, as the checks read it."""
+    db: AsyncSession, store: FileStore, project_id: UUID, version: DatasetVersion
+) -> tuple[pd.DataFrame, str | None]:
+    """The rows of a version no Workspace sealed, as the checks read it: every one, or those a
+    sealed publication leaves open (``rows_now``), then with its outcome."""
     if version.kind != "original":
         try:
             data = await parent_table(db, store, version)
+            frame = await run_in_threadpool(table_from_bytes, data)
+            made = version.source_details or {}
+            contract = made.get("research_contract") or {}
+            rows = await rows_now(db, store, project_id, version, contract, frame)
         except ParentUnreadable as error:
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
-        frame = await run_in_threadpool(table_from_bytes, data)
-        return await run_in_threadpool(_unsealed, frame, hidden)
+        return rows, None if rows is frame else made.get("outcome") or ""
     if not version.storage_key or not await store.exists(version.storage_key):
         raise APIError(
             409,
@@ -478,12 +490,15 @@ async def _plain(
         )
     data = b"".join([chunk async for chunk in store.open(version.storage_key)])
     try:
-        frame = await run_in_threadpool(_read_raw, data, version.original_filename)
+        return await run_in_threadpool(_read_raw, data, version.original_filename), None
     except (ReadError, ValueError) as error:
         raise APIError(
             409, "DATA_REFUSED", "The file of this version cannot be read as a table."
         ) from error
-    return await run_in_threadpool(_unsealed, frame, hidden)
+
+
+async def _open_now(db: AsyncSession, project_id: UUID, seals: set[str]) -> bool:
+    return all([await may_be_read(db, project_id, seal_id) for seal_id in seals])
 
 
 def _seal_scope(holding: Holding) -> tuple[UUID, str | None]:
@@ -517,28 +532,25 @@ async def _sealed_work(request, db, holding: Holding, work, user_id: UUID):
 
 
 async def _sealed(
-    request, db, holding: Holding, version_id: UUID, user_id: UUID, *, hide_outcome: bool = False
-) -> formulator.Table:
-    """The exploration rows of a version sealed in one Workspace, with a Look in its record."""
-    wanted = str(version_id)
+    request, db: AsyncSession, project_id: UUID, mine: Holding, user_id: UUID
+) -> tuple[formulator.Table, str | None]:
+    """The rows of a version sealed in one Workspace, and its outcome: the exploration rows, with
+    a Look in that Workspace's record, or every row once those kept aside ``may_be_read``."""
+    ((workspace_id, (wanted, seals)),) = mine.seals.items()
+    whole = bool(seals) and await _open_now(db, project_id, seals)
 
     def work(record):
         if record.opened_from != wanted:
             record.opened_from, record.outcome = wanted, None
         from management.workspace.data import service as data_service
 
-        outcome = data_service.cleaning(record).outcome
-        read = formulator.table(record, allow_unsealed=False, check=LOOK_CHECK)
-        if not hide_outcome:
-            return read
-        frame = pd.read_parquet(io.BytesIO(read.parquet))
-        if outcome and outcome in frame.columns:
-            frame = frame.drop(columns=[outcome])
-        return dataclasses.replace(
-            read, parquet=_parquet(frame), columns=list(frame.columns), with_outcome=False
-        )
+        held = data_service.cleaning(record)
+        if whole:
+            read = _table(held.frame, set(record.personal.hidden))
+            return replace(read, with_outcome=held.outcome in read.columns), held.outcome
+        return formulator.table(record, allow_unsealed=False, check=LOOK_CHECK), held.outcome
 
-    return await _sealed_work(request, db, holding, work, user_id)
+    return await _sealed_work(request, db, mine, work, user_id)
 
 
 async def table_plan(db, project_id, versions, *, preview=False, selections=None):
@@ -587,35 +599,55 @@ async def table_plan(db, project_id, versions, *, preview=False, selections=None
     return held, entries, names
 
 
-async def _resource(store, resource, hidden):
+async def _resource(store, resource) -> pd.DataFrame:
     if not await store.exists(resource.storage_key):
         raise APIError(409, "DATASET_FILE_MISSING", "A package resource is no longer in storage.")
     data = b"".join([chunk async for chunk in store.open(resource.storage_key)])
     try:
-        frame = await run_in_threadpool(_read_raw, data, resource.path)
+        return await run_in_threadpool(_read_raw, data, resource.path)
     except (ReadError, ValueError) as error:
         raise APIError(
             409, "DATA_REFUSED", "The package resource cannot be read as a table."
         ) from error
-    return await run_in_threadpool(_unsealed, frame, hidden)
 
 
 async def read_all(
     request, db, project_id, versions, user_id, *, hide_outcome=False, selections=None
 ):
+    await column_names.read(
+        request.app.state, project_id, user_id, versions=[v.id for v, _ in versions]
+    )
     held, entries, names = await table_plan(db, project_id, versions, selections=selections)
     codes = await pseudonyms(db, project_id)
     reads = []
     for version, dataset, resource in entries:
         mine = held.get(str(version.id), Holding())
-        if resource is not None:
-            reads.append(await _resource(request.app.state.file_store, resource, mine.outcomes))
-        elif mine.sealed:
-            reads.append(
-                await _sealed(request, db, mine, version.id, user_id, hide_outcome=hide_outcome)
-            )
+        # what holds personal data, or nobody has read the name of, reaches the model in no table
+        personal = await personal_of(db, project_id, [version])
+        columns = (resource or version).column_names or []
+        if mine.sealed:  # never a package (``table_plan``)
+            read, outcome = await _sealed(request, db, project_id, mine, user_id)
+            drop = {*personal.kept_of(read.columns), *([outcome] if hide_outcome else [])}
+            if not drop.isdisjoint(read.columns):
+                frame = pd.read_parquet(io.BytesIO(read.parquet))
+                frame = frame.drop(columns=[c for c in drop if c in frame.columns])
+                read = replace(
+                    read, parquet=_parquet(frame), columns=list(frame.columns),
+                    with_outcome=read.with_outcome and outcome in frame.columns,
+                )  # fmt: skip
         else:
-            reads.append(await _plain(db, request.app.state.file_store, version, mine.outcomes))
+            store = request.app.state.file_store
+            frame, outcome = (
+                (await _resource(store, resource), None)
+                if resource
+                else await _plain(db, store, project_id, version)
+            )
+            columns = [str(c) for c in frame.columns]
+            hidden = mine.outcomes | personal.kept_of(columns)
+            if hide_outcome and outcome:
+                hidden |= {outcome}
+            read = await run_in_threadpool(_table, frame, hidden, outcome)
+        reads.append(replace(read, unread=sorted(personal.kept_of(columns) - personal.hidden)))
         reads[-1] = await without_personal_data(db, codes, dataset.id, reads[-1])
     return [(v, d) for v, d, _ in entries], names, reads
 
@@ -657,7 +689,23 @@ async def snapshot_tables(db, project_id, versions, reads, selections):
     return tables
 
 
-def require_same_sources(parent, tables):
+async def require_sendable(db, project_id, step, code: str) -> None:
+    """Refuse to send a kept answer to a model again: one that read columns now left out
+    (``Personal.may_go_again``), or every row of data with rows now kept aside."""
+    held = await holdings(db, project_id)
+    for table in step.tables or []:
+        version = await db.get(DatasetVersion, UUID(table["dataset_version_id"]))
+        personal = await personal_of(db, project_id, [version] if version else [])
+        mine = held.get(table["dataset_version_id"], Holding())
+        seals = {s for _, found in mine.seals.values() for s in found}
+        if version is not None and (own := sealed_by(version)):
+            seals.add(own)
+        kept = table.get("part") != "exploration" and not await _open_now(db, project_id, seals)
+        if kept or not personal.may_go_again(table.get("columns")):
+            raise APIError(422, code, f"{NOT_SENT_AGAIN} Ask the question again.")
+
+
+def require_same_sources(parent, tables, reads):
     """Reuse dialogs only when their exact data and access scope match."""
     keys = (
         "project_id",
@@ -678,10 +726,15 @@ def require_same_sources(parent, tables):
         or (old.get("personal_columns") or []) != (new.get("personal_columns") or [])
         for old, new in zip(previous, tables, strict=False)
     ):
+        before = {c for old in previous for c in old.get("columns") or []}
+        note = formulator.left_out(before.intersection(c for r in reads for c in r.unread))
         raise APIError(
             409,
             "SOURCE_CHANGED",
-            "Sources or access scope changed. Start a new analysis or restore previous sources.",
+            f"{note} The answer you follow read them: settle them, or start a new analysis."
+            if note
+            else "Sources or access scope changed. Start a new analysis or restore previous "
+            "sources.",
         )
 
 
@@ -692,15 +745,20 @@ def keep(
     parent: ProjectExploreStep | None,
     tables: list[dict[str, Any]],
     by: UUID,
+    note: str | None = None,
 ) -> ProjectExploreStep:
-    """The step for the explorer's answer (an error is a step too)."""
+    """The step for the explorer's answer (an error is a step too); ``note``: the columns it
+    could not read (``formulator.left_out``)."""
     ok = answer.get("status") == "ok"
+    said = str(answer.get("message") or "")
+    if note and note[:300] not in said:
+        said = f"{said} {note}".strip()
     return ProjectExploreStep(
         session_id=session.id,
         parent_step_id=parent.id if parent else None,
         question=question,
         status="ok" if ok else "error",
-        message=str(answer.get("message") or "")[:300] or None,
+        message=said[:300] or None,
         code=answer.get("code") if ok else None,
         rows=answer.get("rows") if ok else None,
         row_count=answer.get("row_count") if ok else None,
@@ -731,23 +789,17 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
         try:
             if len(mine.sealed) > 1:
                 raise APIError(409, "SEALED_IN_SEVERAL", "Version is sealed in several workspaces")
-            hidden = set(mine.outcomes)
+            hidden = mine.outcomes | (await personal_of(db, project_id, [version])).hidden
             if mine.sealed:
-                def work(record):
-                    if record.opened_from != str(version.id):
-                        record.opened_from, record.outcome = str(version.id), None
-                    from management.workspace.data import service as data_service
-
-                    outcome = data_service.cleaning(record).outcome
-                    return formulator.table(record, allow_unsealed=False, check=LOOK_CHECK), outcome
-
-                read, outcome = await _sealed_work(request, db, mine, work, user_id)
+                read, outcome = await _sealed(request, db, project_id, mine, user_id)
                 if outcome:
                     hidden.add(outcome)
             elif resource is not None:
-                read = await _resource(request.app.state.file_store, resource, set())
+                read = _table(await _resource(request.app.state.file_store, resource), set())
             else:
-                read = await _plain(db, request.app.state.file_store, version, set())
+                store = request.app.state.file_store
+                frame, outcome = await _plain(db, store, project_id, version)
+                read = _table(frame, set(), outcome)
             read = await without_personal_data(db, codes, dataset.id, read)
             frame = pd.read_parquet(io.BytesIO(read.parquet))
             columns = [

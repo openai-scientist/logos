@@ -2,10 +2,9 @@
 
 1. A member who contributes asks for it: from one finished Run of the source Workspace, the
    items it hands on (a Dataset Workspace: the ``data.handoff`` it committed in that Run), to a
-   target Workspace of the next kind (a question Workspace: Hypothesis), with why.
+   target Workspace of the next kind (a question Workspace: Hypothesis).
 2. A Project Manager decides on the version they read: approve (the items approved, with the
-   conditions or limits that go with them, and comments), request changes or reject, each of
-   the last two with its reason.
+   conditions or limits that go with them, and comments), request changes or reject.
 3. The requester is told: the decision, its reason and comments, what was approved, the
    conditions.
 4. The requester answers an approval: accept (run what was approved) or decline (nothing runs).
@@ -13,9 +12,9 @@
    ``passed_on_by``): asking was already the requester's yes.
    Asked for changes, they revise the request (a new submission the PM decides again) or
    withdraw it.
-5. Only an accepted link reaches the target: the approved versions are pinned there and the
-   target's next Run starts from them, its lineage naming the source Run and the link, its
-   conditions those of the approval.
+5. Only an accepted link reaches the target: the approved versions are pinned there, and a Run a
+   researcher starts from them names the source Run and the link in its lineage and keeps the
+   conditions of the approval. The Runs open there go on with what they were started from.
 
 The link is a ``link.request`` object of the source Workspace whose every step is a new version
 holding the whole state, so the versions are its history and each decision names the version it
@@ -24,12 +23,16 @@ or imported into the target: what it reads is the pinned version of a committed 
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from logos_agent.events import NOT_INDEPENDENT
+from logos_dataset.phases import PLAN as DATA
 from logos_question.handoff import HandoffRefused, read_snapshot
 from logos_question.objects import Handed
+from logos_question.phases import PLAN as QUESTION
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,7 +41,15 @@ from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
-from management.workspace import intake, kinds, objects, plain, products, runs, settled
+from management.workspace import (
+    intake,
+    kinds,
+    objects,
+    plain,
+    products,
+    runs,
+    settled,
+)
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
@@ -46,6 +57,8 @@ LINK = runs.LINK
 SUBMITTED, CHANGES, APPROVED, REJECTED = "submitted", "changes_requested", "approved", "rejected"
 WITHDRAWN, ACCEPTED, DECLINED = "withdrawn", "accepted", "declined"
 OPEN = (SUBMITTED, CHANGES, APPROVED)
+#: a question handed on whose study moved since, and what clears it
+STUDY_CHANGED = "The study changed after this: hand it on again from the Workspace it came from."
 DECISIONS = {"approve": APPROVED, "request_changes": CHANGES, "reject": REJECTED}
 STATUS_TEXT = {
     SUBMITTED: "waiting for review",
@@ -95,7 +108,7 @@ def item(row: StudyRecord) -> dict[str, Any]:
     }
 
 
-async def _approved_record(
+async def approved_record(
     db: AsyncSession,
     study_id: UUID,
     data: dict,
@@ -151,7 +164,7 @@ async def question_run_source(
         )
         if status != "committed":
             raise APIError(409, "ITEM_SUPERSEDED", "The approved publication was replaced")
-        publication = await _approved_record(db, workspace.project_id, data, chosen)
+        publication = await approved_record(db, workspace.project_id, data, chosen)
         preview = data["items"][0]["preview"]
         binding = response.get("question_data") or {
             **chosen, "workspace_id": source["workspace_id"], "run_id": source["run_id"],
@@ -187,7 +200,7 @@ async def question_snapshots(db: AsyncSession, study_id: UUID, link: StudyRecord
     snapshots = []
     for i in data["decision"]["approved_items"]:
         key = i["object_id"], i["version"]
-        row = await _approved_record(db, study_id, data, i)
+        row = await approved_record(db, study_id, data, i)
         if row.object_kind != "question.handed":
             raise APIError(409, "HANDOFF_UNAVAILABLE", "The approved question handoff is missing")
         snapshot = Handed.model_validate(row.payload["data"])
@@ -209,7 +222,7 @@ async def _items(
     # the records that made a version during the Run: a later record of an older version (its
     # supersession by this Run's newer one) stands for nothing the Run made
     made: dict[tuple[str, int], StudyRecord] = {}
-    for r in await db.scalars(
+    every = list(await db.scalars(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == source.id,
@@ -217,10 +230,14 @@ async def _items(
             StudyRecord.kind == "object.committed",
         )
         .order_by(StudyRecord.seq.asc())
-    ):
+    ))  # fmt: skip
+    for r in every:
         if run.holds(r.seq):
             made.setdefault((str(r.object_id), int(r.version or 0)), r)
     rows = list(made.values())
+    if not rows and run.finished is not None and run.finished.payload["data"].get("handoff"):
+        # the Run handed on what an earlier one published: nothing had changed
+        rows = [r for r in every if r.seq <= run.end_seq][-1:]
     if not rows:
         raise APIError(422, "NOTHING_TO_HAND_ON", f"Run #{run.number:03d} made no {kind}")
     if asked:
@@ -237,16 +254,72 @@ async def _items(
             for r in chosen]  # fmt: skip
 
 
+def _brief(kind: str, data: dict[str, Any]) -> dict[str, Any]:
+    """What is decided on a handoff in words: what the work before says of it, its limits, and
+    what each answer does. No id, no hash, no name of a field."""
+    document, contract = data.get("document") or {}, data.get("research_contract") or {}
+    question, label = document.get("question") or {}, data.get("quality_label") or {}
+    plans = [m.get("protocol") or {} for m in data.get("members") or []]
+    asked = dict.fromkeys(str((p.get("question") or {}).get("text")) for p in plans)
+    if kind == "data.handoff":
+        decides = f"Choose a question on the prepared table {data.get('dataset') or ''}".strip()
+        outcome = contract.get("outcome")
+        named = f"The result to explain is {outcome}." if outcome else "No result is named yet."
+        kept = "Some rows were kept aside unseen, so the answer can be checked on them once."
+        first = "What is found on it counts as a first look, not as confirmed."
+        reading = f"{named} {kept if label.get('claim_level') == 'confirmatory' else first}"
+    elif kind == "design.handed":
+        decides = f"Run the locked plans as they are written, to test: {' '.join(asked)}"
+        reading = " ".join(p["statement"] for p in plans if p.get("statement"))
+    elif kind == "execution.package":
+        decides = f"Write a paper from the finished study: {data.get('title')}"
+        document = json.loads(data["files"]["contents.json"])
+        reading = " ".join(
+            f"{r.get('member')} ({r.get('part')} rows): {r['rule_says']}."
+            for r in document.get("results") or []
+            if r.get("rule_says")
+        )
+    elif kind == "question.handed":
+        decides = "Go on from a study that found no question to test"
+        if question:
+            decides = f"Plan how to answer: {question.get('text')}"
+        reading = question.get("why_it_matters")
+    else:
+        decides = f"Take up this observation: {data.get('statement')}"
+        reading = " ".join(
+            said for c in data.get("cells") or [] if (said := (c.get("summary") or {}).get("text"))
+        )
+    limits = [f"{', '.join(c['columns'])}: {c['rule']}" for c in contract.get("constraints") or []
+              if c.get("columns") and c.get("rule") and c.get("kind") != "outcome"]  # fmt: skip
+    said = next((d["limitations"] for d in (contract, label, document) if d.get("limitations")), [])
+    texts = [str(x.get("text") if isinstance(x, dict) else x) for x in said]
+    texts += dict.fromkeys(x for p in plans for x in p.get("limits") or [])
+    limits += [
+        "No independent reviewer has checked this table." if x == NOT_INDEPENDENT else x
+        for x in texts
+        if not (QUESTION.is_own(x) or DATA.is_own(x))
+    ]
+    return {
+        "decides": decides,
+        "reading": reading or "The assistant wrote no summary of it.",
+        "limitations": {"count": len(limits), "first": limits[:3]},
+        "if_you_agree": "Work on the next step starts from this, with these limits.",
+        "if_you_do_not": "Nothing is handed on, and the work here stays as it is.",
+    }
+
+
 def preview(row: StudyRecord) -> dict[str, Any]:
-    """What a reviewer reads of a handoff before deciding: the dataset version, its quality
-    label, the readiness, the outcome, the constraints and limitations it carries, the candidate
-    questions. Facts of the published version, never a row of data. A nomination of an Explore
-    Workspace: its statement, claim level, looks, the state of the confirmation part and each
-    cell's question, summary and correction. A question handoff: the question chosen, or the stop,
-    and the hash of the document handed on."""
+    """What a reviewer reads of a handoff before deciding, ``brief`` first: the dataset version,
+    its quality label, the readiness, the outcome, the constraints and limitations it carries, the
+    candidate questions. Facts of the published version, never a row of data. A nomination of an
+    Explore Workspace: its statement, claim level, looks, the state of the confirmation part and
+    each cell's question, summary and correction. A question handoff: the question chosen, or the
+    stop, and the hash of the document handed on."""
     data = (row.payload or {}).get("data") or {}
     manifest = products.verified(row)
-    identity = {"product_sha256": manifest["sha256"]} if manifest else {}
+    identity: dict[str, Any] = {"brief": _brief(str(row.object_kind), data)}
+    if manifest:
+        identity["product_sha256"] = manifest["sha256"]
     if row.object_kind == "question.handed":
         document = data.get("document") or {}
         return {
@@ -258,12 +331,13 @@ def preview(row: StudyRecord) -> dict[str, Any]:
             "question_text": (document.get("question") or {}).get("text"),
             "hypothesis_count": len(document.get("hypotheses", [])),
         }
-    if row.object_kind == "design.handed":
-        from management.workspace.design.hand_on import preview as family_preview
-
-        return {**identity, "summary": (row.payload or {}).get("summary"), **family_preview(data)}
+    for kind in kinds.registry().values():
+        if kind.preview is not None and row.object_kind in kind.hands_to.values():
+            read = kind.preview(data)
+            return {**identity, "summary": (row.payload or {}).get("summary"), **read}
     if row.object_kind == "explore.nomination":
         return {
+            **identity,
             "statement": data.get("statement"),
             "claim_level": data.get("claim_level"),
             "looks": data.get("looks"),
@@ -281,13 +355,13 @@ def preview(row: StudyRecord) -> dict[str, Any]:
     label = data.get("quality_label") or {}
     readiness = contract.get("readiness") or {}
     return {
+        **identity,
         "dataset": data.get("dataset"),
         "version_number": data.get("version_number"),
         "dataset_version_id": data.get("dataset_version_id"),
         "dataset_sha256": manifest["result"].get("dataset_sha256") if manifest else None,
         "quality_label": label.get("text"),
         "claim_level": label.get("claim_level"),
-        **identity,
         "readiness": readiness.get("level"),
         "outcome": contract.get("outcome"),
         "constraints": [
@@ -371,8 +445,6 @@ async def request_link(
         raise APIError(
             422, "RUN_NOT_COMPLETED", "Only a completed Run hands on: its history is final"
         )
-    if not message.strip():
-        raise APIError(422, "MESSAGE_REQUIRED", "Say why the target needs this result")
     for row in await _project_links(db, source.project_id):
         data = row.payload.get("data") or {}
         if (
@@ -406,7 +478,7 @@ async def request_link(
     row = await _write(
         db, source, target.id, link_id, 1, SUBMITTED, data, actor_user_id=actor_user_id,
         summary=f"Link request {source.name} Run #{run.number:03d} → {target.name}: "
-        f"{data['message']}",
+        f"{data['message'] or runs.NO_REASON}",
     )  # fmt: skip
     approval = await _approval_of_locks(db, source.project_id, data["items"])
     if approval is not None:
@@ -484,11 +556,11 @@ async def history(db: AsyncSession, study_id: UUID, link_id: str) -> dict[str, A
     versions = await _versions(db, study_id, link_id)
     if not versions:
         raise APIError(404, "NOT_FOUND", "Link request was not found")
-    shown = item(versions[-1])
-    for i in shown.get("items") or []:
+    now = item(versions[-1])
+    for i in now.get("items") or []:
         i["current_status"] = await objects.status_of(db, study_id, i["object_id"], i["version"])
     return {
-        **shown,
+        **now,
         "versions": [
             {"version": r.version, "status": r.status, "kind": r.kind,
              "at": r.created_at.isoformat(),
@@ -534,8 +606,6 @@ async def decide(
         raise APIError(409, "NOT_WAITING", f"This request is {STATUS_TEXT[str(row.status)]}")
     if decision not in DECISIONS:
         raise APIError(422, "INVALID_DECISION", "approve, request_changes or reject")
-    if decision != "approve" and not (reason or "").strip():
-        raise APIError(422, "REASON_REQUIRED", "Requesting changes or rejecting needs a reason")
     data = dict(row.payload.get("data") or {})
     # as for a design: whoever sent the request does not approve it while another manager can
     if (
@@ -568,16 +638,19 @@ async def decide(
         "on_version": row.version,
         "by": str(actor_user_id),
         "at": _now(),
-        "self_approved": decision == "approve" and data["requested_by"] == str(actor_user_id),
+        "self_approved": decision == "approve"
+        and objects.own_approval(actor_user_id, data["requested_by"]),
     }  # fmt: skip
+    why = data["decision"]["reason"] or (None if decision == "approve" else runs.NO_REASON)
+    said = f": {why}" if why else ""
     source = await _source_of(db, row)
     made = await _write(
         db, source, _target_id(row), link_id, row.version + 1, status, data,
         actor_user_id=actor_user_id,
         summary=f"Link request {data['source']['workspace_name']} → "
         f"{data['target']['workspace_name']}: {STATUS_TEXT[status]}"
-        + (f": {data['decision']['reason']}" if data["decision"]["reason"] else ".")
-        + (" The manager approved their own request."
+        + said + ("" if said else ".")
+        + (f" {objects.OWN_APPROVAL}"
            if data["decision"]["self_approved"] else ""),
     )  # fmt: skip
     if tell:
@@ -611,6 +684,30 @@ def _requester(row: StudyRecord, actor_user_id: UUID) -> dict[str, Any]:
     return data
 
 
+async def handed_by(
+    db: AsyncSession, workspace: Workspace, inputs: list[dict[str, Any]], link_id: str, wanted: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The ``inputs`` of a new Run that the accepted link ``link_id`` pinned here, and the lineage
+    the Run keeps of it. ``wanted``: what to select when the link gives none."""
+    row = await current(db, workspace.project_id, link_id)
+    data = row.payload.get("data") or {}
+    pins = set((data.get("response") or {}).get("pins") or [])
+    handed = [i for i in inputs if i["input_id"] in pins]
+    if (
+        row.status != ACCEPTED
+        or data["target"]["workspace_id"] != str(workspace.id)
+        or not handed
+    ):
+        raise APIError(409, "HANDOFF_UNAVAILABLE", wanted)
+    source, decision = data["source"], data["decision"]
+    return handed, {
+        "link": {"id": link_id, "version": row.version,
+                 "source_workspace_id": source["workspace_id"],
+                 "source_run_id": source["run_id"], "source_run_number": source["run_number"],
+                 "approved_by": decision["by"], "decided_on": decision["on_version"]},
+    }  # fmt: skip
+
+
 async def revise(
     db: AsyncSession,
     study_id: UUID,
@@ -625,7 +722,9 @@ async def revise(
     """The requester's revision after a request for changes: another submission, from the same
     or another completed Run of the source, which the PM decides again."""
     row = await current(db, study_id, link_id)
-    data = _requester(row, actor_user_id)
+    data = dict(row.payload.get("data") or {})
+    if data.get("requested_by") != str(actor_user_id):
+        raise APIError(403, "NOT_REQUESTER", "Only who sent the request revises it")
     if row.status != CHANGES:
         raise APIError(
             409, "NOT_ASKED_TO_CHANGE", f"This request is {STATUS_TEXT[str(row.status)]}"
@@ -676,14 +775,12 @@ async def withdraw(
     manager: bool = False,
 ) -> StudyRecord:
     """The requester, or a Project Manager (so a link whose requester left never stays open),
-    closes a link not yet answered; a manager says why."""
+    closes a link not yet answered."""
     row = await current(db, study_id, link_id)
     data = dict(row.payload.get("data") or {})
     if data.get("requested_by") != str(actor_user_id):
         if not manager:
             raise APIError(403, "NOT_REQUESTER", "Only who sent the request or a manager closes it")
-        if not (reason or "").strip():
-            raise APIError(422, "REASON_REQUIRED", "A manager closing a request says why")
     if row.status not in OPEN:
         raise APIError(409, "NOT_OPEN", f"This request is {STATUS_TEXT[str(row.status)]}")
     data["withdrawn"] = {"reason": (reason or "").strip() or None, "at": _now(),
@@ -692,7 +789,7 @@ async def withdraw(
         db, await _source_of(db, row), _target_id(row), link_id, row.version + 1, WITHDRAWN,
         data, actor_user_id=actor_user_id,
         summary="The link request was withdrawn"
-        + (f": {data['withdrawn']['reason']}" if data["withdrawn"]["reason"] else "."),
+        + f": {data['withdrawn']['reason'] or runs.NO_REASON}",
     )  # fmt: skip
 
 
@@ -705,18 +802,21 @@ async def respond(
     accept: bool,
     note: str | None,
     actor_user_id: UUID,
+    manager: bool = False,
     passed_on_by: UUID | None = None,
 ) -> StudyRecord:
     """The requester's answer to an approval. Accepting pins the approved versions in the target;
     a researcher starts any subsequent Run explicitly. ``passed_on_by``: the Project Manager who
     accepts it for the requester while approving; the record names them, not the requester."""
     row = await current(db, study_id, link_id)
-    data = _requester(row, actor_user_id)
+    data = _requester(row, actor_user_id) if accept else dict(row.payload.get("data") or {})
     actor_user_id = passed_on_by or actor_user_id
     if row.status == ACCEPTED and accept:
         return row
     if row.status != APPROVED:
         raise APIError(409, "NOT_APPROVED", f"This request is {STATUS_TEXT[str(row.status)]}")
+    if not (accept or manager or data["requested_by"] == str(actor_user_id)):
+        raise APIError(403, "NOT_REQUESTER", "Only who sent the request or a manager declines it")
     source = await _source_of(db, row)
     target = await db.get(Workspace, _target_id(row))
     receives_snapshot = source.kind == "question" and target.kind == "design"
@@ -752,16 +852,16 @@ async def respond(
             )  # fmt: skip
             approved_ids = {i["object_id"] for i in decision["approved_items"]}
             if latest is not None and approved_ids != {latest}:
-                raise APIError(409, "ITEM_SUPERSEDED", "Ask for approval of the newer publication")
+                raise APIError(
+                    409, "ITEM_SUPERSEDED", "A newer version exists: withdraw this and link that"
+                )
             check = kinds.kind_of(source.kind).handoff_current
             for snapshot in snapshots:
                 if check is not None and not await check(db, source, snapshot):
-                    raise APIError(
-                        409, "HANDOFF_STALE", "The study changed. Publish and approve it again."
-                    )
+                    raise APIError(409, "HANDOFF_STALE", STUDY_CHANGED)
         else:
             for i in decision["approved_items"]:
-                publication = await _approved_record(db, study_id, data, i)
+                publication = await approved_record(db, study_id, data, i)
                 if question_intake is None:
                     continue
                 preview = data["items"][0]["preview"]
@@ -816,7 +916,8 @@ async def respond(
         return made
     await notify_project_members(
         db, study_id, "link_answered", actor_user_id=actor_user_id,
-        roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
+        roles=[ProjectRole.MANAGER], also_user_id=UUID(data["requested_by"]),
+        exclude_user_id=actor_user_id,
         note=STATUS_TEXT[status], workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made

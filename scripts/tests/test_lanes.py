@@ -274,6 +274,13 @@ def test_the_import_cache_sees_an_edited_file(ws):
     assert "core|tests.test_clock" in lanes.Graph.build().importers["core.money"]
 
 
+def test_a_project_beside_the_product_runs_for_its_own_changes_only(ws, monkeypatch):
+    monkeypatch.setitem(lanes.projects()["web"], "own_changes_only", True)
+    assert set(plan("libs/core/src/core/money.py")["projects"]) == {"core"}
+    assert "web" in plan("apps/web/src/web/billing/api.py")["projects"]
+    assert "web" in plan("docs/guide.md", tier="critical")["projects"]
+
+
 def test_critical_runs_everything_even_for_a_docs_change(ws):
     assert plan("README.md", tier="critical")["projects"] == EVERY
 
@@ -296,12 +303,29 @@ def test_doctor_finds_unmapped_files_and_missing_lanes(ws, capsys):
     assert "tools/x.sh selects everything" in out and "no lane web:tests/unit/gone" in out
 
 
+def test_a_standalone_service_runs_whole_in_its_own_locked_environment(ws):
+    config = ws / "scripts" / "lanes.toml"
+    entry = '[projects.pdf]\ndir = "services/pdf"\nsrc = "."\ntests = "."\n'
+    config.write_text(
+        CONFIG + entry + 'shared = ["**"]\nstandalone = true\n', encoding="utf-8"
+    )
+    lanes._CONFIG = None
+    (ws / "services/pdf").mkdir(parents=True)
+    (ws / "services/pdf/app.py").write_text("")
+    (ws / "services/pdf/test_app.py").write_text("import app\n")
+    made = plan("services/pdf/app.py")
+    assert picked(made) == {"pdf": "all"}
+    ran = lanes.command("pdf", [], made, "auto", [])
+    assert "--locked" in ran and "--package" not in ran and "-n" not in ran
+
+
 def test_parse_imports_reads_literal_dynamic_and_plugin_imports():
     source = textwrap.dedent("""
         import a.b
         from . import c
         importlib.import_module("d.e")
         import_module(f"f.{x}")
+        api = pytest.importorskip("i.j")
         pytest_plugins = ["g.h"]
     """)
     assert sorted(lanes.parse_imports(source)) == [
@@ -310,6 +334,7 @@ def test_parse_imports_reads_literal_dynamic_and_plugin_imports():
         ["d.e", [], 0],
         ["f", ["*"], 0],
         ["g.h", [], 0],
+        ["i.j", [], 0],
     ]
 
 

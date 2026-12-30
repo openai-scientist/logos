@@ -9,7 +9,16 @@ from management.workspace.record import append_record
 from management.workspace.run_scope import requested_run
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import study, workspace
-from tests.integration.workspace.test_workspace_context import _upload
+
+
+async def _upload(client, s, name: str, data: bytes, kind: str) -> dict:
+    made = await client.post(
+        f"/api/v1/projects/{s.project['id']}/files",
+        files={"file": (name, data, kind)},
+        headers=s.headers,
+    )
+    assert made.status_code == 201, made.text
+    return made.json()["data"]
 
 
 async def test_question_run_selects_accepted_link(harness: Harness, monkeypatch):
@@ -23,7 +32,7 @@ async def test_question_run_selects_accepted_link(harness: Harness, monkeypatch)
         return None
 
     monkeypatch.setattr(objects, "status_of", committed)
-    monkeypatch.setattr(links, "_approved_record", publication)
+    monkeypatch.setattr(links, "approved_record", publication)
     monkeypatch.setattr(products, "verified", lambda row: {})
     monkeypatch.setattr(intake, "unavailable_publication", available)
     async with harness.client() as client:

@@ -1,6 +1,6 @@
 """The routes of the links between Workspaces (``links``): ask, decide, revise, withdraw,
 answer, and read them. Asking, revising, withdrawing and answering need a member who
-contributes (the last three: the requester); deciding needs the Project Manager."""
+contributes (revising and withdrawing: the requester); deciding needs the Project Manager."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class LinkCreate(BaseModel):
     target_workspace_id: UUID
     run_id: str = Field(min_length=1, max_length=64)
     items: list[Item] = Field(default_factory=list, max_length=20)
-    message: str = Field(min_length=1, max_length=4000)
+    message: str = Field(default="", max_length=4000)
     question_intake: QuestionIntake | None = None
 
 
@@ -107,9 +107,9 @@ async def _target_id(app_state, project_id: UUID, link_id: str) -> UUID:
         return links._target_id(await links.current(db, project_id, link_id))
 
 
-async def _manages(db, principal, project_id) -> bool:
+async def _may(db, principal, project_id, **right: bool) -> bool:
     try:
-        await require_project_access(db, principal, project_id, manage=True)
+        await require_project_access(db, principal, project_id, **right)
     except APIError:
         return False
     return True
@@ -166,7 +166,7 @@ async def list_links(
     while the project has another Project Manager."""
     await require_project_access(db, principal, project_id)
     me = str(principal.user.id)
-    manager = await _manages(db, principal, project_id)
+    manager = await _may(db, principal, project_id, manage=True)
     alone = manager and not await other_managers(db, project_id, principal.user.id)
     found = [
         {**x, "can_approve": manager and x["status"] == "submitted"
@@ -208,8 +208,7 @@ async def decide_link(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """409 ``STALE`` when the request moved on since ``version``; a reason is required to
-    request changes or reject."""
+    """409 ``STALE`` when the request moved on since ``version``."""
     await _member(db, principal, project_id, manage=True)
     source_id = await _source_id(request.app.state, project_id, link_id)
     conditions = [c.strip() for c in body.conditions if c.strip()]
@@ -278,7 +277,7 @@ async def hand_on(
             asks = await _publisher(writes, source, run) or principal.user.id
             alone = (
                 asks == principal.user.id
-                and await _manages(writes, principal, project_id)
+                and await _may(writes, principal, project_id, manage=True)
                 and not await other_managers(writes, project_id, asks)
             )
             title = run.data.get("title") or f"Run #{run.number:03d}"
@@ -394,7 +393,7 @@ async def withdraw_link(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     await _member(db, principal, project_id)
-    manager = await _manages(db, principal, project_id)
+    manager = await _may(db, principal, project_id, manage=True)
     source_id = await _source_id(request.app.state, project_id, link_id)
     async with study_writes(request.app.state, source_id) as writes:
         row = await links.withdraw(
@@ -408,7 +407,7 @@ async def withdraw_link(
 @router.post(
     "/{project_id}/links/{link_id}/response",
     response_model=ApiResponse[dict[str, Any]],
-    summary="The requester accepts an approved link (it runs) or declines it (nothing runs)",
+    summary="A member accepts an approved link (it runs) or declines it (nothing runs)",
 )
 async def respond_link(
     project_id: UUID,
@@ -418,8 +417,8 @@ async def respond_link(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Accepting pins the approved versions in the target and starts its next Run (409
-    ``TARGET_RUN_OPEN`` while one is open)."""
+    """Accepting pins the approved versions in the target, where a researcher starts a Run from
+    them. Who asked accepts; they, or a manager, decline."""
     await _member(db, principal, project_id)
     source_id = await _source_id(request.app.state, project_id, link_id)
     target_id = await _target_id(request.app.state, project_id, link_id)
@@ -431,6 +430,7 @@ async def respond_link(
         row = await links.respond(
             writes, request.app.state, project_id, link_id, accept=body.accept, note=body.note,
             actor_user_id=principal.user.id,
+            manager=await _may(writes, principal, project_id, manage=True),
         )  # fmt: skip
         made = links.item(row)
         target = await writes.get(Workspace, target_id)

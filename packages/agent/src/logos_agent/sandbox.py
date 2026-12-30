@@ -21,8 +21,10 @@ import contextvars
 import hashlib
 import inspect
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -30,11 +32,13 @@ from agents import ToolGuardrailFunctionOutput, ToolOutputGuardrail, ToolOutputG
 from agents.sandbox import Manifest, SandboxRunConfig
 from agents.sandbox.capabilities import Capability, Shell, ShellToolSet
 from agents.sandbox.capabilities.tools import ExecCommandTool
+from agents.sandbox.entries import File
 from pydantic import Field
 
 from .disclosure import NO_JSON, WITHHELD_KEY, ExecDisclosure
 from .events import with_why
 
+logger = logging.getLogger(__name__)
 SUCCEEDED = "succeeded"
 WITHHELD = "withheld"
 TIMEOUT = "timeout"
@@ -88,7 +92,7 @@ class ShellRun:
 OnRun = Callable[[ShellRun], Awaitable[str | None] | str | None]
 
 
-#: Where the run of the call being made keeps its streams (set by ``_Once`` for one call).
+#: Where the run of the call being made keeps its streams (set by ``_Exec`` for one call).
 _STREAMS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "streams", default=None
 )
@@ -242,55 +246,18 @@ def feedback(run: ShellRun, run_id: str | None, disclosure: ExecDisclosure) -> d
     return message
 
 
-def call_key(arguments: str | None, state: Any = None, before: str | None = None) -> str:
-    """The hash of a call: its command and the state the sandbox is in (``why`` is not part of
-    it: the same command asked for another reason is the same call). A command that holds its own
-    code is told by its text; one that runs a file, also by the command that ran ``before`` it:
-    the file may have changed since."""
-    command = _parsed_arguments(arguments).get("cmd")
-    own_code = any(mark in str(command) for mark in ("<<", " -c "))
-    return digest_of([command, state, *([] if own_code else [before])])
-
-
-def _parsed_arguments(arguments: str | None) -> dict[str, Any]:
-    try:
-        given = json.loads(arguments or "{}")
-    except ValueError:
-        return {}
-    return given if isinstance(given, dict) else {}
-
-
-def digest_of(value: Any) -> str:
-    text = json.dumps(value, sort_keys=True, default=str)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def shell_guardrail(
-    disclosure: ExecDisclosure,
+    now: ExecDisclosure | Callable[[], ExecDisclosure],
     on_run: OnRun,
     words: Callable[[], Iterable[str]] = frozenset,
-    state: Callable[[], Any] = lambda: None,
-    known: Mapping[str, dict[str, Any]] | None = None,
 ) -> ToolOutputGuardrail[Any]:
     """The guardrail on ``exec_command``: the model gets ``feedback`` (the run's id, its two
     statuses, the disclosed output and the rules a held field broke); never what the command
     printed."""
 
-    ran: dict[str, dict[str, Any]] = dict(known or {})  # call hash -> what the model was sent
-    asked: dict[str, str] = {}  # call id -> its hash
-
     async def disclose(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
         command = _command(data)
-        arguments = data.context.tool_arguments
-        call = getattr(data.context, "tool_call_id", None)
-        # the key the call had when it was made: another one may have ended since
-        key = asked.pop(str(call), None) or call_key(arguments, state(), guardrail.before)  # type: ignore[attr-defined]
-        if key in ran:  # the same call again: the first answer, the sandbox did not run it
-            note = {**ran[key], "note": "already ran: this is the result of the same call"}
-            return ToolGuardrailFunctionOutput.reject_content(
-                json.dumps(note, ensure_ascii=False),
-                output_info={"execution_status": "repeated", "output_status": "repeated"},
-            )
+        disclosure = now() if callable(now) else now  # what may be shown can change in a turn
         try:
             run = judge(data.output, command, disclosure, frozenset(words()))
         except Exception as exc:  # a check that failed shows nothing
@@ -301,36 +268,27 @@ def shell_guardrail(
         recorded = on_run(run)
         run_id = await recorded if inspect.isawaitable(recorded) else recorded
         sent = feedback(run, run_id, disclosure)
-        guardrail.before = digest_of(command)  # type: ignore[attr-defined]
-        if run.execution_status == SUCCEEDED:
-            ran[key] = sent
-            ran[call_key(arguments, state(), guardrail.before)] = sent  # type: ignore[attr-defined]
         text = json.dumps(sent, ensure_ascii=False)
         info = {"execution_status": run.execution_status, "output_status": run.output_status}
         return ToolGuardrailFunctionOutput.reject_content(text, output_info=info)
 
-    guardrail = ToolOutputGuardrail(guardrail_function=disclose, name="cell_disclosure")
-    guardrail.ran = ran  # type: ignore[attr-defined]
-    guardrail.state = state  # type: ignore[attr-defined]
-    guardrail.asked = asked  # type: ignore[attr-defined]
-    guardrail.before = ""  # type: ignore[attr-defined]  # the last command that ran
-    return guardrail
+    return ToolOutputGuardrail(guardrail_function=disclose, name="cell_disclosure")
 
 
-class _Once(ExecCommandTool):
-    """``exec_command`` that does not run a call whose answer the guardrail already has. Every
-    command gets ``COMMAND_SECONDS``: the SDK's wait for output is the time limit of a one-shot
-    run, and the model does not choose it. ``streams``: each call that ran (by its call id), its
-    stdout and stderr apart and its exit code (``streams_of``), until the record takes it."""
+class _Exec(ExecCommandTool):
+    """``exec_command`` as a one-shot run. Every command gets ``COMMAND_SECONDS``: the SDK's wait
+    for output is its time limit, and the model does not choose it. ``streams``: each call that ran
+    (by its call id), its stdout and stderr apart and its exit code (``streams_of``), until the
+    record takes it."""
 
-    guardrail: Any = None
+    around: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
     streams: dict[str, dict[str, Any]] | None = None
 
     async def _invoke(self, ctx: object, raw_input: str) -> str:
-        key = call_key(raw_input, self.guardrail.state(), self.guardrail.before)
-        self.guardrail.asked[str(getattr(ctx, "tool_call_id", None))] = key
-        if key in self.guardrail.ran:
-            return ""  # the guardrail answers with the first result
+        async with self.around():
+            return await self._command(ctx, raw_input)
+
+    async def _command(self, ctx: object, raw_input: str) -> str:
         try:
             asked = json.loads(raw_input)
         except ValueError:
@@ -361,26 +319,49 @@ class _GuardedShell(Shell):
             self.on_bind(session)
 
 
+async def renew(found: tuple[Any, Any], session: Any, files: Mapping[str, bytes]) -> None:
+    """``session`` goes on in a fresh container of the client and options ``found`` that holds only
+    ``files``: nothing written in the old one is left. The object stays the one the run, its tools
+    and ``LiveSandboxes`` hold, so what is inside it is exchanged."""
+    client, options = found
+    manifest = session.state.manifest.model_copy(
+        update={"entries": {name: File(content=data) for name, data in files.items()}}
+    )
+    fresh = await client.create(manifest=manifest, options=options)
+    try:
+        await fresh.start()
+    except BaseException:
+        await client.delete(fresh)
+        raise
+    session._inner, fresh._inner = fresh._inner, session._inner
+    try:
+        await client.delete(fresh)
+    except Exception as exc:  # out of the agent's reach already
+        logger.warning("old sandbox not deleted: %s", type(exc).__name__)
+
+
 def shell(
     guardrail: ToolOutputGuardrail[Any],
     on_bind: Callable[[Any], None] | None = None,
     description: str | None = None,
     needs_approval: Callable[..., Any] | bool = False,
+    around: Callable[[], AbstractAsyncContextManager[None]] = nullcontext,
 ) -> Shell:
     """The SDK's ``Shell`` capability, one-shot, with ``guardrail`` on its output and ``why`` among
     its arguments. ``on_bind`` gets the live session (for tools that write files into it);
     ``description`` replaces the SDK's (the disclosure policy goes there). ``needs_approval`` is
-    the SDK's: the runtime's budget check goes here."""
+    the SDK's: the runtime's budget check goes here. ``around`` is entered for each command:
+    it makes the session ready before the command and holds it so until the command ends."""
 
     def configure(toolset: ShellToolSet) -> None:
         old = toolset.exec_command
-        tool = _Once(
+        tool = _Exec(
             session=_OneShot(old.session),
             user=old.user,
             workspace_scope=toolset.workspace_scope,
             needs_approval=needs_approval,
         )
-        tool.guardrail = guardrail
+        tool.around = around
         schema = dict(tool.params_json_schema)
         schema["properties"] = {
             k: v for k, v in schema.get("properties", {}).items() if k != "yield_time_ms"

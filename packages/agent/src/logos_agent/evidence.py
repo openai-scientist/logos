@@ -30,7 +30,6 @@ Type = Literal["fact", "calculation", "literature", "method", "inference", "valu
 Verification = Literal[
     "verified", "not_contradicted", "checking", "unchecked", "contradicted", "decided"
 ]
-TYPES: tuple[str, ...] = Type.__args__  # type: ignore[attr-defined]
 
 
 class Entry(BaseModel):

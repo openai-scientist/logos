@@ -1,13 +1,18 @@
-"""Run a LOGOS research package again from the data: ``python rerun.py <clean table> [run ...]``.
+"""Run a LOGOS research package again from the data: ``python rerun.py [clean table] [run ...]``.
 
-Every package carries this file as ``rerun.py``. The package holds no row of data, so it needs
-the clean data version the plan was locked on (CSV or Parquet, its rows in their own order; its
-hash is in ``splits.json``). For each run it takes the rows ``splits.json`` gives that run,
+Every package carries this file as ``rerun.py``. It reads the clean table in the package, or the
+one named: the data version the plan was locked on (CSV or Parquet, its rows in their own order;
+its hash is in ``splits.json``). A package made before the table was put in it needs one named.
+For each run it takes the rows ``splits.json`` gives that run,
 writes them with the run's plan and code in an empty folder, runs the platform's harness and
 scorer (``code/platform/``) as the platform did, and compares every number with the frozen
-result in ``results/``. It needs the packages the harness imports (pandas, pyarrow,
-scikit-learn, statsmodels, SciPy); another version of them may change a digit, so a difference
-is printed with both values. It exits 0 only when every number agrees.
+result in ``results/``; the checks beside the plan (``forks/``) run again the same way. One of
+them reads a column as it was recorded: the cells whose unit was changed are changed back, by the
+marks ``splits.json`` keeps of them. Where it keeps none, that check runs only by its name and on
+a table that holds the column as recorded. It needs the packages the
+harness imports (pandas, pyarrow, scikit-learn, statsmodels, SciPy); another version of them may
+change a digit, so a difference is printed with both values. It exits 0 only when every number it
+ran again agrees.
 
 Two numbers agree when ``|then - now| <= absolute + relative * size`` (``TOLERANCE``, by kind
 of number); ``size`` is the number itself, or for a difference of two scores the larger of the
@@ -32,6 +37,7 @@ with both values and the tolerance it missed."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import shutil
 import subprocess
@@ -52,18 +58,23 @@ TOLERANCE = {
 Z95 = 1.959963984540054
 
 
+def marked(text: str, rows: int) -> np.ndarray:
+    """The rows of the clean table marked in ``text``, one bit a row."""
+    bits = np.frombuffer(base64.b64decode(text), dtype=np.uint8)
+    return np.unpackbits(bits)[:rows].astype(bool)
+
+
 def rows_of(run: dict, splits: dict) -> np.ndarray:
     """The positions in the clean table of the rows a run reads, in the order it read them."""
-    bits = np.frombuffer(base64.b64decode(splits["sealed"]), dtype=np.uint8)
-    sealed = np.unpackbits(bits)[: splits["rows"]].astype(bool)
+    sealed = marked(splits["sealed"], splits["rows"])
     inside, outside = np.flatnonzero(sealed), np.flatnonzero(~sealed)
     if run["part"] == "development":
         return outside
     return inside if run["sealed_only"] else np.concatenate([outside, inside])
 
 
-def differences(result: dict, scores: dict) -> list[str]:
-    """Every number of the frozen result the new run does not give again."""
+def differences(result: dict, scores: dict, alpha: float = 0.05) -> list[str]:
+    """Every number of the frozen result the new run does not give again; ``alpha``: the plan's."""
     found = []
 
     configs = scores.get("configs") or {}
@@ -126,33 +137,76 @@ def differences(result: dict, scores: dict) -> list[str]:
             of = size(metric, item.get("compared"), item.get("reference"))
             same(item["label"], was["estimate"], values and values[0], of=of)
             if values:
-                q = Z95 if was.get("df") is None else float(stats.t.ppf(0.975, was["df"]))
+                at = 1 - alpha / 2
+                q = float(stats.norm.ppf(at) if was.get("df") is None else
+                          stats.t.ppf(at, was["df"]))  # fmt: skip
                 same(f"{item['label']} (width of the interval)", was["se"] * 2 * q,
                      values[2] - values[1], "width")  # fmt: skip
+                if was.get("centre") is not None:
+                    same(f"{item['label']} (middle of the interval)", was["centre"],
+                         (values[1] + values[2]) / 2, of=of)  # fmt: skip
     return found
 
 
 def main(argv: list[str]) -> int:
+    here = Path(__file__).resolve().parent
+    splits = json.loads((here / "splits.json").read_text("utf-8"))
+    enclosed = (here / splits["table"]).resolve() if splits.get("table") else None
+    known = splits["runs"] | (splits.get("forks") or {})
+    if enclosed and (not argv or argv[0] in known):
+        argv = [str(enclosed), *argv]
     if not argv:
         print(__doc__)
         return 2
-    here = Path(__file__).resolve().parent
-    splits = json.loads((here / "splits.json").read_text("utf-8"))
-    path = Path(argv[0])
+    path = Path(argv[0]).resolve()
     table = pd.read_parquet(path) if path.suffix == ".parquet" else pd.read_csv(path)
     if len(table) != splits["rows"]:
         print(f"the table has {len(table)} rows; the plan was locked on {splits['rows']}")
         return 2
+    clean = path == enclosed or (
+        hashlib.sha256(path.read_bytes()).hexdigest() == splits.get("clean_sha256")
+    )
+    if path.suffix != ".parquet":
+        print("read from text: a column may get another type than the plan's; Parquet keeps them")
+    elif not clean:
+        print(
+            "This is not the table the plan was locked on: its sha256 is not the one in "
+            "splits.json. A number that differs below may come from the table, not the method.",
+            flush=True,
+        )
     wrong = 0
-    for name in argv[1:] or sorted(splits["runs"]):
-        run = splits["runs"][name]
+    for name in argv[1:] or [*sorted(splits["runs"]), *sorted(splits.get("forks") or {})]:
+        run = known[name]
+        recorded = run.get("as_recorded")
+        if recorded and not (clean and run.get("cells") is not None) and (clean or not argv[1:]):
+            print(
+                f"{name}: NOT RUN: it reads {recorded} as it was recorded, which is "
+                "not in this package. Ask whoever holds the data as first read for the clean "
+                "table without that change of unit, then: python rerun.py <that table> "
+                f'"{name}"'
+            )
+            continue
+        if name in splits["runs"]:
+            result = json.loads((here / "results" / f"{name}.json").read_text("utf-8"))
+            plan = json.loads((here / "plans" / f"{name}.json").read_text("utf-8"))
+        else:
+            held = json.loads((here / "forks" / f"{name}.json").read_text("utf-8"))
+            result, plan = held["result"], held["plan"]
         with tempfile.TemporaryDirectory() as folder:
             to = Path(folder)
             for script in ("harness.py", "score.py"):
                 shutil.copy(here / "code" / "platform" / script, to / script)
-            shutil.copy(here / "code" / f"{run['design']}.py", to / "runfn.py")
-            shutil.copy(here / "plans" / f"{name}.json", to / "plan.json")
-            rows = table.iloc[rows_of(run, splits)][run["columns"]].reset_index(drop=True)
+            shutil.copy(here / "code" / f"{run.get('code') or run['design']}.py", to / "runfn.py")
+            (to / "plan.json").write_text(json.dumps(plan), "utf-8")
+            read = rows_of(run, splits)
+            rows = table.iloc[read][run["columns"]].reset_index(drop=True)
+            # a column blank in the unopened rows was read as another type: here it has its own
+            blank = {c: t for c, t in (splits.get("blank") or {}).items() if c in rows}
+            rows = rows.astype(blank if path == enclosed else {})
+            for cells in run.get("cells") or [] if clean else []:
+                at = marked(cells["rows"], splits["rows"])[read]
+                now = pd.to_numeric(rows[recorded]).astype(float)
+                rows[recorded] = now.where(~at, now / cells["factor"])
             rows.to_parquet(to / "table.parquet")
             for script in ("harness.py", "score.py"):
                 done = subprocess.run([sys.executable, script], cwd=to, capture_output=True)  # noqa: S603
@@ -160,12 +214,14 @@ def main(argv: list[str]) -> int:
                     print(f"{name}: {script} stopped\n{done.stderr.decode('utf-8', 'replace')}")
                     return 1
             scores = json.loads((to / "scores.json").read_text("utf-8"))
-        result = json.loads((here / "results" / f"{name}.json").read_text("utf-8"))
-        found = differences(result, scores)
+        found = differences(result, scores, float(plan.get("alpha") or 0.05))
         wrong += bool(found)
         print(f"{name}: " + ("the same numbers" if not found else "DIFFERENT"))
         for line in found:
             print(f"  {line}")
+    held = {p.stem for p in (here / "forks").glob("*.json")} if not argv[1:] else set()
+    for name in sorted(held - set(known)):
+        print(f"{name}: NOT RUN: the package does not say which rows it read")
     return 1 if wrong else 0
 
 

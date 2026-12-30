@@ -15,16 +15,13 @@ checked and the record says so.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 from uuid import UUID, uuid4
 
 from logos_agent import (
-    CellDisclosure,
-    OpenDisclosure,
     Refused,
     Result,
     Role,
@@ -52,6 +49,7 @@ from management.workspace.record import (
     caused_by,
     study_reads,
     study_writes,
+    work_of,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,13 +60,20 @@ ENDS = (ANSWER_CHECKED, ANSWER_CONTRADICTION, ANSWER_UNSETTLED, ANSWER_CHECK_FAI
 Verdict = Literal["contradicts", "consistent", "insufficient"]
 
 
+class Cited(TypedDict):
+    """A source and the words of it, copied; no words for a finding."""
+
+    ref: str
+    quote: str
+
+
 @dataclass(frozen=True)
 class Checker:
     """What a kind lets the critic read to check an answer, and the evidence its code accepts."""
 
     #: what the critic checks the answer against, named with its tools
     against: str
-    #: the evidence a contradiction cites, as a JSON list
+    #: the evidence a contradiction cites
     evidence: str
     #: ``tools(context, actor)``: the critic's reading tools
     tools: Callable[[Any, Actor], list[ToolSpec]]
@@ -104,7 +109,6 @@ async def check(
     None with no independent critic: the record says the answer was not checked."""
     from management.workspace.configuration import critic_of
     from management.workspace.turns import (
-        OPEN,
         StudyRecordPort,
         WorkspaceContext,
         budget_of,
@@ -126,6 +130,7 @@ async def check(
         app_state=context.app_state, workspace_id=context.workspace_id,
         study_id=context.study_id, kind=context.kind, user_id=context.user_id,
         role=str(Role.CRITIC), model=name, scope=context.scope,
+        min_cell=context.min_cell,
     )  # fmt: skip
     actor = Actor("agent", context.user_id, f"critic:{name}")
     concluded: dict[str, Any] = {}
@@ -135,20 +140,18 @@ async def check(
         reads_outcome=False, changes_data=False, decision=False, words=["recorded", "verdict"],
         title="Conclude the check of an answer", ends_turn=True,
     )  # fmt: skip
-    async def critic_conclude(verdict: Verdict, text: str, evidence_json: str = "[]") -> Result:
+    async def critic_conclude(
+        verdict: Verdict, text: str, evidence: list[Cited] | None = None
+    ) -> Result:
         """End the check with one conclusion: ``contradicts`` or ``consistent`` with the evidence
-        (a JSON list of the items your instructions name), or ``insufficient`` with what is
+        (the items your instructions name), or ``insufficient`` with what is
         missing to settle it."""
         try:
             if concluded:
                 raise Refused("the check is already concluded")
-            items: list[Any] = []
+            items = [] if verdict == "insufficient" else [dict(e) for e in evidence or []]
             if verdict != "insufficient":
-                try:
-                    items = json.loads(evidence_json or "[]")
-                except ValueError as error:
-                    raise Refused("evidence_json is JSON") from error
-                if not isinstance(items, list) or not items:
+                if not items:
                     raise Refused(f"{verdict} needs evidence")
                 await checker.holds(mine, actor, items)
         except Refused as refusal:
@@ -175,7 +178,7 @@ async def check(
         tools=[*checker.tools(mine, actor), critic_conclude],
         instructions=checker.instructions(),
         record=port,
-        disclosure=OpenDisclosure() if context.scope == OPEN else CellDisclosure(),
+        disclosure=mine.disclosure,
         role=Role.CRITIC,
         name="critic",
         model_settings=critic.settings,
@@ -234,7 +237,7 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
             found = await check(
                 context, checker, question=question, answer=answer, seen=seen, check_id=check_id
             )
-        except Exception as error:  # the message may quote data: only its type is kept
+        except (Exception, asyncio.CancelledError) as error:  # its message may quote data
             logger.warning("answer check failed: %s", type(error).__name__)
             await _note(
                 context, ANSWER_CHECK_FAILED,
@@ -249,7 +252,7 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
         with caused_by(found.pop("finished", None)):
             await _ended(context, question, check_id, found)
 
-    task = asyncio.create_task(work())
+    task = asyncio.create_task(work(), name=work_of(context.workspace_id))
     tasks = checks_of(context.app_state)
     tasks.add(task)
     task.add_done_callback(tasks.discard)
@@ -347,14 +350,17 @@ async def open_text(app_state, workspace_id: UUID) -> str | None:
         lines.append(
             f'- contradiction on "{p.get("question")}" '
             f'(the researcher answered "{p.get("answer")}"): {p.get("text")}.'
-            f" Evidence: {evidence}. Ask the researcher again about the context, "
-            f'showing this evidence, with follows_check="{p.get("check_id")}"; never change '
-            "their answer yourself."
+            f" Evidence: {evidence}. The critic can be wrong: read its quote beside the answer. "
+            "Where both can be true, there is nothing to ask and no limitation. Where they "
+            "cannot, and it matters to the result, a question that puts it to the researcher "
+            f'takes follows_check="{p.get("check_id")}", or carry it as a limitation. Never '
+            "change their answer yourself."
         )
     for p in standing:
         lines.append(
             f'- the researcher answered "{p.get("answer")}" to "{p.get("question")}" after '
             f"seeing the critic's evidence; the critic still finds: {p.get('text')}. The answer "
-            "stands as theirs: do not ask it again; carry this as a limitation of the study."
+            "stands as theirs: do not ask it again. Carry this as a limitation only where the "
+            "two cannot both be true."
         )
     return "\n".join(lines)

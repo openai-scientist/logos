@@ -12,9 +12,8 @@ reads a field of the analysis itself (its ``columns``), ``{"overview": "a.b.c"}`
 overview, ``"field"`` of an object or a place a field inside it; ``"count": true`` (or
 ``"distinct"``) counts the values found, ``"sum": true`` adds them, ``{"ratio": [a, b]}`` divides
 the first value of one source by that of another. A place or field that holds a whole part of
-the overview is counted or added, never read as it is: it would hold nearly any number. A list cut
-short (``a, b and 4 more``) is right when the names of its own clause and ``4`` make a number a
-source counted. ``checked`` looks
+the overview is counted or added, never read as it is: it would hold nearly any number. ``checked``
+looks
 each number up in
 those cells and nowhere else: among the thousands of numbers of a study, nearly any invented one
 would be found somewhere. A number not found is written beside its sentence; it never stops the
@@ -28,7 +27,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from logos_agent import Refused, Result, tool
-from logos_dataset.numbers import NUMBER, known, unknown
+from logos_dataset.numbers import NUMBER
+
+from management.workspace.show import numbers_not_given
 
 #: the sections of a data Workspace's report in reading order, and what each answers
 SECTIONS = {
@@ -173,9 +174,6 @@ def _cells(source: Mapping[str, Any], overview: Mapping[str, Any]) -> tuple[Any,
 #: comparisons a ``where`` may use beside equality: ``{"change": {">=": 0.3}}``
 _COMPARED = {">=": lambda a, b: a >= b, ">": lambda a, b: a > b, "<=": lambda a, b: a <= b,
              "<": lambda a, b: a < b}  # fmt: skip
-#: the level of an interval, written before it: ``(95%: 0.12 to 0.20)``. A choice of method, not a
-#: number of the data
-LEVEL = re.compile(r"\b95%(?=:)")
 
 
 def _in_row(wanted: Any, row: Mapping[str, Any]) -> Any:
@@ -202,7 +200,7 @@ def _holds(value: Any, wanted: Any) -> bool:
 def _looked_up(sentence: Mapping[str, Any], overview: Mapping[str, Any]) -> dict[str, Any]:
     text, given = str(sentence.get("text", "")), sentence.get("from") or []
     sources = [given] if isinstance(given, Mapping | str) else list(given)
-    found, counted, wrong = [], [], []
+    found, wrong = [], []
     for source in sources:
         values, why = (
             cells(source, overview)
@@ -211,19 +209,18 @@ def _looked_up(sentence: Mapping[str, Any], overview: Mapping[str, Any]) -> dict
         )
         if why is None:
             found.append(values)
-            if source.get("count"):
-                counted.append(values)
         else:
             wrong.append(why)
-    read = LEVEL.sub("", text)
-    strange = unknown(read, *found) if found else list(NUMBER.findall(read))
-    strange = _cut_short(read, strange, counted)
+    rows = [r for a in overview.get("analyses") or [] for r in a.get("rows") or []]
+    # the level its ranges are printed at is said beside any of them
+    levels = {r.get("interval_level") for r in rows if isinstance(r, Mapping)}
+    strange = numbers_not_given(text, levels, *found)
     # a name may hold digits (euribor3m): a number written inside a column's whole name is no
     # number of the sentence; the same number standing alone still is
     names = {str(c["name"]) for c in overview.get("columns") or []}
     inside = [w.strip(".,;:()'\"`") for w in text.split()]
     inside = [w for w in inside if w in names]
-    alone = NUMBER.findall(_without(read, inside))
+    alone = NUMBER.findall(_without(text, inside))
     strange = [n for n in strange if n in alone or not any(n in w for w in inside)]
     made: dict[str, Any] = {"text": text, "from": sources}
     if strange:
@@ -241,52 +238,6 @@ def _without(text: str, words: list[str]) -> str:
     for w in sorted(set(words), key=len, reverse=True):
         text = re.sub(rf"(?<![\w.]){re.escape(w)}(?![\w])", " ", text)
     return text
-
-
-#: a list cut short: ``a, b, c and 4 more`` (``, and``)
-MORE = re.compile(r",?\s+and\s+(\d+)\s+more\b")
-#: where a list opens: after a colon, a bracket or a semicolon, or after a word that opens one
-#: (``the columns include a, b``)
-OPENED = re.compile(r"[:(;]\s*")
-OPENS = re.compile(r"\b(?:include|includes|including|are|were|is|was|such as|like|namely|when)\s+")
-
-
-def _listed(before: str) -> list[str] | None:
-    """The names of the list that ends ``before``, or None when nothing says where it opens."""
-    sentence = re.split(r"[.!?]\s", before)[-1]
-    # a bracket closed again is part of a name (``age 0.23 (0.12)``), not where the list opens
-    marks = [m.end() for m in OPENED.finditer(sentence)
-             if m.group(0)[0] != "(" or ")" not in sentence[m.end() :]]  # fmt: skip
-    marks += [m.end() for m in OPENS.finditer(sentence)]
-    if not marks:
-        return None
-    listing = sentence[max(marks) :]
-    split = r",\s*" if "," in listing else r"\s+and\s+"
-    return [n for n in re.split(split, listing) if n.strip()]
-
-
-def _cut_short(text: str, strange: list[str], counted: list[Any]) -> list[str]:
-    """``strange`` without the ``N more`` of a list whose names written and ``N`` make a number
-    the sources counted (that number itself checked like any other), and with the ``N`` of one
-    that makes none. The names are those of the
-    list's own clause: after a colon, a bracket or the word that opens the list; a list that does
-    not say where it opens keeps its ``N`` among the numbers not found."""
-    if not counted:
-        return strange
-    values = known(*counted)
-    left = list(strange)
-    for match in MORE.finditer(text):
-        names, more = _listed(text[: match.start()]), match.group(1)
-        if names is None:
-            continue
-        # the N of a list is the rest of the list: judged by the list's count alone, never by
-        # another number of the sources that happens to be N
-        if any(abs(int(more) + len(names) - v) < 1e-9 for v in values):
-            if more in left:
-                left.remove(more)
-        elif more not in left:
-            left.append(more)
-    return left
 
 
 def kind_of(workspace_kind: str) -> str:
@@ -327,16 +278,34 @@ def checked(
     }
 
 
+def told(made: Mapping[str, Any] | None, analysis: str, sections: Mapping[str, str]) -> Result:
+    """What the study adds up to, as its assistant reads it (``tools``)."""
+    if not made:
+        raise Refused("there is nothing to report yet: go on with the work of this phase")
+    if analysis:
+        rows = [r for a in made["analyses"] if a["key"] == analysis for r in a["rows"]]
+        if not rows:
+            keys = ", ".join(dict.fromkeys(a["key"] for a in made["analyses"] if a["rows"]))
+            raise Refused(f"no analysis {analysis!r} with rows: one of {keys or 'none yet'}")
+        text = json.dumps(rows, ensure_ascii=False)
+        return Result({"rows": text}, words=["rows", text])
+    said = {
+        "takeaways": json.dumps(
+            [{"takeaway": i, "text": t["text"], "kind": t["kind"]}
+             for i, t in enumerate(made["takeaways"])], ensure_ascii=False),
+        "analyses": json.dumps(
+            [{"analysis": a["key"], "question": a["question"], "empty": a["empty"],
+              "fields": list(a["rows"][0]) if a["rows"] else []}
+             for a in made["analyses"]], ensure_ascii=False),
+        "sections": json.dumps(dict(sections)),
+    }  # fmt: skip
+    return Result(said, words=[*said, *said.values()])
+
+
 def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> list[Any]:
     """The two tools an assistant writes its report with: ``{kind}_overview`` reads what the study
-    adds up to, ``{kind}_write_report`` keeps the words over it. ``read()``: the overview, or
-    None when there is nothing to report yet."""
-
-    async def overview() -> dict[str, Any]:
-        found = await read()
-        if not found:
-            raise Refused("there is nothing to report yet")
-        return found
+    adds up to, ``writer`` keeps the words over it. ``read()``: the overview, or None when there
+    is nothing to report yet."""
 
     @tool(
         reads_outcome=True,  # once opened, an overview may relate the columns to the outcome
@@ -350,24 +319,13 @@ def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> li
         """What the study adds up to, to write its report from. Without ``analysis``: every
         takeaway at its position, and the analyses with their questions and the fields of their
         rows. With the key of one: its rows. It may take a minute."""
-        made = await overview()
-        if analysis:
-            rows = [r for a in made["analyses"] if a["key"] == analysis for r in a["rows"]]
-            if not rows:
-                raise Refused(f"no analysis {analysis!r} with rows: call without one for the keys")
-            text = json.dumps(rows, ensure_ascii=False)
-            return Result({"rows": text}, words=["rows", text])
-        told = {
-            "takeaways": json.dumps(
-                [{"takeaway": i, "text": t["text"], "kind": t["kind"]}
-                 for i, t in enumerate(made["takeaways"])], ensure_ascii=False),
-            "analyses": json.dumps(
-                [{"analysis": a["key"], "question": a["question"], "empty": a["empty"],
-                  "fields": list(a["rows"][0]) if a["rows"] else []}
-                 for a in made["analyses"]], ensure_ascii=False),
-            "sections": json.dumps(dict(sections)),
-        }  # fmt: skip
-        return Result(told, words=[*told, *told.values()])
+        return told(await read(), analysis, sections)
+
+    return [read_overview, writer(kind, read, context, sections)]
+
+
+def writer(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> Any:
+    """``{kind}_write_report``: keeps the words the assistant writes over the overview."""
 
     @tool(
         reads_outcome=False,
@@ -378,13 +336,12 @@ def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> li
     )
     async def write_report(sections_json: str, notes_json: str = "{}") -> Result:
         """Write, in English, the words that join what the study
-        found (read it with the overview tool first). ``sections_json``: ``{section: [sentence]}``,
+        found (read its overview first). ``sections_json``: ``{section: [sentence]}``,
         the sections the overview names, each sentence ``{"text": ..., "from": [source]}``.
         Every number comes from a source the sentence names: ``{"takeaway": 3}``, or
         ``{"analysis": key, "where": {field: value}, "field": name}``. ``notes_json``: short words
         on an analysis, by its key, on a takeaway (``takeaway:3``) or on a phase, in the same form.
-        A list cut short opens after a colon or a word such as "are" ("the columns are a, b and 4
-        more"), with a source that counts the whole list (``"count": true``).
+        For a long list, give the whole count and name some ("7 columns, a and b among them").
         Say what a finding means and how far it holds; keep what did not hold; never say one thing
         causes another. The answer names the sentences whose numbers are not in their source:
         write it again with them repaired. A new report replaces the one before."""
@@ -396,7 +353,9 @@ def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> li
             raise Refused("sections_json and notes_json are objects")
         if not all(isinstance(v, list) for v in given.values()):
             raise Refused("each section is a list of sentences")
-        made = checked(given, notes, await overview(), sections)
+        if not (overview := await read()):
+            raise Refused("there is nothing to report yet: go on with the work of this phase")
+        made = checked(given, notes, overview, sections)
         written = await context.create_object(object_kind=kind_of(kind), data=made)
         repair = json.dumps(made["problems"], ensure_ascii=False)
         missing = ", ".join(made["missing_sections"])
@@ -406,4 +365,4 @@ def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> li
             refs=[written],
         )
 
-    return [read_overview, write_report]
+    return write_report

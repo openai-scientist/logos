@@ -17,6 +17,7 @@ from tests.integration.workspace.test_project_explore import (
     REPLY,
     _model,  # noqa: F401
     _session,
+    _titles,  # noqa: F401
     _upload,
     _url,
 )

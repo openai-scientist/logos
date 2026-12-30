@@ -11,15 +11,14 @@ Declare the method with `design_own_method`. Explain what it learns, why the cur
 hypothesis need it, and which computation or finding supports the choice. For method comparisons,
 refer to it as `own:<id>` in the arms. Compare transformations with `own_step:none`.
 
-Start the run function from `design_read_run_function` and implement the factory in `OWN`.
+Start the run function from `design_read`, part `run_function`, and implement the factory in `OWN`.
 The factory takes the fold's seed and returns a fresh, unfitted sklearn estimator or transformer.
 A transformer belongs in its named Pipeline step. Use `random_state=seed` wherever the method
 uses randomness. Keep tuning and every learned transformation inside the training fold.
 
 Work only with the named features the harness passes in. The harness reads rows and the scorer
-reads predictions. The run function does neither. Run the twin check and fix any reported
-mismatch within the allotted dry-run attempts. The researcher records a reason if they confirm
-the method, subject to the other claim-ceiling rules.
+reads predictions. The run function does neither. The dry run reports any
+mismatch.
 
 ## An estimator, for a comparison of groups or a description
 
@@ -46,16 +45,17 @@ then passes the same rehearsal, so no estimator is needed.
 
 ## Other ways beside the main one
 
-One method is one set of assumptions. With `beside=true` an estimator is run next to the main
-one, in the dry run and on the sealed rows, and read by the same rule: the report then says
-whether the conclusion rests on the choice. A useful one can disagree: it assumes something else
-about the shape of a covariate, the overlap of the groups, the tails of the outcome or how rows
-depend on each other. For an adjusted comparison, matching on the covariates, weighting by the
-chance of being in a group, a forest for the covariates with residuals compared, or a trimmed
-sample are other schools' answers. The same regression with one more term seldom teaches much.
+One method is one set of assumptions. With `beside=true` an estimator is run next to the main one,
+in the dry run and on the sealed rows, and read by the same rule. A useful one can disagree: it
+assumes something else about the shape of a covariate, the overlap of the groups, the tails of the
+outcome or how rows depend on each other. For an adjusted comparison, matching on the covariates,
+weighting by the chance of being in a group, a forest for the covariates with residuals compared, or
+a trimmed sample are other schools' answers. Say which assumption each one changes.
 
 The rehearsal gives each `missed` and `half_width` with no difference in the rows; where columns are
-held equal, `groups_differ` says whether the way really holds them equal. Among the ways that miss
-about 5% in every case and recover a planted difference, the narrower one says more: let it lead,
-unless how the data came about speaks for another, and write why. This choice is made before any
-result, so it is no search for a favourable number.
+held equal, `groups_differ` says whether the way really holds them equal. `finer_pattern` appears
+when the groups go up and down with a held column more often than its curve can: compare rows alike
+on it in narrow steps. `own_spread` keeps the spread of these rows where it goes with an amount.
+Among the ways that miss about 5% in every case and recover a planted difference, the narrower one
+says more: let it lead, unless how the data came about speaks for another, and write why. This
+choice is made before any result, so it is no search for a favourable number.

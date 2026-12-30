@@ -1,32 +1,15 @@
 """Project document indexing does not imply paper classification."""
 
-from types import SimpleNamespace
 from uuid import UUID
 
 import httpx
 from pydantic import SecretStr
 from sqlalchemy import select
 
-from management.papers import jobs, service
+from management.papers import jobs
 from management.papers.models import PaperIndex
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
-
-
-def test_supported_document_suffix_and_size():
-    def supported(name, size):
-        suffix = name.lower().rsplit(".", 1)[-1]
-        kind = {"csv": "csv", "tsv": "csv", "xlsx": "excel", "xls": "excel"}.get(suffix, "text")
-        return service.index_supported(
-            SimpleNamespace(original_filename=name, size_bytes=size, kind=kind)
-        )
-
-    assert supported("data.CSV", 5 * 1024 * 1024)
-    assert supported("data.tsv", 12)
-    assert supported("data.xlsx", 12)
-    assert not supported("data.xlsx", 5 * 1024 * 1024 + 1)
-    assert not supported("data.xls", 12)
-    assert supported("notes.txt", 20 * 1024 * 1024)
 
 
 async def test_index_lifecycle_and_permissions(harness):

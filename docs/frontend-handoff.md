@@ -12,47 +12,45 @@ show an unknown code as text. **Problem and refusal codes** (`code`, `error.reas
 
 | Old | New |
 | --- | --- |
-| `BR-ED-02` | `EXPLORATION_ONLY` |
+| `BR-ED-02` | `EXPLORATION_ONLY` (told, blocks nothing) |
 | `BR-ED-03` | `DECISION_INVALID` |
 | `BR-ED-05` | `COLUMN_UNKNOWN` |
-| `BR-ED-08` | `SHUFFLED_OUTCOME_LEAK` |
+| `BR-ED-08` | `SHUFFLED_OUTCOME_SCORES` (told beside chance, blocks nothing) |
 | `BR-ED-10` | `DEVIATION_INVALID` |
 | `BR-ED-11` | `SUBMISSION_NOT_READY` |
-| `BR-ED-12` | `LOCK_REFUSED` |
 | `BR-ED-16` | `SCORER_CHANGED` |
 | `BR-ED-17` | `DRY_RUN_REQUIRED` |
-| `BR-ED-19` | `RETRY_LIMIT_REACHED` |
+| `BR-ED-19` | `RETRY_LIMIT_REACHED` (no longer raised) |
 | `EX-ED-01` | `INPUT_NOT_OFFICIAL` |
 | `EX-ED-02` | `VERSION_NOT_SUPPORTED` |
 | `EX-ED-03` | `DATA_FACT_MISSING` |
 | `EX-ED-04` | `COLUMN_FORBIDDEN` |
 | `EX-ED-05` | `CHOICE_NOT_ALLOWED` |
-| `EX-ED-06` | `LEVEL_ABOVE_CEILING` |
+| `EX-ED-06` | `LEVEL_ABOVE_CEILING` (told, blocks nothing) |
 | `EX-ED-07` | `SEALED_ROWS_SPENT` |
 | `EX-ED-08` | `SMALLEST_DIFFERENCE_MISSING` |
-| `EX-ED-09` | `PRECISION_TOO_LOW` |
-| `EX-ED-11` | `TOO_FEW_ROWS` |
+| `EX-ED-09` | `PRECISION_TOO_LOW` (no longer raised) |
+| `EX-ED-11` | `TOO_FEW_ROWS` (no longer raised) |
 | `EX-ED-12` | `DRY_RUN_FAILED` |
-| `EX-ED-13` | `OVER_RUN_BUDGET` |
+| `EX-ED-13` | `OVER_RUN_BUDGET` (told, blocks nothing) |
 | `EX-ED-14` | `CRITIQUE_BLOCKING` |
 | `EX-ED-15` | `CRITIC_NOT_INDEPENDENT` |
 | `EX-ED-16` | `NOT_SUBMITTED` |
-| `EX-ED-17` | `SEALED_ROWS_HELD` |
+| `EX-ED-17` | `SEALED_HELD` |
 | `EX-ED-19` | `STANDARD_RULE_FIXED` |
 | `EX-ED-21` | `CHANGED_SINCE_LOADED` |
 | `EX-ED-22` | `NOT_YOUR_DESIGN` |
 | `EX-ED-24` | `RUN_FUNCTION_MISMATCH` |
-| `EX-ED-29` | `POWER_TOO_LOW` |
+| `EX-ED-29` | `POWER_TOO_LOW` (no longer raised) |
 | `EX-ED-30` | `ADJUSTMENT_SET_INVALID` |
 | `EX-ED-31` | `INPUT_INVALID` |
 | `EX-ED-32` | `FAMILY_READING_FIXED` |
-| `EX-ED-34` | `GROUPS_UNBALANCED` |
+| `EX-ED-34` | `GROUPS_UNBALANCED` (no longer raised) |
 | `EX-ED-36` | `SUBGROUP_INVALID` |
-| `EX-ED-37` | `GROUPS_NOT_RUNNABLE` |
+| `EX-ED-37` | `GROUPS_NOT_RUNNABLE` (no longer raised) |
 | `EX-ED-38` | `OWN_METHOD_INVALID` |
 
-**Steps of a design** (`steps[].step`, `reviews`, `/steps/{step}/review`, the chat's
-`screen.step`): `S1` to `S9` are `estimand`, `variables`, `rows`, `analysis`, `rule`, `power`,
+**Steps of a design** (`steps[].step`, the chat's `screen.step`): `S1` to `S9` are `estimand`, `variables`, `rows`, `analysis`, `rule`, `power`,
 `robustness`, `dry_run`, `lock`. The seven steps `B0` to `B6` are gone:
 only design standard `ed-1.2` exists, and no design of the Workspace was made on an older one.
 
@@ -111,11 +109,11 @@ contributor access, a writable project, and the normal session/CSRF headers. Suc
 
 | Method and path | Body | Success `data` and status |
 |---|---|---|
-| GET `/sessions` | — | 200: the workspace's sessions, oldest first; another researcher's design conversations and tutors are not listed. |
+| GET `/sessions` | — | 200: the workspace's sessions, oldest first; another researcher's tutor is not listed, nor their older conversations about one plan. |
 | POST `/sessions` | `{role?: "guide"\|"demo"\|"tutor"\|"assistant"\|"critic"}` | 201: session; role defaults to `assistant`. |
 | POST `/sessions/{session_id}/turns` | `{text}` (1–20000 characters) | 202: `{turn_id}`. |
-| POST `/sessions/{session_id}/messages` | `{text}` (1–20000 characters) | 202: `{turn_id, queued: true}`; delivered before the next model call. Start a turn when idle. |
-| POST `/sessions/{session_id}/approvals` | `{decisions: [{call_id, approve, response?, answer?}]}`; at least one decision | 202: `{turn_id}` for the resumed turn. `response` is `choose`, `answer`, `clarify`, `delegate`, or `defer`; for `choose`, `answer` is an offered option label. `answer` alone is also accepted. |
+| POST `/sessions/{session_id}/messages` | `{text}` (1–20000 characters) | 202: `{turn_id, queued: true}`; delivered before the next model call, also while a card waits (then once it is decided). Start a turn when idle. |
+| POST `/sessions/{session_id}/approvals` | `{decisions: [{call_id, approve, response?, answer?}]}`; at least one decision | 202: `{turn_id}` for the resumed turn. `response` is `choose`, `answer`, `clarify` or `defer`; for `choose`, `answer` is an offered option label. `answer` alone is also accepted. |
 | POST `/sessions/{session_id}/cancel` | — | 200: session after the running turn has ended. |
 | GET `/events?after={seq}` | — | 200: `text/event-stream`, described below. |
 | GET `/data/progress` | — | 200: `{phases, critique, critique_limitations, constraints, readiness, verification, label, coverage, clean_version}`. Fields other than `phases` may be null or empty before data is loaded. |
@@ -135,8 +133,8 @@ the approvals, and the setting `agent.mode` is gone (422 when sent). See `needs_
 question's `responses`; do not assume all tool calls pause.
 
 Usual errors include 401 for no active session, 403 for access/CSRF, 404 `NOT_FOUND` for a
-workspace or session outside the project, 422 validation errors and `PREDICTION_REQUIRED`,
-`NOT_A_QUESTION`, `ANSWER_NOT_OFFERED`, 409 `SESSION_BUSY`, `NOTHING_WAITING`, or `NOT_RUNNING`,
+workspace or session outside the project, 422 validation errors,
+`NOT_A_QUESTION` and `ANSWER_NOT_OFFERED`, 409 `SESSION_BUSY`, `NOTHING_WAITING`, or `NOT_RUNNING`,
 and 503 `AGENT_UNAVAILABLE` when no usable model is configured. Project budget/frozen errors may
 also refuse a turn or resume. A 202 only starts background work; completion or failure arrives
 on the stream.
@@ -156,23 +154,25 @@ need not have these fields. Render `summary` and preserve unknown `kind`/payload
 | Record kind | Payload fields and use |
 |---|---|
 | `turn.started` | `text`, `input_sha256`, `instructions_sha256`, `tools`. |
-| `message.done` | `text`, `claim`, `terms`; complete answer. Live `message.delta` has `text`. |
+| `message.done` | `text`: the complete answer, as the agent wrote it. A record id it left in the text stays there: `refs` of the record names each object of the study whose id stands in the text (`{kind, id, version}`; the text may hold the id without what follows `~`), so show such an id as a source, by the name of the object. It has no `claim` and no `terms` any more (older ones do): a level stands on a result, never on a message. Live `message.delta` has `text`. |
 | `tool.started` | `tool`, `call_id`, `title`, `why`, `labels` (`reads_outcome`, `changes_data`, `decision`), `arguments`, `phase`; some shell calls omit arguments. |
 | `tool.finished` | `tool`, `call_id`, `status` (`ran`, `refused`, `withheld`, `failed`), `duration_ms`, `sent_sha256`, `refs`, optionally `result`, `result_sha256`, `discarded`, `execution_status`, `output_status`. Results are disclosure-filtered. |
-| `approval.requested` | `call_id`, `tool`, `title`, `why`, `reason`, `arguments`, `labels`; change calls may have `preview`. `preview` may be null or absent. `terms` (`{word: plain meaning}`, may be empty) explains the research words on the card: open one on a tap. The page of a plan (`brief`) has it too. |
-| `approval.requested` for `ask_researcher` | Also `question`, `kind`, `context` (`seen`, `refs`), `options` (`label`, `consequence`, `recommended`), `explanation`, `responses`; `arguments` also carries `safe_default`, `scope`, `blocks`. Submit the exact `call_id` and selected label. Codes and record ids are already in words in `why`, `question`, `context`, `explanation`, each `consequence`, the sentences of `preview` and the `text` of `message.done`: show those fields, and `arguments` only behind a detail. A live `message.delta` is as the model wrote it: replace it with `message.done`. |
+| `approval.requested` | `call_id`, `tool`, `title`, `why`, `reason`, `arguments`, `labels`; change calls may have `preview`. `preview` may be null or absent. For a change to the data, `preview.question` (or `preview.steps.<id>.question` on a card of several) is the change as a question only the owner can answer: show it first. |
+| `approval.requested` for `ask_researcher` | Also `question`, `kind`, `context` (`seen`, `evidence`, `unsure`), `options` (`label`, `consequence`, `recommended`), `responses`; `arguments` also carries `scope`, `blocks`. Submit the exact `call_id` and selected label. `options` may be empty (an open question: show the box for their own words), hold one option (a yes to confirm), or have none recommended. A question may come a second time: nothing refuses it. Show `arguments` only behind a detail. `refs` of the record names the objects whose ids stand in the card, as for `message.done`. |
+| `researcher.shown` | A card to read, nothing to answer: `headline`, `evidence` (`says`, `source`, `ref`, and `not_found` with `why`, a sentence for the person, when a number of it is in no record: show `why` beside the sentence; the reasons of a question, in `context.evidence`, carry the same), `picture` (`form`, `title`, `unit`, `items`, `source`) or null, `unsure`, `undo`; draw the picture. The agent writes some; code writes the others, which have a `key`: `how_read:…` after the checks of an upload (how each column was read, and in `unsure` the question when two readings fit), `groups:…` and `comparison:…` (the first picture; `picture.reads` is the version of the data read; a later `comparison:` card takes the place of the one before it, whose figures no longer hold), `objection:…` (the critic disagrees with a change they approved). |
 | `approval.decided` | `call_id`, `tool`, `decision` (`approved`/`rejected`), `elapsed_ms`, optional `response`, `answer`. |
-| `turn.finished` | `status`: `done`, `waiting_approval`, `failed`, `cancelled`, `incomplete`, `paused`, or `interrupted`; optional `error`, `reason`, `provider`. |
+| `turn.finished` | `status`: `done`, `waiting_approval`, `failed`, `cancelled`, `incomplete`, `paused`, or `interrupted`; optional `error`, `reason`, `provider`, and `resume_at`: when the platform goes on with a turn that was cut off, by itself (no longer inside `provider`). |
 | `usage` | `calls_started`, `calls`, `requests`, `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens`, `reasoning_effort`, `total_tokens`, `timing`, `spans`, `retries`. |
-| `critic.answer_unchecked` | `summary`, `question`, `limitation`; `critic.answer_contradiction` adds `answer`, `text`, `evidence`. A critique itself is an object record with `object_kind: "critic.critique"`, `payload.data` containing `state`, `model`, `dataset_version` and either `reason`, `limitation` or `blind_analysis`, `findings`, `disagreements`, `text` and counts. Refresh progress for critique state. |
+| `critic.answer_unchecked` | `summary`, `question`, `limitation`; `critic.answer_contradiction` adds `answer`, `text`, `evidence`. A critique itself is an object record with `object_kind: "critic.critique"`, `payload.data` containing `state`, `model`, `dataset_version` and either `reason`, `limitation` or `blind_analysis`, `findings`, `disagreements`, `text` and counts; a round that broke is one too, `state: "failed"` with its `reason`. Each of `disagreements` has `where`, `text`, `harm`, `evidence`, `important`, `rule`, `clear_when`, `status` and `answer` (`answer`: `fixed`, `limit` or `disagree`, `reason`, `by`, `evidence`); the list only grows. `GET /data/critique` gives `points` beside it, each as it stands now (`id`, its number there; `text` as the critic puts it now): show these. Answer one with `POST /data/critique/disagreements/{index}/decision` (`answer`, `reason`; `409 POINT_NOT_OPEN` on a closed one). Refresh progress for critique state. |
 | `phase.entered`, `phase.summary` | `summary`, `phase`, `by`, `number`; entered adds `from_phase`, `reason`, and summary adds `text`, `open`, `counts`. Refresh `/data/progress` for current phase, exit conditions and limitations. |
 
-Other records include `ask.answered`, `nudge.fast_approval`,
-`user.message.queued`/`user.message.delivered`, `plan.updated` and seal/disclosure notices.
-The data toolkit includes `data_findings`, `data_coverage`, dictionary/role and timing tools,
-`data_add_chart`, document/search/intake tools, `data_propose_step`, `data_preview_step`,
-`data_approve_step`, `data_reject_step`, feature/pattern/verification tools,
-`propose_phase_change`, and sandbox tools; use `tool` and `title`, not a closed list.
+Other records include `ask.answered`, `nudge.fast_approval` (older Studies only),
+`user.message.queued`/`user.message.delivered`, `plan.updated` (`steps[]`: `task`, `why`, `needs_decision`, `tool`; a step has no `state` any more,
+since a tool that ran does not say a step is done) and seal/disclosure notices.
+The data toolkit has few, wide tools (`data_describe_columns`, `data_settle_context`,
+`data_declare_outcome`, `data_propose` writes the recipe, `data_decide` is the card of a change,
+`data_take_in` the card of a public dataset), `propose_phase_change` and sandbox tools; use `tool`
+and `title`, not a closed list.
 
 A Design move forward with nothing open, and a Design decision that repeats a value the researcher
 approved, are recorded without an approval card, as in the other kinds. The `answer` of
@@ -187,20 +187,6 @@ decision for `one client` produced `approval.decided` with `decision: "approved"
 `turn.finished` with `done`. The critic was unavailable in this run (`critic.answer_unchecked`).
 Data-change previews, independent critic results and phase changes above are source-derived,
 not observed in this particular run; actual local-stack model execution was not performed.
-
-## Handoff defects fixed at the source
-
-| Where | Field | Meaning |
-|---|---|---|
-| Dataset split | `n_reserve` | Rows held in reserve. Absent when 0. Exploration, confirmation and reserve add up to the rows. |
-| Research ledger and decisions | kind `relative_time`, subject `<column>@<reference>` | The order the researcher typed: `before`, `concurrent`, `after` or `unknown`. |
-| Experiment result, protocol specification | `document_artifact_id` | The locked plan document `exp_plan.md`, listed in `artifacts` with kind `protocol`. |
-| Plan document | "(computed after the lock)" | Stands where a number is not computed yet. No raw `{{ref:...}}` mark. |
-| Design diagnosis, `power` | `label`, `label_rule` | `adequate`, `marginal` or `low`, with the rule. |
-| Design diagnosis, `null` | `label`, `label_rule` | `calibrated`, `above_level` or `below_level`, with the rule. |
-| Evidence bundle | `claim_rejections` | Claims the researcher rejected, with their words; `accepted` is false. Not counted in `claim_acceptances`. |
-| Experiment result, verdict | `claim_acceptance` | A rejection shows `accepted: false`, `by: "user"` and the researcher's words. |
-| Stated limits | `item: "unseal"` | The researcher did not open the results and typed why. |
 
 ## Ask Data Formulator (data Workspace)
 
@@ -251,7 +237,8 @@ its column is left out of what the explorer reads.
 6. Seal (optional, later): `POST /seal` (202 job), body `{"method": "none"}`. `method` is
    required and is one of `none`, `random`, `tail_by_order`, `by_time`, `by_group`;
    `fraction` is optional, defaults to `null`, and must be at least 0 and less than 1;
-   `columns` is an optional list of strings, default `[]`. A missing or invalid body returns
+   `columns` is an optional list of strings, default `[]`; `by_group` with none uses the column
+   declared the unit, and is refused when none is. A missing or invalid body returns
    422 `VALIDATION_ERROR`. Without a declared outcome the seal is made all the same and the job
    result carries `notes` (one sentence: the seal hides only the outcome, so choose it before
    reading further): show it beside the outcome picker and call `/outcome`.
@@ -355,24 +342,6 @@ Errors: 404 `NOT_FOUND` (session, step or version not in this project), 403, 409
 (more than five or repeated versions; a version not stored on the platform: 422
 `PLATFORM_STORAGE_REQUIRED`), 503 `FORMULATOR_OFF`.
 
-## Explore model (admin, Models & Providers)
-
-Data Formulator (project Explore and the workspace ask) has its own model connection, the role
-`explore`, shown next to "Stage model" and "Review model". Its usage and rate limits are apart from
-the research stages. Same routes and shapes as `stage` / `review` (platform admin; PUT and POST need
-the CSRF header and a recent sign-in):
-
-| Route | Notes |
-| --- | --- |
-| `GET /api/v1/admin/models` | `{stage, review, explore}`, each a profile or `null` (`explore: null` = not configured; the other two are unchanged). |
-| `PUT /api/v1/admin/models/explore` | Body `{provider: "openai_compatible", base_url, model, api_key?, extra?}`; answers the profile (`provider, base_url, model, extra, has_api_key, credential_version, credential_state, updated_at`). A new `api_key` is a new key version. `explore` may use the same model as stage or review (no "must differ" rule). |
-| `POST /api/v1/admin/models/explore/test` | Body `{base_url?, model?, api_key?}`; answers `{ok, latency_ms, message}`. |
-| `GET /api/v1/admin/models/explore/credentials`, `POST .../explore/credentials/revoke` | Key history (no values) and revoke. |
-
-Project Explore and the Workspace ask (its model gateway calls too) use this model when it is saved
-(with a key in force); otherwise they fall back to the server's data-agent model, then the stage
-model.
-
 ## Workspaces, Runs and links (new routes)
 
 All under `/api/v1/projects/{project_id}`. Reading needs the project; writing needs a member who
@@ -387,7 +356,7 @@ contributes. Every answer has the usual `{success, data}` envelope.
 - A **Run** is one piece of work in a Workspace: the exact versions it read (with their hashes)
   and what it made. A finished Run never changes; a correction is a new Run.
 - A **link** hands a finished Run's output to another module, after a Project Manager approves
-  it and its requester accepts.
+  it and a member who may write in the other module accepts.
 
 ### Screens and their routes
 
@@ -400,9 +369,47 @@ contributes. Every answer has the usual `{success, data}` envelope.
 | Start a Run (preview) | `POST /workspaces/{w}/runs/preview`, same body as starting; writes nothing |
 | Start a Run | `POST /workspaces/{w}/runs` |
 | Finish a Run | `POST /workspaces/{w}/runs/{run_id}/finish` `{status, reason}`; `reason` is required unless `completed` |
+| The page a study ends with | `GET /workspaces/{w}/runs/{run_id}/closing` (see below) |
 | PM inbox | `GET /links?for_me=decide` (submitted requests, managers only) |
-| My answers to give | `GET /links?for_me=answer` (my approved requests) |
+| Answers to give | `GET /links?for_me=answer` (the approved requests; any member who may write accepts, whoever asked; only who asked or a manager declines, else 403 `NOT_REQUESTER`). `requested_by` and `response.by` name both people |
 | One link | `GET /links/{id}`: every version of it, each item's `current_status` |
+
+### Accepting a newer version while a Run is open
+
+An approved link carries `closes`: a sentence when accepting it ends the Run open in the target,
+null when none is open, and `closes_run_id`; the answer to the decision carries both. Show `closes`
+whole above the button that accepts, and send `closes_run_id` back with `accept`. When another Run is
+open by then, the answer is 409 `STALE`: its message is the new `closes`; read the link again and ask
+the person to confirm. Accepting is one call, which
+may take a while: the assistant's turn, the runs in the sandbox and the reviews there stop, an open
+card closes, and the old Run ends as `stopped` with the reason "Replaced by a newer version: ...".
+Its results and its closing page stay readable; `response.replaced_run_id` names it. The new Run is
+`response.target_run_id`. Rows already opened stay counted as opened. 409 `TARGET_RUN_OPEN` is gone.
+A request the replacement stopped answers 409 `RUN_REPLACED`. When accepting fails, show the message:
+503 `RESULTS_NOT_KEPT` (the Run stays open with its work stopped: accept again or go on in it), 409
+`STALE` (above), or the reason the link can no longer be
+accepted, with the Run closed if its work had already stopped. A replaced Run keeps its package:
+`GET .../execution/package.zip?run_id=` and `.../execution/package/contents?run_id=`. The contents of
+a package list what ran for other versions of the plan under `coverage.earlier`
+(`{plan, version, runs[], analyses[]}`), also said in `limitations`.
+When the data version a package rests on was withdrawn since, `package.withdrawn` of the Execution
+state holds the sentence to show, and the zip holds it as `DATA-WITHDRAWN.txt`; both still open.
+
+### Stop here: the page a study ends with
+
+A person may finish a Run as `stopped` in any phase of any Workspace; an open card does not hold it,
+only a turn that is running does (409 `RUN_BUSY`, whose message says how to clear it). A turn that
+died no longer counts as running. Offer "stop here" at every phase, and show the page before
+(`kept: false`, as it stands now) and after (`kept: true`, frozen when the Run ended).
+
+`{question, answered, answer, why_not_answered, level, numbers[], person_says[], other_looks[],
+not_done[], could_change_it[], run, kept}`. Show `answer` first and whole, with `level` beside it:
+it already says when it is a first look or "Not answered yet". `level` is null when there are
+several answers: each says its own in `answer`. `numbers[]` hold `estimate`, `low`,
+`high`, `unit`, `size_that_matters` and `source` (`stage`, `analysis`, `where`, `run`).
+`person_says[]` (`what`: `conclusion` or `reason to stop`) are the person's own words: quote them,
+apart from what the record shows. `other_looks[]` are runs that may say otherwise. Only the person
+ends a Run: the assistant offers, and has no tool for it.
 
 ### Starting a Run
 
@@ -434,7 +441,8 @@ contributes. Every answer has the usual `{success, data}` envelope.
   `column_clash`.
 - Other refusals: `AIM_REQUIRED`, `INPUT_REQUIRED`, `ONE_PRIMARY`, `KEY_REQUIRED`, `INPUT_TWICE`,
   `UNKNOWN_PHASE`, `VERSION_NOT_OPENABLE`, `RUN_OPEN`.
-- The answer is the Run plus `work`: `opened`, `checks_job_id`, `session_id`, `turn_id`. With
+- The answer is the Run plus `work`: `opened` (then `warnings`: the version was withdrawn or replaced), `checks_job_id`,
+  `session_id`, `turn_id`. With
   `until`, the agent works in that session; follow the Workspace stream and answer its cards as
   for any turn. Without `until`, no agent runs.
 - If a step fails after the Run opened, the Run ends `failed` with `reason` (the error code
@@ -456,7 +464,11 @@ it can be linked at once.
 
 `link_requested`, `link_decided`, `link_answered` carry `workspace_id` (the source Workspace) and
 `subject_id` (the link's id): open `/links/{subject_id}`. `note` holds the state and reason.
-`decision.self_approved` is true when a manager approved their own request: show it.
+`decision.self_approved` is true when a manager approved their own request: show it. A plan
+works the same: a manager may always approve their own, `versions[].self_approved` is true and
+`limits` says the approval is not an independent check. `submit_blockers` of a submitted plan
+is what its approval would be refused for: the error has the problem's `code`, and its `field`
+(`sealed`, `critique`) as `reason`.
 
 `design_submitted` (to the Project Managers, `note` is the design's title) and `design_decided` (to
 who submitted it, `note` is `approved` or `returned: <reason>`) carry `workspace_id` (the design
@@ -479,10 +491,16 @@ same records (the question Workspace's registry: `GET /workspaces/{w}/question/e
 `check_id`), then `critic.answer_checked`, `critic.answer_contradiction` (with `text` and
 `evidence`) or `critic.answer_check_failed`; `critic.answer_unchecked` when no independent critic
 exists. Each record's `summary` is the sentence to show. The researcher's answer is never
-changed; a contradiction makes the agent ask again in new words.
+changed; the agent judges a contradiction: it asks again in new words, or carries it as a limitation.
 The critic's check is its own turn in the same stream: its `turn.started`, tool and
 `turn.finished` records carry `role: "critic"` and their own `turn_id`. Group them under the
 answer they check, not as a turn of the assistant.
+
+With `QUESTION_READING=each` a question Run has one reader for each direction: `question_read_directions`
+runs several turns side by side in the same stream, each with `role: "reader"` and its own `turn_id`
+(the direction is in the `text` of its `turn.started`). Group them under that call, not as turns of
+the assistant. A Run of a question Workspace says how it reads in `environment.question_reading`
+(`one`, the default, or `each`); a Run opened before has none and is `one`.
 
 The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&stale=`) backs
 "Xem bằng chứng": each entry has `claim`, `type`, `source`, `method`, `version`,
@@ -493,45 +511,81 @@ The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&st
 **Question Workspace.** Every Question Workspace Run ends with the independent review; there is no flag. The review starts by
 itself in the background when the Workspace enters its last phase (Critique), and the assistant
 waits for it before the handoff. `POST /question/critique` runs it on demand, within a budget of
-rounds per Run (`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `3`; outside a Run it has no round
+rounds per Run (`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `2`; outside a Run it has no round
 limit). A round after the first runs only on work that changed since the last review (a question
 or hypothesis revised or added, or a last round that did not end): otherwise `409
-REVIEW_UNCHANGED`; a spent budget answers `409 REVIEW_LIMIT`. Both say what to do instead. The handoff
+REVIEW_UNCHANGED`; it says what to do instead. With the budget spent, or after two rounds in a row
+that never completed, the work gets
+`state: "unavailable"`, with `reason`, in place of a round (no `409 REVIEW_LIMIT` any more). The handoff
 is published one way only: `POST /workspaces/{w}/runs/{run_id}/finish` with
 `status: "completed"`. `POST /question/handoff` is gone; `GET /question/handoff` still previews the
 document. A review that is `not_independent` (no critic model, or the assistant's own) lets the
-Run complete, carried as a limitation.
+Run complete, carried as a limitation. A review that fails twice in a row, in Data or in Question,
+reads `state: "unavailable"`: its absence holds nothing more (a standing `blocks` point of an
+earlier reading still does), the version or the package goes out, and it
+carries "no independent review" among its limitations. A first failure (`failed`) can be started
+again; changed work, or the researcher's `POST /data/critique`, gets a new try. Both come from the
+record, so a restart changes neither.
 
 The review is blind first: the critic reads the brief, the documents and its own literature
 searches, and its analysis is committed as a `question.blindreview` object before it reads the
 assistant's work. Show, from `/question/progress` (the Critique phase's `objections`) or the
 critique object:
 
-- each finding's `check` (`support`, `chain`, `refutable`, `confounder`, `claim`, `measure`,
+- each finding's `number`, `harm`, `stands` (how it stands, in words; the critic closes it) and
+  `asks` (it still waits for an answer), over every reading of the review; its `check` (`support`, `chain`, `refutable`, `confounder`, `claim`, `measure`,
   `feasible`, `other`, and two code counts: `missed_study`, `screening`), `severity`, `blocking`
   (absent means true), `clear_when`, `evidence` (the ids it rests on), `by` (absent: the critic;
-  `code`: a fact code counted) and `code` (what code's own check found);
+  `code`: a fact code counted) and `code` (what code's own check found). The first reading, of the
+  open questions, is a `question.critique` with `early: true`; its points are points of this review;
 - `status: "rejected"` with `rejected_why` for a finding code rejected (it cites nothing on the
   record): show it struck through, never as work;
 - the critique's `agreement` (`n`, `agreed`, `kappa`, `disagreed`): the critic's blind screening
   of a sample of the review's papers against the review's decisions.
 
-Only open, blocking, unanswered findings stop the completion (`REVIEW_RECHECK_REQUIRED`,
-`REVIEW_BLOCKED`); every other finding is carried as a limitation.
+Only open, blocking, unanswered findings stop the completion (`REVIEW_RECHECK_REQUIRED`); every
+other finding is carried as a limitation.
 
 **Data Workspace.** The critic runs by itself from Explore and Verify gates on it, as before. A Data Workspace Run may
 complete with `handoff: true` and `revision`; the publication route still works inside a Run.
 
-- Read `pending_rechecks` and `open_blockers` from the Workspace `/data/progress` or `/question/progress`. Show proposed blockers awaiting evidence separately from confirmed blockers requiring a fix. The assistant can read the report and record an evidence-backed recheck. Findings dismissed with evidence need no change. Nonblocking findings stay in the report.
-- Use `restatement` for the researcher's own summary or to record what changed after the independent review. The server returns `REVIEW_REQUIRED`, `REVIEW_RECHECK_REQUIRED` or `REVIEW_BLOCKED` when the corresponding condition remains open.
+- `open_blockers` of `/data/progress` and `/question/progress` are points of the review (below) that
+  break an integrity rule and have no answer. `pending_rechecks` is gone.
+- Use `restatement` for the researcher's own summary or to record what changed after the independent
+  review. The server returns `REVIEW_REQUIRED` or `REVIEW_RECHECK_REQUIRED` when the corresponding
+  condition remains open; `REVIEW_BLOCKED` is gone.
 - Use `outputs.products[]` for the versioned handoff reference and hash in both workspaces. Data Workspace additionally returns `outputs.published_datasets`. Retry the same completion request to read the saved result. Use the existing Link action to send the finished product for approval.
 
+### One review in every Workspace
+
+All four Workspaces have the same review, with points of one shape: `{id, where, text, harm,
+evidence[], level, answer, reason, by, closed, why, asks, stands}`.
+
+- `level`: `blocks` (an integrity rule), `important`, `minor`. `answer`: `fixed`, `limit` or
+  `disagree`, always with `reason`. `closed`: what the reviewer said when it read again after that
+  answer (`null`: it did not), with `why`. Only the reviewer closes a point.
+- Show `stands` word for word: it says how the point stands. `asks` (true or false) is whether an
+  answer is owed by the assistant. The researcher's answer stands over the assistant's: one they
+  said is fixed and the reviewer still finds has `asks: false`, and they answer it again. Show the important points where the open work is listed and the minor ones
+  in one list at the end.
+- The assistant answers with the tool `answer_review` in every Workspace.
+- `final_review.started` and `.ended` records come for all four kinds. `subject` names the plan
+  in Design; `run_id` may be null.
+- On a link, `settled[]` items may carry `review` (points answered in an earlier Workspace), and
+  their `lines` may then be empty.
+
 ### Question Workspace literature
+
+When a new Data link is accepted, the Run it starts goes on with the papers, the protocol, the
+screening, the purpose, the questions with the one chosen, the hypotheses and the decisions of
+the work before; this version gets its own review. A hypothesis that rests on what was computed on the data before is named
+by the Hypothesis phase's `grounded` exit; `data.look_again` is gone. With `public_sources`
+`selected_only` no earlier paper goes on.
 
 Every paper a search finds is kept on the record (`question.searchrun` `records`) and has a
 status: `included`, `excluded` or `not_screened`. The Literature phase's `prisma` adds
 `not_screened`. The agent reads papers page by page (`question_read_papers`) and screens them in
-batches (`question_screen`, which replaces `question_add_source`); a card names the paper it was
+batches (`question_note_papers`); a card names the paper it was
 made from (`paper`).
 
 ## Explore Workspace (new routes)
@@ -563,6 +617,8 @@ A cell holds:
   code wrote matches the rows counted again) and `limits`.
 - `reading`: `summary` `{key, params, text}`, `flags` and `flag_notes[]` `{key, params, text}`,
   `small` (small groups), `x`, `y`, `n_column`.
+  The flag `small_left_out`: groups below the data record's smallest count are named in `small`, and
+  their rows are in neither `rows` nor `chart`.
 - `chart` (Vega-Lite) and `chart_problems` (empty when the chart keeps the honesty rules).
 - `model_saw`, `usage` (model calls and tokens of this question). The dialog with the model
   stays on the record for follow-ups and is not sent.
@@ -604,18 +660,37 @@ Every `text` is in English.
 A version published after the data Workspace sealed its data carries `source_details.seal_part`
 `{seal_id, rows, confirmation_rows, exploration_digest, split_duplicate_groups}`: the part of
 each row, followed from its parent row and stored beside the table. Explore reads only its
-exploration rows until the confirmation part is opened.
+exploration rows until the confirmation part is opened with a reason in an Explore Workspace of the
+project, or until Execution has read the result of every final check that opened it unseen.
 
 | Route | Returns |
 |---|---|
 | `POST /workspaces/{w}/explore/inputs/{input_id}/open-confirmation` `{reason}` | 201 `{seal_id, dataset_version_id}`. The reason (any, not empty) is kept in the Study Record for good; it cannot be closed again. |
-| `POST /workspaces/{w}/explore/nominations` `{cell_ids[], statement, target_workspace_id, message}` | 201 with the nomination and its `link_id`: a link to a `question` Workspace that a manager approves and the requester accepts, as every link. |
+| `POST /workspaces/{w}/explore/nominations` `{cell_ids[], statement, target_workspace_id, message}` | 201 with the nomination and its `link_id`: a link to a `question` Workspace that a manager approves and a member accepts, as every link. |
 
 - Every cell carries `part` and `part_text`: `exploration` (the exploration rows of a sealed
   version), `all_opened` (every row, the confirmation part opened), `all_unsealed`, or
-  `all_untraced` (every row of a sealed version whose part cannot be traced: published before
-  the part was written, or a part that no longer matches its record; read, never refused). Each
-  question and each cell run again is one look (`explore.look` in the stream).
+  `all_untraced` (older cells only: every row of a sealed version whose part could not be told).
+  A question on such a version is now refused, 409 `EXPLORE_TABLE_UNREADABLE`, with how to go on:
+  publish the data again, or seal its intake in a new Data Workspace (rows in another order than
+  the seal's cannot be followed), or try again when the file store did not answer. Project Explore reads
+  the same rows of a sealed publication (`part: "exploration"`) and refuses alike, 409
+  `PARENT_UNREADABLE`. It reads the raw file of a sealed intake as that intake (its exploration
+  rows, with a look), and every row (`part: "all"`) once the rows kept aside may be read.
+- Every row of a sealed publication read by an older cell, an older project Explore step, or a data
+  Workspace opened on it counts as an opening: no check on those rows confirms any more. So does a
+  project Explore step that read the outcome on every row of the raw file, before the seal or
+  after it. What a deleted session
+  or the 50-row preview showed is not recorded, so it cannot be counted.
+- A second data Workspace on a table another one sealed is proposed that split: `recommendation`
+  of its checks has its `method`, `fraction` and `columns`, and `reason` says why. Sealing with
+  them, or reading the outcome with no seal, keeps the very same rows: with the same outcome
+  they stay unseen until the first final check, which opens them for both, so only that one
+  confirms. With another outcome, under another split, or with none, each may still run and shows its result, and a plan on rows the
+  other study read is an exploration: "another study of this project already saw these rows".
+- A data Workspace on a sealed publication (opened, stacked, looked up or checked) is refused, 409
+  `ROWS_KEPT_ASIDE`, until the rows kept aside may be read; the message says how to go on.
+- Each question and each cell run again is one look (`explore.look` in the stream).
 - A nomination holds `statement`, `claim_level: "exploratory"` (never "confirmed"), `looks`
   (the looks taken at the same content), `confirmation` (`sealed`, `opened`, `untraced` or
   `unsealed`) and
@@ -641,8 +716,38 @@ Design that is not locked reads it by itself: a `design.refreshed` record (`acto
 dry run is to be made again, and the assistant goes on. Nobody attaches the file, hands the
 question on again or approves the correction a second time; show the record as a note, not as a
 request. A new plan from a question built on the version before reads the current one too. A plan
-stays on its version when it is locked, or when the new one keeps other rows sealed. While
+stays on its version when it is locked, or when the new one keeps other rows sealed: a
+`design.data_kept` record then says why in its `summary`, and so do the plan's `limits`. While
 another Workspace has an open turn, say that it works; do not give the person the turn.
+When the correction may have changed the unit of the outcome, the smallest size that matters stays
+and one of `limits` says so until somebody sets it again.
+
+### A question corrected after Design accepted it
+
+A plan stays valid on the exact version of the question it accepted: work that goes on in the
+Question Workspace stops nothing. Only a question withdrawn there does: 409 `QUESTION_WITHDRAWN`,
+whose `message` says how to go on. When a newer version is handed on, `stale.question` is true and
+one of `limits` starts with "A newer version of the question exists." and names what changed. It is
+on the plan, on the page the Project Manager approves (`brief`) and in the
+report of a plan that ran on the older one. Show it as a note, never as a block.
+
+When the researcher accepts the link of the newer version, the plan goes on with it by itself; no
+second plan is made. Every choice is open again: `opened_again[]` of the design,
+`{field, label, was, by}`, with `by` "the researcher", "the assistant" or "the platform" (filled in
+from the question). The assistant proposes them all in one call and the person confirms them on one card (`preview.card` of `approval.requested`,
+title "The question changed: confirm the choices of the plan"; each of `changes[]` is
+`{what, from, to}`, `from` naming who had made it). On the form, offer `was` as the suggestion and
+send the fields taken as they stand in `confirmed[]` of `PUT .../decisions`. The assistant alone
+never closes a choice the person had made. The page the manager approves lists what nobody confirmed
+(`limits`, "Not confirmed since the question changed:"). The plans of one question move together:
+when one was submitted, they all move once the manager returned or approved it. A plan the newer
+question no longer asks for is closed (`closed` in the list of designs) and stays to be read. A
+locked version stays as history, and the plan goes on as its next version. When they cannot go on
+with the newer question, the same limit says why (`design.data_kept` with `of: "question"`).
+
+A plan with no rows kept aside confirms on every row, once. When a finished run of any plan read its
+outcome on these data before the manager approves it, it is locked all the same, as an exploration;
+`limits` says why.
 
 ### From Experimental Design
 
@@ -650,11 +755,22 @@ another Workspace has an open turn, say that it works; do not give the person th
 |---|---|
 | `POST /workspaces/{design_ws}/design/families/{family_key}/hand-on` | 201 `{id, version, kind: "design.handed", family_key, combine, clean_sha256, sealed, members[]}`: the locked family as one object. A design not part of a family hands on alone: use its design id as `family_key`. |
 
-Refusals: 409 `NOT_LOCKED` (a member not approved), `LOCK_BROKEN` (a Protocol no longer matches
-its lock hash), `RUN_FUNCTION_CHANGED`, `FAMILY_INCOMPLETE` (a primary hypothesis with no locked
-design), `FAMILY_DATA_DIFFERS` (members locked on different data versions). Then finish the Run
+The locked members are handed on; a hypothesis with no locked plan is named in the object's
+`summary` and in the report's limitations, and still counts in the correction. Refusals: 409
+`NOT_LOCKED` (no member is approved), `LOCK_BROKEN` (a Protocol no longer matches its lock hash),
+`RUN_FUNCTION_CHANGED`, `FAMILY_DATA_DIFFERS` (members locked on different versions of their data or question). Then
+finish the Run
 and send a link to an Execution Workspace (`POST /links`) as for every Workspace: the item's
-`preview` lists the members (`member`, `title`, `level`, `primary`, `lock_hash`).
+`preview` lists the members (`member`, `title`, `level`, `primary`, `lock_hash`). In every link the
+`preview` of an item opens with `brief`: `decides` (what is decided, in words), `reading` (what the
+work before says of it), `limitations` `{count, first}`, `if_you_agree` and
+`if_you_do_not`. Show these first; ids and hashes go behind "see everything".
+
+`GET .../design/designs/{design_id}/handoff` and `GET .../design/families/{key}/handoff` are gone
+(404), with the experiment index and the result package sections they returned. Nothing read them:
+Execution runs the locked Protocol of `design.handed`. For a plan as a file use
+`GET .../design/designs/{design_id}/export/json`. The routes `.../design/handoff/{link_id}`, by
+which Design takes an accepted link, stay.
 
 The design input now takes a question without a hypothesis: a `hypotheses[]` item with
 `kind: "question"`, no `prediction` or `falsification`, and `answered_when` (what answers it).
@@ -678,17 +794,18 @@ an exploration, another side, another size) is `changed` and waits for the resea
 `code:promise`, as before; data that cannot reach it are `limit`. The design input also fills
 `direction`, `population` and `answered_when` from the question when the fields leave them out.
 `asked.sesoi` is the size the question set: the plan is read against it even when the input's
-`sesoi_suggestion` says another. Population and `answered_when` are compared as words (case and
-spacing aside); the two groups compared the other way round are a change of `direction`. A design
+`sesoi_suggestion` says another. Population and `answered_when` are `stated` with
+both texts, for a person to compare; the two groups compared the other way round are a change of `direction`. A design
 made from an input that holds no `asked` gets it again from the question snapshot it pinned; when
 that cannot be read, `received[]` holds `{kind: "question", state: "limit"}`: the plan was not
 read against the question.
 
 `GET .../designs/{id}` adds `brief`: the plan on one page, for the person who locks it (null before
 the first decision). It has the blocks of `/document` (`pairs`, `list`, `table`, `text`) in the
-sections `does`, `reads`, `chosen` (what the assistant chose, and whether the researcher was asked),
-`unsure` and `lock`; `rivals`, `limits` and `remarks` follow with `folded: true`: show each closed,
-with its count. A section with nothing in it is left out. Show it first at the lock step, with the
+sections `does`, `reads` (what would change the answer), `unsure` (at most three weak points) and
+`lock`; `chosen` (what the assistant chose, and whether the researcher was asked), `unsure_more`,
+`rivals`, `limits` and `remarks` follow with `folded: true`: show each closed, with its count. The
+size the question set is in `does` with who gave it, never in `chosen`. A section with nothing in it is left out. Show it first at the lock step, with the
 full plan one click away.
 
 Three things about the level are kept apart: `protocol.level_asked` (what the input asked for;
@@ -722,29 +839,205 @@ Rivals in the design input are items: `{statement, check, id, source, prediction
 not tell apart is a critique item `code:rival:<id>` (verdict `fix`, never blocking): test it, or
 answer it as a limit with the reason (`why_not` given at input answers it already).
 
+### Who the study waits for
+
+`GET /workspaces/{w}/phases` adds `waiting`, for every kind: `{on, line, what, why, next, since,
+long, answer[]}`. `on` is `you`, `me` (the assistant or the platform) or `nobody`. Show `line` as it
+is, above the conversation; code writes it from the record. With a plan submitted, it is the project manager who
+approves it or returns it (`on: you`, part `lock`); "read the plan, then lock it" is said only when
+the lock would be accepted. `long` is true once the work took three
+minutes: `line` then says which work, why and what comes next. With `on: you`, each item of
+`answer` is something to act on, by its `by`:
+
+- `card`: the open card `call_id` of `session_id`, in `workspace_id` (it may be another Workspace
+  this one waits on);
+- `screen`: a `part` of this Workspace's page: `lock`, `handoff`, `inputs`, `seal`, `conclusions` or
+  `package` (`critique` is gone: a change of the question is an approval card);
+- `message`: words to the assistant in `session_id` (null: a new conversation).
+
+A change of what the plan answers (its outcome, groups, population, level, size, or the review's
+`code:promise`) is one approval card. Its `preview.card` holds `title` (also the card's `title`),
+`changes[]` (`what`, `from`, `to`), `why`, `recommended` and what `approve` and `decline` do. A
+declined one is not asked again until the researcher writes. `GET .../designs` adds `replaced_by`:
+an open draft a later package of its question took the place of; show it apart from the plan.
+
+### The tutor beside a plan
+
+A design Workspace has the tutor Data and Question have, in place of the chat bound to one plan.
+
+| Was | Now |
+|---|---|
+| `POST .../design/designs/{id}/ask` `{text, screen}` (404 now) | `POST .../workspaces/{w}/ask` `{text, screen: {..., object_id: "<id of the open plan>"}}`: 202 `{turn_id, session_id}` |
+| `GET .../design/sessions/waiting?design_id=` | the same without `design_id` (ignored when sent); each item is `{id, turn_id}`: the assistant's cards only |
+| 409 `USE_DESIGN_ASK` | gone; 409 `USE_WORKSPACE_ASK` |
+| 409 `APPROVAL_WAITING` from the chat | gone: the tutor asks for no approval; while it answers, 409 `SESSION_BUSY` |
+
+`screen.object_id` is optional and new: send the id of the plan on the page, so the tutor knows
+which one "this" is and what stops it. The other parts of `screen` are as before. There is one
+conversation per researcher and Workspace, not one per plan, its events have `role: "tutor"` and no
+`design_id`, and its text opens with the researcher's own words. The tutor changes nothing: to have
+the plan changed, the code of the run written or a rehearsal made, write to the assistant
+(`POST .../sessions/{id}/turns`). It makes no new `suggestions`, and a
+plan has no `drafts` any more.
+
+A rehearsal a person starts that fails goes to the Workspace's assistant, not to the chat of the
+plan: its turn (`role: "assistant"`) opens with "[platform] The rehearsal the researcher started".
+
+Sessions made by the old chat stay in `GET .../sessions` for their owner and their events, which
+have `design_id`, stay on the stream. They can only be read: a turn or an approval sent to one
+answers 409 `USE_WORKSPACE_ASK`, with where to ask now.
+
+### Newer data under a question
+
+When Data publishes a version after the one a Question reads, the Question gets one `data.newer`
+record: `summary` says what changed and that a new link takes it. Its assistant tells the
+researcher. The Question keeps the version it has until a person makes that link.
+
+### One review of a plan, then only what changed
+
+`POST .../designs/{id}/critique` reads the whole plan the first time. After that it answers 200:
+with the plan as it is when nothing that makes the main number changed (data version, outcome,
+groups, population, columns held equal, method and code, validation, rule, size, level,
+assignment, seal) and no answer waits for the reviewer (`fixed` or `disagree`), else the reviewer
+reads that difference, the points still standing and their answers (`design.critique_verified`,
+with the new points in `items` and its word on the others in `checks`). `REVIEW_STALE` now means
+only that, and its message names the parts. `critique.changed_after` lists the other changes since the
+review; the plan's `limits` say the same ("Changed after the review: ..."). An important
+point the reviewer did not close goes with the plan as a limit, with its answer; a minor one is in
+the review's table only. Gone: 409 `CRITIQUE_BUDGET`,
+`NOTHING_CHANGED`, `NOTHING_TO_CHECK`, `DRY_RUN_BUDGET` and `DRY_RUN_RUNNING`: a plan that is ready
+is rehearsed by itself, and `POST .../dry-run` gives the job already under way for the same plan. `ask_researcher` cards of Design may come with no `stop`, and with kind
+`fact`; `design_decide` may carry several `fields`. A review of a plan that fails answers 503 `CRITIC_UNAVAILABLE` and
+is kept (`final_review.ended`, `state: failed`); the second in a row answers 200 with `critique.independent:
+false`, and the plan can be locked with that limit. A later review takes its place. A question read
+by no other model, or from literature alone, can be handed on: its state says so.
+
+Gone: `POST .../designs/{id}/critique/verify` and the design's `fix_checks`: ask
+`POST .../critique` again after the answers. Items of `critique.items[]` gain `where`, `harm`,
+`rule`, `by`, `closed` and `why`; `resolution` may be `disagree` (the word for the older
+`answered`, which the route still takes). Ids of the critic's items differ at each reading. An
+answer to a point the reviewer closed answers 422 `ANSWER_REFUSED` (reason `POINT_NOT_OPEN`). An
+item with `blocking: true` clears when the plan changes and code finds the rule kept: an answer
+does not clear it. In the results, rows of `critique` have `level` and `stands`, not `draft_answer`
+or `fixed`.
+
+The independent critic is the only reviewer of a plan. The two agents that read each step are
+gone: `POST .../designs/{id}/steps/{step}/review` answers 404, nothing reads a plan by itself when
+it is made or changed, the design has no `reviews`, and the results of the Workspace have no
+analysis `step_reviews` and no part `reviews`. Take the "ask the agents" button and their panel
+away and show `POST .../designs/{id}/critique` in their place. `suggestions` stays: it holds what
+the input document proposed. A study made before keeps its `design.review_started`,
+`design.step_review`, `design.review_failed` and `design.suggested` records on the stream.
+
+### What a plan says about its data, its size and its lock
+
+- A change of a locked plan, by the assistant or by the person, opens a new version: `status`
+  becomes `draft`, `versions[]` gains it (label `design_deviation`), and an `object.draft` record says
+  so in `summary`. The locked version stays the one Execution runs, and may still be handed on, until
+  the new one is approved. While nothing changed after the lock, the plan shown everywhere (the
+  design, the list, the comparison, the family and "why") is word for word the locked one.
+- `problems[]` with `blocking: false`, to show as notes: `SIZE_BEFORE_CORRECTION` (the size that
+  matters was set before the data were corrected and may be in another unit),
+  `POPULATION_NOT_APPLIED` (a condition on the rows the plan does not apply) and
+  `NO_STANDARD_ERROR` (rehearsal draws that gave no standard error; they are not misses).
+- Reading corrected data (`refresh`) answers 409 `INPUT_INCOMPLETE` when the values of the outcome
+  changed and nothing says which one is the event now.
+- `estimand.claim` may be `causal`: an effect question compares a column whose data source is
+  quoted as assigned at random. That is the assistant's reading of the passage: `brief` and the
+  first page show the quote, and the `claim` item of `received[]` carries it. No `e_value` there.
+- `roles` may hold `late`: a column set after the groups were formed, left out of the main number
+  and named in `brief`. Finding `WAYS_TRIED` replaces `PLANTED_DIFFERENCE`: every way the rehearsal
+  tried, in no order. `sample_size.enough` and `diagnosis.adequate` are on older plans only, and
+  the limitation `too_weak_for_its_margin` is now `chance_at_the_margin`.
+- A critique item blocks only where code's own check failed. `FORK_IS_THE_MAIN` and `FORK_IS_CODES`
+  are gone: such an analysis is kept as an exploration. `balance` has no reference lines.
+- `no_effect` (optional) lists the decisions that change nothing in the plan, in words, and
+  `only_beside` the columns that reach a comparison beside the main number alone, for every kind
+  of question. `brief` says both.
+- `balance.rows` holds the columns that may be read before the lock, the most unlike first: every
+  usable one on the open rows of a sealed study, elsewhere only those the plan names. `timing` says
+  when the answers place it: `before` or `after` the groups, or `open` (not settled); only `before`
+  is a difference at the start. `held` says what
+  holds it equal: `main`, `beside` (only a comparison beside the main one), `none`, or `out` (it came
+  later, or the groups or the outcome change it). Older plans have no `held`: all their rows were
+  held. `a` and `b` are empty for a column whose values reach no model. Show the first few, the rest
+  on demand: `brief` does, in its sections `balance` and `balance_more`.
+- `forks[].name` of a rival's check says what it changes ("Also holding sps equal"), not "Other
+  explanation 4"; the ids stay `rival:4`. `dry_run.leakage` of a comparison of groups or of a
+  description has no `L2`: it is about predictions.
+- `forks[]` of a prediction may hold `with_open_timing` or `without_open_timing`: the models with, or
+  without, the columns nobody confirmed are known in time. One of a comparison may hold
+  `without_columns_in_doubt`: the main number holds these columns equal though the group may change
+  them, and this is the comparison without them (before: `with_unclear_variables`, the reverse).
+
+### What a newcomer reads on a repair, a size, a level and a final check
+
+- The preview of `data_decide` may hold `examples`: `[{column, before, after}]`, at most two
+  (in `steps.<id>.examples` when the card holds several changes). Show them as "before → after"
+  under the question. Absent for a step that removes rows, and for a column of the outcome.
+- `options[]` of `ask_researcher` in Design may carry `reads_as`
+  (`amount`, `unknown`, `delegated`, `wait`) and `amount`: for the server, not for the screen. The label is in
+  the person's language; submit it as it is. Words of their own are always taken: "I don't know" in
+  any language makes the assistant propose a size, listed under "What the assistant chose for you".
+  No card asks at `stop: "lock"` or `stop: "level"` any more: the plan's page asks for the lock.
+- Approving a plan approves its final check. The section `lock` of `brief` opens with that sentence:
+  show it whole beside the button, and send back what you showed: `POST .../approve`
+  `{final_check, version}`; `final_check` is the field of the same name of the design (null when there is none). Without it, or
+  with another text, the plan is locked and its final check asks the person again. How sure the answer can be, and which rows are read, moved from
+  `does` to the folded section `rows`.
+- `POST .../return` `{reason, version}` also lets who works on the plan (its designer, or the member
+  the question is assigned to) take a submission back before the vote. Send with `approve` and
+  `return` the `version` the person read (now required, a breaking change: 422 without it; it is
+  the `version` of the last entry of `versions`): another one submitted since is 409 `STALE`, and a vote on
+  one taken back is 409 `NOT_SUBMITTED`. A version taken back has `taken_back: true` in `versions[]`;
+  its status is `rejected`, as for one a manager returned: show the two apart.
+- `preview.card` of a change of level may have `recommended: "decline"`, when the data have no rows
+  that could confirm: highlight the button it names, and show `changes[].to` whole.
+- A plan with no primary metric chosen fills one in: its choice has `set_by: "platform"` and its
+  `why` names what else fits. The dry run no longer stops on it.
+- The assistant starts the final check after the first look (`execution_final_check`); the rows open
+  when that turn ends, unless a card waits or the person wrote since: remove the
+  button that opens the rows from the usual path. Show it only while `waiting.answer` names the part `seal`; `waiting.line` then
+  says why the person is asked (an approval that does not show they saw the check, a change since it, a Stop, or an
+  assistant that did not start it) and how little that check may show; `next`
+  no longer holds the name of a phase and is null more often.
+- `limitations[]` with `source: "data"` in `contents.json` also have `kind` and `columns`.
+
 ### Fewer stops in the Question Workspace
 
 The stops `gap`, `theory` and `rivals` make no card: the assistant takes
 the option it recommends, the decision has `known: false` and `by` the assistant, and the handoff
-lists it among its `limitations`. A phase move waits only when it leaves a minimum condition open.
-The preview of `question_request_choose` may hold `size` `{value, metric, source,
-stated_by_researcher}`, the smallest difference that matters, or null: show it on the same card as
-the question. When `stated_by_researcher` is false, label it the assistant's suggestion and say
-that a person who does not know may let it stand: it stays recorded as the assistant's.
+lists it among its `limitations`. A phase move does not wait for an approval, and it may pass over
+phases: `over` maps each phase passed over to why, and `carried_over` lists their open conditions,
+carried as limitations. Only an open condition of integrity holds a move.
+The preview of `question_request_choose` may hold `size` `{value, metric, source, said}`, the
+smallest difference that matters, or null: show it on the same card as the question. `said` names
+the record of the researcher's words it was read from. When it is empty, label the size the
+assistant's suggestion and say that a person may let it stand: it stays recorded as the assistant's.
 
 The previews of `question_request_choose` and `question_request_handoff` hold `brief`, the card in
 plain words. Show that, and keep the rest of the preview (the package, the review, the run code)
 behind "see everything". `brief` of the choice: `question`, `why_it_matters`, `reason`, `weighed`
 `[{question, why_not}]`, `size`, `doubts_of_the_reviewer` and
 `limitations` below are `{count, first}`: how many, and the first three in words. `brief` of the
-handoff: `question`, `why_it_matters`, `expects` `[{statement, wrong_if, size}]`, `limitations`.
-`question_request_correct` has one too: `question` (as corrected) and `what_was_wrong`. Show it beside the `summary` of the arguments.
+handoff: `question`, `why_it_matters`, `expects` `[{statement, wrong_if, size}]`, `limitations`, and
+`as_read`: lines that give when each column was measured and the size that matters, each beside the
+researcher's words the assistant read it from, so they can correct a misreading. The `settled` lines
+of a link's source end with the same.
+`brief` of `question_request_change`: `what_was_wrong`, and of what changes `question` (as it will
+read), `columns` `{role: names}`, `given_at_random` (`yes` or `no`), `purpose_now` and `purpose_after`. Each `brief` opens with
+`if_you_agree` and `if_you_do_not`: show the two sentences first. So does the preview of
+`execution_propose_deviation`: its `brief` adds `plan` (the title), `change` and `reason`, and
+replaces the old `execution` text. The preview of the card that adds a source has `looked_for`,
+what the papers were searched for, and `reason`, why.
 
-The preview of `data_approve_step` holds counts by key. Never show the keys: `rows_changed` "rows
-changed", `rows_dropped` "rows removed", `cells_changed` "values changed", `findings_gone` "problems
-this solves", `findings_new` "new problems this brings", `learns` "learned from the data, so it is
-applied later". Leave out the last three when they are 0,
-and keep `code_rows` (codes by group) for who opens the details.
+The preview of `data_decide` holds counts by key, and `agreeing`: one or two sentences on what
+agreeing does, shown above the buttons. Where the data may not be shown it is only `agreeing` and
+`asks`, lines of what is asked (also on the cards of `data_request_handoff`, with
+`not_settled`, the points of the critic nobody answered, `data_take_in` and `data_propose_params`).
+Its `arguments` are `approve`, `reject` (ids of steps or new columns) and `reason`. Never show the keys: `rows_changed` "rows
+changed", `rows_dropped` "rows removed", `cells_changed` "values changed". Each change has its
+`reason`, why the assistant proposes it.
 
 Accepting the Data package starts the assistant here, as it does in Design: do not ask the
 researcher to say "begin". `start_assistant: false` in the link's response leaves it idle. In Design
@@ -755,13 +1048,29 @@ the assistant also goes on by itself once the researcher saves their statement.
 - A turn that was cut off (`turn.finished` with `status` `interrupted` or `incomplete`) starts again
   by itself, up to three times in a row, after 15, 60 and 180 seconds. Nobody types "continue".
 - After a restart of the server a turn that was running ends with `status: "interrupted"`,
-  `reason: "server_restarted"`, and then starts again.
+  `reason: "server_restarted"`, and then starts again. So does a turn that waited for its next try.
+- After a restart every job the server lost is ended on the record, with `reason:
+  "server_restarted"` and a `summary` to show: `execution.run_lost` (its run shows `interrupted`
+  and starts again by itself), `design.dry_run_lost` (the rehearsal starts again by itself, and no
+  try is spent), `job.failed` (`stopped_by: "restart"`; the checks a Run started are queued again as
+  a new job) and `final_review.ended` (`state: "interrupted"`; it starts again and spends no round).
+- `waiting` says `me` after a cut turn only while a next try is really held. When it did not start
+  (the budget, a closed Run), or the last turn ended `failed`, it says `you`, why, and offers
+  `message`.
+- `ask.resolved` and `ask.deferred` may hold `settles`: the words of an earlier question put off
+  that this one takes the place of. Show that one as settled too.
 - `POST …/question/questions/{id}/choose` starts the assistant when a Run is open. So does
   `POST …/runs/{id}/finish` with `handoff: true` when it is refused because something is missing:
   the 409 stays, and its message says the assistant is doing what is missing. Show the running turn.
-- A request between Workspaces reaches the other Workspace's assistant when it is idle
-  (`request.told` in its record). It answers with the tool `answer_request`; the answer returns as
-  `request.answered` (`text`, `done`) in the record of the Workspace that asked.
+- A request between Workspaces reaches the other Workspace's assistant when it is idle. It answers
+  with the tool `answer_request`; the answer returns as `request.answered` (`text`, `done`) in the
+  record of the Workspace that asked. The platform writes it, with `done: false` and the reason in
+  `text`, when that assistant ends without answering or cannot start. `request.told` is gone.
+- `POST …/approvals` with the budget spent is a 202 like any other: the decision is recorded and the
+  turn goes on by itself once the budget allows. `waiting` says so.
+- With runs that gave no result, `waiting` in Execution names each and why, and offers `message`
+  (run again) or the `conclusions` part. Work of the platform never opens a Run of a finished study.
+  A request from another Workspace does on a completed one, never on one a person stopped.
 - Design: an expected interval wider than the smallest difference no longer blocks the lock. It
   comes as a limitation the package carries.
 
@@ -778,10 +1087,10 @@ confirms), `read`, `package`.
 
 The Run goes on by itself. Starting it starts the development runs; once they end
 the assistant looks into them; opening the seal runs the confirmations, reads the family, and
-asks the assistant to analyse and draft; an independent review reads the drafts and the
-assistant takes up its points; a second review reads the conclusions. The phases move on as the
+asks the assistant to analyse and draft; once the researcher concluded, one independent review
+reads the conclusions, and the assistant takes up the points that ask for a correction. The review runs again only when the main part of the work changed. The phases move on as the
 record holds: there is no card to approve a move. What is left to the researcher, and needs a
-button: open the seal (with the reason), approve a deviation, write a conclusion per hypothesis,
+button: open the seal, with the reason, where the approval of the plan does not cover it, approve a deviation, write a conclusion per hypothesis,
 assemble the package. The `runs` and `read` routes stay, for a run that failed.
 
 Everything code starts, it starts at once: `GET /workspaces/{w}/ready`, `POST .../continue` and
@@ -792,20 +1101,21 @@ In every Workspace with an open Run the agent may propose a lasting change of th
 configuration with `propose_setting`: a question card (`setting`, `reason`, `evidence`, `options`
 each with `label`, `value`, `consequence`, `recommended`) answered as any question. Only `choose`
 publishes the next version of the Workspace's configuration, under the researcher's name; the
-outcome is recorded as `configuration.proposed`.
+outcome is recorded as `configuration.proposed`. The card's `question` names the setting in words
+and its `preview.brief` holds `now`, `reason`, `if_you_agree` and `if_you_do_not`.
 
 | Route | Returns |
 |---|---|
-| `GET /workspaces/{w}/execution` | `{family, data_readable, runs[], seal, seal_warnings[], deviations[], reading, conclusions, drafts, analyses[], requests[], reviews[], asked[], package}`. A run with `fork` is an analysis locked beside the main one. `seal_warnings[]`: `{design, text}`, what the sealed rows cannot show, known once the development runs end: show it beside the button that opens the seal. `drafts`: the assistant's draft per hypothesis, never the researcher's conclusion. `analyses[]`: the assistant's own, always `exploration`, with `result` or `failure` and `reproduced`. `requests[]`: what it asked of the design or data Workspace. `reviews[]`: each independent review `{state, stage, model, points[]}`, `stage` being what it read (`drafts`, `conclusions`); a point is `{id, on, text, evidence, taken_up_by[]}`, open while `taken_up_by` is empty. `answers[]` (also in the package contents): one answer per hypothesis, by code, empty before the reading: `{member, design, answer, level, part, results[], size_that_matters, conditions[], causes[], round_two, round_two_approved, why_no_result}`. `answer` is `yes`, `more_unclear_size`, `no`, `inconclusive` or `not_answerable`; always show `level` beside it. `causes[].code`: `changes_across_folds`, `one_fold_carries_it`, `too_imprecise`, `adjusted_for_many_tests`, `close_to_the_limit`, `comparisons_disagree`. `round_two`: `{because, changes[], keeps[], rows, sealed_rows, may_confirm}`, a draft that waits for the researcher. `rounds`: the approved ones. `asked[]`: the turns the platform asked of the assistant (`moment`: `developed`, `failed`, `read`, `reviewed`; `turn_id`, `session_id`): the text of such a turn starts with `[platform]`, so do not show it as the researcher's words. An analysis may hold `result.tables[]`: `{title, columns, rows[], x?, y?}`, a curve to draw when it names `x` and `y` (each row carries `n`). `family`: `object_id`, `version`, `key`, `combine`, `data`, `members[]`, `confirms[]` (design ids that confirm on the sealed rows), `parts` (per design: `development`, and `sealed` for a confirmation). Before a link: `{family: null, note}`. |
+| `GET /workspaces/{w}/execution` | `data_readable` is whether the data may be used now, also after a run read them. `{family, data_readable, runs[], seal, seal_warnings[], deviations[], reading, conclusions, drafts, analyses[], requests[], reviews[], asked[], package}`. A run with `fork` is an analysis locked beside the main one. `seal_warnings[]`: `{design, text}`, what the sealed rows cannot show, known once the development runs end: show it beside the button that opens the seal. `drafts`: the assistant's draft per hypothesis, never the researcher's conclusion. `analyses[]`: the assistant's own, always `exploration`, with `result` or `failure` and `reproduced`. `requests[]`: what it asked of the design or data Workspace. `reviews[]`: each independent review `{state, model, points[]}`, with points as in "One review in every Workspace"; `state` may be `unavailable`. The package contents add `review_counts`, one line for whoever approves. `answers[]` (also in the package contents): one answer per hypothesis, by code, empty before the reading: `{member, design, answer, level, part, results[], otherwise[], size_that_matters, size_unconfirmed, conditions[], causes[], round_two, round_two_approved, why_no_result}`. `answer` is `yes`, `more_unclear_size`, `no`, `inconclusive` or `not_answerable`; always show `level` beside it, and `size_unconfirmed` when it is set: the sentence that says the size is the assistant's own choice. `otherwise[]`: the locked checks that answer otherwise, `{result, label, name, analysis, main_found, found, estimate, share, leaves_out[], holds_too[], rows}`; show `answer_text`, which already says them in words. `causes[].code`: `changes_across_folds`, `one_fold_carries_it`, `too_imprecise`, `adjusted_for_many_tests`, `close_to_the_limit`, `comparisons_disagree`. `round_two`: `{because, changes[], keeps[], rows, sealed_rows, may_confirm}`, a draft that waits for the researcher. `rounds`: the approved ones. `asked[]`: the turns the platform asked of the assistant (`moment`: `developed`, `held`, `failed`, `read`, `reviewed`; `turn_id`, `session_id`): the text of such a turn starts with `[platform]`, so do not show it as the researcher's words. An analysis may hold `result.tables[]`: `{title, columns, rows[], x?, y?}`, a curve to draw when it names `x` and `y` (each row carries `n`). `family`: `object_id`, `version`, `key`, `combine`, `data`, `members[]`, `confirms[]` (design ids that confirm on the sealed rows), `parts` (per design: `development`, and `sealed` for a confirmation). Before a link: `{family: null, note}`. |
 | `POST /workspaces/{w}/execution/runs` `{part, designs?}` | 202 `{started[]}`. `part` is `development` (default) or `sealed`; empty `designs` means every design that runs this part. The designs run in parallel; a frozen result is never run again (an empty `started`). A `running` run carries its `deadline`: past it with no end, it shows `interrupted` and may be started again. |
-| `POST /workspaces/{w}/execution/seal` `{reason}` | The opening `{seal_id, designs, reason, opened_before}`; then every confirmation runs on the sealed rows. Once per family. |
+| `POST /workspaces/{w}/execution/seal` `{reason}` | The opening `{seal_id, designs, reason, approved[], opened_before}` (`approved[]`: `{design, version, said, by, name, at}`, the approval of the plan it rests on); needed only while `waiting` asks for it, as the assistant starts it otherwise. Then every confirmation runs on the sealed rows. Once per family. |
 | `POST /workspaces/{w}/execution/deviations` `{design, what, why, changes_test}` | 201 the deviation, with `after_results` read from the record (not asked). |
-| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], forks[], not_computed[], results}`, once every run and fork run is in. `forks[]` says whether the main conclusion `holds`. Show `main_text`, never the code in `main` (`main_text` is absent in a reading made before it existed). In the state, `answers[]` has `answer_text` beside the code `answer`. A reading carries `units` (independent units scored on the sealed rows), `fragile[]` (locked analyses that reach another conclusion: show both) and `notes[]` (what limits this result). |
+| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], forks[], not_computed[], results}`, once every run and fork run is in. `forks[]` says whether the main conclusion `holds`. Show `main_text`, never the code in `main` (`main_text` is absent in a reading made before it existed). In the state, `answers[]` has `answer_text` beside the code `answer`. A reading carries `units` (independent units scored on the sealed rows), `notes[]` (what limits this result). The fork `unadjusted` may carry `unrecorded`: how far a reason nobody recorded would have to move the difference; show it with that check. |
 | `POST /workspaces/{w}/execution/conclusions` `{member, text}` | 201 the researcher's conclusion for one hypothesis. |
 | `POST /workspaces/{w}/execution/round-two` `{member, note?}` | 201 the researcher approves the draft of a second round; 404 when the hypothesis has none. It starts nothing: the next plan is a new design. |
 | `POST /workspaces/{w}/execution/package` `{title}` | 201 `{object_id, version, stale[], sha256, files[]}`. When the conclusions were not reviewed yet, the reviewer reads them first, so it can take minutes. |
 | `GET /workspaces/{w}/execution/package/contents` | The contents of the research package as data (below): the assembled package's (`assembled: true`), or before it what the four Workspaces hold so far (`assembled: false`). 404 before a link. |
-| `GET /workspaces/{w}/execution/package.zip` | The research package: `contents.json` (the same contents), `figures/{design}/{id}.csv` and `tables/{design}/{id}.csv` (the rows of each one delivered), `analyses/{n}-{i}.csv` (the tables of an analysis beside the plan), `promises.csv`, `report.md`, `readings.json`, `deviations.json`, `results/`, `plans/`, `forks/`, `analyses/`, `protocols/`, `code/`, `products.json`, `ro-crate-metadata.json`, `SHA256SUMS`, `verify.py` (rechecks the package without LOGOS). No row of data: the data are named by hash. |
+| `GET /workspaces/{w}/execution/package.zip` | The research package: `contents.json` (the same contents), `figures/{design}/{id}.csv` and `tables/{design}/{id}.csv` (the rows of each one delivered), `analyses/{n}-{i}.csv` (the tables of an analysis beside the plan), `promises.csv`, `report.md` (one page for the person who asked, its figure in `figures/first-page.svg`, then the full record as an appendix), `readings.json`, `deviations.json`, `results/`, `plans/`, `forks/`, `analyses/`, `protocols/`, `code/`, `products.json`, `ro-crate-metadata.json`, `SHA256SUMS`, `verify.py` (rechecks the package without LOGOS), and `data/clean.parquet`: the whole cleaned table the plan was locked on, personal columns too. Say so beside the download. `contents.data.table` holds what to say: `{file, sha256, rows, columns, personal[], unread[], blank}`; `personal` names the columns of personal data, `unread` those nobody has spoken of, `blank` is `{columns[], rows, timing_open[]}` while rows kept aside are not known to be opened, else null: `columns`, known to say the outcome, are blank there; `timing_open`, whose timing nobody settled, are not. A finding on a blank column has `statistics: null`. The table has no size limit of its own: a dataset file is at most 100 MB by default (`dataset_max_upload_bytes`, at most 1 GB), a dataset of several files 256 MB; the download is streamed. `{file: null, why}` when the table could not be read. Absent in the draft contents and in a package made before; those packages download as they were. |
 
 - A run in `runs[]`: `{design, part, status, job_id}`; `status` is `running`, `done` or
   `interrupted` (started before a restart: start it again). A done run holds `failure` (a sentence
@@ -814,6 +1124,9 @@ outcome is recorded as `configuration.proposed`.
   `leak`; `problems[]`), `environment`, `seconds`, `at`.
 - A reading: `{design, member, part, key, item, level, reasons[], decision, why_no_conclusion}`.
   `level` is `confirmation`, `exploration` (a lead: say so) or `not_usable`; `reasons` say why.
+  A final check is an `exploration` when a second computation of it gave another answer; its
+  numbers and conclusion stay. Planned checks that contradict it never move its level: the first
+  page warns before the number.
   `decision`: `conclusion` (`better_meaningful`, `better_size_unclear`, `equivalent`, `worse`,
   `inconclusive`), `text`, `interval`, `estimate`, `p`, `p_adjusted`, `alpha`, `adjusted_by`,
   `read_with`. Show the interval beside the conclusion; the conclusion follows the adjusted tests.
@@ -842,7 +1155,8 @@ outcome is recorded as `configuration.proposed`.
     `sample_size`, `leakage`, `plan_review`, `guidelines`.
   - `results[]`: each tested result with `estimate`, `low`, `high`, `conclusion`, `plan_says`
     (the plan's prepared sentence for it), `level` and `level_reasons`, `p`, `p_adjusted`,
-    `units`, `fragile`, `sensitivity`. `loss_only` of a reading (`reading.readings[]`): no gain of
+    `alpha` (only when the plan's level is not 0.05: `low` to `high` is the 1 - `alpha` interval),
+    `units`, `sensitivity`. `loss_only` of a reading (`reading.readings[]`): no gain of
     the margin could exist on these rows, so show no power for a gain.
   - `coverage.runs[]` lists each locked run slot with `member`, `part`, `status` (`not_run`,
     `running`, `interrupted`, `failed`, `finished`), and `record_seq` for its Study Record
@@ -921,15 +1235,53 @@ outcome is recorded as `configuration.proposed`.
 
 The agent of a data Workspace sees the data within the permission of its dataset: a dataset
 classified `public` or `internal` is `open`, any other
-`strict` (results pass the disclosure checks, as before). A Workspace whose kind reads no dataset
+`strict` (results pass the disclosure checks, as before). Open data is `unread`, and held as
+`strict` holds it, until somebody has read its column names and said which hold personal data; from
+then on the agent sees every value but those of these columns (they are out of its tables, its code,
+the critics, the tutor, Question, Design, Execution and the explorer, and so is one a step made from
+them). A column named late is left out by its name from then on, in every version; what was made
+from it, recorded or said before stays, and what an old version already handed on is not rewritten.
+What people write or attach is not searched for personal values. A Workspace whose kind reads no dataset
 (the question Workspace) holds no row and is always `open`: it reads its record, the literature,
 the documents and what an upstream Workspace handed on. Whatever the scope, every tool result
 that reached the model is one line of the ledger.
 
 | Route | Returns |
 |---|---|
-| `GET /workspaces/{w}/exposures` | `{scope, n, reads_outcome, by, exposures[]}`: `scope` now (`open` or `strict`); each line `{seq, at, turn_id, call_id, tool, status, scope, part, reads_outcome, refs, rows_shown, sent_sha256, sent_bytes, result_sha256, discarded}`, oldest first. `part`: `features` (every row, outcome out), `exploration`, `unsealed` (every row with the outcome, before any seal) or null (code in the sandbox: not known). `rows_shown` is null when the tool cannot know it. Never a value of the data. |
+| `GET /workspaces/{w}/exposures` | `{scope, n, reads_outcome, by, exposures[]}`: `scope` now (`open`, `unread` or `strict`); each line `{seq, at, turn_id, call_id, tool, status, scope, part, reads_outcome, refs, rows_shown, sent_sha256, sent_bytes, result_sha256, discarded}`, oldest first. `part`: `features` (every row, outcome out), `exploration`, `unsealed` (every row with the outcome, before any seal) or null (code in the sandbox: not known). `rows_shown` is null when the tool cannot know it. Never a value of the data. |
 
+- Personal columns: the assistant's model reads them once from the column names, before any
+  Workspace or explorer first needs the data (the record `personal.named`, `{summary, columns}`), the person confirms them on the
+  card of `data_request_handoff`: `preview.personal` is the list, `preview.derived` those of it a
+  step made from another one, `preview.unread` the columns nobody has spoken of (hidden too). A
+  yes on the card answers for these: those added to the list are personal, the others are not. A
+  version published by its route with columns still unread carries the limitation
+  `personal_columns_unread`. Send `personal: [column, ...]` in
+  that decision with the list as they leave it (one added, one taken off); left out, they agree to
+  it as it stands. 422 `UNKNOWN_COLUMN`, 422 `NOT_ON_THE_CARD` on any other call, 403
+  `DATASET_STEWARD_ONLY` when they may not classify the dataset and change the list. At any other
+  time: `PUT /projects/{p}/datasets/{d}/personal-columns`, on any column of any version. The yes of
+  a member who may not classify hands the data on and leaves these columns hidden; the answer
+  decides only on what its card listed and what it adds. The GET lists the columns of every version
+  and gives `source`: `unread` (new: nobody read the name, `personal` false), `detected` (the
+  assistant read it) or `confirmed`.
+- A question to the explorer leaves out the personal columns and those nobody has spoken of. In a
+  data Workspace the answer's `message` names the latter (also with `status: "ok"`); an Explore cell
+  has `unread_columns` and says so in `part_text`. With no column left nothing is sent: the answer
+  has `status: "error"` with that reason (an Explore cell: `error_key: "error.nothing_to_read"`).
+- Project Explore, outside the Workspaces, follows the same rule: the step's `message` names the
+  columns nobody has spoken of (also with `status: "ok"`) and where to settle them; with no column
+  left the step has `status: "error"` with that message alone. A CSV's first row is always its
+  header, as in a data Workspace.
+- An earlier answer over a table with a column that is now left out is not sent to a model again. A
+  follow-up in a data Workspace's thread is asked without it and its `message` says so; so is one
+  in Explore (`parent_left_out: true`, said in `part_text`). In project Explore a follow-up stays
+  409 `SOURCE_CHANGED`, whose message names the columns nobody has read and where to settle them,
+  and `insight` and `explain` return their 422 (`INSIGHT_UNAVAILABLE`, `EXPLANATION_UNAVAILABLE`)
+  with the reason. The same holds for an answer made from every row of data with rows now kept
+  aside. An Explore cell has `table_columns`, the columns of the table it was asked over.
+- In the critique, `replays` may say `table_changed`: the run's table has changed since, so it was
+  not compared.
 - A `tool.finished` with `status: "refused"` carries `refusal`: the words the agent read (what
   was wrong and the way on). A screen may show it under the refused step.
 - The record also holds `exposure` lines (kind `exposure`, right after each `tool.finished`);
@@ -962,9 +1314,7 @@ hashes:
   platform error code) or `error` (it broke). An Execution analysis record adds `exit_code` and
   `stopped_by` (`error`, `refusal`, `unavailable` or null).
 - Causes: a critic's turn names the call or request that asked for it (`causation_id`); what it
-  found (`critic.answer_*`, `execution.critique`) names its `turn.finished`; a design proposal
-  (`design.suggested`) names the methodologist's `step_propose` call, the skeptic's turn the
-  methodologist's `turn.finished`, `design.step_review` the last agent's.
+  found (`critic.answer_*`, `execution.critique`) names its `turn.finished`.
 
 ## The words of the record are English
 
@@ -978,7 +1328,8 @@ one language. Records written before keep their words (the Study Record is appen
   order, `{workspace, kind, lines}`, one sentence per point (what the person wrote and answered,
   what they turned down, what the assistant chose for them, each step done to the data with who
   approved it and whether a source supports it). Show it to the manager beside the handoff: the
-  next assistant reads the same lines. A Workspace with nothing to say is left out.
+  next assistant reads the same lines, whole, each opening with the number of its record. A
+  Workspace with nothing to say is left out.
 - **Changed**: there is no language setting any more. `general.language` left the project settings,
   `language` and `shown_language` left Explore cells. Another language will be designed on its own.
 - **Changed**: the kinds of a request to another Workspace are `data_request` (was `xin_du_lieu`),
@@ -1026,11 +1377,13 @@ so `kept` can lack the newest version for a moment.
 
 The first screen also has, by kind:
 
-- **Question**: `why_it_matters`, `decides` (`if_it_holds`, `if_not`, `same_action`),
+- **Question**: `why_it_matters`, `decides` (`use`, `actions[]`: `{action, when[]}`,
+  `same_action`): `when` holds the answers the person tied the action to, empty when they did not,
   `what_stops_the_next_level`, `failed`.
 - **Design**: `what_stops_the_next_level`, `designs`.
 - **Execution**: `answer` (one item per hypothesis: `answer`, `in_words`, `level`), `level`,
-  `beside_the_answer`. Show `in_words` next to `level`, always together.
+  `beside_the_answer`. Show `in_words` next to `level`, always together. The Workspace's `level`
+  (and `usable_for`) is that of its one answer; with several it is null: show each answer's own.
 - **Dataset**: `outcome` (the outcome in words, or what is held until it is opened),
   `usable_for_means` (the level in words), `limits_to_state` (what to say beside any use),
   `repairs` (what was repaired), `how_sound` (one line per side of quality: filled, valid,
@@ -1040,10 +1393,10 @@ The first screen also has, by kind:
 ### A takeaway
 
 ```json
-{"importance": 5, "because": "would break a conclusion if missed", "kind": "warning",
- "section": "results", "phase": "read", "text": "Fold 5 holds 79% of ...", "why": "One fold ...",
+{"importance": 4, "because": "answers what the study set out to settle", "kind": "finding",
+ "section": "results", "phase": "read", "text": "Fold by fold: 3 of 4 parts higher, 1 lower: ...", "why": null,
  "figure": {"analysis": "folds", "where": {"result": "..."}},
- "basis": [{"analysis": "folds", "where": {"fold": 1}, "field": "folds"}], "ids": ["..."]}
+ "basis": [{"analysis": "folds", "where": {"fold": 1}, "field": "difference"}], "ids": ["..."]}
 ```
 
 - `importance` runs from 5 to 1 and `because` is its meaning in words: show the words. The first
@@ -1118,7 +1471,7 @@ The data Workspace is the one a student may use alone, so its package also stand
 | `overview.quality` | one row per side of quality: `question`, `value`, `unit`, `figure`; never folded into one score |
 | `overview.columns[]` | one card per column: `meaning`, `unit`, `role`, `meaning_source` and `quote`, `known_before_outcome`, `now`, `before_after`, `found` (findings that touch it), `done` (steps), `strength` beside `strength_inside_a_part`, `holds` |
 | `overview.comparisons` | `cleaning` (before and after), `other_recipes`, `clean_versions`, `expected_and_seen` (what the person expected against what the data show), `assistant_and_critic` |
-| `overview.use` | `level`, `levels[]` (`reached`, `holds`, `missing`, and `limitations` on the level that asks for a clean table), `clean_check` (`said`: the check of the cleaned table in plain words; `limitations`: every limitation it leaves, one sentence each), `only_for_some_columns`, `rules`, `limits`, `verified` |
+| `overview.use` | `level`, `levels[]` (`reached`, `holds`, `missing`, and `limitations` on the level that asks for a clean table), `clean_check` (`said`: the check of the cleaned table in plain words; `limitations`: every limitation it leaves, one sentence each), `rules`, `limits`, `verified` |
 | `overview.next` | `questions` the data raise, `open_questions` for the person, `could_be_an_outcome` (columns that could be explained, when none is chosen). A question's `claim` is the code's label ("corrected; weaker once another explanation is taken into account"); `challenge`, when there is one, is the other explanation in the assistant's own words, in its own language. Show them apart, never joined in one sentence |
 | `overview.objects` | the record items that takeaways name in `ids`, by id |
 | `overview.quality` "on time" | `value` (columns known only after the outcome), `answered` of `of` (the columns of the file, the outcome and the marker columns cleaning added left out) |
@@ -1193,10 +1546,8 @@ outcomes to one another (`a`, `b`, `n`, `how`: `spearman`, `correlation ratio` o
   where the outcome differs from the rest. `comparisons` is how many groups were tested and
   `adjusted` how they were paid for; show both beside the list. A row: `where` (`{column: level}`),
   `class`, `rows`, `value`, `low`, `high`, `rest`, `difference` with its interval, `p_adjusted`,
-  `known_before`. Every group under 0.05 is listed, often thousands on a large table: sort and
-  page, do not cut. `stability`,
-  `difference_low` and `difference_high` are given for the strongest 50 only: null elsewhere means
-  not read.
+  `known_before`, `stability`. `differ` is how many groups are under 0.05, tens of thousands on a
+  wide table; the 50 strongest are listed (of each class, for an outcome of classes): say both.
 - `clusters` and `components` run on every complete row; `skipped` names the columns left out
   (mostly empty) and why. The silhouette is read on a sample
   (`result.silhouette_sample`), and past 5,000 rows so are the comparison with tables that hold
@@ -1217,10 +1568,9 @@ One page for the study, from data to question to design to execution.
 | `first_screen` | `question`, `why_it_matters`, `decides`, `answer`, `in_words`, `answered` (else `why_not_answered`), `level`, `why`, `usable_for`, `not_usable_for`, `most_important` (5), `also_important` (the other points of importance 5), `stages` |
 | `flow[]` | one per stage: `received`, `did`, `headline`, `concluded`, `usable_for`, `handed`, `journey`, `take_away` |
 | `handovers[]` | `from`, `to`, `rows`, `counted`: what one stage gave (`given`) beside what the next took (`received`), with `state` and `why` |
-| `columns`, `hypotheses`, `limitations` | each one from where it was born to where it ended; `limitations.by_theme` groups them |
+| `columns`, `hypotheses`, `limitations` | each one from where it was born to where it ended |
 | `lineage.numbers[]` | each number of the result back to its source, in `chain` |
 | `breaks` | what does not carry from one stage to the next |
-| `report.sections` | an IMRaD draft: `introduction`, `methods`, `results`, `discussion`; each sentence with its `source` |
 | `effort` | what was done, by whom, and how often the outcome was read |
 | `failed` | as above |
 
@@ -1230,44 +1580,51 @@ One page for the study, from data to question to design to execution.
   different places (a stage's takeaways, one handover) and share the same words, the same cell of
   a stage, or cells on the same subject; `about` names that subject, or is null. Two points of
   one place stay two.
-- The Question → Design rows read the question's own value from its `hypotheses` row (for
-  example `field: claim_kind`), of the hypothesis the line names (`hypothesis` on Design's
-  `question_and_design` rows). When it differs from what Design recorded of it, `state` is judged
-  again from both sides and `why` quotes both; rivals are matched by their words, and as many
-  rivals in other words is `unclear`.
+- The Question → Design rows are what the plan itself holds of the question (`received`, the
+  same that the approval page shows): one row per thing asked, `given` as Design received it,
+  `evidence_from` naming the cell of the hypothesis it is of. Design's `question_and_design`
+  rows have `state` `kept`, `changed`, `undecided`, `limit` or `stated`; in the handover a
+  `limit` is `dropped`, and `undecided` and `stated` are `unclear`.
 - `state: unclear` in a handover means the record does not say, not that something went wrong.
   `evidence_from` and `evidence_to` name the cell on each side. Where a side has none, show
   "not recorded" and its reason.
 - `lineage.numbers[].made_by` is `run`, `plan`, `review`, `seal` or `exploration`, with `how_made`
   in words. Only `run` numbers are results of the planned analysis. `missing` and `why_missing`
   name a link that is not recorded.
-- `report.unsourced` counts the sentences of the draft that name no source.
 - A basis here also has `stage`, since the same analysis key can exist in two Workspaces.
 
 **Files.** A file download answers 202 with `working: true` only when no stage has results yet.
 When some are missing it is made from the others, and the header `X-Stages-Working` names the
 stages it lacks: say so beside the download. A Workspace file with `holds_rows: true` needs the
-right to read the project's raw data, and its delivery is audited. `plan.pdf` answers 404 where no
+right to read the project's raw data, and its delivery is audited. The one with
+name `research-package.zip` holds rows and goes to whoever may read the Workspace; `research.zip` carries it, so it has `holds_rows: true` too. `plan.pdf` answers 404 where no
 TeX engine is installed; offer `plan.tex`.
 
-## Frontend defects, not fixed here
+## Numbers that say how they were counted (new fields)
 
-- It never calls the research package, report or export routes.
-- It renders the experiment result only in Writing.
-- It replaces images in markdown artifacts with their alternative text.
-- It derives power labels itself; read `power.label` and `power.label_rule`.
-- It counts claim acceptances instead of showing the sentence and any rejection.
-- It shows demo copy on any run and shows raw ids.
+Every field is additive and left out when it has nothing to say.
 
-## Status
+| Where | Field | What it holds |
+| --- | --- | --- |
+| a result item, and `contents.results[]` | `counted` | sentences on how the rows were counted: units that cross, blank unit ids, rows with no weight, rows both groups name. Show them beside the count of rows. |
+| `bend` of a result on an amount | `curve_p` | the p-value of "this is no straight line", of any shape; null when it was not tested. Below the plan's level (`alpha`, 0.05 when left out) with `clear` false, the relation is curved and two straight parts do not describe it: do not say "no relation". |
+| `contents.results[]`, `contents.answers[].results[]` | `together` | `{low, high, alpha}`: the range widened for every result read with this one, which the answer is read on; print it beside `low` and `high`. |
+| `contents.designs[].rehearsed` | `meant` | how often the range may miss, when the plan set another level than 0.05. |
+| `contents.question.purpose`, `POST .../question/purpose` | `a_when`, `b_when` | the answers (`yes`, `more_unclear_size`, `no`, `inconclusive`, `not_answerable`) to what the person asks (`yes`: the difference is there and matters) that they tied to action A and to action B. Compare them with `asked` of Execution's answers, not with `answer`, which is of the hypothesis: "less than the size" that holds is a `no` here. Left out while nobody tied them, or `asked` null: show both actions and choose neither. |
+| a plan's `readings[].hypothesis` | `fits_side` | on the predicted side, while whether it reaches the size that matters stays open. Plans made before keep `fits`. |
+| the Execution analysis `effect` | `in_words` | the estimate, its range and the size that matters, in the unit of the report. |
+| `contents.designs[]` | `drawing` | one sentence: the data name weights, strata or clusters and this method does not follow them. Show it above the number. |
+| `decision.p`, `decision.p_adjusted` | `beyond_margin_worse` | the test that the difference lies beyond the size that matters on the worse side. Older readings lack it. |
+| a run's `flow[]` | step `weight_missing` | rows left out because they have no weight above zero |
 
-| Phase | Handoff | Adopted | Verified live in the frontend |
-|---|---|---|---|
-| 1. Handoff defects | written | no | no |
-| 2. Stage reports | written | no | no |
-| 3. Workspaces, Runs and links | written | no | no |
-| 4. Explore Workspace | written | no | no |
-| 5. Workspace results and Research Package | written | no | no |
+- A finding `GROUPS_OVERLAP` (never blocking) comes with the dry run when rows are in both groups;
+  its message says who counts them. `GROUPS_NOT_RUNNABLE` is no longer raised: groups on two
+  columns or on ranges run and confirm.
+- A result of a plan that weighs its rows, computed before weights were read, comes with level
+  `exploration` and the reason; running the analysis again clears it.
+- The leakage item `L3.2` can be `warn`: units that cross cannot all be kept whole by one split.
+- `verify.py` prints one sha256 as its last line. It is the package's own `sha256`: show that value
+  near the download, so a reader can compare the two.
 
 ### Project Explore: timing, cancellation and data preview
 
@@ -1334,7 +1691,7 @@ on the step to understand which data was available.
 
 ### Dataset version layouts and package previews
 
-Every dataset version item includes `layout` (`file` or `package`) and `resource_count` (the number of package resources; `1` for a file version). Counts come from package metadata without reading table rows. The ordinary version preview returns the primary resource for a package and includes its name in `resource`; masking and audit rules also apply. Single-file download returns `409 USE_PACKAGE_EXPORT` for packages; use the package export endpoint. Bulk download excludes packages. Workspace checks and schema inspection return `409 PACKAGE_NOT_SUPPORTED` for packages; opening a raw package as a workspace version remains `409 VERSION_NOT_OPENABLE`.
+Every dataset version item includes `layout` (`file` or `package`) and `resource_count` (the number of package resources; `1` for a file version). Counts come from package metadata without reading table rows. The ordinary version preview returns the primary resource for a package and includes its name in `resource`; masking and audit rules also apply. Single-file download returns `409 USE_PACKAGE_EXPORT` for packages; use the package export endpoint. Bulk download excludes packages. Workspace checks and schema inspection of a package take `resource_name`, the table to read (`409 PACKAGE_RESOURCE_REQUIRED` without it); opening a raw package as a workspace version remains `409 VERSION_NOT_OPENABLE`.
 
 ### Published versions: download, publishing again, refusals
 
@@ -1343,10 +1700,13 @@ All paths start with `/api/v1/projects/{project_id}`.
 - `GET /datasets/{d}/versions/{v}/download` now also serves a `published` version: its clean table
   as parquet, for whoever may read the raw file, audited as `data.delivered` (`details.kind`:
   `original` or `published`). An intake still answers `409 DATASET_VERSION_NOT_ORIGINAL`;
-  preview stays for original files only.
+  preview stays for original files only. A download holds every row, those kept aside too: it is
+  audited, and no opening.
 - `POST /workspaces/{w}/data/revisions/{n}/publish` takes `{restatement?, republish?}`. A
-  revision already published answers `409 ALREADY_PUBLISHED`; with `republish: true` it is
-  published again under today's checks and label (for a version published under an older rule,
+  revision already published is published again when what the next stage reads of it changed
+  (a decision, a verification); else the answer is the version it has (`201`, the same `id`, and
+  `message` says nothing changed). With `republish: true` it is
+  published again in any case, under today's checks and label (for a version published under an older rule,
   e.g. one whose level was lowered where a missing fact is now a condition). `source.republished_from`
   says what came out: `{version_id, version_number, same_table, rows: {before, after},
   columns_added, columns_removed, output_sha256: {before, after}}`, and `message` says it in words.
@@ -1391,7 +1751,7 @@ All paths below start with `/api/v1/projects/{project_id}/datasets/{dataset_id}/
 `unique_on_lookup`, and `reason` may be null. Cardinality is `one-to-one`, `many-to-one`,
 `one-to-many`, or `many-to-many` in the direction from `via` to the resource. Coverage is a
 number from 0 to 1. `confidence` is `high`, `check`, or `none`; `check` stays aside until
-confirmed. Reasons include `column_clash`, `one_to_many`, and `not_tabular`. A sampled result
+confirmed. `reason` is a sentence to show. A sampled result
 never proposes a high-confidence lookup. Resources are ordered for combination, with lookup
 dependencies before their consumers. `stacks` lists candidate groups as
 `[{"head":"sales-january", "resources":["sales-january", "sales-february"]}]`, even when
@@ -1418,6 +1778,13 @@ response and `GET /{version_id}` include `resources` with their actual positions
 `{"status":"ok", "primary":..., "parts":..., "rows":..., "columns":...}` or
 `{"status":"refused", "reason":..., "message":..., "details":...}`. Combine keeps its
 existing checks for missing or non-unique keys, column clashes and incompatible stacks.
+
+### Reasons a person may leave out
+
+Ending a Run as `stopped`, `failed` or `abandoned`, asking for changes to a link, rejecting it or
+closing it takes no reason any more (no 422 `REASON_REQUIRED`), and a link takes no `message` (no
+422 `MESSAGE_REQUIRED`). `reason` is then null and the platform's line says "no reason given".
+Opening the sealed part still asks for one.
 
 ### Explore session titles
 

@@ -20,8 +20,3 @@ def test_a_p_value_prefixed_with_its_test_and_written_on_every_group_is_one_test
     found = correction(cell, 2)
     assert found["column"] == "chi_square_p_value" and found["p_values"] == [0.01]
     assert found["m"] == 2 and found["adjusted"] == pytest.approx([0.02])
-
-
-def test_a_result_without_p_values_stays_uncorrected():
-    cell = _cell(["district", "top_p"], [{"district": "North", "top_p": 0.4}])
-    assert correction(cell, 3) == {"method": None, "m": 3, "label": "uncorrected"}

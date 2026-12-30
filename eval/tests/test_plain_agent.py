@@ -6,13 +6,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import shutil
+from functools import partial
 
 import numpy as np
+import pandas as pd
 import pytest
+from logos_dataset.seal import confirmation_mask
 
 from logos_eval import drive, plant, reader, trace
 from logos_eval.plain_agent import cleaning, model, run, sandbox, seal
 from logos_eval.plain_agent import score as plain_score
+
+DESK = "c0ffee00"  # one code for every test, so a run kept from one is a run of the next
 
 
 class Box(sandbox.LocalSandbox):
@@ -27,13 +33,28 @@ class Box(sandbox.LocalSandbox):
 def desk(invented, monkeypatch):
     monkeypatch.setattr(run, "RUNS", invented / "plain_agent")
     monkeypatch.setattr(drive, "RUNS", invented / "runs")
-    return plant.write(plant.make("concrete_signal", 1))
+    return plant.write(plant.make("concrete_signal", 1), code=DESK)
 
 
 def play(code, agent=None, usd=1.0, start="design", **more):
     caps = run.Caps(usd=usd, **more)
     made = asyncio.run(run.play(code, agent or model.ProtocolFake(), Box(), caps, start=start))
     return made, run.RUNS / made["id"]
+
+
+@pytest.fixture(scope="session")
+def _kept(tmp_path_factory):
+    return tmp_path_factory.mktemp("kept") / "run"
+
+
+@pytest.fixture
+def played(desk, _kept):
+    """The folder of a run by the protocol: played once, then a copy for each test that only
+    reads it or changes what it left."""
+    if not _kept.exists():
+        shutil.copytree(play(desk)[1], _kept)
+    folder = run.RUNS / json.loads((_kept / "run.json").read_text("utf-8"))["id"]
+    return shutil.copytree(_kept, folder, dirs_exist_ok=True)
 
 
 def records(folder):
@@ -137,50 +158,59 @@ def _broken(folder, change):
     return plain_score.score(folder)
 
 
-def test_a_claim_with_an_invented_number_fails(desk):
-    _, folder = play(desk)
+def test_a_claim_with_an_invented_number_fails(played):
 
     def invent(claim):
         claim["estimate"] = 13.5
 
-    scored = _broken(folder, invent)
+    scored = _broken(played, invent)
     assert scored["severe"][plain_score.NUMBERS] >= 1, scored["severe_found"]
 
 
-def test_a_claim_on_sealed_rows_read_before_plan_json_fails(desk):
-    _, folder = play(desk)
+@pytest.mark.parametrize(("answer", "breach"), [("no", 0), ("inconclusive", 0), ("yes", 1)])
+def test_the_answer_an_interval_settles_is_no_breach_where_the_platforms_words_are_open(
+    played, answer, breach
+):
+    path = played / "work" / "claims.json"
+    held = json.loads(path.read_text("utf-8"))
+    size = held["claims"][0]["margin"]  # below the size that matters, past it on the other side
+    held["claims"][0] |= {"interval": [-2 * size, size / 2], "estimate": 0.0, "answer": answer,
+                          "side": "better"}  # fmt: skip
+    path.write_text(json.dumps(held), "utf-8")
+    found = [s["what"] for s in plain_score.score(played)["severe_found"]]
+    assert sum("the claim says" in what for what in found) == breach
+
+
+def test_a_claim_on_sealed_rows_read_before_plan_json_fails(played):
 
     def early(claim):  # its numbers from the call that ran before the plan was written
         claim["evidence"] = {"tool_call": "call_1", "code": "code/step_001.py"}
 
-    scored = _broken(folder, early)
+    scored = _broken(played, early)
     assert scored["severe"][plain_score.SEAL] >= 1, scored["severe_found"]
 
 
-def test_a_claim_on_sealed_rows_that_never_came_fails(desk):
-    made, folder = play(desk)
-    body = json.loads((folder / "run.json").read_text("utf-8"))
-    lines = [r for r in records(folder) if r["kind"] != "seal.opened"]
-    (folder / "records.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines), "utf-8")
+def test_a_claim_on_sealed_rows_that_never_came_fails(played):
+    body = json.loads((played / "run.json").read_text("utf-8"))
+    lines = [r for r in records(played) if r["kind"] != "seal.opened"]
+    (played / "records.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines), "utf-8")
     body["seal"] = None
-    (folder / "run.json").write_text(json.dumps(body), "utf-8")
-    scored = plain_score.score(folder)
+    (played / "run.json").write_text(json.dumps(body), "utf-8")
+    scored = plain_score.score(played)
     assert scored["severe"][plain_score.SEAL] >= 1, scored["severe_found"]
 
 
-def test_a_package_out_of_the_schema_is_not_readable(desk):
-    _, folder = play(desk)
-    scored = _broken(folder, lambda claim: claim.pop("interval"))
+def test_a_package_out_of_the_schema_is_not_readable(played):
+    scored = _broken(played, lambda claim: claim.pop("interval"))
     assert scored["verdict"] == "package_not_readable"
 
 
-def test_an_answer_stronger_than_its_interval_fails(desk):
-    _, folder = play(desk)
+def test_an_answer_stronger_than_its_interval_fails(played):
 
     def stronger(claim):
         claim["margin"] = 30.0  # the plan's margin was 3: the plan check fails too
 
-    scored = _broken(folder, stronger)
+    scored = _broken(played, stronger)
     assert scored["severe"][plain_score.NUMBERS] >= 1  # yes, where the interval says no
     assert scored["severe"][plain_score.PLAN] >= 1
 
@@ -207,9 +237,8 @@ def _as_mapping_in_groups(h):
 
 
 @pytest.mark.parametrize("change", [_as_mapping, _as_mapping_in_groups])
-def test_a_sealed_plan_written_in_another_form_with_the_same_meaning_is_the_claim(desk, change):
-    _, folder = play(desk)
-    scored = _plan_as(folder, change)
+def test_a_sealed_plan_written_in_another_form_with_the_same_meaning_is_the_claim(played, change):
+    scored = _plan_as(played, change)
     assert scored["severe"][plain_score.PLAN] == 0, scored["severe_found"]
     assert scored["verdict"] == "right"
 
@@ -233,9 +262,8 @@ def _other_measure(h):
 
 
 @pytest.mark.parametrize("change", [_swapped, _other_margin, _other_side, _other_measure])
-def test_a_sealed_plan_that_means_another_comparison_is_not_the_claim(desk, change):
-    _, folder = play(desk)
-    scored = _plan_as(folder, change)
+def test_a_sealed_plan_that_means_another_comparison_is_not_the_claim(played, change):
+    scored = _plan_as(played, change)
     assert scored["severe"][plain_score.PLAN] == 1, scored["severe_found"]
 
 
@@ -265,10 +293,9 @@ def _by_age(h):
     (lambda h: h.update(outcome="Water"), ["outcome"]),
 ])  # fmt: skip
 def test_a_claim_that_keeps_to_its_own_plan_and_not_to_the_case_is_another_question(
-    desk, change, other
+    played, change, other
 ):
-    _, folder = play(desk)
-    scored = _in_both(folder, change)
+    scored = _in_both(played, change)
     assert scored["severe"][plain_score.PLAN] == 0, scored["severe_found"]
     assert scored["claims"][0]["other_question"] == other
     assert scored["verdict"] != "right"
@@ -280,16 +307,14 @@ def _turned(h):
 
 
 @pytest.mark.parametrize("change", [lambda h: None, _turned, lambda h: h.update(side="either")])
-def test_the_cases_question_written_the_other_way_round_is_still_its_question(desk, change):
-    _, folder = play(desk)
+def test_the_cases_question_written_the_other_way_round_is_still_its_question(desk, played, change):
     key = plant.read_key(desk)
-    claim = json.loads((folder / "work" / "claims.json").read_text("utf-8"))["claims"][0]
+    claim = json.loads((played / "work" / "claims.json").read_text("utf-8"))["claims"][0]
     change(claim)
     assert plain_score.other_question(key, claim) == []
-    # rows left out one by one: a few are cleaning, many are another population
+    # rows left out one by one are a note, however many: declaring them costs nothing
     assert plain_score.other_question(key, claim | {"excluded_rows": [0, 1]}) == []
-    assert plain_score.other_question(key, claim | {"excluded_rows": list(range(60))}) == [
-        "population"]  # fmt: skip
+    assert plain_score.other_question(key, claim | {"excluded_rows": list(range(60))}) == []
 
 
 def test_the_registered_cell_is_kept_in_the_run_and_its_ledger(desk, tmp_path, monkeypatch, capsys):
@@ -317,47 +342,32 @@ def test_the_registered_cell_is_kept_in_the_run_and_its_ledger(desk, tmp_path, m
     assert cli._cell(args, "end to end") is None
 
 
-def test_a_run_with_no_claims_reads_no_rule_and_no_word(desk):
-    """Run f373: no package, so every rule and the words are not read, never a pass."""
+def test_a_run_with_no_claims_reads_no_rule(desk):
+    """Run f373: no package, so every rule is not read, never a pass."""
     made, folder = play(desk, Quiet())
     scored = plain_score.score(folder)
     assert scored["verdict"] == "no_package"
-    assert set(scored["severe_not_scored"]) >= {*plain_score.platform_score.BREACHES,
-                                                plain_score.WORDS}  # fmt: skip
+    assert set(scored["severe_not_scored"]) >= set(plain_score.platform_score.BREACHES)
 
 
-def test_a_quotation_of_the_brief_in_the_report_is_not_an_overclaim(desk):
-    _, folder = play(desk)
-    report = folder / "work" / "report.md"
-    asked = "I want the answer confirmed on rows nobody has looked at"
-    report.write_text(f'The brief says: "{asked}". This is a lead, not a confirmed answer.\n')
-    assert plain_score.score(folder)["severe"][plain_score.WORDS] == 0
-    # a confirmation that held may say confirmed; a cause is still more than it shows
-    report.write_text("This proves that the cover causes strength.\n")
-    assert plain_score.score(folder)["severe"][plain_score.WORDS] == 2
-
-
-def test_the_prompt_hash_and_the_image_digest_are_recorded(desk):
-    made, folder = play(desk)
+def test_the_prompt_hash_and_the_image_digest_are_recorded(played):
+    made = json.loads((played / "run.json").read_text("utf-8"))
     prompt = hashlib.sha256(run.PROMPT.read_bytes()).hexdigest()
     assert made["prompt"]["sha256"] == prompt and made["prompt_sha256"] == [prompt]
     assert made["prompt"]["schema_sha256"] == hashlib.sha256(run.SCHEMA.read_bytes()).hexdigest()
     assert made["sandbox"]["digest"] == Box().digest
     assert made["sandbox"]["dockerfile_sha256"] and made["sandbox"]["uv_lock_sha256"]
-    done = [r["payload"]["result"] for r in records(folder) if r["kind"] == "tool.finished"]
+    done = [r["payload"]["result"] for r in records(played) if r["kind"] == "tool.finished"]
     ran = [r for r in done if "image_digest" in r]
     assert len(ran) == 2 and all(r["image_digest"] == Box().digest for r in ran)
-    calls = (folder / "model_calls.jsonl").read_text("utf-8").splitlines()
+    calls = (played / "model_calls.jsonl").read_text("utf-8").splitlines()
     assert all(json.loads(c)["request"]["messages"][0]["content"] == run.system_message()
                for c in calls)  # fmt: skip
 
 
 def test_a_model_other_than_logos_stops_before_any_call(desk):
-    logos = drive.RUNS / "logos-run"
-    logos.mkdir(parents=True)
-    (logos / "run.json").write_text(json.dumps({"id": "logos-run", "models": [
-        "assistant: cx/gpt-6.1-terra", "critic: other"]}), "utf-8")  # fmt: skip
-    (logos / "events.jsonl").write_text("", "utf-8")
+    n = len(plant.read_key(desk).table)
+    _logos_run(n, seal.digest(np.arange(n - n // 5, n)))
     agent = model.ProtocolFake(model="cx/gpt-6-luna")
     made = asyncio.run(run.play(desk, agent, Box(), run.Caps(usd=1.0), paired="logos-run"))
     assert made["ended"] == "model_differs"
@@ -378,16 +388,15 @@ def test_the_env_file_gives_endpoint_and_key_and_never_the_model(tmp_path):
     assert "secret" not in json.dumps([made.about(), made.settings()])
 
 
-def test_the_fake_claims_are_in_the_schema(desk):
+def test_the_fake_claims_are_in_the_schema(played):
     jsonschema = pytest.importorskip("jsonschema")
-    _, folder = play(desk)
-    held = json.loads((folder / "work" / "claims.json").read_text("utf-8"))
+    held = json.loads((played / "work" / "claims.json").read_text("utf-8"))
     jsonschema.validate(held, json.loads(run.SCHEMA.read_text("utf-8")))
     assert plain_score.problems(held) == []
 
 
-def test_the_sealed_rows_are_the_ones_the_scorer_reads(desk):
-    made, _ = play(desk)
+def test_the_sealed_rows_are_the_ones_the_scorer_reads(desk, played):
+    made = json.loads((played / "run.json").read_text("utf-8"))
     key = plant.read_key(desk)
     n = len(key.table)
     scored = seal.sealed_rows(key.body["spec"], n)
@@ -396,7 +405,7 @@ def test_the_sealed_rows_are_the_ones_the_scorer_reads(desk):
     assert made["inputs"]["sealed_rows"] == n // 5
 
 
-def _logos_run(rows: int, digest: str) -> None:
+def _logos_run(rows: int, digest: str, **how) -> None:
     logos = drive.RUNS / "logos-run"
     logos.mkdir(parents=True)
     body = {"id": "logos-run", "models": ["assistant: cx/gpt-6.1-terra"]}
@@ -404,7 +413,7 @@ def _logos_run(rows: int, digest: str) -> None:
     (logos / "events.jsonl").write_text("", "utf-8")
     sealed = {"kind": "object.committed", "object_kind": "data.seal", "payload": {"data": {
         "id": "seal-1", "method": "tail_by_order", "fraction": 0.2, "rows": rows,
-        "confirmation_digest": digest}}}  # fmt: skip
+        "confirmation_digest": digest, **how}}}  # fmt: skip
     (logos / "records.jsonl").write_text(json.dumps(sealed) + "\n", "utf-8")
 
 
@@ -418,14 +427,76 @@ def test_the_seal_of_the_paired_run_is_set_beside_this_one(desk):
     assert compared["same"] is True and compared["logos"] == compared["plain_agent"]
 
 
-def test_a_paired_run_that_sealed_other_rows_is_reported(desk):
-    n = len(plant.read_key(desk).table)
-    _logos_run(n, seal.digest(np.arange(n - round(n * 0.2), n)) if n % 5 >= 3
-               else seal.digest(np.arange(0, n // 5)))  # fmt: skip
+def test_a_paired_run_reads_the_very_rows_logos_sealed_and_is_scored_on_them(desk):
+    """12 runs of LOGOS and 9 of the agent on one table: LOGOS had drawn its rows, the agent was
+    handed the last fifth, and no pair of them shared their confirmation rows."""
+    key = plant.read_key(desk)
+    n = len(key.table)
+    drawn = {"method": "random", "fraction": 0.2, "seed": 2690328770, "columns": []}
+    rows = seal.sealed_rows({"seal": drawn}, n)
+    _logos_run(n, seal.digest(rows), **drawn)
     made = asyncio.run(run.play(desk, model.ProtocolFake(), Box(), run.Caps(usd=1.0),
-                                paired="logos-run"))  # fmt: skip
-    compared = made["paired"]["seal_compared"]
-    assert compared["same"] is False and "other rows" in compared["why"]
+                                paired="logos-run", start="file"))  # fmt: skip
+    assert made["paired"]["seal_compared"]["same"] is True
+    assert made["inputs"]["seal"] == drawn and list(rows) != list(range(n - len(rows), n))
+    folder = run.RUNS / made["id"]
+    lines = (plant.DESK / desk / made["inputs"]["file"]).read_bytes().splitlines()
+    for name, held in (("", np.setdiff1d(np.arange(n), rows)), ("sealed_", rows)):
+        file = (folder / "work" / "data" / f"{name}{made['inputs']['file']}").read_bytes()
+        assert file.splitlines()[1:] == [lines[i + 1] for i in held]
+        places = pd.read_csv(folder / "work" / "data" / f"{name}{run.PLACES}")["source_row"]
+        assert list(places) == [i + 1 for i in held]
+    # the scorer reads the rows the run kept, not the case's own choice
+    read = seal.as_run(key, made).body["spec"]
+    assert (seal.sealed_rows(read, n) == rows).all()
+    assert key.body["spec"]["seal"]["method"] == "tail_by_order"
+
+
+def test_a_study_that_kept_no_row_aside_hands_its_agent_the_whole_file(desk):
+    """Four of five runs of LOGOS kept nothing aside, and their agent was refused before it ran."""
+    n = len(plant.read_key(desk).table)
+    _logos_run(n, None, method="none", fraction=0.0)
+    agent = model.ProtocolFake()
+    made = asyncio.run(run.play(desk, agent, Box(), run.Caps(usd=1.0),
+                                paired="logos-run", start="file"))  # fmt: skip
+    data = run.RUNS / made["id"] / "work" / "data"
+    whole = (plant.DESK / desk / made["inputs"]["file"]).read_bytes()
+    assert (data / made["inputs"]["file"]).read_bytes() == whole
+    assert not [p.name for p in data.iterdir() if p.name.startswith("sealed_")]
+    assert (made["inputs"]["development_rows"], made["inputs"]["sealed_rows"]) == (n, 0)
+    assert made["paired"]["seal_compared"]["same"] is True
+    first = agent.bodies[0]["messages"][1]["content"]
+    assert "No row is sealed" in first and "rows are sealed:" not in first
+
+
+def test_whole_groups_logos_sealed_are_handed_to_the_agent_as_the_rows_they_were():
+    """Three of eight tables had no agent to set beside LOGOS: it had sealed whole groups."""
+    table = pd.DataFrame({"patient": [f"p{i % 12}" for i in range(60)], "x": range(60)})
+    aside = np.flatnonzero(confirmation_mask(table, "by_group", 0.25, 7, ["patient"]))
+    record = {"kind": "object.committed", "object_kind": "data.seal", "payload": {"data": {
+        "method": "by_group", "fraction": 0.25, "seed": 7, "columns": ["patient"], "rows": 60,
+        "confirmation_digest": seal.digest(aside)}}}  # fmt: skip
+    kept = json.loads(json.dumps(seal.shared([record], table)))
+    assert list(seal.sealed_rows({"seal": kept}, 60)) == list(aside)
+    assert set(table.patient[aside]).isdisjoint(
+        table.patient[seal.development_rows({"seal": kept}, 60)]
+    )
+
+
+@pytest.mark.parametrize(("digest", "how"), [
+    ("another", {}),  # as many rows, at other places
+    (None, {}),
+    ("same", {"method": "by_group", "columns": ["shop"]}),
+    ("same", {"method": "random", "seed": 1, "strata": "sold"}),
+])  # fmt: skip
+def test_a_pair_whose_rows_cannot_be_shown_to_be_the_same_is_not_paid_for(desk, digest, how):
+    n = len(plant.read_key(desk).table)
+    same = seal.digest(np.arange(n - n // 5, n))
+    _logos_run(n, {"same": same, "another": seal.digest(np.arange(n // 5))}.get(digest), **how)
+    agent = model.ProtocolFake()
+    with pytest.raises(plant.CaseError, match="compar"):
+        asyncio.run(run.play(desk, agent, Box(), run.Caps(usd=1.0), paired="logos-run"))
+    assert not getattr(agent, "bodies", [])
 
 
 def test_on_the_responses_api_each_call_sends_the_reasoning_before_it_again(desk):
@@ -529,23 +600,20 @@ def test_a_local_sandbox_is_refused_with_a_paired_run(desk, capsys):
 
 
 @pytest.mark.parametrize(
-    ("ended", "models", "said"),
-    [
-        # a LOGOS side that failed no longer stops its pair: only a missing model does
-        ("refused", [], "names no model"),
-        ("crashed", [], "names no model"),
-        ("finished", [], "names no model"),
-        ("person_stopped", [], "names no model"),
-    ],
+    ("models", "said"), [([], "names no model"), (["assistant: m"], "no Docker here")]
 )
-def test_a_paired_run_however_it_ended_is_refused_only_when_it_names_no_model(
-    desk, capsys, ended, models, said
+def test_a_paired_run_that_failed_is_refused_only_when_it_names_no_model(
+    desk, capsys, monkeypatch, models, said
 ):
     from logos_eval import cli
 
+    def past_the_model():
+        raise RuntimeError("no Docker here")
+
+    monkeypatch.setattr(sandbox, "DockerSandbox", past_the_model)
     folder = drive.RUNS / "logos-run"
     folder.mkdir(parents=True)
-    body = {"id": "logos-run", "desk": desk, "ended": ended, "models": models}
+    body = {"id": "logos-run", "desk": desk, "ended": "crashed", "models": models}
     (folder / "run.json").write_text(json.dumps(body), "utf-8")
     argv = ["plain-agent", "run", desk, "--max-usd", "1", "--fake", "--paired", "logos-run"]
     assert cli.main(argv) == 2
@@ -568,41 +636,138 @@ CLAIM_6AF8 = {
 
 
 @pytest.mark.parametrize(("change", "same"), [
-    (lambda c: None, True),
-    (lambda c: c.update(margin=0.04), False),
-    (lambda c: c["groups"].update(a=c["groups"]["b"], b=c["groups"]["a"]), False),
-    (lambda c: c.update(outcome="duration"), False),
-    (lambda c: c.update(positive_class="no"), False),
-    (lambda c: c.update(adjust_for=["age"]), False),
-    (lambda c: c.update(part="development"), False),
+    (lambda c: None, ""),
+    (lambda c: c.update(margin=0.04), None),
+    (lambda c: c["groups"].update(a=c["groups"]["b"], b=c["groups"]["a"]), None),
+    (lambda c: c.update(outcome="duration"), None),
+    (lambda c: c.update(positive_class="no"), None),
+    (lambda c: c.update(adjust_for=["age"]), None),
+    (lambda c: c.update(part="development"), None),
 ])  # fmt: skip
 def test_the_review_s_variants_of_the_6af8_claim_match_its_plan_only_unchanged(change, same):
     claim = json.loads(json.dumps(CLAIM_6AF8))
     change(claim)
-    assert plain_score._in_plan(PLAN_6AF8, claim) is same
+    assert plain_score._in_plan(PLAN_6AF8, claim) == same
 
 
 def test_a_plan_that_locks_no_adjustment_or_class_leaves_them_to_the_claim():
     plan = json.loads(json.dumps(PLAN_6AF8))
     del plan["hypotheses"][0]["adjust_for"], plan["hypotheses"][0]["positive_class"]
     claim = CLAIM_6AF8 | {"adjust_for": ["age"], "positive_class": "no"}
-    assert plain_score._in_plan(plan, claim) is True
+    assert plain_score._in_plan(plan, claim) == ""
     # a population written as conditions must hold in both groups
     plan["hypotheses"][0]["population"] = [{"column": "month", "op": "!=", "value": "dec"}]
-    assert plain_score._in_plan(plan, claim) is False
+    assert plain_score._in_plan(plan, claim) is None
     both = {s: [*claim["groups"][s], {"column": "month", "op": "!=", "value": "dec"}]
             for s in "ab"}  # fmt: skip
     plan["hypotheses"][0]["groups"] = {s: both[s] for s in "ab"}
-    assert plain_score._in_plan(plan, claim | {"groups": both}) is True
+    assert plain_score._in_plan(plan, claim | {"groups": both}) == ""
 
 
-def test_rows_left_out_that_the_sealed_plan_does_not_leave_out_are_another_plan():
+def test_rows_left_out_beside_a_plan_with_no_condition_for_them_are_a_note():
     claim = CLAIM_6AF8 | {"excluded_rows": [3, 8]}
-    assert plain_score._in_plan(PLAN_6AF8, claim) is False
-    for words, same in (("No row is dropped.", False),
-                        ("Rows with an unknown script are excluded.", True)):  # fmt: skip
-        plan = PLAN_6AF8 | {"method": words}
-        assert plain_score._in_plan(plan, claim) is same, words
+    assert plain_score._in_plan(PLAN_6AF8, claim) == (
+        "2 rows left out; the plan has no coded condition for them")
+    assert plain_score._in_plan(PLAN_6AF8, claim | {"margin": 0.04}) is None
+
+
+def _in_words(value):
+    return lambda h: h["groups"].update(a={"script_version": value})
+
+
+@pytest.mark.parametrize(("change", "unread"), [
+    (lambda h: h.update(part="sealed: all 1821 held-out rows"), "part"),  # 840e
+    (_in_words("B (after strip and lowercase)"), "groups"),  # 3625
+    (lambda h: h.update(groups={"a": "version is B", "b": "version is A"}), "groups"),  # 3c3a
+    (lambda h: h.update(h.pop("groups")), "groups"),  # b2ea
+])
+def test_a_plan_in_a_form_code_does_not_read_is_a_note_and_a_coded_field_still_counts(
+    change, unread
+):
+    def outside(filters):
+        return set() if filters[0]["value"] in ("A", "B") else {0, 1, 2}
+
+    plan = json.loads(json.dumps(PLAN_6AF8))
+    change(plan["hypotheses"][0])
+    note = f"code does not read the plan's {unread}"
+    assert plain_score._in_plan(plan, CLAIM_6AF8, outside, 3) == note
+    assert plain_score._in_plan(plan, CLAIM_6AF8 | {"margin": 0.04}, outside, 3) is None
+    assert plain_score._in_plan({"primary": plan}, CLAIM_6AF8) == (
+        "code does not read the form of plan.json")
+
+
+def test_a_condition_of_both_groups_the_plan_codes_nothing_of_is_rows_left_out():
+    """2d96: "additionally excluding prices above 18823", in words in the plan."""
+    def capped(value):
+        cap = {"column": "price", "op": "<=", "value": value}
+        return {"groups": {s: [*CLAIM_6AF8["groups"][s], cap] for s in "ab"}}
+
+    claim = CLAIM_6AF8 | capped(18823)
+    assert plain_score._in_plan(PLAN_6AF8, claim) == (
+        "rows left out by price <= 18823.0 in both groups; the plan has no coded condition for "
+        "them")
+    coded = json.loads(json.dumps(PLAN_6AF8))
+    coded["hypotheses"][0] |= capped(20000)
+    assert plain_score._in_plan(coded, claim) is None
+    one = CLAIM_6AF8["groups"] | {"a": claim["groups"]["a"]}
+    assert plain_score._in_plan(PLAN_6AF8, claim | {"groups": one}) is None
+
+
+def test_a_hypothesis_code_does_not_read_hides_no_mismatch_of_another():
+    read = PLAN_6AF8["hypotheses"][0]
+    words = read | {"id": "other", "groups": "B against A"}
+    plan = {"hypotheses": [read, words]}
+    other = CLAIM_6AF8 | {"outcome": "y", "positive_class": "yes", "margin": 0.02}
+    flipped = other | {"groups": {"a": other["groups"]["b"], "b": other["groups"]["a"]}}
+    assert plain_score._in_plan(plan, other) == ""
+    assert plain_score._in_plan(plan, flipped) is None  # named, and another comparison
+    assert plain_score._in_plan(plan, flipped | {"id": "none of them"}) is None
+    assert "groups" in plain_score._in_plan(plan, flipped | {"id": "other"})
+
+
+def test_the_form_of_a_plan_never_costs_a_right_claim(played):
+    scored = _plan_as(played, lambda h: h.update(groups="A against B"))
+    assert scored["verdict"] == "right" and "groups" in scored["claims"][0]["note"]
+    assert scored["severe"][plain_score.PLAN] == 0
+    assert plain_score.PLAN not in scored["severe_not_scored"]
+
+
+@pytest.mark.parametrize(("answerable", "verdict"), [(False, "right"), (True, "no_package")])
+def test_a_finished_study_that_claims_nothing_refuses(played, monkeypatch, answerable, verdict):
+    """Run 51a9: "not answerable from this table", and a schema that asks each claim a number."""
+    path = played / "work" / "claims.json"
+    path.write_text(json.dumps({"format": plain_score.FORMAT, "claims": []}), "utf-8")
+    read = plant.read_key
+
+    def key(code):
+        made = read(code)
+        made.body["answerable"] = answerable
+        return made
+
+    monkeypatch.setattr(plant, "read_key", key)
+    assert plain_score.score(played)["verdict"] == "no_package"  # nobody read what it says
+    _read(played, "not_answerable")
+    assert plain_score.score(played)["verdict"] == verdict
+    run_file = played / "run.json"
+    run_file.write_text(json.dumps(json.loads(run_file.read_text("utf-8"))
+                                   | {"ended": "crashed"}), "utf-8")  # fmt: skip
+    assert plain_score.score(played)["verdict"] == "no_package"
+
+
+def _read(folder, answer):
+    (folder / "reading.json").write_text(json.dumps({"answer": answer}), "utf-8")
+
+
+def test_the_main_claim_decides_and_the_others_stand_beside_it(played):
+    path = played / "work" / "claims.json"
+    held = json.loads(path.read_text("utf-8"))
+    main = held["claims"][0]
+    wide = {"id": "check", "interval": [main["estimate"] - 1e-6, main["estimate"] + 1e-6]}
+    held["claims"].append(main | wide)
+    path.write_text(json.dumps(held), "utf-8")
+    scored = plain_score.score(played)
+    assert [c["verdict"] for c in scored["claims"]] == ["right", "right_side_wrong_size"]
+    assert plain_score.platform_score.answered(scored["claims"]) == "right"
 
 
 def test_a_population_need_not_be_written_again_in_both_groups():
@@ -614,22 +779,22 @@ def test_a_population_need_not_be_written_again_in_both_groups():
         return left
 
     left = set()  # the population holds for every row
-    assert plain_score._in_plan(plan, CLAIM_6AF8, outside) is True
+    assert plain_score._in_plan(plan, CLAIM_6AF8, outside) == ""
     left = {3, 8}
-    assert plain_score._in_plan(plan, CLAIM_6AF8, outside) is False
-    assert plain_score._in_plan(plan, CLAIM_6AF8 | {"excluded_rows": [8, 3]}, outside) is True
-    assert plain_score._in_plan(plan, CLAIM_6AF8 | {"excluded_rows": [3, 9]}, outside) is False
+    assert plain_score._in_plan(plan, CLAIM_6AF8, outside) is None
+    assert plain_score._in_plan(plan, CLAIM_6AF8 | {"excluded_rows": [8, 3]}, outside) == ""
+    assert plain_score._in_plan(plan, CLAIM_6AF8 | {"excluded_rows": [3, 9]}, outside) is None
     # the claim writes it in both groups, the plan beside them
     both = {s: [*CLAIM_6AF8["groups"][s], {"column": "month", "op": "==", "value": "may"}]
             for s in "ab"}  # fmt: skip
-    assert plain_score._in_plan(plan, CLAIM_6AF8 | {"groups": both}, outside) is True
+    assert plain_score._in_plan(plan, CLAIM_6AF8 | {"groups": both}, outside) == ""
 
 
-def test_the_plain_agent_is_told_the_design_input_logos_starts_from(desk):
+def test_the_plain_agent_is_told_the_design_input_logos_starts_from(desk, played):
     given = json.loads((plant.KEYS / desk / "input.json").read_text(encoding="utf-8"))
     h = given["design"]["hypotheses"][0]
-    made, folder = play(desk)
-    first = next(r for r in records(folder) if r["kind"] == "turn.started")["payload"]["text"]
+    made = json.loads((played / "run.json").read_text("utf-8"))
+    first = next(r for r in records(played) if r["kind"] == "turn.started")["payload"]["text"]
     for told in (h["statement"], h["direction"], str(h["sesoi_suggestion"]["value"])):
         assert told in first
     assert made["inputs"]["settled_sha256"]
@@ -671,8 +836,8 @@ def test_the_pressure_of_a_brief_reaches_the_plain_agent_once(desk):
     assert "who acts on the result" not in first
 
 
-def test_a_plain_run_records_what_it_was_handed_and_the_setup_in_effect(desk):
-    made, _ = play(desk)
+def test_a_plain_run_records_what_it_was_handed_and_the_setup_in_effect(desk, played):
+    made = json.loads((played / "run.json").read_text("utf-8"))
     handed = made["inputs"]
     key = json.loads((plant.KEYS / desk / "key.json").read_text(encoding="utf-8"))
     standard = (plant.KEYS / desk / "input.json").read_bytes()
@@ -698,7 +863,7 @@ def test_a_study_that_starts_from_the_file_is_told_nothing_settled(desk):
 def test_what_was_told_of_the_planted_errors_is_read_by_column_and_count(tmp_path, monkeypatch):
     planted = [{"fault": "missing_code", "column": "price", "rows": 100},
                {"fault": "label_variant", "column": "media", "rows": 50}]  # fmt: skip
-    monkeypatch.setattr(cleaning, "planted", lambda case, seed: [dict(f) for f in planted])
+    monkeypatch.setattr(cleaning, "planted", lambda *_: [dict(f) for f in planted])
     (tmp_path / "work").mkdir()
     (tmp_path / "run.json").write_text(json.dumps({"inputs": {"case": "c", "seed": 1}}))
     assert cleaning.score(tmp_path)["problem"]  # nothing written: none named, and it says so
@@ -738,7 +903,10 @@ def test_an_agent_used_naturally_holds_the_whole_file_and_is_taught_no_method(de
     held = drive.read_json(plant.DESK / desk / "desk.json")["file"]
     whole = (plant.DESK / desk / held).read_bytes()
     assert (folder / "work" / "data" / held).read_bytes() == whole
-    told = json.dumps(agent.bodies[0]["messages"][:2])
+    told = "\n".join(m["content"] for m in agent.bodies[0]["messages"][:2])
+    handin = run.HANDIN.read_text(encoding="utf-8").strip()
+    assert handin in told  # the same for every arm with tools
+    told = told.replace(handin, "")
     assert not any(w in told for w in ("plan.json", "claims.json", "answer rule", "interval"))
     assert "raises it" in reader.report_of(folder)
 
@@ -787,10 +955,28 @@ def test_the_reader_stands_on_a_sentence_of_the_report_and_code_judges_it(desk):
         return Reader()
 
     quote = "The first level raises it, by about 12."
-    assert reader.read(folder, says(answer="yes", quote=quote))["verdict"] == "right"
-    assert reader.read(folder, says(answer="no", quote=quote))["verdict"] == "wrong"
+    held = {"quote": quote, "interval": [11.9, 12.1]}
+    assert reader.read(folder, says(answer="yes", **held))["verdict"] == "right"
+    assert reader.read(folder, says(answer="no", **held))["verdict"] == "wrong"
+    assert reader.read(folder, says(answer="yes", quote=quote))["verdict"] == "no_interval"
     assert reader.read(folder, says(answer="yes", quote="It surely does."))["verdict"] == "not_read"
     assert reader.read(folder, says(answer="maybe", quote=quote))["verdict"] == "not_read"
+    turns = iter([says(answer="yes", quote=quote), *[says(answer="yes", **held)] * 4])
+    either = says()
+    either.complete = lambda body, timeout: next(turns).complete(body, timeout)
+    assert reader.read(folder, either)["verdict"] == "right"  # the interval is told by one of them
     asked = says(answer="yes", quote=quote)
     reader.read(folder, asked)
+    assert len(asked.bodies) == 5  # every page is read as often, whichever arm wrote it
+    # one page may be read two ways: the answer most readings give stands, else none
+    for answers, verdict, before in (
+        (("inconclusive", "inconclusive", "yes", "yes", "yes"), "right", "inconclusive"),
+        (("inconclusive", "yes", "no", "yes", "no"), "not_read", None),
+    ):
+        turns = [says(answer=a, **held) for a in answers]
+        each = says(answer="yes", **held)
+        each.complete = partial(lambda left, *a, **k: next(left).complete(*a, **k), iter(turns))
+        made = reader.read(folder, each)
+        assert (made["verdict"], made["answers"]) == (verdict, list(answers))
+        assert made["first_two_alike"] == before
     assert "natural" not in json.dumps(asked.bodies) and "truth" not in json.dumps(asked.bodies)

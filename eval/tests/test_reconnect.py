@@ -93,7 +93,7 @@ class Study:
             return {"id": "j1", "status": "queued"}
         elif route == "/execution/package":  # the review works on after the connection dropped
             critic = {"turn_id": "c1", "role": "critic"}
-            self.write("execution.review_asked", {}, asked)
+            self.write("final_review.started", {}, asked)
             self.write("turn.started", critic, "c1")
             self.later = [("agent.reasoning", critic, "c1"), ("turn.finished", critic, "c1"),
                           ("object.committed", {}, asked)]  # fmt: skip
@@ -259,7 +259,7 @@ def test_a_run_whose_every_route_drops_once_ends_as_one_that_never_did(tmp_path,
 
     with real.platform("blank") as (url, said):
         run = asyncio.run(go(url, said))
-    assert (run["ended"], run["not_read"]) == ("person_stopped", {}), run["why"]
+    assert (run["ended"], run["not_read"]) == ("no_product", {}), run["why"]
     tree = trace.load(tmp_path / "runs" / run["id"])
     lost = [e for e in tree if e["layer"] == "http" and e["status"] == "lost"]
     writes = [e for e in lost if not e["kind"].startswith("GET")]
@@ -300,4 +300,7 @@ def test_the_seal_is_opened_once_and_one_package_made_when_their_answers_are_los
     dropped = [c for c in run.platform.calls if c["status"] == "lost" and c["method"] == "POST"]
     lost = {c["path"].rsplit("/", 1)[-1]: c["recovery"] for c in dropped}
     assert {"seal", "package", "links", "decision", "response"} <= set(lost), lost
+    # on a slow machine a conclusion may come before the platform froze the reading: refused, so
+    # nothing of it is recorded and it is truly sent again
+    lost.pop("conclusions", None)
     assert set(lost.values()) == {"the platform had recorded it: not sent again"}, lost

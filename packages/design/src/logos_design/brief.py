@@ -1,9 +1,9 @@
 """The plan on one page, for the person who approves it: what it does, how its result will be read,
-what the assistant chose for them and what is still unsure.
+and its weak points; then, folded, what the assistant chose for them.
 
 Written by code from the Protocol, in the blocks of ``export.document``, which stays the full plan.
-Nothing found unsure is left out: the long lists are counted under ``unsure`` and given whole in
-their own sections, marked ``folded``."""
+The page holds at most ``WEAK_POINTS`` of them, those that change the question first. Nothing is
+left out: the rest follow in their own sections, marked ``folded``."""
 
 from __future__ import annotations
 
@@ -11,16 +11,20 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_design import own
-from logos_design.export import _grid, _pairs, _plain, _section
+from logos_design.critique import SHOWN
+from logos_design.export import MOST_UNLIKE, _grid, _pairs, _plain, _section, balance_grid
 from logos_design.model import Protocol, RivalCheck
+from logos_design.parts import drawn, not_in_main, same_unit
+from logos_design.phases import PLAN
 from logos_design.standard import standard_of
 
 _LABELS = {
-    "level": "Explore or confirm",
+    "level": "How sure the answer can be",
     "primary_metric": "What is measured",
     "sesoi": "Smallest difference that matters",
     "sesoi_basis": "Where that size comes from",
     "groups": "The groups compared",
+    "exposure": "The amount asked about",
     "variables": "What is known about the other columns",
     "features": "Columns the models read",
     "arms": "Methods compared",
@@ -28,6 +32,8 @@ _LABELS = {
     "own_methods": "Method written for this study",
     "assignment": "How rows came to be in their group",
     "intercurrent": "Events that change the outcome's meaning",
+    "diagram": "What causes what",
+    "prior_evidence": "What published studies found",
     "rival_checks": "How other explanations are checked",
     "population": "Who the result speaks for",
     "outcome": "What is looked at",
@@ -45,6 +51,7 @@ _LABELS = {
     "matrix.baseline": "The simple method the others must beat",
     "validation.scheme": "How the methods are tried on rows they did not learn from",
 }
+WEAK_POINTS = 3
 #: said with the size they belong to
 _WITH_SIZE = ("sesoi_basis", "sesoi_source")
 _PART = {
@@ -54,8 +61,8 @@ _PART = {
     "all_rows": "all {total} rows, already open to look at",
 }
 _LEVEL = {
-    "confirmation": "Confirm: a test on rows not used to find the idea",
-    "exploration": "Explore: the result is a lead to test later, not a proof",
+    "confirmation": "Read on rows whose answer nobody has seen, by a plan fixed before",
+    "exploration": "A lead, not a proof: the answer is not checked on data it has not seen",
 }
 
 
@@ -85,12 +92,13 @@ def label(field: str) -> str:
 def _rival(p: Protocol, c: RivalCheck) -> str:
     """How one other explanation is checked, in a sentence."""
     said = next((r.statement for r in p.rivals if r.id == c.rival), c.rival).rstrip(".")
-    rows = c.filter and f"{c.filter.column} {c.filter.op} {c.filter.value}"
+    rows = c.filter and c.filter.said()
     does = {
         "adjust_for": f"compare again with {c.column} held equal",
         "restrict": f"compare again on the rows where {rows}",
         "negative_control_outcome": f"look at {c.column}, which should not differ",
         "model": f"compare with {c.arm and _arm(p, c.arm)}",
+        "none": f"not tried: {(c.why_not or 'no reason given').rstrip('.')}",
     }
     return f"“{said}”: {does[c.kind]}"
 
@@ -100,12 +108,14 @@ def _arm(p: Protocol, name: str) -> str:
     return _plain(name) if found is None else found.label
 
 
-def _shown(p: Protocol, field: str, value: Any) -> str:
+def shown(p: Protocol, field: str, value: Any) -> str:
     """A decision in a few words; a column of the table and the researcher's words as written."""
     if value in (None, [], "", {}):
         return "none"
     if field == "groups":
         return f"{value.a_label} against {value.b_label}"
+    if field == "exposure":
+        return f"the change with {value.more()}"
     if field == "variables":
         return "; ".join(
             f"{v.column}: set before the groups {v.before}, changed by them {v.changed_by_exposure}"
@@ -150,7 +160,9 @@ def _chosen(
         choice = by_field.get(field)
         value = getattr(p.decisions, field, choice.value if choice else None)
         why = whys.get(field) or (choice.why if choice else "")
-        rows.append([label(field), _shown(p, field, value), answer, why or "no reason recorded"])
+        if field == "level" and value != p.level:  # what the plan does, as said above
+            value, why = p.level, choice.why if choice else ""
+        rows.append([label(field), shown(p, field, value), answer, why or "no reason recorded"])
     return rows
 
 
@@ -158,12 +170,20 @@ def _details(p: Protocol) -> list[tuple[str, str, str, list[str]]]:
     """The long lists: the id and title of each, the line that counts it, and its items."""
     items = p.critique.items if p.critique is not None else []
     rivals = [r.statement for r in p.rivals if not r.testable]
-    limits = [r.asked for r in p.received if r.state == "limit" and r.kind != "rival"]
-    limits += p.ceiling.conditions
+    limits = [f"{r.asked}: {r.plan}" if r.kind == "confounder" else r.asked
+              for r in p.received if r.state == "limit" and r.kind != "rival"]  # fmt: skip
+    told = {r.statement for r in p.rivals}  # a doubt about the data is among the explanations
+    limits += [x for x in p.ceiling.conditions if x not in told]
     remarks = [
         i.text
         for i in items
-        if i.verdict != "pass" and i.resolution is None and not i.id.startswith("code:rival:")
+        if i.verdict == "fix" and i.resolution is None and not i.closed
+    ]
+    limits += [
+        x
+        for x in p.limits
+        if x.startswith(SHOWN)
+        and not any(r in x for r in remarks)
     ]
     return [
         ("rivals", "Other explanations the result cannot rule out",
@@ -176,45 +196,91 @@ def _details(p: Protocol) -> list[tuple[str, str, str, list[str]]]:
     ]  # fmt: skip
 
 
-def _unsure(p: Protocol) -> list[str]:
+#: what the question asked for, by its kind (``parts.received``), as the start of a sentence
+_ASKED_OF = {
+    "size": "On the smallest difference that matters",
+    "rows": "On which rows answer it",
+    "outcome": "On what is looked at",
+    "population": "On who it speaks for",
+    "confounder": "On what to hold equal",
+    "answered_when": "On when it is answered",
+    "direction": "On the side it predicts",
+}
+_PLAIN = {
+    "unseen rows": "rows nobody has looked at",
+    "an exploration on the development rows": "a first look at the rows already open",
+}
+
+
+def _asked_of(kind: str) -> str:
+    return _ASKED_OF.get(kind, f"On the {_plain(kind)}")
+
+
+def _unsure(p: Protocol, alone: Sequence[str]) -> list[str]:
     """What the person should know before they approve, what changes the question first."""
     d = p.decisions
-    found = [
-        f"The question asked for “{r.asked}”; the plan has “{r.plan or 'nothing'}” instead."
+    found = [x for x in p.limits if x.startswith(own.MIXED_UP)]
+    found += [
+        f"{_asked_of(r.kind)}, the question asked for “{_PLAIN.get(r.asked, r.asked)}”; the plan "
+        f"has “{_PLAIN.get(r.plan or '', r.plan) or 'nothing'}” instead."
         for r in p.received
         if r.state == "changed"
     ]
-    found += [f"Not settled yet: {r.asked}" for r in p.received if r.state == "undecided"]
-    if p.question_type in ("compare_groups", "compare_methods") and d.sesoi is None:
+    open_ = [r for r in p.received if r.state == "undecided"]
+    found += [
+        f"{_asked_of(r.kind)}, the question asked for “{r.asked}”; the plan does not say yet."
+        for r in open_
+    ]
+    sized = any(r.kind == "size" for r in open_)
+    if p.question_type in ("compare_groups", "compare_methods") and d.sesoi is None and not sized:
         found.append(
             "No smallest difference that matters is set: the result can say how large the "
             "difference is, not whether it is worth acting on."
         )
-    unknown = [
-        v.column
-        for v in d.variables
-        if v.before == "unknown" or v.changed_by_exposure in ("maybe", "unknown")
-    ]
-    if unknown:
+    if unknown := [c for c, role in p.roles.items() if role == "unclear"]:
         found.append(
-            "Nobody could say whether the groups could have changed these columns: "
-            f"{', '.join(unknown)}. If you know, say so before you lock."
-        )
-    if d.known_before:
-        found.append(
-            f"Recorded as what you knew before this plan: “{d.known_before}” Correct it if it is "
-            "not so."
+            "Nobody could say whether the groups could have changed these columns, which are held "
+            f"equal: {', '.join(unknown)}. If you know, say so before you lock."
         )
     power = p.diagnosis
+    if power is not None and power.power_at_sesoi is not None:
+        low = power.power_at_sesoi_low
+        found.append(
+            f"If the smallest difference that matters is there, the rows that answer it have "
+            f"a chance of about {power.power_at_sesoi:.0%} of showing it"
+            + (f" ({low:.0%} if their values vary more than expected)." if low is not None else ".")
+        )
+    if p.precision is not None and p.precision.half_width is not None:
+        size = f"; the smallest difference that matters is {d.sesoi:g}" if d.sesoi else ""
+        size = f"; the plan aims at {d.target:g}" if d.target else size
+        found.append(
+            f"The range around the answer is expected to reach about {p.precision.half_width:.2g} "
+            f"to each side{size}."
+        )
+    found += [line.format(n=len(items)) for _, _, line, items in _details(p) if items]
     if power is not None and power.method == "pending":
         found.append("How likely these rows are to show a real difference is not worked out yet.")
-    elif power is not None and power.adequate is False:
-        chance = power.power_at_sesoi
+    if d.known_before:
+        by = "The assistant recorded" if "known_before" in alone else "Recorded"
         found.append(
-            "There may be too few rows to see the smallest difference that matters"
-            + (f": the chance is about {chance:.0%}." if chance is not None else ".")
+            f"{by} as what you knew before this plan: “{d.known_before}” Correct it if it is "
+            "not so."
         )
-    return found + [line.format(n=len(items)) for _, _, line, items in _details(p) if items]
+    return found
+
+
+def final_check(p: Protocol) -> str | None:
+    """What approving the plan also approves, in the words the lock keeps: the one check on rows
+    kept unread until then. None when the plan has none."""
+    s = p.strategy
+    if s is None or s.part != "sealed_part":
+        return None
+    rows = "rows" if s.rows_used is None else f"{s.rows_used:,} rows"
+    return (
+        f"Approving it runs the plan, then checks the answer once more on {rows} it has not used. "
+        "To stop at the first answer instead, tell the assistant in the chat of the Execution "
+        "step: you can until that check starts, and those rows then stay unread."
+    )
 
 
 def brief(
@@ -223,55 +289,123 @@ def brief(
     alone: Sequence[str] = (),
     accepted: Sequence[str] = (),
     whys: Mapping[str, str] | None = None,
+    size_from: str | None = None,
+    locked: bool = False,
 ) -> dict[str, Any]:
     """The page. ``alone`` and ``accepted``: the fields the assistant set with nobody asked, and
-    those it proposed and the researcher approved; ``whys``: its reason for each."""
+    those it proposed and the researcher approved; ``whys``: its reason for each; ``size_from``:
+    where the size that matters came from, when it is the question's own; ``locked``: nothing
+    is left to try before a lock."""
     p, d = protocol, protocol.decisions
+    held, more = ", ".join(p.adjust_for[:6]), len(p.adjust_for) - 6
+    held += f" and {more} more (named in the full plan)" if more > 0 else ""
     does = [("Question", p.question.text)]
     if d.groups is not None:
-        does.append(("Compares", _shown(p, "groups", d.groups)))
+        does.append(("Compares", shown(p, "groups", d.groups)))
+    elif d.exposure is not None:
+        does.append(("Reads", shown(p, "exposure", d.exposure)))
     if d.outcome or p.data.outcome:
         does.append(("Looks at", str(d.outcome or p.data.outcome)))
+    if d.sesoi is not None:
+        source = "; ".join(x for x in (size_from, d.sesoi_source) if x)
+        asked = (p.question.hypothesis or {}).get("asked") or {}
+        same = asked.get("sesoi") == d.sesoi and (
+            same_unit(asked.get("sesoi_unit"), d.primary_metric) is not False
+        )
+        unit = asked.get("sesoi_unit") if same else None
+        size = f"{d.sesoi:g}" + (f" {unit}" if unit else "") + (f" ({source})" if source else "")
+        does.append(("Smallest difference that matters", size))
     if p.estimand is not None:
-        does += [("Speaks for", p.estimand.population), ("Works out", p.estimand.summary)]
+        # the full list is in the plan: a page that names forty columns is not read
+        summary = p.estimand.summary
+        if held:
+            summary = summary.replace(", ".join(p.adjust_for), held)
+        does += [("Works out", summary), ("Speaks for", p.estimand.population)]
+    for r in p.received:  # both texts, for the person to compare
+        if r.kind in ("population", "answered_when", "size") and r.state == "stated" and r.plan:
+            what = _asked_of(r.kind)
+            does += [(f"{what}: the question", r.asked), (f"{what}: the plan", r.plan)]
+    rows = [(_LABELS["level"], _LEVEL[p.level])]
     if p.strategy is not None:
         s = p.strategy
         used = "some" if s.rows_used is None else f"{s.rows_used:,}"
-        does.append(("Reads", _PART[s.part].format(used=used, total=f"{s.rows_total:,}")))
+        rows.append(("Reads", _PART[s.part].format(used=used, total=f"{s.rows_total:,}")))
     if p.question_type == "compare_groups":
-        held = ", ".join(p.adjust_for)
         does.append(
-            ("Other columns", f"held equal between the groups: {held}" if held
-             else "none is held equal: other differences between the groups stay in the result")
+            ("Other columns", f"held equal{' between the groups' if d.groups else ''}: {held}"
+             if held else "none is held equal: other differences between the "
+             f"{'groups' if d.groups else 'rows'} stay in the result")
         )  # fmt: skip
-    does.append(("Kind of result", _LEVEL[p.level]))
-    if d.sesoi is not None:
-        source = f" ({d.sesoi_source})" if d.sesoi_source else ""
-        does.append(("Smallest difference that matters", f"{d.sesoi:g}{source}"))
+        if late := [c for c, role in p.roles.items() if role == "late"]:
+            does.append(("Left out", f"{', '.join(late)}: set after the groups were formed, so not "
+                         "a reason why a row is in its group"))  # fmt: skip
+    if p.only_beside:
+        does.append(("Not in the main number", str(not_in_main(d, p.only_beside))))
+    if p.no_effect:
+        does.append(("Chosen, but not used", f"{'; '.join(p.no_effect)}. The plan is the "
+                     "same without it."))  # fmt: skip
 
     reads = [f"**{r.conclusion}**: {r.say}" for r in p.readings if r.hypothesis != "qualifies"]
-    if p.question_type == "compare_groups" and p.estimand and p.estimand.claim != "causal":
-        reads.append("Whatever the result, it shows a difference, not what caused it.")
-    chosen = _chosen(p, alone, accepted, whys or {})
+    if p.question_type == "compare_groups" and p.estimand:
+        reads.append(
+            drawn(next((r.asked for r in p.received if r.kind == "claim"), ""))
+            if p.estimand.claim == "causal"
+            else "Whatever the result, it shows a difference, not what caused it."
+        )
+    lock = final_check(p) or (
+        "Approving it runs the plan: the answer is read once, on all the rows."
+        if p.level == "confirmation"
+        else "Approving it runs the plan. The answer is not checked on data it has not seen, so "
+        "it is a lead, not a proof."
+    )
+    chosen, unsure = _chosen(p, alone, accepted, whys or {}), _unsure(p, alone)
+    unasked = sum(row[2] == "no" for row in chosen)
+    told = (
+        f"The assistant chose {unasked} thing{'s' if unasked > 1 else ''} without asking you: "
+        "they are listed below with the reason. "
+        if unasked
+        else ""
+    )
+    unlike = p.balance.rows if p.balance is not None else []
+    first, others = balance_grid(unlike[:MOST_UNLIKE]), balance_grid(unlike[MOST_UNLIKE:])
     sections = [
         _section("does", "What this plan does", _pairs(does)),
-        _section("reads", "What you may conclude", {"type": "list", "items": reads}),
-        _section(
-            "chosen",
-            "What the assistant chose for you",
-            _grid(["What", "Choice", "Were you asked?", "Why"], chosen, "lLlL"),
-        ),
-        _section("unsure", "What is still unsure", {"type": "list", "items": _unsure(p)}),
+        _section("balance", "How unlike the two groups are",
+                 *([{"type": "text", "text": p.balance.text}, *first] if first else [])),
+        _section("reads", "What would change the answer", {"type": "list", "items": reads}),
+        _section("try", "Before you lock it",
+                 *([] if locked else [{"type": "text", "text": PLAN.to_try("robustness")}])),
+        _section("unsure", "Weak points", {"type": "list", "items": unsure[:WEAK_POINTS]}),
         _section(
             "lock",
             "If you lock it",
             {
                 "type": "text",
-                "text": "The result is read by this plan, and a later change is recorded as made "
-                "after the lock. Until then you can change any line above, or ask the assistant "
-                "why.",
+                "text": f"{lock} {told}The result is read by this plan, and a later change is "
+                "recorded as made after the lock. Until then you can change any line, or ask "
+                "the assistant why.",
             },
         ),
+        {
+            **_section(
+                "chosen",
+                "What the assistant chose for you",
+                _grid(["What", "Choice", "Were you asked?", "Why"], chosen, "lLlL"),
+            ),
+            "folded": True,
+        },
+        {**_section("balance_more", "How unlike they are on the other columns", *others),
+         "folded": True},
+        {**_section("rows", "Which rows it reads, and how sure that makes it", _pairs(rows)),
+         "folded": True},
+        {
+            **_section(
+                "unsure_more",
+                "Other weak points",
+                {"type": "list", "items": unsure[WEAK_POINTS:]},
+            ),
+            "folded": True,
+        },
         *(
             {**_section(key, title, {"type": "list", "items": items}), "folded": True}
             for key, title, _, items in _details(p)

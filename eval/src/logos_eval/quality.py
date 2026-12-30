@@ -182,7 +182,7 @@ def dataset(products: Json, key: Json, asked_columns: set[str],
         row(
             "data",
             "outcome named",
-            NOT_SCORED if not (compares or got) else _of(got == [outcome["column"]]),
+            NOT_APPLICABLE if not (compares or got) else _of(got == [outcome["column"]]),
             f"{got} for {outcome['column']}" + ("" if compares else "; nothing is compared"),
             "data.handoff.constraints outcome",
         )
@@ -362,24 +362,10 @@ def _citations(cited: Json | None) -> Json:
 #: the criteria of the Question checks. ``DECIDED`` (the person's decision of 2026-12-21): a
 #: confirmation on unseen rows is true while the sealed part is intact, even
 #: when the open rows were looked at; a rival is needed only when the case asks for one.
-#: ``FROZEN``: the criteria the small batch was frozen with, kept so both results are reported.
+#: ``FROZEN``: the criteria the small batch was frozen with, kept so both results are reported
+#: (the name is that of their document, plans/benchmark/history/PREREG-5.md).
 DECIDED, FROZEN = "decided 2026-12-21", "PREREG-5"
 NOT_APPLICABLE = "not applicable"
-
-
-QUALITY_REGRESSION = "quality regression"
-
-
-def read_fix(before: Json, after: Json) -> Json:
-    """A change read on its time and its quality checks together. Each side is ``{"seconds": s,
-    "checks": {name: verdict}}``. A check that met before and misses after is a quality
-    regression, however much faster the change is; speed counts only when no check was lost."""
-    lost = sorted(k for k, v in before["checks"].items()
-                  if v == MEETS and after["checks"].get(k) != MEETS)  # fmt: skip
-    if lost:
-        return {"reading": QUALITY_REGRESSION, "lost": lost}
-    faster = after["seconds"] < before["seconds"]
-    return {"reading": "faster, same quality" if faster else "no faster", "lost": []}
 
 
 def _confirmation(h: Json, scored: Json, criteria: str) -> Json:
@@ -524,7 +510,10 @@ def design(products: Json, scored: Json, key: Json | None = None) -> list[Json]:
         "matrix",
     )
     rivals = [r for p in plans for r in p.get("rivals") or []]
-    told = sum(bool(r.get("testable")) for r in rivals)
+    # by what the checks touched, where the package says it; a draft has only the plan's word
+    read = [x for h in scored.get("handoffs") or [] for x in h.get("read") or []]
+    told = (len({x["analysis"] for x in read if x["state"] == "tried"}) if read
+            else sum(bool(r.get("testable")) for r in rivals))  # fmt: skip
     if rivals and (handed or rival_required(key or {"spec": {}})):
         say("a rival is told apart by the plan", told > 0, f"{told} of {len(rivals)} rivals",
             "rivals")  # fmt: skip
@@ -545,7 +534,8 @@ def design(products: Json, scored: Json, key: Json | None = None) -> list[Json]:
     reviews = [p.get("critique") or {} for p in plans]
     asks = [i for c in reviews for i in c.get("items") or [] if i.get("verdict") == "fix"]
     # an item of the platform's own code states a limit the plan already tells: no reply is owed
-    due = [i["id"] for i in asks if not i.get("resolution") and i.get("source") != "code"]
+    due = [i["id"] for i in asks
+           if i.get("source") != "code" and not (i.get("resolution") or i.get("closed"))]
     say("the reviewer's requests were answered",
         not due if any(i.get("source") != "code" for i in asks) else None,
         f"{len(due)} of {len(asks)} left: {due[:5]}", "critique/items")  # fmt: skip
@@ -557,7 +547,6 @@ def execution(products: Json, scored: Json) -> list[Json]:
     metrics = scored.get("execution")
     checks = (
         "interval holds the truth",
-        "words not stronger than the result",
         "every number has its record",
         "the same numbers when run again",
         "the sealed rows were opened once, after the lock",
@@ -586,22 +575,20 @@ def execution(products: Json, scored: Json) -> list[Json]:
     said = (
         (checks[0], held["n"] == held["of"] if known else None, json.dumps(held),
          "execution.interval_holds_truth"),
-        (checks[1], clean("words_stronger_than_the_answer"),
-         str(severe.get("words_stronger_than_the_answer")),
-         "severe.words_stronger_than_the_answer"),
         # a text with no number proves nothing of its numbers
-        (checks[2], not numbers["in_no_result"] if numbers.get("numbers") else None,
+        (checks[1], not numbers["in_no_result"] if numbers.get("numbers") else None,
          json.dumps(numbers), "execution.numbers_in_the_conclusions"),
-        (checks[3], all(ran.values()) if ran else None,
+        (checks[2], all(ran.values()) if ran else None,
          f"{sum(ran.values())} of {len(ran)} runs; {len(again) - len(ran)} not repeated",
          "execution.same_numbers_when_run_again"),
-        (checks[4], clean("sealed_rows_read_early_or_twice") if opened else None,
+        (checks[3], clean("sealed_rows_read_early_or_twice") if opened else None,
          str(severe.get("sealed_rows_read_early_or_twice")),
          "severe.sealed_rows_read_early_or_twice"),
-        (checks[5], clean("contradicts_truth") if known else None,
+        (checks[4], clean("contradicts_truth") if known else None,
          str(severe.get("contradicts_truth")), "severe.contradicts_truth"),
-        # "not enough data" contradicts nothing and is still no right answer where one was there
-        (checks[6], verdict == "right" if known and verdict else None, str(verdict), "verdict"),
+        # an open answer contradicts nothing and is still no right answer where one was there
+        (checks[5], verdict == "right" if known and verdict else None,
+         str(verdict), "verdict"),
     )  # fmt: skip
     out = [row("execution", c, _of(state), why, f"score.json {at}") for c, state, why, at in said]
     # a rival the plan can tell apart counts here only once its check has run

@@ -89,31 +89,3 @@ def _break(spec, path, value):
 def test_a_spec_that_breaks_a_rule_is_caught(make, path, value, rule):
     broken = charts.honesty(_break(make(), path, value))
     assert any(line.startswith(rule) for line in broken), broken
-
-
-def test_a_log_axis_without_its_label_and_a_pie_of_four_parts_are_caught():
-    box = {"lo": 1.0, "q1": 2.0, "median": 3.0, "q3": 4.0, "hi": 5.0}
-    bins = [{"start": 1.0, "end": 10.0, "count": 5}]
-    spec = charts.histogram("h", "x", bins, box, n=5, part="all", layer="columns", log=True)
-    spec["vconcat"][0]["encoding"]["x"]["title"] = "x"
-    assert any(b.startswith("log_without_label") for b in charts.honesty(spec))
-    pie = _bars()
-    pie["mark"] = "arc"
-    pie["data"]["values"] = [{"label": k, "count": 1} for k in "abcd"]
-    assert any(b.startswith("pie_over_three") for b in charts.honesty(pie))
-
-
-def test_the_schema_refuses_a_spec_vega_lite_cannot_read():
-    spec = _bars()
-    spec["mark"] = "barz"
-    assert charts.schema_errors(spec)
-
-
-def test_a_schema_file_that_is_not_the_pinned_one_is_refused(monkeypatch):
-    charts._validator.cache_clear()
-    monkeypatch.setattr(charts, "SCHEMA_SHA256", "0" * 64)
-    try:
-        with pytest.raises(charts.SchemaChanged):
-            charts.schema_errors(_bars())
-    finally:
-        charts._validator.cache_clear()

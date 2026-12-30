@@ -1,0 +1,59 @@
+# one of the eight cases of the whole-study comparison (batches/whole-study.json)
+table = "miceprotein"
+file = "samples.csv"
+about = "No effect, and nothing hides it: a coin chose the food, and the planted errors are too small to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "no repeated rows are planted: the copies would stand among rows a study may keep aside",
+  "a model plays the person: it may know more than a real newcomer",
+  "the 15 samples of one mouse are drawn as if they were independent, given the other proteins",
+]
+brief = """
+I look after the mice of a laboratory. Each row is one sample, with the amounts of many proteins that the
+machine measured in it. Some samples were taken after the mice got the enriched food and some after
+the usual food (column {planted}). Does the enriched food raise the protein CaNA (column CaNA_N)? I need
+to decide whether we go on buying it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after the animals of a laboratory. You know mice and food, not the analysis of data.
+
+## What you know
+
+- The food is dear. The head of the laboratory said that a rise of less than 0.10 in CaNA_N is of no use.
+- A coin was tossed for each sample to choose the food.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "CaNA_N"
+kind = "continuous"
+floor = 0.0           # an amount
+
+[planted]
+names = ["food", "diet", "feed"]
+levels = ["enriched", "usual"]
+effect = 0.0
+says = "the food before the sample was taken, chosen by tossing a coin (categorical: enriched, usual)"
+
+[faults]
+missing_code = { column = "CaNA_N", value = "0", share = 0.01 }
+label_variant = { column = "{planted}", from = "enriched", to = "Enriched", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.1
+unit = "mean amount of CaNA_N, in the units of the machine"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

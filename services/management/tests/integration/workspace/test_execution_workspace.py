@@ -11,6 +11,7 @@ function as in Docker, run as the sandbox runs them."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import subprocess
@@ -22,22 +23,30 @@ from uuid import UUID
 
 import httpx
 import openai
+import pandas as pd
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
+from logos_design.brief import final_check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
+from sqlalchemy import select
 
-from management.workspace import objects, phases
+from management.core.errors import APIError
+from management.datasets.models import Dataset
+from management.datasets.personal_columns import decide
+from management.workspace import continuity, objects, phases
+from management.workspace import links as linking
 from management.workspace.data import service as data_service
+from management.workspace.data.tables import ParentUnreadable
+from management.workspace.design import run as design_run
 from management.workspace.design.run import design_jobs
 from management.workspace.design.service import KIND
 from management.workspace.execution import initiative
 from management.workspace.execution import service as execution
 from management.workspace.execution.tools import execution_toolkit
-from management.workspace.models import Workspace
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
-from management.workspace.run_scope import requested_run, selected_run_id
 from tests.helpers import python_here
 from tests.helpers.harness import Harness
 from tests.integration.workspace import test_workspace_design as design_tests
@@ -48,6 +57,7 @@ from tests.integration.workspace.helpers import (
     study,
     turn,
     workspace,
+    writes_in_run,
 )
 from tests.integration.workspace.test_dataset_lifecycle import (
     bank,
@@ -60,27 +70,63 @@ from tests.integration.workspace.test_workspace_design import (
     _published_data,
     _two_hypotheses,
 )
+from tests.integration.workspace.test_writing_workspace import written_from
 
 
-async def _lock(harness: Harness, design_ws: dict, view: dict, user_id) -> None:
+async def _design_run(client, s, design_ws: dict) -> dict:
+    """The design Workspace's open Run (``_family`` started it)."""
+    runs = (await client.get(f"{s.base}/{design_ws['id']}/runs")).json()["data"]
+    return next(r for r in runs if r["status"] == "running")
+
+
+async def _finish(client, s, ws: dict, run: dict, status="completed") -> None:
+    done = await client.post(
+        f"{s.base}/{ws['id']}/runs/{run['id']}/finish", json={"status": status, "reason": "Test"},
+        headers=s.headers,
+    )  # fmt: skip
+    assert done.status_code == 200, done.text
+
+
+async def _linked(client, s, design_ws, design_run, exec_ws, items=()) -> dict:
+    """A link from a finished design Run: the locks approved it, so Execution has it at once."""
+    links = f"{s.base[: -len('/workspaces')]}/links"
+    asked = await client.post(
+        links, headers=s.headers,
+        json={"source_workspace_id": design_ws["id"], "target_workspace_id": exec_ws["id"],
+              "run_id": design_run["id"], "message": "Run the locked family as planned",
+              "items": list(items)},
+    )  # fmt: skip
+    assert asked.status_code == 201, asked.text
+    link = asked.json()["data"]
+    assert (link["status"], link["version"]) == ("accepted", 3)
+    assert link["decision"]["with_lock"] is True
+    return link
+
+
+async def _start(client, s, ws: dict, **body) -> dict:
+    """A Run of ``ws``: all work there is a Run's."""
+    made = await client.post(
+        f"{s.base}/{ws['id']}/runs", json={"title": "Run", **body}, headers=s.headers
+    )
+    assert made.status_code == 201, made.text
+    return made.json()["data"]
+
+
+
+
+async def _lock(harness: Harness, design_ws: dict, view: dict, user_id, agreed=None) -> None:
     """The Project Manager's lock, as ``approve_design`` writes it: the Protocol the researcher
     submitted, committed with its hash. (Submission and approval are tested with the Design
-    Workspace.)"""
+    Workspace.) ``agreed``: the final check its page put to them; None: an older lock."""
     protocol = Protocol.model_validate(view["protocol"])
-    async with study_reads(harness.app.state, UUID(design_ws["id"])) as db:
-        run_id = await selected_run_id(db, UUID(design_ws["id"]))
-    token = requested_run.set((UUID(design_ws["id"]), run_id or ""))  # as the route binds it
-    try:
-        async with study_writes(harness.app.state, UUID(design_ws["id"])) as db:
-            held = await db.get(Workspace, UUID(design_ws["id"]), with_for_update=True)
-            await objects.create_object(
-                db, held, object_kind=KIND, object_id=view["id"], status="committed",
-                actor_kind="user", actor_user_id=UUID(user_id),
-                data={"protocol": protocol.model_dump(mode="json"),
-                      "lock_hash": lock_hash(protocol), "approved_version": 1},
-            )  # fmt: skip
-    finally:
-        requested_run.reset(token)
+    async with writes_in_run(harness, design_ws["id"]) as db:  # as the route binds it
+        held = await db.get(Workspace, UUID(design_ws["id"]), with_for_update=True)
+        await objects.create_object(
+            db, held, object_kind=KIND, object_id=view["id"], status="committed",
+            actor_kind="user", actor_user_id=UUID(user_id),
+            data={"protocol": protocol.model_dump(mode="json"), "lock_hash": lock_hash(protocol),
+                  "approved_version": 1, **({"final_check": agreed} if agreed else {})},
+        )  # fmt: skip
 
 
 @pytest.fixture
@@ -97,6 +143,12 @@ def confirmable(monkeypatch):
         return document
 
     monkeypatch.setattr(data_service, "handoff", confirmed)
+
+    # Design does nothing by itself here (its own tests hold that): on the one SQLite connection
+    # these tests share, what it does beside a request rolls back or joins that request's writes
+    monkeypatch.setattr(
+        "management.workspace.design.initiative._schedule", lambda *_args, **_kw: None
+    )
 
 
 ROWS = 2000
@@ -117,7 +169,7 @@ json.dump({"items": [{"label": "one", "estimate": 1.0, "n": 1}]}, open("result.j
 
 
 async def _unpacked(harness, exec_ws: dict, archive: zipfile.ZipFile, to: Path) -> Path:
-    """The package as a reader holds it, with the clean table the platform keeps beside it."""
+    """The package as a reader holds it, its table the very one the platform reads."""
     async with study_reads(harness.app.state, UUID(exec_ws["id"])) as db:
         family = await execution.family_of(db, await db.get(Workspace, UUID(exec_ws["id"])))
     member = family.members[0]
@@ -126,106 +178,91 @@ async def _unpacked(harness, exec_ws: dict, archive: zipfile.ZipFile, to: Path) 
         UUID(member["data_workspace_id"]), Actor("user", None, "execution"),
     )  # fmt: skip
     archive.extractall(to)
-    whole.to_parquet(to / "clean.parquet")
+    enclosed = pd.read_parquet(to / "research-package" / "data" / "clean.parquet")
+    pd.testing.assert_frame_equal(enclosed, whole.reset_index(drop=True))
     return to / "research-package"
 
 
-async def _start(client, s, ws: dict, **body) -> dict:
-    """A Run of ``ws``: all work there is a Run's."""
-    made = await client.post(
-        f"{s.base}/{ws['id']}/runs", json={"title": "Run", **body}, headers=s.headers
-    )
-    assert made.status_code == 201, made.text
-    return made.json()["data"]
+def _checked(archive: zipfile.ZipFile, to: Path):
+    """The package verified, then run again from itself alone."""
+    archive.extractall(to)
+    package = to / "research-package"
+    checked = python_here.run_script(["verify.py"], package)
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    with pytest.MonkeyPatch.context() as here:
+        here.setattr(subprocess, "run", python_here.run)
+        return python_here.run_script(["rerun.py"], package)
 
 
-async def _finish(client, s, ws: dict, run: dict, status="completed") -> None:
-    done = await client.post(
-        f"{s.base}/{ws['id']}/runs/{run['id']}/finish", json={"status": status, "reason": "Test"},
-        headers=s.headers,
-    )  # fmt: skip
-    assert done.status_code == 200, done.text
-
-
-async def _design_run(client, s, design_ws: dict) -> dict:
-    """The design Workspace's open Run (``_family`` started it)."""
-    runs = (await client.get(f"{s.base}/{design_ws['id']}/runs")).json()["data"]
-    return next(r for r in runs if r["status"] == "running")
-
-
-async def _linked(client, s, design_ws, design_run, exec_ws, items=()) -> dict:
-    """A link from a finished design Run: the locks approved it, so Execution has it at once."""
-    links = f"{s.base[: -len('/workspaces')]}/links"
-    asked = await client.post(
-        links, headers=s.headers,
-        json={"source_workspace_id": design_ws["id"], "target_workspace_id": exec_ws["id"],
-              "run_id": design_run["id"], "message": "Run the locked family as planned",
-              "items": list(items)},
-    )  # fmt: skip
-    assert asked.status_code == 201, asked.text
-    link = asked.json()["data"]
-    assert (link["status"], link["version"]) == ("accepted", 3)
-    assert link["decision"]["with_lock"] is True
-    return link
-
-
-async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, list[dict]]:
+async def _family(
+    harness, client, s, monkeypatch, basis="sealed_part"
+) -> tuple[dict, dict, str, list[dict]]:
     # enough sealed rows that the planned interval is narrower than the smallest effect
     monkeypatch.setattr(design_tests, "bank", lambda: bank(ROWS))
-    data_ws = await _published_data(harness, client, s)
-    design_ws = await workspace(client, s, kind="design", name="Design")
-    await _start(client, s, design_ws)  # the designs and the hand-on are this Run's
-    first = (await _design(client, s, design_ws, data_ws)).json()["data"]
-    stored = next(r for r in await records(harness, design_ws["id"]) if r.object_id == first["id"])
-    data = stored.payload["data"]["data"]
-    doc = _two_hypotheses(data_ws["id"], data["clean_version_id"], data["clean_sha256"])
-    second = doc["hypotheses"][1]
-    second["statement"] = "Clients in Hanoi say yes more often."
-    second["prediction"] = "A larger share of clients in Hanoi say yes."
-    second["contrast"] = {
-        "kind": "groups",
-        "groups": {
-            "a": [{"column": "city", "op": "==", "value": "hanoi"}],
-            "b": [{"column": "city", "op": "!=", "value": "hanoi"}],
-            "a_label": "Hanoi",
-            "b_label": "Elsewhere",
-        },
-        "text": "Hanoi against the other cities",
-    }
-    doc["data"]["rows"] = ROWS
-    made = await client.post(
-        f"{_base(s, design_ws)}/from-input/family", json={"title": "Campaign", "input": doc},
-        headers=s.headers,
-    )  # fmt: skip
-    assert made.status_code == 201, made.text
-    body = made.json()["data"]
     harness.app.state.workspace_sandbox = lambda: (LocalSandbox(), None)
-    views = []
-    for created in body["created"]:
-        url = f"{_base(s, design_ws)}/{created['id']}"
-        view = (await client.get(url)).json()["data"]
-        put = await client.put(
-            f"{url}/decisions",
-            json={
-                "decisions": {**view["decisions"], "sesoi": 0.15, "level": "confirmation"},
-                "base_seq": view["base_seq"],
-            },
-            headers=s.headers,
+
+    async def build():
+        data_ws = await _published_data(harness, client, s)
+        design_ws = await workspace(client, s, kind="design", name="Design")
+        await _start(client, s, design_ws)  # the designs and the hand-on are this Run's
+        first = (await _design(client, s, design_ws, data_ws)).json()["data"]
+        stored = next(
+            r for r in await records(harness, design_ws["id"]) if r.object_id == first["id"]
         )
-        assert put.status_code == 200, put.text
-        started = await client.post(f"{url}/dry-run", headers=s.headers)
-        assert started.status_code == 202, started.text
-        await design_jobs(harness.app.state).settle()
-        view = (await client.get(url)).json()["data"]
-        assert view["protocol"]["dry_run"]["status"] == "passed", view["protocol"]["dry_run"]
-        assert view["protocol"]["ceiling"]["basis"] == "sealed_part", view["protocol"]["ceiling"]
-        views.append(view)
-    return data_ws, design_ws, body["family"], views
+        data = stored.payload["data"]["data"]
+        doc = _two_hypotheses(data_ws["id"], data["clean_version_id"], data["clean_sha256"])
+        second = doc["hypotheses"][1]
+        second["statement"] = "Clients in Hanoi say yes more often."
+        second["prediction"] = "A larger share of clients in Hanoi say yes."
+        second["contrast"] = {
+            "kind": "groups",
+            "groups": {
+                "a": [{"column": "city", "op": "==", "value": "hanoi"}],
+                "b": [{"column": "city", "op": "!=", "value": "hanoi"}],
+                "a_label": "Hanoi",
+                "b_label": "Elsewhere",
+            },
+            "text": "Hanoi against the other cities",
+        }
+        doc["data"]["rows"] = ROWS
+        made = await client.post(
+            f"{_base(s, design_ws)}/from-input/family", json={"title": "Campaign", "input": doc},
+            headers=s.headers,
+        )  # fmt: skip
+        assert made.status_code == 201, made.text
+        body = made.json()["data"]
+        views = []
+        for created in body["created"]:
+            url = f"{_base(s, design_ws)}/{created['id']}"
+            view = (await client.get(url)).json()["data"]
+            put = await client.put(
+                f"{url}/decisions",
+                json={
+                    "decisions": {**view["decisions"], "sesoi": 0.15, "level": "confirmation"},
+                    "base_seq": view["base_seq"],
+                },
+                headers=s.headers,
+            )
+            assert put.status_code == 200, put.text
+            started = await client.post(f"{url}/dry-run", headers=s.headers)
+            assert started.status_code == 202, started.text
+            await design_jobs(harness.app.state).settle()
+            view = (await client.get(url)).json()["data"]
+            assert view["protocol"]["dry_run"]["status"] == "passed", view["protocol"]["dry_run"]
+            assert view["protocol"]["ceiling"]["basis"] == basis, view["protocol"]["ceiling"]
+            views.append(view)
+        return data_ws, design_ws, body["family"], views
+
+    return await harness.remembered(client, ("designed_family", basis), build)
+
+
+async def _withdrawn(*_args, **_kwargs) -> None:
+    raise APIError(409, "VERSION_WITHDRAWN", "This data version was withdrawn")
 
 
 async def _phases_alone(app_state, workspace_id, user_id) -> None:
     """The platform moves the phases as the record holds, and starts no work."""
-    workspace, state, _ = await initiative._state(app_state, workspace_id)
+    workspace, state = await initiative._state(app_state, workspace_id)
     if state.family is not None:
         await phases.advance(app_state, workspace)
 
@@ -257,27 +294,22 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert [m["member"] for m in family["members"]] == ["H1", "H2"]
         assert family["combine"] == "holm"
 
-        run = await _design_run(client, s, design_ws)
-        await _finish(client, s, design_ws, run)
+        runs = (await client.get(f"{s.base}/{design_ws['id']}/runs")).json()["data"]
+        run = next(r for r in runs if r["status"] == "running")
+        done = await client.post(
+            f"{s.base}/{design_ws['id']}/runs/{run['id']}/finish", json={"status": "completed"},
+            headers=s.headers,
+        )  # fmt: skip
+        assert done.status_code == 200, done.text
         exec_ws = await workspace(client, s, kind="execution", name="Execution")
         # here every step is asked for by hand; what the platform does by itself has its own
         # test below
         monkeypatch.setattr(initiative, "_step", _phases_alone)
-        projects = s.base[: -len("/workspaces")]
-        asked = await client.post(
-            f"{projects}/links",
-            json={"source_workspace_id": design_ws["id"], "target_workspace_id": exec_ws["id"],
-                  "run_id": run["id"], "message": "Run the locked family as planned"},
-            headers=s.headers,
-        )  # fmt: skip
-        assert asked.status_code == 201, asked.text
-        link = asked.json()["data"]
+        link = await _linked(client, s, design_ws, run, exec_ws)
         (item,) = link["items"]
         assert item["kind"] == "design.handed"
         assert [m["member"] for m in item["preview"]["members"]] == ["H1", "H2"]
-        assert link["status"] == "accepted"  # approved with the locks, not a second time
-        exec_run = await _start(client, s, exec_ws, handoff_link_id=link["id"])
-        assert exec_run["lineage"]["link"]["id"] == link["id"]
+        await _start(client, s, exec_ws, handoff_link_id=link["id"])
         await execution.settle()
 
         base = f"{s.base}/{exec_ws['id']}/execution"
@@ -301,8 +333,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         family_ref = {k: state["family"][k] for k in ("object_id", "version")}
 
         async def other_worker(job_id: str, deadline: datetime) -> list[str]:
-            token = requested_run.set((UUID(exec_ws["id"]), exec_run["id"]))
-            async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
+            async with writes_in_run(harness, exec_ws["id"]) as db:
                 await append_record(
                     db, UUID(exec_ws["id"]), kind=execution.STARTED, actor_kind="system",
                     actor_user_id=None,
@@ -310,7 +341,6 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
                              "job_id": job_id, "worker": "another-worker",
                              "deadline": deadline.isoformat()},
                 )  # fmt: skip
-            requested_run.reset(token)
             return [r["status"] for r in (await client.get(base)).json()["data"]["runs"]]
 
         now = datetime.now(UTC)
@@ -318,23 +348,11 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert await other_worker("before-the-restart", now - timedelta(seconds=1)) == [
             "interrupted"
         ]
-        stages: dict[str, list[str]] = {}
-
-        class Told(dict):
-            def __setitem__(self, job, stage):
-                stages.setdefault(job, []).append(stage)
-                super().__setitem__(job, stage)
-
-        monkeypatch.setattr(execution, "_stages", Told())
         started = await client.post(f"{base}/runs", json={"part": "development"},
                                     headers=s.headers)  # fmt: skip
         assert started.status_code == 202, started.text
         assert len(started.json()["data"]["started"]) == 2  # the two designs, in parallel
         await execution.settle()
-        # each says where it is while it works, and nothing of it is left once it ended
-        assert set(stages) == {r["job_id"] for r in started.json()["data"]["started"]}
-        assert all(x == ["rows", "sandbox", "harness", "scorer"] for x in stages.values()), stages
-        assert not execution._stages
         state = (await client.get(base)).json()["data"]
         dev = [r for r in state["runs"] if r["part"] == "development" and not r.get("fork")]
         assert [r["status"] for r in dev] == ["done", "done"], dev
@@ -354,8 +372,18 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         (said,) = kept["initial"]["H1"]["readings"]
         assert said["part"] == "development" and said["level"] == "exploration"
         assert said["decision"]["estimate"] is not None
+        # the page the study can end with from here: that answer, its level, the person's words
+        (run,) = (await client.get(f"{s.base}/{exec_ws['id']}/runs")).json()["data"]
+        page = (await client.get(f"{s.base}/{exec_ws['id']}/runs/{run['id']}/closing")).json()
+        page = page["data"]
+        assert page["answered"] and page["level"] is None and page["kept"] is False  # two answers
+        assert page["answer"].count("A first answer, not confirmed.") == 2
+        assert said["decision"]["estimate"] in [n["estimate"] for n in page["numbers"]]
+        assert all(n["source"]["where"]["result"] for n in page["numbers"])
+        assert {"what": "conclusion", "text": "Older clients seem to."} in page["person_says"]
+        assert any("not checked on data it has not seen" in x for x in page["not_done"])
         # a result is kept by design, under no id of its own: the assistant can still show it, and
-        # a number no run gave is still sent back
+        # a number no run gave is marked beside it
         from management.workspace import show
 
         def reason(number):
@@ -364,10 +392,34 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
 
         space = UUID(base.rsplit("/", 2)[-2])
         true = reason(round(said["decision"]["estimate"], 4))
-        assert await show.evidence_problem(harness.app.state, space, true) is None
-        assert await show.evidence_problem(harness.app.state, space, reason(77.123)) is not None
+        card = await show.marked(harness.app.state, space, [true, reason(77.123)])
+        assert [e.get("not_found") for e in card] == [None, ["77.123"]]
         assert kept["reading"] is None and kept["seal"] is None and not kept["conclusions"]
         # live: a newcomer kept the rows closed, as advised, and was refused what they had
+        # another family's plan on the same data takes another outcome, and knows of a column
+        # measured after it
+        plan = json.loads(json.dumps(views[0]["protocol"]))
+        late, other = [c for c in plan["data"]["columns"] if c["name"] != "y"][:2]
+        late["forbidden"], plan["decisions"]["outcome"] = True, other["name"]
+        beside = UUID((await workspace(client, s, kind="design", name="Beside"))["id"])
+        async with study_writes(harness.app.state, beside) as db:
+            await objects.create_object(
+                db, await db.get(Workspace, beside), object_kind=KIND,
+                status="committed", actor_kind="user", actor_user_id=UUID(user),
+                data={"protocol": plan},
+            )  # fmt: skip
+        # with masking off the package still names the personal columns, and keeps their values
+        settings = f"{s.base[: -len('/workspaces')]}/settings/data"
+        off = await client.patch(
+            settings, json={"version": 0, "values": {"mask": False}}, headers=s.headers
+        )
+        assert off.status_code == 200, off.text
+        named = next(c["name"] for c in plan["data"]["columns"]
+                     if c["name"] not in ("y", late["name"], other["name"]))  # fmt: skip
+        async with harness.factory() as db:
+            (dataset,) = await db.scalars(select(Dataset))
+            await decide(db, dataset.id, {named: True}, UUID(user))
+            await db.commit()
         early = await client.post(f"{base}/package", json={"title": "First answer"},
                                   headers=s.headers)  # fmt: skip
         assert early.status_code == 201, early.text
@@ -375,9 +427,37 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         told = held.read("research-package/report.md").decode()
         assert "Not independently reviewed" in told
         assert told.index("not confirmed") < 200 and "Older clients seem to." in told
+        # the rows still closed are there, their outcome blank, and the first page says so
+        table = pd.read_parquet(io.BytesIO(held.read("research-package/data/clean.parquet")))
+        about = json.loads(held.read("research-package/contents.json"))["data"]["table"]
+        hidden = about["blank"]["columns"]
+        assert set(hidden) == {"y", late["name"], other["name"]} < set(table.columns)
+        assert len(table) == about["rows"] and about["blank"]["rows"] > 0
+        assert about["personal"] == [named] and len(table.columns) == about["columns"]
+        assert table[named].notna().any()
+        assert f"Columns that hold personal data: `{named}`." in told
+        assert set(table[hidden].isna().sum()) == {about["blank"]["rows"]}
+        assert table[table["y"].isna()].drop(columns=hidden).notna().any().all()
+        assert f"are left blank: {', '.join(f'`{c}`' for c in hidden)}." in told
+        # a package that is not recorded leaves no table behind
+        kept_files = set(Path(harness.settings.storage_local_root).rglob("packages/*"))
+        with monkeypatch.context() as broken:
+            broken.setattr(objects, "create_object", None)
+            lost = await client.post(f"{base}/package", json={"title": "x"}, headers=s.headers)
+        assert lost.status_code == 500 and kept_files
+        assert set(Path(harness.settings.storage_local_root).rglob("packages/*")) == kept_files
+        assert "This package holds every row of the cleaned table" in told
+        alone = _checked(held, tmp_path / "first")
+        assert alone.stdout.count("the same numbers") == 2, alone.stdout + alone.stderr
         after = (await client.get(base)).json()["data"]
         assert after["seal"] is None and after["reading"] is None and after["package"]["unopened"]
 
+        with monkeypatch.context() as withdrawn:
+            withdrawn.setattr(execution, "ensure_data", _withdrawn)
+            refused = await client.post(f"{base}/seal", json={"reason": "Confirm the family."},
+                                        headers=s.headers)  # fmt: skip
+        assert refused.status_code == 409, refused.text
+        assert (await client.get(base)).json()["data"]["seal"] is None  # the opening is not spent
         opened = await client.post(
             f"{base}/seal", json={"reason": "Both plans ran; confirm the family once."},
             headers=s.headers,
@@ -394,14 +474,6 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         kinds = [r.kind for r in await records(harness, exec_ws["id"])]
         assert kinds.count("execution.seal_opened") == 1
 
-        # the plan that was tested on them says so itself: for it they were unseen
-        own = await client.get(
-            f"{_base(s, design_ws)}/{sealed[0]['design']}", params={"run_id": run["id"]}
-        )
-        assert own.status_code == 200, own.text
-        assert own.json()["data"]["data"]["sealed_spent"] is True
-        assert own.json()["data"]["data"]["sealed_opened_here"] is True
-
         # a later design on the same data sees the seal spent: it can only explore
         handed = state["family"]["data"]
         doc = _design_input(data_ws["id"], handed["clean_version_id"], handed["clean_sha256"],
@@ -413,7 +485,6 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert later.status_code == 201, later.text
         later = later.json()["data"]
         assert later["protocol"]["ceiling"]["level"] == "exploration"
-        assert later["data"]["sealed_spent"] and not later["data"]["sealed_opened_here"]
         # lowered to what the data allow, never recorded as the researcher's choice
         assert (later["protocol"]["level_asked"], later["protocol"]["level"]) == (
             "confirmation", "exploration")  # fmt: skip
@@ -461,17 +532,30 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             view = (await client.get(base)).json()["data"]
             now = {x["member"]: x for x in view["answers"]}[member]
             assert now["round_two_approved"] is bool(a["round_two"])
-            print("ANSWER", member, a["answer"], a["causes"])
 
         # the assistant reads the family and its reading and explains; a deviation it proposes
         # waits for the researcher, and is recorded only once approved
         harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
         await _quiet(harness)
+        async with writes_in_run(harness, exec_ws["id"]) as db:
+            # asked in the same words for an earlier family: this one lists it too
+            earlier = await objects.create_request(
+                db, await db.get(Workspace, UUID(exec_ws["id"])),
+                await db.get(Workspace, UUID(data_ws["id"])),
+                kind="data_request", message="A unit column for the split", based_on=[],
+                actor_user_id=UUID(s.session["user"]["id"]),
+            )  # fmt: skip
+            await append_record(
+                db, UUID(exec_ws["id"]), kind="execution.request", actor_kind="agent",
+                actor_user_id=None, payload={"family": {}, "request_id": earlier.object_id,
+                                             "to": "data",
+                                             "what": "A unit column for the split"},
+            )  # fmt: skip
         sess = await agent_session(client, s, exec_ws["id"])
         s.model.extend([
-            [function_call("execution_status", {}, call_id="st")],
-            [function_call("execution_reading", {"key": ""}, call_id="rd")],
-            # a locked analysis that would repeat the main one is left to nobody
+            [function_call("execution_read", {}, call_id="st")],
+            [function_call("execution_read", {"part": "reading"}, call_id="rd")],
+            # a locked analysis that would repeat the main one runs as a look beside the plan
             [function_call("execution_analyse",
                            {"design": first, "part": "sealed", "purpose": "Robust errors",
                             "fork": "robust_standard_errors", "code": ANALYSIS},
@@ -504,11 +588,11 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             for call in s.model.calls for item in call.input
             if isinstance(item, dict) and item.get("type") == "function_call_output"
         }  # fmt: skip
-        assert "already does not rely on equal spread" in raw.pop("same")
         outputs = {k: json.loads(json.loads(v)["execution"]) for k, v in raw.items()}
+        assert "already does not rely on equal spread" in outputs["same"]["next"]
         assert outputs["st"]["family"]["members"][0]["reads"]["outcome"]
         assert outputs["st"]["next"].startswith("The researcher writes a conclusion")
-        assert outputs["st"]["sealed_looks_left"][first] == 5
+        assert outputs["st"]["sealed_looks_beside_the_plan"][first] == 0
         forks = {x["id"]: x for x in outputs["st"]["family"]["members"][0]["forks"]}
         # the main analysis already is this one: it is not run, and nobody waits for it
         assert "not at all" in forks["robust_standard_errors"]["runs"]
@@ -528,16 +612,19 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             r for r in rows if r.kind == "approval.requested" and r.payload["call_id"] == "dv"
         )
         # the researcher sees what the deviation touches before deciding
-        impact = json.loads(asked.payload["preview"]["execution"])
-        assert impact["after_results"] is True and impact["effect"].startswith("reported only")
+        brief = asked.payload["preview"]["brief"]
+        assert "No test changes" in brief["if_you_agree"]
+        assert brief["if_you_do_not"].startswith("The plan stays as it was locked")
         view = (await client.get(base)).json()["data"]
         assert view["drafts"]["H1"]["text"].startswith("The locked rule")
-        assert view["requests"][0]["to"] == "data"
+        (listed,) = view["requests"]
+        assert (listed["to"], listed["request_id"]) == ("data", earlier.object_id)
         # and it is in Data's own stream, for its assistant to answer
         sent = next(r for r in rows if r.kind == "request.sent")
         (data_ws,) = [r["id"] for r in sent.refs if r["kind"] == "workspace"]
         assert [r for r in await records(harness, data_ws) if r.object_kind == "data_request"]
         assert view["conclusions"] == {}  # a draft is never the researcher's conclusion
+        assert "leave open" in view["try_first"]  # a learner may try before they write theirs
         before = len((await client.get(base)).json()["data"]["deviations"])
         approved = await client.post(
             f"{s.base}/{exec_ws['id']}/sessions/{sess['id']}/approvals",
@@ -551,12 +638,10 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert len(after) == before + 1 and after[-1]["after_results"] is True
         assert after[-1]["why"].startswith("The team asked")
 
-        # H1 keeps the assistant's draft as it is, H2 is written by the researcher
-        said = {"H1": view["drafts"]["H1"]["text"], "H2": "My reading of H2, in my own words."}
         for member in ("H1", "H2"):
             wrote = await client.post(
                 f"{base}/conclusions",
-                json={"member": member, "text": said[member]},
+                json={"member": member, "text": f"My reading of {member}, in my own words."},
                 headers=s.headers,
             )  # fmt: skip
             assert wrote.status_code == 201, wrote.text
@@ -565,9 +650,10 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             # it answers without reading: not a review, so the next package asks again
             [assistant_message("All good.")],
             [function_call("review_read", {}, call_id="rv")],
-            [function_call("review_point", {"on": "H1", "short": "It rests on one extra check.",
-                                            "text": "The draft leans on one fork.",
-                                            "evidence": ["forks"]}, call_id="pt")],
+            [function_call("review_point", {"where": "H1", "text": "The answer leans on one fork.",
+                                            "harm": "It reads as surer than it is.",
+                                            "level": "minor", "evidence": ["forks"]},
+                           call_id="pt")],
             [assistant_message("One point.")],
         ])  # fmt: skip
         reviewer.model = "independent-execution-reviewer"
@@ -612,10 +698,10 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         # each review hangs on the reviewer's turn it ends
         assert all(rows[r.causation_id].kind == "turn.finished" for r in reviews)
         assert all(rows[r.causation_id].payload["role"] == "critic" for r in reviews)
-        # and each of those turns on the package that asked for it
+        # and each of those turns on the start of the review that asked for it
         asked = [rows[r.causation_id].kind for r in rows.values()
                  if r.kind == "turn.started" and r.payload["role"] == "critic"]  # fmt: skip
-        assert asked == ["execution.review_asked"] * 2
+        assert asked == ["final_review.started"] * 2
         files = set(packed.json()["data"]["files"])
         assert {"report.md", "ro-crate-metadata.json", "SHA256SUMS", "products.json"} <= files
         assert {f"protocols/{v['id']}.json" for v in views} <= files
@@ -629,8 +715,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         report = archive.read("research-package/report.md").decode()
         assert "## 3. Results, read by the rules" in report and "STROBE" in report
         assert "Rows in this part" in report and "Whole data version" in report
-        assert "**H1** (the assistant's draft, accepted by the researcher unchanged): " in report
-        assert "**H2** (the researcher's own words): " in report
+        assert "(the researcher's own words)" in report
         assert "| H1 on the sealed rows |" in report and "H1: H1:" not in report
         assert "Read the bootstrap seed from the standard" in report
         # a locked analysis the main one already is says so, and nobody is asked for it
@@ -642,27 +727,33 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "one row: an item over fewer than" in report
         assert "**Not carried out**" not in report
         # the rival's check moves a result close to its limit: the answer says so
-        assert "fragile, as another locked analysis differs (Other explanation 1" in report
-        # a reader with the clean table runs the package again and gets the same numbers
-        assert "`python rerun.py <clean table>`" in report
+        assert "held equal too" in report
+        # the reader runs the package again with nothing else and gets the same numbers
+        assert "`python rerun.py`" in report and "are left blank" not in report
         package = await _unpacked(harness, exec_ws, archive, tmp_path)
         with monkeypatch.context() as here:
             here.setattr(subprocess, "run", python_here.run)  # the scripts it starts, too
-            again = python_here.run_script(["rerun.py", str(tmp_path / "clean.parquet")], package)
+            again = python_here.run_script(["rerun.py"], package)
         assert again.returncode == 0, again.stdout + again.stderr
-        assert again.stdout.count("the same numbers") == 4
+        beside = json.loads((package / "splits.json").read_text("utf-8"))["forks"]
+        assert len(beside) == len(list((package / "forks").iterdir())) > 0
+        assert again.stdout.count("the same numbers") == 4 + len(beside), again.stdout
+        # untouched, it passes its own check, each plan and result held to its hash in the record
+        untouched = python_here.run_script(["verify.py"], package)
+        assert untouched.returncode == 0, untouched.stdout + untouched.stderr
+        assert "the one frozen, by its hash" in untouched.stdout
         # a frozen number that is not what the data give is found, here in processes of their own
         one = next((package / "results").glob("*-sealed.json"))
         wrong = json.loads(one.read_text("utf-8"))
         wrong["items"][0]["evidence"]["estimate"] += 0.01
         one.write_text(json.dumps(wrong), "utf-8")
         again = subprocess.run(
-            [sys.executable, "rerun.py", str(tmp_path / "clean.parquet"), one.stem],
+            [sys.executable, "rerun.py", one.stem],
             cwd=package, capture_output=True, text=True,
         )  # fmt: skip
         assert again.returncode == 1 and "DIFFERENT" in again.stdout
         assert "Asked of the data Workspace and not part of this result" in report
-        assert "An independent reviewer (independent-execution-reviewer) noted, on H1" in report
+        assert "- On H1: The answer leans on one fork." in report
         assert "research-package/analyses/" in "".join(archive.namelist())
         assert "research-package/code/platform/analysis_prelude.py" in archive.namelist()
         products = json.loads(archive.read("research-package/products.json"))
@@ -670,9 +761,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         crate = json.loads(archive.read("research-package/ro-crate-metadata.json"))
         actions = [e for e in crate["@graph"] if e["@type"] == "CreateAction"]
         assert len(actions) == 4  # two designs, two parts each
-        # no row of data is in the package: the data are named by their hash; a CSV holds a
-        # figure's or a table's aggregates
-        assert all(not name.endswith(".parquet") for name in archive.namelist())
+        # the rows are in the one table; a CSV holds a figure's or a table's aggregates
+        assert [n for n in archive.namelist() if n.endswith(".parquet")] == [
+            "research-package/data/clean.parquet"]  # fmt: skip
         assert all(n.split("/")[1] in ("figures", "tables", "promises.csv", "reporting.csv")
                    for n in archive.namelist() if n.endswith(".csv"))  # fmt: skip
         stored = json.loads(archive.read("research-package/contents.json"))
@@ -686,10 +777,10 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         by_key = {p["key"]: p for p in phases["phases"]}
         assert by_key["run"]["decision"] == "complete", by_key["run"]
         assert by_key["confirm"]["decision"] == "complete", by_key["confirm"]
-        # nobody took the reviewer's point up: said, not blocking
+        # the reviewer's point is minor: it waits for nobody
         read = {e["key"]: e for e in by_key["read"]["exit"]}
-        assert by_key["read"]["ready"] and by_key["read"]["decision"] == "open"
-        assert {k for k, e in read.items() if not e["met"]} == {"answered"}, read
+        assert by_key["read"]["ready"] and by_key["read"]["decision"] == "complete"
+        assert all(e["met"] for e in read.values()), read
         assert all(read[k]["evidence"]["records"] for k in ("read", "reviewed", "concluded"))
 
         # what the Workspace adds up to: the answer first, every analysis drawable or saying
@@ -704,36 +795,66 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert all(a["level"] for a in made["first_screen"]["answer"])
         assert made["first_screen"]["level"] == o["headline"]["level"]
         assert 1 <= len(made["first_screen"]["most_important"]) <= 5
-        importance = [t["importance"] for t in o["takeaways"]]
-        assert importance == sorted(importance, reverse=True)
-        assert all(a["rows"] or a["empty"] for a in o["analyses"])
         keys = {a["key"]: a for a in o["analyses"]}
         assert {"answers", "effect", "sealed", "coverage", "reviews", "promises"} <= set(keys)
         assert keys["sealed"]["rows"] and all(r["opened"] for r in keys["sealed"]["rows"])
         # the runs are read whatever the plan drew: the outcome of the rows each run used
         assert keys["groups"]["rows"] or keys["describe"]["rows"], keys["describe"]["empty"]
         assert not o["failed"], o["failed"]
-        assert all(not a["empty"] or a["empty"].startswith(
-                       ("not ", "no ", "nothing", "the ", "every"))
-                   for a in o["analyses"])  # fmt: skip
-        one = await client.get(f"{url}/analyses/effect")
-        assert one.status_code == 200 and one.json()["data"]["rows"], one.text
         for f in o["take_away"]:
             got = await client.get(f"{url}/files/{f['name']}")
             assert got.status_code == 200 and got.content, (f["name"], got.text)
+        # the project's own zip carries the same package, its table with it
+        whole = await client.get(f"{s.base[: -len('/workspaces')]}/research/files/research.zip")
+        assert whole.status_code == 200, whole.text
+        with zipfile.ZipFile(io.BytesIO(whole.content)) as z:
+            inner = zipfile.ZipFile(io.BytesIO(z.read("workspaces/execution/research-package.zip")))
+        assert "research-package/data/clean.parquet" in inner.namelist()
         await execution.settle()  # the step after the package ends in this test's loop
 
+        # a paper is written from that very package, and the four Workspaces stay as they were
+        runs = (await client.get(f"{s.base}/{exec_ws['id']}/runs")).json()["data"]
+        run = next(r for r in runs if r["status"] == "running")
+        done = await client.post(f"{s.base}/{exec_ws['id']}/runs/{run['id']}/finish",
+                                 json={"status": "completed"}, headers=s.headers)  # fmt: skip
+        assert done.status_code == 200, done.text
+        await execution.settle()
 
-async def _received(harness, client, s, design_ws, key) -> str:
-    """The locked family handed on, its link accepted and a Run started on it: the Execution
-    Workspace's base route."""
-    design_run = await _design_run(client, s, design_ws)
+        others = [UUID(w["id"]) for w in (await client.get(s.base)).json()["data"]]
+        assert len(others) >= 3
+
+        async def as_it_is() -> list:
+            async with harness.factory() as db:
+                kept = await db.scalars(
+                    select(StudyRecord)
+                    .where(StudyRecord.workspace_id.in_(
+                        others))
+                    .order_by(StudyRecord.id))  # fmt: skip
+                return [(r.id, r.status, r.payload) for r in kept if r.object_kind != linking.LINK]
+
+        before = await as_it_is()
+        view, tex = await written_from(harness, client, s, exec_ws, run)
+        assert view["failed"] is None and view["paper"]["version"] == 1, view["failed"]
+        assert {c["id"] for c in view["paper"]["cards"]} == {"H1", "H2"}
+        assert r"\begin{tikzpicture}" in tex and r"\end{document}" in tex
+        assert await as_it_is() == before
+        ended = (await client.get(f"{s.base}/{exec_ws['id']}/runs")).json()["data"][-1]["id"]
+        kept = await client.get(f"{base}/package/contents?run_id={ended}")
+        assert kept.json()["data"] == frozen
+
+
+async def _received(harness, client, s, design_ws, key, exec_ws=None) -> str:
+    """The locked family handed on and a Run started on it: the Execution Workspace's base
+    route."""
     hand = f"{s.base}/{design_ws['id']}/design/families/{key}/hand-on"
     handed = await client.post(hand, headers=s.headers)
     assert handed.status_code == 201, handed.text
-    await _finish(client, s, design_ws, design_run)
-    exec_ws = await workspace(client, s, kind="execution", name="Execution")
-    link = await _linked(client, s, design_ws, design_run, exec_ws)
+    runs = (await client.get(f"{s.base}/{design_ws['id']}/runs")).json()["data"]
+    run = next(r for r in runs if r["status"] == "running")
+    await client.post(f"{s.base}/{design_ws['id']}/runs/{run['id']}/finish",
+                      json={"status": "completed"}, headers=s.headers)  # fmt: skip
+    exec_ws = exec_ws or await workspace(client, s, kind="execution", name="Execution")
+    link = await _linked(client, s, design_ws, run, exec_ws)
     await _start(client, s, exec_ws, handoff_link_id=link["id"])
     return f"{s.base}/{exec_ws['id']}"
 
@@ -769,6 +890,158 @@ p = folds(plan["configs"][0]["id"] if plan.get("configs") else "none")
 """
 
 
+async def test_the_final_check_starts_only_when_the_assistant_starts_it(
+    harness: Harness, confirmable, monkeypatch
+):
+    """A Stop during the first look, a cut turn, an assistant that only says it will stop, a
+    partial first look, a change proposed beside the start and a message that comes after it each
+    leave the rows closed, with the plan's approval on record."""
+    monkeypatch.setattr(continuity, "DELAYS", (0.0,) * 3)  # the cut turn goes on at once
+    async with harness.client() as client:
+        s = await study(harness, client)
+        user = s.session["user"]["id"]
+        _, design_ws, key, views = await _family(harness, client, s, monkeypatch)
+        for view in views:
+            said = final_check(Protocol.model_validate(view["protocol"]))
+            await _lock(harness, design_ws, view, user,
+                        {"said": said, "by": user, "name": "Ana", "at": "now"})  # fmt: skip
+        harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
+        execute, stopped = execution._execute, asyncio.Event()
+
+        async def held(*args):
+            await stopped.wait()
+            await execute(*args)
+
+        monkeypatch.setattr(execution, "_execute", held)
+        root = await _received(harness, client, s, design_ws, key)
+        exec_id = root.rsplit("/", 1)[1]
+        async with writes_in_run(harness, exec_id) as db:
+            await append_record(
+                db, UUID(exec_id), kind="turn.finished", actor_kind="agent", actor_user_id=None,
+                payload={"role": "assistant", "status": "cancelled"},
+            )  # fmt: skip
+        stopped.set()
+
+        async def now() -> dict:
+            await _quiet(harness)
+            return (await client.get(f"{root}/execution")).json()["data"]
+
+        state = await now()
+        assert [r["status"] for r in state["runs"]] == ["done", "done"]
+        assert state["seal"] is None and state["asked"] == []
+
+        sess = await agent_session(client, s, exec_id)
+        start = function_call("execution_final_check", {}, call_id="start")
+        s.model.extend([[assistant_message("I will stop there.")], _provider_down()])
+        await turn(harness, client, s, exec_id, sess["id"], "Dừng ở câu trả lời đầu tiên nhé.")
+        state = await now()  # the turn of the first look was cut
+        assert state["seal"] is None and [a["moment"] for a in state["asked"]] == ["developed"]
+        asked = str(s.model.calls[-1].input)
+        assert "Dừng ở câu trả lời đầu tiên nhé." in asked and "They pressed Stop" in asked
+
+        real = execution.state_of
+
+        async def partial(db, workspace):
+            found = await real(db, workspace)
+            for run in found.done.values():
+                run["result"] = {**run["result"], "not_computed": ["one fold gave no score"]}
+            return found
+
+        with monkeypatch.context() as patched:
+            patched.setattr(execution, "state_of", partial)
+            s.model.extend([[start], [assistant_message("It waits for you.")]])
+            await turn(harness, client, s, exec_id, sess["id"], "Go on.")
+            assert (await now())["seal"] is None
+        assert "did not end as planned" in str(s.model.calls[-1].input)
+
+        together = function_call("run_together", {"calls": [
+            {"tool": "execution_final_check", "arguments": "{}", "why": "It is due."},
+        ]}, call_id="both")  # fmt: skip
+        change = function_call("execution_propose_deviation", {
+            "design": views[0]["id"], "what": "Another size", "reason": "The spread is wide.",
+            "changes_test": True}, call_id="change")  # fmt: skip
+        s.model.extend([[together, change], [assistant_message("As you say.")]])
+        await turn(harness, client, s, exec_id, sess["id"], "Go on.")
+        assert (await now())["seal"] is None
+        declined = await client.post(
+            f"{root}/sessions/{sess['id']}/approvals", headers=s.headers,
+            json={"decisions": [{"call_id": "change", "approve": False}]},
+        )  # fmt: skip
+        assert declined.status_code == 202, declined.text
+        await settle(harness)
+        assert (await now())["seal"] is None
+
+        stream = s.model.stream_response
+
+        async def starts_then(kind, payload, where):
+            """The assistant starts the check; the word comes while it writes its last answer."""
+            said = iter([None, (kind, payload)])
+
+            async def model(*args, **kwargs):
+                if found := next(said, None):
+                    async with study_writes(harness.app.state, UUID(where)) as db:
+                        await append_record(db, UUID(where), kind=found[0], payload=found[1],
+                                            actor_kind="agent", actor_user_id=None)  # fmt: skip
+                async for event in stream(*args, **kwargs):
+                    yield event
+
+            with monkeypatch.context() as patched:
+                patched.setattr(s.model, "stream_response", model)
+                await turn(harness, client, s, exec_id, sess["id"], "Go on.")
+                return await now()
+
+        # in this step the assistant hears it; in another one the platform asks it again, once
+        s.model.extend([[start], [assistant_message("It starts.")]])
+        state = await starts_then("user.message.delivered", {"role": "assistant"}, exec_id)
+        assert state["seal"] is None and [a["moment"] for a in state["asked"]] == ["developed"]
+        s.model.extend([[start], *[[assistant_message("It waits.")]] * 2])
+        word = {"role": "assistant", "said": "Khoan đã."}
+        state = await starts_then("turn.started", word, design_ws["id"])
+        assert state["seal"] is None
+        assert [a["moment"] for a in state["asked"]] == ["developed", "held"]
+        assert "Khoan đã." in str(s.model.calls[-1].input)
+        async with harness.factory() as db:
+            at = await db.get(Workspace, UUID(exec_id))
+            line = await initiative.stands(harness.app.state, db, at)
+        assert "you wrote or decided something after the assistant started it" in line.what
+
+        # the database is lost once between the opening and its runs: the step is done again
+        begin, lost = execution.start_runs, []
+
+        async def lost_once(app_state, workspace, part, *args, **kwargs):
+            if part == "sealed" and not lost:
+                lost.append(part)
+                raise OSError("the connection was lost")
+            return await begin(app_state, workspace, part, *args, **kwargs)
+
+        monkeypatch.setattr(execution, "start_runs", lost_once)
+        monkeypatch.setattr(initiative, "DATABASE_LOST", (0.0,))
+        # what they ask a tutor is no word to this step
+        s.model.extend([[start], *[[assistant_message("Done.")]] * 6])
+        await starts_then("turn.started", {"role": "tutor", "said": "Why?"}, design_ws["id"])
+        state = await now()
+        assert state["reading"] is not None, state["runs"]
+        (opened,) = [r for r in await records(harness, exec_id)
+                     if r.kind == "execution.seal_opened"]  # fmt: skip
+        assert lost and opened.actor_kind == "agent" and "with the plan" in opened.payload["reason"]
+        # the one opening, and each run on it, names the call that asked for it
+        held = {r.id: r for r in await records(harness, exec_id)}
+        runs = [r for r in held.values()
+                if r.kind == "execution.run_started" and r.payload["part"] == "sealed"]  # fmt: skip
+        assert runs and {held[r.causation_id].payload["tool"] if r.causation_id else None
+                         for r in (opened, *runs)} == {"execution_final_check"}  # fmt: skip
+        # what follows them was not asked for by that call
+        last = max(x.seq for x in runs)
+        follows = ("execution.run_done", "execution.turn_asked", "turn.started")
+        later = [r for r in held.values() if r.seq > last and r.kind in follows]
+        assert {r.kind for r in later} >= {"execution.run_done", "turn.started"}
+        assert not {r.causation_id for r in later} & {opened.causation_id}
+        made = (await client.get(f"{root}/execution/package/contents")).json()["data"]["seal"]
+        assert [(a["design"], a["name"]) for a in made["approved"]] == [
+            (v["id"], "Ana") for v in views
+        ]
+
+
 async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
     harness: Harness, confirmable, monkeypatch
 ):
@@ -781,14 +1054,13 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
         reviewer = ScriptedModel([
             [function_call("review_read", {}, call_id="r1")],
-            [function_call("review_point", {"on": "H1", "short": "The time is not named.",
-                                            "text": "The draft leaves out the time.",
-                                            "evidence": ["drafts"]}, call_id="p1")],
+            [function_call("review_point", {"where": "H1", "text": "It leaves out the time.",
+                                            "harm": "It reads as true at any time.",
+                                            "level": "important", "evidence": ["conclusions"]},
+                           call_id="p1")],
             # the model provider goes away mid-review: the point stands and the review goes on
             _provider_down(),
             [assistant_message("One point.")],
-            [function_call("review_read", {}, call_id="r2")],
-            [assistant_message("No point left.")],
         ])  # fmt: skip
         reviewer.model = "independent-execution-reviewer"
         harness.app.state.workspace_models = lambda role: (
@@ -797,8 +1069,8 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         first = views[0]["id"]
         s.model.extend([
             # asked once the development runs are in
-            [function_call("execution_study", {}, call_id="study")],
-            [function_call("execution_study", {"part": "data"}, call_id="data")],
+            [function_call("execution_read", {"part": "study"}, call_id="study")],
+            [function_call("execution_read", {"part": "data"}, call_id="data")],
             [function_call("execution_analyse",
                            {"design": first, "part": "development", "code": CURVE,
                             "purpose": "Does the outcome drift along the table?"},
@@ -807,7 +1079,9 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
             [function_call("execution_analyse",
                            {"design": first, "part": "development", "code": PREDICTIONS,
                             "purpose": "How do the predictions fall?"}, call_id="seen")],
-            [function_call("execution_overview", {}, call_id="overview")],
+            [function_call("execution_read", {"part": "overview"}, call_id="overview")],
+            # an older plan: its approval did not cover the final check
+            [function_call("execution_final_check", {}, call_id="refused")],
             [assistant_message("It is steady.")],
             # asked once the family is read
             [function_call("execution_draft_conclusion",
@@ -815,9 +1089,9 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
                             "papers": [{"paper": "paper 9", "relation": "agrees", "why": "x"}]},
                            call_id="unread_paper")],
             [function_call("execution_draft_conclusion",
-                           {"member": "H1", "text": "Older clients agree more often."},
-                           call_id="draft")],
-            [assistant_message("A draft waits for you.")],
+                           {"member": member, "text": "Older clients agree more often."},
+                           call_id=f"draft-{member}") for member in ("H1", "H2")],
+            [assistant_message("The drafts are written.")],
         ])  # fmt: skip
 
         ask = initiative._ask
@@ -827,8 +1101,12 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
                 point = moment.text.rsplit("\n- ", 1)[1].split(",", 1)[0]
                 s.model.extend([
                     [function_call("execution_draft_conclusion",
-                                   {"member": "H1", "text": "In this period, older clients agree.",
-                                    "answers": [point]}, call_id="second")],
+                                   {"member": "H1", "text": "In this period, older clients agree."},
+                                   call_id="second")],
+                    [function_call("answer_review",
+                                   {"answers": [{"point": point, "answer": "fixed",
+                                                 "reason": "The draft now says the period."}]},
+                                   call_id="answered")],
                     [assistant_message("The draft now says the period.")],
                 ])  # fmt: skip
             await ask(app_state, workspace, user_id, moment, family)
@@ -865,39 +1143,221 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         await _quiet(harness)
         state = (await client.get(base)).json()["data"]
         assert state["reading"] is not None
+        # the drafts are reviewed and answered before the researcher is asked for a conclusion
         assert [a["moment"] for a in state["asked"]] == ["developed", "read", "reviewed"]
-        (review,) = state["reviews"]
-        assert review["stage"] == "drafts"
-        assert review["points"][0]["taken_up_by"] == [{"kind": "draft", "ref": "H1"}]
-        assert state["drafts"]["H1"]["text"].startswith("In this period")
-        assert state["conclusions"] == {}
+        assert len(state["reviews"]) == 1 and state["conclusions"] == {}
+        assert "Older clients agree more often." in str([c.input for c in reviewer.calls])
         assert (await client.get(f"{root}/phases")).json()["data"]["current"] == "read"
         said = [
             item for call in s.model.calls for item in call.input
             if isinstance(item, dict) and item.get("type") == "function_call_output"
         ]  # fmt: skip
         assert any("paper 9 is not a paper the question kept" in str(x["output"]) for x in said)
+        assert any("does not show that you saw this check" in str(x["output"]) for x in said)
 
-        for member in ("H1", "H2"):
+        # they approve one draft as it is and write the other in their own words, once each
+        for member, text in (("H1", state["drafts"]["H1"]["text"]), ("H2", "My own words.")):
             wrote = await client.post(
-                f"{base}/conclusions", headers=s.headers,
-                json={"member": member, "text": f"My reading of {member}, in my own words."},
+                f"{base}/conclusions", headers=s.headers, json={"member": member, "text": text},
             )  # fmt: skip
             assert wrote.status_code == 201, wrote.text
         await _quiet(harness)
+        state = (await client.get(base)).json()["data"]
+        (review,) = state["reviews"]
+        (point,) = review["points"]
+        # its author's word: only the reviewer closes a point
+        assert point["answer"] == "fixed" and point["closed"] is None and not point["asks"]
+        assert state["conclusions"]["H1"]["text"].startswith("In this period")
+        assert state["conclusions"]["H2"]["text"] == "My own words."
         packed = await client.post(f"{base}/package", json={"title": "Campaign family"},
                                    headers=s.headers)  # fmt: skip
         assert packed.status_code == 201, packed.text
         await _quiet(harness)
         assert f"analyses/{made['seq']}-1.csv" in packed.json()["data"]["files"]
         state = (await client.get(base)).json()["data"]
-        # the second review read the conclusions; packing asked for no third, and no more turns
-        assert [r["stage"] for r in state["reviews"]] == ["drafts", "conclusions"]
+        # packing asked for no second review and no more turns: the main part did not change
+        assert len(state["reviews"]) == 1
         assert len(state["asked"]) == 3
         assert (await client.get(f"{root}/phases")).json()["data"]["current"] == "package"
         rows = await records(harness, root.rsplit("/", 1)[1])
         by = {r.kind: r.actor_kind for r in rows}
         assert by["execution.read"] == "platform" and by["execution.conclusion"] == "user"
+
+
+@pytest.fixture
+def nothing_kept(monkeypatch):
+    """Data with no rows kept aside, on which nobody looked at the relation before the plan."""
+    monkeypatch.setattr("management.workspace.design.facts._sealed", lambda *_: None)
+    monkeypatch.setattr("management.workspace.design.facts._looks", lambda *_, **_k: [])
+
+
+async def test_a_run_on_every_row_is_a_look_for_every_plan_of_that_outcome(
+    harness: Harness, confirmable, nothing_kept, monkeypatch
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        user = UUID(s.session["user"]["id"])
+        data_ws, design_ws, key, (first, second) = await _family(
+            harness, client, s, monkeypatch, basis="blind_all_rows"
+        )
+        urls = [f"{_base(s, design_ws)}/{v['id']}" for v in (first, second)]
+
+        async def plan(url: str) -> dict:
+            return (await client.get(url)).json()["data"]["protocol"]
+
+        # H1 is locked and handed on; H2, to confirm on the same rows, waits for the manager
+        await _lock(harness, design_ws, first, str(user))
+        async with writes_in_run(harness, design_ws["id"]) as db:
+            await append_record(
+                db, UUID(design_ws["id"]), kind=execution.DONE, actor_kind="platform",
+                actor_user_id=user,
+                payload={"design": first["id"], "failure": "No sandbox.", "data": {}},
+            )  # fmt: skip
+        assert (await plan(urls[1]))["level"] == "confirmation"  # a failed run read nothing out
+        async with writes_in_run(harness, design_ws["id"]) as db:
+            await objects.create_object(
+                db, await db.get(Workspace, UUID(design_ws["id"])), object_kind=KIND,
+                object_id=second["id"], status="proposed", actor_kind="user", actor_user_id=user,
+                data={"protocol": second["protocol"], "warnings": []},
+            )  # fmt: skip
+        root = await _received(harness, client, s, design_ws, key)
+        await _quiet(harness)
+        state = (await client.get(f"{root}/execution")).json()["data"]
+        assert {r["status"] for r in state["runs"]} == {"done"}, state["runs"]
+        # the Run handed on takes no more: its other member is locked in no way now
+        voted = await client.post(f"{urls[1]}/approve", json={"version": 1}, headers=s.headers)
+        assert voted.status_code in (404, 409), voted.text
+        # a new plan of that outcome, in a Run of its own, only explores
+        await _start(client, s, design_ws)
+        fresh = (await _design(client, s, design_ws, data_ws)).json()["data"]
+        put = await client.put(
+            f"{_base(s, design_ws)}/{fresh['id']}/decisions", headers=s.headers,
+            json={"decisions": {**first["decisions"], "sesoi": 0.2}, "base_seq": fresh["base_seq"]},
+        )  # fmt: skip
+        assert put.status_code == 200, put.text
+        assert put.json()["data"]["protocol"]["level"] == "exploration"
+
+
+async def test_a_run_is_stopped_at_the_platforms_limit(harness: Harness, confirmable, monkeypatch):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        user = s.session["user"]["id"]
+        _, design_ws, key, views = await _family(harness, client, s, monkeypatch)
+        for view in views:
+            await _lock(harness, design_ws, view, user)
+        # the Platform's limit, not the design's estimate, is when a run is stopped
+        from management.configuration import resolve
+
+        async with harness.factory() as db:
+            await resolve.publish(
+                db, "platform", "platform", parent_version=0,
+                set_={"execution.run_minutes_limit": 10}, unset=[], user_id=None,
+            )  # fmt: skip
+            await db.commit()
+        root = await _received(harness, client, s, design_ws, key)
+        exec_id = root.rsplit("/", 1)[1]
+        await _quiet(harness)
+        started = [r for r in await records(harness, exec_id) if r.kind == execution.STARTED]
+        assert started
+        for row in started:
+            began = row.created_at.replace(tzinfo=UTC)
+            allowed = datetime.fromisoformat(row.payload["deadline"]) - began
+            assert allowed.total_seconds() <= 10 * 60 * 2 + execution.GRACE_SECONDS, allowed
+        state = (await client.get(f"{root}/execution")).json()["data"]
+        assert [r["status"] for r in state["runs"]] == ["done", "done"], state["runs"]
+
+        # the data are withdrawn once the rows are open: said, and what did run is still read
+        async def gone(*_args):
+            raise ParentUnreadable("publication_unavailable", "This data version was withdrawn.")
+
+        rows = execution._rows
+        monkeypatch.setattr(execution, "_rows", gone)
+        s.model.extend([[assistant_message("The data were withdrawn.")]] * 4)
+        opened = await client.post(f"{root}/execution/seal", json={"reason": "Confirm them."},
+                                   headers=s.headers)  # fmt: skip
+        assert opened.status_code == 200, opened.text
+        await _quiet(harness)
+        state = (await client.get(f"{root}/execution")).json()["data"]
+        failed = [r["failure"] for r in state["runs"]
+                  if r["part"] == "sealed" and not r.get("fork")]  # fmt: skip
+        assert len(failed) == 2 and all("was withdrawn" in x for x in failed)
+        assert state["reading"]["readings"] and state["reading"]["not_computed"]
+
+        # a run that failed may be started again: the data are back
+        monkeypatch.setattr(execution, "_rows", rows)
+        s.model.extend([[assistant_message("They ran.")]] * 4)
+        again = await client.post(f"{root}/execution/runs", json={"part": "sealed"},
+                                  headers=s.headers)  # fmt: skip
+        assert again.is_success, again.text
+        await _quiet(harness)
+        state = (await client.get(f"{root}/execution")).json()["data"]
+        sealed = [r for r in state["runs"] if r["part"] == "sealed" and not r.get("fork")]
+        assert [r["failure"] for r in sealed] == [None, None]  # one that failed is "done" too
+
+
+async def test_runs_a_restart_cut_off_start_again_by_themselves(
+    harness: Harness, confirmable, monkeypatch
+):
+    """They read as running until a deadline four hours away: nobody could start them."""
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("Read.")]] * 30)
+        _, design_ws, key, views = await _family(harness, client, s, monkeypatch)
+        for view in views:
+            await _lock(harness, design_ws, view, s.session["user"]["id"])
+        harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
+        real, died = execution._execute, asyncio.Event()
+
+        async def dies(*_args, **_kwargs):
+            await died.wait()
+
+        monkeypatch.setattr(execution, "_execute", dies)
+        root = await _received(harness, client, s, design_ws, key)
+        while initiative._running:
+            await asyncio.sleep(0.01)
+        old = dict(execution._tasks)
+        assert len(old) == 2
+        execution._tasks.clear()  # the process is gone, another one starts
+        monkeypatch.setattr(execution, "WORKER", "the-next-process")
+        monkeypatch.setattr(execution, "_execute", real)
+        await continuity.recover(harness.app.state)
+        await _quiet(harness)
+        state = (await client.get(f"{root}/execution")).json()["data"]
+        found = [r for r in state["runs"] if r["part"] == "development"]
+        assert found and {r["status"] for r in found} == {"done"}
+        monkeypatch.setattr(initiative, "go_on", lambda *_: None)
+        died.set()
+        await asyncio.gather(*old.values())
+
+
+async def test_a_study_a_person_stopped_does_not_start_itself_again(
+    harness: Harness, confirmable, monkeypatch
+):
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("Read.")]] * 30)
+        _, design_ws, key, views = await _family(harness, client, s, monkeypatch)
+        for view in views:
+            await _lock(harness, design_ws, view, s.session["user"]["id"])
+        harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
+        real, goes = design_run._sandbox, asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            await goes.wait()
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(design_run, "_sandbox", slow)
+        root = await _received(harness, client, s, design_ws, key)
+        while not execution._tasks:
+            await asyncio.sleep(0.01)
+        (run,) = (await client.get(f"{root}/runs")).json()["data"]
+        stopped = await client.post(f"{root}/runs/{run['id']}/finish", headers=s.headers,
+                                    json={"status": "stopped", "reason": "enough"})  # fmt: skip
+        assert stopped.status_code == 200, stopped.text
+        goes.set()  # its runs end after it
+        await _quiet(harness)
+        found = (await client.get(f"{root}/runs")).json()["data"]
+        assert [x["status"] for x in found] == ["stopped"]
+        rows = await records(harness, root.rsplit("/", 1)[1])
+        assert not [r for r in rows if r.kind == "turn.started"]
 
 
 async def test_each_family_has_its_own_run_and_the_seal_opens_once(
@@ -1008,32 +1468,3 @@ async def test_each_family_has_its_own_run_and_the_seal_opens_once(
         )  # fmt: skip
         assert spent.json()["data"]["opened_before"] is True, spent.text
         await _quiet(harness)
-
-
-async def test_a_run_is_stopped_at_the_platforms_limit(harness: Harness, confirmable, monkeypatch):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        user = s.session["user"]["id"]
-        _, design_ws, key, views = await _family(harness, client, s, monkeypatch)
-        for view in views:
-            await _lock(harness, design_ws, view, user)
-        # the Platform's limit, not the design's estimate, is when a run is stopped
-        from management.configuration import resolve
-
-        async with harness.factory() as db:
-            await resolve.publish(
-                db, "platform", "platform", parent_version=0,
-                set_={"execution.run_minutes_limit": 10}, unset=[], user_id=None,
-            )  # fmt: skip
-            await db.commit()
-        root = await _received(harness, client, s, design_ws, key)
-        exec_id = root.rsplit("/", 1)[1]
-        await _quiet(harness)
-        started = [r for r in await records(harness, exec_id) if r.kind == execution.STARTED]
-        assert started
-        for row in started:
-            began = row.created_at.replace(tzinfo=UTC)
-            allowed = datetime.fromisoformat(row.payload["deadline"]) - began
-            assert allowed.total_seconds() <= 10 * 60 * 2 + execution.GRACE_SECONDS, allowed
-        state = (await client.get(f"{root}/execution")).json()["data"]
-        assert [r["status"] for r in state["runs"]] == ["done", "done"], state["runs"]

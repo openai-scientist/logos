@@ -1,0 +1,61 @@
+# one of the eight cases of the second comparison, on a table held out from development
+table = "video_transcoding"
+file = "videos.csv"
+rows = 20000         # of 68,784 videos, drawn at random and kept in the order of the file
+about = "No effect, and nothing hides it: a coin chose the room, and the planted errors are too few to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the times are drawn from the other columns, more evenly spread than the real ones",
+  "the same video stands in several rows of the real table, once for each form it was turned into: counted for nobody",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after the machines of a film archive. Each row is one film that a machine turned into another form, and
+column utime says how many seconds that took. Some were done by machines in the warm room and the others in
+the cold room (column {planted}). Does the warm room make the work take longer? I need to decide whether to
+cool it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after the machines of a film archive. You know machines, not the analysis of data.
+
+## What you know
+
+- Cooling the room is dear: under 1.5 seconds more for a film nobody would mind.
+- A coin was tossed for each film.
+- When a machine gave no time, somebody typed a dash.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "utime"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["room", "machine_room", "room_used"]
+levels = ["warm", "cold"]
+effect = 0.0
+says = "the room of the machine that did the work, chosen by tossing a coin for each film (categorical: warm, cold)"
+
+[faults]
+missing_code = { column = "utime", value = "-", share = 0.02 }
+label_variant = { column = "{planted}", from = "cold", to = "clod", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 1.5
+unit = "mean time of one film, in seconds"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

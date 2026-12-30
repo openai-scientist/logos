@@ -12,6 +12,24 @@ limitation in the report. Never fix a failed run by adding a refusal, a 409, a b
 a required phase exit or a minimum count. Before writing one, name the integrity rule it protects;
 if none, write guidance or a limitation instead.
 
+## A fix replaces, it does not pile up
+
+A fault is not a reason to add a thing for that fault. Ask in this order: can its cause be taken
+away; can what already handles this case be changed to cover it; only then, what is the least to add.
+Before adding, answer: "what does this make unnecessary?" The same change removes that, its texts and
+its tests. When nothing goes, the commit body says why in one line starting `Grows:`. Two ways to do
+one thing are a fault, also when both work.
+
+## Never wait for tests
+
+Go from small to large, and go on working while each step runs in the background:
+- each edit: the one test of the behaviour you changed, then `task test:light`;
+- a finished change: `task test:impact`;
+- a version to release or freeze: `task test:critical`, once, after every review and mend is in.
+Never run everything to see whether a small change works, and never run it again for a change to
+tests alone: run those tests. A test over about 10 seconds is made faster or marked `slow`.
+A test outside the product (`eval`, `scripts`) runs when its own code changes and holds nothing up.
+
 ## Commit messages
 
 Use Conventional Commits for every commit: `<type>(<scope>): <short description>`.

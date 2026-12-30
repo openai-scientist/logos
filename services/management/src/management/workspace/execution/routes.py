@@ -11,6 +11,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from logos_execution.contents import answers_section, review_rounds
+from logos_execution.phases import PLAN
+from logos_execution.words import verdict
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,12 +20,10 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import plain
+from management.workspace import result_files, runs
 from management.workspace.access import open_workspace
 from management.workspace.execution import initiative, service
-from management.workspace.execution.agent import data_readable
-from management.workspace.execution.results import ANSWERS
-from management.workspace.exposure import study_columns
+from management.workspace.execution.agent import data_usable
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
@@ -39,19 +39,19 @@ class RunsStart(BaseModel):
 
 
 class SealOpening(BaseModel):
-    reason: str = Field(min_length=10, max_length=4000)
+    reason: str = Field(min_length=1, max_length=4000)
 
 
 class DeviationIn(BaseModel):
     design: str = Field(min_length=1, max_length=200)
-    what: str = Field(min_length=5, max_length=2000)
-    why: str = Field(min_length=20, max_length=4000)
+    what: str = Field(min_length=1, max_length=2000)
+    why: str = Field(min_length=1, max_length=4000)
     changes_test: bool
 
 
 class ConclusionIn(BaseModel):
     member: str = Field(min_length=1, max_length=200)
-    text: str = Field(min_length=10, max_length=8000)
+    text: str = Field(min_length=1, max_length=8000)
     #: the text is the assistant's draft as it was shown, not rewritten
     from_draft: bool = False
 
@@ -62,7 +62,7 @@ class RoundTwoIn(BaseModel):
 
 
 class PackageIn(BaseModel):
-    title: str = Field(min_length=3, max_length=300)
+    title: str = Field(min_length=1, max_length=300)
 
 
 async def _workspace(
@@ -74,23 +74,7 @@ async def _workspace(
     return row
 
 
-def _reviews(state: service.State, work: Any) -> list[dict[str, Any]]:
-    """The reviews, each point with its one sentence and the earlier point it says again; both
-    are none on the points recorded before a reviewer gave them."""
-    held = state.points()
-    return [
-        {
-            **r,
-            "points": [
-                {**p, **{k: held.get(p["id"], {}).get(k) for k in ("short", "repeats")}}
-                for p in r["points"]
-            ],
-        }
-        for r in review_rounds(work)
-    ]
-
-
-def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
+def _view(state: service.State, usable: bool | None) -> dict[str, Any]:
     f = state.family
     work = service.work(state) if f is not None else None
     if f is None:
@@ -146,7 +130,7 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
             "confirms": f.confirms,
             "parts": {d: f.parts(d) for d in f.protocols},
         },
-        "data_readable": readable,
+        "data_readable": usable,
         "runs": runs,
         "seal": state.seal,
         # what the sealed rows cannot show, known before they are opened (they open once)
@@ -154,16 +138,15 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
         "deviations": [d.model_dump(mode="json") for d in state.deviations],
         "reading": state.reading,
         # one answer per hypothesis, by code from the reading; empty before it
-        "answers": [
-            {**a, "answer_text": ANSWERS.get(a["answer"], a["answer"])}
-            for a in answers_section(work)
-        ],
+        "answers": [{**a, "answer_text": verdict(a)} for a in answers_section(work)],
         "rounds": state.rounds,
         "conclusions": state.conclusions,
         # concluded with the sealed rows closed: exploration, and a package says so first
         "initial": state.initial,
         # the assistant's drafts wait for the researcher; they are never a conclusion
         "drafts": state.drafts,
+        # beside the field they write in, until they have concluded something
+        "try_first": PLAN.to_try("read") if state.reading and not state.conclusions else None,
         "analyses": [
             {
                 k: a.get(k)
@@ -184,8 +167,8 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
             for a in state.analyses
         ],  # fmt: skip
         "requests": state.requests,
-        # every independent review; a point's ``taken_up_by`` is empty while it is open
-        "reviews": _reviews(state, work),
+        # every independent review, its points as they stand now
+        "reviews": review_rounds(work),
         "asked": [{k: a.get(k) for k in ("moment", "turn_id", "session_id")} for a in state.asked],
         "package": None
         if state.package is None
@@ -197,14 +180,10 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
 async def _state(request: Request, workspace: Workspace) -> dict[str, Any]:
     async with study_reads(request.app.state, workspace.id) as db:
         state = await service.state_of(db, workspace)
-        view = _view(state, await data_readable(db, state))
-        columns = await study_columns(db, workspace.project_id)
-    # the sentences of the platform, the assistant and the reviewer; what the researcher wrote stays
-    return view | {
-        k: plain.say(view[k], columns=columns)
-        for k in ("reading", "answers", "drafts", "reviews")
-        if k in view
-    }
+        view = _view(state, await data_usable(db, state))
+        if state.package:
+            view["package"]["withdrawn"] = await service.withdrawn_note(db, state.package)
+        return view
 
 
 @router.get("", response_model=ApiResponse[dict[str, Any]])
@@ -341,15 +320,22 @@ async def assemble(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Assemble the research package: the four Workspaces' products by hash, the report, the
-    results, the Protocols, the run functions and the RO-Crate of the runs."""
+    """Assemble the research package: the four Workspaces' products by hash, the cleaned table,
+    the report, the results, the Protocols, the run functions and the RO-Crate of the runs."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
     row = await service.assemble(request.app.state, workspace, body.title,
                                  user_id=principal.user.id)  # fmt: skip
     initiative.go_on(request.app.state, workspace.id, principal.user.id)
     data = row.payload["data"]
     return ok({"object_id": row.object_id, "version": row.version, "stale": data["stale"],
-               "sha256": data["sha256"], "files": sorted(data["files"])})  # fmt: skip
+               "sha256": data["sha256"], "files": service.package_names(data)})  # fmt: skip
+
+
+async def _package_in(db: AsyncSession, workspace: Workspace, run_id: str) -> dict[str, Any]:
+    run = await runs.run_of(db, workspace.id, run_id)
+    if (package := await service.package_of(db, workspace, lambda r: run.holds(r.seq))) is None:
+        raise APIError(404, "NOT_FOUND", "No package was assembled in this Run")
+    return package
 
 
 @router.get("/package/contents", response_model=ApiResponse[dict[str, Any]])
@@ -357,17 +343,20 @@ async def package_contents(
     project_id: UUID,
     workspace_id: UUID,
     request: Request,
+    run_id: str | None = None,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The contents of the research package, as data: the assembled package's when there is one
-    (``assembled: true``), otherwise what the Workspaces hold so far."""
+    (``assembled: true``), otherwise what the Workspaces hold so far. ``run_id``: the package
+    assembled in that Run, whatever replaced it since."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=False)
     async with study_reads(request.app.state, workspace.id) as reads:
         state = await service.state_of(reads, workspace)
         if state.family is None:
             raise APIError(404, "NOT_FOUND", "No family is pinned yet")
-        stored = (state.package or {}).get("files", {}).get("contents.json")
+        package = await _package_in(reads, workspace, run_id) if run_id else state.package
+        stored = (package or {}).get("files", {}).get("contents.json")
         if stored is not None:
             return ok({"assembled": True, **json.loads(stored)})
         found = await service.contents_of(reads, workspace, state, "Research package (draft)")
@@ -379,16 +368,28 @@ async def download_package(
     project_id: UUID,
     workspace_id: UUID,
     request: Request,
+    run_id: str | None = None,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Response:
+    """The assembled package, its cleaned table with it, for whoever may read the project.
+    ``run_id``: the one assembled in that Run, whatever replaced it since."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=False)
     async with study_reads(request.app.state, workspace.id) as reads:
-        state = await service.state_of(reads, workspace)
-    if state.package is None:
+        package = (
+            await _package_in(reads, workspace, run_id)
+            if run_id
+            else (await service.state_of(reads, workspace)).package
+        )
+        withdrawn = package and await service.withdrawn_note(reads, package)
+    if package is None:
         raise APIError(404, "NOT_FOUND", "No package was assembled yet")
-    return Response(
-        service.zipped(state.package["files"]),
-        media_type="application/zip",
-        headers={"Content-Disposition": 'attachment; filename="research-package.zip"'},
+    if package.get("table"):
+        await result_files.delivered(
+            db, principal, project_id, "workspace", workspace.id, "research-package.zip"
+        )
+    return result_files.sent(
+        await service.zipped(request.app.state.file_store, package, withdrawn),
+        "application/zip",
+        {"Content-Disposition": 'attachment; filename="research-package.zip"'},
     )

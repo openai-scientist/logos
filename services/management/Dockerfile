@@ -6,7 +6,7 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/app/runtime-
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable --package management
 
-# Tectonic compiles a design's analysis plan to PDF (workspace/design/exports.py).
+# Tectonic compiles a design's analysis plan (workspace/design/exports.py) and a paper to PDF.
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS tectonic
 ARG TARGETARCH
 ARG TECTONIC_VERSION=0.15.0
@@ -35,9 +35,10 @@ COPY --from=tectonic /usr/local/bin/tectonic /usr/local/bin/tectonic
 # changes. A failed download (the bundle host can time out) does not fail the build: the first PDF
 # export then fetches what it needs.
 RUN mkdir -p /app/.cache /tmp/warm && chown -R app:app /app/.cache /tmp/warm
-COPY --chown=app:app services/management/docker/design-warm.tex /tmp/warm/design-warm.tex
+COPY --chown=app:app services/management/docker/*-warm.tex /tmp/warm/
 USER app
-RUN cd /tmp/warm && for i in 1 2 3; do tectonic --chatter minimal design-warm.tex && break; sleep 5; done; \
+RUN cd /tmp/warm && for f in *-warm.tex; do \
+      for i in 1 2 3; do tectonic --chatter minimal "$f" && break; sleep 5; done; done; \
     rm -rf /tmp/warm/*; true
 USER root
 COPY --from=builder --chown=app:app /app/runtime-env /app/runtime-env

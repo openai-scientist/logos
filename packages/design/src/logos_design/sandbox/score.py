@@ -8,12 +8,14 @@ change how it is scored.
 Run from the run's folder:  python3 score.py
 """
 
+import contextlib
 import hashlib
 import json
 import os
 import platform
 import sys
 from importlib import metadata
+from statistics import NormalDist
 
 import numpy as np
 import pandas as pd
@@ -135,7 +137,8 @@ def score_config(config, truth):
                     got = metric(name, None, part["value"].to_numpy(), part["other"].to_numpy())
                 else:
                     got = metric(name, y, part["value"].to_numpy(dtype=float))
-                values[name] = None if got is None else float(got)
+                # one class in a fold gives no ROC AUC: no number, never one to average
+                values[name] = float(got) if got is not None and np.isfinite(got) else None
             except Exception as error:  # noqa: BLE001 - one metric fails: its name says why
                 values[name] = None
                 values[f"{name}.error"] = type(error).__name__
@@ -163,32 +166,45 @@ def paired(pair, truth):
     pa, pb = a.loc[rows].to_numpy(dtype=float), b.loc[rows].to_numpy(dtype=float)
     keep = ~np.isnan(y)
     y, pa, pb, rows = y[keep], pa[keep], pb[keep], rows[keep]
-    groups = None
-    if os.path.exists("units.parquet"):  # the harness's unit of each row, as a hash
-        groups = pd.read_parquet("units.parquet").set_index("row").loc[rows, "unit"].to_numpy()
+    kinds = []
+    if os.path.exists("units.parquet"):  # the harness's units of each row, the main one first
+        units = pd.read_parquet("units.parquet").set_index("row").loc[rows]
+        kinds = [units[c].to_numpy() for c in units]
 
     def diff(take):
         return float(metric(name, y[take], pa[take]) - metric(name, y[take], pb[take]))
 
-    whole = np.arange(len(y))
-    estimate = diff(whole)
-    rng = np.random.default_rng(int(spec["seed"]))
-    draws = []
-    if groups is None:
+    estimate = diff(np.arange(len(y)))
+
+    def drawn_again(groups):
+        """The difference on the rows, or on the whole units of ``groups``, drawn again. A draw
+        with one class only has no metric: it is left out and counted (scikit-learn raised on it
+        before 1.6 and gives NaN since)."""
+        rng = np.random.default_rng(int(spec["seed"]))
+        if groups is not None:
+            labels, inverse = np.unique(groups, return_inverse=True)
+            members = [np.flatnonzero(inverse == i) for i in range(len(labels))]
+        draws = []
         for _ in range(int(spec["draws"])):
-            try:
-                draws.append(diff(rng.integers(0, len(y), size=len(y))))
-            except ValueError:  # a draw with one class only: no metric, not counted
-                continue
-    else:
-        labels, inverse = np.unique(groups, return_inverse=True)
-        members = [np.flatnonzero(inverse == i) for i in range(len(labels))]
-        for _ in range(int(spec["draws"])):
-            chosen = rng.integers(0, len(labels), size=len(labels))
-            try:
-                draws.append(diff(np.concatenate([members[i] for i in chosen])))
-            except ValueError:
-                continue
+            if groups is None:
+                take = rng.integers(0, len(y), size=len(y))
+            else:
+                chosen = rng.integers(0, len(labels), size=len(labels))
+                take = np.concatenate([members[i] for i in chosen])
+            with contextlib.suppress(ValueError):
+                draws.append(diff(take))
+        return [d for d in draws if np.isfinite(d)], rng
+
+    def width(found):
+        return np.ptp(np.quantile(found[0], [0.025, 0.975])) if found[0] else np.inf
+
+    # of units that cross, the kind whose draws spread the most; forecasts made several steps
+    # ahead share what happens between, so rows that near are drawn together, and are one unit
+    ahead = int(PLAN.get("horizon") or 1)
+    if not kinds and ahead > 1:
+        kinds = [np.arange(len(y)) // ahead]
+    groups = kinds[0] if kinds else None
+    draws, rng = max((drawn_again(g) for g in kinds or [None]), key=width)
     found = {
         "compared": compared,
         "reference": reference,
@@ -197,14 +213,16 @@ def paired(pair, truth):
         "rows": int(len(y)),
         "units": None if groups is None else int(len(np.unique(groups))),
         "draws": draws,
+        **({"no_metric": left} if (left := int(spec["draws"]) - len(draws)) else {}),
         "seed": int(spec["seed"]),
     }
     if name == "average_precision" and len(draws) and y.sum() > 0:
-        found.update(guess_floor(estimate, draws, y, rng, ranks=len(np.unique(pb)) > 1))
+        found.update(guess_floor(estimate, draws, y, rng, ranks=len(np.unique(pb)) > 1,
+                                 alpha=float(PLAN.get("alpha") or 0.05)))  # fmt: skip
     return found
 
 
-def guess_floor(estimate, draws, y, rng, ranks=False, guesses=200, z=1.959963984540054):
+def guess_floor(estimate, draws, y, rng, ranks=False, guesses=200, alpha=0.05):
     """Average precision on few positives: a draw of the rows never puts a positive at the top
     when none was there, so the bootstrap is narrow exactly when a model was unlucky, and the
     interval missed 0 in 36 of 400 studies of two models that know nothing (the bench's
@@ -219,12 +237,12 @@ def guess_floor(estimate, draws, y, rng, ranks=False, guesses=200, z=1.959963984
         return average_precision(y, rng.random(len(y)))
 
     spread = float(np.std([guess() - (guess() if ranks else 0.0) for _ in range(guesses)]))
-    floor = z * spread
+    floor = NormalDist().inv_cdf(1 - alpha / 2) * spread
     out = np.asarray(draws, dtype=float)
     ordered = np.sort(out)
     # the ends of the percentile interval, as Execution reads them
-    low = ordered[int(np.floor(0.025 * len(ordered)))]
-    high = ordered[min(len(ordered) - 1, int(np.ceil(0.975 * len(ordered))) - 1)]
+    low = ordered[int(np.floor(alpha / 2 * len(ordered)))]
+    high = ordered[min(len(ordered) - 1, int(np.ceil((1 - alpha / 2) * len(ordered))) - 1)]
     below, above = out <= low, out >= high
     if all_equal := low == high:  # no spread at all: each half goes to its side
         below, above = np.arange(len(out)) < len(out) / 2, np.arange(len(out)) >= len(out) / 2

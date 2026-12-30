@@ -1,6 +1,6 @@
 """Persistent project exploration sessions and their answers."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -18,11 +18,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from management.core.clock import utcnow
 from management.db.base import Base
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 class ProjectExploreSession(Base):
@@ -45,7 +42,7 @@ class ProjectExploreSession(Base):
     )
     paper_file_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ProjectExploreStep(Base):
@@ -95,4 +92,4 @@ class ProjectExploreStep(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "scripts" / "lanes.toml"
-CACHE = ROOT / ".cache" / "lanes" / "parsed-5.json"  # a new name when the parse changes
+CACHE = ROOT / ".cache" / "lanes" / "parsed-6.json"  # a new name when the parse changes
 SKIP_DIRS = {"__pycache__", "node_modules", "runs"}  # and every dot directory
 
 # light and impact leave out what is slow, the second event loop and what needs a database
@@ -203,8 +203,9 @@ def parse_http(tree: ast.AST) -> tuple[list[str], list[str]]:
 
 
 def parse_imports(source: str | ast.AST) -> list[list]:
-    """[module, names, level] per import, plus imports by literal name: importlib with a
-    constant or an f-string prefix (``["*"]``: every module below it) and ``pytest_plugins``."""
+    """[module, names, level] per import, plus imports by literal name: importlib or
+    importorskip with a constant or an f-string prefix (``["*"]``: every module below it) and
+    ``pytest_plugins``."""
     found: list[list] = []
     for node in ast.walk(ast.parse(source) if isinstance(source, str) else source):
         if isinstance(node, ast.Import):
@@ -215,7 +216,7 @@ def parse_imports(source: str | ast.AST) -> list[list]:
             isinstance(node, ast.Call)
             and node.args
             and (
-                ast.unparse(node.func).endswith("import_module")
+                ast.unparse(node.func).endswith(("import_module", "importorskip"))
                 or ast.unparse(node.func) == "__import__"
             )
         ):
@@ -432,6 +433,7 @@ class Selection:
     # changed data file, the importers of a deleted module
     seeds: set[frozenset[str]] = field(default_factory=set)
     notes: list[str] = field(default_factory=list)
+    touched: set[str] = field(default_factory=set)  # projects with a changed file of their own
 
 
 def module_name(path: str, project: str) -> str:
@@ -548,11 +550,12 @@ def select(paths: list[str], graph: Graph, lock_rev: str | None = None) -> Selec
         if any(match(path, g) for g in cfg["shared"]):
             sel.everything = f"shared by the workspace: {path}"
             return sel
+        project = owner(path)
+        sel.touched |= {project} if project else set()
         readers = [lanes for glob, lanes in cfg.get("data_deps", {}).items() if match(path, glob)]
         if readers:
             sel.lanes |= {lane for group in readers for lane in group}
             continue
-        project = owner(path)
         if project is not None and select_owned(path, project, graph, sel):
             continue
         if any(match(path, g) for g in cfg["ignore"]):
@@ -673,6 +676,9 @@ def plan_for(sel: Selection, tier: str, graph: Graph) -> dict:
         project = owner(path)
         picked.setdefault(project, set()).add(path[len(projects()[project]["dir"]) + 1 :])
     for project in sorted(whole | set(picked)):
+        if projects()[project].get("own_changes_only") and project not in sel.touched:
+            plan["notes"].append(f"{project} waits for a change of its own or the critical tier")
+            continue
         every = {f for lane, fs in lanes.items() if lane.startswith(project + ":") for f in fs}
         some = picked.get(project, set())
         full = project in whole or some >= every
@@ -744,8 +750,11 @@ def validate(plan: object) -> dict:
 def command(
     project: str, files: list[str], plan: dict, workers: str, extra: list[str]
 ) -> list[str]:
-    package = ["--package", project] if projects()[project].get("package", True) else []
+    spec = projects()[project]
+    package = ["--package", project] if spec.get("package", True) else []
     parallel = ["-p", "no:xdist"] if workers == "0" else ["-n", workers]
+    if spec.get("standalone"):  # its own environment holds no pytest, and starts slowly: one worker
+        package, parallel = ["--locked", "--with", "pytest>=8,<9"], ["-p", "no:xdist"]
     return [
         "uv",
         "run",
@@ -1033,7 +1042,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument(
                 "-n",
                 dest="workers",
-                help="xdist workers (default: 0 for up to 3 files, else $N or 2)",
+                help="xdist workers (default: 0 for up to 3 files, else $N or 4)",
             )
             p.add_argument("--trace", action="store_true", help="check the files tests read")
     sub.add_parser("why").add_argument("paths", nargs="+")

@@ -28,9 +28,8 @@ from management.core.errors import APIError
 from management.identity.models import User
 from management.projects.models import Project
 from management.workspace import objects
-from management.workspace.design.service import Design, run_source
-
-TIMEOUT = 300
+from management.workspace.design.service import Design, locked_source, run_source
+from management.workspace.notebook import CODE_SECONDS
 
 
 @dataclass
@@ -41,6 +40,7 @@ class Exported:
 
 
 def compile_pdf(source: str) -> tuple[bytes | None, list[str]]:
+    """The PDF, and what its reader misses in it; None and why where there is none."""
     binary = shutil.which("tectonic")
     if binary is None:
         return None, ["tectonic is not installed on this server"]
@@ -53,17 +53,25 @@ def compile_pdf(source: str) -> tuple[bytes | None, list[str]]:
                 cwd=root,
                 capture_output=True,
                 text=True,
-                timeout=TIMEOUT,
+                timeout=CODE_SECONDS,
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return None, [f"tectonic took longer than {TIMEOUT} s"]
+            return None, [f"tectonic took longer than {CODE_SECONDS} s"]
         pdf = root / "plan.pdf"
         if done.returncode != 0 or not pdf.exists():
             log = done.stdout + done.stderr
             errors = re.findall(r"^(?:error|!)[: ].*$", log, flags=re.M)[:5]
             return None, errors or [f"tectonic exited with {done.returncode}"]
-        return pdf.read_bytes(), []
+        log = root / "plan.log"
+        said = log.read_text("utf-8", errors="replace") if log.exists() else ""
+        lost = dict.fromkeys(
+            re.findall(r"Missing character: There is no .+? \((U\+[0-9A-F]+)\)", said)
+        )
+        return pdf.read_bytes(), [
+            f"The font of this PDF has no letter for {len(lost)} character(s) "
+            f"({', '.join(list(lost)[:20])}): the text file holds them."
+        ] if lost else []
 
 
 async def _admin(
@@ -116,7 +124,7 @@ async def _chosen(
     else:
         protocol, lock = made.protocol, None
         status, version = design.status, design.latest["version"]
-    source = run_source(design, made) if committed is None else design.run_source
+    source = run_source(design, made) if committed is None else locked_source(design, protocol)
     if source is None:
         from logos_design.runfn import source as platform_source
 

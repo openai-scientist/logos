@@ -16,13 +16,13 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.configuration.resolve import effective
 from management.core.errors import APIError
+from management.datasets.personal_columns import read_with
 from management.workspace import objects
-from management.workspace.data.lifecycle import HANDOFF
+from management.workspace.data.jobs import min_cell_of
 from management.workspace.explore import rules, service
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import study_writes
+from management.workspace.record import CELL, study_writes
 from management.workspace.sandbox import client_and_options
 
 #: The most cells one move runs again, the newest questions first; the others are listed skipped.
@@ -81,13 +81,14 @@ async def advance(
     if newest is None or newest <= item.version:
         raise APIError(409, "EXPLORE_INPUT_CURRENT", "The input is the newest version handed on")
     handoff = await objects.creation(db, workspace.project_id, item.object_id, newest)
-    if handoff is None or handoff.object_kind != HANDOFF:
+    if handoff is None or handoff.object_kind != objects.DATA_HANDOFF:
         raise APIError(409, "EXPLORE_INPUT_CURRENT", "The newer version is not a handoff")
     handed = (handoff.payload or {}).get("data") or {}
     contract = handed.get("research_contract") or {}
     version, table = await service.version_table(db, app_state, workspace, handed)
     table, frame, part = await service.readable(db, app_state, workspace, version, contract, table)
     units = rules.units(contract)
+    min_cell = await min_cell_of(app_state, db, handoff.workspace_id)
 
     old = [
         row
@@ -110,6 +111,8 @@ async def advance(
             status="ok",
             dataset_version_id=str(version.id),
             rows_read=len(frame),
+            # the dialog came of the table read then, the result of this one
+            table_columns=read_with(frame.columns, before.get("table_columns")),
             **part,
             replayed_from={
                 "version": row.version,
@@ -119,7 +122,7 @@ async def advance(
         if before.get("code") and str(before.get("output_variable") or "").isidentifier():
             failed = await service.rerun_into(
                 cell, sandbox, table, str(before.get("question") or ""), len(frame), units,
-                (await effective(db, workspace.project_id, workspace.id)).values["data.min_cell"],
+                min_cell,
             )  # fmt: skip
         else:
             failed = ("error.no_code", {})
@@ -143,14 +146,14 @@ async def advance(
                 await objects.create_object(
                     writes,
                     own,
-                    object_kind=service.CELL,
+                    object_kind=CELL,
                     object_id=row.object_id,
                     data=cell,
                     status="committed",
                     actor_kind="user",
                     actor_user_id=user_id,
-                    based_on=[objects.ref(HANDOFF, item.object_id, newest)],
-                    refs=[objects.ref(service.CELL, row.object_id, row.version)],
+                    based_on=[objects.ref(objects.DATA_HANDOFF, item.object_id, newest)],
+                    refs=[objects.ref(CELL, row.object_id, row.version)],
                 )
             )
             await service.record_look(writes, own.id, user_id, rows[-1])

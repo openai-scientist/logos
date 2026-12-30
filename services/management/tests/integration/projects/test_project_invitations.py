@@ -27,6 +27,16 @@ from tests.helpers.projects import (
 USERS = "/api/v1/users"
 
 
+async def raw_invite(client: AsyncClient, session: dict, project_id: str, email: str, role: str):
+    return await client.post(
+        f"{PROJECTS}/{project_id}/members",
+        json={"email": email, "role": role},
+        headers=mutation_headers(session["csrf_token"]),
+    )
+
+
+
+
 async def expire(harness: Harness, membership_id: str) -> None:
     async with harness.factory() as db:
         await db.execute(
@@ -52,14 +62,6 @@ async def members(client: AsyncClient, project_id: str, **params: object) -> lis
 async def resend(client: AsyncClient, session: dict, project_id: str, membership_id: str):
     return await client.post(
         f"{PROJECTS}/{project_id}/members/{membership_id}/invite",
-        headers=mutation_headers(session["csrf_token"]),
-    )
-
-
-async def raw_invite(client: AsyncClient, session: dict, project_id: str, email: str, role: str):
-    return await client.post(
-        f"{PROJECTS}/{project_id}/members",
-        json={"email": email, "role": role},
         headers=mutation_headers(session["csrf_token"]),
     )
 

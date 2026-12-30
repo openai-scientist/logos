@@ -18,17 +18,35 @@ One document holds four parts:
 - ``researcher``: what the researcher knew of the data and who acts on the result.
 - ``constraints``: the time budget and the level the Project Manager requires.
 
-``assess`` says, field by field, what is missing: a required field stops a design from being made;
-a recommended one is a gap the step that reads it states. Each gap names that step and its method,
-so the stage that owes the field knows why it is asked."""
+``required_gaps`` says what stops a design from being made; what else a plan still lacks is read
+off the plan itself (``parts.received``, its problems and its review)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
+from logos_data.objects import TOO_LATE
+from logos_data.statements import (
+    SETTLED,
+    Moment,
+    Status,
+    before_groups,
+    before_outcome,
+    in_words,
+)
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from logos_design.model import Groups, Intercurrent, QuestionType, RowFilter, SesoiBasis
+from logos_design.model import (
+    Diagram,
+    Exposure,
+    Groups,
+    Intercurrent,
+    PriorEffect,
+    QuestionType,
+    RowFilter,
+    SesoiBasis,
+)
 
 SCHEMA = "logos.design-input/1.0"
 
@@ -39,7 +57,9 @@ class _Doc(BaseModel):
 
 # --- data -----------------------------------------------------------------------------------------
 
-ColumnKind = Literal["numeric", "binary", "categorical", "ordinal", "date", "text", "id"]
+ColumnKind = Literal[
+    "numeric", "binary", "categorical", "ordinal", "date", "text", "id", "unknown"
+]  # fmt: skip
 ColumnRole = Literal[
     "outcome", "exposure", "candidate_predictor", "covariate", "id", "time", "unit_key", "weight",
     "other",
@@ -49,14 +69,26 @@ ColumnRole = Literal[
 Measured = Literal["before_time_zero", "at_time_zero", "after_time_zero", "at_outcome", "unknown"]
 
 
+class Timing(_Doc):
+    """When a column was measured, as it was known when the plan was made
+    (``logos_data.statements``): a copy, so what is said later changes no plan."""
+
+    value: Moment | None
+    status: Status
+    words: str
+    source: str
+
+
 class ColumnSpec(_Doc):
     name: str = Field(min_length=1)
-    meaning: str = Field(min_length=3, description="What the column measures, in plain words")
+    meaning: str = Field(description="What the column measures, in plain words")
     kind: ColumnKind
     unit: str | None = Field(default=None, description="The unit of a number, or its scale")
     levels: list[str] = Field(default=[], description="The levels of a categorical column")
     role: ColumnRole
     measured: Measured
+    #: what is known of its time, with whose words say it; ``measured`` is read off it
+    timing: Timing | None = Field(default=None, exclude_if=lambda value: value is None)
     forbidden_reason: str | None = Field(
         default=None, description="Why the column may not be used (leaks the outcome, law, consent)"
     )
@@ -92,8 +124,10 @@ class DataPart(_Doc):
     clean_version_id: str = Field(min_length=1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     rows: int = Field(ge=1)
-    source: str = Field(min_length=3, description="Where the data come from, and the licence")
-    unit: str = Field(min_length=3, description="What one row is (a student, a visit)")
+    source: str | None = Field(
+        default=None, description="Where the data come from, and the licence"
+    )
+    unit: str | None = Field(default=None, description="What one row is (a student, a visit)")
     unit_keys: list[str] = Field(default=[], description="Columns that identify a unit with rows")
     one_row_per_unit: bool | None = Field(
         default=None, description="Each unit has exactly one row (no repeated units)"
@@ -139,10 +173,15 @@ class ColumnSet(_Doc):
 
 
 class Contrast(_Doc):
-    """What is compared: two groups, models or arms of one factor, components of a pipeline."""
+    """What is compared: two groups, more against less of an amount, models or arms of one factor,
+    components of a pipeline."""
 
-    kind: Literal["groups", "models", "arms", "components", "feature_sets", "none"]
+    kind: Literal["groups", "amount", "models", "arms", "components", "feature_sets", "none"]
     groups: Groups | None = None
+    exposure: Exposure | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="kind amount: the numeric exposure, and the step its answer is given for",
+    )  # fmt: skip
     arms: list[str] = Field(default=[], description="Arms of the standard, such as model:svm")
     sets: list[ColumnSet] = Field(
         default=[], description="Nested sets of columns one model reads, smallest first"
@@ -154,13 +193,6 @@ class Confounder(_Doc):
     name: str = Field(min_length=1, description="A column, or a cause not in the data")
     measured: bool
     reason: str = Field(min_length=3, description="Why it causes both the exposure and outcome")
-
-
-class Diagram(_Doc):
-    """A causal diagram: nodes (measured: a column of the dictionary) and directed edges."""
-
-    nodes: list[dict[str, Any]] = Field(min_length=2)
-    edges: list[list[str]] = []
 
 
 class RivalCheck(_Doc):
@@ -188,14 +220,6 @@ class RivalSpec(_Doc):
     why_not: str | None = Field(default=None, min_length=3)
 
 
-class PriorEffect(_Doc):
-    source: str = Field(min_length=3, description="A DOI or a full citation")
-    metric: str = Field(min_length=1)
-    low: float
-    high: float
-    note: str = ""
-
-
 class SesoiSuggestion(_Doc):
     value: float = Field(gt=0)
     basis: SesoiBasis
@@ -221,7 +245,8 @@ class QuestionAsked(_Doc):
     """What the question stage handed on for this hypothesis, copied by code from its snapshot,
     never by whoever fills in the design fields: the plan is read against it before it is locked
     (``parts.received``). ``claim_kind``: the question's family; ``level``: ``exploratory`` when
-    the hypothesis was stated after looking; ``confirm_on``: the rows its answer is read on;
+    the hypothesis was stated after looking and no unseen row is left for it;
+    ``confirm_on``: the rows its answer is read on;
     ``direction``: which way it predicts (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``,
     ``< size``, ``> -size``); ``answered_when``:
     the question's criterion of done; ``confounders``: the causes of the question's causal sketch
@@ -229,6 +254,8 @@ class QuestionAsked(_Doc):
 
     claim_kind: str | None = None
     level: Literal["confirmatory", "exploratory"] | None = None
+    #: the question can claim no more than this, whatever the data allow
+    ceiling: Literal["explore"] | None = Field(default=None, exclude_if=lambda value: value is None)
     confirm_on: str | None = None
     outcome: str | None = None
     population: str | None = None
@@ -239,6 +266,24 @@ class QuestionAsked(_Doc):
     direction: str | None = None
     #: the size that matters the question stage set, in its own metric
     sesoi: float | None = None
+    #: its unit, and who or what gave it, in the question stage's words
+    sesoi_unit: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    sesoi_source: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: set when the researcher gave it themselves; without it nothing says whose it was
+    sesoi_given_by: Literal["researcher"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    #: set when it is a difference in the unit the outcome's column holds, whatever words name it
+    sesoi_as_recorded: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    #: the columns whose groups or amount the question compares
+    compared: list[str] = Field(default=[], exclude_if=lambda value: not value)
+    #: of an input made before ``ColumnSpec.timing``: the columns said to be known too late
+    known_after: list[str] = Field(default=[], exclude_if=lambda value: not value)
+    #: for an effect question whose data source says the exposure was assigned at random: each
+    #: exposure column with the source's own words (``parts.claim_of``)
+    assigned: dict[str, str] = Field(default={}, exclude_if=lambda value: not value)
 
 
 class HypothesisSpec(_Doc):
@@ -340,181 +385,48 @@ class DesignInput(_Doc):
 
 class InputGap(_Doc):
     field: str
-    level: Literal["required", "recommended"]
-    step: str
-    method: str
     message: str
 
 
 COMPARATIVE = ("compare_groups", "compare_methods", "ablation", "predict", "forecast")
 
 
-def assess(doc: DesignInput, hid: str) -> list[InputGap]:
-    """What the document lacks for hypothesis ``hid``. Shape and types are the model's to check;
-    this reads what the steps need beyond them."""
-    gaps: list[InputGap] = []
-
-    def gap(field: str, level: str, step: str, method: str, message: str) -> None:
-        gaps.append(InputGap(field=field, level=level, step=step, method=method, message=message))  # type: ignore[arg-type]
-
+def required_gaps(doc: DesignInput, hid: str) -> list[InputGap]:
+    """What the document lacks for hypothesis ``hid`` that no design can be made without. Shape
+    and types are the model's to check."""
     h = doc.hypothesis(hid)
     if h is None:
-        gap(
-            "hypotheses",
-            "required",
-            "estimand",
-            "ICH E9 Revision 1",
-            f"No hypothesis {hid!r} in the input.",
-        )
-        return gaps
-    d = doc.data
-    names = {c.name for c in d.dictionary}
+        return [InputGap(field="hypotheses", message=f"No hypothesis {hid!r} in the input.")]
+    gaps: list[InputGap] = []
+
+    def gap(field: str, message: str) -> None:
+        gaps.append(InputGap(field=field, message=message))
+
+    names = {c.name for c in doc.data.dictionary}
     if h.question_type not in ("cluster", "explore"):
         if h.outcome is None:
-            gap(
-                "hypotheses.outcome",
-                "required",
-                "estimand",
-                "ICH E9 Revision 1",
-                "Name the outcome column.",
-            )
+            gap("hypotheses.outcome", "Name the outcome column.")
         elif h.outcome.column not in names:
-            gap(
-                "hypotheses.outcome", "required", "estimand", "ICH E9 Revision 1",
-                f"The outcome {h.outcome.column!r} is not in the data dictionary.",
-            )  # fmt: skip
+            gap("hypotheses.outcome",
+                f"The outcome {h.outcome.column!r} is not in the data dictionary.")  # fmt: skip
     if h.question_type in COMPARATIVE and h.contrast.kind == "none":
-        gap(
-            "hypotheses.contrast", "required", "estimand", "ICH E9 Revision 1",
-            "A comparison needs what is compared: groups, models, arms or components.",
-        )  # fmt: skip
-    if h.question_type == "compare_groups" and h.contrast.groups is None:
-        gap(
-            "hypotheses.contrast.groups", "required", "estimand", "ICH E9 Revision 1",
-            "A comparison of groups needs the two sides as row filters.",
-        )  # fmt: skip
+        gap("hypotheses.contrast",
+            "A comparison needs what is compared: groups, models, arms or components.")  # fmt: skip
     if h.question_type == "compare_groups":
-        sides = (
-            {f.column for f in (h.contrast.groups.a + h.contrast.groups.b)}
-            if h.contrast.groups
-            else set()
-        )
+        groups, exposure = h.contrast.groups, h.contrast.exposure
+        if not (groups or exposure):
+            gap("hypotheses.contrast.groups",
+                "A comparison of groups needs the two sides as row filters; a relation with an "
+                "amount needs contrast.kind amount and contrast.exposure with its column.")
+        sides = {f.column for f in groups.a + groups.b} if groups else set()
+        sides |= {exposure.column} if exposure and not groups else set()
         for name in sorted(sides - names):
-            gap(
-                "hypotheses.contrast.groups", "required", "estimand", "ICH E9 Revision 1",
-                f"The side column {name!r} is not in the data dictionary.",
-            )  # fmt: skip
-    if (
-        h.outcome is not None
-        and not h.outcome.horizon
-        and h.question_type not in ("cluster", "explore")
-    ):
-        gap(
-            "hypotheses.outcome.horizon", "recommended", "estimand", "ICH E9 Revision 1",
-            "Say when the outcome is read (by the end of the campaign, within a year): the "
-            "outcome of an estimand has a time.",
-        )  # fmt: skip
-    if not d.unit_keys and d.one_row_per_unit is None:
-        gap(
-            "data.unit_keys", "recommended", "rows", "Gamble et al. 2017 (analysis population)",
-            "Say whether one unit can have more than one row (unit_keys names the column) or "
-            "not (one_row_per_unit): rows of one unit are not independent, and the folds must "
-            "keep a unit whole.",
-        )  # fmt: skip
-    unknown = [
-        c.name for c in d.dictionary if c.measured == "unknown" and c.role not in ("id", "other")
-    ]
-    if unknown:
-        gap(
-            "data.dictionary.measured", "recommended", "variables",
-            "Kapoor & Narayanan 2023 (leakage)",
-            f"When these columns are known is not stated; they are left out until it is: "
-            f"{', '.join(unknown[:12])}{'…' if len(unknown) > 12 else ''}.",
-        )  # fmt: skip
-    if d.time_zero is None:
-        gap(
-            "data.time_zero", "recommended", "rows",
-            "Target trial emulation (Hernán & Robins 2016)",
-            "Say when a unit enters the study, or when the prediction is made: columns are placed "
-            "before or after it.",
-        )  # fmt: skip
-    if h.claim == "associational":
-        if not h.confounders:
-            gap(
-                "hypotheses.confounders", "recommended", "variables", "Tennant et al. 2021 (DAGs)",
-                "Name the common causes of the exposure and the outcome, measured or not.",
-            )  # fmt: skip
-        if h.diagram is None:
-            gap(
-                "hypotheses.diagram", "recommended", "variables", "Tennant et al. 2021 (DAGs)",
-                "Draw the causal diagram: the adjustment set is checked against it.",
-            )  # fmt: skip
-    if h.question_type in COMPARATIVE:
-        if not h.prior_evidence:
-            gap(
-                "hypotheses.prior_evidence", "recommended", "rule",
-                "Lakens, Scheel & Isager 2018 (SESOI)",
-                "Give the published effects for this comparison, with their source: the smallest "
-                "difference that matters is justified against them.",
-            )  # fmt: skip
-        if h.sesoi_suggestion is None:
-            gap(
-                "hypotheses.sesoi_suggestion", "recommended", "rule",
-                "Lakens, Scheel & Isager 2018 (SESOI)",
-                "Suggest a smallest difference that matters, with its basis and source.",
-            )  # fmt: skip
-    for r in h.rivals:
-        column = r.check.column or (r.check.filter.column if r.check.filter else None)
-        spec = d.column(column) if column else None
-        if (
-            r.check.kind in ("adjust_for", "restrict")
-            and spec is not None
-            and (
-                spec.measured in ("after_time_zero", "at_outcome", "unknown")
-                or spec.forbidden_reason
-            )
-        ):
-            gap(
-                "hypotheses.rivals.check", "recommended", "robustness",
-                "Tennant et al. 2021 (DAGs)",
-                f"The check of the rival '{r.statement[:60]}' reads {column}, known after time "
-                "zero or not placed in time: conditioning on it cannot tell the rival apart. Use a "
-                "column known before time zero.",
-            )  # fmt: skip
-    if not h.rivals:
-        gap(
-            "hypotheses.rivals", "recommended", "robustness", "Rival hypotheses; multiverse",
-            "Name the rival explanations, and how each could be told apart.",
-        )  # fmt: skip
-    if h.origin.kind == "exploration" and not h.origin.looks:
-        gap(
-            "hypotheses.origin.looks", "recommended", "rows",
-            "Van den Akker et al. 2021 (secondary data)",
-            "Name the looks the hypothesis came from: it cannot be confirmed on those rows.",
-        )  # fmt: skip
-    if h.origin.kind == "exploration" and d.sealed is None:
-        gap(
-            "data.sealed", "recommended", "rows", "Van den Akker et al. 2021 (secondary data)",
-            "A hypothesis found in these data can be confirmed only on rows nobody looked at: "
-            "without a sealed part it stays exploratory.",
-        )  # fmt: skip
-    if doc.researcher.intended_use is None:
-        gap(
-            "researcher.intended_use", "recommended", "rule",
-            "Lakens, Scheel & Isager 2018 (SESOI)",
-            "Say who acts on the result: what difference changes their decision.",
-        )  # fmt: skip
+            gap("hypotheses.contrast.groups",
+                f"The side column {name!r} is not in the data dictionary.")  # fmt: skip
     return gaps
 
 
-def required_gaps(doc: DesignInput, hid: str) -> list[InputGap]:
-    return [g for g in assess(doc, hid) if g.level == "required"]
-
-
 # --- from the input to what a design reads ------------------------------------------------------
-
-_LATE = ("after_time_zero", "at_outcome")
-
 
 def family_key(doc: DesignInput) -> str:
     """The key of the hypotheses one document hands on together: the same document, the same key
@@ -542,6 +454,18 @@ def family_of(doc: DesignInput) -> Any:
     )
 
 
+def in_unit_of(question: Any, doc: dict[str, Any]) -> Any:
+    """``question`` with its outcome in the unit the input ``doc`` gives its column now."""
+    outcome = (question.hypothesis or {}).get("outcome") or {}
+    unit = next((c.get("unit") for c in doc["data"]["dictionary"]
+                 if c["name"] == outcome.get("column")), None)  # fmt: skip
+    if not unit or unit == outcome.get("unit"):
+        return question
+    return question.model_copy(
+        update={"hypothesis": {**question.hypothesis, "outcome": {**outcome, "unit": unit}}}
+    )
+
+
 def question_of(doc: DesignInput, hid: str, object_id: str | None = None, version: int = 1) -> Any:
     """The question a design made from the input serves: the hypothesis, labelled as an input
     the platform did not check against the question stage (``object_id``: the input pinned)."""
@@ -549,6 +473,10 @@ def question_of(doc: DesignInput, hid: str, object_id: str | None = None, versio
 
     h = doc.hypothesis(hid)
     assert h is not None
+    hypothesis = h.model_dump(mode="json")
+    spec = doc.data.column(h.outcome.column) if h.outcome else None
+    if spec is not None and spec.unit:  # what a size is read in, for a difference of averages
+        hypothesis["outcome"]["unit"] = spec.unit
     return QuestionFacts(
         family=family_of(doc),
         object_id=object_id or f"input:{h.id}",
@@ -561,37 +489,87 @@ def question_of(doc: DesignInput, hid: str, object_id: str | None = None, versio
         max_claim=h.claim,
         why_matters=doc.researcher.intended_use,
         rivals=[r.statement for r in h.rivals],
-        hypothesis=h.model_dump(mode="json"),
-        input_gaps=[
-            g.model_dump(mode="json") for g in assess(doc, hid) if g.level == "recommended"
-        ],
+        hypothesis=hypothesis,
     )
 
 
+def _time(spec: ColumnSpec) -> tuple[bool, bool]:
+    """Whether a column is known too late, and whether its time is settled. A time somebody said
+    or a source shows settles it; one an assistant took for granted leaves it open."""
+    if spec.timing is None:  # typed in, or of an older input
+        return spec.measured in TOO_LATE, spec.measured != "unknown"
+    before = before_outcome(spec.timing.value)
+    settled = spec.timing.status in SETTLED and before is not None
+    return settled and not before, settled
+
+
 def tightened(data: Any, doc: DesignInput) -> Any:
-    """The data facts with what the input's dictionary adds: a column known after time zero is
-    measured after the outcome, a column with a reason not to use it is forbidden, a column whose
-    time is unknown has an open timing question. The input only tightens: it never frees a column
-    the data stage held back."""
+    """The data facts with what the input's dictionary adds: a column known too late is measured
+    after the outcome, a column with a reason not to use it is forbidden, a column whose time is
+    not settled has an open timing question. A time the dictionary settles closes the question
+    the data stage left open, in its limitation too; a column the data stage held back is never
+    freed."""
     columns = []
     outcome = data.outcome
+    late = {c for h in doc.hypotheses if h.asked for c in h.asked.known_after}
     for c in data.columns:
+        if c.name in late and c.name != outcome:
+            c = c.model_copy(update={"measured_after_outcome": True})
         spec = doc.data.column(c.name)
         if spec is None or c.name == outcome:
             columns.append(c)
             continue
+        too_late, settled = _time(spec)
         columns.append(
             c.model_copy(
                 update={
                     "measured_after_outcome": c.measured_after_outcome
-                    or (spec.measured in _LATE and spec.role != "outcome"),
+                    or (too_late and spec.role != "outcome"),
                     "forbidden": c.forbidden or spec.forbidden_reason is not None,
-                    "timing_open": c.timing_open
-                    or (spec.measured == "unknown" and spec.role not in ("id", "other")),
+                    "timing_open": not settled
+                    and (c.timing_open or spec.role not in ("id", "other")),
                 }
             )
         )
-    return data.model_copy(update={"columns": columns})
+    limits = []
+    for x in data.limitations:
+        if x.kind == "timing_open":
+            left = [c for c in x.columns if not ((s := doc.data.column(c)) and _time(s)[1])]
+            if not left:
+                continue
+            said = f"{x.text.partition(': ')[0]}: {', '.join(left)}"
+            x = x if left == x.columns else x.model_copy(update={"columns": left, "text": said})
+        limits.append(x)
+    return data.model_copy(update={"columns": columns, "limitations": limits})
+
+
+def _answer_of(spec: ColumnSpec) -> Any:
+    """What is known of a covariate's time, and no more: one there before the groups were set is
+    not changed by them; of any other nobody said whether it is."""
+    from logos_design.model import VariableAnswer
+
+    if spec.timing is None:
+        before = "yes" if spec.measured == "before_time_zero" else "unknown"
+        before = "no" if spec.measured in TOO_LATE else before
+    else:
+        before = before_groups(spec.timing.value) if _time(spec)[1] else "unknown"
+    return VariableAnswer(
+        column=spec.name, before=before,
+        changed_by_exposure="no" if before == "yes" else "unknown",
+    )  # fmt: skip
+
+
+def against_the_word(d: Any, when: Mapping[str, Any]) -> list[str]:
+    """The columns the plan answers for otherwise than a person or a source did, with their words.
+    ``when``: what stands in the project now on when each column was measured."""
+    out = []
+    for a in d.variables:
+        made = when.get(a.column)
+        told = before_groups(made.value) if made and made.status in SETTLED else "unknown"
+        if told not in ("unknown", a.before):
+            out.append(f"{a.column}: {in_words(made)} (“{made.words}”); the plan says "
+                       f"before = {a.before}")  # fmt: skip
+    return out
 
 
 def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list[dict[str, Any]]]:
@@ -604,13 +582,14 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
     h = doc.hypothesis(hid)
     assert h is not None
     sealed = doc.data.sealed is not None and doc.data.sealed.rows > 0 and not doc.data.sealed.opened
+    sealed = sealed or (h.asked is not None and h.asked.confirm_on == "unseen rows")
     level = doc.constraints.level_required or (
         "confirmation" if h.origin.kind != "exploration" or sealed else "exploration"
     )
     variables = [
-        VariableAnswer(column=c.name, before="yes", changed_by_exposure="no")
+        _answer_of(spec)
         for c in h.confounders
-        if c.measured and doc.data.column(c.name) is not None
+        if c.measured and (spec := doc.data.column(c.name)) is not None
     ]
     variables += [
         VariableAnswer(column=m, before="no", changed_by_exposure="yes")
@@ -623,11 +602,18 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
         if doc.data.column(m) is not None
     ]
     metric = h.summary_measure if h.summary_measure in offered else None
+    groups, rows = h.contrast.groups, h.population.eligibility
+    if groups is not None:  # what defines the population selects the rows of both sides
+        groups = groups.model_copy(update={
+            side: [*held, *(f for f in rows if f.key() not in {x.key() for x in held})]
+            for side, held in (("a", groups.a), ("b", groups.b))
+        })  # fmt: skip
     decisions = Decisions(
         level=level,
         outcome=h.outcome.column if h.outcome else None,
         primary_metric=metric,
-        groups=h.contrast.groups,
+        groups=groups,
+        exposure=None if h.contrast.groups else h.contrast.exposure,
         arms=list(h.contrast.arms),
         feature_sets=[FeatureSet(**c.model_dump()) for c in h.contrast.sets]
         if h.contrast.kind == "feature_sets"

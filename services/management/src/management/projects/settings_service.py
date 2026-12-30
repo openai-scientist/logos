@@ -54,6 +54,18 @@ async def _row(db: AsyncSession, project_id: UUID) -> ConfigVersion | None:
     return await store.head(db, "project", str(project_id))
 
 
+async def _row_at(db: AsyncSession, project_id: UUID, version: int) -> ConfigVersion | None:
+    """The row the caller read as ``version``: refused when somebody saved another since."""
+    row = await _row(db, project_id)
+    if version != (row.version if row else 0):
+        raise APIError(
+            409,
+            "SETTINGS_VERSION_CONFLICT",
+            "Someone else saved these settings. Reload the page to see their changes.",
+        )
+    return row
+
+
 def _snapshot(row: ConfigVersion | None) -> ProjectSettingsData:
     stored = row.values if row else {}
     return ProjectSettingsData(
@@ -103,14 +115,7 @@ async def patch_section(
                 "Allow CSV, Excel, SPSS or Stata.",
             )
 
-    row = await _row(db, project_id)
-    current_version = row.version if row else 0
-    if version != current_version:
-        raise APIError(
-            409,
-            "SETTINGS_VERSION_CONFLICT",
-            "Someone else saved these settings. Reload the page to see their changes.",
-        )
+    row = await _row_at(db, project_id, version)
 
     stored = row.values if row else {}
     before = _section_values(stored, section)
@@ -135,7 +140,7 @@ async def patch_section(
         "project",
         str(project_id),
         {**stored, section: after},
-        parent_version=current_version,
+        parent_version=version,
         user_id=actor_user_id,
     )
     record_audit(
@@ -241,14 +246,7 @@ async def rollback(
 ) -> ProjectSettingsData:
     """Publish the values of an earlier version as the next version; nothing is rewritten, so
     every version stays readable. The caller holds the project lock (`_manage_project`)."""
-    row = await _row(db, project_id)
-    current_version = row.version if row else 0
-    if version != current_version:
-        raise APIError(
-            409,
-            "SETTINGS_VERSION_CONFLICT",
-            "Someone else saved these settings. Reload the page to see their changes.",
-        )
+    row = await _row_at(db, project_id, version)
     stored = row.values if row else {}
     target = await _version_values(db, project_id, to_version)
     # the catalogue's settings have their own rollback: this one is of the sections
@@ -263,7 +261,7 @@ async def rollback(
         "project",
         str(project_id),
         target,
-        parent_version=current_version,
+        parent_version=version,
         user_id=actor_user_id,
     )
     record_audit(
@@ -274,7 +272,7 @@ async def rollback(
         resource_id=project_id,
         project_id=project_id,
         request_id=request_id,
-        details={"from_version": current_version, "to_values_of": to_version, "changes": changes},
+        details={"from_version": version, "to_values_of": to_version, "changes": changes},
     )
     await _push_policy(db, project_id, stored, row, actor_user_id)
     await db.flush()

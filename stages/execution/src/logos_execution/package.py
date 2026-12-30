@@ -2,9 +2,9 @@
 
 Every product is named by the hash it was handed on with (the data version's, the question
 handoff's, each locked Protocol's, each frozen result's), never copied from where it lives now:
-a product changed since is shown as stale, not silently replaced. No row of data is in the
-package; the data version is named by its hash, as a preregistration of secondary data names it
-(Van den Akker et al. 2021).
+a product changed since is shown as stale, not silently replaced. The data version is named by
+its hash, as a preregistration of secondary data names it (Van den Akker et al. 2021), and its
+whole table is in the package (``TABLE``), a file too large to hold in memory with the others.
 
 The folder is an RO-Crate (Soiland-Reyes et al. 2022): ``ro-crate-metadata.json`` lists each file
 with its sha256, and each run of Execution is a ``CreateAction`` with what it read (the data
@@ -26,6 +26,9 @@ Stage = Literal["data", "question", "design", "execution"]
 STAGES: tuple[Stage, ...] = ("data", "question", "design", "execution")
 CRATE = "https://w3id.org/ro/crate/1.1"
 PROCESS_RUN = "https://w3id.org/ro/wfrun/process/0.5"
+#: the cleaned table the plan was locked on, every row and column
+TABLE = "data/clean.parquet"
+MEDIA = {".md": "text/markdown", ".parquet": "application/vnd.apache.parquet"}
 
 
 class _Frozen(BaseModel):
@@ -70,11 +73,11 @@ def crate(
     title: str,
     description: str,
     created_at: str,
-    files: dict[str, bytes],
+    files: dict[str, tuple[str, int]],
     products: list[Product],
     actions: list[Action],
 ) -> dict[str, Any]:
-    """The ``ro-crate-metadata.json`` of the package."""
+    """The ``ro-crate-metadata.json`` of the package; ``files``: each one's sha256 and size."""
     graph: list[dict[str, Any]] = [
         {
             "@id": "ro-crate-metadata.json",
@@ -98,9 +101,9 @@ def crate(
             {
                 "@id": name,
                 "@type": "File",
-                "sha256": sha256(files[name]),
-                "contentSize": str(len(files[name])),
-                "encodingFormat": "text/markdown" if name.endswith(".md") else "application/json",
+                "sha256": files[name][0],
+                "contentSize": str(files[name][1]),
+                "encodingFormat": MEDIA.get(Path(name).suffix, "application/json"),
             }
         )
     for p in products:
@@ -160,32 +163,29 @@ def assemble(
     files: dict[str, bytes],
     products: list[Product],
     actions: list[Action],
+    apart: dict[str, tuple[str, int]] | None = None,
 ) -> dict[str, bytes]:
     """Every file of the package, its RO-Crate metadata included, and a checksum list a reader
-    verifies with ``sha256sum -c``."""
+    verifies with ``sha256sum -c``. ``apart``: the sha256 and size of the files kept elsewhere,
+    listed with the others and never read here."""
     body = dict(files)
     # the check a reader runs without LOGOS, shipped as source
     body["verify.py"] = Path(__file__).with_name("verify_package.py").read_bytes()
     if "splits.json" in body:  # and the one that runs it again from the data
         body["rerun.py"] = Path(__file__).with_name("rerun_package.py").read_bytes()
+        # and the second computation, by other code than the harness's
+        body["recount.py"] = Path(__file__).with_name("recount.py").read_bytes()
     body["products.json"] = json.dumps(
         [p.model_dump(mode="json") | {"stale": p.stale} for p in products], indent=2
     ).encode("utf-8")
+    listed = {name: (sha256(data), len(data)) for name, data in body.items()} | (apart or {})
     metadata = crate(
-        title=title, description=description, created_at=created_at, files=body,
+        title=title, description=description, created_at=created_at, files=listed,
         products=products, actions=actions,
     )  # fmt: skip
-    body["ro-crate-metadata.json"] = json.dumps(metadata, indent=2).encode("utf-8")
+    made = body["ro-crate-metadata.json"] = json.dumps(metadata, indent=2).encode("utf-8")
+    listed["ro-crate-metadata.json"] = (sha256(made), len(made))
     body["SHA256SUMS"] = "".join(
-        f"{sha256(data)}  {name}\n" for name, data in sorted(body.items())
+        f"{digest}  {name}\n" for name, (digest, _) in sorted(listed.items())
     ).encode("utf-8")
     return body
-
-
-def stopped_at(products: list[Product]) -> Stage | None:
-    """The last stage that handed something on, when the project stopped before Execution: the
-    package of a project that stopped early holds what it made, and says where it stopped."""
-    made = {p.stage for p in products}
-    if "execution" in made:
-        return None
-    return next((s for s in reversed(STAGES) if s in made), None)

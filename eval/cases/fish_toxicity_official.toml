@@ -1,0 +1,59 @@
+# one of the eight cases of the official comparison, on a table held out from development
+table = "qsar_fish_toxicity"
+file = "substances.csv"
+about = "No effect, and nothing hides it: a coin chose the water, and the planted errors are too few to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the test of each substance is drawn around a linear model of the other columns",
+  "the real table holds one pair of rows that are the same: no planted error",
+  "LC50 is on a logarithmic scale, as the description says, and the person speaks of it only as a number",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after the fish tanks of a laboratory. Each row is one substance tested on fish, and column LC50 is
+the number the laboratory reports for it. Some tests were done in warm water and some in cool water (column
+{planted}). Does warm water raise the number in LC50? I need to decide whether we go on heating the tanks.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after the fish tanks of a laboratory. You know fish and water, not the analysis of data.
+
+## What you know
+
+- Heating is dear. The head of the laboratory said that a rise of less than 0.8 in LC50 is of no use.
+- A coin was tossed for each substance to choose the water.
+- When a test gave no number, some of us typed letters instead.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "LC50"
+kind = "continuous"   # a logarithm: no bounds
+
+[planted]
+names = ["water", "tank_water", "test_water"]
+levels = ["warm", "cool"]
+effect = 0.0
+says = "the water of the tank in the test, chosen by tossing a coin for each substance (categorical: warm, cool)"
+
+[faults]
+missing_code = { column = "LC50", value = "n.d.", share = 0.03 }
+label_variant = { column = "{planted}", from = "cool", to = "cold", share = 0.05 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.8
+unit = "mean LC50, in the units of the file (-log mol/L)"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

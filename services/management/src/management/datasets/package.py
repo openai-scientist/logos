@@ -1,17 +1,13 @@
-"""Validation, single-pass inspection, and combine summaries for dataset packages."""
+"""Validation, inspection, and combine summaries for dataset packages."""
 
 import asyncio
-import csv
 import hashlib
 import io
 import json
-import math
 import re
 import tempfile
 import zipfile
-from collections import Counter
 from dataclasses import dataclass
-from itertools import chain
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +17,7 @@ import pandas as pd
 from fastapi import UploadFile
 from fastapi.concurrency import run_in_threadpool
 from logos_dataset.combine import SOURCE_COLUMN, CombineRefused, Part, _keys, _numeric_key, _stack
-from logos_dataset.layers import _column_format, _typed_column, read_file
+from logos_dataset.layers import read_file
 from pandas.api import types as pandas_types
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,14 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.connections.connectors.base import ConnectorError
 from management.connections.connectors.google_drive import open_workbook
 from management.core.errors import APIError
-from management.datasets import relations as package_relations
 from management.datasets.csv_inspection import (
-    _END_OF_FILE,
     CsvSummary,
     InvalidCsv,
-    _records,
     check_header,
-    refuse_other_file,
 )
 from management.datasets.dataset_ingest import (
     StoredCsv,
@@ -44,7 +36,6 @@ from management.datasets.dataset_ingest import (
     _add_version,
     _commit,
     _copy_name,
-    _discard,
     _locked_writable_project,
     dataset_by_name,
     ensure_file_type_allowed,
@@ -52,9 +43,6 @@ from management.datasets.dataset_ingest import (
 from management.datasets.models import DatasetVersion, DatasetVersionResource
 from management.datasets.preview import _cell
 from management.datasets.relations import (
-    TYPE_SAMPLE_ROWS,
-    BoundedKeySet,
-    KeyIndexPool,
     suggest_files,
 )
 from management.datasets.table_inspection import (
@@ -68,12 +56,8 @@ from management.datasets.table_inspection import (
     inspect_by_extension,
     text_delimiter,
 )
-from management.infra.file_store import StoredFile
+from management.infra.file_store import StoredFile, discard
 from management.projects.project_status import refresh_project_status
-
-_INTEGER_RE = re.compile(r"-?(0|[1-9]\d*)")
-_INT64_DIGITS = 18
-_EXACT_FLOAT_INT_DIGITS = 15
 
 
 async def package_resources(db: AsyncSession, version_id):
@@ -173,7 +157,6 @@ def _read_key_columns(
     content: bytes,
     resource,
     wanted: list[str],
-    delimiter: str | None = None,
 ) -> dict[str, pd.Series]:
     """Read only the columns needed for lookup join evaluation."""
     if not wanted:
@@ -181,7 +164,7 @@ def _read_key_columns(
     wanted_set = set(wanted)
     fmt = (resource.format or "").lower()
     if fmt in ("csv", "tsv"):
-        sep = delimiter or text_delimiter(io.BytesIO(content), f".{fmt}")
+        sep = text_delimiter(io.BytesIO(content), f".{fmt}")
         frame = pd.read_csv(
             io.BytesIO(content),
             encoding="utf-8-sig",
@@ -203,7 +186,6 @@ def _read_key_columns(
 def combine_report_from_bytes(
     resources,
     contents_by_name: dict[str, bytes],
-    delimiters: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Compute the exact combine summary or refusal without materializing unused columns."""
     primary = next(resource for resource in resources if resource.role == "primary")
@@ -222,7 +204,6 @@ def combine_report_from_bytes(
             "columns": primary_cols,
         }
 
-    delims = delimiters or {}
     needed_keys = {resource.key for resource in lookups if resource.key}
     part_reports: dict[str, dict[str, Any]] = {}
 
@@ -270,7 +251,6 @@ def combine_report_from_bytes(
                 contents_by_name[primary.name],
                 primary,
                 primary_needed,
-                delims.get(primary.name),
             )
 
         for idx, lookup_res in enumerate(lookups):
@@ -296,7 +276,6 @@ def combine_report_from_bytes(
                 contents_by_name[lookup_res.name],
                 lookup_res,
                 part_needed,
-                delims.get(lookup_res.name),
             )
             numeric = _numeric_key(current_cols[key], part_cols[key])
             theirs = _keys(part_cols[key], numeric)
@@ -380,9 +359,6 @@ class PackageFile:
     content: bytes
     summary: CsvSummary | None
     declaration: dict[str, Any]
-    inferred_schema: dict[str, Any] | None = None
-    sample_frame: pd.DataFrame | None = None
-    delimiter: str | None = None
 
 
 def _slug(path: str) -> str:
@@ -429,8 +405,6 @@ def _schema(declaration: dict, summary: CsvSummary | None) -> dict | None:
 
 
 def _inferred_schema(item: PackageFile) -> dict:
-    if item.inferred_schema is not None:
-        return item.inferred_schema
     with tempfile.TemporaryDirectory(prefix="logos-package-schema-") as directory:
         path = Path(directory) / f"table{extension_of(item.path)}"
         path.write_bytes(item.content)
@@ -453,192 +427,9 @@ def _inferred_schema(item: PackageFile) -> dict:
     return {"fields": fields}
 
 
-def _scan_csv_header(content: bytes, extension: str) -> tuple[str, list[str]]:
-    refuse_other_file(content[:8192])
-    handle = io.BytesIO(content)
-    delimiter = text_delimiter(handle, extension)
-    handle.seek(0)
-    text = io.TextIOWrapper(handle, encoding="utf-8-sig", newline="")
-    try:
-        first = next(_records(text, delimiter), None)
-        if first is None:
-            raise InvalidCsv("The file is empty")
-        return delimiter, check_header(first[1])
-    except UnicodeDecodeError as exc:
-        raise InvalidCsv("The file must be UTF-8 encoded text") from exc
-    except csv.Error as exc:
-        raise InvalidCsv(f"The file is not valid CSV: {exc}") from exc
-    finally:
-        text.detach()
-
-
-def _scan_csv_single_pass(
-    content: bytes,
-    delimiter: str,
-    columns: list[str],
-    shared_cols: set[str],
-    sample_limit: int,
-    pool: KeyIndexPool,
-    resource_name: str,
-    key_indexes: dict[tuple[str, str], BoundedKeySet],
-) -> tuple[CsvSummary, dict[str, Any], pd.DataFrame]:
-    """Validate a CSV and gather row count, column types, sample, and key sets in one pass."""
-    ncols = len(columns)
-    has_nonempty = [False] * ncols
-    can_int = [True] * ncols
-    can_float = [True] * ncols
-    can_float_plain = [True] * ncols
-    active_type_cols = list(range(ncols))
-
-    sample_limits = [
-        sample_limit if columns[j] in shared_cols else min(sample_limit, TYPE_SAMPLE_ROWS)
-        for j in range(ncols)
-    ]
-    sample_cells: list[list[str]] = [[] for _ in range(ncols)]
-    col_indexes: list[BoundedKeySet | None] = [
-        BoundedKeySet(pool) if columns[j] in shared_cols else None for j in range(ncols)
-    ]
-    shared_indices = [j for j in range(ncols) if col_indexes[j] is not None]
-
-    handle = io.BytesIO(content)
-    text = io.TextIOWrapper(handle, encoding="utf-8-sig", newline="")
-    rows = 0
-    _float = float
-    _isfinite = math.isfinite
-    _repr = repr
-    _int_match = _INTEGER_RE.fullmatch
-    _eof = _END_OF_FILE
-    _eof_row = [_END_OF_FILE]
-    try:
-        reader = csv.reader(chain(text, _eof_row), delimiter=delimiter)
-        header_row = next(reader, None)
-        if header_row is None or header_row == _eof_row:
-            raise InvalidCsv("The file is empty")
-        if header_row and header_row[-1].endswith(_eof):
-            raise InvalidCsv(
-                "Line 1 opens a quote that is never closed, so the lines after it would "
-                "be read as one cell. Close or remove the quote on that line, then upload the "
-                "file again"
-            )
-        start = reader.line_num + 1
-        for row in reader:
-            if row == _eof_row:
-                break
-            if row and row[-1].endswith(_eof):
-                raise InvalidCsv(
-                    f"Line {start} opens a quote that is never closed, so the lines after it would "
-                    "be read as one cell. Close or remove the quote on that line, then upload the "
-                    "file again"
-                )
-            if not row:
-                start = reader.line_num + 1
-                continue
-            if len(row) != ncols:
-                raise InvalidCsv(
-                    f"Line {start} has {len(row)} values but the header has {ncols} columns"
-                )
-            if rows < sample_limit:
-                for j in range(ncols):
-                    if rows < sample_limits[j]:
-                        sample_cells[j].append(row[j])
-            if shared_indices:
-                for j in shared_indices:
-                    cell = row[j]
-                    if cell:
-                        col_indexes[j].add(cell)
-            if active_type_cols:
-                dropped = False
-                for j in active_type_cols:
-                    cell = row[j]
-                    if not cell:
-                        continue
-                    has_nonempty[j] = True
-                    if can_int[j]:
-                        digits = len(cell) - (cell[0] == "-")
-                        if (
-                            cell != "-0"
-                            and digits <= _INT64_DIGITS
-                            and _int_match(cell) is not None
-                        ):
-                            can_float[j] = False
-                            if can_float_plain[j] and digits > _EXACT_FLOAT_INT_DIGITS:
-                                n = _float(cell)
-                                if not (n.is_integer() and str(int(n)) == cell):
-                                    can_float_plain[j] = False
-                            continue
-                        can_int[j] = False
-                    if can_float[j] or can_float_plain[j]:
-                        try:
-                            n = _float(cell)
-                        except ValueError:
-                            can_float[j] = False
-                            can_float_plain[j] = False
-                        else:
-                            if not _isfinite(n):
-                                can_float[j] = False
-                                can_float_plain[j] = False
-                            else:
-                                r = _repr(n)
-                                if r == cell:
-                                    if (
-                                        can_float_plain[j]
-                                        and (r.endswith(".0") or "e" in r or "E" in r)
-                                        and n.is_integer()
-                                    ):
-                                        can_float_plain[j] = False
-                                else:
-                                    can_float[j] = False
-                                    if can_float_plain[j] and not (
-                                        n.is_integer() and str(int(n)) == cell
-                                    ):
-                                        can_float_plain[j] = False
-                    if not (can_int[j] or can_float[j] or can_float_plain[j]):
-                        dropped = True
-                if dropped:
-                    active_type_cols = [
-                        j
-                        for j in active_type_cols
-                        if can_int[j] or can_float[j] or can_float_plain[j]
-                    ]
-            rows += 1
-            start = reader.line_num + 1
-        if rows == 0:
-            raise InvalidCsv("The file has a header row but no data rows")
-    except UnicodeDecodeError as exc:
-        raise InvalidCsv("The file must be UTF-8 encoded text") from exc
-    except csv.Error as exc:
-        raise InvalidCsv(f"The file is not valid CSV: {exc}") from exc
-    finally:
-        text.detach()
-
-    for j in shared_indices:
-        key_indexes[(resource_name, columns[j])] = col_indexes[j]
-
-    fields = []
-    for j, name in enumerate(columns):
-        if not has_nonempty[j]:
-            kind = "string"
-        elif can_int[j]:
-            kind = "integer"
-        elif can_float[j] or can_float_plain[j]:
-            kind = "number"
-        else:
-            kind = "string"
-        fields.append({"name": name, "type": kind})
-
-    length = min(rows, sample_limit)
-    sample_frame = pd.DataFrame(
-        {
-            columns[j]: _typed_column(sample_cells[j], _column_format(sample_cells[j])).reindex(
-                range(length)
-            )
-            for j in range(ncols)
-        }
-    )
-    return CsvSummary(row_count=rows, column_names=columns), {"fields": fields}, sample_frame
-
-
 def _workbook_summary(content: bytes) -> CsvSummary:
+    """The shape of a workbook's first sheet, with which sheet that is and every sheet it has: the
+    others are not read."""
     try:
         book = open_workbook(io.BytesIO(content), len(content))
         try:
@@ -648,7 +439,8 @@ def _workbook_summary(content: bytes) -> CsvSummary:
             count = sum(1 for row in rows if any(value is not None for value in row))
             if not count:
                 raise InvalidCsv("The first sheet has no data rows")
-            return CsvSummary(row_count=count, column_names=columns)
+            read = {"sheet": sheet.title, "sheets": [s.title for s in book.worksheets]}
+            return CsvSummary(row_count=count, column_names=columns, exceptions=read)
         finally:
             book.close()
     except (
@@ -660,6 +452,12 @@ def _workbook_summary(content: bytes) -> CsvSummary:
         KeyError,
     ) as exc:
         raise InvalidCsv("The file is not a readable workbook") from exc
+
+
+def _sheets_read(item: PackageFile) -> dict[str, Any]:
+    """The sheet read of a workbook and all of its sheets, as an Intake keeps them."""
+    held = item.summary.exceptions if item.summary else {}
+    return {k: held[k] for k in ("sheet", "sheets") if k in held}
 
 
 def workbook_rows(content: bytes, limit: int):
@@ -707,13 +505,10 @@ def _archive(content: bytes, limit: int) -> dict[str, bytes]:
         raise InvalidCsv("The zip file cannot be read") from exc
 
 
-def _parse_package_prepared(
-    files: list[tuple[str, bytes]],
-    limit: int,
-    pool: KeyIndexPool | None = None,
-    on_file=None,
-) -> tuple[dict, list[PackageFile], dict[tuple[str, str], BoundedKeySet], Counter, int]:
-    """Read a zip or group of files, doing a single scan per CSV when a key pool is supplied."""
+def parse_package(
+    files: list[tuple[str, bytes]], limit: int, on_file=None
+) -> tuple[dict, list[PackageFile]]:
+    """Read a zip or a group of files, checking all paths before looking at their contents."""
     try:
         if len(files) == 1 and extension_of(files[0][0]) == ".zip":
             contents = _archive(files[0][1], limit)
@@ -748,10 +543,8 @@ def _parse_package_prepared(
                 raise InvalidCsv("A declared resource path is missing, unsafe or duplicated")
             declared[path] = item
 
-        entries = []
+        result: list[PackageFile] = []
         names = set()
-        csv_headers: dict[str, tuple[str, list[str]]] = {}
-        other_summaries: dict[str, CsvSummary | None] = {}
         for path, content in contents.items():
             declaration = declared.get(path, {})
             name = declaration.get("name") or _slug(path)
@@ -767,68 +560,21 @@ def _parse_package_prepared(
             extension = extension_of(path)
             if on_file is not None:
                 on_file(path, "inspecting")
-            if pool is not None and extension in (".csv", ".tsv"):
-                csv_headers[path] = _scan_csv_header(content, extension)
-            elif extension == ".xlsx":
-                other_summaries[path] = _workbook_summary(content)
+            if extension == ".xlsx":
+                summary = _workbook_summary(content)
             elif extension in DATA_TYPES:
-                other_summaries[path] = inspect_by_extension(io.BytesIO(content), extension)
+                summary = inspect_by_extension(io.BytesIO(content), extension)
             else:
-                other_summaries[path] = None
+                summary = None
             if on_file is not None:
                 on_file(path, "inspected")
-            entries.append((path, name, content, declaration, extension))
-
-        all_table_columns = [
-            *(cols for _, cols in csv_headers.values()),
-            *(summary.column_names for summary in other_summaries.values() if summary is not None),
-        ]
-        frequency = Counter(col for cols in all_table_columns for col in cols)
-        column_count = sum(len(cols) for cols in all_table_columns)
-        sample_limit = max(1, package_relations.MAX_KEY_CELLS // max(1, column_count))
-        shared_cols = {col for col, count in frequency.items() if count > 1}
-
-        key_indexes: dict[tuple[str, str], BoundedKeySet] = {}
-        result: list[PackageFile] = []
-        for path, name, content, declaration, _extension in entries:
-            if path in csv_headers:
-                delimiter, cols = csv_headers[path]
-                summary, inferred, sample_frame = _scan_csv_single_pass(
-                    content,
-                    delimiter,
-                    cols,
-                    shared_cols,
-                    sample_limit,
-                    pool,
-                    name,
-                    key_indexes,
-                )
-                result.append(
-                    PackageFile(
-                        path,
-                        name,
-                        content,
-                        summary,
-                        declaration,
-                        inferred_schema=inferred,
-                        sample_frame=sample_frame,
-                        delimiter=delimiter,
-                    )
-                )
-            else:
-                result.append(PackageFile(path, name, content, other_summaries[path], declaration))
+            result.append(PackageFile(path, name, content, summary, declaration))
 
         if not any(item.summary for item in result):
             raise APIError(422, "PACKAGE_NO_TABLE", "The package needs a readable table")
-        return descriptor, result, key_indexes, frequency, sample_limit
+        return descriptor, result
     except (InvalidCsv, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise APIError(422, "INVALID_DATASET", str(exc)) from exc
-
-
-def parse_package(files: list[tuple[str, bytes]], limit: int) -> tuple[dict, list[PackageFile]]:
-    """Read a zip or a group of files, checking all paths before looking at their contents."""
-    descriptor, result, _, _, _ = _parse_package_prepared(files, limit, pool=None)
-    return descriptor, result
 
 
 def _prepare_upload(inputs: list[tuple[str, bytes]], limit: int, progress=None):
@@ -843,7 +589,7 @@ def _prepare_upload(inputs: list[tuple[str, bytes]], limit: int, progress=None):
     if progress is not None and is_zip:
         progress.update(0, "inspecting")
     try:
-        metadata, files, _, _, _ = _parse_package_prepared(inputs, limit, on_file=on_file)
+        metadata, files = parse_package(inputs, limit, on_file)
     except BaseException:
         if progress is not None:
             snapshot = progress.snapshot()
@@ -853,7 +599,7 @@ def _prepare_upload(inputs: list[tuple[str, bytes]], limit: int, progress=None):
         raise
     if progress is not None and is_zip:
         progress.update(0, "inspected")
-    return metadata, files, None
+    return metadata, files
 
 
 def inspect_collection(inputs: list[tuple[str, bytes]], limit: int) -> dict:
@@ -881,6 +627,7 @@ def inspect_collection(inputs: list[tuple[str, bytes]], limit: int) -> dict:
                     "row_count": resource.row_count,
                     "column_names": resource.column_names,
                     "sha256": hashlib.sha256(item.content).hexdigest(),
+                    **_sheets_read(item),
                 }
             )
             pairs.append((resource, path))
@@ -935,7 +682,7 @@ async def upload_package(
         if size > limit:
             raise APIError(413, "DATASET_TOO_LARGE", "The package is too large")
         inputs.append((upload.filename or "", content))
-    metadata, files, suggestion = await run_in_threadpool(_prepare_upload, inputs, limit, progress)
+    metadata, files = await run_in_threadpool(_prepare_upload, inputs, limit, progress)
     tables = [item for item in files if item.summary]
     # Relationship inference is advisory; never select or combine tables on upload.
     primary = tables[0]  # Used only for legacy version metadata during creation.
@@ -946,21 +693,12 @@ async def upload_package(
         ext = extension_of(item.path)
         if len(ext) > 32 or (ext and not re.fullmatch(r"\.[a-z0-9]+", ext)):
             raise APIError(422, "INVALID_DATASET", "Resource file extension is invalid")
-        role = "aside"
-        declared_key = None
         mediatype = item.declaration.get("mediatype")
-        if (
-            declared_key is not None
-            and (not isinstance(declared_key, str) or len(declared_key) > 255)
-        ) or (mediatype is not None and (not isinstance(mediatype, str) or len(mediatype) > 255)):
+        if mediatype is not None and (not isinstance(mediatype, str) or len(mediatype) > 255):
             raise APIError(422, "INVALID_DATASET", "Invalid resource key or media type")
         sha256 = hashlib.sha256(item.content).hexdigest()
         schema = (
-            item.inferred_schema
-            if item.summary
-            and "schema" not in item.declaration
-            and item.inferred_schema is not None
-            else await run_in_threadpool(_inferred_schema, item)
+            await run_in_threadpool(_inferred_schema, item)
             if item.summary and "schema" not in item.declaration
             else _schema(item.declaration, item.summary)
         )
@@ -977,8 +715,7 @@ async def upload_package(
             row_count=item.summary.row_count if item.summary else None,
             column_names=item.summary.column_names if item.summary else None,
             schema_=schema,
-            role=role,
-            key=declared_key,
+            role="aside",
             position=position,
         )
         resources.append(resource)
@@ -1012,12 +749,10 @@ async def upload_package(
             schema=r.schema_,
             **{k: item.declaration[k] for k in ("title", "description") if k in item.declaration},
             **{"logos:role": r.role, "logos:key": r.key},
+            **{f"logos:{k}": v for k, v in _sheets_read(item).items()},
         )
         for item, r in zip(files, resources, strict=True)
     ]
-    combine_summary = {"status": "unconfigured"}
-    relation_cache = None
-
     canonical = json.dumps(
         descriptor, sort_keys=True, ensure_ascii=False, separators=(",", ":")
     ).encode()
@@ -1103,8 +838,7 @@ async def upload_package(
         version.descriptor = descriptor
         version.descriptor_key = key
         version.package_sha256 = digest
-        version.combine_summary = combine_summary
-        version.relation_suggestions = relation_cache
+        version.combine_summary = {"status": "unconfigured"}
         db.add_all(resources)
         await refresh_project_status(db, project)
         try:
@@ -1117,7 +851,7 @@ async def upload_package(
             progress.finish("committed", dataset_id, version_id)
         if create_name is not None:
             return dataset, version, outcome
-        return version, resources, suggestion, combine_summary
+        return version, resources
     except BaseException:
         # If commit's answer was lost, keep the resources whenever the record exists or its
         # existence cannot be established; removing them would corrupt a committed version.
@@ -1132,7 +866,7 @@ async def upload_package(
 
             async def cleanup():
                 for path in stored:
-                    await _discard(store, path)
+                    await discard(store, path)
 
             await asyncio.shield(cleanup())
         raise

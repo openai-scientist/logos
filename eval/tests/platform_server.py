@@ -4,24 +4,21 @@ signed-in researcher, then serves until it is stopped, or for a quarter of an ho
 
 ``blank``: an empty platform; the assistant of a data Workspace asks one question, then stops.
 ``locked``: a project whose family of two designs is locked and handed on.
-``rechecked``: the critique of a Data Workspace raises two findings that block publishing; the
-person decides each through the platform's route."""
+``no_model``: an empty platform with no model at all."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
-import re
 import sys
 import tempfile
 from pathlib import Path
-from uuid import uuid4
 
 sys.path.insert(0, os.getcwd())
 
 import uvicorn  # noqa: E402
-from agents.testing import assistant_message, function_call  # noqa: E402
+from agents.testing import ModelStep, assistant_message, function_call  # noqa: E402
 
 
 async def locked(harness, client) -> dict:
@@ -54,58 +51,32 @@ async def blank(harness, client) -> dict:
     from tests.integration.workspace.helpers import study
     from tests.integration.workspace.test_workspace_data_agent import ask
 
-    call = function_call("ask_researcher", ask("Keep some rows?", ["yes", "no"]), call_id="q1")
-    await study(harness, client, steps=[[call], *[[assistant_message("I stop here.")]] * 20])
+    asked = []
+
+    def step(call):
+        """The names of the columns are read first; then the assistant asks once and stops."""
+        if "name_personal_columns" in {t.name for t in call.tools}:
+            named = "function_call_output" in str(call.input)
+            return [assistant_message("Named.") if named else
+                    function_call("name_personal_columns", {"personal": []}, call_id="n1")]
+        if asked:
+            return [assistant_message("I stop here.")]
+        asked.append(True)
+        return [function_call("ask_researcher", ask("Keep some rows?", ["yes", "no"]),
+                              call_id="q1")]  # fmt: skip
+
+    await study(harness, client, steps=[ModelStep(responder=step)] * 30)
     del harness.app.state.workspace_toolkits
     return {}
 
 
-async def rechecked(harness, client) -> dict:
-    from agents.testing import ModelStep, ScriptedModel
-    from logos_agent import Role
-
+async def no_model(harness, client) -> dict:
     from tests.integration.workspace.helpers import study
 
     await study(harness, client)
     del harness.app.state.workspace_toolkits
-
-    holdout, dependence = (
-        "The sealed part holds no outcome to explore.",
-        "Neighbouring rows depend on each other.",
-    )
-
-    def critic_step(call):
-        """The critic decides from what it was sent, so a critique started again goes the same
-        way: the blind analysis, then the library's findings read, then one difference for each
-        text it has not raised yet, citing a finding it was shown."""
-        sent = str(call.input)
-        if "critic_disagree" not in {t.name for t in call.tools}:
-            return [assistant_message("Blind analysis done.")]
-        # the first id the library's findings were read with (keys of "findings")
-        found = re.findall(r'findings\\*": \{\\*"([^"\\]+)', sent)
-        if not found:
-            if "critic_library_findings" in sent:
-                return [assistant_message("No finding to cite.")]
-            return [function_call("critic_library_findings", {}, call_id=_new("library"))]
-        for text in (holdout, dependence):
-            if text not in sent:
-                return [function_call("critic_disagree", {
-                    "kind": "missed", "rule": "no_peeking", "text": text,
-                    "critic_evidence": [found[0]],
-                    "assistant_evidence": [], "severity": "high",
-                    "blocking_purposes": ["predict_or_test"],
-                    "clear_when": "Record it as a limitation of the handoff.",
-                }, call_id=_new("disagree"))]  # fmt: skip
-        return [assistant_message("Comparison done.")]
-
-    critic = ScriptedModel([ModelStep(responder=critic_step)] * 200)
-    critic.model = "critic-model"
-    harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else None
+    harness.app.state.workspace_models = lambda role: None
     return {}
-
-
-def _new(name: str) -> str:
-    return f"{name}-{uuid4().hex[:8]}"
 
 
 def patient(app):
@@ -163,7 +134,7 @@ async def main(mode: str, port: int) -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         a_connection_for_each(Path(folder))
         async with open_harness(Path(folder)) as harness, harness.client() as client:
-            found = await {"blank": blank, "locked": locked, "rechecked": rechecked}[mode](
+            found = await {"blank": blank, "locked": locked, "no_model": no_model}[mode](
                 harness, client
             )
             cookies = {c.name: c.value for c in client.cookies.jar}

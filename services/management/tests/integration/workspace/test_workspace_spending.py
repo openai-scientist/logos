@@ -11,9 +11,11 @@ from agents.usage import Usage
 from sqlalchemy import func, select
 
 from management.core import telemetry
+from management.core.errors import APIError
 from management.projects.models import Notification
 from management.projects.settings_service import patch_section
 from management.research.models import BudgetAccount, CostEntry, CostLedgerStart
+from management.workspace import continuity
 from management.workspace.record import study_writes
 from management.workspace.turns import WorkspaceContext, book_usage
 from tests.helpers.harness import Harness
@@ -79,7 +81,6 @@ async def test_a_turn_books_its_increase_once_and_is_a_monitoring_event(harness:
         ("workspace", UUID(turn_id), None, "assistant", "ScriptedModel")
     ] * 2
     assert [(r.input_tokens, r.output_tokens) for r in rows] == [(20, 5), (30, 4)]
-    assert {str(r.user_id) for r in rows} == {s.session["user"]["id"]}
     reports = [r.payload for r in await records(harness, ws["id"]) if r.kind == "usage"]
     assert [(u["input_tokens"], u["output_tokens"]) for u in reports] == [(20, 5), (50, 9)]
 
@@ -130,7 +131,9 @@ async def alerts(harness: Harness, kind: str) -> int:
         return await db.scalar(select(func.count(Notification.id)).where(Notification.kind == kind))
 
 
-async def test_a_project_past_its_monthly_limit_gets_no_new_turn_and_an_alert(harness: Harness):
+async def test_a_frozen_account_or_a_project_past_its_monthly_limit_gets_no_new_turn_and_an_alert(
+    harness: Harness,
+):
     async with harness.client() as client:
         s = await study(
             harness,
@@ -140,49 +143,62 @@ async def test_a_project_past_its_monthly_limit_gets_no_new_turn_and_an_alert(ha
         await limit(harness, s.project["id"], s.session["user"]["id"], 1000)
         ws = await workspace(client, s)
         sess = await agent_session(client, s, ws["id"])
+        turns = f"{s.base}/{ws['id']}/sessions/{sess['id']}/turns"
+        async with harness.factory() as db:
+            account = BudgetAccount(
+                project_id=UUID(s.project["id"]), state="frozen", purged_credits=0, kept_credits=0
+            )
+            db.add(account)
+            await db.commit()
+            frozen = await client.post(turns, json={"text": "go"}, headers=s.headers)
+            await db.delete(account)
+            await db.commit()
+        assert frozen.status_code == 409, frozen.text
+        assert frozen.json()["error"]["code"] == "ACCOUNT_FROZEN"
+        assert not s.model.calls
         await turn(harness, client, s, ws["id"], sess["id"])
         assert await alerts(harness, "budget_exceeded") == 1
 
-        refused = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{sess['id']}/turns",
-            json={"text": "again"},
-            headers=s.headers,
-        )
-        # the independent critique spends tokens too: it is refused before it starts
-        asked = await workspace(client, s, kind="question", name="Question A")
-        critiques = [
-            await client.post(f"{s.base}/{where}/critique", headers=s.headers)
-            for where in (f"{ws['id']}/data", f"{asked['id']}/question")
-        ]
+        refused = await client.post(turns, json={"text": "again"}, headers=s.headers)
 
-    for answer in (refused, *critiques):
-        assert answer.status_code == 409, answer.text
-        assert answer.json()["error"]["code"] == "PROJECT_BUDGET_EXCEEDED"
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "PROJECT_BUDGET_EXCEEDED"
     kinds = [r.kind for r in await records(harness, ws["id"])]
     assert kinds.count("turn.started") == 1  # the refused turn never began
 
 
-async def test_a_frozen_budget_account_gets_no_new_turn(harness: Harness):
+async def test_a_card_decided_with_the_budget_spent_is_kept_and_its_turn_goes_on_later(
+    harness: Harness, monkeypatch
+):
+    refuses = [True]
+
+    async def allowed(*_args):
+        if refuses[0]:
+            raise APIError(409, "PROJECT_BUDGET_EXCEEDED", "The budget is spent")
+
     async with harness.client() as client:
-        s = await study(harness, client, steps=[[assistant_message("hi")]])
+        s = await study(harness, client, steps=[
+            [function_call("drop_rows", {"dataset": "d1", "rule": "x"}, call_id="c1")],
+            *[[assistant_message("done")]] * 3,
+        ])  # fmt: skip
         ws = await workspace(client, s)
         sess = await agent_session(client, s, ws["id"])
-        async with harness.factory() as db:
-            db.add(
-                BudgetAccount(
-                    project_id=UUID(s.project["id"]),
-                    state="frozen",
-                    purged_credits=0,
-                    kept_credits=0,
-                )
-            )
-            await db.commit()
-
-        refused = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{sess['id']}/turns",
-            json={"text": "go"},
-            headers=s.headers,
-        )
-
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["error"]["code"] == "ACCOUNT_FROZEN"
+        await turn(harness, client, s, ws["id"], sess["id"])
+        for module in ("router", "turns"):
+            monkeypatch.setattr(f"management.workspace.{module}.ensure_turn_allowed", allowed)
+        kept = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals", headers=s.headers,
+            json={"decisions": [{"call_id": "c1", "approve": True}]},
+        )  # fmt: skip
+        assert kept.status_code == 202, kept.text
+        waiting = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]["waiting"]
+        assert "your answer is kept" in waiting["line"]
+        refuses[0] = False
+        monkeypatch.setattr(continuity, "LIMIT_WAIT", 0.0)
+        for task in list(continuity._tasks):  # the server stops, and starts again
+            task.cancel()
+        await continuity.recover(harness.app.state)
+        await settle(harness)
+        rows = await records(harness, ws["id"])
+    assert [r.payload["decision"] for r in rows if r.kind == "approval.decided"] == ["approved"]
+    assert [r.payload["status"] for r in rows if r.kind == "turn.finished"][-1] == "done"

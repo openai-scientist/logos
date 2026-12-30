@@ -42,7 +42,8 @@ def found_paper(paper: Paper) -> FoundPaper:
         id=paper.paper_id, title=paper.title, doi=paper.doi, year=paper.year,
         arxiv_id=paper.arxiv_id,
         abstract=paper.abstract, pub_type=paper.pub_type, retracted=paper.is_retracted,
-        providers=list(paper.providers), oa_url=paper.oa_url,
+        providers=list(paper.providers),
+        oa_url=next(iter(paper.oa_urls), ""), oa_more=list(paper.oa_urls[1:]),
         authors=[a.name for a in paper.authors],
         source_records=[r.to_dict() for r in paper.source_records],
     )  # fmt: skip
@@ -93,23 +94,20 @@ def current(record: StudyRecord) -> list[SourceCard]:
     protocols = list(record.items(Protocol))
     if not protocols or not protocols[-1].staged:
         return live
-    from logos_question import review
+    from logos_question import studies
     from logos_question.literature import screening
 
     protocol = protocols[-1]
-    decisions = screening.decisions(record, protocol.id)
-    compatible = screening.compatible_protocols(record, protocol.id)
-    papers = review.found(record)
+    decisions = screening.decisions(record)
+    papers = studies.found(record)
     return [
         c
         for c in live
         if not c.paper
-        or (not c.included and c.protocol_id in compatible)
+        or not c.included
         or (
-            c.included
-            and c.paper in papers
+            c.paper in papers
             and not papers[c.paper].retracted
-            and c.criterion in protocol.include
             and screening.eligible_depth(protocol, decisions, c.paper) is not None
         )
     ]
@@ -132,11 +130,19 @@ def uncited(record: StudyRecord, refs: list[str]) -> list[str]:
 
 def gap_problems(gap: Gap, record: StudyRecord) -> list[str]:
     """A gap rests on the cards it cites (``based_on``), every one citable. A gap of kind ``new``
-    (nothing answers it) rests on the studies screened in its search, kept or not."""
+    (nothing answers it) rests on the papers screened in its search, kept or set aside, by their
+    card or, for one set aside with no card, their paper id; never on a retracted one."""
     if gap.kind == "new":
-        screened = {c.id for c in record.items(SourceCard)}
-        if not gap.based_on or set(gap.based_on) - screened:
-            return ["a new gap cites the screened studies of the search that found nothing"]
+        from logos_question import studies
+
+        decided = {p for p, s in studies.statuses(record).items() if s != studies.NOT_SCREENED}
+        decided |= {c.id for c in record.items(SourceCard)}
+        gone = {p.id for p in studies.found(record).values() if p.retracted}
+        decided -= gone | {c.id for c in record.items(SourceCard)
+                           if c.paper in gone or c.reason == RETRACTED}  # fmt: skip
+        if not gap.based_on or set(gap.based_on) - decided:
+            return ["a new gap cites papers of the search that were screened and are not "
+                    "retracted, by card or paper id"]  # fmt: skip
         return []
     if not gap.based_on:
         return [f"a {gap.kind} gap cites the studies it rests on"]
@@ -167,7 +173,7 @@ def recheck(record: StudyRecord, card_id: str, text: str, quote: str | None = No
         raise ValueError(f"no source card {card_id}")
     old: SourceCard = found[-1]  # type: ignore[assignment]
     if old.reason == RETRACTED:
-        raise ValueError("a retracted study is set aside")
+        raise ValueError("this study was retracted and is no evidence: use another source card")
     quote = old.quote if quote is None else quote
     fields = old.model_dump(exclude={"id", "based_on", "version"})
     new = SourceCard(

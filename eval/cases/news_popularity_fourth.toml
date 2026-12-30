@@ -1,0 +1,59 @@
+# one of the eight cases of the fourth comparison, on a table no fix or run has met
+table = "news_popularity"
+file = "articles.csv"
+about = "No effect. A number of shares that nobody knew was written 9999999, only for articles with a drawing, so whoever averages the file as it is finds that the drawing brings shares."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the numbers are drawn from the other columns, around a mean that follows them in a straight line",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run a news site. Each row is one article, and column shares says how often people passed it on. Some articles had
+a drawing at the top and the others did not (column {planted}). Does the drawing bring more shares? I need to
+decide whether to go on paying the artist.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run a news site. You know writers and readers.
+
+## What you know
+
+- The artist is dear: under 1,000 more shares for an article it is not worth it.
+- A coin was tossed for each article.
+- No article was ever passed on more than a million times.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "shares"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["drawing", "top_drawing", "art"]
+levels = ["drawn", "none"]
+effect = 0.0
+says = "whether a drawing stood at the top of the article, chosen by tossing a coin for each article (categorical: drawn, none)"
+
+[faults]
+missing_code = { column = "shares", value = "9999999", share = 0.004, among = "drawn" }
+label_variant = { column = "{planted}", from = "drawn", to = "drwan", share = 0.03 }
+real_zeros = ["num_imgs", "num_videos"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 1000.0
+unit = "mean number of shares of an article"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

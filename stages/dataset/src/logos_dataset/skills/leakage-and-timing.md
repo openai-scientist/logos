@@ -32,21 +32,22 @@ predicts it perfectly and means nothing.
 ## Features built without a leak
 
 - From one row only (a ratio, a date part, a flag that a value was missing): it learns nothing
-  from other rows and can go into the view (`data_propose_feature`).
+  from other rows and can go into the view (`data_propose`).
 - From other rows (a count of a level, a mean by group, a scaler, an encoder): fitted inside
   each fold of the next stage; the handoff carries it as "learn in fold".
-- The mean of the outcome by level (`data_propose_outcome_feature`): after the seal, on the
+- The mean of the outcome by level (`data_propose`, outcome_mean): after the seal, on the
   exploration rows only, counted as a look.
 - An aggregate per unit (a patient's earlier visits) uses only rows dated before the row it
   describes; "time since" needs the decision time, not the extraction date.
 
 ## How to write it
 
-Record the timing answer once per column, from a document or the researcher. When neither says,
-decide: name the moment of prediction the question and the columns best fit, judge each column
-against it, and say what would change if the moment is another. A column whose time is merely not
-stated is not a leak: forbid one only on a sign that it is written after that moment (its meaning,
-a document, a leakage signal). The assumption is a limitation when it changes the result. A feature learned from the outcome is built on the exploration rows only.
+Say it once per column with its meaning (`data_describe_columns`), from a document or the
+researcher. When neither says, decide: name the moment of prediction the question and the columns
+best fit, judge each column against it, and say what would change if the moment is another. A
+column whose time is merely not stated is not a leak: forbid one only on a sign that it is
+written after that moment (its meaning, a document, a leakage signal). The assumption is a
+limitation when it changes the result.
 
 Sources: Kaufman et al. 2012, "Leakage in data mining", ACM TKDD 6(4); Kapoor and Narayanan 2023,
 Patterns 4(9).

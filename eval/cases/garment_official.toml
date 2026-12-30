@@ -1,0 +1,64 @@
+# one of the eight cases of the official comparison, on a table held out from development
+table = "garment_productivity"
+file = "teams.csv"
+about = "A real rise. Whoever wrote the days without music typed some of them out of 100 and not out of 1, so whoever averages the file as it is finds that music slows the teams."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the days of one team are drawn as if they were independent, given the other columns",
+  "the repeated rows stand at the end of the file, where a study that keeps the last rows aside finds them",
+  "the real table writes one department in two ways (finishing, with and without a space) and leaves wip blank for it: no planted error, and counted for nobody",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I manage a clothes factory. Each row is one team on one day, and column actual_productivity says how much
+of the possible work it did. On some days a team had the radio on and on others it was quiet (column
+{planted}). Does the radio raise the productivity? I need to decide whether to buy radios for every team.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You manage a clothes factory. You know machines and teams.
+
+## What you know
+
+- Radios and their licence cost money: a rise of less than 0.03 in the productivity does not pay for them.
+- A coin was tossed for each team every morning.
+- The productivity is a part of 1: a team that did all it could has 1, and a very good day is a little
+  above.
+- A team works in one department and has one line for it a day.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "actual_productivity"
+kind = "continuous"
+floor = 0.0
+ceiling = 1.3         # the best days are a little above 1
+
+[planted]
+names = ["work_sound", "sound_on_floor", "team_radio"]
+levels = ["radio", "quiet"]
+effect = 0.13
+says = "what the team heard while it worked that day, drawn by tossing a coin for each team and day (categorical: radio, quiet)"
+
+[faults]
+unit_mix = { column = "actual_productivity", factor = 100, share = 0.03, among = "quiet" }
+label_variant = { column = "{planted}", from = "quiet", to = "quite", share = 0.04 }
+repeated_rows = { share = 0.03 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.03
+unit = "mean productivity of a team in a day, as a part of 1"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

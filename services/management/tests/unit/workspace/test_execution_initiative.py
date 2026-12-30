@@ -2,23 +2,55 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
 
-from logos_execution.contents import review_rounds
+import pytest
+from sqlalchemy.exc import OperationalError
 
-from management.workspace.execution import routes, service
-from management.workspace.execution.initiative import due, readable, review_due
+from management.core.errors import APIError
+from management.workspace.execution import critic, initiative, service, tools
+from management.workspace.execution.initiative import due, standing
 from management.workspace.execution.service import State
+from management.workspace.opened import Opened
+from management.workspace.run_scope import requested_run
 
 
 def _state(**kw) -> State:
     family = SimpleNamespace(
-        object_id="f", version=1, protocols={"d": None}, confirms=["d"],
-        members=[{"design_id": "d", "member": "H1"}], parts=lambda d: ["development", "sealed"],
+        object_id="f", version=1, data={}, protocols={"d": None}, confirms=["d"],
+        members=[{"design_id": "d", "member": "H1"}], main=("H1",),
+        parts=lambda d: ["development", "sealed"], name=str,
     )  # fmt: skip
     state = State(family, **kw)
     state.forks_needed = lambda: []  # type: ignore[method-assign]
     return state
+
+
+def _row(seq: int, kind: str, **payload) -> SimpleNamespace:
+    return SimpleNamespace(
+        seq=seq, kind=kind, payload=payload | {"family": "f"}, object_kind=None,
+        actor_kind="agent", created_at=datetime.now(UTC),
+    )  # fmt: skip
+
+
+def _folded(rows: list) -> State:
+    """The state the record gives, without a database."""
+
+    async def given(value):
+        return value
+
+    db = SimpleNamespace(scalars=lambda _query: given(rows))
+    family = SimpleNamespace(ref="f", main=("H1",), data={}, protocols={})
+    with (
+        patch.object(service, "family_of", lambda *_: given(family)),
+        patch.object(service.requests, "sent_by", lambda *_: given({})),
+    ):
+        return asyncio.run(service.state_of(db, SimpleNamespace(id=uuid4())))
 
 
 FINISHED_RUN = {"result": {}, "job_id": "1"}
@@ -30,92 +62,96 @@ def _asked(*moments: str) -> list[dict]:
     return [{"moment": m, "on": on.get(m, "10")} for m in moments]
 
 
-def test_each_moment_is_asked_once():
-    developed = {("d", "development"): FINISHED_RUN}
-    assert due(_state()) is None  # nothing ran
-    assert due(_state(done=developed)).key == "developed"
-    assert due(_state(done=developed, asked=_asked("developed"))) is None
-    assert due(_state(done=developed, running={("d", "sealed"): {}})) is None
-    assert not readable(_state(done=developed))  # the confirmation is still to run
-    both = developed | {("d", "sealed"): FINISHED_RUN}
-    assert readable(_state(done=both, seal={}))
-    assert due(_state(done=both, seal={}, reading=READING)).key == "read"
+ITEM = {"key": "C2-C1", "kind": "comparison", "metric": "roc_auc", "label": "C2 minus C1",
+        "evidence": {"method": "spread", "estimate": 0.1, "n": 5}}  # fmt: skip
+RESULT = {"design": "d", "member": "H1", "part": "development", "question_type": "compare_methods",
+          "items": [ITEM], "rows": 100}  # fmt: skip
 
 
-def test_a_run_that_fails_again_does_not_ask_again():
-    failed = {("d", "development"): {"failure": "The run stopped: timeout.", "job_id": "1"}}
-    found = due(_state(done=failed))
-    assert found.key == "failed" and "timeout" in found.text
-    again = {("d", "development"): {"failure": "The run stopped: timeout.", "job_id": "2"}}
-    assert due(_state(done=again, asked=_asked("failed"))) is None
-    nothing = {("d", "development"): {"failure": "No sandbox is available: start", "job_id": "3"}}
-    assert due(_state(done=nothing)) is None
+def _agreed(result=None, final_check="Then it checks once more.", **kw) -> State:
+    """A plan approved with its final check, its first look in: ``result`` is what differs."""
+    run = {"job_id": "1", "check": {"status": "passed"}, "result": RESULT, "sealed_units": 500}
+    state = _state(done={("d", "development"): run | (result or {})}, asked=_asked("developed"),
+                   **kw)  # fmt: skip
+    state.family.members = [{"design_id": "d", "member": "H1", "final_check": final_check}]
+    state.family.protocols = {"d": SimpleNamespace(
+        level="confirmation", diagnosis=None, standard="ed-1.2", question_type="compare_methods",
+        analysis=SimpleNamespace(primary_metric="roc_auc", rule=SimpleNamespace(sesoi=0.02)),
+    )}  # fmt: skip
+    return state
 
 
-def test_the_drafts_and_the_conclusions_are_reviewed_once_each():
-    read = _state(reading=READING)
-    assert not review_due(read)  # the assistant has not worked on the reading yet
-    read.asked = _asked("read")
-    assert review_due(read)
-    point = {"id": "12.1", "on": "H1", "text": "Too strong."}
-    read.reviews = [{"stage": "drafts", "seq": 12, "points": [point]}]
-    assert not review_due(read)
-    assert "12.1, on H1: Too strong." in due(read).text
-    read.asked = _asked("read", "reviewed")
-    assert due(read) is None
-    read.conclusions = {"H1": {"text": "x"}}
-    assert review_due(read)
-    read.reviews.append({"stage": "conclusions", "seq": 20, "points": [point]})
-    assert not review_due(read) and due(read) is None  # the words are the researcher's to change
+@pytest.mark.parametrize(("state", "why"), [
+    ({"final_check": None}, "does not show that you saw"),
+    ({"initial": {"H1": {}}}, "already concluded"),
+    ({"data": "withdrawn"}, "withdrawn"),
+    ({"data": "superseded"}, "newer data"),
+    ({"opened": Opened(None, same_split=True)}, "no longer unseen"),
+    ({"deviations": [SimpleNamespace(changes_test=True)]}, "changed after you approved"),
+    ({"requests": [{"request_id": "r"}], "asked_state": {"r": "waiting"}}, "no answer yet"),
+    ({"requests": [{"request_id": "r"}], "asked_state": {"r": "done"}}, "changed something"),
+    ({"result": {"check": {"status": "failed"}}}, "did not end as planned"),
+    ({"result": {"recount": {"state": "mismatch"}}}, "did not end as planned"),
+    ({"result": {"result": RESULT | {"not_computed": ["one fold"]}}}, "did not end as planned"),
+    ({"result": {"result": RESULT | {"items": []}}}, "did not end as planned"),
+    ({"result": {"sealed_units": 2}}, "unable to settle"),
+])  # fmt: skip
+def test_the_person_is_asked_where_their_approval_no_longer_covers_the_final_check(state, why):
+    covered = _agreed()
+    assert covered.asks_first is None and "execution_final_check" in tools._next(covered)
+    assert "the assistant did not start it" in standing(covered, False).what
+    # nobody was asked, for want of a model or of budget: the button and its reason still stand
+    waits = _agreed()
+    waits.asked = []
+    assert due(waits).key == "developed" and standing(waits, False).answer
+    waits.stopped = waits.halted = True
+    assert "you stopped the assistant" in standing(waits, False).what
+    waits.halted = False  # they did something here since
+    assert "did not start it" in standing(waits, False).what
+    assert "pressed Stop" in due(waits).text and "pressed Stop" in tools._next(waits)
+    made = _agreed(**state)
+    assert why in made.asks_first and why in standing(made, False).what
+    assert "The researcher decides" in tools._next(made)
 
 
-def test_a_scientific_draft_edit_invalidates_the_review_basis():
-    state = _state(reading=READING, drafts={"H1": {"text": "Exploratory evidence."}})
-    reviewed = state.basis()
-    state.reviews.append({"state": "done", "basis": reviewed})
-    assert state.basis() == reviewed
-    state.drafts["H1"]["text"] = "Confirmed effect."
-    assert state.basis() != reviewed
+def test_rows_other_work_opened_are_not_said_to_be_closed(monkeypatch):
+    """After an opening elsewhere the study still said they were closed, and what they confirm."""
+    monkeypatch.setattr(initiative, "_results", lambda *_: True)
+    state = _state(done={("d", "development"): FINISHED_RUN}, opened=Opened(None, same_split=True))
+    monkeypatch.setattr(State, "seal_warnings", lambda _: [])
+    state.asked = _asked("developed")
+    state.family.protocols = {}
+    texts = [standing(state, False).next, tools._next(state)]
+    state.asked = []
+    for text in [*texts, due(state).text]:
+        assert "already opened in this project" in text and "are still closed" not in text
+    # some of them, under another split: said so, never that this study's own rows were all opened
+    state.opened = Opened(12, same_split=False)
+    assert "12 of these rows were opened under another split" in due(state).text
+    state.opened = None
+    assert "are still closed" in due(state).text
 
 
-def test_review_status_distinguishes_previous_work_from_the_current_draft():
-    state = _state(drafts={"H1": {"text": "First draft."}})
-    state.reviews = [{"state": "done", "basis": state.basis()}]
-    assert review_rounds(service.work(state))[0]["covers_current_work"] is True
-    state.drafts["H1"]["text"] = "Revised draft."
-    assert review_rounds(service.work(state))[0]["covers_current_work"] is False
-    state.reviews.append({"state": "failed", "basis": state.basis()})
-    assert review_rounds(service.work(state))[1]["covers_current_work"] is False
-
-
-def test_execution_coverage_keeps_partition_sizes_separate_from_sandbox_input():
-    partition = {"development_rows": 32_950, "sealed_rows": 8_238}
-    dev = {"result": {"items": []}, "data": {**partition, "rows": 32_950}, "seq": 7}
-    sealed = {
-        "result": {"items": [{}]},
-        "data": {**partition, "rows": 41_188},
-        "seq": 9,
-        "check": {"status": "passed"},
-    }
-    state = _state(done={("d", "development"): dev, ("d", "sealed"): sealed})
-    development, confirmation = service.run_coverage(state)
-    assert development["scope_rows"] == 32_950
-    assert confirmation["scope_rows"] == 8_238
-    assert confirmation["sandbox_rows"] == confirmation["version_rows"] == 41_188
-    assert confirmation["record_seq"] == 9 and confirmation["code_check"] == "passed"
-    assert development["result_items"] == 0 and development["code_check"] is None
-
-
-def test_execution_coverage_does_not_infer_unrecorded_work_or_row_counts():
-    state = _state(done={("d", "development"): {"failure": "timed out", "data": {"rows": 99}}})
-    failed, pending = service.run_coverage(state)
-    assert failed["status"] == "failed" and failed["result_items"] is None
-    assert failed["scope_rows"] is failed["version_rows"] is None
-    assert pending["status"] == "not_run" and pending["record_seq"] is None
-    state.running[("d", "sealed")] = {"seq": 8}
-    assert service.run_coverage(state)[1]["status"] == "running"
-    state.interrupted[("d", "sealed")] = state.running.pop(("d", "sealed"))
-    assert service.run_coverage(state)[1]["status"] == "interrupted"
+def test_only_the_reviewer_closes_a_point_and_an_old_record_does_not_say_how_it_was_handled():
+    """A draft that named a point made it settled, whatever the draft said."""
+    old = {"on": "H1", "text": "Too strong.", "evidence": ["f1"], "asks": "correct"}
+    rows = [
+        _row(1, service.CRITIQUE, state="done", points=[old, old | {"asks": "limit"}]),
+        _row(2, service.DRAFTED, member="H1", text="Weaker.", answers=["1.1"]),
+    ]
+    held = _folded(rows).points
+    assert "how it was handled is not known" in held["1.1"].stands and not held["1.1"].closed
+    assert held["1.2"].level == "minor"
+    rows.append(_row(3, service.ANSWERED, point="1.1", answer="fixed", reason="It says may."))
+    held = _folded(rows).points
+    assert held["1.1"].stands.endswith("It says may; nobody checked it again")
+    read = {"answer": "fixed", "reason": "It says may.", "why": "It still says does."}
+    rows.append(_row(5, service.CRITIQUE, state="done", checks={"1.1": read | {"closed": False}}))
+    held = _folded(rows).points
+    assert held["1.1"].asks and "still says does" in held["1.1"].stands
+    # an answer given while the reviewer read is one it has not read
+    rows.insert(3, _row(4, service.ANSWERED, point="1.1", answer="limit", reason="One site."))
+    assert _folded(rows).points["1.1"].closed is None
 
 
 def test_an_analysis_after_a_result_was_shown_is_not_blind():
@@ -176,20 +212,88 @@ def test_the_out_of_fold_predictions_are_results_and_an_overview_of_runs_shows_t
     assert not from_runs(results(found, [only_rows])["overview"])
 
 
-def test_a_point_said_again_is_open_once_and_shown_with_its_sentence():
-    first = {"id": "12.1", "on": "H1", "short": "The size was not tested.", "text": "Too strong."}
-    other = {"id": "12.2", "on": "H1", "text": "Recorded before a reviewer gave a sentence."}
-    again = {"id": "20.1", "on": "H1", "short": "Still not tested.", "text": "x", "repeats": "12.1"}
-    rounds = [{"state": "done", "stage": "drafts", "points": [first, other]},
-              {"state": "done", "stage": "conclusions", "points": [again]}]  # fmt: skip
-    state = _state(reading=READING, reviews=rounds)
-    assert [p["id"] for p in state.open_points()] == ["12.2", "20.1"]
-    # what took up its last saying settles the point
-    state.answers = [{"point": "20.1", "by": "draft", "ref": "H1"}]
-    assert [p["id"] for p in state.open_points()] == ["12.2"]
+def test_a_check_two_computations_disagree_on_counts_for_neither_side(monkeypatch):
+    from logos_execution.forks import ForkReading
 
-    work = SimpleNamespace(reviews=rounds, review_basis=None, answers=[])
-    shown = [p for r in routes._reviews(state, work) for p in r["points"]]
-    assert [(p["short"], p["repeats"]) for p in shown] == [
-        ("The size was not tested.", None), (None, None), ("Still not tested.", "12.1")
-    ]  # fmt: skip
+    read = [ForkReading(design="d", member="H1", part="sealed", fork=k, name=k, kind="run",
+                        holds=False) for k in ("x", "y")]  # fmt: skip
+    monkeypatch.setattr(service, "read_forks", lambda *_, **__: list(read))
+    monkeypatch.setattr("logos_execution.family._alpha", lambda _: 0.05)
+    state = _state()
+    state.forks = {
+        ("d", "sealed", "x"): {"recount": {"state": "mismatch", "why": "0.2 against 0.4"}},
+        ("d", "sealed", "y"): {"recount": {"state": "match"}},
+    }
+    result = SimpleNamespace(part="sealed", member="H1")
+    member = SimpleNamespace(design="d", protocol=None, result=result)
+    x, y = service._fork_readings(state, [member], [])
+    assert x.holds is None and "0.2 against 0.4" in x.why
+    assert y.holds is False
+
+
+async def test_a_step_cut_off_by_the_database_is_done_again(monkeypatch):
+    tried = []
+
+    async def step(*_args):
+        tried.append(1)
+        if len(tried) < 3:
+            raise OperationalError("select", {}, Exception("connection reset"))
+
+    monkeypatch.setattr(initiative, "_step", step)
+    monkeypatch.setattr(initiative, "DATABASE_LOST", (0, 0))
+    here = uuid4()
+    token = requested_run.set((here, "run"))
+    try:
+        initiative.go_on(None, here, uuid4())
+        await initiative.quiet(None, here)
+    finally:
+        requested_run.reset(token)
+    assert len(tried) == 3
+
+
+def test_a_conclusion_on_a_draft_corrected_after_the_review_was_not_reviewed():
+    """The review kept which draft it read; the latest one is another."""
+    rows = [
+        _row(1, service.DRAFTED, member="H1", text="It is higher."),
+        _row(2, service.CRITIQUE, state="done", points=[], conclusions={}, drafts={"H1": 1}),
+        _row(3, service.DRAFTED, member="H1", text="It may be higher."),
+    ]
+    held = _folded(rows)
+    assert held.rewritten({"H1": {"seq": 4, "text": "It is higher. "}}) == []
+    assert held.rewritten({"H1": {"seq": 4, "text": "It may be higher."}}) == ["H1"]
+    assert held.rewritten({"H1": {"seq": 4, "text": "My own words."}}) == ["H1"]
+
+
+async def test_the_person_is_asked_to_conclude_when_the_review_cannot_run(monkeypatch):
+    """The provider refused the review: it stayed due, and nobody was asked for anything."""
+    drafts = {"H1": {"seq": 11, "text": "It is higher."}}
+    state = _state(reading=READING, drafts=drafts, changes=[(10, "read")],
+                   asked=_asked("developed", "read"), done={("d", "development"): FINISHED_RUN},
+                   seal={"seq": 9})  # fmt: skip
+    assert initiative.review_due(state) and standing(state, False) is None
+
+    async def refused(*_args, **_kwargs):
+        raise APIError(503, "MODEL_UNAVAILABLE", "The provider is down")
+
+    async def given(value=None):
+        return value
+
+    async def save(_app, _workspace, _actor, made):
+        state.reviews.append(made | {"seq": 12})
+        return made
+
+    @asynccontextmanager
+    async def reads(*_):
+        yield None
+
+    reviewer = SimpleNamespace(name="other", why=None, model=object(), settings=None)
+    monkeypatch.setattr(critic, "critic_of", lambda *_: given(reviewer))
+    monkeypatch.setattr(critic, "study_reads", reads)
+    monkeypatch.setattr(critic.runs, "may_work", lambda *_: given())
+    monkeypatch.setattr(critic.service, "state_of", lambda *_: given(state))
+    monkeypatch.setattr(critic.reviews, "run", refused)
+    monkeypatch.setattr(critic, "_save", save)
+    state.family.ref = "f"
+    made = await critic.review(None, SimpleNamespace(id=uuid4()), user_id=uuid4(), by_code=True)
+    assert made["state"] == "failed" and "provider is down" in made["reason"]
+    assert "approve the drafted conclusion" in standing(state, False).what

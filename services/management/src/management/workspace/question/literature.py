@@ -30,9 +30,7 @@ class SearchSettings:
     #: answer is cut before it arrives
     literature_source_wait_sec: float = 30.0
     openalex_email: str = ""
-    literature_cache: bool = False
     literature_inter_query_delay_sec: float = 0.0
-    literature_published_before: Any = None
 
 
 def _client(app_state) -> LiteraturePort:

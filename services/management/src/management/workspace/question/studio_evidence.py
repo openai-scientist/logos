@@ -3,17 +3,16 @@
 from collections.abc import Mapping
 from typing import Any
 
-from logos_question import cards, phases, review, synthesis
+from logos_question import cards, phases, studies, synthesis
 from logos_question.literature import screening
 
 
 def evidence_summary(record, data) -> dict[str, Any]:
     """Summarize recorded evidence without changing the review or interpreting its links."""
     current = cards.current(record)
-    papers = review.found(record)
-    statuses = review.statuses(record)
-    protocol = review.protocol(record)
-    decisions = screening.decisions(record, protocol.id) if protocol and protocol.staged else {}
+    papers = studies.found(record)
+    statuses = studies.statuses(record)
+    decisions = screening.decisions(record)
     by_paper = {card.paper: card for card in current if card.paper}
     sources = []
     for paper_id, paper in papers.items():
@@ -98,11 +97,11 @@ def evidence_summary(record, data) -> dict[str, Any]:
             }
         )
     return {
-        "flow": review.prisma(record),
+        "flow": studies.prisma(record),
         "screening": {
             key: value
             for key, value in screening.progress(record).items()
-            if key in ("protocol_id", "criteria", "reports", "stages", "revisit")
+            if key in ("protocol_id", "criteria", "reports", "stages", "reworded")
         },
         "sources": sources,
         "verified_literature": literature,

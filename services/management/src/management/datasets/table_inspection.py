@@ -4,12 +4,11 @@ import shutil
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
-from typing import IO
+from typing import IO, Any
 
 import pyreadstat
-from logos_contract.delimited import delimiter_of
 from logos_contract.jobs import MAX_UNPACKED_BYTES
-from logos_dataset.layers import ReadError, read_arff
+from logos_dataset.layers import ReadError, delimiter_of, encoding_of, read_arff
 
 from management.datasets.csv_inspection import CsvSummary, InvalidCsv, check_header, inspect_csv
 
@@ -69,12 +68,12 @@ def inspect_statistical(handle: IO[bytes], extension: str) -> CsvSummary:
 
 
 def text_delimiter(handle: IO[bytes], extension: str) -> str:
-    """The delimiter of a text table by its header line (``delimiter_of``), as the engines read
-    it. Leaves the file at position 0."""
+    """The delimiter of a text table (``delimiter_of``), in the encoding the Intake reads it in
+    (``encoding_of``). Leaves the file at position 0."""
     handle.seek(0)
-    line = handle.readline(_HEADER_BYTES)
+    head = handle.read(_HEADER_BYTES)
     handle.seek(0)
-    return delimiter_of(line.decode("utf-8-sig", errors="replace"), f"data{extension}")
+    return delimiter_of(head.decode(encoding_of(head), errors="replace"), extension)
 
 
 def inspect_by_extension(handle: IO[bytes], extension: str) -> CsvSummary:
@@ -118,8 +117,9 @@ def zip_data_member(members: list[zipfile.ZipInfo]) -> zipfile.ZipInfo | None:
     return max(candidates, key=lambda member: member.file_size, default=None)
 
 
-def inspect_zip(handle: IO[bytes], max_upload_bytes: int) -> tuple[CsvSummary, str]:
-    """The shape of the data file inside a zip, and its extension.
+def inspect_zip(handle: IO[bytes], max_upload_bytes: int) -> tuple[CsvSummary, str, dict[str, Any]]:
+    """The shape of the data file inside a zip, its extension, and which file it is beside the
+    others the zip holds.
 
     Refuses encrypted members, more than 20 members, member paths that leave the folder,
     a total uncompressed size above 20 times the upload limit, and a data file above
@@ -148,10 +148,15 @@ def inspect_zip(handle: IO[bytes], max_upload_bytes: int) -> tuple[CsvSummary, s
                     f"(at most {MAX_ZIP_MEMBER_BYTES} bytes)"
                 )
             extension = extension_of(data.filename)
+            held = [m.filename for m in members if not m.is_dir() and not _is_junk(m.filename)]
+            which = {
+                "file_read": data.filename,
+                "files_not_read": [name for name in held if name != data.filename],
+            }
             with archive.open(data) as member:
                 if extension in (".csv", ".tsv", ".arff"):
-                    return inspect_by_extension(member, extension), extension
-                return inspect_statistical(member, extension), extension
+                    return inspect_by_extension(member, extension), extension, which
+                return inspect_statistical(member, extension), extension, which
     except zipfile.BadZipFile as exc:
         raise InvalidCsv("The file is not a valid zip file") from exc
     except (NotImplementedError, RuntimeError, EOFError) as exc:

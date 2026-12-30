@@ -14,7 +14,6 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.infra.file_store import FileStore, get_file_store
 from management.papers import profiles, service
 from management.papers.client import papers_enabled
 from management.papers.models import PaperIndex, PaperProfile
@@ -79,20 +78,17 @@ async def index_project_paper(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
-    store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[PaperItem]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     item = await service.index_paper(
         request.app.state,
         db,
-        store,
         project_id,
         body.project_file_id,
         principal.user.id,
         title=body.title,
         doi=body.doi,
-        request_id=getattr(request.state, "request_id", None),
     )
     return ok(item, "Paper indexing started")
 
@@ -111,18 +107,14 @@ async def reindex_project_paper(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
-    store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[PaperItem]:
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     item = await service.reindex_paper(
         request.app.state,
         db,
-        store,
         project_id,
         paper_id,
-        principal.user.id,
-        request_id=getattr(request.state, "request_id", None),
     )
     return ok(item, "Paper reindexing started")
 
@@ -144,7 +136,6 @@ async def delete_project_paper(
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     await service.remove_paper(
-        request.app.state,
         db,
         project_id,
         paper_id,

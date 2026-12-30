@@ -10,25 +10,41 @@ An external input is an object of the Workspace that pins it, labelled unverifie
 follows every object built on it.
 """
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 from logos_data.product import ProductDraft
+from logos_design.ceiling import OFFICIAL
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.workspace import plain
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
-from management.workspace.record import append_record
+from management.workspace.record import MARK, append_record, core_id
+
+#: said wherever an approval is shown whose approver did the work
+OWN_APPROVAL = (
+    "Who approved this also did the work: the approval is not an independent check of it."
+)
+
+
+def own_approval(approver: UUID, *made_by: Any) -> bool:
+    """Whether ``approver`` did the work they approve. Only a Project Manager approves, and one
+    may always approve their own work: it is recorded and said, never refused."""
+    return str(approver) in {str(x) for x in made_by}
+
+
+#: The object a published version hands on: its research contract, committed in the Workspace's
+#: Study Record so another Workspace (a question Workspace) can pin it once a link is approved
+#: and accepted. One per dataset of the Workspace, a new version at each publication. The
+#: Workspace states facts; the Workspace that pins it decides what they mean.
+DATA_HANDOFF = "data.handoff"
 
 EXTERNAL = "external source, not checked"
-#: Every word the label was ever written with: the Study Record is append-only, so records
-#: written before the core spoke English keep the label they were written with.
-EXTERNAL_LABELS = (EXTERNAL, "nguồn ngoài, chưa kiểm")
-OFFICIAL = ("approved", "committed")
 ALLOWED = {
     None: {"draft", "proposed", "committed"},
     "draft": {"proposed"},
@@ -75,8 +91,27 @@ def ref(kind: str | None, object_id: str, version: int | None) -> dict[str, Any]
     return {"kind": kind, "id": object_id, "version": version}
 
 
-async def creation(db: AsyncSession, study_id: UUID, object_id: str, version: int):
-    """The record that created ``object_id`` at ``version``, or None."""
+async def named_in(db: AsyncSession, study_id: UUID, text: str) -> list[dict[str, Any]]:
+    """The objects of the study whose id, whole or before its Workspace (``core_id``), stands in
+    ``text`` as a word of its own, each at its latest version."""
+    rows = await db.execute(
+        select(StudyRecord.object_id, func.max(StudyRecord.object_kind),
+               func.max(StudyRecord.version))
+        .where(StudyRecord.study_id == study_id, StudyRecord.object_id != "")
+        .group_by(StudyRecord.object_id).order_by(StudyRecord.object_id)
+    )  # fmt: skip
+    return [
+        ref(kind, found, version) for found, kind, version in rows
+        if any(x in text and re.search(rf"(?<![\w-]){re.escape(x)}(?![\w{MARK}-])", text)
+               for x in (found, core_id(found)))
+    ]  # fmt: skip
+
+
+async def creation(
+    db: AsyncSession, study_id: UUID, object_id: str, version: int, *, any_run: bool = False
+):
+    """The record that created ``object_id`` at ``version``, or None. ``any_run``: made in another
+    Run of the Workspace too, for what holds across Runs."""
     return await db.scalar(
         select(StudyRecord)
         .where(
@@ -86,6 +121,7 @@ async def creation(db: AsyncSession, study_id: UUID, object_id: str, version: in
         )
         .order_by(StudyRecord.created_at.asc(), StudyRecord.seq.asc())
         .limit(1)
+        .execution_options(include_all_runs=any_run)
     )
 
 
@@ -356,7 +392,7 @@ async def _mark_stale(
                         ),
                         "by": cause,
                     },
-                    actor_kind="user",
+                    actor_kind="platform",
                     actor_user_id=None,
                     refs=[ref(row.object_kind, row.object_id, row.version), cause],
                     object_id=row.object_id,
@@ -442,18 +478,6 @@ async def unpin_input(
         actor_user_id=actor_user_id,
         refs=[ref(None, item.object_id, item.version)],
     )
-
-
-async def labelled(db: AsyncSession, workspace_id: UUID, *label: str) -> bool:
-    """Whether an object of the Workspace, at any version, carries one of ``label``."""
-    rows = await db.scalars(
-        select(StudyRecord.labels).where(
-            StudyRecord.workspace_id == workspace_id,
-            StudyRecord.object_id.is_not(None),
-            StudyRecord.kind.like("object.%"),
-        )
-    )
-    return any(set(label) & set(labels) for labels in rows)
 
 
 async def readable(db: AsyncSession, workspace_id: UUID) -> str:

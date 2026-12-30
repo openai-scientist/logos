@@ -7,7 +7,7 @@ item's truth from a number of the finding. A finding no rule takes stays in the 
 own ``kind``. The table is part of the scorer: its hash is frozen, and a change starts a new
 series.
 
-Three sets of rules: ``RULES`` for the 31 items of six real datasets, ``PUBLIC_RULES`` for the
+Three sets of rules: ``RULES`` for the 30 items of six real datasets, ``PUBLIC_RULES`` for the
 items of the topics on each public table (``eval/topics.json``), and ``planted_rules`` for the
 faults planted in a table, built from the planted key with ``PLANTED_SHAPES``."""
 
@@ -85,7 +85,7 @@ VOCABULARY: dict[str, dict[str, str]] = {
 #: judge them. They only add a number to an item that another finding already states.
 NOT_FINDINGS = ("clear", "skipped")
 
-#: a file only one dataset of the 31-item key has -> the dataset
+#: a file only one dataset of the 30-item key has -> the dataset
 DATASET_OF = {
     "breast-cancer-wisconsin.data": "bcw",
     "wine.data": "wine",
@@ -180,13 +180,6 @@ RULES: tuple[Rule, ...] = (
     ),
     # Wine
     Rule("wine", "classes", CLASSES, "wine.data", "col0", take={"*": ("levels",)}),
-    Rule(
-        "wine",
-        "scale_spread",
-        ("scale_spread",),
-        "wine.data",
-        take=_same("largest_range", "smallest_range", "ratio"),
-    ),
     Rule("wine", "no_missing", MISSING, "wine.data"),
     Rule("wine", "small_n", ("small_sample",), "wine.data", take={"rows": ("n_rows",)}),
     # Bank Marketing
@@ -437,7 +430,6 @@ def _public() -> tuple[Rule, ...]:
         "zero_is_real": (absent, {}),
         "impossible_zero": (("zero_as_missing",), {"@column": ("n_rows",)}),
         "duplicate_rows": (("exact_duplicates",), _same("n_duplicates")),
-        "range_spread": (("scale_spread",), _same("largest_range", "smallest_range", "ratio")),
         "few_rows": (("small_sample",), one),
         "id_column": (("key_candidate",), one),
         "capital_cap": (("end_code",), _same("value", "n_rows")),
@@ -494,10 +486,8 @@ def _public() -> tuple[Rule, ...]:
     }
     #: table -> {item: the column its finding names}
     found: dict[str, dict[str, str | None]] = {
-        "bcw_diag": {"id_column": "ID", "claims_missing": None, "class_counts": "Diagnosis",
-                     "range_spread": None},
-        "wine": {"class_counts": "class", "claims_missing": None, "few_rows": None,
-                 "range_spread": None},
+        "bcw_diag": {"id_column": "ID", "claims_missing": None, "class_counts": "Diagnosis"},
+        "wine": {"class_counts": "class", "claims_missing": None, "few_rows": None},
         "adult": {"coded_blank": None, "capital_cap": "capital-gain",
                   "zero_is_real": "capital-.*", "class_counts": "income",
                   "duplicate_rows": None, "race_counts": "race", "sex_counts": "sex"},
@@ -505,11 +495,10 @@ def _public() -> tuple[Rule, ...]:
                      "duplicate_rows": None, "keep_after_call": "duration",
                      "class_counts": "y", "rare_level": "default", "no_contact_code": "pdays",
                      "date_order": None},
-        "german": {"claims_missing": None, "range_spread": None, "few_rows": None,
+        "german": {"claims_missing": None, "few_rows": None,
                    "class_counts": "class"},
         "wine_quality": {"duplicate_rows": None, "claims_missing": None,
-                         "grade_counts": "quality", "range_spread": None,
-                         "colour_counts": "wine_type"},
+                         "grade_counts": "quality", "colour_counts": "wine_type"},
         "points_a": {"claims_missing": None, "class_counts": "y"},
         "points_b": {"claims_missing": None, "class_counts": "y"},
         "points_c": {"claims_missing": None, "uneven_noise": None},
@@ -522,7 +511,7 @@ def _public() -> tuple[Rule, ...]:
                    "two_outcomes": "Y[12]", "shape_groups": None},
         "auto_mpg": {"few_rows": None, "coded_blank": None},
         "yacht": {"hull_groups": None, "claims_missing": None, "few_rows": None},
-        "airfoil": {"claims_missing": None, "range_spread": None, "setting_groups": None},
+        "airfoil": {"claims_missing": None, "setting_groups": None},
         "diamonds": {"duplicate_rows": None, "impossible_zero": "[xyz]"},
         "creditcard": {"class_counts": "Class", "duplicate_rows": None, "claims_missing": None},
     }  # fmt: skip
@@ -555,7 +544,7 @@ def _public() -> tuple[Rule, ...]:
 
 
 def public_dataset(table: str) -> str:
-    """The dataset id of a public table's topic items, apart from the 31-item key's names."""
+    """The dataset id of a public table's topic items, apart from the 30-item key's names."""
     return f"public:{table}"
 
 
@@ -570,7 +559,7 @@ def mapping_hash(rules: Sequence[Rule] = ALL_RULES) -> str:
 
 
 def dataset_of(files: Sequence[str]) -> str | None:
-    """The dataset of the 31-item key whose files these are."""
+    """The dataset of the 30-item key whose files these are."""
     return next((DATASET_OF[f] for f in files if f in DATASET_OF), None)
 
 

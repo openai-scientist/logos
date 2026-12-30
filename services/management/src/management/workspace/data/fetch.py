@@ -17,7 +17,6 @@ import hashlib
 import io
 import json
 import zipfile
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -310,9 +309,3 @@ async def description_page(fetcher: Fetcher, candidate: Candidate) -> Fetched | 
         return await fetcher.get(UCI_PAGE.format(id=candidate.id))
     except (FetchRefused, httpx.HTTPError):
         return None
-
-
-def ambiguous(candidates: Iterable[Candidate], chosen: Candidate) -> bool:
-    """Whether the search found more than one dataset of the chosen one's name."""
-    same = [c for c in candidates if c.name.casefold() == chosen.name.casefold()]
-    return len(same) > 1

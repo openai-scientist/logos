@@ -28,21 +28,23 @@ from uuid import UUID, uuid4
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
+from logos_dataset.steps import UNAVAILABLE
 from logos_design import check
 from logos_design.model import DryRun, Protocol
 from logos_design.standard import load, standard_of
 
 from management.core.errors import APIError
-from management.workspace import plain
+from management.workspace import plain, runs
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.tables import ParentUnreadable
+from management.workspace.design import aggregates
 from management.workspace.design import facts as input_facts
-from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.models import Workspace
+from management.workspace.record import Actor, append_record, study_reads, study_writes, work_of
 
 logger = logging.getLogger("management.workspace.design")
 
-UNAVAILABLE = "sandbox_unavailable"
 #: A dry run cut at the sandbox's time limit ran the plan: it counts against the budget of fixes,
 #: and the same plan would time out again.
 TIMED_OUT_MARK = "past the sandbox's time limit"
@@ -74,7 +76,10 @@ def _twin(
     table = table[wanted].reset_index(drop=True)
     outcome = protocol.decisions.outcome or protocol.data.outcome
     seed = int(standard_of(protocol).execution["twin_seed"])
+    alike = 0.0
     if outcome:
+        if not protocol.validation.group_by:
+            alike = _neighbours(table[outcome])
         shuffled = np.random.default_rng(seed).permutation(len(table))
         table[outcome] = table[outcome].to_numpy()[shuffled]
     buffer = io.BytesIO()
@@ -89,29 +94,23 @@ def _twin(
         "outcome": outcome,
         "outcome_shuffled_with_seed": seed if outcome else None,
         "table_sha256": check.sha256(body),
+        **({"neighbours_alike": alike} if alike else {}),
     }
 
 
+def _neighbours(outcome: pd.Series) -> float:
+    """How much more alike the outcome is in rows next to each other in the file than in rows
+    twenty apart (so a file sorted by group does not count), 0 when chance explains it: rows in
+    time order, or of one unit, that nobody declared."""
+    y = outcome.dropna()
+    y = (y if pd.api.types.is_numeric_dtype(y) else pd.Series(pd.factorize(y)[0])).to_numpy(float)
+    if len(y) < 60 or not (far := float(np.mean((y[20:] - y[:-20]) ** 2))):
+        return 0.0
+    alike = 1 - float(np.mean(np.diff(y) ** 2)) / far
+    return round(alike, 3) if alike > 4.5 / len(y) ** 0.5 else 0.0
+
+
 async def _sandbox(
-    app_state,
-    files: dict[str, bytes],
-    timeout: int,
-    step=None,
-    *,
-    more: dict | None = None,
-    kept: dict[str, bytes | None] | None = None,
-) -> tuple[dict, dict] | str:
-    """``_sandbox_once``, once more when Docker's exec stream lost a reply while the files were
-    copied in: nothing ran yet, so the second start is the same run."""
-    from agents.sandbox.errors import ExecTransportError
-
-    try:
-        return await _sandbox_once(app_state, files, timeout, step, more=more, kept=kept)
-    except ExecTransportError:
-        return await _sandbox_once(app_state, files, timeout, step, more=more, kept=kept)
-
-
-async def _sandbox_once(
     app_state,
     files: dict[str, bytes],
     timeout: int,
@@ -124,10 +123,7 @@ async def _sandbox_once(
     run after them, by name, each mapped to the JSON file it writes; what each wrote replaces its
     entry, or why it did not (a text). A script of ``more`` that fails never fails the run.
     ``kept``: files of the sandbox to hand back as they are, by name, None when not written."""
-    from agents.sandbox import Manifest
-    from agents.sandbox.entries import File
-
-    from management.workspace.sandbox import client_and_options
+    from management.workspace.sandbox import client_and_options, opened
 
     found = client_and_options(app_state)
     if found is None:
@@ -144,77 +140,80 @@ async def _sandbox_once(
                 "files": sorted(files),
             },
         )
-    session = await client.create(
-        manifest=Manifest(entries={k: File(content=v) for k, v in files.items()}), options=options
-    )
-    try:
-        async with session:
-            for script in ("harness.py", "score.py"):
-                if step is not None:
-                    await step(
-                        "harness" if script == "harness.py" else "scorer",
-                        "The platform's harness builds each configuration with the run function "
-                        "and fits it on the training fold only."
-                        if script == "harness.py"
-                        else "The platform's scorer, in its own process, scores the predictions.",
-                        {"script": script, "sha256": check.sha256(files[script])},
-                    )
-                done = await session.exec(f"python3 {script}", timeout=timeout)
-                if done.exit_code != 0:
-                    lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
-                    name = (lines[-1] if lines else "").split(":", 1)[0].strip()
-                    name = name if name.isidentifier() else "error"
-                    return f"the platform's {script} stopped ({name}, exit code {done.exit_code})"
-            facts = json.loads((await session.read(Path("facts.json"))).read())
-            scores = json.loads((await session.read(Path("scores.json"))).read())
-            for name in list(kept or {}):
-                try:
-                    kept[name] = (await session.read(Path(name))).read()
-                except Exception:  # noqa: BLE001 - not written: the caller does without it
-                    kept[name] = None
-            for script, written in list((more or {}).items()):
-                done = await session.exec(f"python3 {script}", timeout=timeout)
-                if done.exit_code != 0:
-                    lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
-                    name = (lines[-1] if lines else "").split(":", 1)[0].strip()
-                    name = name if name.isidentifier() else "error"
-                    more[script] = f"{script} stopped ({name}, exit code {done.exit_code})"
-                    continue
-                more[script] = json.loads((await session.read(Path(written))).read())
-            return facts, scores
-    finally:
-        try:
-            await client.delete(session)
-        except Exception:  # noqa: BLE001 - a session left behind is the backend's to clean
-            pass
+    async with opened(found, files) as session:
+        for script in ("harness.py", "score.py"):
+            if step is not None:
+                await step(
+                    "harness" if script == "harness.py" else "scorer",
+                    "The platform's harness builds each configuration with the run function "
+                    "and fits it on the training fold only."
+                    if script == "harness.py"
+                    else "The platform's scorer, in its own process, scores the predictions.",
+                    {"script": script, "sha256": check.sha256(files[script])},
+                )
+            done = await session.exec(f"python3 {script}", timeout=timeout)
+            if done.exit_code != 0:
+                lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+                name = (lines[-1] if lines else "").split(":", 1)[0].strip()
+                name = name if name.isidentifier() else "error"
+                return f"the platform's {script} stopped ({name}, exit code {done.exit_code})"
+        facts = json.loads((await session.read(Path("facts.json"))).read())
+        scores = json.loads((await session.read(Path("scores.json"))).read())
+        for name in list(kept or {}):
+            try:
+                kept[name] = (await session.read(Path(name))).read()
+            except Exception:  # noqa: BLE001 - not written: the caller does without it
+                kept[name] = None
+        for script, written in list((more or {}).items()):
+            done = await session.exec(f"python3 {script}", timeout=timeout)
+            if done.exit_code != 0:
+                lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+                name = (lines[-1] if lines else "").split(":", 1)[0].strip()
+                name = name if name.isidentifier() else "error"
+                more[script] = f"{script} stopped ({name}, exit code {done.exit_code})"
+                continue
+            more[script] = json.loads((await session.read(Path(written))).read())
+        return facts, scores
 
 
-def _rehearsed(app_state) -> dict[str, Any]:
-    """What each way of answering gave in a rehearsal, by ``rehearsal_keys``: kept while the
-    service runs, and made again after a restart."""
-    found = getattr(app_state, "design_rehearsed", None)
-    if found is None:
-        found = app_state.design_rehearsed = {}
-    return found
+def _rehearsed(earlier: list[dict[str, Any]]) -> dict[str, Any]:
+    """What each way of answering gave in the design's earlier rehearsals, by ``rehearsal_keys``.
+    One the time cut short is left out: it depends on how busy the machine was."""
+    return {
+        key: found
+        for dry in earlier
+        for name, key in ((dry.get("provenance") or {}).get("rehearsed") or {}).items()
+        if (found := (dry.get("calibration") or {}).get(name)) and "error" not in found
+        and all(c.get("missed") is not None for c in found.values() if isinstance(c, dict))
+    }  # fmt: skip
 
 
 def rehearsal_keys(plan: dict[str, Any], table: bytes, harness: bytes) -> dict[str, str]:
-    """The name of each way written for the study with the hash of all its rehearsal reads: its
-    code, the rest of the plan, the rows and the harness. A change of any of them is another
-    rehearsal."""
-    others = plan.get("beside") or []
-    ways = {f"own:{way['id']}": way for way in others}
+    """The name of each way, the platform's own (no code) and those written for the study, with
+    the hash of all its rehearsal reads: its code, the rest of the plan, the rows and the harness.
+    A change of any of them is another rehearsal; its place, main or beside, is not: only one with
+    draws enough is kept."""
+    ways = {"platform": None} if plan.get("groups") or plan.get("exposure") else {}
+    ways |= {f"own:{way['id']}": way for way in plan.get("beside") or []}
     if plan.get("own_estimator"):
         ways["own"] = plan["own_estimator"]
     rest = {k: v for k, v in plan.items() if k not in ("beside", "own_estimator")}
     rows = check.sha256(table) + check.sha256(harness)
     return {
         name: check.sha256(json.dumps(
-            [way, rest, rows, 0 if name == "own" else max(4, len(others))],
-            sort_keys=True, default=str,
+            [way, rest, rows], sort_keys=True, default=str
         ).encode("utf-8"))
         for name, way in ways.items()
     }  # fmt: skip
+
+
+def _out_of_memory(table: bytes, held: list[str]) -> str:
+    """What a run ended for want of memory can be mended by: a category held equal is a column
+    for each of its values."""
+    frame = pd.read_parquet(io.BytesIO(table), columns=held)
+    words = [c for c in frame if aggregates.wordy(frame[c])]
+    found = aggregates.wide({c: int(frame[c].nunique()) for c in words})
+    return " It ran out of memory: the same plan will stop again." + (f" {found}" if found else "")
 
 
 async def dry_run(
@@ -225,7 +224,7 @@ async def dry_run(
     attempt: int,
     actor: Actor,
     step=None,
-    design_id: str | None = None,
+    earlier: list[dict[str, Any]] = [],  # noqa: B006 - never changed
 ) -> DryRun:
     s = standard_of(protocol)
     sent = check.sandbox_files()
@@ -254,8 +253,10 @@ async def dry_run(
     rules = protocol.data.constraints
     ordered = any(r.kind in ("time_index", "keep_row_order") for r in rules)
     plan = {**check.plan(protocol, s), "ordered": ordered}
+    if read.get("neighbours_alike") and not ordered:
+        plan["neighbours"] = read["neighbours_alike"]
     ways = rehearsal_keys(plan, table, sent["harness.py"])
-    kept = _rehearsed(app_state)
+    kept = _rehearsed(earlier)
     known = {name: kept[key] for name, key in ways.items() if key in kept}
     if known:
         plan["rehearsed"] = known
@@ -293,18 +294,12 @@ async def dry_run(
             if got == UNAVAILABLE
             else f"The dry run stopped: {got}."
         )
+        if "exit code 137" in got:
+            failure += _out_of_memory(table, plan.get("adjust_for") or [])
         return check.report(
             protocol, None, None, run_source=run_source, sent=sent, attempt=attempt, failure=failure
         )
     facts, scores = got
-    calibration = (facts.get("estimate") or {}).get("calibration") or {}
-    for name, key in ways.items():
-        found = calibration.get(name) or {}
-        # one the time cut short is made again: it depends on how busy the machine was
-        if found and "error" not in found and all(
-            case.get("missed") is not None for case in found.values() if isinstance(case, dict)
-        ):  # fmt: skip
-            kept[key] = found
     found = check.report(
         protocol, facts, scores, run_source=run_source, sent=sent, attempt=attempt, standard=s
     )
@@ -314,6 +309,7 @@ async def dry_run(
             "code": code,
             "environment": (scores or {}).get("environment", {}),
             "hashes_checked": (scores or {}).get("hashes", {}),
+            **({"rehearsed": ways} if ways else {}),
         }
     }
     # a registered comparison of groups has its precision from the groups' counts and spread: the
@@ -429,6 +425,7 @@ class DesignJobs:
         run_source: str,
         attempt: int,
         actor: Actor,
+        earlier: list[dict[str, Any]],
     ) -> str:
         job_id = str(uuid4())
 
@@ -457,7 +454,7 @@ class DesignJobs:
                     attempt,
                     actor,
                     step,
-                    design_id,
+                    earlier,
                 )
             except Exception as error:  # noqa: BLE001 - recorded as a failed dry run
                 logger.warning("design dry run failed: %s", type(error).__name__)
@@ -485,16 +482,23 @@ class DesignJobs:
                     actor_kind=actor.kind,
                     actor_user_id=actor.user_id,
                 )
-            # a dry run the researcher started that fails goes to their assistant at once; one the
-            # assistant started, it waits for itself (design_dry_run_wait)
-            fixing = getattr(app_state, "design_auto_fix", True)
-            if fixing and actor.kind == "user" and result.status != "passed" and result.rows > 0:
-                await start_dry_run_fix(app_state, design_workspace_id, actor.user_id, design_id)
+            # a rehearsal that ends while the assistant rests is its own to go on from; one it
+            # started itself it waits for (design_dry_run)
+            failed, by = result.status != "passed", actor.kind
+            fixing = getattr(app_state, "design_auto_fix", True) and told(result.model_dump())
+            if fixing and (by == "platform" or (by == "user" and failed)):
+                from management.workspace.design.initiative import turn_ended
 
-        task = asyncio.create_task(job())
+                turn_ended(app_state, design_workspace_id, actor.user_id)
+
+        task = asyncio.create_task(job(), name=work_of(design_workspace_id))
         self.tasks[job_id] = task
         task.add_done_callback(lambda _: self.tasks.pop(job_id, None))
         return job_id
+
+    def stop(self, job_id: str) -> None:
+        if (task := self.tasks.pop(job_id, None)) is not None:
+            task.cancel()
 
     async def settle(self) -> None:
         """Wait for every dry run running in this process (tests)."""
@@ -510,6 +514,11 @@ def design_jobs(app_state) -> DesignJobs:
     return found
 
 
+def held(app_state) -> set[str]:
+    """The rehearsals this process runs, by id."""
+    return set(design_jobs(app_state).tasks)
+
+
 def running(design) -> bool:
     """Whether a dry run of the design started and has not written its result, within the
     sandbox's time limit (a job lost with the process does not hold the design for ever)."""
@@ -517,15 +526,36 @@ def running(design) -> bool:
         return False
     limit = timedelta(seconds=int(load().execution["timeout_seconds"]) * 4 + 120)
     now = datetime.now(UTC)
-    return any(now - at < limit for at in design.started.values())
+    return any(now - at.replace(tzinfo=at.tzinfo or UTC) < limit for at in design.started.values())
+
+
+def _hash(protocol: Protocol) -> str:
+    return check.plan_hash(protocol, protocol.run_function_sha256 or "")
+
+
+def running_this(design, protocol: Protocol) -> str | None:
+    """The dry run under way of the plan as it stands, not of one it has left."""
+    mine = [j for j in design.started if design.runs_plan.get(j) == _hash(protocol)]
+    return mine[-1] if mine and running(design) else None
 
 
 def failures(design, protocol: Protocol) -> list[dict[str, Any]]:
-    """The dry runs of this plan that ran and did not pass (the budget of fixes)."""
+    """The dry runs of this very plan that ran and did not pass."""
     from management.workspace.design.service import dry_runs_for
 
-    plan_hash = check.plan_hash(protocol, protocol.run_function_sha256 or "")
-    return [d for d in dry_runs_for(design, plan_hash) if counted(d)]
+    return [d for d in dry_runs_for(design, _hash(protocol)) if counted(d)]
+
+
+#: without these the run function has nothing to run: every other problem is read beside its result
+IMPOSSIBLE = (
+    "COLUMN_UNKNOWN", "COLUMN_FORBIDDEN", "DECISION_INVALID", "CHOICE_NOT_ALLOWED",
+    "DATA_FACT_MISSING", "DEVIATION_INVALID", "SUBGROUP_INVALID", "OWN_METHOD_INVALID",
+)  # fmt: skip
+
+
+def impossible(problems) -> list:
+    """What makes a rehearsal impossible: no other problem of the plan holds one back."""
+    return [p for p in problems if p.blocking and p.code in IMPOSSIBLE]
 
 
 class Blocked(Exception):
@@ -537,45 +567,31 @@ class Blocked(Exception):
 
 
 async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dict[str, Any]:
-    """Start the dry run of a draft the caller may change: refused while the decisions block
-    (``Blocked``), while one runs, after a pass on the same plan and past the budget of fixes.
+    """Start the dry run of a draft the caller may change: refused while nothing can run
+    (``impossible``); one of this very plan that runs is joined, one of a plan it has left stopped.
     Writes ``design.dry_run_started`` in ``writes``'s transaction."""
     from management.core.errors import APIError
-    from management.workspace.design.service import run_source
+    from management.workspace.design.service import DRY_RUN_LOST, run_source
 
     protocol = made.protocol
     if not check.needs_dry_run(protocol):
         raise APIError(
             409, "NO_DRY_RUN", "An exploration of the table runs no model: nothing to run"
         )
-    first = [
-        p
-        for p in made.problems
-        if p.blocking
-        and p.field not in ("dry_run", "critique", "statement")
-        and not p.field.startswith("code:")
-        and not p.field.startswith("critic:")
-        and p.code not in ("DRY_RUN_FAILED", "RUN_FUNCTION_MISMATCH", "CRITIQUE_BLOCKING")
-    ]
-    if first:
+    if first := impossible(made.problems):
         raise Blocked(first)
-    if running(design):
-        raise APIError(
-            409,
-            "DRY_RUN_RUNNING",
-            "A dry run of this design is running",
-            reason="RETRY_LIMIT_REACHED",
-        )
     failed = failures(design, protocol)
-    allowed = 1 + int(standard_of(protocol).budgets["dry_run_fixes"])
-    if len(failed) >= allowed:
-        raise APIError(
-            409,
-            "DRY_RUN_BUDGET",
-            f"The dry run failed {len(failed)} times on this version: it stops here. Turn the "
-            "failing configuration off, change the design, or ask the Project Manager",
-            reason="DRY_RUN_FAILED",
-        )
+    if going := running_this(design, protocol):
+        return {"job_id": going, "attempt": len(failed) + 1}
+    for left in design.started:
+        design_jobs(app_state).stop(left)
+        await append_record(
+            writes, workspace.id, kind=DRY_RUN_LOST, actor_kind="platform",
+            actor_user_id=actor.user_id, object_id=design.object_id,
+            object_kind="design.protocol",
+            payload={"job_id": left, "state": "interrupted",
+                     "summary": "The plan changed: its rehearsal starts again on the new one."},
+        )  # fmt: skip
     job_id = design_jobs(app_state).start(
         app_state,
         workspace.id,
@@ -585,33 +601,60 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
         run_source(design, made),
         len(failed) + 1,
         actor,
+        design.dry_runs,
     )
     await append_record(
         writes,
         workspace.id,
         kind=STARTED,
-        payload={"summary": "The rehearsal on made-up results started.", "job_id": job_id},
+        payload={
+            "summary": "The rehearsal on made-up results started.",
+            "job_id": job_id,
+            "plan_hash": _hash(protocol),
+        },
         actor_kind=actor.kind,
         actor_user_id=actor.user_id,
         actor_label=actor.label,
         object_id=design.object_id,
         object_kind="design.protocol",
     )
-    return {"job_id": job_id, "attempt": len(failed) + 1, "allowed": allowed}
+    return {"job_id": job_id, "attempt": len(failed) + 1}
+
+
+async def ensure(
+    app_state, workspace_id: UUID, design_id: str, actor: Actor, *, again: bool = False
+) -> bool:
+    """See that the plan as it stands is rehearsed: whether one is under way or was started. None
+    is started where its result is known, where the plan runs nothing or where nothing can run;
+    ``again``: one that ended without saying anything of the plan (no sandbox) is made again."""
+    from management.workspace.design import service
+
+    async with study_writes(app_state, workspace_id) as db:
+        workspace = await db.get(Workspace, workspace_id, with_for_update=True)
+        await runs.may_work(db, workspace_id, "code")
+        design = await service.design_of(db, workspace_id, design_id)
+        if design is None or design.status not in service.EDITABLE:
+            return False
+        if design.locked or (made := service.filled(design)) is None:
+            return False
+        protocol = made.protocol
+        if running_this(design, protocol):
+            return True
+        dry = protocol.dry_run
+        known = dry is not None and (not again or told(dry.model_dump()))
+        if known or not check.needs_dry_run(protocol) or impossible(made.problems):
+            return False
+        await begin(app_state, db, workspace, design, made, actor)
+        return True
+
+
+def told(dry: dict[str, Any]) -> bool:
+    """Whether a dry run says something of the plan, whatever it says."""
+    return dry["status"] == "passed" or counted(dry)
 
 
 def counted(dry: dict[str, Any]) -> bool:
-    """Whether a failed dry run counts against the budget of fixes: one that ran in the sandbox
-    and failed, did not match or ran past its time limit (not one the sandbox was missing for)."""
+    """Whether a failed dry run says something of the plan: one that ran in the sandbox and
+    failed, did not match or ran past its time limit (not one the sandbox was missing for)."""
     timed_out = any(TIMED_OUT_MARK in p.get("message", "") for p in dry.get("problems", []))
     return dry["status"] != "passed" and (dry.get("rows", 0) > 0 or timed_out)
-
-
-async def start_dry_run_fix(app_state, workspace_id: UUID, user_id: UUID, design_id: str) -> None:
-    """The assistant is asked to repair a failed dry run of ``design_id``."""
-    from management.workspace.design import assistant
-
-    try:
-        await assistant.fix_dry_run(app_state, workspace_id, design_id, user_id)
-    except Exception as error:  # noqa: BLE001 - the screen offers it by hand
-        logger.warning("dry run fix not started: %s", type(error).__name__)

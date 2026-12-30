@@ -7,6 +7,7 @@ give a reader more, write a function and put it in a list."""
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -14,6 +15,7 @@ import pandas as pd
 from scipy import stats
 
 from logos_dataset import mining
+from logos_dataset.suite import number_outcome
 
 from . import columns, common, outcome, pairs
 from .common import Table, analysis, failed, readable
@@ -24,13 +26,17 @@ __all__ = ["Beside", "Table", "beside", "crossed", "describe", "pair", "table_of
 
 
 def table_of(
-    before: pd.DataFrame, after: pd.DataFrame, min_cell: int, roles: Mapping[str, str] | None = None
+    before: pd.DataFrame,
+    after: pd.DataFrame,
+    min_cell: int,
+    roles: Mapping[str, str] | None = None,
+    day_first: Mapping[str, bool] | None = None,
 ) -> Table:
     """Neither frame may hold an outcome. What could not be read as it is (an infinite number,
     a list in a cell) is read as ``common.readable`` says; the ``unreadable`` analysis names it."""
     before, _ = readable(before)
     after, changed = readable(after.reset_index(drop=True))
-    return Table(before, after, min_cell, dict(roles or {}), changed)
+    return Table(before, after, min_cell, dict(roles or {}), changed, dict(day_first or {}))
 
 
 def _made(key: str, question: str, make: Any, *args: Any) -> list[dict[str, Any]]:
@@ -160,9 +166,16 @@ def _beside(
     part: str,
     known: Mapping[str, bool | None],
 ) -> Beside:
-    """``rows``: those the gate allows; a row whose outcome is empty is left out."""
+    """``rows``: those the gate allows; a row whose outcome is empty or infinite is left out, and
+    so is one with a word such as "?" in a text outcome that is numbers in most of its cells."""
+    if (pd.api.types.is_string_dtype(y) or y.dtype == object) and number_outcome(y[rows]):
+        read = pd.to_numeric(y, errors="coerce")
+        if 2 * read[rows].count() > y[rows].count():
+            y = read
+    if pd.api.types.is_float_dtype(y.dtype):
+        y = y.mask(np.isinf(y.to_numpy(dtype=float, na_value=np.nan)))
     held = rows & y.notna().to_numpy()
-    inside = Table(t.before, t.after.loc[held].reset_index(drop=True), t.min_cell, t.roles)
+    inside = replace(t, after=t.after.loc[held].reset_index(drop=True))
     return Beside(inside, y[held].reset_index(drop=True), positive, part, dict(known))
 
 
@@ -177,9 +190,17 @@ def beside(
 ) -> list[dict[str, Any]]:
     if y.map(lambda v: isinstance(v, (list, dict, set, tuple))).any():
         y = y.map(lambda v: str(v) if isinstance(v, (list, dict, set, tuple)) else v)
-    if pd.api.types.is_float_dtype(y.dtype):
-        y = y.mask(np.isinf(y.to_numpy(dtype=float, na_value=np.nan)))
-    return outcome.everything(_beside(t, y, positive, rows, part, known), ordered)
+    b = _beside(t, y, positive, rows, part, known)
+    return _told(outcome.everything(b, ordered), b, y, rows)
+
+
+def _told(made: list[dict[str, Any]], b: Beside, y: pd.Series, rows: np.ndarray) -> list:
+    """The analyses with the rows ``_beside`` left out of an outcome of numbers said on each."""
+    if unread := int((rows & y.notna().to_numpy()).sum()) - len(b.y):
+        for a in made:
+            a["notes"] = [*a["notes"], f"{unread:,} rows hold a word or an infinite value in "
+                          f"{y.name}, an outcome of numbers: they are not read here"]  # fmt: skip
+    return made
 
 
 def outcomes_together(ys: Mapping[str, pd.Series], rows: np.ndarray, min_cell: int) -> dict:
@@ -232,4 +253,5 @@ def crossed(
     a: str,
     b: str,
 ) -> dict[str, Any]:
-    return outcome.crossed_outcome(_beside(t, y, positive, rows, part, known), a, b)
+    read = _beside(t, y, positive, rows, part, known)
+    return _told([outcome.crossed_outcome(read, a, b)], read, y, rows)[0]

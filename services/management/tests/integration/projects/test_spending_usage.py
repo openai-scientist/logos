@@ -15,6 +15,20 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.monitoring import login_admin
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
 
+
+async def save_spending(db, project_id, owner_id, **values):
+    await patch_section(
+        db,
+        project_id=project_id,
+        section="spending",
+        version=0,
+        values=values,
+        actor_user_id=owner_id,
+        request_id=None,
+    )
+
+
+
 # 2026-10-15 12:00 in Ho Chi Minh City (UTC+7).
 NOW = datetime(2026, 10, 15, 5, tzinfo=UTC)
 
@@ -44,18 +58,6 @@ def entry(project_id, when, tokens, *, model="gpt-x", user_id=None):
         input_tokens=tokens[0],
         output_tokens=tokens[1],
         occurred_at=when,
-    )
-
-
-async def save_spending(db, project_id, owner_id, **values):
-    await patch_section(
-        db,
-        project_id=project_id,
-        section="spending",
-        version=0,
-        values=values,
-        actor_user_id=owner_id,
-        request_id=None,
     )
 
 

@@ -1,11 +1,6 @@
-"""While the outcome is closed, a run that read it says only that it ran, and the checks are
-counted from the open findings. One part that cannot be made leaves the rest of the results, and
-of the zip, standing, named in ``failed``."""
+"""While the outcome is closed, a run that read it says only that it ran."""
 
-import io
-import zipfile
-
-from management.workspace import result_files, timeline
+from management.workspace import timeline
 
 
 def _row(seq, kind, **payload):
@@ -38,14 +33,3 @@ def test_a_run_that_read_the_outcome_says_only_that_it_ran_while_the_gate_is_clo
     opened, _ = timeline.visits(rows, "data", "choose")
     shown = {e["kind"]: e for s in opened for e in s["ran"]}
     assert shown["code"]["output"] == run["output"]
-
-
-def test_a_file_that_cannot_be_made_is_named_and_the_others_still_come():
-    def broken(_):
-        raise ValueError("boom")
-
-    made = result_files.package({}, {"good.txt": lambda _: b"ok", "bad.txt": broken}, {})
-    with zipfile.ZipFile(io.BytesIO(made)) as z:
-        names = set(z.namelist())
-        assert {"good.txt", "FAILED.txt", "SHA256SUMS"} <= names and "bad.txt" not in names
-        assert b"bad.txt: ValueError: boom" in z.read("FAILED.txt")

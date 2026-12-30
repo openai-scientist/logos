@@ -4,14 +4,15 @@ the outcome was touched, a numeric summary of each affected column before and af
 findings of the suite went away or appeared, and, for a column whose cells become missing, how
 the rows that held the code fall across the column most tied to which rows hold it (``code_rows``):
 a code said to mean "does not apply" shows there the rows where it applies after all. Only counts
-and summaries leave: never a row.
+and summaries leave, never a row; two changed cells (``examples``) go on the owner's card alone.
 
 The suite is run without its outcome checks (no seal is given), so a preview reads no outcome
 and writes no look."""
 
 from __future__ import annotations
 
-from collections import OrderedDict
+import re
+from collections import Counter, OrderedDict
 from typing import Any
 
 import numpy as np
@@ -137,6 +138,47 @@ def _respaced(old: pd.Series, new: pd.Series) -> np.ndarray:
          for a, b in pairs],
         dtype=bool,
     )  # fmt: skip
+
+
+def _cell(value: Any) -> str:
+    if pd.isna(value):
+        return "(empty)"
+    if isinstance(value, pd.Timestamp):
+        return value.strftime("%Y-%m-%d" if value == value.normalize() else "%Y-%m-%d %H:%M")
+    if isinstance(value, float):
+        return f"{value:.10g}"
+    return str(value)
+
+
+def examples(
+    before: pd.DataFrame, after: pd.DataFrame, outcome: Outcomes, most: int = 2
+) -> list[dict[str, str]]:
+    """The commonest cells a step changes, each as it is and as it will be, no two written alike:
+    what the owner of the table checks a change by. Cells of their own table, so they go on the
+    card and never to the model; none of a column of ``outcome``."""
+    common = before.index.intersection(after.index)
+    out: list[dict[str, str]] = []
+    shapes: set[tuple[str, str]] = set()
+    for name in [
+        c for c in before.columns if c in after.columns and c not in protected_of(outcome)
+    ]:
+        old, new = before.loc[common, name], after.loc[common, name]
+        differ = ~same_cells(old, new) | _respaced(old, new)
+        if not differ.any():
+            continue
+        pairs = Counter(zip(old[differ].map(_cell), new[differ].map(_cell), strict=True))
+        # a date that tells its day from its month shows more than one that does not
+        for (was, now), _ in sorted(
+            pairs.items(), key=lambda x: (-x[1], -max(map(int, re.findall(r"\b\d\d\b", x[0][0])),
+                                                     default=0))
+        ):  # fmt: skip
+            shape = (str(name), re.sub(r"\d", "9", was) if re.search(r"\d", was) else was)
+            if was != now and shape not in shapes:
+                shapes.add(shape)
+                out.append({"column": str(name), "before": was, "after": now})
+            if len(out) == most:
+                return out
+    return out
 
 
 def frame_change(before: pd.DataFrame, after: pd.DataFrame, outcome: Outcomes) -> dict[str, Any]:

@@ -8,13 +8,17 @@ on a bar nobody measured."""
 
 from __future__ import annotations
 
+import asyncio
+import re
+from collections.abc import Iterable
 from typing import Any
 
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_agent.questions import Evidence, Picture
-from logos_dataset.numbers import unknown
-from sqlalchemy import select
+from logos_dataset.numbers import NUMBER, known, unknown
+from sqlalchemy import String, cast, select
 
+from management.workspace import kinds
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import (
     INPUT,
@@ -26,6 +30,8 @@ from management.workspace.record import (
 )
 
 SHOWN = "researcher.shown"
+#: beside a sentence, for the person who reads it
+NOT_FOUND = "Not found among this study's results: {}. If it is meant as a result, check it."
 
 
 def _written(value: float) -> str:
@@ -69,21 +75,21 @@ async def _given_by(app_state, workspace_id, source: str) -> list[Any]:
                 StudyRecord.workspace_id == workspace_id,
                 StudyRecord.kind.like("execution.%"),
                 # the assistant's own words
-                StudyRecord.kind.not_in(("execution.conclusion_drafted", "execution.request")),
+                StudyRecord.kind.not_in(
+                    (
+                        "execution.conclusion_drafted",
+                        "execution.request",
+                        "execution.point_answered",
+                    )
+                ),
             )
             .order_by(StudyRecord.seq.desc())
         )
         # the assistant's own words and code give no number: what the runs and analyses gave does
         found += [{k: v for k, v in p.items() if k not in OWN_WORDS} for p in results if p]
         workspace = await db.get(Workspace, workspace_id)
-        if workspace.kind != "execution":
-            return found
-        # what execution_reading shows before the sealed rows open is worked out, never stored
-        from management.workspace.execution import service
-
-        state = await service.state_of(db, workspace)
-        plans = state.family.protocols.values() if state.family else ()
-        return [*found, *service.lead(state), *({"rule": p.analysis.rule.said()} for p in plans)]
+        worked_out = kinds.kind_of(workspace.kind).worked_out
+        return found if worked_out is None else [*found, *await worked_out(db, workspace)]
 
 
 async def picture_problem(app_state, workspace_id, picture: Any) -> str | None:
@@ -107,47 +113,145 @@ async def picture_problem(app_state, workspace_id, picture: Any) -> str | None:
     return None
 
 
+#: the records of a design that hold what code measured on it, kept under no id of their own
+MEASURED = (
+    "design.compute", "design.dry_run", "design.dry_run_step", "design.aggregates",
+)  # fmt: skip
+#: how many results are read back, the latest first
+READ_BACK = 60
 #: the parts of a recorded result the assistant wrote itself
 OWN_WORDS = ("purpose", "code", "what", "why", "reason", "summary")
 
 
-def _follows(number: str, found: list[Any]) -> bool:
-    """A number a sentence needs and no record holds: the level of an interval, a small count, a
-    power of ten ("100 times"), what is left of a recorded share, or a recorded one in another
-    unit (34200 divided by 100)."""
-    if number in ("90%", "95%", "99%"):
-        return True
-    if number.endswith("%"):  # "88% did not" is the recorded 12%
-        rest = round(100 - float(number[:-1].replace(",", "")), 6)
-        return 0 < rest < 100 and not unknown(f"{_written(rest)}%", found)
-    try:
-        value = float(number.replace(",", ""))
-    except ValueError:
-        return False
-    if value in (*range(10), 10, 100, 1000):
-        return True
-    # "57.91 less" is the recorded -57.91, and "1.1 percentage points" the recorded 0.011
-    if value > 0 and (not unknown(f"-{number}", found) or not unknown(f"{number}%", found)):
-        return True
-    return any(not unknown(_written(round(value * 10**k, 6)), found) for k in (1, 2, 3, 6))
+async def _shown(app_state, workspace_id, ref: str) -> list[tuple[list[Any], Any, list[str]]]:
+    """What code gave the assistant and no object of that id holds, the latest first: the measures
+    of the design ``ref`` names, then the tool results that name ``ref`` (all when it is empty).
+    Each with the arguments of its call, whose numbers are the assistant's own, and the ids it
+    goes by: the objects it names, then its own."""
+    asked = core_id(ref.removeprefix(INPUT).split("@", 1)[0])
+    told = StudyRecord.payload["sent_text"].as_string()
+    async with study_reads(app_state, workspace_id) as db:
+        mine = StudyRecord.workspace_id == workspace_id
+        measured = [] if not asked else list(await db.scalars(
+            select(StudyRecord.payload)
+            .where(mine, StudyRecord.kind.in_(MEASURED),
+                   (StudyRecord.object_id == asked.split("/", 1)[0])
+                   | cast(StudyRecord.payload, String).contains(asked, autoescape=True))
+            .order_by(StudyRecord.seq.desc()).limit(READ_BACK)
+        ))  # fmt: skip
+        query = select(StudyRecord.id, StudyRecord.payload).where(
+            mine, StudyRecord.kind == "tool.finished",
+            StudyRecord.payload["status"].as_string() == "ran",
+            StudyRecord.payload["role"].as_string() == "assistant",
+            StudyRecord.payload["tool"].as_string().not_in(("show_researcher", "ask_researcher")),
+        )  # fmt: skip
+        if asked:
+            query = query.where(told.contains(asked, autoescape=True))
+        ran = (await db.execute(query.order_by(StudyRecord.seq.desc()).limit(READ_BACK))).all()
+        calls = [p.get("call_id") for _, p in ran]
+        started = await db.scalars(
+            select(StudyRecord.payload).where(
+                mine, StudyRecord.kind == "tool.started",
+                StudyRecord.payload["call_id"].as_string().in_(calls),
+            )
+        )  # fmt: skip
+        given = {p.get("call_id"): p.get("arguments") for p in started}
+    return [
+        *(([{k: v for k, v in p.items() if k not in OWN_WORDS}], None, []) for p in measured),
+        *(([p.get("sent_text")], given.get(p.get("call_id")),
+           [*(r["id"] for r in p.get("refs") or [] if r.get("id")), str(id_)])
+          for id_, p in ran),
+    ]  # fmt: skip
 
 
-async def evidence_problem(app_state, workspace_id, given: Any) -> str | None:
-    """Why a reason may not be shown: it says a number its record does not give. A reason without
-    a number needs no record, and one that names none (the researcher's own words) shows only
-    where it says it comes from: a wrong citation is what misleads."""
-    said = given if isinstance(given, Evidence) else Evidence.model_validate(given)
-    if not said.ref.strip():
-        return None
-    found = await _given_by(app_state, workspace_id, said.ref)
-    wrong = [n for n in unknown(said.says, found) if not _follows(n, found)]
-    if wrong:
-        return (
-            f"the evidence says {', '.join(wrong)}, which {said.ref} does not give: name in ref "
-            "the record that gives it, or say what it gave. For a number of the researcher's own, "
-            "leave ref empty and say so in source"
+#: the records that hold a person's own words
+WORDS = ("turn.started", "user.message.queued", "ask.resolved", "approval.decided")
+
+
+async def persons_words(app_state, workspace_id) -> list[str]:
+    """The researcher's own words in the whole study: what they wrote, answered and refused."""
+    async with study_reads(app_state, workspace_id) as db:
+        study = select(Workspace.project_id).where(Workspace.id == workspace_id)
+        rows = await db.scalars(
+            select(StudyRecord.payload)
+            .where(
+                StudyRecord.study_id == study.scalar_subquery(),
+                StudyRecord.kind.in_(WORDS),
+            )
+            .order_by(StudyRecord.created_at)
         )
-    return None
+        return [str(p[k]) for p in rows for k in ("said", "text", "answer", "reason") if p.get(k)]
+
+
+async def latest_words(app_state, workspace_id) -> list[str]:
+    """The last of them, oldest first, for the assistant to see what they asked for elsewhere."""
+    return [x[:500] for x in (await persons_words(app_state, workspace_id))[-20:]]
+
+
+def numbers_not_given(says: str, *found: Any) -> list[str]:
+    """The numbers of ``says`` no number of ``found`` gives, each once: the one look-up of a
+    sentence, which marks and never refuses. "57.91 less" is the recorded -57.91 and "1.1 points"
+    the recorded share 0.011; a number written with its sign has that sign."""
+    values = known(*found)
+    values += [100 * v for v in values if abs(v) < 1]
+    # the dash of "10%-20%" is no sign
+    written = NUMBER.findall(re.sub("(?<=%)-", " ", says.replace("\u2212", "-")))
+    signed = " ".join(n for n in written if n[0] in "+-")
+    bare = " ".join(n for n in written if n[0] not in "+-")
+    wrong = {*unknown(signed, values), *unknown(bare, values, [-v for v in values])}
+    return [n for n in dict.fromkeys(written) if n in wrong]
+
+
+async def _traced(app_state, workspace_id, says: str, ref: str) -> tuple[list[str], str]:
+    """The numbers of ``says`` nothing gives, and the record to name: ``ref``, or the one that
+    gives them when ``ref`` does not. Looked for in the researcher's own words, in the record
+    ``ref`` names, then in what the tools showed of it: an agent cites by the id a tool showed it,
+    and nearly every number refused in live studies was a true one kept elsewhere."""
+    ref = ref.strip()
+    if not NUMBER.search(says):
+        return [], ref
+    named_ = await _given_by(app_state, workspace_id, ref) if ref else []
+    wrong = numbers_not_given(says, named_, await persons_words(app_state, workspace_id))
+    if not wrong:
+        return [], ref
+
+    def back(shown: Iterable[tuple[Any, Any, list[str]]]) -> tuple[list[str], list[str]]:
+        left = wrong
+        for found, own, names in shown:
+            missing, echoed = numbers_not_given(says, found), numbers_not_given(says, own)
+            # a number the assistant gave the tool itself proves nothing
+            still = [n for n in left if n in missing or (own and n not in echoed)]
+            if not still:
+                return [], names
+            if ref:  # with no record named, one result gives them all
+                left = still
+        return left, []
+
+    # off the event loop: long results are read
+    wrong, names = await asyncio.to_thread(back, await _shown(app_state, workspace_id, ref))
+    for name in names[:-1]:  # the object that holds every number of the sentence
+        if not numbers_not_given(says, await _given_by(app_state, workspace_id, name)):
+            return wrong, name
+    return wrong, ref or (names[0] if names else "")
+
+
+async def marked(app_state, workspace_id, evidence: list[Any]) -> list[Any]:
+    """The reasons of a card, each naming the record its numbers come from; those found nowhere
+    stand beside the sentence (``not_found``), said to the person (``why``)."""
+    out = []
+    for e in evidence:
+        if isinstance(e, dict) and isinstance(e.get("says"), str):
+            wrong, ref = await _traced(app_state, workspace_id, e["says"], e.get("ref") or "")
+            e = {**e, "ref": ref}
+            if wrong:
+                e |= {"not_found": wrong, "why": NOT_FOUND.format(", ".join(wrong))}
+        out.append(e)
+    return out
+
+
+def to_correct(evidence: Iterable[Any]) -> list[str]:
+    """What the assistant is told of the numbers marked on its card."""
+    return [f"{e['says']} ({e['why']})" for e in evidence if isinstance(e, dict) and "why" in e]
 
 
 def toolkit(context) -> list[ToolSpec]:
@@ -166,24 +270,27 @@ def toolkit(context) -> list[ToolSpec]:
         first ("No sign yet that video pays"). ``evidence``: one to three
         reasons, as on a question's card. ``picture``: the numbers behind it, when there are.
         ``unsure``: what could make it wrong. ``undo``: for a change you made, how they can
-        have it back. Say it here instead of a long message, then
+        have it back. A number of ``says`` its record does not give is marked so on the card and
+        told back to you. Say it here instead of a long message, then
         end your turn with one or two sentences of your own: the card is not your reply."""
         if not headline.strip():
             raise Refused("say the point in the headline")
         if problem := await picture_problem(context.app_state, context.workspace_id, picture):
             raise Refused(problem)
-        for one in evidence:
-            if problem := await evidence_problem(context.app_state, context.workspace_id, one):
-                raise Refused(problem)
+        reasons = await marked(
+            context.app_state, context.workspace_id, [e.model_dump() for e in evidence]
+        )
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=SHOWN, actor_kind="agent",
                 actor_user_id=context.user_id, actor_label=f"{context.role}:{context.model}",
                 payload={"summary": headline.strip()[:300], "headline": headline.strip(),
                          "picture": picture.model_dump() if picture else None,
-                         "evidence": [e.model_dump() for e in evidence],
+                         "evidence": reasons,
                          "unsure": unsure.strip(), "undo": undo.strip()},
             )  # fmt: skip
-        return Result({"shown": True}, words=["shown"])
+        wrong = to_correct(reasons)
+        return Result({"shown": True, **({"marked_on_the_card": wrong} if wrong else {})},
+                      words=["shown", *wrong])  # fmt: skip
 
     return [show_researcher]

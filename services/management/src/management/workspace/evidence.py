@@ -21,6 +21,7 @@ from management.workspace import objects
 from management.workspace.ask import ASK, CLAIM_LOWERED, METHOD_CHOSEN
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import study_reads
+from management.workspace.statements import STATED
 
 # ---- the critic's check of the researcher's answer: the records it writes ----------------------
 ANSWER_CONTRADICTION = "critic.answer_contradiction"
@@ -43,9 +44,8 @@ CHECKED = {
     ANSWER_CHECK_FAILED: "unchecked",
     ANSWER_UNCHECKED: "unchecked",
 }
-SETTLED = ("role.settled", "timing.settled")
-#: Records that say what a claim may not be read as.
-LIMITS = (CLAIM_LOWERED, "ask.limitation")
+#: "timing.settled": of studies made before the statements
+SETTLED = ("role.settled", "timing.settled", STATED)
 
 
 async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[dict[str, Any]]]:
@@ -60,7 +60,7 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
                     StudyRecord.workspace_id == workspace_id,
                     StudyRecord.kind.in_(
                         ["approval.requested", "approval.decided", *CHECKED, *SETTLED,
-                         METHOD_CHOSEN, *LIMITS]
+                         METHOD_CHOSEN, CLAIM_LOWERED]
                     ),
                 )
                 .order_by(StudyRecord.seq.asc())
@@ -102,7 +102,7 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
                 id=str(r.id), claim=str(p.get("summary")), type="inference",
                 source={"kind": "agent", "by": p.get("by"), "evidence": p.get("evidence"),
                         "seq": r.seq},
-                method=p.get("reason"), verification="unchecked",
+                method=p.get("reason") or p.get("words"), verification="unchecked",
                 limitation="The agent settled it from evidence; you may change it.",
             ))  # fmt: skip
         elif r.kind == METHOD_CHOSEN:
@@ -110,12 +110,12 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
                 id=str(r.id), claim=str(p.get("chosen")), type="method",
                 source={"kind": "agent", "question": p.get("question"), "seq": r.seq},
                 method=p.get("consequence"), verification="unchecked",
-                limitation="The agent chose the method; you may change it.",
+                limitation="Assumed without asking you: say so if you want it done another way.",
             ))  # fmt: skip
     limits = [
         {"id": str(r.id), "kind": r.kind, "text": (r.payload or {}).get("summary")}
         for r in rows
-        if r.kind in LIMITS
+        if r.kind == CLAIM_LOWERED
     ]
     return entries, limits
 
@@ -141,7 +141,7 @@ async def pins(db: AsyncSession, workspace_id: UUID) -> list[tuple[Workspace, in
 
 async def _limits_of(db: AsyncSession, workspace_id: UUID, until: int | None) -> list[StudyRecord]:
     query = select(StudyRecord).where(
-        StudyRecord.workspace_id == workspace_id, StudyRecord.kind.in_(LIMITS)
+        StudyRecord.workspace_id == workspace_id, StudyRecord.kind == CLAIM_LOWERED
     )
     if until is not None:
         query = query.where(StudyRecord.seq <= until)
@@ -165,17 +165,6 @@ async def inherited(db: AsyncSession, workspace_id: UUID) -> list[dict[str, Any]
                 }
             )
     return out
-
-
-async def lowered(db: AsyncSession, workspace_id: UUID) -> bool:
-    """Whether a claim lowered on everything holds this Workspace back: its own (the researcher
-    left to the system something the whole Workspace rests on), or one of a Workspace it pins an
-    input of, as it stood at the pin. A lowering with a scope (some columns) lowers only what
-    rests on them."""
-    rows = await _limits_of(db, workspace_id, None)
-    for source, until in await pins(db, workspace_id):
-        rows += await _limits_of(db, source.id, until)
-    return any(r.kind == CLAIM_LOWERED and not (r.payload or {}).get("scope") for r in rows)
 
 
 def filtered(

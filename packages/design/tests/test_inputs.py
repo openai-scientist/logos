@@ -3,24 +3,23 @@ read from it (the causal diagram, the published effects, the rivals' checks)."""
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 import pytest
 from fixtures import SHA, gpa_data
-from pydantic import ValidationError
 
 from logos_design import fill
 from logos_design.fill import Aggregates
 from logos_design.inputs import (
     DesignInput,
-    assess,
     prefilled,
     question_of,
     required_gaps,
     schema,
     tightened,
 )
+from logos_design.model import DataLimit, RivalCheck
+from logos_design.parts import not_applied
 
 AGG = Aggregates(n_a=120, n_b=300, sd=0.6)
 
@@ -130,24 +129,11 @@ def _design(doc: dict[str, Any]):
     return parsed, question, data, decisions, proposals
 
 
-def test_a_complete_input_has_no_required_gap():
-    parsed = DesignInput.model_validate(gpa_input())
-    assert required_gaps(parsed, "H1") == []
-    assert [g.field for g in assess(parsed, "H1")] == []
-
-
-def test_missing_parts_are_named_with_their_step_and_method():
-    doc = gpa_input(diagram=None, confounders=[], prior_evidence=[], rivals=[])
+def test_what_no_design_can_be_made_without_is_named():
+    doc = gpa_input()
     doc["hypotheses"][0]["outcome"]["column"] = "gpa_unknown"
-    parsed = DesignInput.model_validate(doc)
-    gaps = {g.field: g for g in assess(parsed, "H1")}
-    assert gaps["hypotheses.outcome"].level == "required"
-    assert (
-        gaps["hypotheses.diagram"].step == "variables"
-        and "Tennant" in gaps["hypotheses.diagram"].method
-    )
-    assert gaps["hypotheses.prior_evidence"].step == "rule"
-    assert gaps["hypotheses.rivals"].step == "robustness"
+    (gap,) = required_gaps(DesignInput.model_validate(doc), "H1")
+    assert gap.field == "hypotheses.outcome" and "gpa_unknown" in gap.message
 
 
 def test_the_input_starts_the_design_with_the_researchers_words_and_suggestions_as_proposals():
@@ -160,15 +146,6 @@ def test_the_input_starts_the_design_with_the_researchers_words_and_suggestions_
     assert proposals[0]["field"] == "sesoi" and proposals[0]["value"] == 0.15
     late = next(c for c in data.columns if c.name == "gio_tu_hoc")
     assert late.measured_after_outcome  # the input only tightens
-
-
-def test_a_valid_adjustment_set_holds_against_the_diagram():
-    _, question, data, decisions, _ = _design(gpa_input())
-    filled = fill(question, data, decisions.model_copy(update={"sesoi": 0.15}), aggregates=AGG)
-    check = filled.protocol.dag_check
-    assert check is not None and check.valid, check
-    assert set(check.adjustment) == {"thu_nhap_gd", "nganh"}
-    assert not any(p.code == "ADJUSTMENT_SET_INVALID" for p in filled.problems)
 
 
 def test_an_adjustment_that_leaves_a_backdoor_open_is_reported():
@@ -195,83 +172,6 @@ def test_a_rival_with_a_check_becomes_a_robustness_fork():
     assert "gpa_nam_truoc" in fork.change
 
 
-def test_the_design_gives_a_rival_its_check_and_adds_one_of_its_own():
-    """48 of 48 rivals of the live runs came in words alone and no tool of Design could test one."""
-    _, question, data, decisions, _ = _design(gpa_input())
-    before = fill(question, data, decisions, aggregates=AGG).protocol
-    open_one = next(r for r in before.rivals if not r.testable)
-    checks = [
-        {"rival": r, "kind": "adjust_for", "column": "gpa_nam_truoc"}
-        for r in (open_one.statement, "Stronger students choose fewer hours")
-    ]
-    decided = type(decisions).model_validate({**decisions.model_dump(), "rival_checks": checks})
-    p = fill(question, data, decided, aggregates=AGG).protocol
-    assert len(p.rivals) == len(before.rivals) + 1 and all(r.testable for r in p.rivals)
-    assert sum(f.source == "rival" for f in p.forks) == 3
-    run = [f.check for f in p.forks if f.source == "rival"]
-    assert run == [{"adjust_for": "gpa_nam_truoc"}] * 3
-
-
-def test_two_checks_of_one_rival_are_both_carried_out():
-    """A live design gave one rival six columns, and the plan kept the last without a word."""
-    _, question, data, decisions, _ = _design(gpa_input())
-    before = fill(question, data, decisions, aggregates=AGG).protocol
-    rival = next(r for r in before.rivals if not r.testable).statement
-    rows = {"column": "gpa_nam_truoc", "op": ">", "value": 2}
-    checks = [
-        {"rival": rival, "kind": "adjust_for", "column": "gpa_nam_truoc"},
-        {"rival": rival, "kind": "restrict", "filter": rows},
-    ]
-    decided = type(decisions).model_validate({**decisions.model_dump(), "rival_checks": checks})
-    p = fill(question, data, decided, aggregates=AGG).protocol
-    run = [next(iter(f.check)) for f in p.forks if f.source == "rival"]
-    assert run == ["adjust_for", "adjust_for", "restrict"]  # the first is the question's own
-
-
-def test_a_rival_the_main_analysis_already_adjusts_for_is_not_run_twice():
-    _, question, data, decisions, _ = _design(gpa_input(rivals=[
-        {"statement": "Majors differ", "check": {"kind": "adjust_for", "column": "nganh"}}
-    ]))  # fmt: skip
-    p = fill(question, data, decisions, aggregates=AGG).protocol
-    assert "nganh" in p.adjust_for and p.rivals[0].testable
-    assert "already holds nganh equal" in p.rivals[0].how
-    assert not any(f.source == "rival" for f in p.forks)
-
-
-def test_a_rival_the_plan_dropped_is_told_and_breaks_no_read():
-    from logos_design.critique import promise
-
-    _, question, data, decisions, _ = _design(gpa_input())
-    asked = {**(question.hypothesis.get("asked") or {}), "rivals": ["Majors differ"]}
-    hypothesis = {**question.hypothesis, "asked": asked}
-    question = question.model_copy(update={"hypothesis": hypothesis})
-    p = fill(question, data, decisions, aggregates=AGG).protocol
-    lost = promise(p.model_copy(update={"rivals": []}))
-    assert any("is not in the plan" in x for x in lost)
-
-
-def test_the_margins_considered_carry_their_sources():
-    _, question, data, decisions, _ = _design(gpa_input())
-    p = fill(question, data, decisions.model_copy(update={"sesoi": 0.15}), aggregates=AGG).protocol
-    kinds = {m.kind: m for m in p.margins}
-    assert kinds["literature_low"].value == 0.1 and kinds["literature_high"].value == 0.3
-    assert kinds["suggested"].source.startswith("literature")
-    assert kinds["researcher"].value == 0.15
-    assert kinds["detectable"].value == p.diagnosis.detectable  # type: ignore[union-attr]
-
-
-def test_the_estimand_carries_the_direction_and_the_falsification():
-    _, question, data, decisions, _ = _design(gpa_input())
-    e = fill(question, data, decisions, aggregates=AGG).protocol.estimand
-    assert e is not None and e.direction == "decrease" and "±0.15" in (e.falsification or "")
-
-
-def test_a_hypothesis_from_exploration_without_a_seal_is_flagged():
-    doc = copy.deepcopy(gpa_input(origin={"kind": "exploration"}))
-    gaps = {g.field for g in assess(DesignInput.model_validate(doc), "H1")}
-    assert {"hypotheses.origin.looks", "data.sealed"} <= gaps
-
-
 def test_a_rival_check_on_a_column_known_after_the_outcome_is_refused():
     doc = gpa_input(
         rivals=[
@@ -281,68 +181,78 @@ def test_a_rival_check_on_a_column_known_after_the_outcome_is_refused():
             }
         ]
     )
-    parsed, question, data, decisions, _ = _design(doc)
-    assert "hypotheses.rivals.check" in {g.field for g in assess(parsed, "H1")}
+    _, question, data, decisions, _ = _design(doc)
     p = fill(question, data, decisions, aggregates=AGG).protocol
     (rival,) = p.rivals
     assert not rival.testable and "gio_tu_hoc" in rival.how
     assert not any(f.source == "rival" for f in p.forks)
+    # nor one with the outcome or what it is compared by: it would run and tell nothing apart
+    for kind in ("adjust_for", "negative_control_outcome"):
+        for column in (data.outcome, *decisions.exposed):
+            check = RivalCheck(rival=rival.statement, kind=kind, column=column)
+            d = decisions.model_copy(update={"rival_checks": [check]})
+            (said,) = fill(question, data, d, aggregates=AGG).protocol.rivals
+            assert not said.testable and "itself is about" in said.how
 
 
-def test_the_time_of_the_outcome_and_repeated_units_are_asked():
-    """The skeptic's finding on a live run: the outcome had no time and the rows no unit."""
+def test_what_defines_the_population_selects_the_rows_of_both_groups():
     doc = gpa_input()
-    doc["hypotheses"][0]["outcome"].pop("horizon")
-    doc["data"].pop("one_row_per_unit")
-    gaps = {g.field: g for g in assess(DesignInput.model_validate(doc), "H1")}
-    assert gaps["hypotheses.outcome.horizon"].level == "recommended"
-    assert gaps["data.unit_keys"].step == "rows"
+    later = {"column": "nam_hoc", "op": ">=", "value": 2}
+    doc["hypotheses"][0]["population"]["eligibility"] = [later]
+    _, question, _, decisions, _ = _design(doc)
+    assert all(side[-1].column == "nam_hoc" for side in (decisions.groups.a, decisions.groups.b))
+    assert not_applied(question, decisions) == ""
 
 
-def _question_target() -> dict[str, Any]:
-    doc = gpa_input(
-        kind="question",
-        statement="What is the final GPA of first-year students who work?",
-        question_type="describe",
-        claim="descriptive",
-        contrast={"kind": "none", "text": "No comparison"},
-        direction="none",
-        answered_when="The mean final GPA is estimated with its interval.",
-        summary_measure=None,
-        confounders=[],
-        mediators=[],
-        diagram=None,
-        rivals=[],
-        prior_evidence=[],
-        sesoi_suggestion=None,
-    )
-    for key in ("prediction", "falsification"):
-        del doc["hypotheses"][0][key]
-    return doc
+def test_a_column_the_question_learned_is_known_too_late_stays_out_of_the_plan():
+    doc = gpa_input()
+    doc["hypotheses"][0]["asked"] = {"known_after": ["nganh"]}
+    data = tightened(gpa_data(), DesignInput.model_validate(doc))
+    assert data.column("nganh").measured_after_outcome
+    assert not data.column("nam_hoc").measured_after_outcome
 
 
-def test_a_question_target_carries_when_it_is_answered_and_predicts_nothing():
-    parsed = DesignInput.model_validate(_question_target())
-    target = parsed.hypothesis("H1")
-    assert target is not None and target.kind == "question" and target.prediction is None
-    question = question_of(parsed, "H1")
-    data = tightened(gpa_data(), parsed)
-    decisions, _ = prefilled(parsed, "H1", ["mean"])
-    e = fill(question, data, decisions, aggregates=AGG).protocol.estimand
-    assert e is not None
-    assert e.answered_when == "The mean final GPA is estimated with its interval."
-    assert e.prediction is None and e.falsification is None
+@pytest.mark.parametrize(("value", "status", "before", "changed", "late"), [
+    ("before_groups", "said", "yes", "no", False),
+    ("before_groups", "assumed", "unknown", "unknown", False),
+    ("after_groups", "sourced", "no", "unknown", False),
+    ("before_outcome", "said", "unknown", "unknown", False),
+    ("after_outcome", "said", "no", "unknown", True),
+    (None, "not_known", "unknown", "unknown", False),
+])  # fmt: skip
+def test_a_covariate_starts_with_what_is_known_of_its_time_and_no_more(
+    value, status, before, changed, late
+):
+    doc = gpa_input()
+    column = next(c for c in doc["data"]["dictionary"] if c["name"] == "nganh")
+    said = {"value": value, "status": status, "words": "w", "source": "r"}
+    column |= {"measured": "unknown", "timing": said}
+    _, _, data, decisions, _ = _design(doc)
+    answer = next(v for v in decisions.variables if v.column == "nganh")
+    assert (answer.before, answer.changed_by_exposure) == (before, changed)
+    assert data.column("nganh").measured_after_outcome is late
 
 
-def test_a_hypothesis_without_a_prediction_and_a_question_with_one_are_refused():
-    no_prediction = gpa_input()
-    del no_prediction["hypotheses"][0]["prediction"]
-    with pytest.raises(ValidationError, match="prediction"):
-        DesignInput.model_validate(no_prediction)
-    predicting = _question_target()
-    predicting["hypotheses"][0]["prediction"] = "Working students score lower."
-    with pytest.raises(ValidationError, match="no prediction"):
-        DesignInput.model_validate(predicting)
+def test_when_a_column_was_measured_stated_in_the_input_is_not_an_open_question_again():
+    facts = gpa_data()
+    asked = [c.model_copy(update={"timing_open": True}) for c in facts.columns]
+    doc = gpa_input()
+    columns = {c["name"]: c for c in doc["data"]["dictionary"]}
+    columns["nganh"]["measured"] = "unknown"
+    # what an assistant took for granted leaves the question open; what a person said closes it
+    said = {"value": "before_groups", "words": "Set on entry.", "source": "r"}
+    columns["nam_hoc"] |= {"measured": "before_time_zero", "timing": {**said, "status": "assumed"}}
+    columns["gpa_nam_truoc"] |= {"measured": "unknown", "timing": {**said, "status": "said"}}
+    limit = DataLimit(id="t", kind="timing_open", text="Nobody said for sure: gpa_nam_truoc, nganh",
+                      columns=["gpa_nam_truoc", "nganh"])  # fmt: skip
+    data = tightened(facts.model_copy(update={"columns": asked, "limitations": [limit]}),
+                     DesignInput.model_validate(doc))  # fmt: skip
+    (kept,) = data.limitations  # what is said since is no longer told as unknown
+    assert (kept.text, kept.columns) == ("Nobody said for sure: nganh", ["nganh"])
+    assert not data.column("thu_nhap_gd").timing_open  # stated: before time zero
+    assert data.column("nganh").timing_open and data.column("nam_hoc").timing_open
+    assert not data.column("gpa_nam_truoc").timing_open
+    assert data.column("gio_tu_hoc").measured_after_outcome
 
 
 def test_the_question_stage_validates_against_this_schema():
@@ -354,51 +264,22 @@ def test_the_question_stage_validates_against_this_schema():
     assert json.loads(copy_path.read_text(encoding="utf-8")) == schema()
 
 
-def test_a_contrast_of_nested_sets_of_columns_starts_the_design_with_them():
-    sets = [
-        {"id": "set_1", "label": "Work", "columns": ["gio_lam"]},
-        {"id": "set_2", "label": "Work and income", "columns": ["gio_lam", "thu_nhap_gd"]},
-    ]
-    contrast = {"kind": "feature_sets", "text": "each set against the smaller", "sets": sets}
+def test_an_amount_starts_the_design_without_two_groups_and_its_step_is_settled():
+    from fixtures import gpa_data, gpa_question
+
+    from logos_design import fill
+    from logos_design.fill import Aggregates
+
+    contrast = {"kind": "amount", "text": "more against less work",
+                "exposure": {"column": "gio_lam"}}  # fmt: skip
     parsed = DesignInput.model_validate(gpa_input(contrast=contrast))
+    assert not required_gaps(parsed, "H1")
     decisions, _ = prefilled(parsed, "H1", ["mean_difference"])
-    assert [(f.id, f.columns) for f in decisions.feature_sets] == [
-        ("set_1", ["gio_lam"]),
-        ("set_2", ["gio_lam", "thu_nhap_gd"]),
-    ]
-    plain, _ = prefilled(DesignInput.model_validate(gpa_input()), "H1", ["mean_difference"])
-    assert plain.feature_sets == []
-
-
-def test_a_comparison_of_groups_takes_an_estimator_and_keeps_the_platforms_beside_it():
-    from logos_design import check
-    from logos_design.parts import PLATFORM_METHOD
-
-    _, question, data, decisions, _ = _design(gpa_input())
-    code = "def estimate(rows, y, group, adjust_for):\n    return 0.0, 1.0, None\n"
-    written = {"id": "mine", "kind": "estimator", "label": "By week", "learns": False,
-               "why": "Rows of a week are alike", "code": code}  # fmt: skip
-
-    def made(**more):
-        own = [{**written, **more}]
-        off = [{"id": PLATFORM_METHOD, "reason": "Not wanted beside it"}]
-        body = {**decisions.model_dump(), "own_methods": own, "forks_off": off}
-        return fill(question, data, type(decisions).model_validate(body), aggregates=AGG)
-
-    got = made()
-    assert not [p for p in got.problems if p.code == "OWN_METHOD_INVALID"]
-    assert got.protocol.level == fill(question, data, decisions, aggregates=AGG).protocol.level
-    assert check.plan(got.protocol)["own_estimator"]["code"] == code
-    # live: the plan also said to read the conclusion on the platform's own intervals, the review
-    # called it two rules four times, and no tool of the assistant could take it out
-    assert not {"skewed_outcome", "unequal_spread"} & {x.id for x in got.protocol.if_then}
-    assert next(f for f in got.protocol.forks if f.id == PLATFORM_METHOD).kept
-    # as many other ways as the study writes, each a check of its own beside the main one
-    body = {**decisions.model_dump(), "own_methods": [
-        written, *({**written, "id": i, "beside": True} for i in ("matched", "ranks")),
-    ]}  # fmt: skip
-    many = fill(question, data, type(decisions).model_validate(body), aggregates=AGG)
-    assert not [p for p in many.problems if p.code == "OWN_METHOD_INVALID"]
-    assert {"own:matched", "own:ranks"} <= {f.id for f in many.protocol.forks if f.kept}
-    refused = made(code="import os\n" + code).problems
-    assert [p for p in refused if p.code == "OWN_METHOD_INVALID"]
+    assert decisions.groups is None and decisions.exposed == ["gio_lam"]
+    counted = Aggregates(n=400, sd=0.5, exposure_quarters=[5.0, 15.0])
+    made = fill(gpa_question(), gpa_data(), decisions, aggregates=counted)
+    assert not [p for p in made.problems if p.field == "groups"]
+    settled = made.protocol.decisions.exposure
+    assert (settled.step, settled.step_from) == (10.0, "quarters")
+    assert "each 10 more of gio_lam" in made.protocol.analysis.rule.text
+    assert "straight_line" in [f.id for f in made.protocol.forks]

@@ -77,7 +77,7 @@ CATALOGUE: Mapping[str, Setting] = {
         Setting(
             "question.directions", Count | None, None, "run",
             "Directions to open",
-            "How many different kinds of question you expect the study to open before it settles "
+            "How many questions you expect the study to open before it settles "
             "on one. It is an expectation, not a limit: the agent may open more, or fewer with "
             "its reason. Empty: the agent decides.",
             intent="breadth", kinds=("question",),

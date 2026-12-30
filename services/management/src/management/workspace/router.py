@@ -3,7 +3,6 @@ one live event stream each."""
 
 import asyncio
 import json
-import logging
 from typing import Any, Literal
 from uuid import UUID
 
@@ -15,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
+from management.access.service import require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import (
@@ -25,9 +24,18 @@ from management.core.sessions import (
     require_active_principal,
     require_origin,
 )
+from management.datasets import personal_columns
 from management.db.session import get_db
-from management.workspace import ask, continuity, exposure, objects, skill_context, tutor
-from management.workspace.access import workspace_in
+from management.workspace import (
+    ask,
+    continuity,
+    every_kind,  # noqa: F401 - the application is where the kinds are put together
+    exposure,
+    objects,
+    skill_context,
+    tutor,
+)
+from management.workspace.access import workspace_in, writable
 from management.workspace.configuration import agent_model
 from management.workspace.configuration_routes import router as configuration_router
 from management.workspace.data.agent import check_deferred, close_declined
@@ -37,6 +45,7 @@ from management.workspace.data.threads_routes import router as threads_router
 from management.workspace.design.routes import router as design_router
 from management.workspace.execution.routes import router as execution_router
 from management.workspace.explore.routes import router as explore_router
+from management.workspace.exposure import versions_now
 from management.workspace.kinds import Kind
 from management.workspace.links_routes import router as links_router
 from management.workspace.models import (
@@ -59,6 +68,7 @@ from management.workspace.record import (
 from management.workspace.report_feedback import router as report_feedback_router
 from management.workspace.request_scope import bind_workspace_run
 from management.workspace.research_routes import router as research_router
+from management.workspace.review import background_of
 from management.workspace.run_scope import selected_run_id
 from management.workspace.runs import run_of
 from management.workspace.runs_routes import router as runs_router
@@ -71,8 +81,7 @@ from management.workspace.turns import (
     set_running,
     turns_of,
 )
-
-logger = logging.getLogger("management.workspace")
+from management.workspace.writing.routes import router as writing_router
 
 router = APIRouter(
     prefix="/projects", tags=["workspaces"], dependencies=[Depends(bind_workspace_run)]
@@ -90,6 +99,7 @@ router.include_router(execution_router)
 router.include_router(explore_router)
 router.include_router(question_router)
 router.include_router(design_router)
+router.include_router(writing_router)
 router.include_router(configuration_router)
 
 KEEP_ALIVE_SECONDS = 15
@@ -161,6 +171,9 @@ class Decision(BaseModel):
     answer: str | None = Field(default=None, min_length=1, max_length=4000)
     # with approve, on a card of several steps: those the researcher leaves out
     without: list[str] = Field(default_factory=list)
+    # with approve, on the card that hands the data on: its columns of personal data as the
+    # researcher leaves them, one added or taken off; left out, they agree to those it lists
+    personal: list[str] | None = Field(default=None, max_length=500)
     # why the call is not approved, or why steps are left out (``without``), in the researcher's
     # words: the agent reads it and acts on it
     reason: str | None = Field(default=None, min_length=1, max_length=4000)
@@ -251,19 +264,14 @@ def workspace_item(row: Workspace) -> WorkspaceItem:
     )
 
 
-def session_item(row: AgentSession) -> SessionItem:
+def session_item(row: AgentSession, status: str | None = None) -> SessionItem:
     return SessionItem(
         id=row.id,
         workspace_id=row.workspace_id,
         role=row.role,
-        status=row.status,
+        status=status or row.status,
         turn_id=row.turn_id,
     )
-
-
-async def _writable(db: AsyncSession, principal: Principal, project_id: UUID) -> None:
-    project, _ = await require_project_access(db, principal, project_id, contribute=True)
-    ensure_writable_project(project)
 
 
 async def _session(
@@ -282,7 +290,18 @@ async def _session(
     return row
 
 
-async def _input_item(db: AsyncSession, study_id: UUID, item: WorkspaceInput) -> InputItem:
+def _goes_on(session: AgentSession) -> None:
+    """Refuse to go on with a conversation about one plan, from before the Workspace had one
+    assistant and one tutor: it is kept to be read."""
+    if session.design_id is not None:
+        raise APIError(
+            409, "USE_WORKSPACE_ASK",
+            "This older conversation about one plan can only be read: ask the tutor or the "
+            "assistant of the Workspace instead.",
+        )  # fmt: skip
+
+
+async def _input_item(db: AsyncSession, item: WorkspaceInput) -> InputItem:
     """``stale``: the Study Record told the Workspace this input has a newer version
     (``input.stale``)."""
     told = await db.scalars(
@@ -309,7 +328,7 @@ async def create_workspace(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[WorkspaceItem]:
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state) as writes:
         row = Workspace(project_id=project_id, kind=body.kind, name=body.name)
         row.created_by = principal.user.id
@@ -379,7 +398,7 @@ async def read_graph(
     inputs = []
     for workspace in workspaces:
         for item in await objects.active_inputs(db, workspace.id):
-            inputs.append(await _input_item(db, project_id, item))
+            inputs.append(await _input_item(db, item))
     requests = []
     proposals = await db.scalars(
         select(StudyRecord).where(
@@ -412,6 +431,7 @@ async def read_graph(
 async def list_sessions(
     project_id: UUID,
     workspace_id: UUID,
+    request: Request,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[SessionItem]]:
@@ -424,7 +444,7 @@ async def list_sessions(
     # a design's conversation and a tutor are the researcher's own (``_session``)
     return ok(
         [
-            session_item(row)
+            session_item(row, turns_of(request.app.state).status_of(row))
             for row in rows
             if (row.design_id is None and row.role != Role.TUTOR)
             or row.created_by == principal.user.id
@@ -445,7 +465,7 @@ async def pin_input(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[InputItem]:
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state, workspace_id) as writes:
         workspace = await workspace_in(writes, project_id, workspace_id)
         item = await objects.pin_input(
@@ -456,7 +476,7 @@ async def pin_input(
             version=body.version,
             external=None if body.external is None else body.external.model_dump(),
         )
-        result = await _input_item(writes, project_id, item)
+        result = await _input_item(writes, item)
     return ok(result)
 
 
@@ -472,7 +492,7 @@ async def unpin_input(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict]:
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state, workspace_id) as writes:
         workspace = await workspace_in(writes, project_id, workspace_id)
         await objects.unpin_input(writes, workspace, input_id, actor_user_id=principal.user.id)
@@ -510,7 +530,7 @@ async def upgrade_skill(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Accept the offered Skill version for later turns in this Workspace."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     await db.commit()
     return ok(
@@ -531,7 +551,7 @@ async def open_session(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionItem]:
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     if body.role == Role.TUTOR:
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor through the Workspace's ask")
     workspace = await workspace_in(db, project_id, workspace_id)
@@ -582,12 +602,11 @@ async def send_turn(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[TurnStarted]:
     """Start a turn in the background; its events come on the Workspace's stream."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     await require_active_run(db, workspace)
     session = await _session(db, workspace, session_id, principal.user.id)
-    if session.design_id is not None:
-        raise APIError(409, "USE_DESIGN_ASK", "Start this session's turn from its design.")
+    _goes_on(session)
     if session.role == Role.TUTOR:
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor from the Workspace's ask.")
     await ensure_turn_allowed(request.app.state, db, project_id)
@@ -631,10 +650,8 @@ async def ask_tutor(
     """A question to the researcher's tutor about this Workspace, with what they have on screen:
     the conversation goes on in their own session (its memory kept) beside the agent at work,
     which it does not steer; the answer comes on the Workspace's stream."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
-    if workspace.kind == "design":
-        raise APIError(409, "USE_DESIGN_ASK", "Ask the design's assistant from the design.")
     if not tutor.offered(workspace.kind):
         raise APIError(409, "NO_TUTOR", "This kind of Workspace has no tutor.")
     await db.commit()
@@ -705,11 +722,14 @@ async def decide_approvals(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[TurnStarted]:
-    """Approve or reject the waiting calls; the turn goes on in the background."""
-    await _writable(db, principal, project_id)
+    """Approve or reject the waiting calls; the turn goes on in the background, once the budget
+    allows it: a decision is recorded whatever is left to spend."""
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
-    if session.status != "waiting_approval" or session.run_state is None:
+    _goes_on(session)
+    standing = turns_of(request.app.state).status_of(session)
+    if standing != "waiting_approval" or session.run_state is None:
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
     decisions = {
         "approve": [d.call_id for d in body.decisions if d.approve],
@@ -717,11 +737,9 @@ async def decide_approvals(
         "answers": {d.call_id: d.given() for d in body.decisions if d.responded()},
         "reasons": {d.call_id: d.reason for d in body.decisions if d.reason and not d.approve},
     }
-    await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     await _check_answers(runtime, session.run_state, decisions["answers"])
     declined = await _waiting(runtime, session.run_state, decisions["reject"])
-    approved = await _waiting(runtime, session.run_state, decisions["approve"])
     left_out = []
     for d in body.decisions:
         if not (d.approve and d.without):
@@ -729,32 +747,75 @@ async def decide_approvals(
         steps = {
             step
             for name, given in await _waiting(runtime, session.run_state, [d.call_id])
-            if name == "data_approve_step"
-            for step in (given.get("step_id"), *(given.get("also") or []))
+            if name == "data_decide"
+            for step in given.get("approve") or []
         }
         if not set(d.without) < steps:  # nothing they left out may be applied unseen
             raise APIError(
                 422, "NOT_ON_THE_CARD", "Leave out steps of this card, and not all: decline it"
             )
-        left_out += [
-            ("data_approve_step", {"step_id": step, "said": d.reason}) for step in d.without
-        ]
-    if any(name == "data_declare_no_outcome" for name, _ in approved):
-        # the code tool was built closed: open it now, or the researcher is asked the same again
-        runtime = await make_runtime(
-            request.app.state, workspace, session, principal.user.id, no_outcome=True
+        left_out += [("data_decide", {"approve": [step], "said": d.reason}) for step in d.without]
+    handed = {
+        d.call_id: d.personal
+        for d in body.decisions
+        if d.approve
+        and any(
+            name == "data_request_handoff"
+            for name, _ in await _waiting(runtime, session.run_state, [d.call_id])
         )
-    session = await set_running(request.app.state, workspace_id, session.id, waiting=True)
-    await close_declined(request.app.state, workspace_id, principal.user.id, declined + left_out)
-    turns_of(request.app.state).start(
-        request.app.state,
-        session.id,
-        runtime,
-        workspace.id,
-        state=session.run_state,
-        decisions=decisions,
-        turn_id=session.turn_id,
+    }
+    if any(d.personal is not None and d.call_id not in handed for d in body.decisions):
+        raise APIError(422, "NOT_ON_THE_CARD", "Only the card that hands the data on lists them")
+
+    async def classify(writes: AsyncSession) -> None:
+        """The answer to the personal columns, on what the card itself listed."""
+        for call_id, personal in handed.items():
+            card = await writes.scalar(
+                select(StudyRecord.payload)
+                .where(
+                    StudyRecord.workspace_id == workspace_id,
+                    StudyRecord.kind == "approval.requested",
+                    StudyRecord.payload["call_id"].as_string() == call_id,
+                )
+                .order_by(StudyRecord.seq.desc())
+                .limit(1)
+            )
+            told = (card or {}).get("preview") or {}
+            await personal_columns.answered(
+                writes, principal, project_id, await versions_now(writes, workspace_id),
+                frozenset(told.get("personal") or []), frozenset(told.get("unread") or []),
+                personal,
+            )  # fmt: skip
+
+    session = await set_running(
+        request.app.state, workspace_id, session.id, waiting=True, also=classify
     )
+    try:
+        await close_declined(
+            request.app.state, workspace_id, principal.user.id, declined + left_out
+        )
+        try:
+            await ensure_turn_allowed(request.app.state, db, project_id)
+        except APIError:
+            kept = await runtime.decide(session.run_state, **decisions)
+            async with study_writes(request.app.state, workspace_id) as writes:
+                row = await writes.get(AgentSession, session.id)
+                row.run_state, row.status = kept, "waiting_approval"
+            continuity.once_allowed(request.app.state, workspace_id, session.id, principal.user.id)
+            return ok(TurnStarted(turn_id=session.turn_id or ""))
+        turns_of(request.app.state).start(
+            request.app.state,
+            session.id,
+            runtime,
+            workspace.id,
+            state=session.run_state,
+            decisions=decisions,
+            turn_id=session.turn_id,
+        )
+    except BaseException:  # the call still waits: decided again, it runs
+        async with study_writes(request.app.state, workspace_id) as writes:
+            (await writes.get(AgentSession, session.id)).status = "waiting_approval"
+        raise
     return ok(TurnStarted(turn_id=session.turn_id or ""))
 
 
@@ -772,7 +833,7 @@ async def answer_deferred(
 ) -> ApiResponse[dict[str, Any]]:
     """Answer a question left for later. It starts no turn: the agent reads the answer in the
     next one."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     if workspace.kind != "data":
         raise APIError(409, "NO_DEFERRED_QUESTION", "This Workspace leaves no question for later")
@@ -816,15 +877,18 @@ async def send_message(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[MessageQueued]:
-    """A message while the agent works: it waits and reaches the model right before its next
-    call (``user.message.delivered``). With no turn running, send a turn instead."""
-    await _writable(db, principal, project_id)
+    """A message while the agent works or waits for a decision: it reaches the model right before
+    its next call (``user.message.delivered``). To an idle session, send a turn instead."""
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
-    if not turns_of(request.app.state).send(session.id, body.text):
-        raise APIError(409, "NOT_RUNNING", "No turn of this session is running: send a turn")
     async with study_writes(request.app.state, workspace.id) as writes:
+        if not turns_of(request.app.state).send(session.id, body.text):
+            row = await writes.get(AgentSession, session.id)
+            if row.status != "waiting_approval" or row.run_state is None:
+                raise APIError(409, "NOT_RUNNING", "No turn of this session runs: send a turn")
+            continuity.wait_with(row, [body.text])
         await append_record(
             writes,
             workspace.id,
@@ -833,6 +897,7 @@ async def send_message(
                 "summary": "Your message waits for the next model call.",
                 "session_id": str(session.id),
                 "turn_id": session.turn_id,
+                "role": session.role,
                 "text": body.text,
             },
             actor_kind="user",
@@ -853,13 +918,16 @@ async def cancel_turn(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionItem]:
-    """Cancel the running turn. A tool already running finishes and its result is dropped; the
-    answer comes once the turn has ended, with nothing left running."""
-    await _writable(db, principal, project_id)
+    """Cancel the running turn, and the review of the work the platform runs beside it. A tool
+    already running finishes and its result is dropped; the answer comes once both have ended."""
+    await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
-    if not await turns_of(request.app.state).cancel(session.id):
+    stopped = await turns_of(request.app.state).cancel(session.id)
+    if session.role != Role.TUTOR:  # a question to the tutor is no work of the study
+        stopped |= await background_of(request.app.state).stop(workspace_id)
+    if not stopped:
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running")
     await db.refresh(session)
     return ok(session_item(session))
@@ -880,7 +948,7 @@ async def create_request(
 ) -> ApiResponse[RecordItem]:
     """A request from this Workspace back to another: it appears in the target's stream with
     the target's preview of its impact."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state, workspace_id) as writes:
         source = await workspace_in(writes, project_id, workspace_id)
         target = await workspace_in(writes, project_id, body.target_workspace_id)
@@ -912,13 +980,22 @@ async def decide_request(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RecordItem]:
     """Approve or reject a request that came to this Workspace; a decided one stays decided."""
-    await _writable(db, principal, project_id)
+    await writable(db, principal, project_id)
     async with study_writes(request.app.state, workspace_id) as writes:
         target = await workspace_in(writes, project_id, workspace_id)
         row = await objects.decide_request(
             writes, target, object_id, approve=body.approve, actor_user_id=principal.user.id
         )
         item = record_item(row)
+        asker = (
+            (await objects.creation(writes, project_id, object_id, 1))
+            .payload["data"]
+            .get("from_workspace_id")
+        )
+    # approved: the assistant here is told, when it was not yet; rejected: the one who asked is
+    told = workspace_id if body.approve else asker and UUID(asker)
+    if told:
+        continuity.deliver(request.app.state, told)
     return ok(RecordItem(**item))
 
 
@@ -930,9 +1007,9 @@ async def stream_events(
     after: int | None = Query(default=None, ge=0),
     run_id: str | None = Query(default=None, min_length=1, max_length=64),
 ) -> StreamingResponse:
-    """Study Records of the Workspace or selected run as ``event: record`` with ``id`` = ``seq``, from the
-    table first, then each as it commits; the live text of an answer as ``event: delta`` (no
-    ``id``, never stored). Reconnect with ``Last-Event-ID``; a keep-alive comes every 15 s."""
+    """Study Records of the Workspace or selected run as ``event: record`` with ``id`` = ``seq``,
+    from the table first, then each as it commits; the live text of an answer as ``event: delta``
+    (no ``id``, never stored). Reconnect with ``Last-Event-ID``; a keep-alive comes every 15 s."""
     if request.headers.get("Origin") is not None:
         require_origin(request)
     start_seq = after or 0

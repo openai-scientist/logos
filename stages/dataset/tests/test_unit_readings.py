@@ -1,4 +1,4 @@
-"""Which columns may name the unit of a row (``seal.unit_readings``), and what settles one. The
+"""Which columns may name the unit of a row (``seal.unit_columns``), and what settles one. The
 small bench batch held three of four studies at exploration for columns nobody settled (bank:
 cons.conf.idx, cons.price.idx, nr.employed; SUPPORT2: adls, adlsc, dzgroup). Their documents say
 what they are; their values do not, so a decision clears them and code never does."""
@@ -14,11 +14,8 @@ from logos_dataset import handoff
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.dictionary import propose_meaning
 from logos_dataset.seal import (
-    GROUPING,
-    SHARED,
     UNITS_SPLIT,
     unit_columns,
-    unit_readings,
 )
 from logos_dataset.study import check
 
@@ -46,9 +43,7 @@ SUPPORT2 = [
 
 
 def test_the_stored_candidates_stay_open_until_a_decision_settles_them():
-    assert unit_readings(BANK, {}) == {
-        "cons.conf.idx": SHARED, "cons.price.idx": SHARED, "nr.employed": GROUPING,
-    }  # fmt: skip
+    assert unit_columns(BANK, {}) == ["cons.conf.idx", "cons.price.idx", "nr.employed"]
     # the document's reading, column by column (calls.txt: monthly and quarterly indicators)
     said = dict.fromkeys(("cons.price.idx", "cons.conf.idx", "nr.employed"), "measure")
     assert unit_columns(BANK, said) == []
@@ -57,13 +52,6 @@ def test_the_stored_candidates_stay_open_until_a_decision_settles_them():
     roles = {"id": "unit", "dzgroup": "stratum", "adls": "measure"}
     assert unit_columns(SUPPORT2, roles) == ["adlsc", "id"]
     assert unit_columns(SUPPORT2, roles | {"adlsc": "measure"}) == ["id"]
-
-
-def test_a_rejected_candidate_is_settled_and_a_declared_unit_hides_no_other():
-    patient = _stored("unit_candidate", "patient", icc_median=0.4)
-    assert unit_columns([patient], {}) == ["patient"]
-    assert unit_columns([patient.model_copy(update={"source": "rejected"})], {}) == []
-    assert unit_columns([patient], {"visit": "unit"}) == ["patient", "visit"]
 
 
 @pytest.mark.parametrize("order", ["one_attribute", "issued_over_time"])
@@ -89,7 +77,6 @@ def test_a_visit_id_does_not_settle_a_patient_on_both_sides(tmp_path, order):
     propose_meaning(cleaning, column="visit", meaning="one visit", role="unit", by="ana")
     assert ["patient"] in _split(cleaning)
     kept = _kept(cleaning)
-    assert kept["holds"] is False
     assert "The declared unit (visit) does not settle patient" in kept["why"]
     assert "the researcher's decision" in kept["why"]
     # the researcher's own decision settles it, and the handoff says whose it was
@@ -106,30 +93,6 @@ def _checked(tmp_path, frame: pd.DataFrame) -> Cleaning:
     return Cleaning(record, list(record.items(DatasetVersion))[-1], p=FAST)
 
 
-def _calls(n_months: int = 24, per_month: int = 60, ids: bool = True, seed: int = 3):
-    """Calls in time order: every call of one month shares the month's economic indices, which
-    trend over the months, as bank's do."""
-    rng = np.random.default_rng(seed)
-    month = np.repeat(np.arange(n_months), per_month)
-    n = len(month)
-    price = (93.0 + 0.08 * np.arange(n_months) + rng.normal(0, 0.02, n_months)).round(3)
-    conf = (-46.0 + 0.4 * np.arange(n_months) + rng.normal(0, 0.1, n_months)).round(1)
-    rate = (1.4 - 0.3 * (np.arange(n_months) // 3)).round(1)  # one rate for three months
-    frame = pd.DataFrame(
-        {
-            "age": rng.integers(18, 90, n),
-            "duration": rng.gamma(2.0, 120.0, n).round(0).astype(int),
-            "cons_price": price[month],
-            "cons_conf": conf[month],
-            "emp_rate": rate[month],
-            "y": np.where(rng.random(n) < 0.1 + 0.01 * month, "yes", "no"),
-        }
-    )
-    if ids:
-        frame.insert(0, "client", np.arange(100000, 100000 + n))
-    return frame
-
-
 def _kept(cleaning: Cleaning) -> dict:
     state = handoff.readiness(cleaning, cleaning.head())
     level = next(x for x in state["levels"] if x["level"] == "confirmation")
@@ -138,20 +101,6 @@ def _kept(cleaning: Cleaning) -> dict:
 
 def _split(cleaning: Cleaning) -> list[list[str]]:
     return [x.columns for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
-
-
-def test_rows_that_share_features_but_have_their_own_ids_are_not_held_back(tmp_path):
-    cleaning = _checked(tmp_path, _calls())
-    assert _split(cleaning) and "role unit if it names the case" in _kept(cleaning)["why"]
-    propose_meaning(cleaning, column="client", meaning="the client called", role="unit", by="ana")
-    for columns in _split(cleaning):  # each index is a feature, by the source document
-        for column in columns:
-            propose_meaning(cleaning, column=column, meaning="a monthly indicator",
-                            role="measure", by="ana")  # fmt: skip
-    assert _split(cleaning) == []
-    kept = _kept(cleaning)
-    assert kept["holds"] is True
-    assert kept["why"].startswith("no unit has rows on both sides of the seal")
 
 
 def test_one_patient_on_both_sides_is_found_and_keeps_the_ceiling(tmp_path):
@@ -169,43 +118,9 @@ def test_one_patient_on_both_sides_is_found_and_keeps_the_ceiling(tmp_path):
         }
     ).iloc[3:]  # 597 rows: the 119 kept aside start inside patient 1120
     cleaning = _checked(tmp_path, frame.reset_index(drop=True))
+    propose_meaning(cleaning, column="patient", meaning="the patient", role="unit", by="ana")
     (split,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
     assert split.columns == ["patient"]
     kept = _kept(cleaning)
     assert kept["holds"] is False and "by_group" in kept["why"]
     assert handoff.readiness(cleaning, cleaning.head())["level"] != "confirmation"
-
-
-@pytest.mark.parametrize("attributes", [("sex", "birth_year"), ("sex",)])
-def test_a_returning_customer_is_never_set_aside_by_its_values(tmp_path, attributes):
-    """An id issued over time drifts as a monthly index does, and one with a single fixed
-    attribute does not hold the unit check: neither is a reason to let the seal split it."""
-    rng = np.random.default_rng(5)
-    customers = 400
-    first = np.sort(rng.integers(0, 1000, customers))
-    who = np.repeat(np.arange(customers), 4)
-    who = who[np.argsort(first[who] + rng.exponential(120, len(who)))]
-    fixed = {"sex": rng.choice(["f", "m"], customers), "birth_year": rng.integers(1940, 2000, 400)}
-    n = len(who)
-    frame = pd.DataFrame({"customer": who + 1000} | {a: fixed[a][who] for a in attributes})
-    frame["spent"] = rng.normal(100, 15, n).round(1)
-    frame["y"] = np.where(rng.random(n) < 0.3, "yes", "no")
-    cleaning = _checked(tmp_path, frame)
-    assert any("customer" in columns for columns in _split(cleaning))
-    assert _kept(cleaning)["holds"] is False
-    # declared the unit, it is still split
-    propose_meaning(cleaning, column="customer", meaning="the customer", role="unit", by="ana")
-    assert _kept(cleaning)["holds"] is False
-
-
-def test_repeat_clients_with_no_identifier_are_stated_once_the_shared_columns_are_settled(tmp_path):
-    """Bank's calls carry no client id. With the indices settled as measures the level is not held
-    back, and the condition says that a client called twice cannot be found."""
-    cleaning = _checked(tmp_path, _calls(ids=False))
-    for (columns,) in [_split(cleaning)]:
-        for column in columns:
-            propose_meaning(cleaning, column=column, meaning="a monthly indicator",
-                            role="measure", by="ana")  # fmt: skip
-    kept = _kept(cleaning)
-    assert kept["holds"] is True and "counts rows, not independent cases" in kept["why"]
-    assert cleaning.seal is not None and cleaning.seal.method == "tail_by_order"

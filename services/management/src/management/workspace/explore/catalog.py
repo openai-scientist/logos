@@ -11,6 +11,9 @@ import copy
 from collections.abc import Mapping
 from typing import Any
 
+from management.datasets.personal_columns import NOT_SENT_AGAIN
+from management.workspace.data.formulator import NOTHING_TO_READ, left_out
+
 TEXTS: dict[str, str] = {
     "answer.distribution": ("{x}: {rows} values, median {median}, from {min} to {max}."),
     "answer.extremes": (
@@ -31,6 +34,10 @@ TEXTS: dict[str, str] = {
         "flagged small."
     ),
     "flag.small": "Groups with fewer rows than the disclosure minimum: {groups}.",
+    "flag.small_left_out": (
+        "Groups with fewer rows than the disclosure minimum, left out of the table and the "
+        "chart: {groups}."
+    ),
     "flag.n_disagrees": (
         "The n the code wrote is not the number of rows counted again behind each group."
     ),
@@ -38,6 +45,7 @@ TEXTS: dict[str, str] = {
     "error.explorer_unreachable": "The explorer could not be reached.",
     "error.explorer_timeout": "The question timed out.",
     "error.explorer_failed": "The explorer gave no answer: {message}",
+    "error.nothing_to_read": NOTHING_TO_READ,
     "error.no_code": "The explorer returned no code to run again.",
     "error.sandbox_failed": "The code could not be run again in the sandbox ({error}).",
     "error.code_failed": "The code failed when run again on the table: {error}",
@@ -71,6 +79,7 @@ TEXTS: dict[str, str] = {
 
 
 def _number(value: float) -> str:
+    """A value of the table as the data write it: a year stays 2019, a code -1."""
     if value != value:  # NaN
         return "NaN"
     if value == int(value) and abs(value) < 1e15:
@@ -124,18 +133,13 @@ def _effect_text(effect: Mapping[str, Any]) -> str:
 
 
 def _flag_params(flag: str, reading: Mapping[str, Any]) -> dict[str, Any]:
-    if flag == "small":
+    if flag in ("small", "small_left_out"):
         return {"groups": list(reading.get("small") or [])}
     return {}
 
 
-def _number(value: Any) -> Any:
-    """A whole float as the integer the data writes (-1, not -1.0)."""
-    return int(value) if isinstance(value, float) and value.is_integer() else value
-
-
 def _finding_text(item: Mapping[str, Any]) -> str:
-    stat = {k: _number(v) for k, v in (item.get("statistic") or {}).items()}
+    stat = {k: _shown(v) for k, v in (item.get("statistic") or {}).items()}
     if "name" in stat and "value" in stat:
         statistic = f" ({stat['name']} = {stat['value']})"
     elif "value" in stat:
@@ -178,6 +182,10 @@ def present(cell: Mapping[str, Any]) -> dict[str, Any]:
             effect["text"] = _effect_text(effect)
     if out.get("part"):
         out["part_text"] = text(f"part.{out['part']}", {})
+        if out.get("unread_columns"):
+            out["part_text"] += " " + left_out(out["unread_columns"])
+        if out.get("parent_left_out"):
+            out["part_text"] += " " + NOT_SENT_AGAIN
     for item in out.get("issues_here") or []:
         item["text"] = text("issue.here", item)
     for item in out.get("findings_here") or []:

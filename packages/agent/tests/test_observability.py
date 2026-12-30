@@ -4,6 +4,7 @@ the SDK's ``Usage`` in the ``usage`` event, and the times a bench reads from it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -37,7 +38,7 @@ def make(model, tools, record) -> Runtime:
         tools=tools,
         instructions="You are a research assistant.",
         record=record,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
     )
 
 
@@ -91,7 +92,8 @@ async def test_a_turn_logs_and_reports_its_model_and_tool_spans_without_a_row_va
     hosts: list[str] = []
     replies = iter(REPLIES)
 
-    def router(request: httpx.Request) -> httpx.Response:
+    async def router(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.02)  # an answer takes time, so the tokens per second are read
         return httpx.Response(
             200, content=next(replies), headers={"content-type": "text/event-stream"}
         )
@@ -154,8 +156,8 @@ async def test_a_turn_logs_and_reports_its_model_and_tool_spans_without_a_row_va
     assert timing["model_ms"] == round(model_ms, 3) and timing["tool_ms"] == round(tool_ms, 3)
     assert 0 <= timing["first_event_ms"] <= timing["first_token_ms"] <= timing["total_ms"]
     assert timing["approval_wait_ms"] == 0
-    if model_ms > 0:
-        assert timing["tokens_per_s"] == round(15 * 1000 / round(model_ms, 3), 3)
+    assert model_ms > 0
+    assert timing["tokens_per_s"] == round(15 * 1000 / round(model_ms, 3), 3)
 
 
 def sdk_usage(i: int, o: int, cached: int, reasoning: int) -> Usage:
@@ -218,35 +220,6 @@ def _sdk_tokens(usage: Usage) -> tuple:
         usage.output_tokens_details.reasoning_tokens,
         usage.total_tokens,
     )
-
-
-async def test_a_runtime_run_inside_a_tool_keeps_its_own_spans():
-    """A critic run from inside a tool of another turn (an answer check) has its own trace: each
-    turn's ``usage`` holds one generation span for each of its model calls, never the other's."""
-    inner_record = MemoryRecord()
-
-    @tool(reads_outcome=False, changes_data=False, decision=False, words={"said"})
-    async def ask_critic(question: str) -> dict:
-        """Ask the critic."""
-        critic = make(
-            ScriptedModel([[assistant_message("Fine.")]], emit_traces=True), [], inner_record
-        )
-        out = await critic.run(question)
-        return {"said": out.output}
-
-    outer = ScriptedModel(
-        [
-            [function_call("ask_critic", {"question": "is it fine?"}, call_id="a")],
-            [assistant_message("Done.")],
-        ],
-        emit_traces=True,
-    )
-    record = MemoryRecord()
-    await make(outer, [ask_critic], record).run("check")
-    for r in (record, inner_record):
-        (usage,) = r.of_type("usage")
-        generations = [s for s in usage["spans"] if s["type"] == "generation"]
-        assert len(generations) == len(usage["calls"]), (len(generations), len(usage["calls"]))
 
 
 async def test_a_turn_keeps_what_each_model_call_was_sent_and_each_tool_result_whole():

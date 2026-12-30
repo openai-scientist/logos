@@ -18,6 +18,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data.masks import dates_of
+
 #: the groups a number of many values is cut into
 GROUPS = 10
 #: a number of at most this many values is read value by value
@@ -65,13 +67,6 @@ def kind_of(s: pd.Series, role: str | None = None) -> str:
     return "category"
 
 
-def dates(s: pd.Series) -> pd.Series:
-    if pd.api.types.is_datetime64_any_dtype(s):
-        return s.dt.tz_localize(None) if s.dt.tz is not None else s
-    read = pd.to_datetime(s.astype("string"), errors="coerce", format="mixed", utc=True)
-    return read.dt.tz_localize(None)
-
-
 def period_of(when: pd.Series) -> str:
     """The calendar step that cuts the dates into a readable number of periods."""
     days = (when.max() - when.min()).days
@@ -104,6 +99,14 @@ class Table:
     roles: dict[str, str] = field(default_factory=dict)
     #: what was read otherwise than it came (``readable``), column by column
     changed: list[dict[str, Any]] = field(default_factory=list)
+    #: whether the day comes first in a column's dates, where its meaning says it
+    day_first: dict[str, bool] = field(default_factory=dict)
+
+    def dates(self, column: str) -> pd.Series:
+        s = self.after[column]
+        if pd.api.types.is_datetime64_any_dtype(s):
+            return s.dt.tz_localize(None) if s.dt.tz is not None else s
+        return dates_of(s.astype("string"), self.day_first.get(column))
 
     @cached_property
     def kinds(self) -> dict[str, str]:
@@ -122,7 +125,8 @@ class Table:
         """The groups of each column that has some."""
         found = {}
         for c in self.of("number", "category", "date"):
-            made = groups_of(self.after[c], self.kinds[c], self.min_cell)
+            cells = self.dates(c) if self.kinds[c] == "date" else self.after[c]
+            made = groups_of(cells, self.kinds[c], self.min_cell)
             if len(made.names) > 1:
                 found[c] = made
         return found
@@ -142,7 +146,7 @@ def _coded(text: pd.Series, order: list[str], min_cell: int) -> Groups:
 
 def groups_of(s: pd.Series, kind: str, min_cell: int) -> Groups:
     """Cuts of equal size for a number of many values, named by the values they hold; each value of
-    a number of few; each level of a category, the most common first; calendar periods of a date."""
+    a number of few; each level of a category, the most common first; calendar periods of times."""
     if kind == "number" and s.nunique() > FEW_VALUES:
         x = s.astype(float)
         cut = pd.qcut(x, GROUPS, labels=False, duplicates="drop")
@@ -158,8 +162,7 @@ def groups_of(s: pd.Series, kind: str, min_cell: int) -> Groups:
         values = sorted(s.dropna().unique())
         text, order = s.map({v: f"{v:g}" for v in values}), [f"{v:g}" for v in values]
     elif kind == "date":
-        when = dates(s)
-        text = when.dt.to_period(period_of(when)).astype("string").where(when.notna())
+        text = s.dt.to_period(period_of(s)).astype("string").where(s.notna())
         order = sorted(text.dropna().unique())
     else:
         text = s.astype("string")

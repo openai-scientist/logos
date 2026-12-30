@@ -14,8 +14,8 @@ missing. Show that message as it is.
 
 - **Left: the phases** (`GET .../phases`): context, question, literature, synthesis,
   hypothesis, critique, done in order. Each shows its state, its
-  outputs and an exit checklist with the minimum marked. The next phase opens once the minimum
-  of the current one holds (`ready`); the researcher always sees what is missing.
+  outputs and an exit checklist with the minimum marked. A move may pass
+  over phases; only an open integrity condition holds it. The researcher always sees what is missing.
 - **Middle: the conversation** with the agent (the workspace session). Its questions to the
   researcher arrive as cards with options.
 - **Right: what the record holds now**: purpose, candidate questions, studies, gaps, causal
@@ -25,10 +25,10 @@ missing. Show that message as it is.
 Three principles to keep visible:
 
 1. **The person decides.** The agent proposes; a question counts only once a person chooses it.
-   "Tôi không biết" (I do not know) is always a valid answer. It is kept as not known, never
-   replaced by a guess.
-2. **Code checks, the model does not.** Ceilings, quotes, cycles in a graph, the cap of five
-   candidates, and feasibility are computed. Show their reasons; do not rephrase them.
+   Each question comes with the agent's own reading and its reasons, so a newcomer can agree or
+   correct it at once. What nobody confirmed is kept as the agent's reading (`known: false`).
+2. **Code checks, the model does not.** Ceilings, quotes, cycles in a graph and feasibility are
+   computed. Show their reasons; do not rephrase them.
 3. **Everything has an origin.** Each item says who made it (`by`, `proposed_by`, `chosen_by`)
    and which version it is. Show "AI đề xuất" (AI proposed) and "bạn chọn" (you chose) apart.
 
@@ -61,7 +61,8 @@ question is open, and Canvas no longer has `working_question_id`. A question may
 ids that opened it. The choice card's `alternatives[]` gives each other open question with its
 `refs` and `why_not`; it has no `selection_level` and no `weighed`.
 Show `hypothesis_candidates` on Canvas once a question has been drafted. Each candidate
-has a mechanism, expected observation, distinguishing check, exploratory assurance and Look
+may have no `question` yet (empty), may say what would come out differently (`distinguishes`) and
+name a mechanism, and has exploratory assurance and Look
 provenance. Learners can see how the candidates change as evidence arrives. The formally testable
 set is the separate `hypotheses` field used by experiment design. Phase progress and formal
 approvals remain visible while the agent reads, analyzes and records drafts across phases.
@@ -77,15 +78,15 @@ A report missing full text carries the reason. A systematic protocol requires an
 each eligible report. Rapid and exploratory protocols can complete within a narrower scope and
 preserve the limitations. The agent can register a selected Project Document as a paper and
 bring it through the same rounds without public search. `POST /question/screening` lets the learner
-revise a decision in the current protocol. The Canvas evidence matrix groups related reports of
-the same study and retains the source passage for each finding. A gap names its evidence and
+revise a decision in the current protocol. The Canvas `evidence_matrix` lists `findings[]`, each
+with its `study_id` (reports of one study share it) and its source passage. A gap names its evidence (`cards[]`, and
+`papers[]` for papers set aside with no card, each title with the round it was decided at) and
 corpus version so the learner can revisit it after new searches or screening.
 
 `GET /question/literature/work?limit=20&offset=0` shows the next action for each report and the
 current synthesis coverage. Each report carries the active screening decisions, access to
-full text, checked findings and any reason it could not support extraction. Query and stopping
-rule updates keep screening decisions when criteria and depth stay the same. Changed criteria
-reopen eligibility and preserve the passages already extracted. The published
+full text, checked findings and any reason it could not support extraction. A change of
+the criteria keeps the decisions made: `decided_on` says when the line one names was reworded. The published
 `evidence.synthesis.state` is `grounded` or `limited` for a completed staged review. A limited
 brief includes the recorded reason and source restrictions.
 
@@ -97,8 +98,8 @@ response names everything to draw, so the frontend hard-codes no phase:
 
 | Field | Use |
 |---|---|
-| `phases[]` | `phase` (index), `key`, `name`, `value` (why the phase matters), `roles` (`code`, `agent`, `researcher`: who does what), `outputs[]` (`key`, `name`, `what`, `made`, `derived`), `state` (`not_started`, `in_progress`, `done`, `not_applicable`; a phase after the current one is always `not_started`, a phase moved past is `done`), `decision` (`complete`, `open`, `blocked`, `not_applicable`), `ready` (its minimum holds: the move to the next phase is allowed), `tools` (the agent tools that write its outputs), `why_not`, `current`, `exit[]`, `work[]`, plus the phase's counts. |
-| `exit[]` | `key`, `output`, `text` (the rule), `state` (`pass`, `fail`, `unknown`, `na`), `met`, `why`, `evidence`, `hint`, `integrity`, `minimum` (the phase cannot be left forward without it). Show `hint` under each unmet condition and mark the minimum; `unknown` is "cannot tell yet": render it as its own state, never as a fail or a pass. |
+| `phases[]` | `phase` (index), `key`, `name`, `value` (why the phase matters), `roles` (`code`, `agent`, `researcher`: who does what), `outputs[]` (`key`, `name`, `what`, `made`, `derived`), `state` (`not_started`, `in_progress`, `done`, `not_applicable`; a phase after the current one is always `not_started`, a phase moved past is `done`), `decision` (`complete`, `open`, `blocked`, `not_applicable`), `ready` (its minimum holds), `tools` (the agent tools that write its outputs), `why_not`, `current`, `exit[]`, `work[]`, plus the phase's counts. |
+| `exit[]` | `key`, `output`, `text` (the rule), `state` (`pass`, `fail`, `unknown`, `na`), `met`, `why`, `evidence`, `hint`, `integrity`, `minimum` (with `integrity`, the phase cannot be left forward without it). Show `hint` under each unmet condition and mark the minimum; `unknown` is "cannot tell yet": render it as its own state, never as a fail or a pass. |
 | `work[]` | The work left in the phase, worked out by code: `text`, `tool`, `ids`. |
 | `current` | The key of the current phase. |
 | `summaries[]` | What each move left: `phase`, `text`, `open`, `carried`, `by`. |
@@ -149,8 +150,7 @@ Show it as a card:
 
 - One button per option, its consequence below it, and the recommended one marked: it is the
   safe default, what applies while the question is not answered.
-- "Other": a free-text box for the person's own words, "Tôi không biết" (I do not know) too.
-  There is no "let the system decide" button.
+- "Other": a free-text box for the person's own words. There is no "let the system decide" button.
 - `detail`, when present, behind an expandable "Giải thích chi tiết".
 - "Hỏi lại cho rõ" (ask again, clearer) and "Để sau" (later).
 
@@ -159,8 +159,9 @@ Answer at `POST /api/v1/projects/{p}/workspaces/{w}/sessions/{s}/approvals` with
 `answer`, `clarify` or `defer`; `delegate` is refused (422). Older Study Records may still hold a
 question handed to the system: show it as an answer from the past.
 
-The stops are `goal`, `domain`, `sensitive`, `ethics` (subject = checklist item), `ethics_review`,
-`attribute`, `gap`, `theory`, `rivals` and `row_order`. `row_order` asks whether the row order
+The stops are `goal`, `domain`, `sensitive`, `ethics` (subject = checklist item), `attribute`,
+`timing`, `values`, `sesoi` and `row_order`. Older Study Records also hold `ethics_review`, `gap`,
+`theory` and `rivals`. `row_order` asks whether the row order
 means time, when the data stage found drift or change points.
 
 ## What the researcher can do directly
@@ -176,14 +177,13 @@ means time, when the data stage found drift or change points.
 | Add a study read by hand | `POST /sources` | `title`, `doi`, `text`, `quote`, `included`, `criterion`, `reason`, `doc_type`, `stance` (`supports`, `against`, `mixed`, `neutral`) |
 | Paste a full text for a card | `POST /sources/{card}/text` | `text`, `quote` |
 | Appraise or confirm an appraisal | `POST /appraisals`, `POST /appraisals/{card}/confirm` | `card`, `design`, `risk_of_bias`, `applies`, `why` |
-| Write a hypothesis | `POST /hypotheses` | `question_id`, `form`, `statement`, `refuted_if`, `chain`, `prediction`, `sesoi`, `rival_prediction` |
+| Write a hypothesis | `POST /hypotheses` | `question_id`, `form`, `statement`, `refuted_if` (stands as given, beside a `prediction` too; code writes it when left out), `chain`, `prediction`, `sesoi`, `rival_prediction` |
 | Record a decision at a stop | `POST /decisions` | `stop`, `subject`, `choice`, `reason`, `known` |
 | Run the independent critique | `POST /critique` | none |
-| Move to a phase | `GET .../workspaces/{w}/phases/preview?to=`, then `POST .../workspaces/{w}/phases` (platform routes; `409 RECORD_MOVED` when the record changed since it was read: read again; `422 PHASE_REFUSED` with what is missing when the minimum is open or the move skips a phase) | `to` (the next phase, or an earlier one), `summary`, `reason` (needed to go back) |
+| Move to a phase | `GET .../workspaces/{w}/phases/preview?to=`, then `POST .../workspaces/{w}/phases` (platform routes; `409 RECORD_MOVED` when the record changed since it was read: read again; `422 PHASE_REFUSED` with what is missing when an integrity condition of the minimum is open) | `to` (any other phase), `summary`, `reason` (optional, why to go back) |
 | Give the Research Intake | `POST /intake` | `problem`, `documents[]` (sha256), `papers[]` (DOI or title), `scope` |
-| Answer an objection of the critique | `POST /objections/{number}/answer` | `outcome` (`fixed`, `limitation`, `disagree`), `why` |
-| Stop the study with a reason | `POST /stop` | `why`, `needs[]` |
-| Hand over | `POST /handoff`; read with `GET /handoff` | none |
+| Answer an objection of the critique | `POST /objections/{number}/answer` | `outcome` (`fixed`, `limit`, `disagree`), `why`; `number` counts over the whole review, its first reading included |
+| Hand over | `POST .../workspaces/{w}/runs/{run_id}/finish`; read with `GET /handoff` | `status: "completed"` |
 
 There is no cap on the questions the agent opens. It can revise or take back its own, never one
 the researcher wrote nor the chosen main question. A person can always add one.
@@ -226,7 +226,7 @@ Components worth reusing, with the field that feeds them:
 
 1. Phase rail plus exit checklist from `/progress` (read-only). This alone shows a novice where
    they are and why.
-2. Stop cards for `ask_researcher`, including "Tôi không biết".
+2. Stop cards for `ask_researcher`.
 3. Candidate questions with ceiling and reasons, and "choose".
 4. Purpose card with the same-action warning.
 5. Literature: protocol, PRISMA flow, study cards, appraisal confirm.

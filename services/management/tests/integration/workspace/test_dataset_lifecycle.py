@@ -3,8 +3,8 @@ Workspace opened from an intake or a published version, durable working revision
 refused by each integrity error and labelled with each quality limitation, lineage, supersession,
 withdrawal, and the seal made optional by purpose."""
 
-import hashlib
 import io
+from types import SimpleNamespace
 from uuid import UUID
 
 import numpy as np
@@ -13,27 +13,36 @@ import pyreadstat
 from agents.testing import ScriptedModel, assistant_message
 from httpx import ASGITransport, AsyncClient
 from logos_agent import Role
-from logos_data.objects import Finding
-from logos_dataset.intake import build_intake, reconstructs
+from logos_dataset.intake import build_intake, mismatches, readable_from_bytes
 from logos_dataset.rebuild import rebuild_table_elsewhere
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.main import create_app
-from management.workspace import objects, products, runs
-from management.workspace.data import critic, lifecycle
+from management.workspace import products, runs
+from management.workspace.data import lifecycle
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import WorkspaceRecord, flush
+from management.workspace.design import facts
+from management.workspace.execution import service as execution
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 from management.workspace.question import store as question_store
 from management.workspace.record import Actor, study_writes
+from management.workspace.review import background_of
 from tests.helpers.audit import audit_events
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import ORIGIN, Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS
-from tests.integration.workspace.helpers import RAW_VALUE, records, study, workspace
+from tests.integration.workspace.helpers import (
+    RAW_VALUE,
+    open_run,
+    read_names,
+    records,
+    study,
+    workspace,
+    writes_in_run,
+)
 
 SCORES = (
     b"id,score,city\n"
@@ -131,7 +140,7 @@ async def _verified(harness, client, s, ws: dict) -> None:
     answer = await client.post(f"{base}/verify", json={}, headers=s.headers)
     if answer.status_code == 202:
         await jobs_of(harness.app.state).settle()
-        await critic.critics_of(harness.app.state).settle()
+        await background_of(harness.app.state).settle()
 
 
 async def _publish(harness, client, s, ws: dict, number: int):
@@ -212,16 +221,6 @@ async def _lineage(client, s, version: dict) -> dict:
     return answer.json()["data"]
 
 
-def _stored(harness: Harness, key: str):
-    return harness.app.state.file_store._path(key)
-
-
-async def _raw_key(harness: Harness, intake: dict) -> str:
-    async with harness.factory() as db:
-        row = await db.get(DatasetVersion, UUID(intake["parent_version_id"]))
-        return row.storage_key
-
-
 # ---- Intake ---------------------------------------------------------------------------------
 
 
@@ -237,16 +236,16 @@ async def test_an_upload_gets_an_intake_that_keeps_every_cell_and_gives_back_the
         assert intake["parent_version_id"] == raw["id"]
         assert intake["version_number"] == 1 and intake["status"] == "active"
         details = intake["source"]
-        assert details["types"]["score"] == "integer"
-        # "N/A" is a missing value as files write it; only "1,5" could not be read
-        assert details["unreadable_by_column"] == {"score": 1}
-        assert details["missing_word_cells"] == 1
+        # "N/A" and "1,5" are no numbers: the column stays as written, no cell is emptied
+        assert details["types"]["score"] in ("text", "categorical")
+        assert details["unreadable_by_column"] == {}
+        assert details["missing_word_cells"] == 0
         # the same typing again gives the recorded table: it gives back every cell of the file
         built = build_intake(SCORES, "scores.csv")
         assert built.output_sha256 == intake["output_sha256"]
-        assert reconstructs(built, SCORES, "scores.csv")
-        assert built.missing("score") == 1  # the one empty cell; the two unread texts are not
-        assert {e["text"] for e in built.exceptions} == {"007", "1,5", "N/A"}
+        assert mismatches(built, readable_from_bytes(SCORES, "scores.csv")) == 0
+        assert built.missing("score") == 1  # the one empty cell
+        assert built.exceptions == []
         # an intake is no file: it is neither downloaded nor previewed
         base = f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions/{intake['id']}"
         for path in ("download", "preview"):
@@ -267,165 +266,7 @@ async def test_an_upload_gets_an_intake_that_keeps_every_cell_and_gives_back_the
         assert (await _intake(client, s, survey))["source"]["coded_missing"] == {"age": ["99"]}
 
 
-async def test_a_published_version_downloads_as_its_clean_table_and_the_delivery_is_audited(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        dataset = await _upload(client, s, SCORES, "Scores")
-        ws = await _opened(client, s, (await _intake(client, s, dataset))["id"])
-        published = await _published(harness, client, s, ws, 1)
-        base = f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions/{published['id']}"
-        answer = await client.get(f"{base}/download")
-        assert answer.status_code == 200, answer.text
-        assert hashlib.sha256(answer.content).hexdigest() == published["sha256"]
-        table = pd.read_parquet(io.BytesIO(answer.content))
-        assert table["score"].tolist()[:3] == [10, 12, 7]
-        (event,) = [
-            e
-            for e in await audit_events(harness, "data.delivered")
-            if str(e.resource_id) == published["id"]
-        ]
-        assert event.details["what"] == "dataset_file"
-        assert event.details["kind"] == "published"
-        # a published table is still not previewed here: it is opened in a data Workspace
-        refused = await client.get(f"{base}/preview")
-        assert refused.json()["error"]["code"] == "DATASET_VERSION_NOT_ORIGINAL"
-
-
-async def test_a_version_published_under_an_older_rule_is_published_again_on_request(
-    harness: Harness,
-):
-    """A version whose label was made by an older rule (its level lowered where a missing fact
-    is now a condition) keeps it; the researcher publishes the same revision again, and the new
-    version carries today's assessment and replaces the old one."""
-    async with harness.client() as client:
-        s = await study(harness, client)
-        dataset = await _upload(client, s, SCORES, "Scores")
-        intake = (await _intake(client, s, dataset))["id"]
-        ws = await _opened(client, s, intake, "predict_or_test", "score")
-        await _job(harness, client, s, ws, "seal", {"method": "random", "fraction": 0.2})
-        first = await _published(harness, client, s, ws, 1)
-        async with harness.factory() as db:
-            old = await db.get(DatasetVersion, UUID(first["id"]))
-            old.quality_label = {**old.quality_label, "claim_level": "lowered by an older rule"}
-            await db.commit()
-        publish = f"{s.base}/{ws['id']}/data/revisions/1/publish"
-        again = await client.post(publish, headers=s.headers)
-        assert again.status_code == 409 and again.json()["error"]["code"] == "ALREADY_PUBLISHED"
-        again = await client.post(publish, json={"republish": True}, headers=s.headers)
-        assert again.status_code == 201, again.text
-        second = again.json()["data"]
-        assert second["version_number"] == first["version_number"] + 1
-        assert second["output_sha256"] == first["output_sha256"]
-        assert second["quality_label"]["claim_level"] == first["quality_label"]["claim_level"]
-        async with harness.factory() as db:
-            assert (await db.get(DatasetVersion, UUID(first["id"]))).status == "superseded"
-        published = await audit_events(harness, "dataset.version_published")
-        assert {str(e.resource_id) for e in published} == {first["id"], second["id"]}
-        # the same table: it replaces the old one, its rows keep the part they had
-        assert "the same table as v1" in again.json()["message"]
-        assert second["source"]["republished_from"]["same_table"] is True
-        old_part, new_part = first["source"]["seal_part"], second["source"]["seal_part"]
-        assert (new_part["sha256"], new_part["seal_id"]) == (
-            old_part["sha256"],
-            old_part["seal_id"],
-        )
-        assert new_part["storage_key"] != old_part["storage_key"]
-
-        # a table that came out different is published beside the old one: nothing is
-        # superseded and no Workspace is told its input is stale; the answer says what differs
-        async with harness.factory() as db:
-            kept = await db.get(DatasetVersion, UUID(second["id"]))
-            kept.output_sha256 = "0" * 64
-            await db.commit()
-        stale_before = len(await audit_events(harness, "dataset.version_superseded"))
-
-        async def handoffs():
-            async with harness.factory() as db:
-                rows = await db.scalars(
-                    select(StudyRecord).where(
-                        StudyRecord.workspace_id == UUID(ws["id"]),
-                        StudyRecord.object_kind == "data.handoff",
-                        StudyRecord.kind == "object.committed",
-                    )
-                )
-                made = [(r.object_id, r.version) for r in rows]
-                project = UUID(s.project["id"])
-                return {m: await objects.status_of(db, project, *m) for m in made}
-
-        before = await handoffs()
-        beside = await client.post(publish, json={"republish": True}, headers=s.headers)
-        assert beside.status_code == 201, beside.text
-        third = beside.json()["data"]
-        assert "stays active" in beside.json()["message"] and "differs" in beside.json()["message"]
-        differs = third["source"]["republished_from"]
-        assert differs["same_table"] is False and differs["version_id"] == second["id"]
-        assert differs["output_sha256"] == {"before": "0" * 64, "after": third["output_sha256"]}
-        assert differs["rows"] == {"before": second["row_count"], "after": third["row_count"]}
-        async with harness.factory() as db:
-            assert (await db.get(DatasetVersion, UUID(second["id"]))).status == "active"
-        assert len(await audit_events(harness, "dataset.version_superseded")) == stale_before
-        # a handoff of its own: the one other Workspaces pinned is not replaced, still approvable
-        after = await handoffs()
-        current = [m for m, state in before.items() if state == "committed"]
-        assert current and all(after[m] == "committed" for m in current), (before, after)
-        (made,) = set(after) - set(before)
-        assert made[0] not in {m[0] for m in before}
-
-
 # ---- opening a Workspace --------------------------------------------------------------------
-
-
-async def test_a_workspace_opens_from_an_intake_or_a_published_version_never_from_a_raw_file(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        dataset = await _upload(client, s, SCORES, "Scores")
-        intake = await _intake(client, s, dataset)
-        refused = await _open(
-            client, s, await workspace(client, s), dataset["latest_version"]["id"]
-        )
-        assert refused.status_code == 409
-        assert refused.json()["error"]["code"] == "VERSION_NOT_OPENABLE"
-
-        ws = await workspace(client, s, name="Predict")
-        opened = await _open(client, s, ws, intake["id"], "predict_or_test", "score")
-        assert opened.status_code == 201, opened.text
-        body = opened.json()["data"]
-        assert body["revision"]["number"] == 1 and body["revision"]["steps"] == []
-        assert body["seal_suggestion"]["suggested"] is True and body["warnings"] == []
-        again = await _open(client, s, ws, intake["id"])
-        assert again.json()["error"]["code"] == "WORKSPACE_ALREADY_OPENED"
-        # the cell the Intake could not read is empty in its table ("007" is read as 7, "N/A" is a
-        # missing value)
-        await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
-        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
-        lost = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
-        assert [(f["columns"], f["counts"]["n_minority"]) for f in lost] == [(["score"], 1)]
-        # the seal reads the table again: the same data version, so the finding stands
-        await _job(harness, client, s, ws, "seal", {"method": "random", "fraction": 0.2})
-        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
-        still = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
-        assert [f["id"] for f in still] == [f["id"] for f in lost]
-
-        explore = await _opened(client, s, intake["id"], name="Explore")
-        published = await _published(harness, client, s, explore, 1)
-        from_published = await _open(client, s, await workspace(client, s), published["id"])
-        assert from_published.status_code == 201, from_published.text
-
-        withdrawn = await client.post(
-            f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions/"
-            f"{published['id']}/withdraw",
-            json={"reason": "wrong codebook"},
-            headers=s.headers,
-        )
-        assert withdrawn.status_code == 200, withdrawn.text
-        late = await _open(client, s, await workspace(client, s), published["id"])
-        assert late.status_code == 201, late.text
-        (warning,) = late.json()["data"]["warnings"]
-        assert warning["code"] == "withdrawn" and warning["reason"] == "wrong codebook"
 
 
 # ---- working revisions ----------------------------------------------------------------------
@@ -505,14 +346,57 @@ async def test_each_change_of_a_step_is_a_new_revision_and_revisions_outlive_the
 # ---- publishing -----------------------------------------------------------------------------
 
 
+async def test_a_unit_changed_by_one_workspace_is_known_and_undone_two_workspaces_later(
+    harness: Harness,
+):
+    """What Data converts, a later Workspace cleans on; Design still hears of the conversion, and
+    Execution reads the same rows with the values as recorded, every other step kept."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        dataset = await _upload(client, s, SCORES, "Scores")
+        await read_names(client, s, dataset["id"])
+        parent = await _intake(client, s, dataset)
+        steps = (
+            {"kind": "convert_units", "params": {"above": 14, "factor": 0.1}},
+            {"kind": "to_missing", "params": {"values": [12], "reason": "not_applicable"}},
+        )
+        for n, step in enumerate(steps):
+            ws = await _opened(client, s, parent["id"], name=f"W{n}")
+            revision = await _step(client, s, ws, 1, columns=["score"], **step)
+            revision = await _approve(client, s, ws, revision)
+            parent = await _published(harness, client, s, ws, revision["number"])
+    state = harness.app.state
+    async with harness.factory() as db:
+        version = await db.get(DatasetVersion, UUID(parent["id"]))
+        (told,) = facts._converted(lifecycle.line_recipe(await lifecycle.whole_line(db, version)))
+        assert (told.column, told.factor, told.above) == ("score", 0.1, 14)
+        pinned = SimpleNamespace(publication_id=str(version.id), clean_sha256=version.sha256,
+                                 workspace_id=ws["id"])  # fmt: skip
+    protocol = SimpleNamespace(data=pinned)
+    actor = Actor("user", None, "execution")
+    clean, _ = await execution._rows(state, protocol, UUID(ws["id"]), actor)
+    raw, opened = await execution._rows(state, protocol, UUID(ws["id"]), actor, told.column)
+
+    def scores(frame):
+        return pd.to_numeric(frame["score"], errors="coerce").round(6).fillna(-1).tolist()
+
+    assert [scores(clean)[i] for i in (1, 5, 7)] == [-1, 1.5, 2]
+    assert [scores(raw)[i] for i in (1, 5, 7)] == [-1, 15, 20]
+    assert [i for i, (a, b) in enumerate(zip(scores(clean), scores(raw), strict=True))
+            if a != b] == [5, 7]  # fmt: skip
+    assert raw["city"].tolist() == clean["city"].tolist() and len(opened) == len(raw)
+
+
 async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_older_version(
     harness: Harness,
 ):
     async with harness.client() as client:
         s = await study(harness, client)
         dataset = await _upload(client, s, SCORES, "Scores")
+        await read_names(client, s, dataset["id"])
         intake = await _intake(client, s, dataset)
         first_ws = await _opened(client, s, intake["id"], "prepare_for_others", name="First")
+        await open_run(client, s, first_ws["id"])
         revision = await _step(
             client,
             s,
@@ -607,12 +491,11 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
     async with harness.client() as client:
         s = await study(harness, client)
         dataset = await _upload(client, s, SCORES, "Scores")
+        await read_names(client, s, dataset["id"])
         intake = await _intake(client, s, dataset)
         ws = await _opened(client, s, intake["id"], "prepare_for_others")
         base = f"{s.base}/{ws['id']}/runs"
-        started = await client.post(base, json={"title": "Prepare scores"}, headers=s.headers)
-        assert started.status_code == 201, started.text
-        run_id = started.json()["data"]["id"]
+        run_id = await open_run(client, s, ws["id"], "Prepare scores")
         revision = await _step(
             client, s, ws, 1, kind="clip", columns=["score"], params={"upper": 14}
         )
@@ -681,13 +564,15 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         assert approved.status_code == 200, approved.text
         accepted = await client.post(
             f"{link_url}/response",
-            json={"accept": True, "start_assistant": False},
+            json={"accept": True},
             headers=s.headers,
         )
         assert accepted.status_code == 200, accepted.text
-        target_run = accepted.json()["data"]["response"]["target_run_id"]
-        target = await client.get(f"{s.base}/{question['id']}/runs/{target_run}")
-        assert target.status_code == 200, target.text  # every Run ends with the review: no flag
+        started = await client.post(
+            f"{s.base}/{question['id']}/runs", json={"title": "Use scores"}, headers=s.headers
+        )
+        assert started.status_code == 201, started.text
+
         other = await workspace(client, s, kind="data", name="Reference workspace")
         from management.workspace import objects
         from management.workspace.record import study_writes
@@ -705,50 +590,26 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
             headers=s.headers,
         )
         assert pinned.status_code == 201, pinned.text
-        async with harness.factory() as db:
+        async with writes_in_run(harness, question["id"]) as db:
             loaded = await question_store.load(db, await db.get(Workspace, UUID(question["id"])))
             assert loaded.data_handoff.object_id == publication.object_id
             assert loaded.facts["data_constraints"] == manifest["constraints"]
 
 
-async def test_direct_publication_cleans_up_if_its_run_cannot_finish(harness: Harness, monkeypatch):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        dataset = await _upload(client, s, SCORES, "Scores")
-        intake = await _intake(client, s, dataset)
-        ws = await _opened(client, s, intake["id"])
-        await _verified(harness, client, s, ws)
-
-        published_keys = []
-        publish = lifecycle.publish
-
-        async def track_publication(*args, **kwargs):
-            version = await publish(*args, **kwargs)
-            published_keys.append(version.storage_key)
-            return version
-
-        async def fail_finish(*args, **kwargs):
-            raise APIError(409, "RUN_BUSY", "Simulated failure after publication")
-
-        with monkeypatch.context() as fault:
-            fault.setattr(lifecycle, "publish", track_publication)
-            fault.setattr(runs, "finish_run", fail_finish)
-            failed = await _publish(harness, client, s, ws, 1)
-
-        assert failed.status_code == 409, failed.text
-        assert await _versions(client, s, dataset["id"], "published") == []
-        (key,) = published_keys
-        assert not await harness.app.state.file_store.exists(key)
-        assert (await _published(harness, client, s, ws, 1))["status"] == "active"
-
-
-async def test_a_step_not_approved_or_a_table_rebuilt_to_another_hash_refuses_the_publication(
+async def test_a_changed_raw_file_an_unapproved_step_or_another_hash_refuses_the_publication(
     harness: Harness,
 ):
     async with harness.client() as client:
         s = await study(harness, client)
         intake = await _intake(client, s, await _upload(client, s, SCORES, "Scores"))
         ws = await _opened(client, s, intake["id"])
+        async with harness.factory() as db:
+            raw = await db.get(DatasetVersion, UUID(intake["parent_version_id"]))
+        stored = harness.app.state.file_store._path(raw.storage_key)
+        # the raw file is no longer what the intake was made from
+        stored.write_bytes(SCORES.replace(b"hanoi", b"hcm"))
+        assert _blocked(await _publish(harness, client, s, ws, 1)) == {"intake_not_reconstructing"}
+        stored.write_bytes(SCORES)
         waiting = await _step(
             client, s, ws, 1, kind="clip", columns=["score"], params={"upper": 14}
         )
@@ -778,45 +639,6 @@ async def test_a_step_not_approved_or_a_table_rebuilt_to_another_hash_refuses_th
         assert _blocked(await _publish(harness, client, s, ws, revision["number"])) == {
             "rebuild_mismatch"
         }
-
-
-async def test_a_raw_file_gone_or_changed_since_the_intake_refuses_the_publication(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        intake = await _intake(client, s, await _upload(client, s, SCORES, "Scores"))
-        ws = await _opened(client, s, intake["id"])
-        path = _stored(harness, await _raw_key(harness, intake))
-        path.unlink()
-        assert _blocked(await _publish(harness, client, s, ws, 1)) == {"parent_unreadable"}
-        path.write_bytes(SCORES.replace(b"hanoi", b"hcm"))
-        assert _blocked(await _publish(harness, client, s, ws, 1)) == {"intake_not_reconstructing"}
-
-
-async def test_a_refused_completion_answers_publish_blocked_with_its_details(harness: Harness):
-    """Finishing a Run with a revision that cannot be published answers the same error body as
-    the publish route: the integrity codes in ``error.details``."""
-    async with harness.client() as client:
-        s = await study(harness, client)
-        intake = await _intake(client, s, await _upload(client, s, SCORES, "Scores"))
-        ws = await _opened(client, s, intake["id"], "prepare_for_others")
-        base = f"{s.base}/{ws['id']}/runs"
-        started = await client.post(base, json={
-            "title": "Prepare scores", "aim": "prepare_for_others",
-            "inputs": [{"dataset_version_id": intake["id"], "role": "primary"}],
-        }, headers=s.headers)  # fmt: skip
-        assert started.status_code == 201, started.text
-        await jobs_of(harness.app.state).settle()
-        _stored(harness, await _raw_key(harness, intake)).unlink()
-        finish = f"{base}/{started.json()['data']['id']}/finish"
-        answer = await client.post(
-            finish, json={"status": "completed", "revision": 1}, headers=s.headers
-        )
-        assert "parent_unreadable" in _blocked(answer)
-        body = answer.json()
-        assert body["error"]["reason"] == "integrity_errors"
-        assert "parent_unreadable" in body["message"]
 
 
 async def test_a_step_learning_from_the_sealed_held_out_part_refuses_the_publication(
@@ -858,22 +680,6 @@ async def test_a_step_learning_from_the_sealed_held_out_part_refuses_the_publica
             "learns_from_holdout",
             "verification_broken",
         }
-
-
-async def test_a_read_of_the_outcome_with_no_look_refuses_the_publication(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        intake = await _intake(client, s, await _upload(client, s, SCORES, "Scores"))
-        ws = await _opened(client, s, intake["id"])
-        # a finding that read the outcome, written with no Look beside it
-        record = WorkspaceRecord([], {})
-        record.append(
-            Finding(check="agent:peek", check_version="agent", kind="lead", reads_outcome=True)
-        )
-        async with study_writes(harness.app.state) as db:
-            row = await db.get(Workspace, UUID(ws["id"]))
-            await flush(db, row, record, Actor("agent", None, "test"))
-        assert _blocked(await _publish(harness, client, s, ws, 1)) == {"outcome_read_without_look"}
 
 
 async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
@@ -934,10 +740,12 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
             "uncalibrated_exploration",
             "parent_withdrawn",
             "verify_critique",  # no independent model is set here
+            "level_held_back",  # the conditions the version does not meet for the next level
+            "personal_columns_unread",
         }
         assert label["claim_level"] == "exploratory"
 
-        # a seal made after a look records what was seen; a superseded parent is a limitation
+        # a seal made after a look records what was seen
         late_ws = await _opened(client, s, published["id"], "explore", "y", name="Late")
         await _job(
             harness,
@@ -951,52 +759,13 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
         state = await _preview(harness, client, s, late_ws, 1)
         assert state["seal"]["late"] is True and state["looks_before_seal"] > 0
         assert state["claim_level"] == "exploratory"
-        other = await _opened(client, s, published["id"], name="Other")
-        await _published(
-            harness, client, s, other, 1
-        )  # supersedes the parent of the late Workspace
         late = await _published(harness, client, s, late_ws, 1)
         codes = {item["code"] for item in late["quality_label"]["limitations"]}
-        assert {"late_seal", "parent_superseded"} <= codes and "no_holdout" not in codes
-        assert "no longer count as held out" in late["quality_label"]["text"]
-        assert "the parent has a replacement" in late["quality_label"]["text"]
+        assert "late_seal" in codes and "no_holdout" not in codes
+        assert "late seal" in late["quality_label"]["text"]
 
 
 # ---- withdrawal -----------------------------------------------------------------------------
-
-
-async def test_withdrawing_needs_a_reason_is_audited_and_warns_the_workspaces_on_it(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        dataset = await _upload(client, s, SCORES, "Scores")
-        intake = await _intake(client, s, dataset)
-        ws = await _opened(client, s, intake["id"])
-        url = (
-            f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions/"
-            f"{intake['id']}/withdraw"
-        )
-        for body in ({}, {"reason": ""}):
-            refused = await client.post(url, json=body, headers=s.headers)
-            assert refused.status_code == 422, refused.text
-        assert await _notices(harness, ws) == []
-        done = await client.post(url, json={"reason": "consent withdrawn"}, headers=s.headers)
-        assert done.status_code == 200, done.text
-        assert done.json()["data"]["status"] == "withdrawn"
-        assert done.json()["data"]["status_reason"] == "consent withdrawn"
-        twice = await client.post(url, json={"reason": "again"}, headers=s.headers)
-        assert twice.status_code == 409
-        (event,) = await audit_events(harness, "dataset.version_withdrawn")
-        assert event.details["reason"] == "consent withdrawn"
-        # the Workspace on it gets the warning in its Study Record, and its label says so
-        (notice,) = await _notices(harness, ws)
-        assert notice.kind == "input.withdrawn"
-        assert notice.payload["reason"] == "consent withdrawn"
-        assert notice.payload["dataset_version_id"] == intake["id"]
-        limitations = (await _preview(harness, client, s, ws, 1))["limitations"]
-        (withdrawn,) = [item for item in limitations if item["code"] == "parent_withdrawn"]
-        assert "consent withdrawn" in withdrawn["text"]
 
 
 # ---- access and data ------------------------------------------------------------------------

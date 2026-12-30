@@ -26,7 +26,7 @@ async def lock_user(db: AsyncSession, user_id: UUID) -> User:
     return user
 
 
-def invite_expired(membership: ProjectMembership, now: datetime | None = None) -> bool:
+def invite_expired(membership: ProjectMembership) -> bool:
     """True for an invitation that can no longer be accepted. The row itself never changes."""
     if membership.status != "invited" or membership.invite_expires_at is None:
         return False
@@ -34,7 +34,7 @@ def invite_expired(membership: ProjectMembership, now: datetime | None = None) -
     if expires_at.tzinfo is None:
         # SQLite returns naive datetimes.
         expires_at = expires_at.replace(tzinfo=UTC)
-    return expires_at <= (now or datetime.now(UTC))
+    return expires_at <= datetime.now(UTC)
 
 
 async def lock_project_scope(db: AsyncSession, project_id: UUID) -> None:

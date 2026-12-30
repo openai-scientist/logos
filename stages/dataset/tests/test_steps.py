@@ -18,10 +18,7 @@ from tests.bank_like import checked_bank
     [
         ("to_missing", {"values": [0], "reason": "not_applicable"}, True),
         ("normalize_text", {"case": "lower"}, True),
-        ("convert_units", {"factor": 25_000}, True),
-        ("clip", {"upper": 500}, True),
         ("fill_mean", {}, False),
-        ("standardize", {}, False),
         ("frequency_encode", {}, False),
     ],
 )
@@ -41,16 +38,6 @@ def test_locality_follows_what_the_step_does_not_its_name(kind, params, local):
     assert locality(step, frame, "y", seed=1)["local"] is local
 
 
-def test_a_bounded_conversion_after_a_code_was_emptied_keeps_numbers_and_empty_cells():
-    # whole numbers with a missing cell: the column once became text, its empty cells "<NA>"
-    frame = pd.DataFrame({"price": pd.array([100, None, 900_000], dtype="Int64")})
-    step = {"kind": "convert_units", "step_class": "outcome", "columns": ["price"],
-            "params": {"factor": 0.01, "above": 30_000}}  # fmt: skip
-    out = apply_step(frame, step, "price")["price"]
-    assert pd.api.types.is_numeric_dtype(out)
-    assert out.isna().tolist() == [False, True, False] and out.dropna().tolist() == [100, 9000]
-
-
 def test_a_step_never_sees_the_outcome_and_the_outcome_follows_its_rows():
     frame = pd.DataFrame({"a": [1, 1, 2], "y": ["no", "yes", "no"]})
     step = {"kind": "drop_duplicates", "step_class": "rows", "columns": ["a"], "params": {}}
@@ -59,6 +46,8 @@ def test_a_step_never_sees_the_outcome_and_the_outcome_follows_its_rows():
 
 
 def test_a_step_chosen_by_the_outcome_is_refused_with_its_reason(tmp_path):
+    from logos_dataset.steps import spec
+
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
     with pytest.raises(OutcomeUsed, match="computed from the outcome y") as raised:
@@ -77,6 +66,12 @@ def test_a_step_chosen_by_the_outcome_is_refused_with_its_reason(tmp_path):
     with pytest.raises(OutcomeUsed, match="may not change the outcome") as raised:
         cleaning.propose("clip", ["y"], {"upper": 1}, reason="r", by="a")
     assert raised.value.reason == "changes_outcome"
+    with pytest.raises(OutcomeUsed) as raised:  # a parameter the step's schema does not have
+        spec("map_values", ["job"], {"mapping": {}, "against": "y"}, ["job", "y"], "y")
+    assert raised.value.reason == "reads_outcome"
+    # a parameter of the step's own schema holds a value: "y" there is no column
+    flag = {"value": "y", "flag": "job_is_y"}
+    assert spec("flag_value", ["job"], flag, ["job", "y"], "y")[0] == "value"
 
 
 def test_recoding_the_outcome_itself_is_allowed_but_merging_its_classes_is_not(tmp_path):
@@ -127,15 +122,6 @@ def test_dates_written_several_ways_become_one_day_and_an_ambiguous_cell_refuses
         spec("parse_date", ["joined"], {"formats": ["dd/mm/yyyy"]}, ["joined", "y"], "y")
 
 
-def test_units_converted_only_beyond_a_fixed_bound_leave_the_other_rows_as_they_were():
-    frame = pd.DataFrame({"weight_kg": [60.0, 72000.0, None, 55.5], "y": [1, 0, 1, 0]})
-    step = {"kind": "convert_units", "columns": ["weight_kg"],
-            "params": {"factor": 0.001, "above": 1000}}  # fmt: skip
-    out = apply_step(frame, step, "y")
-    assert out["weight_kg"].tolist()[:2] == [60.0, 72.0] and out["weight_kg"].tolist()[3] == 55.5
-    assert out["weight_kg"].isna().tolist()[2]
-
-
 def test_a_bounded_conversion_keeps_every_other_cell_and_a_date_format_must_be_a_whole_day():
     from logos_dataset.steps import StepRefused, spec
 
@@ -147,25 +133,108 @@ def test_a_bounded_conversion_keeps_every_other_cell_and_a_date_format_must_be_a
             spec("parse_date", ["j"], {"formats": bad}, ["j", "y"], "y")
 
 
-def test_the_impossible_values_of_the_outcome_are_emptied_and_nothing_else(tmp_path):
-    from logos_dataset.steps import StepRefused
+def test_the_values_as_recorded_are_the_table_without_that_one_conversion():
+    """1227-202941-3645: the prices before the conversion were promised beside the answer, and
+    nothing could give them back."""
+    from logos_dataset.steps import apply_recipe, as_recorded
 
-    rng = np.random.default_rng(4)
-    price = rng.uniform(300, 18000, 400).round(0)
-    price[:12], price[12:16], price[16:20] = -999, -99900, 900_000
+    frame = pd.DataFrame({"w": [60000.0, -1.0, 55.0], "h": [1.0, 2.0, 3000.0], "y": [1, 0, 1]})
+    recipe = [
+        {"kind": "to_missing", "step_class": "outcome", "columns": ["w"],
+         "params": {"below": 0, "reason": "invalid"}},
+        {"kind": "convert_units", "step_class": "outcome", "columns": ["w"],
+         "params": {"factor": 0.001, "above": 1000}},
+        {"kind": "convert_units", "step_class": "deterministic", "columns": ["h"],
+         "params": {"factor": 0.001, "above": 1000}},
+    ]  # fmt: skip
+    raw = as_recorded(frame, recipe, ["w"], "w")
+    assert raw["w"].tolist()[::2] == [60000.0, 55.0] and pd.isna(raw["w"][1])
+    assert raw["h"].tolist() == apply_recipe(frame, recipe, ["w"])["h"].tolist() == [1, 2, 3]
+    # emptied or cut by the converted value: neither as recorded nor converted
+    late = {"step_class": "outcome", "columns": ["w"]}
+    for rests in ({"kind": "to_missing", "params": {"above": 100, "reason": "invalid"}, **late},
+                  {"kind": "clip", "params": {"upper": 100}, **late}):
+        assert as_recorded(frame, [*recipe, rests], ["w"], "w") is None
+    # rows kept by the converted value: the table as recorded is no longer the same rows
+    dropped = {"kind": "drop_duplicates", "step_class": "deterministic", "columns": ["w"],
+               "params": {}}  # fmt: skip
+    twice = pd.DataFrame({"w": [60000.0, 60.0, 5.0], "y": [1, 1, 0]})
+    assert as_recorded(twice, [{**recipe[1], "step_class": "deterministic"}, dropped], ["y"],
+                       "w") is None  # fmt: skip
+
+
+def test_a_code_emptied_does_not_come_back_through_a_conversion():
+    """1228-091137-492a: 99 was approved as no result; a 990 among the rows kept aside became 99
+    once divided by ten, and that one cell decided the confirmed range."""
+    from logos_dataset.steps import apply_recipe, as_recorded
+
+    frame = pd.DataFrame({"w": [99.0, 990.0, 35.0, 4.1, 999000.0], "y": [1, 0, 1, 0, 1]})
+    own = {"step_class": "outcome", "columns": ["w"]}
+    emptied = {"kind": "to_missing", "params": {"values": [99], "reason": "invalid"}, **own}
+    tens = {"kind": "convert_units", "params": {"factor": 0.1, "above": 10}, **own}
+    clean = apply_recipe(frame, [emptied, tens], ["w"])["w"]
+    assert clean.isna().tolist() == [True, True, False, False, False]
+    assert clean.tolist()[2:4] == [3.5, 4.1]
+    assert as_recorded(frame, [emptied, tens], ["w"], "w")["w"].tolist()[1:4] == [990, 35, 4.1]
+    # a whole column in another unit: its numbers are no longer those the code was said of
+    whole = {**tens, "params": {"factor": 0.1}}
+    assert apply_recipe(frame, [emptied, whole], ["w"])["w"][1] == 99
+    # a value that is in its place once converted is a measurement, whatever code it looks like
+    marks = pd.DataFrame({"w": [9.0, 90.0, 990.0, 7.0], "y": [1, 0, 1, 0]})
+    nine = {**emptied, "params": {"values": [9, 99], "reason": "invalid"}}
+    assert apply_recipe(marks, [nine, tens], ["w"])["w"].fillna(-1).tolist() == [-1, 9, -1, 7]
+    assert as_recorded(marks, [nine, tens], ["w"], "w")["w"].tolist()[1:] == [90, 990, 7]
+    # the product of a conversion is not always written like the code
+    for code, factor in ((-999, 0.001), (99, 0.01), (-99, 0.0254), (999, 2.2)):
+        many = pd.DataFrame({"w": [code / factor, 1.0], "y": [0, 1]})
+        side = {"below": -20} if code < 0 else {"above": 20}
+        steps = [{**emptied, "params": {"values": [code], "reason": "invalid"}},
+                 {**tens, "params": {"factor": factor, **side}}]  # fmt: skip
+        assert apply_recipe(many, steps, ["w"])["w"].isna().tolist() == [True, False], code
+
+
+def test_values_of_the_outcome_wrong_by_another_column_are_emptied_there_alone(tmp_path):
+    """As in the newcomer's trial of 2026-12-27: the owner names the wrong prices by the weight of
+    the stone, and a large stone may cost as much."""
+    from logos_dataset.cleaning import CleaningError
+    from logos_dataset.handoff import recipe_limitations
+    from logos_dataset.steps import StepRefused
+    from logos_dataset.verify import verify
+
+    rng = np.random.default_rng(5)
+    carat = np.tile([0.3, 0.5, 2.0, 4.0], 100)
+    size = [f"{c * 1000:,.0f}" if c > 1 else str(int(c * 1000)) for c in carat]  # "2,000"
+    price = np.where(carat <= 0.5, 900.0, 25_000.0) + rng.integers(0, 50, 400)
+    price[:40:4], price[1:41:4] = 40_000, 30_000  # ten of each small weight typed in cents
     path = tmp_path / "t.csv"
-    pd.DataFrame({"x": rng.normal(size=400).round(3), "price": price}).to_csv(path, index=False)
+    pd.DataFrame({"carat": carat, "mg": size, "price": price}).to_csv(path, index=False)
     record = MemoryRecord()
     check(path, record, outcome="price")
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
-    step = cleaning.propose(
-        "to_missing", ["price"], {"below": 0, "above": 20000, "reason": "invalid"},
-        reason="a price is above zero; the document gives 18823 as the largest", by="agent",
-    )  # fmt: skip
+
+    def propose(column, most=0.5):
+        rule = [{"column": column, "at_most": most}]
+        return cleaning.propose(
+            "to_missing", ["price"], {"above": 20000, "reason": "invalid", "where": rule},
+            reason="the owner: no small stone costs that", by="agent",
+        )  # fmt: skip
+
+    with pytest.raises(StepRefused, match="picks rows by the outcome"):
+        propose("price")
+    # a condition that would reach only the cells written without a mark is refused, not half done
+    assert cleaning.approve(propose("mg", 3000).id, "binh").step.state == "rejected"
+    capped = cleaning.propose("clip", ["carat"], {"upper": 3}, reason="the scale's", by="a")
+    cleaning.approve(capped.id, "binh")
+    step = propose("carat")
     assert step.step_class == "outcome"  # what the platform leaves to the researcher
     cleaning.approve(step.id, "binh")
     clean = cleaning.tier2(cleaning.head())
-    assert list(clean.columns) == ["x", "price"]  # no column made from the outcome
-    assert clean["price"].isna().sum() == 20 and clean["price"].dropna().between(300, 18000).all()
-    with pytest.raises(StepRefused, match="another column takes values"):
-        cleaning.propose("to_missing", ["x"], {"below": 0, "reason": "invalid"}, reason="r", by="a")
+    assert clean["price"].isna().sum() == 20 and clean["price"][clean["carat"] > 0.5].notna().all()
+    assert list(clean.columns) == ["carat", "mg", "price"]
+    assert (clean["carat"] == carat.clip(max=3)).all()
+    with pytest.raises(CleaningError, match=step.id):  # it picks its rows by carat
+        cleaning.reject(capped.id, "binh", "no longer")
+    limit = recipe_limitations(cleaning, cleaning.head())[-1]  # after the assumption it rests on
+    assert limit["columns"] == ["price", "carat"] and "carat is at most 0.5" in limit["text"]
+    cleaning.declare_outcome("carat")  # an outcome after all: the step would choose rows by it
+    assert step.id in cleaning.failing() and not verify(cleaning, cleaning.head()).clean

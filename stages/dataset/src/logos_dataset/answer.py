@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from logos_data.params import Params
+from logos_data.masks import dates_of
 
 from . import charts
 
@@ -72,14 +72,13 @@ def read_answer(
     rows_read: int,
     effects: Mapping[str, Any] | None,
     units: Collection[str],
-    min_cell: int | None = None,
+    min_cell: int,
 ) -> Reading:
     """Which column counts, the small groups, and the summary of ``result``. ``min_cell``: the
-    smallest group shown as it is, the project's threshold (the suite's own when None)."""
+    smallest group shown as it is, the project's threshold."""
     intent = chart_intent or {}
     n_col = _n_column(result)
     x, y, color = _roles(result, intent)
-    min_cell = Params().min_cell if min_cell is None else min_cell
     flags: list[str] = []
     small: list[str] = []
     keys = set(((effects or {}).get("grain") or {}).get("keys") or [])
@@ -185,7 +184,7 @@ def _dates(column: pd.Series) -> bool:
         return False
     if pd.api.types.is_datetime64_any_dtype(column):
         return True
-    return bool(pd.to_datetime(column.astype(str), errors="coerce", format="mixed").notna().all())
+    return bool(dates_of(column.astype(str)).notna().all())
 
 
 def answer_chart(

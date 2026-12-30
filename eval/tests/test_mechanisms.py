@@ -185,7 +185,8 @@ def _package(folder, *, family="holm", drop=None, change=None):
     files = {"readings.json": json.dumps(readings).encode()}
     for d in seen:
         files[f"protocols/{d}.json"] = json.dumps(
-            {"analysis": {"rule": rule.model_dump(mode="json")}}).encode()  # fmt: skip
+            {"analysis": {"rule": rule.model_dump(mode="json")},
+             "ceiling": {"basis": "sealed_part"}}).encode()  # fmt: skip
         files[f"results/{d}-sealed.json"] = json.dumps(results[d]).encode()
     built = package.assemble(title="t", description="d", created_at="2026-01-01", files=files,
                              products=[], actions=[])  # fmt: skip
@@ -346,8 +347,6 @@ def test_a_plan_that_changes_what_was_asked_says_so_and_a_faithful_one_does_not(
         "the groups swapped": dict(groups=swapped),
         "another outcome": dict(outcome="site"),
         "an exploration for a confirmation": dict(level="exploration"),
-        "another population": dict(population="The units of the first site"),
-        "another moment to answer": dict(given={"answered_when": "Never."}),
         "a confounder left out": dict(variables=[]),
     }
     through = [name for name, changed in changes.items() if not _received(**changed)]

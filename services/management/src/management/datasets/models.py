@@ -21,6 +21,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from management.db.base import Base
 
+#: where ``source_details["seal_part"]`` keeps which rows of the split table are kept aside
+SEALED_POSITIONS = "source_positions"
+
 
 class Dataset(Base):
     __tablename__ = "datasets"
@@ -212,10 +215,11 @@ class DatasetVersionResource(Base):
 
 
 class DatasetColumnClassification(Base):
-    """A person's decision that one column of a dataset holds personal data, or does not.
+    """That one column of a dataset holds personal data, or does not: a person's decision, or,
+    with no ``decided_at``, what the assistant read from the column's name.
 
     Kept per dataset, by column name, so it carries over to the next version. A column without a
-    row is still judged from its header and its cells when a preview is masked.
+    row was read by nobody (``personal_columns``).
     """
 
     __tablename__ = "dataset_column_classifications"
@@ -232,12 +236,13 @@ class DatasetColumnClassification(Base):
     decided_by_user_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
-    decided_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC)
-    )
+    #: when the person decided: it stays when their account goes
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 CLASSIFICATIONS = ("public", "internal", "confidential", "restricted")
+#: the levels a person reads only when named to them
+NEEDS_GRANT = ("confidential", "restricted")
 
 
 class DatasetClassification(Base):

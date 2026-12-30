@@ -19,6 +19,7 @@ from management.connections.connectors.base import (
     TableSource,
 )
 from management.connections.connectors.threaded import call_in_thread
+from management.identity.google_oauth import TOKEN_URL
 
 # Google's libraries are imported inside the functions that use them, on a worker thread:
 # they take about a second to load, and an API that never opens a BigQuery connection should
@@ -31,7 +32,6 @@ SERVICE_ACCOUNT_MAX_CHARS = 16 * 1024
 PROJECT_ID_PATTERN = r"^[a-z0-9][a-z0-9.:-]{0,98}[a-z0-9]$"
 LOCATION_PATTERN = r"^[A-Za-z0-9-]{1,64}$"
 
-_TOKEN_URI = "https://oauth2.googleapis.com/token"
 _API_ENDPOINT = "https://bigquery.googleapis.com"
 _UNIVERSE = "googleapis.com"
 # A name is put into the path of a REST call and between backticks in SQL as it is, so only
@@ -93,7 +93,7 @@ def parse_service_account(text: str) -> dict[str, str]:
         "project_id": data["project_id"],
         "client_email": data["client_email"],
         "private_key": data["private_key"],
-        "token_uri": _TOKEN_URI,
+        "token_uri": TOKEN_URL,
     }
     if isinstance(data.get("private_key_id"), str):
         info["private_key_id"] = data["private_key_id"]

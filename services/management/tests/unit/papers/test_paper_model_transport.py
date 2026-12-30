@@ -85,40 +85,6 @@ async def test_completion_streams_incrementally_and_closes_without_waiting_for_e
     assert body.closed
 
 
-async def test_completion_accepts_provider_json_fallback(monkeypatch):
-    client(
-        monkeypatch,
-        lambda request: httpx.Response(
-            200, json={"choices": [{"message": {"content": " Answer [1]. "}}]}
-        ),
-    )
-    assert await complete(STATE, MODEL, "system", PROMPT) == "Answer [1]."
-
-
-async def test_papers_low_effort_falls_back_on_unsupported_endpoint(monkeypatch):
-    calls = []
-
-    def handler(request):
-        body = json.loads(request.content)
-        calls.append(body)
-        if "reasoning_effort" in body:
-            return httpx.Response(400)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "Answer"}}]})
-
-    client(monkeypatch, handler)
-    model = SimpleNamespace(base_url="https://9router.test/v1", api_key="secret", model="cx/test")
-    token = paper_answers._paper_effort.set(True)
-    try:
-        assert await complete(STATE, model, "system", PROMPT) == "Answer"
-    finally:
-        paper_answers._paper_effort.reset(token)
-    assert calls[0]["reasoning_effort"] == "low"
-    assert "reasoning_effort" not in calls[1]
-    calls.clear()
-    await complete(STATE, model, "system", PROMPT)
-    assert "reasoning_effort" not in calls[0]
-
-
 @pytest.mark.parametrize(
     "payload",
     [

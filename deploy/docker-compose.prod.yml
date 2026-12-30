@@ -1,5 +1,5 @@
 # Production stack deployed by Dokploy from images on Docker Hub: the Platform (management API,
-# and its migration job), Postgres, papers, backup and the writing stage.
+# and its migration job), Postgres, papers and backup.
 # The web app runs on its own and reaches the API as `api` over the shared external network
 # `capstone-net`. Create the network once on the server: docker network create capstone-net
 # Environment: see deploy/.env.example.
@@ -16,12 +16,6 @@ x-service: &service
     options:
       max-size: 10m
       max-file: "3"
-
-x-writing-health: &writing-health
-  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
-  interval: 10s
-  timeout: 3s
-  retries: 20
 
 x-platform-environment: &platform-environment
   APP_ENV: ${APP_ENV:-production}
@@ -73,6 +67,7 @@ x-platform-environment: &platform-environment
   WRITING_BANK_KEY: ${WRITING_BANK_KEY:-}
   LOGOS_OPENALEX_API_KEY: ${LOGOS_OPENALEX_API_KEY:-}
   LOGOS_SEMANTIC_SCHOLAR_API_KEY: ${LOGOS_SEMANTIC_SCHOLAR_API_KEY:-}
+  QUESTION_READING: ${QUESTION_READING:-one}
   PROJECT_INVITE_TTL_HOURS: ${PROJECT_INVITE_TTL_HOURS:-720}
   INVITE_RESEND_COOLDOWN_SECONDS: ${INVITE_RESEND_COOLDOWN_SECONDS:-60}
   # Workspace sandboxes call the model gateway over the stack network.
@@ -178,7 +173,7 @@ services:
   # Every night: a pg_dump of the database, a copy of the stored files (local storage only), a
   # manifest, an upload off the host with rclone, and the deletion of sets older than
   # BACKUP_KEEP_DAYS. It never holds CONNECTION_SECRET_KEY: keep that key apart from the backup,
-  # or the backup opens every saved model key. The run volume of writing is not backed up.
+  # or the backup opens every saved model key.
   backup:
     <<: *service
     pull_policy: build
@@ -218,19 +213,6 @@ services:
       timeout: 5s
       retries: 1
 
-  writing:
-    <<: *service
-    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-writing:${IMAGE_TAG:-latest}
-    stop_grace_period: 60s
-    mem_limit: ${WRITING_MEMORY_LIMIT:-1g}
-    environment:
-      WRITING_SERVICE_KEY: ${WRITING_SERVICE_KEY:?Set WRITING_SERVICE_KEY}
-      WRITING_PORT: "8000"
-      WRITING_RUNS_ROOT: /app/project/runs
-    volumes:
-      - writing_runs:/app/project/runs
-    healthcheck: *writing-health
-
 networks:
   default:
   capstone-net:
@@ -241,4 +223,3 @@ volumes:
   platform_db_data:
   platform_storage:
   backup_work:
-  writing_runs:

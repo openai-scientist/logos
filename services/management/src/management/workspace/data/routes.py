@@ -11,13 +11,15 @@ project gets the same refusal as on the other routes of the project."""
 from __future__ import annotations
 
 import io
+from pathlib import PurePath
 from typing import Any, Literal
 from uuid import UUID
 
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
-from logos_contract.delimited import delimiter_of
-from logos_data.review import split_review_work
+from logos_data.review import Answer
+from logos_data.statements import AFTER_OUTCOME, BEFORE_OUTCOME
+from logos_dataset.layers import delimiter_of
 from logos_dataset.study import SealSpec
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -28,6 +30,7 @@ from management.core.errors import APIError
 from management.core.heavy import PARQUET
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.intake import unreadable_of
 from management.datasets.models import Dataset, DatasetVersionResource
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.package import resource_bytes
@@ -38,21 +41,24 @@ from management.datasets.schemas import DatasetPreview
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.projects.settings_service import effective_section
-from management.workspace import plain, runs, skill_context
+from management.workspace import runs, skill_context
 from management.workspace.access import open_workspace
-from management.workspace.data import critic, dossier, evidence, formulator, service
-from management.workspace.data.jobs import FINISHED, KNOWN, job_state, jobs_of, refusal
-from management.workspace.data.lifecycle import HANDOFF, opening, published_from_recipe
+from management.workspace.data import critic, dossier, evidence, formulator, names, service
+from management.workspace.data.jobs import FINISHED, KNOWN, QUEUED, job_state, jobs_of, refusal
+from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.tables import (
     TABLE_NAME,
     ParentUnreadable,
     cached_parent,
     workspace_table,
 )
-from management.workspace.exposure import study_columns
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import Actor, study_reads
+from management.workspace.objects import DATA_HANDOFF
+from management.workspace.opened import refuse_kept
+from management.workspace.record import Actor, study_reads, study_writes
+from management.workspace.review import background_of
 from management.workspace.run_scope import requested_run, selected_run_id
+from management.workspace.statements import state
 from management.workspace.turns import ensure_turn_allowed
 
 #: Mounted under the Workspace router's ``/projects``.
@@ -108,6 +114,7 @@ class SealDecision(BaseModel):
     method: Literal["none", "random", "tail_by_order", "by_time", "by_group"]
     fraction: float | None = Field(default=None, ge=0, lt=1)
     columns: list[str] = Field(default_factory=list)
+    together: bool = False
 
 
 class Classification(BaseModel):
@@ -131,11 +138,11 @@ class RoleConfirmation(BaseModel):
 class ParamsChangeAsk(BaseModel):
     field: str = Field(min_length=1, max_length=100)
     value: Any
-    reason: str = Field(min_length=1, max_length=4000)
+    reason: str = Field(default="", max_length=4000)
 
 
 class ContextCorrection(BaseModel):
-    reason: str = Field(min_length=1, max_length=4000)
+    reason: str = Field(default="", max_length=4000)
     domain: str | None = Field(default=None, max_length=1000)
     datasheet: dict[str, str] = Field(default_factory=dict)
 
@@ -146,7 +153,7 @@ class VerifyRun(BaseModel):
 
 class OutcomeAsk(BaseModel):
     """The prediction stated before the chart of the outcome: the columns expected to beat the
-    noise bar and a note. One of them is required."""
+    noise bar and a note. With neither, the record says that none was stated."""
 
     expected: list[str] = Field(default_factory=list, max_length=200)
     note: str | None = Field(default=None, max_length=4000)
@@ -231,7 +238,7 @@ async def run_checks(
     recorded as a Look on all rows. An intake or a published version is read as its table."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     job_id = await submit_checks(
-        request.app.state, db, principal, workspace, body.dataset_version_id,
+        request.app.state, db, _user(principal), workspace, body.dataset_version_id,
         outcome=body.outcome, positive=body.positive, resource_name=body.resource_name,
     )  # fmt: skip
     return ok(JobItem(id=job_id, kind="checks", status="queued"))
@@ -240,7 +247,7 @@ async def run_checks(
 async def submit_checks(
     app_state,
     db: AsyncSession,
-    principal: Principal,
+    actor: Actor,
     workspace: Workspace,
     version_id: UUID,
     *,
@@ -248,9 +255,11 @@ async def submit_checks(
     positive: Any = None,
     resource_name: str | None = None,
     split: SealSpec | None = None,
+    by_run: bool = False,
 ) -> str:
     """Queue the check suite on a version of ``workspace``'s project; the job's id. Commits
-    ``db``'s reads before queueing."""
+    ``db``'s reads before queueing. ``by_run``: a Run starts it by itself, and a restart of the
+    server that cuts it off starts it again."""
     version = await db.get(PlatformVersion, version_id)
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != workspace.project_id:
@@ -266,6 +275,7 @@ async def submit_checks(
             raise APIError(
                 422, "RESOURCE_OVERRIDE_NOT_ALLOWED", "A Run uses the whole selected dataset."
             )
+    await refuse_kept(db, workspace.project_id, [version])
     store = app_state.file_store
     if version.layout == "package" and resource_name is None and run is not None:
         try:
@@ -313,10 +323,7 @@ async def submit_checks(
         name = version.original_filename
     chosen = f"{version.id}#{resource_name}" if resource_name else str(version.id)
     # the cells the Intake kept as text are empty in its table: the checks name them
-    unreadable = (
-        (version.source_details or {}).get("unreadable_by_column") if version.kind == "intake"
-        else None
-    )  # fmt: skip
+    unreadable = unreadable_of(version) if version.kind == "intake" else None
     unsealed = await opening(db, workspace) is not None
     dataset_name = dataset.name
     await db.commit()
@@ -336,9 +343,24 @@ async def submit_checks(
             dataset_name=dataset_name,
             unreadable=unreadable,
         ),
-        _user(principal),
+        actor,
         size=len(data) * (PARQUET if name == TABLE_NAME else 1),
+        extra={"by_run": str(version.id)} if by_run else None,
     )
+
+
+async def checked(app_state, db: AsyncSession, workspace_id: UUID) -> bool:
+    """Whether the check suite finished in the Workspace already, or runs now (it reads the opened
+    version once; a later Run works on what it found)."""
+    rows = await db.scalars(
+        select(StudyRecord).where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.kind.in_((QUEUED, FINISHED)),
+            StudyRecord.payload["job"].as_string() == "checks",
+        )
+    )
+    live = jobs_of(app_state).tasks
+    return any(r.kind == FINISHED or r.payload["job_id"] in live for r in rows)
 
 
 @router.post("/outcome", response_model=ApiResponse[dict[str, Any]])
@@ -433,6 +455,10 @@ async def read_version_schema(
         if not resource_name:
             from management.workspace.data.tables import collection_table
 
+            if (version.descriptor or {}).get("logos:combination_confirmed") is False:
+                raise APIError(
+                    409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection."
+                )
             content, _ = await collection_table(db, request.app.state.file_store, version)
             frame = pd.read_parquet(io.BytesIO(content))
             return ok(_schema(dataset_version_id, frame, len(frame)))
@@ -447,12 +473,8 @@ async def read_version_schema(
         if resource.format not in ("csv", "tsv"):
             raise APIError(422, "RESOURCE_FORMAT_UNSUPPORTED", "Checks support CSV and TSV tables.")
         content = await resource_bytes(request.app.state.file_store, resource)
-        first_line = content.decode("utf-8-sig", errors="replace").partition("\n")[0]
-        sep = (
-            "\t"
-            if resource.format == "tsv"
-            else delimiter_of(first_line, resource.name or "data.csv")
-        )
+        text = content.decode("utf-8-sig", errors="replace")
+        sep = delimiter_of(text, f".{resource.format}")
         try:
             frame = pd.read_csv(
                 io.BytesIO(content),
@@ -494,8 +516,8 @@ async def read_version_schema(
             break
     if len(head) >= SCHEMA_SAMPLE_BYTES:
         head = head[: head.rfind(b"\n") + 1] or head
-    first_line = head.decode("utf-8-sig", errors="replace").partition("\n")[0]
-    sep = delimiter_of(first_line, version.original_filename or "data.csv")
+    suffix = PurePath(version.original_filename or "data.csv").suffix.lower()
+    sep = delimiter_of(head.decode("utf-8-sig", errors="replace"), suffix)
     try:
         frame = pd.read_csv(io.BytesIO(head), nrows=SCHEMA_SAMPLE_ROWS, sep=sep)
     except (ValueError, pd.errors.ParserError) as error:
@@ -537,7 +559,7 @@ async def _published_facts(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == workspace_id,
-            StudyRecord.object_kind == HANDOFF,
+            StudyRecord.object_kind == DATA_HANDOFF,
             StudyRecord.payload["data"]["dataset_version_id"].as_string() == str(version_id),
         )
         .order_by(StudyRecord.seq.desc())
@@ -601,7 +623,7 @@ async def decide_seal(
         workspace,
         principal,
         "seal",
-        lambda r: service.seal(r, body.method, body.fraction, body.columns),
+        lambda r: service.seal(r, body.method, body.fraction, body.columns, body.together),
     )
 
 
@@ -737,7 +759,7 @@ async def extract_from_document(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The researcher keeps one thing a source document says, quoting it word for word, as the
-    assistant's ``data_extract_from_document`` does: a ``column_meaning`` with its role goes
+    assistant's ``data_describe_columns`` does: a ``column_meaning`` with its role goes
     into the column dictionary as sourced. A quote not in the document is refused."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
@@ -774,7 +796,7 @@ async def declare_unit_unknown(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The researcher settles, with why, that what one row is cannot be established, as the
-    assistant's ``data_declare_unit_unknown`` does: the handoff carries that rows may repeat one
+    assistant's ``data_settle_context`` does: the handoff carries that rows may repeat one
     case."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
@@ -937,7 +959,10 @@ async def read_version_comparison(
     """Compare two clean version IDs from this run without creating a background job."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    return ok(await _run(request, workspace, principal, lambda r: service.compare(r, pair.a, pair.b)))
+    found = await _run(
+        request, workspace, principal, lambda r: service.compare(r, pair.a, pair.b)
+    )
+    return ok(found)
 
 
 @router.post("/compare", status_code=202, response_model=ApiResponse[JobItem])
@@ -970,30 +995,20 @@ async def verify_version(
     """The five conditions on a clean version (the head now by default), with the
     rebuild in a new process, and its label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    review = await critic.ends_here(db, workspace)
     await db.commit()
     answer = await _job(
         request, workspace, principal, "verify", lambda r: service.verify(r, body.version)
     )
-    # the verification starts the independent critique, by code: the assistant cannot skip it
-    verifying = jobs_of(request.app.state).tasks.get(answer.data.id)
-    await critic.critics_of(request.app.state).start(
-        request.app.state, workspace.id, principal.user.id, after=verifying, only_if_needed=True
-    )
+    if review:  # by code: the assistant cannot skip it
+        verifying = jobs_of(request.app.state).tasks.get(answer.data.id)
+        critic.start(request.app.state, workspace.id, principal.user.id, after=verifying)
     return answer
 
 
 class Decision(BaseModel):
-    choice: Literal["assistant", "critic", "neither", "fixed"]
+    answer: Answer = Field(description="`limit`: it stands and travels on the label")
     reason: str = Field(min_length=1, max_length=4000)
-    needs: str = Field(
-        default="",
-        max_length=4000,
-        description=(
-            "With `critic`: what the repair takes beyond this stage (the sealed part, a later "
-            "stage's plan, new rows), or that you accept the finding as a limitation. The "
-            "finding then travels on the label as a limitation and no longer stops the handoff."
-        ),
-    )
 
 
 @router.post("/critique", status_code=202, response_model=ApiResponse[dict[str, Any]])
@@ -1008,18 +1023,9 @@ async def start_critic_review(
     locked, then the comparison with the assistant's work. Its state is read from
     ``critique``."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    from management.workspace import final_review
-
-    if not await final_review.rounds_available(request.app.state, db, workspace.id):
-        raise APIError(
-            409, "REVIEW_LIMIT", "Review limit reached. Recheck findings and record repairs."
-        )
     await ensure_turn_allowed(request.app.state, db, project_id)
     await db.commit()
-    started = await critic.critics_of(request.app.state).start(
-        request.app.state, workspace.id, principal.user.id
-    )
-    if not started:
+    if not critic.start(request.app.state, workspace.id, principal.user.id, asked=True):
         raise APIError(409, "CRITIQUE_RUNNING", "A critique of this Workspace is running")
     return ok({"state": "running"})
 
@@ -1038,12 +1044,10 @@ async def read_critic_review(
     label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    state = await critic.state_of(request.app.state, workspace)
-    if state is not None and state["state"] in ("running", "failed", "unavailable"):
-        return ok(state)
+    if background_of(request.app.state).running(workspace.id):
+        return ok({"state": "running"})
     async with study_reads(request.app.state, workspace.id) as reads:
-        found = await critic.latest(reads, workspace)
-        return ok(plain.say(found, columns=await study_columns(reads, workspace.project_id)))
+        return ok(await critic.latest(reads, workspace))
 
 
 @router.post("/critique/disagreements/{index}/decision", response_model=ApiResponse[dict[str, Any]])
@@ -1056,8 +1060,8 @@ async def decide_disagreement(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """The researcher decides an open difference (whose treatment to keep, and why); it leaves
-    the label. Nothing is applied by itself: a step goes through its own review."""
+    """The researcher answers a point of the review, and why. Nothing is applied by itself: a step
+    goes through its own review."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     return ok(
@@ -1066,9 +1070,8 @@ async def decide_disagreement(
             workspace,
             principal.user.id,
             index,
-            body.choice,
+            body.answer,
             body.reason,
-            needs=body.needs,
         )
     )
 
@@ -1256,12 +1259,13 @@ async def ask_formulator(
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
     model = await formulator.model(db, request.app.state, project_id, principal.user.id)
+    await names.read(request.app.state, project_id, principal.user.id, workspace=workspace)
     read, version_id = await _run(
-        request,
-        workspace,
-        principal,
-        lambda r: (formulator.table(r, allow_unsealed=unsealed), r.opened_from),
-    )
+        request, workspace, principal,
+        lambda r: (
+            formulator.table(r, allow_unsealed=unsealed, without=r.personal), r.opened_from
+        ),
+    )  # fmt: skip
     read = await workspace_read(db, project_id, version_id, read)
     answer = await formulator.ask(
         request.app.state, model, read, told(body.question, list(read.personal))
@@ -1298,21 +1302,16 @@ async def answer_timing(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Whether a column is known before the outcome; one known only after it is handed on as a
-    forbidden predictor. A later answer on the same column replaces this one."""
+    forbidden predictor. A later answer of the same person replaces this one."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _actor_id(principal)
-    asked = body.model_dump()
-    return ok(
-        await _run(
-            request,
-            workspace,
-            principal,
-            lambda r: service.answer_timing(
-                r, asked["column"], asked["known_before"], asked["reason"], by
-            ),
-        )
-    )
+    column = body.column
+    await _run(request, workspace, principal, lambda r: service.ask_timing(r, [column]))
+    moment = BEFORE_OUTCOME if body.known_before else AFTER_OUTCOME
+    async with study_writes(request.app.state, workspace_id) as writes:
+        actor = Actor("user", principal.user.id)
+        await state(writes, workspace_id, actor, column, "timing", moment, because=body.reason)
+    return ok(await _run(request, workspace, principal, lambda r: service.timing_answer(r, column)))
 
 
 @router.post("/handoff/views", status_code=201, response_model=ApiResponse[dict[str, Any]])
@@ -1385,10 +1384,8 @@ async def read_progress(
             principal,
             lambda r: {
                 **service.progress(r, published, critique),
-                "publication_review": critic.publication_review(critique, service.purpose_of(r)),
-                **split_review_work(
-                    critic.open_blockers(critique, service.purpose_of(r), include_stale=True)
-                ),
+                "publication_review": critic.publication_review(critique),
+                "open_blockers": critic.open_blockers(critique),
             },
         )
     )

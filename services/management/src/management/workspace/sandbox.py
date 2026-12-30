@@ -20,7 +20,7 @@ from typing import Any
 
 from agents.sandbox import Manifest
 from agents.sandbox.entries import File
-from agents.sandbox.errors import ExecTimeoutError
+from agents.sandbox.errors import ExecTimeoutError, ExecTransportError
 from logos_agent import ExecDisclosure
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,8 @@ LIMITS: dict[str, Any] = {
     "memswap_limit": "4g",
     "nano_cpus": 2_000_000_000,
     "pids_limit": 256,
+    # its first process sleeps and ignores a polite stop: without this every close waits for it
+    "stop_signal": "SIGKILL",
 }
 
 
@@ -174,7 +176,7 @@ def reap_orphans(engine: Any = None, held: SandboxRegistry | None = None) -> int
 
 
 @asynccontextmanager
-async def opened(found: tuple[Any, Any], files: dict[str, bytes]):
+async def _session(found: tuple[Any, Any], files: dict[str, bytes]):
     """One session of the sandbox ``found`` (``client_and_options``) with ``files``, its container
     on the registry's list while it lives, deleted after."""
     client, options = found
@@ -194,6 +196,22 @@ async def opened(found: tuple[Any, Any], files: dict[str, bytes]):
                 registry().closed(str(container))
         except Exception:  # noqa: BLE001 - left behind, the next start reaps it from the list
             pass
+
+
+@asynccontextmanager
+async def opened(found: tuple[Any, Any], files: dict[str, bytes]):
+    """``_session``, once more when Docker's exec stream lost a reply while the files were copied
+    in: nothing ran yet. A reply lost by a command is raised: it may have run."""
+    for last in (False, True):
+        started = False
+        try:
+            async with _session(found, files) as session:
+                started = True
+                yield session
+                return
+        except ExecTransportError:
+            if started or last:
+                raise
 
 
 async def run_code(

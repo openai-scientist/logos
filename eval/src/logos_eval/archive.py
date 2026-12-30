@@ -30,8 +30,8 @@ ROOT = tables.ROOT
 BENCH = tables.CACHE
 BATCHES = ROOT / "eval" / "batches"
 DEFAULT_TO = ROOT.parent / "logos-evidence"
-NOTES = ("spec-evaluation-1.1.md", "benchmark/PREREG-5.md", "progress-bench.md")
-PLANS = tuple(f"plans/{name}" for name in NOTES)
+#: the one document of the benchmark, archived with every batch
+PLANS = ("plans/benchmark/benchmark.md",)
 
 
 def sha256(path: Path) -> str:
@@ -187,7 +187,7 @@ A file here is never overwritten; a newer ledger, report or plan is added beside
 - `keys/<desk>/`: the case's key and truth for each desk the batch used.
 - `ledgers/`: the batch ledger at each archive time (spending, open and closed runs).
 - `reports/`: every report generated for the batch, each version in its own folder.
-- `plans/`, `faults/`: the spec, PREREG, progress log and fault list, named by their hash.
+- `plans/`, `faults/`: the document of the benchmark and the fault list, named by their hash.
 - `scores/`: every versioned score of each run; a rescore adds a file beside the older ones.
 - `batches/`: the batch file with its planned matrix, named by its hash.
 - `index.json`: every file with its size and sha256.

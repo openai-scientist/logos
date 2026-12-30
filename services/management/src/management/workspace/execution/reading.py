@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from functools import partial
+from typing import IO, Any
 
 from sqlalchemy import select
 
-from management.workspace import result_files
+from management.workspace import drawn, result_files
+from management.workspace.drawn import rows as _rows
 from management.workspace.execution import results, service
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, record_item, study_reads
@@ -44,13 +46,7 @@ async def gathered(
     return await asyncio.to_thread(results.results, found, rows, extra)
 
 
-async def analysed(app_state, workspace: Workspace, actor: Actor, key: str) -> dict | None:
-    made = await gathered(app_state, workspace, actor)
-    return next((a for a in made["overview"]["analyses"] if a["key"] == key), None)
-
-
-def _rows(made: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    return next((a["rows"] for a in made["overview"]["analyses"] if a["key"] == key), [])
+analysed = partial(drawn.analysed, gathered)
 
 
 def _results_csv(made: dict[str, Any]) -> bytes:
@@ -95,7 +91,6 @@ def _report(made: dict[str, Any]) -> bytes:
             "se_ratio",
             "expected_power",
             "measured_power",
-            "measured_power_t",
             "df",
             "exaggeration",
         ),
@@ -104,7 +99,7 @@ def _report(made: dict[str, Any]) -> bytes:
         _rows(made, "forks"),
         ("analysis", "name", "status", "estimate", "low", "high", "conclusion", "change"),
     )
-    points = [f"- {p['point']} [{'taken up' if p['taken_up'] else 'open'}] {p['text']}"
+    points = [f"- {p['point']} [{p['stands']}] {p['text']}"
               for p in _rows(made, "reviews")]  # fmt: skip
     nxt = [f"- {x['hypothesis']}: {json.dumps(x['draft'], ensure_ascii=False)}"
            for x in (o.get("next") or {}).get("round_two") or []]  # fmt: skip
@@ -166,16 +161,25 @@ def _package(made: dict[str, Any], contents: bytes) -> bytes:
 
 async def filed(
     app_state, workspace: Workspace, actor: Actor, name: str, made: dict[str, Any]
-) -> bytes | None:
+) -> bytes | IO[bytes] | None:
     if name not in results.FILES or not made.get("overview"):
         return None
     if name in MAKERS:
         return await asyncio.to_thread(_made, name, made)
-    found, _, _, state = await _contents(app_state, workspace)
+    # the package these results name: a later Run in the same Workspace makes its own
+    at = made["overview"]["use"]["package"]
+    async with study_reads(app_state, workspace.id) as db:
+        package = at and await service.package_of(
+            db, workspace, lambda r: (r.object_id, r.version) == (at["object_id"], at["version"])
+        )
+        withdrawn = package and await service.withdrawn_note(db, package)
     if name == "research-package.zip":
-        # the assembled package as it was kept: none before it is assembled (``take_away``
-        # says how to assemble it)
-        return None if state.package is None else service.zipped(state.package["files"])
+        # none before it is assembled (``take_away`` says how to assemble it)
+        return package and await service.zipped(app_state.file_store, package, withdrawn)
+    found, _, _, state = await _contents(app_state, workspace)
+    plan = made["overview"]["headline"].get("plan")
+    if plan and state.family is not None and plan != state.family.ref:
+        found = package and json.loads(package["files"]["contents.json"])
     if found is None:
         return None
     contents = result_files.json_bytes(found)

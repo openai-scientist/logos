@@ -1,13 +1,11 @@
 """Approval requests, votes and authority receipts: the one place a receipt is issued.
 
 A module that needs authority asks `request_approval` and later checks `verify_receipt` before
-it applies the change; a decision on a question records `record_decision`. Votes are checked
+it applies the change. Votes are checked
 on the server: the voter is a person with an approving role in the project now, is not the
 requester (separation of duties), and saw the digest the request is about.
 """
 
-import hashlib
-import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -23,6 +21,7 @@ from management.authority.models import (
     ApprovalVote,
     AuthorityReceipt,
 )
+from management.configuration.store import digest_of
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.db.outbox import emit
@@ -38,12 +37,6 @@ APPROVER_ROLES = {
     "data_release": [ProjectRole.MANAGER],
     "governance_change": [ProjectRole.MANAGER],
 }
-
-
-def digest_of(value) -> str:
-    """The sha256 of a value's canonical JSON: the digest an approval or answer is bound to."""
-    text = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 RECEIPT_FIELDS = (
@@ -99,9 +92,6 @@ async def request_approval(
     requested_by_user_id: UUID,
     idempotency_key: str,
     summary: dict | None = None,
-    subject_version: int | None = None,
-    required_votes: int = 1,
-    notify_user_id: UUID | None = None,
 ) -> ApprovalRequest:
     """Open a request, or return the one already opened with this key. The request carries the
     version of the project's approval policy in force now."""
@@ -126,13 +116,11 @@ async def request_approval(
         kind=kind,
         subject_type=subject_type,
         subject_id=subject_id,
-        subject_version=subject_version,
         subject_digest=subject_digest,
         summary=summary or {},
         requested_by_user_id=requested_by_user_id,
         idempotency_key=idempotency_key,
         approver_roles=[str(role) for role in APPROVER_ROLES[kind]],
-        required_votes=required_votes,
         policy_version=policy_version,
     )
     db.add(request)
@@ -154,7 +142,6 @@ async def request_approval(
         actor_user_id=requested_by_user_id,
         roles=APPROVER_ROLES[kind],
         exclude_user_id=requested_by_user_id,
-        only_user_id=notify_user_id,
     )
     return request
 
@@ -317,40 +304,6 @@ async def close_request(
         policy_version=request.policy_version,
     )
     return request
-
-
-async def record_decision(
-    db: AsyncSession,
-    *,
-    project_id: UUID,
-    decision_ref: str,
-    subject_type: str,
-    subject_id: str,
-    subject_digest: str,
-    decided_by_user_id: UUID,
-    outcome: str = "answered",
-) -> AuthorityReceipt:
-    """The receipt of a person's answer to a question; the same question answered again keeps
-    its first receipt."""
-    existing = await db.scalar(
-        select(AuthorityReceipt).where(AuthorityReceipt.decision_ref == decision_ref)
-    )
-    if existing is not None:
-        return existing
-    receipt = _receipt(
-        db,
-        project_id=project_id,
-        kind="scientific_commitment",
-        subject_type=subject_type,
-        subject_id=subject_id,
-        subject_digest=subject_digest,
-        outcome=outcome,
-        decided_by_user_id=decided_by_user_id,
-        decision_ref=decision_ref,
-        vote_ids=[],
-    )
-    await db.flush()
-    return receipt
 
 
 async def approved(db: AsyncSession, request_id: UUID) -> bool:

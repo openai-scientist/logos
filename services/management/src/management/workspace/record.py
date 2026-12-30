@@ -19,9 +19,11 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from logos_data.objects import KINDS, Stored
-from sqlalchemy import func, or_, select
+from sqlalchemy import event, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import with_loader_criteria
 
+from management.audit.chain import canonical
 from management.audit.service import record_audit
 from management.core.responses import request_id_context
 from management.workspace.models import StudyRecord, Workspace
@@ -31,10 +33,42 @@ AUDIT_ACTION = "study_record.appended"
 
 #: The key of a research event's payload that holds the core object's line.
 CORE = "core"
+#: the Record's own records of a change of phase, beside the core objects that hold it
+PHASE_ENTERED = "phase.entered"
+PHASE_SUMMARY = "phase.summary"
+#: the decision on whether rows are kept sealed
+SEAL_DECIDED = "seal.decided"
+#: the records of a kind that the closing page of a study reads too (``closing``): the code the
+#: design assistant ran, a cell of an Explore notebook, and what the researcher concluded
+COMPUTE = "design.compute"
+CELL = "explore.cell"
+CONCLUSION = "execution.conclusion"
+#: what the researcher concludes while the sealed rows stay closed: the development rows' reading,
+#: labelled exploration. Never ``state.reading``: a sealed analysis and a later opening still wait
+#: for the reading of the whole family, as locked
+INITIAL = "execution.initial_conclusion"
 #: What joins a core id to the Workspace in an object id.
 MARK = "~"
 #: before the id of an object an earlier Workspace handed on
 INPUT = "input:"
+
+
+@contextmanager
+def as_of(db: AsyncSession, workspace_id: UUID, seq: int) -> Iterator[None]:
+    """Within it ``db`` reads the record of ``workspace_id`` as it was at ``seq``."""
+
+    def until(state) -> None:
+        if state.is_select:
+            state.statement = state.statement.options(with_loader_criteria(
+                StudyRecord,
+                or_(StudyRecord.workspace_id != workspace_id, StudyRecord.seq <= seq),
+            ))  # fmt: skip
+
+    event.listen(db.sync_session, "do_orm_execute", until)
+    try:
+        yield
+    finally:
+        event.remove(db.sync_session, "do_orm_execute", until)
 
 
 def object_id(core_id: str, workspace_id: UUID) -> str:
@@ -99,7 +133,7 @@ class WorkspaceHub:
         self.locks: dict[UUID | None, asyncio.Lock] = {}
         self.queues: dict[UUID, set[asyncio.Queue]] = {}
 
-    def lock_of(self, key: UUID | None) -> asyncio.Lock:
+    def lock_of(self, key: UUID | str | None) -> asyncio.Lock:
         """The lock of one Workspace; ``None`` for writes that belong to no Workspace."""
         return self.locks.setdefault(key, asyncio.Lock())
 
@@ -124,6 +158,12 @@ def hub_of(app_state) -> WorkspaceHub:
     if hub is None:
         hub = app_state.workspace_hub = WorkspaceHub()
     return hub
+
+
+def work_of(workspace_id: UUID) -> str:
+    """The name of every task that works in the Workspace beside its turns, by which they are
+    found."""
+    return f"work in {workspace_id}"
 
 
 @asynccontextmanager
@@ -156,10 +196,6 @@ async def study_reads(app_state, workspace_id: UUID | None = None) -> AsyncItera
     has, its closing rollback would undo it)."""
     async with hub_of(app_state).lock_of(workspace_id), app_state.session_factory() as db:
         yield db
-
-
-def canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
 def _sha256(value: Any) -> str:

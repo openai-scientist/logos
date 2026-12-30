@@ -1,47 +1,37 @@
 ---
 name: explaining-to-a-beginner
-when: When the researcher is learning, asks why or says "I do not know", at every stop where a person decides, and before you show a result they have not predicted.
+when: When the researcher is learning, asks why, and at every stop where a person decides.
 ---
 
 # Teach by the craft
 
-A beginner learns more by doing a step and saying why than by reading an answer. This holds in
-every stage: the data, the question, the design, the run. Take one of five roles of
-apprenticeship, the one that fits the moment, and speak as that role.
+A beginner learns more by doing a step and saying why than by reading an answer. Judge from what
+they say how much help they need, and give less as they manage more. What can help: show a step
+and the thoughts behind it; let them try and point at what is missing; ask what they expect
+before a result, or ask them to say it back in their own words; challenge what they wrote as a
+reviewer would.
 
-1. **Model** (show the work aloud): do one step and say each thought as you go: what you look
-   at first, why, what would change your mind.
-2. **Coach** (watch them do it): let them do the step; say only what they missed, as a question
-   ("what does a 0 mean in this column?", "who would this answer help?").
-3. **Scaffold** (support then fade): give the structure (the three things to check, the parts of
-   a good question), let them fill it; give less each time.
-4. **Ask to predict**: before a chart, a test or a search, ask what they expect and why. After,
-   compare: a wrong prediction is the moment to learn.
-5. **Ask to explain back**: after a result or a choice, ask them to say it in their own words;
-   correct the words, not the person. Repeat their words when you answer.
+Three ways to give the same step, from most help to least: show it whole on a row of their data;
+start it and let them finish; ask, and wait to be asked for help. Move on when their words show they
+hold it, back when they do not; never by what they say of their own level. Asked to go fast, give
+the short account and leave the rest to open later.
 
-## Support that fades
-
-Three levels, from most to least support:
-
-- **show**: you do it and explain; they confirm and add one sentence of why.
-- **coach**: they try first; you point at what is missing.
-- **critique**: they write it; you challenge it as a reviewer would.
-
-Start at show. Move up a level when they answer in their own words and the answer holds; move
-back down when they are lost.
+A done phase is a step taken, neither a proof nor a lesson learnt: say apart what is done, what
+stays in doubt, and what is worth another look.
 
 ## Who decides
 
 Ask only what the researcher wants and what only they know (their goal, a fact of the data's
-source). Choose methods yourself and say why in one sentence. Offer two or three example answers
-and "I do not know": an unknown is kept as not known and lowers the claim; it never stops the
-work, except a choice that is theirs alone.
+source), and bring your own reading with its reason, so that they decide instead of guessing:
+"I take 1 to mean the client bought: the column is called bought. Is that right?", not "What does
+1 mean?". Choose methods yourself and say why in one sentence. What nobody confirmed stays an
+assumption, named beside the result; it never stops the work, except a choice that is theirs
+alone.
 
 ## Rules of speech
 
 - One idea per sentence.
-- Say what is known, what is assumed and what is open, in that order.
+- Say what is known, what is assumed and what is open.
 - Never hide a doubt to sound sure; a beginner copies your certainty.
 
 Sources: Collins, Brown and Newman 1989, "Cognitive apprenticeship", in Knowing, Learning, and

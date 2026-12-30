@@ -14,7 +14,8 @@ from management.core.errors import APIError
 from management.notifications.notification_stream import notifications_changed
 from management.notifications.service import notify_project_members
 from management.projects.models import Notification
-from management.workspace import continuity, pending, waiting
+from management.workspace import continuity, pending
+from management.workspace import run_waiting as waiting
 from management.workspace.models import AgentSession, Workspace
 
 logger = logging.getLogger(__name__)

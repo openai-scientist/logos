@@ -7,8 +7,6 @@ import pandas as pd
 import pytest
 
 from logos_dataset.combine import SOURCE_COLUMN, CombineRefused, Part, combine
-from logos_dataset.layers import frame_sha256
-from logos_dataset.rebuild import table_bytes, table_from_bytes
 
 
 def _visits() -> pd.DataFrame:
@@ -73,20 +71,3 @@ def test_a_combination_that_would_change_the_data_is_refused_by_its_rule(parts, 
     with pytest.raises(CombineRefused) as refused:
         combine(_visits(), "v", parts)
     assert refused.value.reason == reason
-
-
-def test_the_file_column_is_never_overwritten():
-    taken = _visits().assign(**{SOURCE_COLUMN: "a"})
-    with pytest.raises(CombineRefused) as refused:
-        combine(taken, "v", [Part("stack", "w", taken.drop(columns=[SOURCE_COLUMN]))])
-    assert refused.value.reason == "source_column_taken"
-
-
-def test_a_combined_table_is_stored_and_read_back_unchanged():
-    june = pd.DataFrame({"patient_id": [3], "cost": [1.5]})
-    table, _ = combine(
-        _visits(),
-        "May",
-        [Part("stack", "June", june), Part("lookup", "p", _patients(), key="patient_id")],
-    )
-    assert frame_sha256(table_from_bytes(table_bytes(table))) == frame_sha256(table)

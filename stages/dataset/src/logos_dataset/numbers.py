@@ -37,8 +37,10 @@ def known(*sources: Any) -> list[float]:
         elif isinstance(node, str):
             found.extend(v for token in NUMBER.findall(node) for v in _readings(token))
         elif isinstance(node, dict):
-            for value in node.values():
+            for key, value in node.items():
                 walk(value)
+                if key == "alpha" and isinstance(value, float):
+                    found.append(1 - value)  # the level of the ranges read by it
         elif isinstance(node, Iterable):
             for value in node:
                 walk(value)

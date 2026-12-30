@@ -4,9 +4,15 @@ from __future__ import annotations
 
 from types import SimpleNamespace as N
 
+import pytest
+from logos_design.rules import comparison
+
 from logos_execution import forks
-from logos_execution.decide import Decision
-from logos_execution.forks import TOO_FEW, plan_of, variants
+from logos_execution.answer import otherwise
+from logos_execution.decide import Claimed, decide
+from logos_execution.evidence import registered
+from logos_execution.forks import name_of, plan_of, variants
+from logos_execution.words import both
 
 GROUPS = {"a": [{"column": "arm", "op": "==", "value": "a"}],
           "b": [{"column": "arm", "op": "==", "value": "b"}], "a_label": "A"}  # fmt: skip
@@ -32,58 +38,85 @@ def test_a_rival_check_is_the_plan_with_its_one_change():
     assert control.kind == "agent"
 
 
-def test_the_comparison_before_adjustment_is_run_beside_the_adjusted_one():
-    p = _protocol(unadjusted=None)
-    (crude,) = variants(p)
-    assert crude.kind == "run"
-    # a method written for the columns held equal has nothing to hold here
-    plan = plan_of(p, crude, {"groups": GROUPS, "adjust_for": ["age"], "own_estimator": {}})
-    assert plan["adjust_for"] == [] and "own_estimator" not in plan
+def test_the_values_as_recorded_run_the_same_plan_on_another_table():
+    p = _protocol(**{"as_recorded:y": {"as_recorded": "y"}})
+    (raw,) = variants(p)
+    plan = {"groups": GROUPS, "adjust_for": ["age"]}
+    assert (raw.kind, raw.as_recorded, raw.reads) == ("run", "y", [])
+    assert plan_of(p, raw, plan) == {**plan, "fork": "as_recorded:y"}
 
 
-def test_another_way_the_design_wrote_is_run_in_the_place_of_the_main_one():
-    p = _protocol(**{"own:matched": None})
-    main, other = (N(id=i, kind="estimator", code=i, columns=[], beside=b)
-                   for i, b in (("main", False), ("matched", True)))  # fmt: skip
-    p.decisions = N(own_methods=[main, other])
-    (matched,) = variants(p)
-    assert matched.kind == "run"
-    plan = plan_of(p, matched, {"own_estimator": {"id": "main"}})
-    assert plan["own_estimator"]["id"] == "matched"
+def _planned(check, *, sesoi=1.0):
+    p = _protocol(r1=check)
+    p.analysis = N(rule=comparison(sesoi=sesoi, higher_is_better=True, compared="A", reference="B",
+                                   groups=True))  # fmt: skip
+    p.question, p.estimand = N(hypothesis=None, question_type="compare_groups"), None
+    return p
 
 
-def test_the_rows_that_miss_nothing_are_run_beside_the_filled_ones():
-    p = _protocol(missing_handling_alternatives=None)
-    p.missing = N(primary="fill_covariates", rows=[N(share=0.4)])
-    (whole,) = variants(p)
-    assert whole.kind == "run"
-    assert plan_of(p, whole, {"adjust_for": ["age"], "fill_covariates": True}) == {
-        "adjust_for": ["age"], "fork": "missing_handling_alternatives"}  # fmt: skip
+def _result(at, half=1.0):
+    evidence = registered(at, at - half, at + half, 1000)
+    return N(items=[N(key="k", label="k", evidence=evidence)], not_computed=[])
 
 
-def test_fewer_rows_that_settle_nothing_are_no_word_against_the_result(monkeypatch):
-    """Rows left out widen the interval: only one that excludes the main result speaks against."""
+def _read(p, main, check, was=None):
+    """The main result, and the check beside it, as the platform reads them."""
+    claimed = Claimed(key="d/sealed/k", design="d", member="H1", rule=p.analysis.rule,
+                      evidence=main.items[0].evidence)  # fmt: skip
+    (d,) = decide([claimed], within={}, family=None, level="confirmation")
+    (one,) = forks.read_forks(
+        p, design="d", member="H1", part="sealed", main=main, alpha=0.05,
+        main_decisions={"k": d.model_copy(update={"conclusion": was or d.conclusion})},
+        runs={"r1": check},
+    )  # fmt: skip
+    return N(key="d/sealed/k", item="k", decision=d), one
 
-    def read(low, high, check):
-        got = Decision(key="k", conclusion="inconclusive", text="Open", interval=(low, high),
-                       estimate=(low + high) / 2, alpha=0.05)  # fmt: skip
-        monkeypatch.setattr(forks, "decide", lambda *a, **k: [got])
-        monkeypatch.setattr(forks, "Claimed", lambda **k: None)
-        p = _protocol(r1=check)
-        p.analysis = N(rule=N(sesoi=1, higher_is_better=True, groups=False))
-        p.question = N(hypothesis=None, question_type="compare_groups")
 
-        def result(at):
-            return N(items=[N(key="k", label="k", evidence=N(estimate=at, tested=True))],
-                     not_computed=[])  # fmt: skip
+def test_a_check_is_read_alone_so_only_the_data_make_it_answer_otherwise():
+    def holds(at, was, first=1.5):
+        return _read(_planned({"adjust_for": "income"}), _result(first), _result(at), was)[1].holds
 
-        (one,) = forks.read_forks(
-            p, design="d", member="H1", part="sealed", main=result(2.0), alpha=0.05,
-            main_conclusions={"k": "better_meaningful"}, runs={"r1": result(got.estimate)},
-        )  # fmt: skip
-        return one.holds, one.why
+    assert holds(1.4, "better_size_unclear") and holds(0.5, "better_size_unclear") is False
+    # adjusted with the family's other results the main one settles nothing; alone, it says more
+    assert holds(1.4, "inconclusive")
+    # lower, and lower by the size that matters, answer "it is lower" otherwise
+    assert holds(-1.6, "worse", first=-1.5) and holds(-2.5, "worse", first=-1.5) is False
 
-    only = {"restrict": {"column": "town", "op": "==", "value": "big"}}
-    assert read(-1, 4, only) == (None, TOO_FEW)
-    assert read(-3, 1, only) == (False, None)
-    assert read(-1, 4, {"adjust_for": "income"}) == (False, None)
+
+ONLY = {"restrict": {"column": "town", "op": "==", "value": "big"}}
+MORE = {"adjust_for": "income"}
+
+
+@pytest.mark.parametrize(("check", "main", "beside", "sesoi", "said"), [
+    # rows left out widen the interval: that settles less, and says nothing else
+    (ONLY, (2.0, 0.5), (1.5, 2.5), 1.0, None),
+    (ONLY, (2.1, 1.0), (2.0, 1.1), 1.0, None),
+    (ONLY, (2.0, 0.5), (-2.0, 0.5), 1.0, "2 higher in the main comparison, but 2 lower on the "
+     "rows where town == big."),
+    # a column more held equal, and the claim is gone: it rests on what was left out
+    (MORE, (2.0, 0.5), (0.5, 2.5), 1.0, "but not clear any more with income held equal too."),
+    (MORE, (2.0, 0.5), (0.1, 0.5), None, "but not clear any more with income held equal too."),
+    (MORE, (2.1, 1.0), (2.0, 1.1), 1.0, "but not surely by the size that matters with income"),
+    (MORE, (1.5, 1.0), (2.5, 1.0), 1.0, None),
+    (MORE, (1.0, 2.0), (0.5, 2.0), 1.0, None),
+    (MORE | ONLY, (2.0, 0.5), (0.0, 0.5), 1.0, "but no difference of the size that matters with "
+     "income held equal too on the rows where town == big."),
+])  # fmt: skip
+def test_only_a_check_that_answers_otherwise_is_said_with_the_answer(
+    check, main, beside, sesoi, said
+):  # fmt: skip
+    p = _planned(check, sesoi=sesoi)
+    reading, one = _read(p, _result(*main), _result(*beside))
+    text = both({"results": [{"key": reading.key, "estimate": main[0]}],
+                 "otherwise": otherwise(reading, p, [one])})  # fmt: skip
+    assert said in text if said else not text
+
+
+def test_a_check_is_named_by_what_it_changed_and_many_columns_are_counted():
+    def named(name, change="", check=None):
+        return name_of(N(id="rival:4", name=name, change=change, check=check))
+
+    change = "Repeat the main analysis with sps added to the adjustment."
+    assert named("Other explanation 4", change) == "With sps also held equal"
+    assert named("Also holding sps equal", change) == "Also holding sps equal"
+    assert named("Without a, b, c, d, e", check={"without": list("abcde")}) == "Without 5 columns"

@@ -68,7 +68,7 @@ def label_issues(
     features = [*view.numeric, *view.categorical][: p.max_candidates]
     rows = gate.exploration(CHECK, [view.outcome, *features])
     based_on = [version.id, gate.seal.id]  # type: ignore[union-attr]
-    labels, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
+    labels, numeric = _outcome_values(view, rows)
     if numeric:
         found = skipped(CHECK, [], "numeric_outcome", based_on=based_on)
         return LabelIssues(found, np.array([], int))

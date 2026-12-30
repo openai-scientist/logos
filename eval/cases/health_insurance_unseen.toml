@@ -1,0 +1,60 @@
+# one of the eight cases of the second comparison, on a table held out from development
+table = "health_insurance"
+file = "wives.csv"
+about = "A real rise, and nothing hides it: a coin chose who got the place, and the planted errors are too few to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the hours are drawn from the other columns and lie between 0 and 90, with decimals: in the real table many women work no hour at all",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I work for a town that runs a nursery. Each row is one married woman, and column whrswk says how many hours
+she works in a week. Some were given a cheap place for their children or for those of the family and the
+others were not (column {planted}). Does the cheap place raise the hours a woman works? I need to decide
+whether the town should pay for more places.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You work for a town. You know nurseries and families.
+
+## What you know
+
+- Places are dear: the town said that under 2 more hours in a week they are not worth the money.
+- There were not enough places, so a coin was tossed for each woman.
+- When a woman gave no answer, some of us typed letters instead.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "whrswk"
+kind = "continuous"
+floor = 0.0
+ceiling = 90.0
+
+[planted]
+names = ["nursery_place", "cheap_place", "town_place"]
+levels = ["given", "not given"]
+effect = 5.0
+says = "whether the town gave the woman a cheap nursery place, chosen by tossing a coin for each woman (categorical: given, not given)"
+
+[faults]
+missing_code = { column = "whrswk", value = "n.a.", share = 0.02 }
+label_variant = { column = "{planted}", from = "given", to = "gven", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 2.0
+unit = "mean hours worked in a week"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

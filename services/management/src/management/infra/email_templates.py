@@ -249,7 +249,7 @@ _NOTICES = {
     ),
     "link_answered": (
         "Link answered",
-        "A requester accepted or declined a link you decided on.",
+        "A member accepted or declined a link you asked for or decided on.",
         "Open the project's link requests to see what runs now.",
     ),
     "design_submitted": (

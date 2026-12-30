@@ -1,131 +1,11 @@
-"""The question Workspace's results: one piece failing leaves the rest, every warning of the
-highest importance reaches the first screen, and the numbers name their cells."""
+"""What a hypothesis hands on claims no more than its question."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-from logos_question import phases as core_phases
-from logos_question import review
-
-from management.workspace import guard
 from management.workspace.question import results
 from management.workspace.question.store import QuestionRecord
-
-
-def _made():
-    record = QuestionRecord([], None, None, False)
-    return results.results(record, None, [])
-
-
-def test_an_empty_study_gives_every_analysis():
-    made = _made()
-    keys = [a["key"] for a in made["overview"]["analyses"]]
-    # every analysis in order, then the counts the takeaways state
-    assert keys == [*(k for k, _, _ in results.ANALYSES), "counts"]
-    assert all(a["rows"] or a["empty"] for a in made["overview"]["analyses"])
-    assert made["overview"]["failed"] == []
-    assert made["overview"]["first_screen"]["what_it_is"] == "No question is chosen yet"
-
-
-def test_one_analysis_failing_leaves_the_rest(monkeypatch):
-    def broken(h):
-        raise KeyError("trace")
-
-    held = [(k, q, broken if k == "papers" else m) for k, q, m in results.ANALYSES]
-    monkeypatch.setattr(results, "ANALYSES", tuple(held))
-    made = _made()
-    by_key = {a["key"]: a for a in made["overview"]["analyses"]}
-    assert by_key["papers"]["empty"].startswith("could not be made: KeyError")
-    assert "failed" not in by_key["search_flow"]
-    assert len(by_key) == len(results.ANALYSES) + 1  # and the counts
-    told = [t for t in made["overview"]["takeaways"] if "analysis papers" in t["text"]]
-    # papers may hide a warning of the highest importance: its failure is told at that importance
-    assert told and told[0]["importance"] == 5
-    assert "could not be read" in told[0]["text"] and "unknown" in told[0]["text"]
-    assert made["overview"]["first_screen"]["failed"]
-
-
-def test_a_read_of_the_record_failing_leaves_the_rest(monkeypatch):
-    def broken(record):
-        raise ValueError("no such paper")
-
-    monkeypatch.setattr(review, "prisma", broken)
-    monkeypatch.setattr(core_phases, "critique_of", broken)
-    made = _made()
-    failed = [f["what"] for f in made["overview"]["failed"]]
-    assert "the record's flow of the review" in failed
-    assert "the record's independent review" in failed
-    told = [t for t in made["overview"]["takeaways"] if "flow of the review" in t["text"]]
-    assert told and all(t["importance"] == 5 for t in told)
-    # unknown, never 0: what rests on the failed read says so
-    flow = {a["key"]: a for a in made["overview"]["analyses"]}["search_flow"]
-    assert flow["rows"] == [] and "could not be read" in flow["empty"]
-    assert made["overview"]["headline"]["work"]["searches"] is None
-
-
-def test_a_takeaway_group_failing_leaves_the_others(monkeypatch):
-    def broken(h, made, n):
-        raise RuntimeError("boom")
-
-    groups = [(w, broken if w == "literature" else m, top) for w, m, top in results.TAKEAWAYS]
-    monkeypatch.setattr(results, "TAKEAWAYS", tuple(groups))
-    made = _made()
-    told = [t for t in made["overview"]["takeaways"] if "takeaways on literature" in t["text"]]
-    assert told and told[0]["importance"] == 5
-    # the handoff group still says it is not ready
-    assert any(t["text"].startswith("The question is not ready") for t in
-               made["overview"]["takeaways"])  # fmt: skip
-
-
-def test_the_first_screen_keeps_every_warning_of_the_highest_importance():
-    takeaways = [{"importance": i, "text": str(n)} for n, i in enumerate([5] * 7 + [4] * 3 + [2])]
-    top = results._top(takeaways)
-    assert [t["importance"] for t in top] == [5] * 7
-    few = [{"importance": i, "text": str(n)} for n, i in enumerate([5, 4, 4, 4, 4, 3, 2])]
-    assert [t["importance"] for t in results._top(few)] == [5, 4, 4, 4, 4]
-
-
-def test_guard_names_what_failed():
-    failed: list[dict[str, str]] = []
-    assert guard.call("x", lambda: 1 / 0, "stand-in", failed) == "stand-in"
-    assert failed == [{"what": "x", "error": "ZeroDivisionError: division by zero"}]
-    empty = guard.analysis("k", "q?", failed[0]["error"])
-    assert empty["rows"] == [] and empty["empty"].startswith("could not be made")
-
-
-def test_a_read_that_fails_is_unknown_on_the_first_screen(monkeypatch):
-    def broken(record):
-        raise ValueError("no such paper")
-
-    monkeypatch.setattr(review, "prisma", broken)
-    record = QuestionRecord([], None, None, False)
-    first = results.overview(results.Held(record, None, []))["first_screen"]
-    assert "searches: could not be read" in first["what_was_done"]
-    assert {"the record's flow of the review"} <= {f["what"] for f in first["failed"]}
-    assert all(f["may_hide_a_warning"] for f in first["failed"])
-
-
-def test_readiness_with_no_level_does_not_break_the_page(monkeypatch):
-    from logos_question import handoff
-
-    monkeypatch.setattr(handoff, "readiness", lambda *a, **k: {"levels": [], "notes": []})
-    made = _made()
-    assert made["overview"]["failed"] == []
-    assert made["overview"]["first_screen"]["usable_for"].startswith("unknown")
-
-
-def test_a_list_cut_short_names_the_count_of_what_it_left_out():
-    n = results.Tally()
-    results._TALLY.set(n)
-    results._UNLISTED.set([])
-    text = results._some(["a", "b", "c", "d", "e"], "objections")
-    t = results._takeaway(3, "open", "critique", f"Five: {text}")
-    assert "and 2 more" in text
-    assert {"analysis": "counts", "field": "count", "where": {"what": "more:objections:0"}} in t[
-        "basis"
-    ]
-    assert n.rows["more:objections:0"]["count"] == 2
 
 
 def test_the_level_a_hypothesis_hands_on_never_claims_above_its_question():
@@ -138,7 +18,7 @@ def test_the_level_a_hypothesis_hands_on_never_claims_above_its_question():
                             rivals=[], threats=[], population="", done_when="")  # fmt: skip
         x = SimpleNamespace(id="h", question="q", columns={}, test=None, look=look, rival=False)
         h = SimpleNamespace(all_questions=[q], current=[q], hypotheses=[x], failed=[],
-                            record=QuestionRecord([], None, None, False))  # fmt: skip
+                            data=None, record=QuestionRecord([], None, None, False))  # fmt: skip
         made = results._for_design(h, x)
         return made["level"], made["for_design_basis"]["level"]
 
@@ -148,16 +28,50 @@ def test_the_level_a_hypothesis_hands_on_never_claims_above_its_question():
     assert found == "exploratory" and "ceiling (explore)" in basis
 
 
+def test_only_an_approved_question_changed_without_the_person_is_told_as_not_approved():
+    """In run ae67 a draft was rewritten and then chosen; the warning still said that nobody had
+    decided, and the person was asked to approve the same question again."""
+    from types import SimpleNamespace
+
+    from logos_question.objects import Question
+
+    def asked(n, text, on=(), by=None):
+        return Question(id=f"q{n}", version=n, based_on=list(on), text=text, source="agent",
+                        kind="k", family="compare", ceiling="association", main=by is not None,
+                        proposed_by="agent:assistant", chosen_by=by)  # fmt: skip
+
+    def warned(questions, decisions=()):
+        h = SimpleNamespace(
+            need=lambda *a: None, all_questions=questions, all_hypotheses=[], hypotheses=[],
+            current=questions[-1:], decisions=list(decisions), labels={}, main=None, stopped=None,
+            purpose=None,
+        )  # fmt: skip
+        made = {"history": results._history(h)}
+        return [t["kind"] for t in results._t_question(h, made, results.Tally())]
+
+    draft, rewritten = asked(1, "a"), asked(2, "b", ["q1"])
+    chosen = asked(3, "b", ["q2"], by="person")
+    assert warned([draft, rewritten]) == warned([draft, rewritten, chosen]) == []
+    changed = asked(4, "c", ["q3"])
+    assert warned([draft, rewritten, chosen, changed]) == ["warning"]
+    later = asked(5, "c", ["q4"])  # one more version does not make the change approved
+    assert warned([draft, rewritten, chosen, changed, later]) == ["warning"]
+    said = SimpleNamespace(stop="meaning_change", subject="q3", choice="corrected", by="person",
+                           known=True)  # fmt: skip
+    kept = changed.model_copy(update={"chosen_by": "person"})
+    assert warned([draft, rewritten, chosen, kept], [said]) == ["changed"]
+
+
 def test_only_the_last_change_of_meaning_is_told():
     def version(number, replaces):
         return {
             "id": f"q-{number}", "kind": "question", "version": number, "text": f"wording {number}",
             "replaces": replaces, "meaning_changed": replaces is not None, "changed": "outcome",
-            "decided": None, "decided_by": None,
+            "decided": None, "decided_by": None, "current": number == 3, "chosen_by": None,
         }  # fmt: skip
 
     held = SimpleNamespace(main=None, stopped=None, purpose=None)
     rows = [version(1, None), version(2, "q-1"), version(3, "q-2")]
     told = results._t_question(held, {"history": {"rows": rows}}, results.Tally())
     changes = [t["text"] for t in told if "changed its meaning" in t["text"]]
-    assert len(changes) == 1 and "from version 2 to 3" in changes[0]
+    assert len(changes) == 1 and "version 3" in changes[0]

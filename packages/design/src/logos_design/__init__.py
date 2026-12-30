@@ -5,7 +5,7 @@ called here, so the same inputs and decisions always give the same Protocol."""
 from pathlib import Path
 
 from logos_design.fill import Aggregates, Filled, fill
-from logos_design.lifecycle import differences, holds_sealed, lock_hash, submit_problems
+from logos_design.lifecycle import differences, lock_hash
 from logos_design.model import (
     DataFacts,
     Decisions,
@@ -33,8 +33,6 @@ __all__ = [
     "QuestionFacts",
     "differences",
     "fill",
-    "holds_sealed",
     "load",
     "lock_hash",
-    "submit_problems",
 ]

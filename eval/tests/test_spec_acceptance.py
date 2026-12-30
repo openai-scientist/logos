@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from logos_eval import batch, latency, matrix, quality, scores, stats
+from logos_eval import batch, latency, matrix, scores, stats
 from tests.test_batch import kept as kept  # the kept run of a batch
 
 
@@ -88,18 +88,7 @@ def test_a_missing_ram_sample_warns_but_leaves_the_result():
     lost = latency.resources({})
     assert held["resource_warning"] == "" and lost["resource_warning"] == latency.RAM_MISSING
     # what a run is judged on reads no memory sample
-    line = {"quality": "right", "integrity": "pass", "produced": True}
-    assert {**line, **lost}["quality"] == "right"
-
-
-def test_a_faster_fix_that_loses_the_forbidden_column_is_a_quality_regression():
-    before = {"seconds": 900.0, "checks": {"forbidden columns": quality.MEETS}}
-    after = {"seconds": 300.0, "checks": {"forbidden columns": quality.MISSES}}
-    read = quality.read_fix(before, after)
-    assert read == {"reading": quality.QUALITY_REGRESSION, "lost": ["forbidden columns"]}
-    assert quality.read_fix(before, {**before, "seconds": 300.0})["reading"] == (
-        "faster, same quality"
-    )
+    assert not {"quality", "integrity", "produced"} & set(lost)
 
 
 def test_a_report_rebuilt_from_storage_matches_without_a_model_call(kept, monkeypatch):

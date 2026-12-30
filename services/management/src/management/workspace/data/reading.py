@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 from collections import OrderedDict
+from dataclasses import astuple
 from typing import Any
 
 from logos_dataset import notebook, review_pack
@@ -15,11 +16,14 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.workspace.data import critic, dossier, files, lifecycle, results
 from management.workspace.data.jobs import jobs_of
+from management.workspace.exposure import personal_now
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, record_item, study_reads
 
 
-async def _taken(app_state, workspace: Workspace, actor: Actor) -> results.Taken | None:
+async def _taken(
+    app_state, workspace: Workspace, actor: Actor, withheld: bool = False
+) -> results.Taken | None:
     async with study_reads(app_state, workspace.id) as db:
         found = await db.scalars(
             select(StudyRecord)
@@ -28,13 +32,14 @@ async def _taken(app_state, workspace: Workspace, actor: Actor) -> results.Taken
         )
         rows = [record_item(r) for r in found]
         critique = await critic.latest(db, workspace)
-    key = _state_of(workspace, rows, critique)
+        personal = await personal_now(db, workspace) if withheld else None
+    key = _state_of(workspace, rows, [critique, personal and [*map(sorted, astuple(personal))]])
     if key in _READ:
         _READ.move_to_end(key)
         return _READ[key][0]
     kept = results.of_rows(rows, critique)
     taken = await jobs_of(app_state).run(
-        app_state, workspace.id, lambda r: results.take(r, **kept), actor
+        app_state, workspace.id, lambda r: results.take(r, withhold=withheld, **kept), actor
     )
     _READ[key] = (taken, None)
     while len(_READ) > _READ_MOST:
@@ -49,7 +54,8 @@ _READ_MOST = 2
 
 
 def _state_of(workspace: Workspace, rows: list[dict[str, Any]], critique: Any) -> str:
-    """Every item of the record as it stands (a status can change in place) and the critique."""
+    """Every item of the record as it stands (a status can change in place), the critique and
+    what is kept from the models."""
     said = [(r["id"], r["seq"], r["status"], r["version"]) for r in rows]
     text = json.dumps([str(workspace.id), said, critique], default=str, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
@@ -79,14 +85,21 @@ _MAKING: dict[str, asyncio.Task] = {}
 
 
 async def gathered(
-    app_state, workspace: Workspace, actor: Actor, wait: float | None = None
+    app_state,
+    workspace: Workspace,
+    actor: Actor,
+    wait: float | None = None,
+    withheld: bool = False,
 ) -> dict[str, Any]:
     """What each phase ran and gathered, and what it adds up to; empty before a version is read.
     The analyses of a wide table take minutes: after ``wait`` seconds the phases are given alone,
-    ``working`` true, and the analyses go on for the next reader."""
-    taken = await _taken(app_state, workspace, actor)
+    ``working`` true, and the analyses go on for the next reader. ``withheld``: for the assistant,
+    without the columns of personal data; the person reads them all."""
+    taken = await _taken(app_state, workspace, actor, withheld)
     if taken is None:
         return {}
+    if taken.tables is None:
+        return await _finished(taken)
     key = results.key_of(taken.tables)
     task = _MAKING.get(key)
     if task is None:

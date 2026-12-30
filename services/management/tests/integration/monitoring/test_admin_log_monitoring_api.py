@@ -14,8 +14,6 @@ from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.monitoring import login_admin, request_event
 
-BASE = "/api/v1/admin/log-monitoring"
-
 
 async def _seed_coverage(harness: Harness, *, start: datetime, end: datetime) -> None:
     async with harness.factory() as db:
@@ -33,6 +31,10 @@ async def _seed_coverage(harness: Harness, *, start: datetime, end: datetime) ->
             )
         )
         await db.commit()
+
+
+
+BASE = "/api/v1/admin/log-monitoring"
 
 
 @pytest.mark.asyncio

@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from typing import Any
 
-#: kind → what was found, as it reads after "found"
+#: kind → what was found, as it reads after "found"; a kind no check gives any more keeps its words
+#: for the records that hold it
 WORDS: dict[str, str] = {
+    "ambiguous_dates": "dates that can be read in more than one way",
     "attrition": "cases that stop being recorded before the end",
     "careless_irv": "rows with nearly one answer to every question",
     "careless_longstring": "rows with one answer many times in a row",
@@ -23,6 +25,7 @@ WORDS: dict[str, str] = {
     "exact_duplicates": "rows that repeat another row exactly",
     "extreme_values": "values far from all the others",
     "floor_ceiling": "many values piled at the lowest or highest end",
+    "grouped_numbers": "numbers with a mark between their thousands, read as text",
     "invalid_weights": "weights that cannot weigh a row",
     "key_candidate": "a column that may name each row",
     "label_issues": "answers that may be recorded wrongly",
@@ -31,7 +34,7 @@ WORDS: dict[str, str] = {
     "leakage_signal": "a column that may give the outcome away",
     "linear_combination": "columns worked out from one another",
     "little_mcar": "missing cells that follow a pattern",
-    "missing_word": "words that stand for a missing value",
+    "missing_word": "words often written for a missing value",
     "mixed_types": "numbers and words mixed in one column",
     "multivariate_outlier": "rows with an unusual mix of values",
     "noise_reference": "how strong a link luck alone can make",
@@ -56,6 +59,13 @@ WORDS: dict[str, str] = {
     "zero_inflation": "a very large share of zeros",
 }
 
+#: the limitation a finding nobody settled is handed on as, one each: a doubt a plan answers
+DOUBT = "finding_open"
+#: a finding judged an error that no step fixed and nobody decided to keep
+ERROR_LEFT = "error_left"
+#: what the plan tries, or says why not
+DOUBTS = (DOUBT, ERROR_LEFT)
+
 #: kinds that are no problem of the data: a check that found nothing or did not run, what the
 #: outcome looks like, what goes with it, and the bars the other checks are read against
 NOT_PROBLEMS = (
@@ -70,19 +80,19 @@ NOT_PROBLEMS = (
 #: kinds that say the cells themselves are likely recorded wrongly, or that using them as they are
 #: would mislead: what a reader looks at first
 LOOK_FIRST = (
+    "ambiguous_dates",
     "end_code",
     "exact_duplicates",
+    "grouped_numbers",
     "invalid_weights",
     "label_variant",
     "leakage_signal",
-    "missing_word",
     "mixed_types",
     "out_of_range",
     "sorted_by_outcome",
     "unit_attribute_varies",
     "unit_scale",
     "unit_time_duplicate",
-    "zero_at_end",
 )
 
 #: kinds that describe how a column is built or spread: true of sound data too
@@ -120,3 +130,14 @@ def by_attention(finding: Any) -> int:
 def words(kind: str) -> str:
     """``kind`` in words; a kind an assistant named itself is read as it wrote it."""
     return WORDS.get(kind, kind.replace("_", " "))
+
+
+def among(where: list[dict[str, Any]] | None) -> str:
+    """The rows a cleaning step keeps to, in words: " where carat is at most 0.5"; "" for all."""
+    said = []
+    for one in where or []:
+        ends = [f"{w} {one[k]:.15g}" for k, w in (("at_least", "at least"), ("at_most", "at most"))
+                if one.get(k) is not None]  # fmt: skip
+        ends += [" or ".join(map(str, one["is"]))] if one.get("is") else []
+        said.append(f"{one['column']} is {' and '.join(ends)}")
+    return f" where {' and '.join(said)}" if said else ""

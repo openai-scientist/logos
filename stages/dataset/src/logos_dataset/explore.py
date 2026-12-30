@@ -37,6 +37,7 @@ from sklearn.preprocessing import TargetEncoder
 
 from logos_data.fdr import benjamini_hochberg
 from logos_data.objects import (
+    NO_REASON,
     Constraint,
     Feature,
     Learning,
@@ -159,12 +160,6 @@ def target_encoder(learned: pd.DataFrame, column: str, outcome: str, positive: A
     return TargetEncoder(target_type=kind, random_state=0).fit(_levels(learned[column]), y)
 
 
-def encode(frame: pd.DataFrame, column: str, encoder) -> pd.Series:
-    """The feature on any rows, from an encoder learnt on the exploration rows."""
-    values = encoder.transform(_levels(frame[column]))[:, 0]
-    return pd.Series(values, index=frame.index, dtype="float64")
-
-
 # ---- counting the attempts ----------------------------------------------------------------------
 
 
@@ -227,15 +222,13 @@ def correction(run: Run, counted: int, family: str = "outcome") -> dict[str, Any
     if not p_values or any(not 0.0 <= p <= 1.0 for p in p_values):
         return None
     m = max(len(p_values), counted)
-    # tests the run does not report count as p = 1: they lower no adjusted value
-    adjusted = benjamini_hochberg([*p_values, *[1.0] * (m - len(p_values))])[: len(p_values)]
     return {
         "method": "benjamini_hochberg",
         "family": family,
         "m": m,
         "counted": counted,
         "p_values": p_values,
-        "adjusted": adjusted,
+        "adjusted": benjamini_hochberg(p_values, m),
         "reported": _reported(run),
         "run": run.id,
     }
@@ -317,7 +310,7 @@ class Exploration:
             raise ExploreRefused("columns", f"{kind} takes {entry.arity} column(s)")
         absent = [c for c in columns if c not in frame.columns]
         if absent:
-            raise ExploreRefused("no_column", f"no column {absent[0]}")
+            raise ExploreRefused("no_column", self.cleaning.no_column(absent[0]))
         named = [o for o in self.cleaning.protected if o in columns]
         if named:
             raise ExploreRefused(
@@ -441,12 +434,8 @@ class Exploration:
         return approved, constraint
 
     def reject_feature(self, feature_id: str, reviewer: str, reason: str) -> Feature:
-        if not reason.strip():
-            raise CleaningError("a rejection needs a reason")
-        feature = self._decide_feature(feature_id)
-        return self._append(
-            _next(feature, state="rejected", reviewer=reviewer, review_reason=reason)
-        )
+        feature, why = self._decide_feature(feature_id), reason.strip() or NO_REASON
+        return self._append(_next(feature, state="rejected", reviewer=reviewer, review_reason=why))
 
     # ---- patterns --------------------------------------------------------------------------
 
@@ -476,11 +465,7 @@ class Exploration:
             raise ExploreRefused("no_description", "a pattern needs a description")
         absent = self.cleaning.absent(columns)
         if absent:
-            raise ExploreRefused("no_column", f"no column {absent[0]}")
-        if question is not None and not question.strip().endswith("?"):
-            raise ExploreRefused(
-                "not_a_question", "a candidate question is an open question, ending with '?'"
-            )
+            raise ExploreRefused("no_column", self.cleaning.no_column(absent[0]))
         tried = self._challenged(computed.id, challenge, challenge_run, stands)
         strange = unknown(f"{description} {question or ''}", computed.output or {})
         looks = self.record.count(Look)
@@ -528,9 +513,8 @@ class Exploration:
     ) -> Pattern:
         """The pattern's place in the registry of candidates, as a new version of it. Every
         status but ``pending`` gives its reason and evidence of the record; ``duplicate`` names
-        the pattern it repeats; ``relevant`` and ``opportunity`` need the pattern checked against
-        chance first (a p value does not make it relevant, nor its absence irrelevant: the
-        reason says what it means in practice)."""
+        the pattern it repeats. No status changes the pattern's claim: one never checked against
+        chance stays "exploratory, not corrected" wherever it is shown."""
         # the id of any version of the pattern names it: its latest version is assessed
         every = [p for p in self.record.items(Pattern) if self.version.id in p.based_on]
         pattern = next((p for p in self.patterns() if pattern_id in lineage(p, every)), None)
@@ -555,14 +539,6 @@ class Exploration:
                 raise ExploreRefused("no_original", "a duplicate names the pattern it repeats")
         elif duplicate_of is not None:
             raise ExploreRefused("no_original", "only a duplicate names another pattern")
-        if status in ("relevant", "opportunity") and pattern.claim == "exploratory_uncorrected":
-            raise ExploreRefused(
-                "unchecked",
-                f"{pattern.id} rests on {pattern.run}, which gives no p value: check it against "
-                "chance (data_check_pattern, or a run of your own that prints "
-                '{"tests": [{"p_value": ...}]}), then data_correct with that run, before calling '
-                "it relevant or an opportunity",
-            )
         return self._append(
             _next(pattern, status=status, status_reason=reason.strip() or None,
                   status_evidence=list(evidence), duplicate_of=duplicate_of)
@@ -571,23 +547,16 @@ class Exploration:
     def _challenged(
         self, run: str, challenge: str | None, by_run: str | None, stands: str | None
     ) -> Run | None:
-        """The run that tried another explanation of a pattern: the agent's own code, another
-        run than the pattern's, and one that read the outcome when the pattern did."""
-        given = [(challenge or "").strip(), by_run, stands]
-        if not any(given):
+        """The run that tried another explanation of a pattern: another run than the
+        pattern's, and one that read the outcome when the pattern did. None when a part of the
+        challenge is missing: the pattern then counts as not challenged."""
+        if not (challenge or "").strip() or not by_run or stands not in STANDS:
             return None
-        if not all(given) or stands not in STANDS:
-            raise ExploreRefused(
-                "challenge_incomplete",
-                "a challenge is the other explanation tried with what came out, its run, and what "
-                f"is left of the pattern: one of {', '.join(STANDS)}",
-            )
         tried = self.run(by_run)
-        if tried.id == run or tried.image in LIBRARY_IMAGES:
+        if tried.id == run:
             raise ExploreRefused(
                 "not_a_challenge",
-                "the challenge rests on a run of your own code, not on the run that found the "
-                "pattern nor on a ready-made method",
+                "the challenge rests on another run than the one that found the pattern",
             )
         if self.reads_outcome(run) and not self.reads_outcome(tried.id):
             raise ExploreRefused(

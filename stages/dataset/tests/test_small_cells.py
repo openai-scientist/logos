@@ -23,7 +23,7 @@ def _table() -> pd.DataFrame:
 def test_a_level_of_few_rows_is_held_back_and_only_it():
     frame = _table()
     t = A.table_of(frame, frame, LEAST)
-    levels = next(a for a in A.describe(t) if a["key"] == "levels")
+    levels = A.columns.levels(t)
     counts = {r["level"] if "level" in r else r.get("value"): r["count"]
               for r in levels["rows"] if r["column"] == "kind"}  # fmt: skip
     assert counts.get("a") == 250 and counts.get("b") == 147

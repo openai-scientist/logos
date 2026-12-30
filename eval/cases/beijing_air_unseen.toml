@@ -1,0 +1,62 @@
+# one of the eight cases of the second comparison, on a table held out from development
+table = "beijing_air"
+file = "air.csv"
+rows = 40000         # of 420,768 hours, drawn at random and kept in the order of the file
+about = "No effect, and nothing hides it: a coin chose the signs of each hour, and the planted errors are too few to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the hours of one station are drawn as if they were independent, given the other columns",
+  "the real table writes NA in about one cell in a hundred: no planted error, and counted for nobody",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after the traffic lights of a large city. Each row is one hour at one measuring station, and column
+PM2.5 says how much fine dust was in the air. In some hours the lights round the station ran on a long
+cycle and in the others on a short one (column {planted}). Does the long cycle raise the fine dust? I need
+to decide whether we go on using it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after the traffic lights of a large city. You know roads and drivers.
+
+## What you know
+
+- The health office told us that a rise of less than 10 in that number is one it can live with.
+- A coin was tossed for each station and hour.
+- Where the station sent nothing, some of us typed letters instead.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "PM2.5"
+kind = "continuous"
+floor = 2.0
+
+[planted]
+names = ["light_cycle", "signal_cycle", "lights_plan"]
+levels = ["long", "short"]
+effect = 0.0
+says = "the cycle of the traffic lights round the station in that hour, chosen by tossing a coin for each station and hour (categorical: long, short)"
+
+[faults]
+missing_code = { column = "PM2.5", value = "n/a", share = 0.02 }
+label_variant = { column = "{planted}", from = "short", to = "shrt", share = 0.03 }
+real_zeros = ["RAIN"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 10.0
+unit = "mean PM2.5, in micrograms in a cubic metre"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

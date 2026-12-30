@@ -8,40 +8,36 @@ recorded product, a computed result, or the researcher's own words, marked as su
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from logos_design.model import Protocol
+from logos_design.parts import AS_RECORDED
+from logos_design.standard import ALPHA, coverage, exact
 
+from logos_execution.answer import widened
+from logos_execution.decide import Decision
 from logos_execution.family import Reading
-from logos_execution.forks import ForkReading
+from logos_execution.forks import ForkReading, agrees, names_of
 from logos_execution.label import Deviation
 from logos_execution.package import Product
 from logos_execution.results import Arm
+from logos_execution.words import Scale, both
 
-#: The reporting guideline a reader checks the report against, by kind of question.
-GUIDELINES: dict[str, list[str]] = {
-    "predict": [
-        "TRIPOD+AI (Collins et al. 2024): a prediction model, developed and validated",
-        "REFORMS (Kapoor et al. 2024): a study that uses machine learning",
-    ],
-    "forecast": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
-    "compare_methods": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
-    "ablation": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
-    "cluster": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
-    "compare_groups": ["STROBE (von Elm et al. 2007): an observational study"],
-    "describe": ["STROBE (von Elm et al. 2007): an observational study"],
-    "explore": ["STROBE (von Elm et al. 2007): an observational study, its analyses exploratory"],
+#: the reporting guidelines a reader checks the report against (``contents.GUIDELINES``)
+GUIDELINES = {
+    "TRIPOD+AI": "(Collins et al. 2024): a prediction model, developed and validated",
+    "REFORMS": "(Kapoor et al. 2024): a study that uses machine learning",
+    "STROBE": "(von Elm et al. 2007): an observational study",
 }
+
+#: a design whose unit is not known
+PLAIN = Scale({}, {})
 
 LEVEL_TEXT = {
     "confirmation": "confirmation",
     "exploration": "exploration (a lead)",
     "not_usable": "not usable",
 }
-
-
-def _number(x: float) -> str:
-    return f"{x:.4g}"
 
 
 def _table(head: list[str], rows: Iterable[list[str]]) -> str:
@@ -53,108 +49,64 @@ def _table(head: list[str], rows: Iterable[list[str]]) -> str:
     return "\n".join(lines)
 
 
-def carried(protocol: Protocol) -> list[str]:
-    """What the locked plan already said limits its result: its limits, the data's limits, every
-    warning of the dry run's leakage checklist, a diagnosis that found the design too weak for
-    its margin. The analyses it planned beside the main one have their own section. A warning
-    recorded before the result stays with the result."""
-    out = list(protocol.limits)
-    data = [
-        *protocol.data.limitations,
-        *(protocol.strategy.limitations if protocol.strategy else []),
-    ]
-    out += list(dict.fromkeys(x.text for x in data))
-    if protocol.dry_run is not None:
-        out += [
-            f"The dry run warned: {x.text} {x.detail}"
-            for x in protocol.dry_run.leakage
-            if x.status == "warn"
-        ]
-    d = protocol.diagnosis
-    if d is not None and d.adequate is False:
-        power = ""
-        if d.power_at_sesoi is not None:
-            margin = f"{d.power_at_sesoi:.0%}"
-            if d.power_at_sesoi_low is not None:
-                margin = f"{d.power_at_sesoi_low:.0%}–{margin}"
-            power = f" (estimated power at the margin {margin})"
-        out.append(
-            f"Before the run, the design diagnosis found limited power for the planned effect"
-            f"{power}. {d.note}".rstrip()
+def _limit(x: dict) -> str:
+    """One entry of ``contents.limitations`` as a line."""
+    text, who = str(x["text"] or ""), f"{x['member']}: " if x.get("member") else ""
+    if x["source"] == "dry_run":
+        text = f"The dry run warned: {text} {x['detail']}"
+    elif x["source"] == "diagnosis":
+        power, low = x["power_at_the_margin"], x["power_at_the_margin_low"]
+        at = "not known" if power is None else f"{power:.0%}"
+        at += "" if low is None else f" ({low:.0%} if the sealed rows are noisier)"
+        text = (
+            "The chance, worked out before the run, that these rows show the smallest difference "
+            f"that matters, if it is there: {at}. {text}"
         )
-    size = protocol.sample_size
-    if size is not None and not size.enough:
-        out.append(f"Before the run, the sample-size criteria were not met: {size.text}")
-    return out
+    elif x["source"] == "request":
+        text = f"Asked of the {x['to']} Workspace and not part of this result: {text} ({x['why']})"
+    elif x.get("stands"):
+        by = f" ({x['model']})" if x.get("model") else ""
+        text = f"An independent reviewer{by} noted, on {_point(x)}"
+    elif x["source"] == "review" and x["kind"] != "not_current":
+        text = f"Not independently reviewed: {text}"
+    return who + text.rstrip()
 
 
-#: The five answers (``answer.py``), in the report's words.
-ANSWERS = {
-    "yes": "Yes, what it predicted holds",
-    "more_unclear_size": "On the side it predicted; whether by the size that matters is unclear",
-    "no": "No, the data rule out what it predicted",
-    "inconclusive": "Not settled: the interval still holds both",
-    "not_answerable": "No result answers it",
-}
+def _point(x: Mapping) -> str:
+    """A point of the review: what it is on, what is wrong, what harm it does, how it stands."""
+    said = (f"{x['where']}: {x['text']}", x["harm"], f"How it stands: {x['stands']}")
+    return " ".join(f"{t.strip().rstrip('.')}." for t in said if t.strip())
+
+
+def _limitations(held: Mapping) -> list[str]:
+    """Every limit the contents hold, then the minor points of the independent reviews and what
+    became of all of them."""
+    done = [x for x in held.get("reviews") or [] if x["state"] == "done"]
+    out = list(dict.fromkeys(f"- {_limit(x)}" for x in held.get("limitations") or []))
+    points = [p for x in done for p in x["points"]]
+    if minor := [f"- On {_point(p)}" for p in points if p["level"] == "minor"]:
+        out += ["", "Minor points of the review:", "", *minor]
+    if done:
+        out += ["", f"Independent reviews that read the work: {len(done)} "
+                f"({', '.join(dict.fromkeys(x['model'] or '' for x in done))}). "
+                f"{held.get('review_counts') or 'They noted nothing'}."]  # fmt: skip
+    return out or ["- None recorded."]
+
 
 #: The question each test of a rule answers, in the report's words.
 TESTS = {
     "better": "better than zero",
     "worse": "worse than zero",
     "beyond_margin": "beyond the margin",
+    "beyond_margin_worse": "beyond the margin on the worse side",
     "within_margin": "within the margin",
 }
 
 
-def _against(key: str, estimate: float, forks: list[ForkReading]) -> str | None:
-    """The locked analyses beside a result that conclude otherwise, with the furthest number: a
-    reader who stops at the first number must meet it there."""
-    beside = [f for f in forks if f"{f.design}/{f.part}/{f.key}" == key and f.holds is not None]
-    other = [f for f in beside if not f.holds and f.decision is not None]
-    if not other:
-        return None
-    furthest = max(other, key=lambda f: abs(f.decision.estimate - estimate))
-    low, high = furthest.decision.interval
-    return (
-        f"**Do not read this number alone.** {len(other)} of the {len(beside)} analyses planned "
-        f"beside it conclude otherwise; the furthest ({furthest.name}) gives "
-        f"{_number(furthest.decision.estimate)}, 95% interval {_number(low)} to {_number(high)}."
-    )
-
-
-def _answer(a: dict, p: Protocol, forks: list[ForkReading]) -> list[str]:
-    """What a reader came for, first: the claim, its answer, the numbers it rests on and how far to
-    trust it."""
-    claim = (p.question.hypothesis or {}).get("statement") or p.question.text
-    rows = {"sealed": "rows nobody had looked at", "development": "the development rows"}
-    size = a["size_that_matters"]
-    found = [r for r in a["results"] if "estimate" in r]
-    answer = ANSWERS[a["answer"]]
-    if a["answer"] == "no" and size and found and all(
-        max(abs(r["low"]), abs(r["high"])) < size for r in found
-    ):  # fmt: skip
-        # "ruled out" beside an interval above zero reads as a contradiction
-        answer = "No: the difference, if there is one, is smaller than the size that matters"
-    out = [f"**{claim}**", "", f"**{answer}.** Level: {a['level'] or 'none'}."]
-    for r in a["results"]:
-        if "estimate" not in r:
-            continue
-        line = (
-            f"Evidence ({r['key']}): {_number(r['estimate'])}, 95% interval {_number(r['low'])} "
-            f"to {_number(r['high'])}, on {rows.get(a['part'], a['part'])}"
-        )
-        if size:
-            line += f"; the size that matters is {_number(size)}"
-        out += ["", line + "."]
-        if r.get("leans"):
-            leans = "no" if r["leans"] == "no" else "yes"
-            out[-1] += f" The estimate alone leans to {leans}: a lead to go by, not a conclusion."
-        if against := _against(r["key"], r["estimate"], forks):
-            out += ["", against]
-    if a["causes"]:
-        out += ["", "Open because: "
-                + "; ".join(c["code"].replace("_", " ") for c in a["causes"]) + "."]  # fmt: skip
-    return [*out, "", f"_{a['member']}_", ""]
+def _ran_with(d: Decision) -> dict:
+    """A decision as the words of a result read it."""
+    low, high = d.interval
+    return {"estimate": d.estimate, "low": low, "high": high, "alpha": d.alpha}
 
 
 def _tests(r: Reading) -> str:
@@ -169,15 +121,21 @@ def _tests(r: Reading) -> str:
     )
 
 
-def _concluded(r: Reading) -> str:
-    """The rule's conclusion, and, as the plan locked it, that it is fragile with both."""
+def _ranges(d: Decision, s: Scale) -> str:
+    """The range of a result, and the wider one its answer is read on beside others."""
+    out = s.range(_ran_with(d))
+    return out + (f"; with the others, {s.range(wide)}" if (wide := widened(d)) else "")
+
+
+def _concluded(r: Reading, held: Mapping) -> str:
+    """The rule's conclusion, and the checks that answer otherwise (``words.both``)."""
     if r.decision is None:
         return r.why_no_conclusion or "—"
-    if not r.fragile:
-        return r.decision.text
-    return (
-        f"{r.decision.text}; fragile, as another locked analysis differs ({'; '.join(r.fragile)})"
-    )
+    said = " ".join(
+        both({**a, "results": [x for x in a["results"] if x["key"] == r.key]})
+        for a in held.get("answers") or []
+    ).strip()
+    return f"{r.decision.text}. {said}" if said else r.decision.text
 
 
 def _models(p: Protocol) -> bool:
@@ -196,7 +154,7 @@ def _by_fold(arms: list) -> list[str]:
         if guess is None or not models:
             continue
         rows = [
-            [str(i), _number(share), *(_number(a.by_fold[i - 1]) if i <= len(a.by_fold) else "—"
+            [str(i), exact(share), *(exact(a.by_fold[i - 1]) if i <= len(a.by_fold) else "—"
                                        for a in models)]
             for i, share in enumerate(guess.by_fold, 1)
         ]  # fmt: skip
@@ -210,7 +168,7 @@ def _by_fold(arms: list) -> list[str]:
     return out
 
 
-def _fork_row(f: ForkReading) -> list[str]:
+def _fork_row(f: ForkReading, s: Scale) -> list[str]:
     if f.posterior is not None:
         p = f.posterior
         said = (
@@ -220,9 +178,8 @@ def _fork_row(f: ForkReading) -> list[str]:
         return [f.member, f.name, f.part, f.item or "", said, f.main_text or f.main or "—", "—"]
     if f.decision is not None:
         d = f.decision
-        low, high = d.interval
-        result = f"{f.item}: {_number(d.estimate)} [{_number(low)}, {_number(high)}]"
-        holds = "—" if f.holds is None else ("yes" if f.holds else "**no**")
+        result = f"{f.item}: {s.result(_ran_with(d))}"
+        holds = {None: "—", True: "yes", False: "**no**"}[agrees(f.fork, f.holds)]
         if f.why:
             holds = f.why
         return [f.member, f.name, f.part, result, d.text, f.main_text or f.main or "—", holds]
@@ -231,24 +188,26 @@ def _fork_row(f: ForkReading) -> list[str]:
 
 def render(
     *,
-    title: str,
+    held: Mapping,
     products: list[Product],
     protocols: dict[str, Protocol],
     readings: list[Reading],
     deviations: list[Deviation],
     conclusions: dict[str, str],
-    limitations: list[str],
     not_computed: list[str],
     forks: Iterable[ForkReading] = (),
     analyses: Iterable[dict] = (),
     arms: Iterable[tuple[str, str, Arm]] = (),
-    reporting: Iterable[dict] = (),
     run_coverage: list[dict] | None = None,
-    answers: Iterable[dict] = (),
+    first_page: str = "",
 ) -> str:
-    """The report as Markdown. ``protocols``: each design's locked Protocol by design id;
-    ``conclusions``: the researcher's own conclusion by hypothesis id."""
-    out = [f"# {title}", ""]
+    """The report as Markdown: ``first_page`` (``page.first_page``), which gives the answer, then
+    the whole record as an appendix. ``held``: the contents of the package (``contents.build``);
+    ``protocols``: each design's locked Protocol by design id; ``conclusions``: the researcher's
+    own conclusion by hypothesis id."""
+    said = {d["design"]: Scale(d, held["data"]) for d in held.get("designs") or []}
+    names = {(d, k): name for d, p in protocols.items() for k, name in names_of(p).items()}
+    out = [f"# {held['title']}", ""]
     member_of = {r.design: r.member for r in readings}
     stale = [p for p in products if p.stale]
     if stale:
@@ -258,9 +217,8 @@ def render(
             + ". The results below read the versions named by their hashes.",
             "",
         ]
-    forks = list(forks)
-    for a in answers:
-        out += _answer(a, protocols[a["design"]], forks)
+    if first_page:
+        out += [first_page, "# Appendix: the full record", ""]
     out += ["## 1. What each stage handed on", ""]
     out.append(
         _table(
@@ -361,12 +319,9 @@ def render(
                     r.part,
                     "—" if r.units is None else str(r.units),
                     LEVEL_TEXT.get(r.level, r.level),
-                    _number(r.decision.estimate) if r.decision else "—",
-                    f"[{_number(r.decision.interval[0])}, {_number(r.decision.interval[1])}]"
-                    + " 95%"
-                    if r.decision
-                    else "—",
-                    _concluded(r),
+                    said.get(r.design, PLAIN).exact(r.decision.estimate) if r.decision else "—",
+                    _ranges(r.decision, said.get(r.design, PLAIN)) if r.decision else "—",
+                    _concluded(r, held),
                     _tests(r),
                     (
                         f"{r.decision.adjusted_by} with {len(r.decision.read_with)} other(s)"
@@ -406,10 +361,12 @@ def render(
         )
         if asked
     )
+    level = coverage(next((r.decision.alpha for r in readings if r.decision), ALPHA))
     out += [
         "",
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
-        "study. The interval is the 95% interval before the family's adjustment"
+        f"study. The interval is the {level} interval before the family's adjustment, and where "
+        "results were read together, the wider one that holds for all of them at once"
         + (f" ({intervals}). " if intervals else ". ")
         + "The conclusion is read from the tests after the adjustment, not from the interval: in "
         "the rule's order, the first whose adjusted p-value is under the level (beyond the "
@@ -419,7 +376,7 @@ def render(
         "whose interval lies within the margin can still be inconclusive.",
         "",
     ]
-    noted = [(r, x) for r in readings for x in r.notes]
+    noted = [(r, x) for r in readings for x in [*r.notes, *r.if_blanks_differ]]
     noted += [(r, x) for r in readings if r.units is not None and r.level == "exploration"
               for x in r.reasons]  # fmt: skip
     if noted:
@@ -445,7 +402,7 @@ def render(
                         r.member,
                         r.item,
                         r.part,
-                        _number(r.sensitivity.true_difference)
+                        said.get(r.design, PLAIN).exact(r.sensitivity.true_difference)
                         + (" (a loss only)" if r.loss_only else ""),
                         f"{r.sensitivity.power:.0%}",
                         f"{r.sensitivity.type_s:.1%}",
@@ -470,7 +427,7 @@ def render(
             "",
             _table(
                 ["Hypothesis", "Rows", "Model", "Metric", "Score"],
-                ([member, part, a.name, a.metric, _number(a.value)] for member, part, a in arms),
+                ([member, part, a.name, a.metric, exact(a.value)] for member, part, a in arms),
             ),
             "",
         ]
@@ -494,7 +451,11 @@ def render(
                     "Main conclusion",
                     "Holds",
                 ],
-                (_fork_row(f) for f in forks),
+                (
+                    _fork_row(f.model_copy(update={"name": names.get((f.design, f.fork), f.name)}),
+                              said.get(f.design, PLAIN))
+                    for f in forks
+                ),
             ),  # fmt: skip
             "",
         ]
@@ -506,10 +467,10 @@ def render(
         for a in done:
             for item in a["result"]["items"]:
                 low, high = item.get("low"), item.get("high")
-                ci = "" if low is None or high is None else f" [{_number(low)}, {_number(high)}]"
+                ci = "" if low is None or high is None else f" [{exact(low)}, {exact(high)}]"
                 rows.append([
                     f"#{a['seq']}", member_of.get(a["design"], a["design"]), a["part"],
-                    a.get("purpose") or "", item["label"], f"{_number(item['estimate'])}{ci}",
+                    a.get("purpose") or "", item["label"], f"{exact(item['estimate'])}{ci}",
                     str(item["n"]), "yes" if a.get("reproduced") else "**no**",
                 ])  # fmt: skip
             for i, t in enumerate(a["result"].get("tables") or [], start=1):
@@ -592,19 +553,13 @@ def render(
         )
     else:
         out.append("None after the lock; the departures locked with the plan are in its Protocol.")
-    out += ["", "## 5. Limitations", ""]
-    planned = [
-        f"{member_of.get(design, design)}: {x}"
-        for design, p in protocols.items()
-        for x in carried(p)
-    ]
-    out += [f"- {x}" for x in dict.fromkeys([*limitations, *planned])] or ["- None recorded."]
+    out += ["", "## 5. Limitations", "", *_limitations(held)]
     out += ["", "## 6. The researcher's conclusions", ""]
     last = [r for r in readings if r.part == "sealed" and r.decision is not None]
     if last:
         out += ["What the locked rule says on the sealed rows, with what limits it:", ""]
         out += [
-            f"- {r.item}: **{_concluded(r)}** ({LEVEL_TEXT.get(r.level, r.level)})"
+            f"- {r.item}: **{_concluded(r, held)}** ({LEVEL_TEXT.get(r.level, r.level)})"
             + "".join(
                 f" {x}" for x in (*r.notes, *(r.reasons if r.level != "confirmation" else []))
             )
@@ -618,12 +573,14 @@ def render(
     if conclusions:
         for member, text in conclusions.items():
             out += [f"**{member}** (the researcher's own words): {text}", ""]
+            if named := (held.get("named_in_conclusions") or {}).get(member):
+                ids = ", ".join(f"{i} is {n}" for i, n in named.items())
+                out += [f"In these words, {ids}.", ""]
     else:
         out += ["Not written yet.", ""]
-    kinds = sorted({p.question_type for p in protocols.values()})
     out += ["## 7. Reporting guidelines to check this report against", ""]
-    out += [f"- {g}" for k in kinds for g in GUIDELINES.get(k, [])]
-    reporting = list(reporting)
+    out += [f"- {g} {GUIDELINES[g]}" for g in held.get("guidelines") or []]
+    reporting = held.get("reporting")
     if reporting:
         out += [
             "",
@@ -642,18 +599,27 @@ def render(
                 ),
             ),
         ]
+    table = ((held.get("data") or {}).get("table") or {}).get("file")
+    given = "" if table else " <clean table>"
     out += [
         "",
         "## 8. How to check it",
         "",
         "Every file of this folder is listed with its sha256 in `SHA256SUMS` "
         "(`sha256sum -c SHA256SUMS`) and in `ro-crate-metadata.json`, with each run's inputs, "
-        "code and outputs. The data are named by their hash, not included. `code/` holds each "
+        "code and outputs. "
+        + (f"`{table}` is the cleaned table. " if table else "The cleaned table is not here. ")
+        + "`code/` holds each "
         "design's run function and, under `code/platform/`, the harness and scorer every run "
         "used; `plans/` what each run was told to do; `splits.json` which rows of the data "
-        "version each run read, so `python rerun.py <clean table>` runs the main runs again and "
-        "compares each model's score, each difference by fold and each bootstrap interval; it "
-        "does not run `forks/` (the other analyses' results) or `analyses/` again. Two numbers "
+        f"version each run read, so `python rerun.py{given}` runs the main runs and "
+        "the checks beside the plan (`forks/`) again and compares each model's score, each "
+        "difference by fold and each bootstrap interval; it does not run `analyses/` again"
+        + (". The check with a column as it was recorded runs from the marks `splits.json` keeps "
+           "of the cells whose unit was changed; where it keeps none, `rerun.py` says which table "
+           "to give it"
+           if any(f.fork.startswith(AS_RECORDED) for f in forks) else "")
+        + ". Two numbers "
         "agree when they differ by at most an absolute plus a relative part of the number: "
         "1e-5 plus 1e-5 of the value for a score or a difference of scores, 1e-5 plus 1e-4 of "
         "the value for an interval's width; a random forest moves by about 1e-6 in a fold "
@@ -661,9 +627,16 @@ def render(
         "different (`TOLERANCE` in `rerun.py` says why); "
         "`seal.json` is the one opening of the sealed rows, with its reason.",
         "",
-        "`python verify.py` checks the package without LOGOS (Python with SciPy): the hashes, "
+        f"`python recount.py{given}` computes each estimate a second time from the clean "
+        "table and the locked plan, by code that shares nothing with the harness, and says where "
+        "the two differ or what it does not compute.",
+        "",
+        "`python verify.py` checks the package without BeyondAI (Python with SciPy): the hashes, "
         "then each tested result's p-values from its frozen evidence under its locked rule, "
-        "their adjustment within the set it was read with, and its conclusion.",
+        "their adjustment within the set it was read with, its estimate, range, level and "
+        "conclusion, and each locked plan and frozen result against its own hash. It reads every "
+        "hash from this folder: someone who rewrites all of it passes, so it prints the one value "
+        "to compare with BeyondAI.",
         "",
     ]
     return "\n".join(out)

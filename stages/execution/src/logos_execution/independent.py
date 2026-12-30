@@ -21,8 +21,7 @@ A match counts by how close it is too: ``log(window / gap)``, which chance sprea
 exponential (a number given again to its last digits weighs more than one somewhere in its
 window). The runs' numbers are found when the chance of matches as many and as close (a Poisson
 count of exponential closeness) is under ``ALPHA``, split between the headline numbers and every
-number, the matches are at least twice what chance gives, and, against every number with each
-fold's, three more. A number said twice is read once.
+number. A number said twice is read once.
 
 Never compared, since an analysis of its own says them as often as the runs: a number a small
 fraction gives (0.5, 0.25, a whole number); a fold's score on the grid of its counts (an
@@ -45,9 +44,11 @@ from decimal import Decimal
 from typing import Any
 
 import numpy as np
+from logos_design import standard
 from scipy import stats
 
-from logos_execution.rerun_package import TOLERANCE, Z95
+from logos_execution.evidence import Evidence
+from logos_execution.rerun_package import TOLERANCE
 
 #: how far around a number of the runs the reported numbers are counted, as a share of its size
 #: (at least 50 windows): what chance gives there
@@ -87,7 +88,8 @@ def _decimals(value: float, text: str | None = None) -> int:
 
 
 def platform_numbers(
-    result: dict[str, Any], folds: dict[str, Any], skip: frozenset[str] | set[str] = frozenset()
+    result: dict[str, Any], folds: dict[str, Any], skip: frozenset[str] | set[str] = frozenset(),
+    alpha: float = standard.ALPHA,
 ) -> list[dict[str, Any]]:
     """Every number a frozen run scored that an analysis of its own would not say as often,
     with where it is: each configuration's score by fold and on average, each arm, each item's
@@ -132,9 +134,9 @@ def platform_numbers(
             continue  # a difference of two that learn nothing
         add(ev.get("estimate"), label, True, totals.get(item.get("compared"), []))
         if ev.get("method") == "registered_interval" and ev.get("se") and ev.get("estimate"):
-            q = Z95 if ev.get("df") is None else float(stats.t.ppf(0.975, ev["df"]))
-            add(ev["estimate"] - q * ev["se"], f"{label}, low end", True, [])
-            add(ev["estimate"] + q * ev["se"], f"{label}, high end", True, [])
+            low, high = Evidence.model_validate(ev).interval(1 - alpha)
+            add(low, f"{label}, low end", True, [])
+            add(high, f"{label}, high end", True, [])
     return out
 
 
@@ -190,7 +192,7 @@ def _chance(close: float, expected: float) -> float:
     return float(min(1.0, (stats.poisson.pmf(k, expected) * stats.gamma.sf(close, k)).sum()))
 
 
-def _tail(mine: np.ndarray, window: np.ndarray, theirs: np.ndarray, more: int) -> dict[str, Any]:
+def _tail(mine: np.ndarray, window: np.ndarray, theirs: np.ndarray) -> dict[str, Any]:
     """The matches of the reported numbers among ``theirs``: how many, how many chance gives,
     the chance of as many as close, and whether found."""
     order = np.argsort(theirs)
@@ -205,8 +207,7 @@ def _tail(mine: np.ndarray, window: np.ndarray, theirs: np.ndarray, more: int) -
     high = np.searchsorted(xs, ranked + band, side="right")
     expected = float(((widths[high] - widths[low] + 2 * typical) / (2 * band)).sum())
     p = _chance(float(close.sum()), expected) if matched else 1.0
-    found = bool(matched and p < ALPHA / 2 and matched >= 2 * expected
-                 and matched >= expected + more)  # fmt: skip
+    found = bool(matched and p < ALPHA / 2)
     return {"hits": np.where(hits >= 0, order[np.clip(hits, 0, None)], -1), "matched": matched,
             "by_chance": expected, "p": p, "found": found}  # fmt: skip
 
@@ -227,9 +228,9 @@ def compare(reported: list[dict[str, Any]], platform: list[dict[str, Any]]) -> d
     exact = score["absolute"] + score["relative"] * mine
     rounded = np.maximum(exact, 0.5 * 10.0 ** -np.array([x["decimals"] for x in reported]))
     head = np.flatnonzero([bool(x.get("headline")) for x in platform])
-    groups = [_tail(mine, exact, theirs, 3)]
+    groups = [_tail(mine, exact, theirs)]
     if len(head):
-        found = _tail(mine, rounded, theirs[head], 0)
+        found = _tail(mine, rounded, theirs[head])
         found["hits"] = np.where(found["hits"] >= 0, head[np.clip(found["hits"], 0, None)], -1)
         groups.insert(0, found)
     best = next((g for g in groups if g["found"]), min(groups, key=lambda g: g["p"]))

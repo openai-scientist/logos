@@ -6,8 +6,8 @@ nomination made from those cells. Nothing is blocked; what was done is written d
 strictness falls on the claim.
 
 A nomination hands one finding, with the cells behind it, to a question Workspace (Hypothesis)
-through a link of the Study: a Run of this Workspace makes it, a manager approves the link and the
-requester accepts it, as every link does. It carries how many looks this Workspace took at the
+through a link of the Study: a Run of this Workspace makes it, a manager approves the link and a
+member accepts it, as every link does. It carries how many looks this Workspace took at the
 same content (each question asked, each cell run again), the Benjamini-Hochberg correction of the
 p values a cell's result holds over a family of at least that many tests, and the state of the
 confirmation part. Its claim level is "exploratory".
@@ -28,8 +28,11 @@ from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.workspace import links, objects, runs
 from management.workspace.explore import service
+from management.workspace.explore.catalog import present
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record
+from management.workspace.opened import EXPLORED, may_be_read, reads_of, rows_opened
+from management.workspace.record import CELL, append_record
+from management.workspace.run_scope import requested_run
 
 NOMINATION = "explore.nomination"
 #: The names a result column of p values goes by (the coding rules ask for ``p_value``; a model
@@ -64,12 +67,16 @@ async def open_confirmation(
     if not recorded:
         raise APIError(409, "EXPLORE_NOT_SEALED", "This version has no sealed part to open")
     seal_id = str(recorded["seal_id"])
-    if seal_id in await service.opened_seals(db, workspace):
-        raise APIError(409, "ALREADY_OPENED", "This confirmation part is already open")
+    opened = await rows_opened(db, workspace.project_id, seal_id)
+    if opened is not None and opened.same_split and opened.recorded:
+        read = await may_be_read(db, workspace.project_id, seal_id)
+        raise APIError(409, "ALREADY_OPENED", "This confirmation part is already open" + (
+            "" if read else " for the final check of a study: it can be read here once the result "
+            "of that check is read"))  # fmt: skip
     row = await append_record(
         db,
         workspace.id,
-        kind=service.OPENED,
+        kind=EXPLORED,
         payload={
             "seal_id": seal_id,
             "dataset_version_id": str(version.id),
@@ -131,13 +138,12 @@ def correction(cell: Mapping[str, Any], m: int) -> dict[str, Any]:
     if not p_values:
         return {"method": None, "m": m, "label": "uncorrected"}
     family = max(m, len(p_values))
-    adjusted = benjamini_hochberg([*p_values, *[1.0] * (family - len(p_values))])
     return {
         "method": "benjamini_hochberg",
         "m": family,
         "column": column,
         "p_values": p_values,
-        "adjusted": adjusted[: len(p_values)],
+        "adjusted": benjamini_hochberg(p_values, family),
         "label": "corrected",
     }
 
@@ -159,6 +165,7 @@ async def nominate(
         raise APIError(404, "NOT_FOUND", "The target Workspace was not found")
     shown = []
     states = set()
+    reads = await reads_of(db, workspace.project_id)
     for cell_id in dict.fromkeys(cell_ids):
         row = await service.one_cell(db, workspace, cell_id)
         cell = (row.payload or {}).get("data") or {}
@@ -166,15 +173,19 @@ async def nominate(
             raise APIError(422, "EXPLORE_CELL_NOT_ANSWERED", "Nominate from answered cells only")
         m = await looks(db, workspace, cell)
         state = CONFIRMATION.get(str(cell.get("part")), "unsealed")
+        if state == "sealed" and await rows_opened(
+            db, workspace.project_id, cell["seal_id"], reads=reads
+        ):
+            state = "opened"  # since the cell read its rows
         states.add(state)
         shown.append(
             {
-                "ref": objects.ref(service.CELL, row.object_id, row.version),
+                "ref": objects.ref(CELL, row.object_id, row.version),
                 "question": cell.get("question"),
                 "code": cell.get("code"),
                 "output_variable": cell.get("output_variable"),
                 "dataset_version_id": cell.get("dataset_version_id"),
-                "summary": (cell.get("reading") or {}).get("summary"),
+                "summary": (present(cell).get("reading") or {}).get("summary"),
                 "part": cell.get("part"),
                 "looks": m,
                 "correction": correction(cell, m),
@@ -192,21 +203,28 @@ async def nominate(
         db, app_state, workspace, actor_user_id=user_id, title="Nomination",
         purpose="nominate", trigger="user",
     )  # fmt: skip
-    made = await objects.create_object(
-        db,
-        workspace,
-        object_kind=NOMINATION,
-        data=data,
-        status="committed",
-        actor_kind="user",
-        actor_user_id=user_id,
-        based_on=[c["ref"] for c in shown],
-        summary=f"Nomination: {data['statement'][:200]}",
-    )
-    await runs.finish_run(
-        db, workspace, run.id, status="completed", reason=None, actor_user_id=user_id
-    )
-    link = await links.request_link(
-        db, workspace, target, run_id=run.id, items=None, message=message, actor_user_id=user_id
-    )
+    # what it makes is this Run's, whatever Run the request named
+    token = requested_run.set((workspace.id, str(run.id)))
+    try:
+        made = await objects.create_object(
+            db,
+            workspace,
+            object_kind=NOMINATION,
+            data=data,
+            status="committed",
+            actor_kind="user",
+            actor_user_id=user_id,
+            based_on=[c["ref"] for c in shown],
+            summary=f"Nomination: {data['statement'][:200]}",
+        )
+        await runs.finish_run(
+            app_state, db, workspace, run.id, status="completed", reason=None, actor_user_id=user_id
+        )
+        requested_run.set(None)  # the link hands on an ended Run
+        link = await links.request_link(
+            db, workspace, target, run_id=run.id, items=None, message=message,
+            actor_user_id=user_id,
+        )  # fmt: skip
+    finally:
+        requested_run.reset(token)
     return {"object_id": made.object_id, **data, "link_id": link.object_id}

@@ -16,9 +16,8 @@ The rules live here, in code around each tool, not in a prompt or a Skill:
    before it is sent; ``message.delta`` alone is sent and not written.
 6. The assistant has no critic inside its turn: the independent critique runs after the turn,
    on another model, in a runtime of its own (``role = critic``). In its blind analysis
-   (``blind``) every tool's result passes ``blind_guardrail`` too, a ``ToolOutputGuardrail`` that
-   refuses a result holding the assistant's work (``source = agent`` or ``role = assistant``),
-   whatever tool gave it.
+   (``blind``) a tool's result that holds the assistant's work (``source = agent`` or
+   ``role = assistant``) is refused, whatever tool gave it.
 
 A turn's tokens are the SDK's ``Usage`` (which a waiting turn's state carries on, so a resumed
 turn reports the turn's running totals) and its times come from the SDK's spans, kept in this
@@ -26,9 +25,8 @@ process by ``tracing.local_tracing``: both go into the turn's ``usage`` event, w
 reasoning effort the model settings sent.
 
 The phase of the method the study is in (``phase``, read before each model call) heads the
-instructions and the Skills of that phase head the index. The phases are done in order: a tool
-that does the work of another phase (``PhaseNow.refused``) is refused while the study is not in
-it, and every call records the phase it was made in.
+instructions and the Skills of that phase head the index. Every call records the phase it was
+made in.
 
 ``stream`` and ``resume_stream`` yield the events; ``run`` and ``resume`` read the stream to its
 end. The state of a turn that waits (``Outcome.state``) holds the pending approvals: keep it on
@@ -69,9 +67,6 @@ from agents import (
     Runner,
     RunResultStreaming,
     RunState,
-    ToolGuardrailFunctionOutput,
-    ToolOutputGuardrail,
-    ToolOutputGuardrailData,
     ToolsToFinalOutputResult,
 )
 from agents.function_schema import function_schema
@@ -89,7 +84,6 @@ from pydantic import BaseModel
 from . import events as ev
 from .disclosure import is_cell
 from .events import AgentEvent, Change, Role
-from .glossary import terms_in
 from .ports import Disclosure, Record, Refused, Withheld
 from .sandbox import SUCCEEDED, Sandbox
 from .skills import PLATFORM, SkillSource, index_text, skill_tools
@@ -102,9 +96,8 @@ BUDGET_SPENT = "refused: the budget of this turn is spent; stop and report what 
 #: what follows a refusal the turn already had for the same call: a third try changes nothing
 REFUSED_AGAIN = (
     "\n\nThis is refusal {n} of {tool} for this same reason in this turn: calling it again "
-    "will not change it. Do what the refusal says, with the tools it names (move to the phase "
-    "that holds them when they belong to another), ask the researcher, or end the turn saying "
-    "what stands in the way."
+    "will not change it. Do what the refusal says, with the tools it names, ask the researcher, "
+    "or end the turn saying what stands in the way."
 )
 REJECTED = "rejected: the researcher declined this call; it did not run"
 #: the same with what they wrote: a live researcher asked to see the rows first and would then
@@ -166,10 +159,21 @@ def caller_of() -> str | None:
     return _CALLER.get()
 
 
-class Option(BaseModel):
-    """One option of a question: its label, what follows if it is taken, and whether the agent
-    recommends it."""
+_TURN: contextvars.ContextVar[_Turn | None] = contextvars.ContextVar("turn", default=None)
 
+
+def cancelled_with_turn(runtime: Runtime) -> None:
+    """Inside a tool: ``runtime``, which the call is about to run and wait for, is cancelled with
+    the turn that made the call; it is refused when that turn is cancelled already."""
+    if (turn := _TURN.get()) is not None:
+        if turn.cancelled:
+            raise Refused(CANCELLED)
+        turn.under.append(runtime)
+
+
+class Option(BaseModel):
+    # one option of a question: its label, what follows if it is taken (no docstring: every
+    # ``ask_researcher`` would send it to the model beside ``questions.EASY``, which says it)
     label: str
     consequence: str
     recommended: bool
@@ -251,8 +255,8 @@ class ToolSpec:
     # runs at once, and the record says the agent made it
     asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
     waits: Callable[[Mapping[str, Any]], Any] | None = None  # bool, or awaitable of one
-    # a reason the call would be refused (None when it would not): such a call changes nothing,
-    # so it runs at once and the tool refuses it, with no approval asked of the researcher
+    # a reason the call is refused (None when it is not): the runtime ends such a call with it, and
+    # neither asks the researcher nor runs the tool
     refuses: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
     # it shows the study as it stands at the call: the same call again runs again
     current: bool = False
@@ -264,12 +268,10 @@ class ToolSpec:
 @dataclass(frozen=True)
 class PhaseNow:
     """The phase the study is in, as the agent reads it before a model call: its ``key`` (the
-    Skills of that phase head the index), the ``text`` that heads the instructions and the tools
-    of other phases refused in it (``refused``: name -> why)."""
+    Skills of that phase head the index) and the ``text`` that heads the instructions."""
 
     key: str
     text: str
-    refused: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -318,9 +320,9 @@ def tool(
     call's ``evidence`` must be Findings based on that object's current version. ``preview``
     takes the call's arguments and returns the expected impact, shown with the approval.
     ``asks`` makes it a question to the researcher (see ``ToolSpec.asks``); the tool reads the
-    answer with ``answer_of``. ``refuses`` gives the reason a call would be refused: it then runs
-    at once, refused, without asking for approval (see ``ToolSpec.refuses``). ``current``: the
-    result follows the study, so the same call again runs again (see ``ToolSpec.current``).
+    answer with ``answer_of``. ``refuses`` gives the reason a call is refused: it then ends at
+    once, unasked and not run (see ``ToolSpec.refuses``). ``current``: the result
+    follows the study, so the same call again runs again (see ``ToolSpec.current``).
     ``ends_turn``: a call of it that runs ends the turn (see ``ToolSpec.ends_turn``)."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
@@ -379,6 +381,8 @@ class Outcome:
     pending: list[Pending] = field(default_factory=list)
     state: str | None = None  # the turn to resume, when calls wait for the researcher
     status: str = "done"
+    #: why the turn did not end: the kind of error, or what the model provider answered
+    reason: str | None = None
 
 
 def digest(obj: Any) -> str:
@@ -455,6 +459,9 @@ def _model_name(model: Any) -> str:
 
 #: The roles whose work the blind analysis may not see: every agent role but the critic's own.
 WORKING_ROLES = frozenset(str(r) for r in Role if r != Role.CRITIC)
+#: The roles that work inside a call or in the background: nobody can answer a card of theirs, so
+#: a spent budget refuses their calls and never pauses them.
+UNATTENDED = (Role.CRITIC, Role.READER)
 
 
 def assistant_work(node: Any) -> bool:
@@ -515,6 +522,13 @@ TRIM_ABOVE = 600
 #: Older results are shortened ``TRIM_STEP`` at a time, not one more at each call: what the model
 #: was sent stays the same for that many calls, so the provider's cache of it is used again.
 TRIM_STEP = 8
+#: How many characters of input one model call takes at most, near 200 thousand tokens; the largest
+#: call of eight whole studies had 560 thousand. Past it the oldest long results are cut first,
+#: ``INPUT_STEP`` more than needed, so the input stays the same for some calls (the cache).
+INPUT_MAX = 700_000
+INPUT_STEP = 100_000
+#: how much of a result cut to fit is still sent
+CUT_TO = 2_000
 #: The results never shortened: what the researcher answered, and a move between phases.
 NEVER_TRIMMED = frozenset({"ask_researcher", "propose_phase_change"})
 
@@ -522,32 +536,54 @@ NEVER_TRIMMED = frozenset({"ask_researcher", "propose_phase_change"})
 PHASE_MOVE = "propose_phase_change"
 PHASE_LEFT = (
     " [the calls made before this move are not repeated here: what they decided is on the "
-    "study's record; read it again there, or call the tool again]"
+    "study's record; read it again there]"
 )
+
+
+#: a move that happened, in the output of ``run_together``: a result is one line of JSON, so its
+#: text never holds such a head
+MOVED = re.compile(r'(?m)^### \d+\. propose_phase_change\n(?=\{"phase")')
+
+
+def _move_in(name: Any, output: Any) -> tuple[str, str] | None:
+    """The last phase move that happened in what the tool ``name`` gave, and what it gave after
+    the move; None when it holds none."""
+    if name not in (PHASE_MOVE, TOGETHER) or not isinstance(output, str):
+        return None
+    if name == PHASE_MOVE:
+        return (output, "") if output.startswith('{"phase"') else None
+    found = [m.start() for m in MOVED.finditer(output)]
+    if not found:
+        return None
+    move, head, after = output[found[-1] :].partition("\n\n### ")
+    return move, head + after
 
 
 def folded(items: list[Any]) -> list[Any]:
     """``items`` without the work of the phases left: before the last phase move that happened,
     only messages, the researcher's answers and the moves (each with its summary) go again. The
     calls of a phase, with the long texts they recorded, were most of what every later call sent.
+    A move made in ``run_together`` counts too: the calls made with it before the move go, those
+    after it are the first of the new phase and stay whole.
     The input changes once per phase, so the provider's cache holds within one."""
 
     def of(item: Any, kind: str) -> bool:
         return isinstance(item, Mapping) and item.get("type") == kind
 
     names = {i.get("call_id"): i.get("name") for i in items if of(i, "function_call")}
-    moves = [
-        n for n, i in enumerate(items)
-        if of(i, "function_call_output") and names.get(i.get("call_id")) == PHASE_MOVE
-        and str(i.get("output")).startswith('{"phase"')
-    ]  # fmt: skip
+    moves = {
+        n: move for n, i in enumerate(items)
+        if of(i, "function_call_output")
+        and (move := _move_in(names.get(i.get("call_id")), i.get("output"))) is not None
+    }  # fmt: skip
     if not moves:
         return items
-    moved = {items[n].get("call_id") for n in moves}
-    kept = moved | {c for c, name in names.items() if name in NEVER_TRIMMED - {PHASE_MOVE}}
-    last = moves[-1]
+    last = max(moves)
+    kept = {items[n].get("call_id") for n in moves}
+    kept |= {c for c, name in names.items() if name in NEVER_TRIMMED - {PHASE_MOVE}}
+    move, after_it = moves[last]
     out = [
-        i for i in items[:last]
+        {**i, "output": moves[n][0]} if n in moves else i for n, i in enumerate(items[:last])
         if not (of(i, "reasoning")
                 or (of(i, "function_call") or of(i, "function_call_output"))
                 and i.get("call_id") not in kept)
@@ -560,7 +596,14 @@ def folded(items: list[Any]) -> list[Any]:
         or any(of(c, "function_call") and c.get("call_id") == i.get("call_id")
                for c in items[last + 1 :])
     ]  # fmt: skip
-    return [*out, {**items[last], "output": f"{items[last]['output']}{PHASE_LEFT}"}, *after]
+    return [*out, {**items[last], "output": f"{move}{PHASE_LEFT}{after_it}"}, *after]
+
+
+def _shortened(name: Any, arguments: Any, output: str) -> str:
+    return (
+        f"[an earlier result of {name}({arguments or ''}), {len(output)} "
+        "characters, not repeated here: read it again if you need it; what the call wrote stands]"
+    )
 
 
 def trimmed(items: list[Any]) -> list[Any]:
@@ -589,21 +632,88 @@ def trimmed(items: list[Any]) -> list[Any]:
             and len(output) > TRIM_ABOVE
             and name not in NEVER_TRIMMED
         ):
-            item = {
-                **item,
-                "output": f"[an earlier result of {name}({arguments or ''}), {len(output)} "
-                "characters, not repeated here: call the tool again if you need it]",
-            }
+            short = _shortened(name, arguments, output)
+            if (moved := _move_in(name, output)) is not None:  # the move itself stays
+                move, after = moved
+                short = f"{move}\n\n{_shortened(name, arguments, after)}" if after else move
+            item = {**item, "output": short}
         out.append(item)
     return out
 
 
+def fitted(items: list[Any]) -> list[Any]:
+    """``items`` within ``INPUT_MAX``: a conversation that outgrew the model failed at every later
+    turn. The oldest long results are cut first. The words of a person are never cut, nor the
+    newest result while nothing came after it: the model has not read it yet."""
+    sizes = [len(json.dumps(i, ensure_ascii=False, default=str)) for i in items]
+    over = sum(sizes) - INPUT_MAX
+    if over <= 0:
+        return items
+    over = (over + INPUT_STEP - 1) // INPUT_STEP * INPUT_STEP
+    out = list(items)
+    for n, item in enumerate(items[:-1]):
+        if not isinstance(item, Mapping) or item.get("type") != "function_call_output":
+            continue
+        text = item.get("output")
+        if not isinstance(text, str) or len(text) <= 2 * CUT_TO:
+            continue
+        out[n] = {
+            **item,
+            "output": f"{text[:CUT_TO]}\n[cut here: {len(text)} characters in all, too long to "
+            "send again. Read it again, a part of it if you can; what the call wrote stands]",
+        }
+        over -= sizes[n] - len(json.dumps(out[n], ensure_ascii=False, default=str))
+        if over <= 0:
+            break
+    return out
+
+
+def placed(items: list[Any], told: Iterable[Mapping[str, Any]]) -> list[Any]:
+    """``items`` with each message of the researcher where it reached the model (``told``: its
+    ``text``, the call whose result it came ``after``, None at the start of a run, and ``at``, its
+    place then), never between a call and its result."""
+    out = list(items)
+
+    def result(n: int) -> bool:
+        return isinstance(out[n], Mapping) and out[n].get("type") == "function_call_output"
+
+    for message in reversed(list(told)):
+        at = message["at"]
+        if message["after"] is not None:
+            at = next(
+                (n + 1 for n in reversed(range(len(out)))
+                 if result(n) and out[n].get("call_id") == message["after"]),
+                len(out),
+            )  # fmt: skip
+        while at < len(out) and result(at):
+            at += 1
+        out.insert(at, {"role": "user", "content": message["text"]})
+    return out
+
+
+def _limit_wait(error: openai.RateLimitError) -> float | None:
+    """The seconds until the provider's usage limit is lifted, as it says itself; None when it
+    does not."""
+    body = error.body if isinstance(error.body, Mapping) else {}
+    if isinstance(body.get("error"), Mapping):
+        body = body["error"]
+    for said, now in (
+        (error.response.headers.get("retry-after"), 0.0),
+        (body.get("resets_in_seconds"), 0.0),
+        (body.get("resets_at"), time.time()),
+    ):
+        with contextlib.suppress(TypeError, ValueError):
+            if 0 < (wait := float(said) - now) < float("inf"):
+                return wait
+    return None
+
+
 def _provider_down(exc: BaseException, model: Any, began: float) -> dict[str, Any] | None:
     """What a turn says when the model's provider did not answer after the client's own retries
-    (an HTTP error of 500 or above, no connection, or a stream it broke off with an error): the
-    HTTP code, the attempts and the time; None for any other error."""
+    (an HTTP error of 500 or above, a usage limit, no connection, or a stream it broke off with an
+    error): the HTTP code, the attempts and the time; None for any other error."""
     if isinstance(exc, openai.APIStatusError):
-        if exc.status_code < 500:
+        if exc.status_code < 500 and not isinstance(exc, openai.RateLimitError):
             return None
         code: int | None = exc.status_code
     elif type(exc) in (openai.APIError, openai.APIConnectionError, openai.APITimeoutError):
@@ -618,6 +728,7 @@ def _provider_down(exc: BaseException, model: Any, began: float) -> dict[str, An
         "attempts": None if not isinstance(retries, int) else retries + 1,
         "elapsed_ms": round((time.monotonic() - began) * 1000),
         "error": type(exc).__name__,
+        **({"wait_s": _limit_wait(exc)} if isinstance(exc, openai.RateLimitError) else {}),
     }
 
 
@@ -790,9 +901,11 @@ class _Turn:
     calls: list[dict[str, Any]] = field(default_factory=list)
     started_calls: int = 0
     inflight: set[asyncio.Task[Any]] = field(default_factory=set)
+    under: list[Runtime] = field(default_factory=list)  # what its calls run (cancelled_with_turn)
     result: RunResultStreaming | None = None
     carried: Usage | None = None  # the usage of the run before the one that settled the turn
     nudged: int = 0  # the nudges of the turn, its resumed runs included
+    waited_on: bool = True  # the researcher wrote or decided something in it, not the platform
     cancelled: bool = False
     error: BaseException | None = None
     outcome: Outcome | None = None
@@ -821,6 +934,9 @@ class _Turn:
     # how often each tool was refused for the same reason in the turn
     refusals: dict[tuple[str, str], int] = field(default_factory=dict)
     titles: list[str] = field(default_factory=list)
+    # the researcher's messages this run of the SDK was given (``placed``): its own input, which
+    # every call starts from, does not hold them
+    told: list[dict[str, Any]] = field(default_factory=list)
     ended_by: str | None = None  # the tool whose call that ran ends the turn (``ends_turn``)
     thoughts: list[Any] = field(default_factory=list)  # reasoning items of the call under way
     # the input of the model call under way (``_input``), and the hashes of the last one's items
@@ -1005,8 +1121,6 @@ class _Ledger(RunHooks[Any]):
                 "refs": [],
             }
         )
-        if status == "ran":
-            await self.runtime._progress(turn, name)
 
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:  # noqa: ANN001
         turn = self.runtime._turn
@@ -1053,6 +1167,14 @@ class _Ledger(RunHooks[Any]):
         await self.runtime._think(turn, turn.calls[-1]["reasoning_tokens"])
 
 
+def _logged(what: str, exc: Exception) -> str:
+    """The type of a failure. Its message may quote data: the model, the record and the log get the
+    type only, the log also where it was raised, so that it can be found."""
+    error, where = type(exc).__name__, traceback.extract_tb(exc.__traceback__)[-1]
+    logger.warning("%s: %s at %s:%s", what, error, where.filename, where.lineno)
+    return error
+
+
 class Runtime:
     def __init__(
         self,
@@ -1067,8 +1189,6 @@ class Runtime:
         skills: SkillSource | None = None,
         sandbox: Sandbox | None = None,
         name: str = "logos",
-        claim: Callable[[], Any] | None = None,
-        fast_approval_seconds: float = 3.0,
         delta_window: float = 0.05,
         clock: Callable[[], float] = time.time,
         price: Callable[[int, int], float | None] | None = None,
@@ -1080,18 +1200,20 @@ class Runtime:
         model_settings: ModelSettings | None = None,
         phase: Callable[[], Any] | None = None,
         sandboxes: LiveSandboxes | None = None,
-        plain: Callable[[Any], Any] | None = None,
+        reasons: Callable[[Any], Any] | None = None,
+        goes_on: Callable[[Mapping[str, Any] | None], Any] | None = None,
     ) -> None:
         self.record = record
-        # what a person is about to read, with the codes left in its sentences said in words (a
-        # value, or awaitable of one): every card and message passes it
-        self.plain = plain or (lambda shown: shown)
+        # when a turn cut off goes on by itself, given what the provider said, if it cut it (an
+        # ISO time, or awaitable of one, or None: it waits for the researcher)
+        self.goes_on = goes_on
+        # the ``context`` of a question as its card shows it: each reason with its record, and the
+        # numbers no record gives (a value, or awaitable of one)
+        self.reasons = reasons or (lambda context: context)
         self.disclosure = disclosure
         self.role = Role(role)
         self.model_name = _model_name(model)
         self.model = model
-        self.claim = claim or (lambda: "exploratory")
-        self.fast_approval_seconds = fast_approval_seconds
         self.delta_window = delta_window
         self.clock = clock
         self.price = price  # input and output tokens -> USD, for the cost of retries
@@ -1103,8 +1225,10 @@ class Runtime:
         # the SDK's Session of this conversation: the next turn gets what the model saw before
         # (every tool result in it passed ``Disclosure``)
         self.session = session
-        # the plan the agent showed (``set_plan``): each step with its state
+        # the plan the agent showed (``set_plan``): its steps
         self.plan: list[dict[str, Any]] = [dict(step) for step in plan or []]
+        self._closed = False  # its turn is over: no message reaches a model call any more
+        self._stopped_early = False  # cancelled before its turn began
         self._inbox: list[str] = []  # the researcher's messages sent while the turn runs
         # why a tool may not run now (a question it depends on was left for later), or None
         self.blocked = blocked
@@ -1116,7 +1240,7 @@ class Runtime:
         self._skills = list(skills.index()) if skills is not None else []
         self._source = skills
         self._phase_skills: dict[str, str] = {}  # a phase's key -> the whole text of its Skills
-        self._own = f"{instructions}\n\n{WRITING}"
+        self._own = f"{instructions}\n\n{ev.WHY_TEXT}\n\n{WRITING}"
         guidance = index_text(self._skills)
         self.instructions = "\n\n".join(p for p in (self._own, guidance) if p)
         # the phase the study is in (a ``PhaseNow``, or awaitable of one, or None): read before
@@ -1131,7 +1255,8 @@ class Runtime:
         self.blind = blind
         guarded = [self._guarded(spec) for spec in tools]
         if self.role not in (Role.CRITIC, Role.TUTOR):  # neither the critic nor a tutor plans
-            guarded += [self._plan_tool(), self._together_tool(guarded)]
+            plan = [] if self.role == Role.READER else [self._plan_tool()]
+            guarded += [*plan, self._together_tool(guarded)]
 
         async def instructions_now(_ctx: Any, _agent: Any) -> str:
             # read at each model call: a mode or a phase changed during the turn shows at the
@@ -1155,11 +1280,11 @@ class Runtime:
                 name=name, instructions=instructions_now, tools=guarded, model=model, **settings
             )
             self._sandbox_config = None
-            self._sandbox = None
-            self.sandboxes = sandboxes if sandboxes is not None else LIVE_SANDBOXES
         else:
             self.agent = SandboxAgent(
                 name=name,
+                # ours alone: left out, the SDK puts its prompt of a coding agent before them
+                base_instructions="",
                 instructions=instructions_now,
                 tools=guarded,
                 model=model,
@@ -1170,7 +1295,6 @@ class Runtime:
             self._sandbox_config = sandbox.run_config
         self._sandbox = sandbox
         self.sandboxes = sandboxes if sandboxes is not None else LIVE_SANDBOXES
-        self._hooks = _Ledger(self)
         self._traces = local_tracing()
         self._turn: _Turn | None = None
         self.outcome: Outcome | None = None
@@ -1184,15 +1308,20 @@ class Runtime:
         max_turns: int | None = None,
         turn_id: str | None = None,
         said: str | None = None,
+        waited_on: bool = False,
+        given: Sequence[str] = (),
     ) -> AsyncIterator[AgentEvent]:
         """Run one turn on the researcher's ``text`` and yield its events as they happen.
         ``max_turns``: the SDK's safety net (``SAFETY_NET_TURNS`` when None). ``said``: the
         researcher's own words in ``text``, recorded apart (None: the turn holds none of them,
-        as when the platform writes ``text``).
+        as when the platform writes ``text``). ``waited_on``: the researcher waits for its reply
+        all the same: it goes on with a turn of theirs that was cut off. ``given``: the ids of the
+        records ``text`` brings, kept with the start of the turn.
         A turn does not carry the ones before it: ``incomplete`` or ``interrupted``, the next turn
         is told by a summary of the Study Record (the caller builds it)."""
         turn = self._begin(turn_id or str(uuid.uuid4()))
         turn.shown |= _numbers(text)
+        turn.waited_on = waited_on or said is not None
 
         async def opening() -> None:
             await turn.channel.emit(
@@ -1201,6 +1330,7 @@ class Runtime:
                     "summary": "A new turn started.",
                     "text": text,
                     "said": said,
+                    **({"given": list(given)} if given else {}),
                     "input_sha256": digest(text),
                     "instructions_sha256": digest(self.instructions),
                     "tools": sorted(self.specs),
@@ -1225,12 +1355,40 @@ class Runtime:
         (``answers[call_id]``: ``{"response", "text"}``, see ``response_of``) approves it; it must
         be one the question takes. ``reasons[call_id]``: why a call was rejected, in the
         researcher's words, which the model reads."""
+        turn, run_state, opening, _ = await self._reopened(state, approve, reject, answers, reasons)
+        async for event in self._drive(turn, opening, run_state, max_turns):
+            yield event
+
+    async def decide(
+        self,
+        state: str,
+        *,
+        approve: Iterable[str] = (),
+        reject: Iterable[str] = (),
+        answers: Mapping[str, Any] | None = None,
+        reasons: Mapping[str, str] | None = None,
+    ) -> str:
+        """Record the researcher's decisions now, for a turn that goes on later: the state that
+        holds them (``decided``), to give ``resume_stream`` then."""
+        turn, run_state, opening, saved = await self._reopened(
+            state, approve, reject, answers, reasons
+        )
+        await opening()
+        self._turn = None
+        decided = {*saved.get("decided", ()), *approve, *reject, *(answers or {})}
+        kept = {"sdk": run_state.to_string(), "answers": turn.answers, "decided": sorted(decided)}
+        return json.dumps({**saved, **kept})
+
+    async def _reopened(self, state: str, approve, reject, answers, reasons):
+        """The waiting turn of ``state``, its run, what records the decisions, and what was
+        saved."""
         given, reasons = dict(answers or {}), dict(reasons or {})
         approve, reject = set(approve) | set(given), set(reject) - set(given)
         saved = json.loads(state)
         run_state = await RunState.from_string(self.agent, saved["sdk"])
-        items = run_state.get_interruptions()
-        wrong, answers = [], {}
+        items = [i for i in run_state.get_interruptions()
+                 if i.call_id not in saved.get("decided", ())]  # fmt: skip
+        wrong, answers = [], dict(saved.get("answers") or {})
         for i in items:
             if i.call_id not in given:
                 continue
@@ -1250,6 +1408,8 @@ class Runtime:
         turn.nudged = int(saved.get("nudged") or 0)
         turn.worked = float(saved.get("worked") or 0.0)
         turn.answers = answers
+        turn.told = list(saved.get("told") or [])
+        self._inbox[:0] = saved.get("inbox") or []
         now = self.clock()
 
         async def opening() -> None:
@@ -1266,8 +1426,7 @@ class Runtime:
                     continue
                 await self._decided(turn, item, decision, now, saved["asked"], answers, reasons)
 
-        async for event in self._drive(turn, opening, run_state, max_turns):
-            yield event
+        return turn, run_state, opening, saved
 
     async def run(
         self, text: str, *, max_turns: int | None = None, turn_id: str | None = None
@@ -1297,20 +1456,44 @@ class Runtime:
         assert self.outcome is not None
         return self.outcome
 
-    def send(self, text: str) -> None:
+    def send(self, text: str) -> bool:
         """A message of the researcher while the turn runs: it reaches the model right before its
-        next call (``call_model_input_filter``), with a ``user.message.delivered`` event."""
+        next call (``call_model_input_filter``), with a ``user.message.delivered`` event; one that
+        comes while the last answer is written makes the turn go on. False: the turn is over."""
+        if self._closed:
+            return False
         self._inbox.append(text)
+        return True
+
+    async def _taken(self, turn: _Turn) -> list[str]:
+        """The researcher's waiting messages, each with its ``user.message.delivered`` event."""
+        waiting = list(self._inbox)
+        self._inbox.clear()
+        for text in waiting:
+            turn.shown |= _numbers(text)
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.USER_MESSAGE_DELIVERED),
+                    "summary": ev.DELIVERED_TEXT,
+                    "text": text,
+                }
+            )
+        return waiting
 
     async def cancel(self) -> None:
         """Cancel the running turn: a tool already running finishes and its result is dropped,
-        then the turn ends ``cancelled``. Nothing runs on after it."""
+        then the turn ends ``cancelled``. Nothing runs on after it. A turn about to begin is
+        cancelled as it begins: no model is called."""
         turn = self._turn
+        if turn is None:
+            self._stopped_early = not self._closed
         if turn is None or turn.cancelled:
             return
         turn.cancelled = True
+        await asyncio.gather(*(runtime.cancel() for runtime in turn.under))
         while turn.inflight:
             await asyncio.gather(*list(turn.inflight), return_exceptions=True)
+            await asyncio.sleep(0)  # a gather of ended calls never yields: let them leave
         if turn.result is not None:
             turn.result.cancel(mode="immediate")
 
@@ -1323,8 +1506,10 @@ class Runtime:
         if self._turn is not None:
             raise RuntimeError("a turn is already running on this runtime")
         self.outcome = None
+        self._closed = False
         self._ran.clear()  # the researcher may have changed the study between two turns
         turn = _Turn(id=turn_id, channel=None)  # type: ignore[arg-type]
+        turn.cancelled, self._stopped_early = self._stopped_early, False
         turn.channel = _Channel(self.record, self.delta_window, lambda t: self._base(turn, t))
         self._turn = turn
         return turn
@@ -1417,22 +1602,26 @@ class Runtime:
                 )
                 first = True
                 while turn.error is None:
-                    if not first:
+                    if not first and self._inbox and self._answered(turn):
+                        # it came while the last answer was written
+                        start = "\n\n".join(await self._taken(turn))
+                        turn.ended_by = None
+                        self._goes_again(turn)
+                    elif not first:
                         # the answer left a decision without its request, or stopped before the
                         # handoff: the model is told so, in this turn and with what
                         # it already knows, at most ``SETTLE_NUDGES`` times in the whole turn
-                        if turn.nudged >= SETTLE_NUDGES:
-                            break
                         nudge = None
-                        if self._answered(turn):
+                        if turn.nudged < SETTLE_NUDGES and self._answered(turn):
                             nudge = self._unsaid(turn)
                             if nudge is None and self.settle is not None:
                                 nudge = await _settled(self.settle())
                         if not nudge:
+                            if self._inbox and self._answered(turn):
+                                continue
                             break
                         turn.nudged += 1
-                        turn.carried = turn.carried or Usage()
-                        turn.carried.add(turn.result.context_wrapper.usage)
+                        self._goes_again(turn)
                         start = nudge
                     first = False
                     turn.result = Runner.run_streamed(
@@ -1465,6 +1654,7 @@ class Runtime:
         except Exception as exc:  # the record itself failed: nothing more can be written
             turn.error = turn.error or exc
         finally:
+            self._closed = True
             if keep_sandbox:
                 self.sandboxes.wait(turn.id)
             else:
@@ -1477,44 +1667,43 @@ class Runtime:
     async def _deliver(self, data: CallModelData[Any]) -> ModelInputData:
         """Before each model call: the researcher's messages sent while the turn ran join the
         input, each with its ``user.message.delivered`` event; tool results older than the last
-        ``KEPT_RESULTS`` are sent as a line that says how to read them again (``trimmed``), and
-        the work of the phases left is not sent again (``folded``)."""
-        turn, waiting = self._turn, list(self._inbox)
-        if not waiting or turn is None:
-            model = data.model_data
+        ``KEPT_RESULTS`` are sent as a line that says how to read them again (``trimmed``), the
+        work of the phases left is not sent again (``folded``), and the whole stays within what
+        a model takes (``fitted``)."""
+        turn, model = self._turn, data.model_data
+        if turn is None:
             return ModelInputData(
                 input=trimmed(folded(model.input)), instructions=model.instructions
             )
-        self._inbox.clear()
-        added: list[Any] = []
-        for text in waiting:
-            turn.shown |= _numbers(text)
-            added.append({"role": "user", "content": text})
-            await turn.channel.emit(
-                {
-                    **self._base(turn, ev.USER_MESSAGE_DELIVERED),
-                    "summary": ev.DELIVERED_TEXT,
-                    "text": text,
-                }
-            )
-        model = data.model_data
+        if self._inbox:
+            last = model.input[-1] if model.input else None
+            # every call made so far has its result here: the model is called after them all
+            after = last.get("call_id") if isinstance(last, Mapping) else None
+            place = {"after": after, "at": len(model.input)}
+            texts = await self._taken(turn)
+            turn.told += [{**place, "text": text} for text in texts]
+            await self._remember(texts)
+        items = placed(model.input, turn.told)
         return ModelInputData(
-            input=trimmed(folded([*model.input, *added])), instructions=model.instructions
+            input=fitted(trimmed(folded(items))), instructions=model.instructions
         )
 
-    async def _progress(self, turn: _Turn, name: str) -> None:
-        """A tool ran: the first step of the plan still to do that names it is done."""
-        for step in self.plan:
-            if step.get("state") != "done" and step.get("tool") == name:
-                step["state"] = "done"
-                await turn.channel.emit(self._plan_event(turn))
-                return
+    async def _remember(self, texts: Sequence[str]) -> None:
+        """The researcher's messages into the conversation the next turns read."""
+        if self.session is not None and texts:
+            await self.session.add_items([{"role": "user", "content": t} for t in texts])
+
+    @staticmethod
+    def _goes_again(turn: _Turn) -> None:
+        """The turn goes on in another run of the SDK, which reads the conversation anew."""
+        turn.carried = turn.carried or Usage()
+        turn.carried.add(turn.result.context_wrapper.usage)
+        turn.told = []
 
     def _plan_event(self, turn: _Turn) -> AgentEvent:
-        done = sum(1 for s in self.plan if s.get("state") == "done")
         return {
             **self._base(turn, ev.PLAN_UPDATED),
-            "summary": ev.plan_text(done, len(self.plan)),
+            "summary": f"Plan: {len(self.plan)} steps.",
             "steps": [dict(s) for s in self.plan],
         }
 
@@ -1587,7 +1776,6 @@ class Runtime:
                     "why": str(s.get("why") or ""),
                     "needs_decision": bool(s.get("needs_decision")),
                     "tool": str(s.get("tool") or ""),
-                    "state": "pending",
                 }
                 for s in steps
             ]
@@ -1635,7 +1823,8 @@ class Runtime:
             given = _parsed(arguments)
             if isinstance(given, Mapping):
                 arguments = json.dumps({**given, ev.WHY: item.get("why")}, ensure_ascii=False)
-            if spec.ends_turn or spec.asks is not None or await self._over():
+            waits_over = self.role not in UNATTENDED and await self._over()
+            if spec.ends_turn or spec.asks is not None or waits_over:
                 return ALONE.format(tool=name)
             if isinstance(given, Mapping) and await waits[name](ctx, dict(given), call_id):
                 return ALONE.format(tool=name)
@@ -1646,7 +1835,7 @@ class Runtime:
             turn.inflight.add(task)
             task.add_done_callback(turn.inflight.discard)
             text = await asyncio.shield(task)
-            if self.phase is not None:  # a move opens the next phase's tools to the calls after it
+            if self.phase is not None:  # the calls after a move are recorded in the next phase
                 self.phase_now = await _settled(self.phase())
             return text
 
@@ -1683,15 +1872,11 @@ class Runtime:
             turn.thoughts.append(getattr(item.item, "raw_item", None))
         elif item.type == "run_item_stream_event" and item.name == "message_output_created":
             turn.saw()
-            claim = str(await _settled(self.claim()))
-            level = ev.CLAIM_NAMES.get(claim, claim)
             await turn.channel.emit(
                 {
                     **self._base(turn, ev.MESSAGE_DONE),
-                    "summary": f"The agent answered (claim: {level}).",
-                    "text": (text := await self._said(ItemHelpers.text_message_output(item.item))),
-                    "claim": claim,
-                    "terms": terms_in(text),
+                    "summary": "The agent answered.",
+                    "text": ItemHelpers.text_message_output(item.item),
                 }
             )
 
@@ -1763,6 +1948,10 @@ class Runtime:
             )
             for item in interruptions
         ]
+        if not pending:  # nothing calls the model again: what still waits is for the next turn
+            self._closed = True
+            await self._remember(self._inbox)
+            self._inbox.clear()
         await self._think(turn, None)  # a call that never ended: its tokens are unknown
         for p in pending:
             turn.saw()
@@ -1790,10 +1979,14 @@ class Runtime:
         if status == "interrupted":
             finished["reason"] = PROVIDER_UNAVAILABLE
             finished["provider"] = turn.provider
-            finished["summary"] = ev.provider_text(turn.provider or {})
+        if status in ("interrupted", "incomplete") and self.goes_on is not None:
+            finished["resume_at"] = await _settled(self.goes_on(turn.provider))
+        if status == "interrupted":
+            finished["summary"] = ev.provider_text(turn.provider, finished.get("resume_at"))
         await turn.channel.emit(finished)
         state = None
         if pending:
+            self._closed = True  # a message that came by now is in the saved state
             state = json.dumps(
                 {
                     "sdk": result.to_state().to_string(),
@@ -1803,6 +1996,8 @@ class Runtime:
                     # the runs a nudge started before this one: the SDK's state holds only its own
                     "carried": _counted(turn.carried),
                     "nudged": turn.nudged,
+                    "told": turn.told,
+                    "inbox": self._inbox,
                     "worked": turn.worked + time.monotonic() - turn.began,
                 }
             )
@@ -1812,12 +2007,16 @@ class Runtime:
             pending=pending,
             state=state,
             status=status,
+            reason=finished.get("error") or (
+                f"model provider: {(turn.provider or {}).get('status_code') or 'no connection'}"
+                if status == "interrupted" else None
+            ),
         )
 
     def _unsaid(self, turn: _Turn) -> str | None:
-        """What to tell the assistant whose run ended with an empty reply."""
+        """What to tell the assistant whose run ended with an empty reply to the researcher."""
         said = str(turn.result.final_output or "").strip()
-        return UNSAID if self.role == Role.ASSISTANT and not said else None
+        return UNSAID if self.role == Role.ASSISTANT and turn.waited_on and not said else None
 
     @staticmethod
     def _answered(turn: _Turn) -> bool:
@@ -1868,7 +2067,7 @@ class Runtime:
             "call_id": pending.call_id,
             "tool": pending.tool,
             "title": title,
-            "why": await self._said(pending.why),
+            "why": pending.why,
             "reason": pending.reason,
             "arguments": pending.arguments,
             "labels": spec.labels.as_dict() if spec else None,
@@ -1876,41 +2075,41 @@ class Runtime:
         if spec is not None and spec.asks is not None:
             arguments = pending.arguments if isinstance(pending.arguments, dict) else {}
             options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
-            said = await self._said({
-                **{k: arguments.get(k) for k in ("question", "context", "explanation")},
-                "consequences": [o.get("consequence") for o in options],
-            })  # fmt: skip
-            question = str(said["question"] or "")
+            if spec.preview is not None:  # what the arguments alone do not say to a person
+                event["preview"] = await self._preview(spec, pending.arguments)
+                title = ((event["preview"] or {}).get("card") or {}).get("title") or title
+            question = str(arguments.get("question") or title)
             event["summary"] = f"The agent asks you: {question}"
             event["question"] = question
             event["kind"] = arguments.get("kind")
-            event["context"] = said["context"]
-            # a label stays as it was written: the answer names it
-            event["options"] = [
-                {**o, "consequence": c}
-                for o, c in zip(options, said["consequences"], strict=True)
-            ]
-            event["explanation"] = said["explanation"]
+            event["context"] = await self._reasons(arguments.get("context"))
+            event["options"] = options
             event["responses"] = list(RESPONSES)
-            event["terms"] = terms_in(arguments)
             return event
         if pending.reason == "budget":
-            event["summary"] = f"Paused: the budget of this turn is spent; waiting to run {title}."
+            event["summary"] = (
+                f"The budget of this turn is spent. If you agree, more is spent, on: {title}. "
+                "If you do not, this step is left out and what was done is kept."
+            )
             event["done"] = self._done(turn)
             event["next"] = title
             return event
         if spec is not None and spec.preview is not None:
-            event["preview"] = await self._said(await self._preview(spec, pending.arguments))
-        event["terms"] = terms_in(title, pending.why, pending.arguments, event.get("preview"))
+            event["preview"] = await self._preview(spec, pending.arguments)
+            # a preview may say in its own words what this one call asks (``card.title``)
+            card = event["preview"].get("card") if isinstance(event["preview"], dict) else None
+            if isinstance(card, dict) and card.get("title"):
+                event["title"] = title = str(card["title"])
+                event["summary"] = f"Needs your approval: {title}."
         return event
 
-    async def _said(self, shown: Any) -> Any:
-        """``shown`` through the door (``plain``). A door that fails never holds a card back."""
+    async def _reasons(self, context: Any) -> Any:
+        """``context`` through ``reasons``, which never holds a card back when it fails."""
         try:
-            return await _settled(self.plain(shown))
-        except Exception:
-            logger.exception("the words of a card could not be made plain")
-            return shown
+            return await _settled(self.reasons(context))
+        except Exception as exc:
+            _logged("the reasons of a card could not be read against the record", exc)
+            return context
 
     async def _preview(self, spec: ToolSpec, arguments: Any) -> Any:
         """The expected impact, through ``Disclosure`` like any result the researcher's agent
@@ -1925,7 +2124,8 @@ class Runtime:
                 allowed |= frozenset(raw.words)
                 raw = raw.data
             return self.disclosure.check(raw, allowed=allowed)
-        except Exception:
+        except Exception as exc:
+            _logged(f"the card of {spec.name} could not be shown", exc)
             return None
 
     async def _preview_refusal(self, spec: ToolSpec, arguments: Mapping[str, Any]) -> str | None:
@@ -1973,16 +2173,6 @@ class Runtime:
             event["answer"] = given.get("text")
             event["summary"] = ev.response_text(given["response"], given.get("text"))
         await turn.channel.emit(event)
-        if decision == "approved" and elapsed is not None and elapsed < self.fast_approval_seconds:
-            await turn.channel.emit(
-                {
-                    **self._base(turn, ev.FAST_APPROVAL),
-                    "summary": ev.fast_approval_text(elapsed),
-                    "call_id": item.call_id,
-                    "elapsed_ms": round(elapsed * 1000),
-                    "threshold_ms": round(self.fast_approval_seconds * 1000),
-                }
-            )
 
     # --- the tools ---------------------------------------------------------------------
 
@@ -2010,34 +2200,12 @@ class Runtime:
                 return None
         return list(ids)
 
-    def blind_guardrail(self) -> ToolOutputGuardrail[Any]:
-        """The second wall of the blind analysis: a result that holds the assistant's work never
-        reaches the critic, even from a tool chosen by mistake; the record says it was refused."""
-
-        async def check(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
-            if not assistant_work(data.output):
-                return ToolGuardrailFunctionOutput.allow()
-            turn = self._turn
-            if turn is not None:
-                await turn.channel.emit(
-                    {
-                        **self._base(turn, ev.WITHHELD),
-                        "tool": data.context.tool_name,
-                        "call_id": data.context.tool_call_id,
-                        "summary": ev.WITHHELD_TEXT,
-                        "reason": "blind",
-                    }
-                )
-            return ToolGuardrailFunctionOutput.reject_content(BLIND_REFUSED)
-
-        return ToolOutputGuardrail(guardrail_function=check, name="blind_analysis")
-
     async def _over(self) -> bool:
         return self.budget is not None and bool(await _settled(self.budget()))
 
     async def _spent(self, call_id: str) -> bool:
         """Whether the turn's budget is spent: the call waits (``paused``, reason ``budget``)."""
-        if self.budget is None or self._turn is None:
+        if self.budget is None or self._turn is None or self.role in UNATTENDED:
             return False
         over = await _settled(self.budget())
         if over:
@@ -2055,8 +2223,11 @@ class Runtime:
         async def ask_researcher(
             _ctx: RunContextWrapper[Any], params: dict[str, Any], call_id: str
         ) -> bool:
-            if spec.refuses is not None and await _settled(spec.refuses(params or {})) is not None:
-                return False  # it would be refused: it runs at once and changes nothing
+            if spec.refuses is not None and self._turn is not None:
+                reason = await _settled(spec.refuses(params or {}))
+                if reason is not None:  # it ends here: run later, the reason may hold no more
+                    self._turn.unpreviewable[call_id] = reason
+                    return False
             if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
                 fit = await _settled(spec.asks(params or {})) is None
                 return fit and (
@@ -2064,8 +2235,6 @@ class Runtime:
                 )
             if spec.waits is not None and not await _settled(spec.waits(params or {})):
                 return False  # a decision this call does not need approved: made, and told
-            if await self._spent(call_id):
-                return True
             evidence = None
             if labels.changes_data == Change.VALUE:
                 evidence = await self._evidenced(spec, params or {})
@@ -2077,7 +2246,9 @@ class Runtime:
                 if reason is not None:  # a card with nothing to show is never put to anyone
                     self._turn.unpreviewable[call_id] = reason
                     return False
-            return asks
+            # a decision is asked with its own card, whatever is left to spend: a yes to go on
+            # spending is never a yes to a change nobody was shown
+            return asks or await self._spent(call_id)
 
         async def invoke(ctx: ToolContext[Any], arguments: str) -> str:
             turn = self._turn
@@ -2100,7 +2271,6 @@ class Runtime:
             on_invoke_tool=invoke,
             strict_json_schema=True,
             needs_approval=ask_researcher,
-            tool_output_guardrails=[self.blind_guardrail()] if self.blind else None,
         )
 
     async def _call(
@@ -2152,7 +2322,7 @@ class Runtime:
                     text += REFUSED_AGAIN.format(n=seen, tool=spec.name)
             if self.blind and status != "refused" and assistant_work(text):
                 # the blind analysis never sees the assistant's work: the record keeps what the
-                # model is sent instead (the guardrail after it would replace it too late)
+                # model is sent instead
                 await turn.channel.emit(
                     {
                         **base(ev.WITHHELD),
@@ -2189,7 +2359,9 @@ class Runtime:
 
         if turn.cancelled:  # called after the cancel: it never runs, and the record counts it
             return await finish("refused", CANCELLED)
-        if who is not None and await self._over():  # the critic cannot wait on an approval
+        # the critic and a reader cannot wait on an approval
+        if (who is not None or self.role in UNATTENDED) and await self._over():
+            turn.incomplete |= who is None  # a review the budget cut short is not a whole one
             return await finish("refused", BUDGET_SPENT)
         waiting_on = None if self.blocked is None else await _settled(self.blocked(spec.name))
         if waiting_on:
@@ -2197,10 +2369,6 @@ class Runtime:
         if call_id in turn.unpreviewable:
             reason = turn.unpreviewable.pop(call_id)
             return await finish("refused", f"refused: {reason}", extra={"reason": "preview"})
-        if self.phase_now is not None and spec.name in self.phase_now.refused:
-            return await finish(
-                "refused", self.phase_now.refused[spec.name], extra={"reason": "other_phase"}
-            )
         try:
             parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
             args, kwargs = schema.to_call_args(parsed)
@@ -2225,6 +2393,7 @@ class Runtime:
         this_call = self._calls
         token = _ANSWER.set(turn.answers.get(call_id))
         caller = _CALLER.set((who or (str(self.role), ""))[0])
+        above = _TURN.set(turn)
         try:
             if inspect.iscoroutinefunction(spec.fn):
                 raw = await spec.fn(*args, **kwargs)
@@ -2233,15 +2402,10 @@ class Runtime:
         except Refused as refused:
             return await finish("refused", f"refused: {refused.reason}")
         except Exception as exc:
-            # the message of an exception may quote data: the model, the record and the log get
-            # its type, the log also where it was raised, so a failing tool can be found
-            error = type(exc).__name__
-            where = traceback.extract_tb(exc.__traceback__)[-1]
-            logger.warning(
-                "tool %s failed: %s at %s:%s", spec.name, error, where.filename, where.lineno
-            )
+            error = _logged(f"tool {spec.name} failed", exc)
             return await finish("failed", f"the tool failed ({error})", extra={"error": error})
         finally:
+            _TURN.reset(above)
             _CALLER.reset(caller)
             _ANSWER.reset(token)
         refs: Sequence[Mapping[str, Any]] = ()
@@ -2279,7 +2443,6 @@ class Runtime:
         if again is not None and not labels.reads_outcome and self._calls == this_call:
             self._ran = {again: text}
         turn.titles.append(title)
-        await self._progress(turn, spec.name)
         return await finish(
             "ran",
             text,

@@ -1,3 +1,4 @@
+import asyncio
 import atexit
 import copy
 import shutil
@@ -31,6 +32,7 @@ from tests.fakes import (
     FakeGoogleDriveOAuth,
     FakeGoogleOAuth,
 )
+from tests.helpers.one_connection import take_turns
 
 ORIGIN = "http://localhost:3000"
 APP_URL = "http://localhost:3000"
@@ -92,6 +94,8 @@ class Harness:
         self.settings = settings
         self.emails = FakeEmailSender()
         app.state.email_sender = self.emails
+        # a scripted model holds the turns a test wrote; the tests of ``walk`` turn it on
+        app.state.walks_carry_on = False
         self.google = FakeGoogleOAuth()
         # Only where the settings turn the feature on; elsewhere it stays off.
         if app.state.google_oauth is not None:
@@ -149,6 +153,26 @@ class Harness:
         return AsyncClient(transport=self.transport, base_url=ORIGIN)
 
 
+async def _nothing_beside(seconds: float) -> None:
+    """Until what the platform, or a double of it in the tests, runs beside the test has ended,
+    and what that began. What still goes on then (a turn that is tried again, one a test holds
+    back) is stopped, and has ended too when this returns."""
+    code = tuple(str(Path(f).resolve().parent) for f in (create_app.__code__.co_filename,
+                                                         Path(__file__).parent))  # fmt: skip
+    now = asyncio.get_running_loop().time
+    until = now() + seconds
+    while (left := until + seconds - now()) > 0 and (going := [
+        t for t in asyncio.all_tasks() - {asyncio.current_task()}
+        if getattr(t.get_coro(), "cr_code", None)
+        and t.get_coro().cr_code.co_filename.startswith(code)
+    ]):  # fmt: skip
+        if now() >= until:
+            for task in going:
+                task.cancel()
+        await asyncio.wait(going, timeout=min(left, max(until - now(), 0.1)),
+                           return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
+
+
 @asynccontextmanager
 async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
     # Behaviour settings live in the database; the rest are environment settings.
@@ -191,6 +215,14 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         # Run events wake their streams with Postgres NOTIFY; SQLite has nothing to wake.
         connection.create_function("pg_notify", 2, lambda _channel, _payload: None)
 
+    @event.listens_for(engine.sync_engine, "handle_error")
+    def keep_the_database(context) -> None:
+        # a task cancelled during a statement would drop the one connection, and with it the
+        # database in memory
+        if isinstance(context.original_exception, asyncio.CancelledError):
+            context.is_disconnect = False
+
+    take_turns(engine)
     async with engine.connect() as connection:
         database = (await connection.get_raw_connection()).driver_connection._conn
     if _SCHEMA:
@@ -221,6 +253,7 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         await workspace_results.drain()
         await app.state.notification_hub.close()
         await app.state.invite_candidates_hub.close()
+        await _nothing_beside(1.5)  # it would write to a database that is closed
         await engine.dispose()
     # Tests share route handlers across apps (tests/conftest.py), and those see no overrides.
     assert not app.dependency_overrides, "set fakes on app.state; dependency_overrides is ignored"

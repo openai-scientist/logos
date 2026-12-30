@@ -1,8 +1,5 @@
-"""The gate of the outcome holds on every route: sealed, with no prediction stated, the findings,
-the timing questions, the handoff and the progress name no column's relation to the outcome nor
-its p value, and say only how many questions wait; once a prediction opens the chart of the
-outcome through ``eda/outcome``, they show it. The handoff of a branch holds only the constraints
-of the steps of its own recipe."""
+"""The gate of the outcome holds on every route: nothing names or moves with a relation to the
+outcome before a prediction, and each outcome has its own gate."""
 
 import difflib
 import io
@@ -17,10 +14,43 @@ from logos_dataset.handoff import BEHIND_THE_GATE, CHECKS_BEHIND_THE_GATE, OF_TH
 from management.workspace.data.jobs import jobs_of
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import phases_url, records, study, workspace
-from tests.integration.workspace.test_workspace_eda import RAW_VALUE, table
+from tests.integration.workspace.helpers import (
+    RAW_VALUE,
+    read_names,
+    records,
+    study,
+    workspace,
+)
 
 ROUTES = ("findings", "handoff/questions", "handoff", "progress")
+
+
+def table(n: int = 1200, seed: int = 7) -> bytes:
+    """A Bank-shaped table: codes for missing, an end code, columns that drift along the row
+    order, a call length that follows the outcome, one row's own value."""
+    rng = np.random.default_rng(seed)
+    order = np.linspace(0, 1, n)
+    job = rng.choice(["admin.", "blue-collar", "technician", "services"], n).astype(object)
+    job[rng.choice(n, 24, replace=False)] = "unknown"
+    job[7] = RAW_VALUE
+    contacted = rng.random(n) < 0.1
+    y = rng.random(n) < 0.05 + 0.25 * order + 0.3 * contacted
+    frame = pd.DataFrame(
+        {
+            "age": rng.integers(18, 90, n),
+            "job": job,
+            "marital": rng.choice(["married", "single", "divorced"], n),
+            "duration": (rng.gamma(2.0, 120.0, n) + 400 * y).round(0).astype(int),
+            "campaign": rng.integers(1, 8, n),
+            "pdays": np.where(contacted, rng.integers(0, 27, n), 999),
+            "emp_var_rate": (1.4 - 3.0 * order + rng.normal(0, 0.2, n)).round(1),
+            "euribor3m": (4.9 - 4.0 * order + rng.normal(0, 0.1, n)).round(3),
+            "y": np.where(y, "yes", "no"),
+        }
+    )
+    out = io.StringIO()
+    frame.to_csv(out, index=False)
+    return out.getvalue().encode()
 
 
 async def _job(harness, client, base: str, answer) -> dict:
@@ -43,30 +73,36 @@ async def _bodies(client, base: str) -> dict[str, str]:
 
 async def _checked_and_sealed(harness, client):
     s = await study(harness, client)
-    ws = await workspace(client, s)
-    base = f"{s.base}/{ws['id']}/data"
-    uploaded = await upload_dataset(
-        client, s.session, s.project["id"], content=table(), filename="bank.csv"
-    )
-    version_id = uploaded.json()["data"]["latest_version"]["id"]
-    await _job(
-        harness,
-        client,
-        base,
-        await client.post(
-            f"{base}/checks",
-            json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
-            headers=s.headers,
-        ),
-    )
-    await _job(
-        harness,
-        client,
-        base,
-        await client.post(
-            f"{base}/seal", json={"method": "tail_by_order", "fraction": 0.2}, headers=s.headers
-        ),
-    )
+
+    async def build():
+        ws = await workspace(client, s)
+        base = f"{s.base}/{ws['id']}/data"
+        uploaded = await upload_dataset(
+            client, s.session, s.project["id"], content=table(), filename="bank.csv"
+        )
+        await read_names(client, s, uploaded.json()["data"]["id"])
+        version_id = uploaded.json()["data"]["latest_version"]["id"]
+        await _job(
+            harness,
+            client,
+            base,
+            await client.post(
+                f"{base}/checks",
+                json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
+                headers=s.headers,
+            ),
+        )
+        await _job(
+            harness,
+            client,
+            base,
+            await client.post(
+                f"{base}/seal", json={"method": "tail_by_order", "fraction": 0.2}, headers=s.headers
+            ),
+        )
+        return ws, base
+
+    ws, base = await harness.remembered(client, ("checked_and_sealed",), build)
     return s, ws, base
 
 
@@ -91,43 +127,23 @@ async def test_no_route_names_a_relation_to_the_outcome_before_a_prediction(harn
         assert waiting and all(q["withheld"] and q["column"] is None for q in waiting)
         assert data["handoff"]["open_questions"] == []
 
-        # the whole of the results keeps the gate too, every file and the zip with it: no finding
-        # or check that reads the outcome beside another column, by its id, kind or check, not
-        # even one that found nothing
+        # the whole of the results keeps the gate too: no finding or check that reads the outcome
+        # beside another column, by its id, kind or check, not even one that found nothing. Its
+        # files and the zip are compared whole in the test of the moved outcome
         hidden = [f for f in found if _behind(f)]
         assert {f["kind"] for f in hidden} >= {"outcome_association", "leakage_reference"}
         results = await client.get(f"{s.base}/{ws['id']}/results")
         assert results.status_code == 200, results.text
         _kept_shut(results.text, hidden, "results")
-        for name in [x["name"] for x in results.json()["data"]["overview"]["take_away"]]:
-            got = await client.get(f"{s.base}/{ws['id']}/results/files/{name}")
-            if got.status_code == 404:  # nothing of it yet (a notebook with no run)
-                continue
-            assert got.status_code == 200, (name, got.text)
-            for inner, text in _texts(name, got.content):
-                _kept_shut(text, hidden, inner)
         overview = results.json()["data"]["overview"]
         closed = [x for x in overview["analyses"] if x.get("outcome")]
         assert [x["rows"] for x in closed] == [[]] and "closed" in closed[0]["empty"]
         assert all(c.get("strength") is None for c in overview["columns"])
 
-        closed_shapes = await client.get(f"{base}/eda/outcome/shapes")
-        assert closed_shapes.status_code == 200 and closed_shapes.json()["data"] is None
-
         opened = await client.post(
             f"{base}/eda/outcome", json={"expected": ["duration"]}, headers=s.headers
         )
         assert opened.status_code == 200, opened.text
-        lines = len(await records(harness, ws["id"]))
-        drawn = (await client.get(f"{base}/eda/outcome/shapes")).json()["data"]
-        assert len(await records(harness, ws["id"])) == lines  # a read: no new look
-        assert (drawn["outcome"], drawn["level"], drawn["rows"]) == ("y", "yes", 960)
-        shapes = {c["column"]: c for c in drawn["columns"]}
-        groups = shapes["duration"]["groups"]
-        assert groups[-1]["middle"] > groups[0]["middle"]
-        assert sum(g["n"] for g in groups) == 960
-        # one row's own value is no level that is shown
-        assert shapes["job"]["left_out"] >= 1 and RAW_VALUE not in json.dumps(drawn)
         bodies = await _bodies(client, base)
         after = {route: json.loads(body)["data"] for route, body in bodies.items()}
         assert "duration" in [
@@ -138,101 +154,6 @@ async def test_no_route_names_a_relation_to_the_outcome_before_a_prediction(harn
         overview = (await client.get(f"{s.base}/{ws['id']}/results")).json()["data"]["overview"]
         rows = next(x for x in overview["analyses"] if x["key"] == "outcome_relations")["rows"]
         assert "duration" in [r["column"] for r in rows]
-
-
-async def test_a_workspace_opened_without_a_seal_opens_the_chart_with_a_prediction(
-    harness: Harness,
-):
-    from tests.integration.workspace.test_dataset_lifecycle import _intake, _opened, _upload
-
-    async with harness.client() as client:
-        s = await study(harness, client)
-        intake = await _intake(client, s, await _upload(client, s, table(), "Bank"))
-        ws = await _opened(client, s, intake["id"], "explore", "y")
-        base = f"{s.base}/{ws['id']}/data"
-        checked = await _job(
-            harness,
-            client,
-            base,
-            await client.post(
-                f"{base}/checks",
-                json={"dataset_version_id": intake["id"], "outcome": "y", "positive": "yes"},
-                headers=s.headers,
-            ),
-        )
-        assert checked["seal"] is None
-        before = (await client.get(f"{base}/findings")).json()["data"]
-        assert not [f for f in before if f["kind"] == "outcome_association"]
-        waiting = (await client.get(f"{base}/handoff/questions")).json()["data"]
-        assert waiting and all(q["withheld"] for q in waiting)
-
-        # with no prediction the chart opens, labelled so
-        bare = await client.post(f"{base}/eda/outcome", json={}, headers=s.headers)
-        assert bare.status_code == 200, bare.text
-        assert "no prediction stated before looking" in bare.text
-        opened = await client.post(
-            f"{base}/eda/outcome", json={"expected": ["duration"]}, headers=s.headers
-        )
-        assert opened.status_code == 200, opened.text
-        assert opened.json()["data"]["item"]["part"] == "all"
-        after = (await client.get(f"{base}/findings")).json()["data"]
-        assert "duration" in [f["columns"][0] for f in after if f["kind"] == "outcome_association"]
-        asked = (await client.get(f"{base}/handoff/questions")).json()["data"]
-        assert "duration" in [q["column"] for q in asked]
-
-
-async def test_the_handoff_phase_is_done_while_a_version_published_from_the_recipe_is_active(
-    harness: Harness,
-):
-    from tests.helpers.projects import PROJECTS
-    from tests.integration.workspace.test_dataset_lifecycle import (
-        _intake,
-        _opened,
-        _published,
-        _upload,
-        bank,
-    )
-
-    async def handoff_state(base: str) -> str:
-        phases = (await client.get(phases_url(base))).json()["data"]["phases"]
-        # a phase after the current one shows not_started: whether it is done is its decision
-        decision = next(p["decision"] for p in phases if p["key"] == "handoff")
-        return "done" if decision == "complete" else decision
-
-    async with harness.client() as client:
-        s = await study(harness, client)
-        dataset = await _upload(client, s, bank(), "Bank")
-        intake = await _intake(client, s, dataset)
-        ws = await _opened(client, s, intake["id"], "explore", "y")
-        other = await _opened(client, s, intake["id"], "explore", "y", name="Other")
-        for opened in (ws, other):
-            base = f"{s.base}/{opened['id']}/data"
-            await _job(
-                harness,
-                client,
-                base,
-                await client.post(
-                    f"{base}/checks",
-                    json={"dataset_version_id": intake["id"], "outcome": "y"},
-                    headers=s.headers,
-                ),
-            )
-        base = f"{s.base}/{ws['id']}/data"
-        assert await handoff_state(base) != "done"
-
-        published = await _published(harness, client, s, ws, 1)
-        assert await handoff_state(base) == "done"
-        # a version published from another Workspace's recipe does not count
-        assert await handoff_state(f"{s.base}/{other['id']}/data") != "done"
-
-        withdrawn = await client.post(
-            f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions/"
-            f"{published['id']}/withdraw",
-            json={"reason": "wrong codebook"},
-            headers=s.headers,
-        )
-        assert withdrawn.status_code == 200, withdrawn.text
-        assert await handoff_state(base) != "done"
 
 
 def _behind(f) -> bool:

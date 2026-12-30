@@ -66,19 +66,7 @@ async def test_overlapping_runs_finish_independently(harness: Harness, kind: str
             f"{url}/{second['id']}/finish", json={"status": "stopped", "reason": "done"},
             headers=s.headers,
         )
-        assert stopped.status_code == 409 and "RUN_BUSY" in stopped.text
-        async with harness.factory() as db:
-            from sqlalchemy import select
-
-            session = await db.scalar(
-                select(AgentSession).where(AgentSession.run_id == second["id"])
-            )
-            session.status = "idle"
-            await db.commit()
-        stopped = await client.post(
-            f"{url}/{second['id']}/finish", json={"status": "stopped", "reason": "done"},
-            headers=s.headers,
-        )
+        # a session a failure left marked as running works in no turn: it holds nobody back
         assert stopped.status_code == 200, stopped.text
         detail = await client.get(f"{url}/{first['id']}")
         assert [row["payload"]["summary"] for row in detail.json()["data"]["records"]

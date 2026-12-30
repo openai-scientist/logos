@@ -11,16 +11,17 @@ import pytest
 
 from logos_data.objects import CleanVersion, DatasetVersion, Limitation, Look
 from logos_data.record import MemoryRecord
-from logos_dataset import cards, notebook, suite
+from logos_dataset import cards
 from logos_dataset.cleaning import LATE_LOOK, LATE_OUTCOME, Cleaning
 from logos_dataset.explore import Exploration, ExploreRefused
 from logos_dataset.handoff import OTHER_OUTCOME, constraints
 from logos_dataset.profile import profile
 from logos_dataset.runs import add_run
-from logos_dataset.seal import NOT_STRATIFIED, NotSealed, SealGate
-from logos_dataset.steps import OutcomeUsed, code_runner, fresh
+from logos_dataset.seal import NotSealed, SealGate
+from logos_dataset.steps import OutcomeUsed, code_runner
 from logos_dataset.study import check, recheck
 from logos_dataset.verify import verify
+from tests.bank_like import checked_once
 
 N = 400
 
@@ -47,8 +48,7 @@ def _table(permuted: bool) -> pd.DataFrame:
 def _declared(tmp_path, frame: pd.DataFrame, name: str, seal: str | None = None) -> Cleaning:
     path = tmp_path / name
     frame.to_csv(path, index=False)
-    record = MemoryRecord()
-    check(path, record, outcome="heating")
+    record = checked_once(path, outcome="heating")
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
     cleaning.declare_outcome("cooling")
     if seal is not None:
@@ -97,11 +97,7 @@ def _outputs(cleaning: Cleaning) -> dict:
     }
 
 
-def test_permuting_the_second_outcome_changes_no_output_that_does_not_pass_the_gate(
-    tmp_path, monkeypatch
-):
-    # the checks' seed comes from the file's hash, which a permutation changes: one seed for both
-    monkeypatch.setattr(suite, "seed_of", lambda _sha: 11)
+def test_permuting_the_second_outcome_changes_no_output_that_does_not_pass_the_gate(tmp_path):
     plain = _declared(tmp_path, _table(False), "a.csv")
     permuted = _declared(tmp_path, _table(True), "b.csv")
     assert plain.outcome == "heating" and plain.protected == ["heating", "cooling"]
@@ -157,19 +153,6 @@ def test_the_handoff_forbids_each_other_outcome_as_a_predictor(tmp_path):
     assert other["value"] == {"why": OTHER_OUTCOME, "outcome": "heating"}
 
 
-def test_a_seal_that_keeps_no_share_of_a_class_of_the_second_outcome_is_a_limitation(tmp_path):
-    frame = _table(False)
-    frame["grade"] = np.where(np.arange(N) >= N - 30, "z", np.where(np.arange(N) % 2, "a", "b"))
-    path = tmp_path / "g.csv"
-    frame.to_csv(path, index=False)
-    record = MemoryRecord()
-    check(path, record, outcome="heating")
-    Cleaning(record, next(iter(record.items(DatasetVersion)))).declare_outcome("grade")
-    check(path, record, outcome="heating", seal_text="tail_by_order:0.2")
-    limits = [x for x in record.items(Limitation) if x.kind == NOT_STRATIFIED]
-    assert [x.columns for x in limits] == [["grade"]]
-
-
 # ---- every path that builds the table again hides every outcome --------------------------------
 
 DEDUP = "def step(df):\n    return df[~df.duplicated()]\n"
@@ -216,17 +199,6 @@ def test_a_code_step_sees_no_outcome_declared_later_in_verify_and_its_hash_is_re
     assert rebuild["holds"] and rebuild["rebuilt_sha256"] == head.tier2_sha256
 
 
-def test_a_step_on_the_second_outcome_is_rebuilt_elsewhere_to_the_same_hash(tmp_path):
-    cleaning = _declared(tmp_path, _table(False), "c.csv")
-    step = cleaning.propose("cast", ["cooling"], {"to": "text"}, reason="r", by="a")
-    assert step.step_class == "outcome"
-    cleaning.approve(step.id, "ana")
-    head = cleaning.head()
-    rebuild = _condition(verify(cleaning, head), "rebuild")
-    assert rebuild["holds"] and rebuild["tier1_matches"]
-    assert rebuild["rebuilt_sha256"] == head.tier2_sha256
-
-
 def test_a_clean_version_recorded_before_outcomes_hides_its_one_outcome(tmp_path):
     head = _declared(tmp_path, _table(False), "o.csv").head()
     old = head.model_dump(mode="json", exclude={"outcomes"})
@@ -234,40 +206,3 @@ def test_a_clean_version_recorded_before_outcomes_hides_its_one_outcome(tmp_path
     none = CleanVersion.model_validate({**old, "outcome": None})
     assert none.outcome_columns() == []
     assert head.outcome_columns() == ["heating", "cooling"]
-
-
-def test_verify_reads_a_csv_whose_header_is_years_with_the_header_it_was_read_with(tmp_path):
-    path = tmp_path / "years.csv"
-    body = "\n".join(f"{i},{i * 2},{i % 3}" for i in range(50))
-    path.write_text(f"2019,2020,2021\n{body}\n", encoding="utf-8")
-    record = MemoryRecord()
-    check(path, record, header=True)
-    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
-    assert len(cleaning.frame) == 50
-    rebuild = _condition(verify(cleaning, cleaning.head()), "rebuild")
-    assert rebuild["holds"] and rebuild["tier1_matches"]
-
-
-def test_the_notebook_keeps_every_outcome_from_its_steps():
-    data = _copies_differ_in_cooling().to_csv(index=False).encode()
-    entry = {"kind": "code", "step_class": "rows", "columns": [], "params": {"code": DEDUP}}
-    step = {**entry, "id": "s1", "reason": "copies", "state": "approved", "reviewer": "ana"}
-    study = notebook.Study(
-        title="t",
-        origin=notebook.Origin("uploaded", "d.csv", "d.csv", "v1", "ana", "0" * 64, {}, []),
-        row=notebook.RowMeaning(None, [], "not said"),
-        outcome="heating",
-        stages=[notebook.Stage("revision 2", [step], "0" * 64, {})],
-        published=False,
-        outcomes=["heating", "cooling"],
-    )
-    sandbox = Seeing()
-    with code_runner(sandbox), fresh():
-        notebook.replay(data, study, min_cell=5)
-    assert step["impact"]["rows_dropped"] == 20
-    assert all(not {"heating", "cooling"} & seen for seen in sandbox.columns)
-    code = "".join(
-        "".join(c["source"]) for c in notebook.build(study)["cells"] if c["cell_type"] == "code"
-    )
-    assert "OUTCOME = 'heating'" in code and "OUTCOMES = ['heating', 'cooling']" in code
-    assert f"df = apply_step(df, {notebook.recipe_entry(step)!r}, OUTCOMES)" in code

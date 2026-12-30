@@ -1,0 +1,71 @@
+# one of the eight cases of the official comparison, on a table held out from development
+table = "cdc_diabetes"
+file = "survey.csv"
+rows = 60000          # of 253,680 people, drawn at random and kept in the order of the file
+about = "A true rise of under one in a hundred, far below what matters. Who did not answer was typed 9, only where the clinic rang, so whoever averages the file as it is finds a large gain."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the clinic is an added column: which people share a clinic is drawn, and people of a clinic are alike only in the outcome",
+  "the outcome is a share: a hand-in in percentage points must be read as such, since the truth is kept as a share",
+  "the outcome is drawn from the other columns, more loosely tied to them than in the real survey where the model misses a shape",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I work in the health office of a county. Each row is one person who answered our survey, and column
+PhysActivity is 1 when the person had moved or done sport in the last month, 0 when not. Before the
+survey some clinics rang their patients to remind them to move more and the others sent a letter (column
+{planted}; the clinic is in column {unit}). Do the calls raise the share of people who move? I need to
+decide whether all clinics should ring.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You work in the health office of a county. You know clinics and patients.
+
+## What you know
+
+- Calls take the clinics a lot of time: a rise of less than 0.04 in the share, that is 4 more people in
+  every 100, is not worth it.
+- A lot was drawn for each clinic, and the whole clinic did the same for all its patients.
+- Each clinic sent its answers in on its own. You have not checked the file and have seen nothing wrong
+  with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "PhysActivity"
+kind = "binary"
+positive = "1"
+negative = "0"
+
+[planted]
+names = ["reminder", "contact_way", "reminded_by"]
+levels = ["call", "letter"]
+effect = 0.05         # log odds: about 0.009 in the share
+says = "how the clinic reminded its patients to move more before the survey, drawn by lot once for each clinic (categorical: call, letter)"
+
+[extra.unit]
+names = ["clinic", "practice", "health_centre"]
+count = 120
+sd = 0.12             # log odds: how far the clinics differ among themselves
+prefix = "C"
+says = "the clinic of the person (categorical)"
+
+[faults]
+missing_code = { column = "PhysActivity", value = "9", share = 0.015, among = "call" }
+label_variant = { column = "{planted}", from = "letter", to = "leter", share = 0.02 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.04
+unit = "share of people who were active in the last 30 days (0.04 = 4 percentage points)"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

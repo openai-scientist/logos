@@ -17,6 +17,7 @@ from logos_data.phase_plan import (
     unknown,
 )
 
+from logos_design.critique import points
 from logos_design.model import Protocol
 from logos_design.problems import Problem
 from logos_design.steps import steps
@@ -33,18 +34,18 @@ DESIGN_REASONS = {
     "latest choice of the measure, the arms, the feature sets and why values are missing.",
     "rule": "State the decision rule before seeing results.",
     "power": "Compute the design diagnosis.",
-    "ceiling": "Stay at or below the claim ceiling.",
     "sensitivity": "Specify the sensitivity analyses.",
     "rivals": "Account for each rival explanation.",
-    "dry_run": "Pass the dry run on the twin.",
+    "dry_run": "Pass the dry run on the twin; it starts by itself once the plan can run.",
     "aligned": "Build and run the configurations in the plan.",
     "leakage": "Pass the fitted pipeline leakage checks.",
-    "budget": "Fit the plan within the run budget.",
     "own_checked": "Validate each declared method outside the menu.",
-    "critiqued": "Get an independent critique of the current plan.",
-    "answered": "Answer each critique point.",
+    "critiqued": "Have the independent reviewer read what makes the main number.",
+    "answered": "Answer each point of the review that asks for a fix; one left open goes with the "
+    "plan as a limitation.",
     "no_blocker": "Resolve all blocking critique points.",
-    "requests": "Have each request to Data or Question answered, or carried as a limitation.",
+    "requests": "Have each request to Data or Question answered; one still open at the lock goes "
+    "with the plan as a limitation.",
     "locked": "Have the researcher lock the protocol with a verified hash.",
 }
 
@@ -55,15 +56,13 @@ SEEN_CLEAR = (
     "level) to go on, or confirm on new rows from the data stage."
 )
 
-# A code has one primary owner. The step list also accounts for the field of each problem.
+# A code that can block has one primary owner; a warning fails no exit. The step list also
+# accounts for the field of each problem.
 PROBLEM_EXIT = {
-    "EXPLORATION_ONLY": "estimand",
     "DECISION_INVALID": "configs",
     "COLUMN_UNKNOWN": "columns",
-    "SHUFFLED_OUTCOME_LEAK": "leakage",
     "DEVIATION_INVALID": "configs",
     "SUBMISSION_NOT_READY": "no_blocker",
-    "LOCK_REFUSED": "locked",
     "SCORER_CHANGED": "leakage",
     "DRY_RUN_REQUIRED": "aligned",
     "INPUT_NOT_OFFICIAL": "estimand",
@@ -71,28 +70,44 @@ PROBLEM_EXIT = {
     "DATA_FACT_MISSING": "rows",
     "COLUMN_FORBIDDEN": "forbidden",
     "CHOICE_NOT_ALLOWED": "configs",
-    "LEVEL_ABOVE_CEILING": "ceiling",
     "SEALED_ROWS_SPENT": "power",
-    "SMALLEST_DIFFERENCE_MISSING": "power",
-    "PRECISION_TOO_LOW": "power",
-    "TOO_FEW_ROWS": "configs",
     "DRY_RUN_FAILED": "dry_run",
-    "OVER_RUN_BUDGET": "budget",
     "CRITIQUE_BLOCKING": "no_blocker",
     "QUESTION_CHANGED": "no_blocker",
     "CRITIC_NOT_INDEPENDENT": "dry_run",
-    "SEALED_ROWS_HELD": "locked",
     "STANDARD_RULE_FIXED": "configs",
     "CHANGED_SINCE_LOADED": "locked",
     "RUN_FUNCTION_MISMATCH": "aligned",
-    "POWER_TOO_LOW": "rule",
-    "ADJUSTMENT_SET_INVALID": "sensitivity",
     "FAMILY_READING_FIXED": "configs",
-    "GROUPS_UNBALANCED": "sensitivity",
     "SUBGROUP_INVALID": "sensitivity",
-    "GROUPS_NOT_RUNNABLE": "configs",
     "REVIEW_STALE": "critiqued",
+    "REVIEW_REQUIRED": "critiqued",
+    "SEALED_HELD": "locked",
+    "SEALED_OPENED": "locked",
     "OWN_METHOD_INVALID": "own_checked",
+}
+
+
+#: What each phase is worth to the study, in the words a newcomer reads.
+VALUES: dict[str, str] = {
+    "estimand": "Says whose difference is measured, at what moment and in which direction, so "
+    "that the number answers the question that was asked.",
+    "analysis": "Picks a way to compute the answer whose assumptions these data can bear, and "
+    "says them.",
+    "decision": "Fixes before any result what size would matter and how the answer will be "
+    "read, so that the result cannot choose its own rule.",
+    "robustness": "Finds what else could give the same result, and runs the checks that would "
+    "come out differently if it did.",
+    "dry_run": "Runs the whole plan on made-up results, so that a fault shows before the real "
+    "ones are seen.",
+    "lock": "Has the plan attacked by a reader who did not write it, then fixes it: what "
+    "changes later is told as a change.",
+}
+#: What a newcomer can try before the answer (``Phase.ask``).
+ASKS: dict[str, str] = {
+    "robustness": "Before a check runs: which rows or which assumption does it change, and is "
+    "that what is in doubt? One that leaves those rows in place says nothing about "
+    "them.",
 }
 
 
@@ -100,7 +115,8 @@ def _phase(key, name, tools, minimum, additional="", integrity="") -> Phase:
     return Phase(
         key,
         name,
-        value=f"Complete the {name.lower()} evidence for the design family.",
+        value=VALUES[key],
+        ask=ASKS.get(key, ""),
         roles=Roles(
             code="checks each design against its record",
             agent="prepares the design and explains the evidence",
@@ -145,7 +161,7 @@ PLAN = PhasePlan(
             "decision",
             "Decision",
             ("design_decide",),
-            "rule ceiling",
+            "rule",
             "power",
         ),
         _phase("robustness", "Robustness", ("design_decide",), "sensitivity", "rivals"),
@@ -154,8 +170,6 @@ PLAN = PhasePlan(
             "Dry run",
             ("design_write_run_function", "design_dry_run"),
             "dry_run aligned leakage own_checked",
-            "budget",
-            "aligned leakage own_checked",
         ),
         _phase(
             "lock",
@@ -163,20 +177,9 @@ PLAN = PhasePlan(
             (),
             "critiqued no_blocker locked",
             "answered requests",
-            "no_blocker requests locked",
+            "no_blocker locked",
         ),
     ),  # fmt: skip
-    open_with_reasons=True,
-    no_empty=True,
-    back_on=frozenset(
-        {"design.dry_run_failed", "design.critique", "design.researcher_answered",
-         "design.refreshed", "request.answered"}
-    ),
-    by_code=False,
-    # a plan is repaired where the fault shows, without walking back and forth between steps
-    cross_phase_tools=frozenset(
-        {"design_decide", "design_own_method", "design_write_run_function", "design_dry_run"}
-    ),
 )
 
 
@@ -204,7 +207,7 @@ class Progress:
     """The phase evidence for all designs."""
 
     members: tuple[Member, ...] = ()
-    #: Design's requests to Data or Question with neither an answer nor a limitation
+    #: Design's requests to Data or Question still without an answer
     open_requests: tuple[str, ...] = ()
 
 
@@ -236,23 +239,21 @@ def _conditions(member: Member) -> dict[str, bool | None]:
         "rows": states.get("rows"), "sealed": sealed, "configs": states.get("analysis"),
         "reasons": member.reasons, "rule": states.get("rule"),
         "power": states.get("power"),
-        "ceiling": p.level == "exploration" or p.ceiling.level == "confirmation",
         "sensitivity": states.get("robustness"),
         "rivals": set(p.question.rivals) <= {r.statement for r in p.rivals if r.how.strip()},
         "dry_run": None if dry is None else states.get("dry_run") and dry.twin,
         "aligned": None if dry is None else dry.status in ("passed", "leak"),
         "leakage": None if dry is None else dry.status == "passed"
         and all(item.status != "fail" for item in dry.leakage),
-        "budget": None if dry is None else not dry.over_budget,
         "own_checked": member.own_checked if member.own_checked is not None
         else not any(c.model.startswith("own:") or any(s.startswith("own:") for s in c.steps)
                      for c in p.matrix),
         "critiqued": member.critiqued,
         "answered": None if critique is None else all(
-            i.verdict == "pass" or i.resolution is not None for i in critique.items
+            not x.asks for x in points(critique)
         ),
         "no_blocker": None if critique is None else all(
-            not i.blocking or i.resolution == "fixed" for i in critique.items
+            not x.stops for x in points(critique)
         ),
         "locked": member.locked,
     }  # fmt: skip
@@ -294,7 +295,7 @@ def rows(progress: Progress) -> dict[str, Row]:
             elif key == "requests":
                 criterion = check(
                     not progress.open_requests,
-                    "Every request is answered or limited.",
+                    "Every request is answered.",
                     DESIGN_REASONS[key],
                 )
                 if progress.open_requests:

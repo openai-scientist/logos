@@ -6,7 +6,7 @@ stage, each record numbered by ``seq`` within its Workspace and chained into the
 other three tables are indexes the routes keep beside it.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -28,11 +28,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from management.core.clock import utcnow
 from management.db.base import Base
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 class Workspace(Base):
@@ -50,7 +47,7 @@ class Workspace(Base):
     created_by: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class WorkspaceInput(Base):
@@ -71,7 +68,7 @@ class WorkspaceInput(Base):
     pinned_by: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
-    pinned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    pinned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     unpinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -102,7 +99,7 @@ class AgentSession(Base):
     created_by: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class AgentMemorySession(Base):
@@ -180,7 +177,7 @@ class StudyRecord(Base):
     actor_kind: Mapped[str] = mapped_column(String(10), nullable=False)
     actor_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     actor_label: Mapped[str | None] = mapped_column(String(120))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     record_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     # event sourcing of the research record: the version of the event's schema, the request or
     # agent turn the chain of events came from, and the record that caused this one
@@ -206,7 +203,7 @@ class WorkspaceExplorationThread(Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     run_id: Mapped[str | None] = mapped_column(String(64))
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class WorkspaceExplorationStep(Base):
@@ -238,6 +235,8 @@ class WorkspaceExplorationStep(Base):
     rows: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     row_count: Mapped[int | None] = mapped_column(Integer)
     columns: Mapped[list[str] | None] = mapped_column(JSON)
+    #: The columns of the table it was asked over; None on a step kept before they were recorded.
+    table_columns: Mapped[list[str] | None] = mapped_column(JSON)
     chart: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     refined_goal: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     part: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -248,7 +247,7 @@ class WorkspaceExplorationStep(Base):
     explanation: Mapped[str | None] = mapped_column(String(600))
     dialog: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 # The Study Record is only added to: a kept record of a Workspace (``data.store.Projections``)

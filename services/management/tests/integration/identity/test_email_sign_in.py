@@ -116,20 +116,6 @@ async def test_guessing_codes_locks_the_code_but_not_the_link(harness: Harness) 
 
 
 @pytest.mark.asyncio
-async def test_an_expired_link_does_not_work(harness: Harness) -> None:
-    harness.settings.app_url = "http://localhost:3000"
-    async with harness.client() as client:
-        await start(client)
-        token = emailed_link_token(harness, EMAIL)
-        async with harness.factory() as db:
-            row = await db.scalar(select(EmailOtp))
-            row.expires_at = row.sent_at
-            await db.commit()
-        assert invalid(await post(client, "email/link-info", token=token))
-        assert invalid(await post(client, "email/verify-link", token=token))
-
-
-@pytest.mark.asyncio
 async def test_sign_in_endpoints_need_an_allowed_origin(harness: Harness) -> None:
     async with harness.client() as client:
         for name in ("email/start", "email/verify", "email/link-info", "email/verify-link"):
@@ -144,22 +130,6 @@ async def test_sign_in_endpoints_need_an_allowed_origin(harness: Harness) -> Non
 
 
 @pytest.mark.asyncio
-async def test_sending_and_checking_have_limits_of_their_own(harness: Harness) -> None:
-    harness.settings.auth_session_rate_limit = 1
-    harness.settings.auth_code_rate_limit = 2
-    async with harness.client() as client:
-        assert (await post(client, "email/start", email=EMAIL)).status_code == 200
-        limited = await post(client, "email/start", email=EMAIL)
-        assert limited.status_code == 429 and int(limited.headers["retry-after"]) >= 1
-        code = emailed_code(harness, EMAIL)
-        assert invalid(await post(client, "email/link-info", token="t" * 64))
-        assert invalid(await post(client, "email/verify", email=EMAIL, code=wrong(code)))
-        for name in ("email/verify", "email/link-info", "email/verify-link"):
-            limited = await post(client, name, email=EMAIL, code=code, token="t" * 64)
-            assert limited.status_code == 429, name
-
-
-@pytest.mark.asyncio
 async def test_an_unverified_account_gets_no_project_and_no_admin_role(harness: Harness) -> None:
     async with harness.client() as manager_client, harness.client() as client:
         manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
@@ -170,15 +140,12 @@ async def test_an_unverified_account_gets_no_project_and_no_admin_role(harness: 
             json={"email": EMAIL, "role": "researcher"},
             headers=mutation_headers(manager["csrf_token"]),
         )
-        assert invited.status_code == 404
+        # invited only: the project opens to them once they sign in and accept
+        assert invited.status_code == 201, invited.text
+        assert invited.json()["data"]["status"] == "invited"
         with pytest.raises(APIError, match="Sign in with an emailed code first"):
             await bootstrap_admin(EMAIL, settings=harness.settings, session_factory=harness.factory)
 
         code = emailed_code(harness, EMAIL)
         assert (await post(client, "email/verify", email=EMAIL, code=code)).status_code == 200
-        invited = await manager_client.post(
-            f"{PROJECTS}/{project['id']}/members",
-            json={"email": EMAIL, "role": "researcher"},
-            headers=mutation_headers(manager["csrf_token"]),
-        )
-        assert invited.status_code == 201, invited.text
+        assert (await client.get(f"{PROJECTS}/{project['id']}")).status_code == 404

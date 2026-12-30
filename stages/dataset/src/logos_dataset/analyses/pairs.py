@@ -3,6 +3,7 @@ the start of the file to its end."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from itertools import combinations
 from typing import Any
 
@@ -16,7 +17,6 @@ from .common import (
     Z,
     analysis,
     cramers_v,
-    dates,
     hid,
     num,
     parts_of,
@@ -175,12 +175,12 @@ def along_time(t: Table) -> list[dict]:
     """The same in calendar periods, once for each date column."""
     out = []
     for c in t.of("date"):
-        when = dates(t.after[c])
+        when = t.dates(c)
         periods = when.dt.to_period(period_of(when))
         names = sorted(periods.dropna().unique())
         place = {p: i + 1 for i, p in enumerate(names)}
         keep = periods.notna().to_numpy()
-        inside = Table(t.before, t.after.loc[keep], t.min_cell, t.roles)
+        inside = replace(t, after=t.after.loc[keep])
         part = periods[keep].map(place).to_numpy(dtype=np.int64)
         out.append(_along(inside, part, f"along_time:{c}", f"Do the data change over {c}?", [],
                           periods=[str(p) for p in names]))  # fmt: skip

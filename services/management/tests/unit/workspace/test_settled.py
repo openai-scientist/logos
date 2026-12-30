@@ -5,8 +5,8 @@ from types import SimpleNamespace as N
 from management.workspace import settled
 
 
-def _row(kind, **payload):
-    return N(kind=kind, payload=payload, refs=[])
+def _row(kind, seq=7, **payload):
+    return N(kind=kind, payload=payload, refs=[], seq=seq)
 
 
 def test_the_persons_words_travel_and_an_approval_does_not_verify():
@@ -48,17 +48,6 @@ def test_an_answer_says_whose_words_it_is_and_what_the_critic_found():
     assert 'answered: "I sell in dollars"' in lines[1] and "critic" not in lines[1]
 
 
-def test_what_was_turned_down_then_approved_says_so():
-    lines = settled.lines(
-        [
-            _row("approval.decided", decision="rejected", summary="You rejected: Set the unit.",
-                 reason="Not this one."),
-            _row("approval.decided", decision="approved", summary="You approved: Set the unit."),
-        ]
-    )  # fmt: skip
-    assert len(lines) == 1 and "later version of it was approved" in lines[0]
-
-
 def test_an_input_taken_back_and_an_earlier_run_do_not_travel():
     def pin(input_id, source):
         row = _row("input.pinned", input_id=input_id, source_workspace_id=source)
@@ -67,9 +56,10 @@ def test_an_input_taken_back_and_an_earlier_run_do_not_travel():
 
     rows = [pin("1", "a"), _row("input.unpinned", input_id="1"), pin("2", "b")]
     assert settled.pins_of(rows) == [("b", "of-b", 1)]
-    other = _row("ask.resolved", question="Another study?", answer="Yes")
-    run = _row("run.started", data={"question_intake": {"mode": "dsw"}})
-    assert settled.of_its_run([rows[2], other, run]) == [rows[2], run]
+    other = _row("ask.resolved", 8, question="Another study?", answer="Yes")
+    run = _row("run.started", 9, data={"question_intake": {"mode": "dsw"}})
+    own = _row("ask.resolved", 10, question="This one?", answer="Yes")
+    assert settled.of_its_run([rows[2], other, run, own]) == [rows[2], run, own]
 
 
 def test_a_critic_is_not_given_the_assistants_reasons():

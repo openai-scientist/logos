@@ -30,8 +30,10 @@ recipes, never a byte of data.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
@@ -39,10 +41,10 @@ from uuid import UUID, uuid4
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.objects import Finding, Limitation, Look, PurposeView, Step, Stored
+from logos_data.objects import Finding, Limitation, PurposeView, Seal, Step, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.product import ProductDraft, sha256
-from logos_data.reads import Sealing, lineage, roles_of, sealing
+from logos_data.reads import Sealing, lineage, sealing
 from logos_dataset.cleaning import current, declared_outcomes
 from logos_dataset.coverage import (
     columns_in_use,
@@ -53,7 +55,7 @@ from logos_dataset.coverage import (
     unknown_findings,
 )
 from logos_dataset.decisions import treating
-from logos_dataset.findings import CODE_KINDS, SKIPPED
+from logos_dataset.findings import CODE_KINDS
 from logos_dataset.handoff import PHASE_EXIT, carried_conditions
 from logos_dataset.layers import environment
 from logos_dataset.rebuild import (
@@ -65,40 +67,44 @@ from logos_dataset.rebuild import (
     table_bytes,
     table_from_bytes,
 )
-from logos_dataset.seal import published_part, units_now
+from logos_dataset.seal import (
+    published_part,
+    seal_mask,
+)
 from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
+from logos_dataset.steps import as_recorded as recipe_as_recorded
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.heavy import PARQUET, run_heavy
-from management.datasets.models import Dataset, DatasetVersion
-from management.infra.file_store import FileStore
-from management.workspace import objects, settled
-from management.workspace.data.store import KIND_PREFIX, SOURCE_PREFIX, facts_of
+from management.datasets.holdings import SOURCE_PREFIX
+from management.datasets.models import SEALED_POSITIONS, Dataset, DatasetVersion
+from management.datasets.personal_columns import record_reading, shown
+from management.infra.file_store import FileStore, discard
+from management.workspace import objects, runs, settled
+from management.workspace.data.code import runner
+from management.workspace.data.store import KIND_PREFIX, facts_of
 from management.workspace.data.tables import (
     RECIPE,
     ParentUnreadable,
     cache_of,
     line_table,
 )
+from management.workspace.data_use import IN_USE, use_of
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.objects import DATA_HANDOFF
+from management.workspace.opened import line_root, positions, sealed_by
 from management.workspace.record import CORE, Actor, append_record, parse
 from management.workspace.run_scope import data_floor
 
 logger = logging.getLogger("management.workspace.data")
 
 PUBLISHED = "dataset.published"
-#: The object a published version hands on: its research contract, committed in the Workspace's
-#: Study Record so another Workspace (a question Workspace) can pin it once a link is approved
-#: and accepted. One per dataset of the Workspace, a new version at each publication. The
-#: Workspace states facts; the Workspace that pins it decides what they mean.
-HANDOFF = "data.handoff"
 STALE = "input.stale"
 WITHDRAWN = "input.withdrawn"
 OPENABLE = ("intake", "published")
-CLAIMS = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
 #: The readiness level a confirmatory claim needs (``logos_dataset.handoff.readiness``).
 CONFIRMATION = "confirmation"
 SEAL_ADVICE = (
@@ -184,6 +190,31 @@ async def latest_revision(db: AsyncSession, workspace: Workspace) -> Revision | 
     return await revision_at(db, workspace, int(number))
 
 
+async def datasets_read(db: AsyncSession, workspace: Workspace) -> list[dict[str, Any]]:
+    """The version the Workspace was opened from (``primary``) with the recipe revision it stands
+    at, and the files its line stacks or joins (``stack``, ``lookup``)."""
+    revision = await latest_revision(db, workspace)
+    if revision is None:
+        return []
+    found = [
+        await runs.describe_version(
+            db, revision.opened_from_version_id, "primary",
+            revision={"number": revision.number,
+                      "approved_steps": sum(1 for s in revision.steps
+                                            if s.get("state") == "approved"),
+                      "output_sha256": revision.output_sha256},
+        )
+    ]  # fmt: skip
+    for spec in revision.inputs:
+        found.append(
+            await runs.describe_version(
+                db, spec["version_id"], spec["role"],
+                **({"key": spec["key"]} if spec.get("key") else {}),
+            )
+        )  # fmt: skip
+    return [entry for entry in found if entry is not None]
+
+
 async def opening(db: AsyncSession, workspace: Workspace) -> Revision | None:
     """Revision 1: the version the Workspace was opened from, with its purpose and outcome."""
     return await revision_at(db, workspace, 1)
@@ -215,14 +246,20 @@ async def commit_revision(
     return _revision(row)
 
 
-async def core_items(db: AsyncSession, workspace_id: UUID) -> list[Stored]:
-    """The data core's objects the Workspace holds, in the order they were written."""
+async def core_items(
+    db: AsyncSession, workspace_id: UUID, kinds: Sequence[str] = ()
+) -> list[Stored]:
+    """The data core's objects the Workspace holds (of ``kinds`` only, when given), in the order
+    they were written."""
+    held = StudyRecord.object_kind
     rows = await db.scalars(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == workspace_id,
             StudyRecord.seq > await data_floor(db, workspace_id),
-            StudyRecord.object_kind.like(f"{KIND_PREFIX}%"),
+            held.in_([f"{KIND_PREFIX}{k}" for k in kinds])
+            if kinds
+            else held.like(f"{KIND_PREFIX}%"),
         )
         .order_by(StudyRecord.seq.asc())
     )
@@ -239,15 +276,19 @@ class _Held:
         return (i for i in self._items if kind is None or type(i) is kind)
 
 
+def _read_from(items: list[Stored], opened_from: UUID | str) -> CoreVersion | None:
+    versions = [v for v in items if isinstance(v, CoreVersion)]
+    mine = [v for v in versions if v.source.partition("#")[0] == f"{SOURCE_PREFIX}{opened_from}"]
+    return next(reversed(mine or versions), None)
+
+
 def outcomes_of(items: list[Stored], opened_from: UUID | str, outcome: str | None) -> list[str]:
     """Every column declared an outcome of the Workspace's data version
     (``cleaning.declared_outcomes``), the outcome declared at the opening first: what every build
     of a revision's table hides, and what the API names. The data version is that of the version
     the Workspace was opened from, else the latest, as ``service.cleaning`` takes it."""
-    versions = [v for v in items if isinstance(v, CoreVersion)]
-    mine = [v for v in versions if v.source.partition("#")[0] == f"{SOURCE_PREFIX}{opened_from}"]
-    chosen = (mine or versions)[-1:]
-    declared = [o for v in chosen for o in declared_outcomes(_Held(items), v.id)]  # type: ignore[arg-type]
+    read = _read_from(items, opened_from)
+    declared = declared_outcomes(_Held(items), read.id) if read else []  # type: ignore[arg-type]
     return [str(o) for o in dict.fromkeys([outcome, *declared]) if o]
 
 
@@ -265,7 +306,8 @@ def seal_suggestion(purpose: str) -> dict[str, Any] | None:
 
 
 def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) -> list[dict]:
-    if version.status == "withdrawn":
+    use = use_of(version)
+    if use == "withdrawn":
         return [
             {
                 "code": "withdrawn",
@@ -273,7 +315,7 @@ def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) ->
                 "reason": version.status_reason,
             }
         ]
-    if version.status == "superseded":
+    if use == "superseded":
         return [
             {
                 "code": "superseded",
@@ -288,30 +330,19 @@ def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) ->
 async def replacement(db: AsyncSession, version: DatasetVersion) -> DatasetVersion | None:
     """The active published version of the same line, for a superseded or withdrawn
     one."""
-    if version.status == "active":
+    if use_of(version) == "in_use":
         return None
     root = await line_root(db, version)
     for candidate in await db.scalars(
         select(DatasetVersion).where(
             DatasetVersion.dataset_id == version.dataset_id,
             DatasetVersion.kind == "published",
-            DatasetVersion.status == "active",
+            IN_USE,
         )
     ):
         if await line_root(db, candidate) == root:
             return candidate
     return None
-
-
-async def line_root(db: AsyncSession, version: DatasetVersion) -> UUID:
-    """The raw file a version comes from: each raw file is one line of the lineage."""
-    current_version = version
-    while current_version.parent_version_id is not None:
-        parent = await db.get(DatasetVersion, current_version.parent_version_id)
-        if parent is None:
-            break
-        current_version = parent
-    return current_version.id
 
 
 # ---- revisions ------------------------------------------------------------------------------
@@ -381,17 +412,20 @@ class Assessment:
     errors: list[dict[str, Any]]
     limitations: list[dict[str, Any]]
     claim_level: str
+    seal: Sealing
     output_sha256: str | None
     table: bytes | None = None
     child: pd.DataFrame | None = None
     #: Every outcome the table was built without (``outcomes_of``).
     outcomes: list[str] = field(default_factory=list)
+    #: Its columns of personal data (``service.concealed``); None while nobody read the names.
+    personal: frozenset[str] | None = None
 
     def label(self, dataset: Dataset, number: int, parent: DatasetVersion, steps: int) -> str:
         head = (
             f"{dataset.name} · v{number} (published) · parent: {parent.kind} "
             f"v{parent.version_number} · {steps} steps · checks {SUITE_VERSION} · "
-            f"claim: {CLAIMS[self.claim_level]}"
+            f"claim: {self.claim_level}"
         )
         if not self.limitations:
             return head + " · no limitations"
@@ -435,15 +469,6 @@ def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict
             }
         )
     return errors
-
-
-def _looks_missing(items: list[Stored]) -> list[str]:
-    """The checks that read the outcome with no ``Look`` on record."""
-    looked = {i.check for i in items if isinstance(i, Look)}
-    read = {
-        i.check for i in items if isinstance(i, Finding) and i.reads_outcome and i.kind != SKIPPED
-    }
-    return sorted(read - looked)
 
 
 def _times(n: int) -> str:
@@ -524,29 +549,6 @@ def _limitations(
                 "conditions": unmet,
             }
         )
-    # what the study recorded as a limit (an unknown unit, a decision to keep a value, a question
-    # left open, a seal that splits units) goes on the label as the handoff hands it on
-    # of the version the recipe was opened from: another version's limits are its own
-    source = f"{SOURCE_PREFIX}{parent.id}"
-    read = {i.id for i in items if isinstance(i, CoreVersion) and i.source == source}
-    roles = {c: r for v in read for c, r in roles_of(_Held(items), v).items()}
-    limits = current([i for i in items if isinstance(i, Limitation)])
-    recorded = [
-        x
-        for x in units_now(limits, findings, roles)
-        if x.kind != PHASE_EXIT and read & set(x.based_on)  # type: ignore[attr-defined]
-    ]
-    # each on its own line, with the findings it is about: a reader follows one to its finding
-    for x in recorded:
-        about = [f for f in x.based_on if f.startswith("finding-")]
-        found.append(
-            {
-                "code": "recorded_limitation",
-                "text": x.text,  # type: ignore[attr-defined]
-                "limitations": [x.id],
-                **({"findings": about} if about else {}),
-            }
-        )
     ran = suite_checks() if any(f.source == "library" for f in findings) else set()
     card = coverage(
         findings, target=str(parent.id), suite_version=SUITE_VERSION, ran=ran, outcome=outcome
@@ -609,14 +611,15 @@ def _limitations(
                 "comparisons": comparisons,
             }
         )
-    if parent.status == "withdrawn":
+    use = use_of(parent)
+    if use == "withdrawn":
         found.append(
             {
                 "code": "parent_withdrawn",
                 "text": f"the parent was withdrawn ({parent.status_reason})",
             }
         )
-    elif parent.status == "superseded":
+    elif use == "superseded":
         found.append({"code": "parent_superseded", "text": "the parent has a replacement"})
     return found
 
@@ -653,6 +656,52 @@ async def _rebuilt(run_code, table: bytes, recipe, hidden) -> tuple[dict | None,
     return None, failed
 
 
+async def whole_line(db: AsyncSession, version: DatasetVersion | None) -> list[DatasetVersion]:
+    """The versions ``version`` comes from, the first first, and itself."""
+    line: list[DatasetVersion] = []
+    while version is not None:
+        line.insert(0, version)
+        parent = version.parent_version_id
+        version = await db.get(DatasetVersion, parent) if parent else None
+    return line
+
+
+def line_recipe(line: Sequence[DatasetVersion]) -> list[dict[str, Any]]:
+    """The steps of every version of ``line``, in order."""
+    return [s for v in line for s in (v.source_details or {}).get("recipe") or []]
+
+
+async def as_recorded(
+    app_state, db: AsyncSession, version: DatasetVersion, column: str
+) -> pd.DataFrame:
+    """The published table with no part of ``column`` converted to another unit, row for row."""
+    line = await whole_line(db, version)
+    made = [v for v in line if v.kind == "published"]
+    if any((v.source_details or {}).get("inputs") for v in made[1:]):
+        raise ParentUnreadable(
+            "joined_since", f"other files were joined after {column} was converted"
+        )
+    first = await db.get(DatasetVersion, made[0].parent_version_id)
+    table = await line_table(app_state, db, first, made[0].source_details.get("inputs") or [])
+    run_code = runner(app_state, asyncio.get_running_loop())
+
+    def make() -> pd.DataFrame | None:
+        with code_runner(run_code):
+            return recipe_as_recorded(
+                table_from_bytes(table),
+                recipe_of(line_recipe(made)),
+                version.source_details["outcomes"],
+                column,
+            )
+
+    raw = await run_in_threadpool(make)
+    if raw is None or len(raw) != version.row_count:
+        raise ParentUnreadable(
+            "converted_since", f"a later step of the cleaning rests on the converted {column}"
+        )
+    return raw.reset_index(drop=True)
+
+
 async def assess(
     db: AsyncSession,
     app_state,
@@ -672,18 +721,9 @@ async def assess(
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     items = await core_items(db, workspace.id)
     hidden = outcomes_of(items, revision.opened_from_version_id, outcome)
-    seal = sealing(items)
+    seal = sealing(items, _read_from(items, revision.opened_from_version_id))
     steps = list(revision.steps)
     errors = _integrity_of_steps(steps, seal)
-    missing = _looks_missing(items)
-    if missing:
-        errors.append(
-            {
-                "code": "outcome_read_without_look",
-                "message": ("Outcome reads with no Look recorded: " + ", ".join(missing) + "."),
-                "checks": missing,
-            }
-        )
     output: str | None = revision.output_sha256
     table: bytes | None = None
     child: pd.DataFrame | None = None
@@ -729,7 +769,7 @@ async def assess(
                         }
                     )
     limitations = _limitations(items, steps, seal, parent, outcome)
-    return Assessment(errors, limitations, seal.claim_level, output, table, child, hidden)
+    return Assessment(errors, limitations, seal.claim_level, seal, output, table, child, hidden)
 
 
 # ---- publishing, withdrawing, telling the Workspaces -----------------------------------------
@@ -779,7 +819,7 @@ async def handoff_of(db: AsyncSession, workspace_id: UUID, dataset_id: UUID) -> 
     written before it named its dataset is known by the version it hands on."""
     rows = await db.scalars(
         select(StudyRecord)
-        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == HANDOFF)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == DATA_HANDOFF)
         .order_by(StudyRecord.seq.desc())
     )
     for row in rows:
@@ -807,9 +847,7 @@ SEAL_NOT_FOLLOWED = {
 
 
 async def _sealed_part(
-    db: AsyncSession,
     store: FileStore,
-    workspace: Workspace,
     assessment: Assessment,
     recipe: list[dict[str, Any]],
     key: str,
@@ -819,7 +857,7 @@ async def _sealed_part(
     for every reader; a reader opens it only through ``PartGate``. None without a seal, or when
     the part cannot be followed from the parent rows: a reader then cannot open the version's
     confirmation rows, and nothing is guessed."""
-    seal = sealing(await core_items(db, workspace.id)).seal
+    seal = assessment.seal.seal
     if seal is None or assessment.table is None or assessment.child is None:
         return None
     # a step written as code keeps the row key, so its rows are followed too: its result is the one
@@ -849,6 +887,7 @@ async def _sealed_part(
         "source_confirmation_digest": seal.confirmation_digest,
         "storage_key": part_key,
         "sha256": stored.sha256,
+        SEALED_POSITIONS: positions(await run_in_threadpool(seal_mask, parent, seal)),
         **facts,
     }
 
@@ -897,9 +936,9 @@ async def publish(
         if earlier_part:
             # the same rows: the part each had when it was published, not today's seal
             sealed = await _copied_part(store, earlier_part, key)
-        elif not same:
-            sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
-        if sealed is None and sealing(await core_items(db, workspace.id)).held_out:
+        if sealed is None and (not same or _kept_by(again, assessment.seal.seal)):
+            sealed = await _sealed_part(store, assessment, recipe, key)
+        if sealed is None and assessment.seal.held_out:
             assessment.limitations.append(SEAL_NOT_FOLLOWED)
         env = environment()
         version = DatasetVersion(
@@ -951,6 +990,8 @@ async def publish(
             }
         db.add(version)
         await db.flush()
+        if assessment.personal is not None:  # the columns the steps added are read with the rest
+            await record_reading(db, [version], assessment.personal)
         record_audit(
             db,
             actor_user_id=user_id,
@@ -976,7 +1017,7 @@ async def publish(
             .where(
                 DatasetVersion.dataset_id == dataset.id,
                 DatasetVersion.kind == "published",
-                DatasetVersion.status == "active",
+                IN_USE,
                 DatasetVersion.id != version.id,
             )
             .with_for_update()
@@ -1030,19 +1071,23 @@ async def publish(
                 earlier = None
             facts = await facts_of(db, workspace)
             facts["columns"] = version.column_names
+            hidden = assessment.personal  # with the names unread, every column
+            hidden = frozenset(version.column_names) if hidden is None else hidden
+            approved = [s for s in revision.steps if s["state"] == "approved"]
             facts["transformations"] = [
                 {"step": i, "kind": s.get("kind"), "columns": s.get("columns", []),
-                 "params": {k: v for k, v in (s.get("params") or {}).items() if k != "code"}}
+                 "params": {k: v for k, v in (s.get("params") or {}).items() if k != "code"}
+                 if shown([s], hidden) else {}}
                 for i, s in enumerate(recipe_of(revision.steps), start=1)
             ]  # fmt: skip
             # why, by whom and on what ground: for the assistants after this one (``settled``)
             facts[settled.STEPS] = [
-                {**done, **{k: s.get(k) for k in ("reason", "approved_by", "basis")}}
-                for done, s in zip(
-                    facts["transformations"],
-                    (s for s in revision.steps if s["state"] == "approved"),
-                    strict=True,
-                )
+                {
+                    **done,
+                    **{k: s.get(k) for k in ("approved_by", "basis")},
+                    "reason": s.get("reason") if shown([s], hidden) else None,
+                }
+                for done, s in zip(facts["transformations"], approved, strict=True)
             ]
             # how much of each column is empty in the published table, the outcome left out
             known = {str(o) for o in assessment.outcomes}
@@ -1093,7 +1138,7 @@ async def publish(
                 open_items=[{"text": item} for item in contract.get("limitations", [])],
             )  # fmt: skip
             await objects.create_object(
-                db, workspace, object_kind=HANDOFF, status="committed", object_id=earlier,
+                db, workspace, object_kind=DATA_HANDOFF, status="committed", object_id=earlier,
                 data=payload, product=product,
                 actor_kind="user", actor_user_id=user_id,
                 summary=f"Handed off {dataset.name} v{number}: a research contract other "
@@ -1101,18 +1146,11 @@ async def publish(
             )  # fmt: skip
         await db.flush()
     except BaseException:
-        await asyncio.shield(_discard(store, key))
+        await asyncio.shield(discard(store, key))
         if sealed:
-            await asyncio.shield(_discard(store, sealed["storage_key"]))
+            await asyncio.shield(discard(store, sealed["storage_key"]))
         raise
     return version
-
-
-async def _discard(store: FileStore, key: str) -> None:
-    try:
-        await store.delete(key)
-    except Exception:
-        logger.exception("could not remove the unused file %s", key)
 
 
 async def withdraw(
@@ -1147,23 +1185,7 @@ async def published_from_recipe(
     """Whether an active published version of the project was made from this Workspace's recipe
     (``data/revisions/{n}/publish`` keeps the recipe in its source details); with ``revision``,
     from that revision of it."""
-    recipe = await recipe_id(db, workspace.id)
-    if recipe is None:
-        return False
-    versions = await db.scalars(
-        select(DatasetVersion)
-        .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
-        .where(
-            Dataset.project_id == workspace.project_id,
-            DatasetVersion.kind == "published",
-            DatasetVersion.status == "active",
-        )
-    )
-    return any(
-        (v.source_details or {}).get("recipe_object_id") == recipe
-        and (revision is None or (v.source_details or {}).get("revision") == revision)
-        for v in versions
-    )
+    return await published_of_revision(db, workspace, revision) is not None
 
 
 async def corrected_by_the_researcher(
@@ -1202,9 +1224,10 @@ async def corrected_by_the_researcher(
 
 
 async def published_of_revision(
-    db: AsyncSession, workspace: Workspace, revision: int
+    db: AsyncSession, workspace: Workspace, revision: int | None
 ) -> DatasetVersion | None:
-    """The active published version made from this revision of the Workspace's recipe."""
+    """The newest active published version made from this revision of the Workspace's recipe (None:
+    from any)."""
     recipe = await recipe_id(db, workspace.id)
     if recipe is None:
         return None
@@ -1214,7 +1237,7 @@ async def published_of_revision(
         .where(
             Dataset.project_id == workspace.project_id,
             DatasetVersion.kind == "published",
-            DatasetVersion.status == "active",
+            IN_USE,
         )
         .order_by(DatasetVersion.version_number.desc())
     )
@@ -1223,10 +1246,26 @@ async def published_of_revision(
             v
             for v in versions
             if (v.source_details or {}).get("recipe_object_id") == recipe
-            and (v.source_details or {}).get("revision") == revision
+            and revision in (None, (v.source_details or {}).get("revision"))
         ),
         None,
     )
+
+
+async def frozen_contract(
+    db: AsyncSession, workspace_id: UUID, version: DatasetVersion
+) -> dict[str, Any] | None:
+    """The research contract handed on with ``version``."""
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == DATA_HANDOFF)
+        .order_by(StudyRecord.seq.desc())
+    )
+    for row in rows:
+        data = (row.payload or {}).get("data") or {}
+        if data.get("dataset_version_id") == str(version.id):
+            return data.get("research_contract")
+    return None
 
 
 def compared(before: DatasetVersion, after: DatasetVersion) -> dict[str, Any]:
@@ -1243,10 +1282,21 @@ def compared(before: DatasetVersion, after: DatasetVersion) -> dict[str, Any]:
     }
 
 
-async def _copied_part(store: FileStore, part: dict[str, Any], key: str) -> dict[str, Any]:
+def _kept_by(version: DatasetVersion, seal: Seal | None) -> bool:
+    """Whether ``seal`` is the one that keeps rows of ``version`` aside: their part can then be
+    made again. A version published with no seal never gets one from a later seal."""
+    return seal is not None and sealed_by(version) == seal.id
+
+
+async def _copied_part(store: FileStore, part: dict[str, Any], key: str) -> dict[str, Any] | None:
     """The seal part of an earlier version, copied beside a version published again from the
-    same table: its rows keep the part they had."""
-    data = b"".join([chunk async for chunk in store.open(part["storage_key"])])
+    same table: its rows keep the part they had. None when its file is gone or changed."""
+    try:
+        data = b"".join([chunk async for chunk in store.open(part["storage_key"])])
+    except FileNotFoundError:
+        return None
+    if hashlib.sha256(data).hexdigest() != part["sha256"]:
+        return None
 
     async def chunks():
         yield data

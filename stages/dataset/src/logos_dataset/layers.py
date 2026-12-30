@@ -153,7 +153,10 @@ def encoding_of(data: bytes) -> str:
     return "latin-1"
 
 
-def _delimiter(text: str, suffix: str) -> str:
+def delimiter_of(text: str, suffix: str) -> str:
+    """The cell separator of a delimited text file from its first lines: the one that cuts the
+    most of them into the same number of cells. The one rule of the upload, the previews and the
+    Intake."""
     if suffix == ".tsv":
         return "\t"
     sample = text[:_SAMPLE_BYTES]
@@ -266,7 +269,9 @@ def column_texts(column: pd.Series, form: str) -> list[str]:
     values = column.tolist()
     filled = column.dropna()
     if form in ("float", "float_plain") and bool(np.signbit(filled[filled == 0]).any()):
-        return [_cell_text(v, form) for v in values]  # "-0.0" and "0.0" are one key, two texts
+        # "-0.0" and "0.0" are one key, two texts: a zero is written cell by cell
+        written = {v: _cell_text(v, form) for v in filled.unique().tolist()}
+        return [written.get(v, "") if v else _cell_text(v, form) for v in values]
     written = {v: _cell_text(v, form) for v in filled.unique().tolist()}
     return [written.get(v, "") for v in values]
 
@@ -347,7 +352,7 @@ def read_text(data: bytes, suffix: str, header: bool | None = None) -> Readable:
     encoding = encoding_of(data)
     # a character takes at most four bytes: enough of the file for the sample, never all of it
     sample = codecs.getincrementaldecoder(encoding)().decode(data[: 4 * _SAMPLE_BYTES + 4])
-    delimiter = _delimiter(sample, suffix)
+    delimiter = delimiter_of(sample, suffix)
     lines = io.TextIOWrapper(io.BytesIO(data), encoding=encoding, newline="")
     grid = _Grid()
     for row in csv.reader(lines, delimiter=delimiter):
@@ -482,17 +487,17 @@ def _declared(meta: Any) -> dict[str, list[str]]:
         for r in ranges:
             lo, hi = r.get("lo"), r.get("hi")
             codes.setdefault(name, []).append(
-                _code_text(lo) if lo == hi else f"{_code_text(lo)}..{_code_text(hi)}"
+                code_text(lo) if lo == hi else f"{code_text(lo)}..{code_text(hi)}"
             )
     for name, values in (getattr(meta, "missing_user_values", None) or {}).items():
         for v in values:
-            text = _code_text(v)
+            text = code_text(v)
             if text not in codes.get(name, []):
                 codes.setdefault(name, []).append(text)
     return codes
 
 
-def _code_text(value: Any) -> str:
+def code_text(value: Any) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
@@ -504,7 +509,7 @@ def read_stat(path: Path) -> Readable:
     reader = pyreadstat.read_dta if path.suffix.lower() == ".dta" else pyreadstat.read_sav
     frame, meta = reader(str(path), user_missing=True)
     labels = {
-        name: {_code_text(code): str(label) for code, label in mapping.items()}
+        name: {code_text(code): str(label) for code, label in mapping.items()}
         for name, mapping in (meta.variable_value_labels or {}).items()
     }
     return Readable(
@@ -557,11 +562,10 @@ def readable_of(
     suffix: str,
     header: bool | None,
     read: Callable[[], Readable],
-    sheet: str | None = None,
 ) -> Readable:
     """The table read from the raw file ``raw_sha256`` by the reader of ``suffix``: once per
     raw file and reader settings (``FACTS``)."""
-    return FACTS.of("readable", (raw_sha256, suffix.lower(), header, sheet), read)
+    return FACTS.of("readable", (raw_sha256, suffix.lower(), header), read)
 
 
 def sheet_names(data: bytes, file_name: str) -> list[str]:
@@ -623,7 +627,6 @@ LIBRARIES = (
     "numpy",
     "scipy",
     "scikit-learn",
-    "ruptures",
     "cleanlab",
     "pyarrow",
     "pyreadstat",
@@ -657,13 +660,14 @@ def ingest(
     source: str | None = None,
     license: str | None = None,
     header: bool | None = None,
-    unreadable: Mapping[str, int] | None = None,
+    unreadable: Mapping[str, Any] | None = None,
 ) -> Ingested:
     """Keep the file as layer 0, read it into layer 1, check layer 1 against the file cell by cell,
     and record the data version (once: the same file and settings give the same version).
     ``header``: whether a text file's first row names its columns (None guesses).
     ``unreadable``: cells of each column an earlier read could not take as values and left empty
-    in this file (a platform Intake's ledger); the version keeps them, and the suite reports
+    in this file (a platform Intake's ledger), as a count or as ``cells`` and the ``texts`` common
+    enough to name; the version keeps them, and the suite reports
     them, since the file itself no longer shows them."""
     path = Path(path)
     data = path.read_bytes()

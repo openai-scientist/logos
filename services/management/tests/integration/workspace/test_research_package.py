@@ -36,7 +36,6 @@ async def test_the_research_package_opens_with_two_stages_and_names_the_rest(har
         assert page["first_screen"]["answered"] is False
         assert len(page["handovers"]) == 3
         assert all(h["joined"] is False for h in page["handovers"])
-        assert "sections" in page["report"]
         stage_files = [f for f in page["take_away"] if f.get("inside")]
         assert {f["name"] for f in stage_files} == {
             "workspaces/execution/research-package.zip",

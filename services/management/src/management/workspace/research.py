@@ -25,15 +25,16 @@ Nothing here blocks: what is missing is said."""
 from __future__ import annotations
 
 import asyncio
-import csv
 import hashlib
 import io
 import json
 import re
+import shutil
+import tempfile
 import time
 import zipfile
 from collections import Counter, defaultdict
-from typing import Any
+from typing import IO, Any
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -41,22 +42,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core import ablation
 from management.core.errors import APIError
-from management.workspace import guard, kinds, links, results, studies
+from management.workspace import guard, kinds, links, result_files, results, studies
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor
 
 SCHEMA = "logos.research/2"
-ORDER = ("data", "question", "design", "execution")
+ORDER = kinds.MAKING
 NAMES = {"data": "Dataset", "question": "Question", "design": "Design", "execution": "Execution",
          "explore": "Explore"}  # fmt: skip
 #: how a row of a comparison says what happened to what was given; anything else is unclear
 _STATES = {
-    "kept": "kept", "same": "kept", "delivered": "kept", "done": "kept", "finished": "kept",
-    "changed": "changed", "different": "changed", "deviated": "changed", "partial": "changed",
-    "dropped": "dropped", "missing": "dropped", "not_delivered": "dropped",
-    "not delivered": "dropped",
-    "not carried": "dropped", "not_carried": "dropped", "not_run": "dropped", "failed": "dropped",
-    "added": "added", "not given": "not given", "unclear": "unclear",
+    "kept": "kept", "delivered": "kept", "finished": "kept", "changed": "changed",
+    "limit": "dropped", "not_delivered": "dropped", "not_run": "dropped", "failed": "dropped",
 }  # fmt: skip
 #: what a dropped or changed row of each kind weighs: what a conclusion rests on is loud (5)
 _WEIGHT = {"rule": 5, "sample": 5, "item": 5, "column": 5, "plan": 5, "version": 5,
@@ -73,53 +70,23 @@ _BORN = {
     "question": "question",
     "data": "data",
 }
-#: the fields Design compares, and where the Question stage itself holds each
-_ASKED = {"metric": "sesoi_metric", "smallest difference that matters": "sesoi",
-          "direction": "direction", "rows the answer is read on": "confirm_on",
-          "prediction": "supports", "falsification": "refuted_if", "claim kind": "claim_kind",
-          "level": "level", "outcome": "outcome", "population": "population",
-          "contrast": "contrast", "answered when": "answered_when", "rivals": "rivals",
-          "confounders": "confounders"}  # fmt: skip
-#: how a field is judged when the question's own value differs from what Design recorded of it:
-#: a code is the same or changed, a count is compared, two texts are read by a person
-_JUDGED = {"claim kind": "code", "level": "code", "outcome": "code", "direction": "code",
-           "smallest difference that matters": "number", "rivals": "count"}  # fmt: skip
-#: the same code in the words of either stage
-_SAME = {"exploratory": "exploration", "confirmatory": "confirmation", "predict": "predictive",
-         "forecast": "predictive", "describe": "descriptive", "associate": "associational",
-         "association": "associational"}  # fmt: skip
-_DECIDES = {"action if the answer is A": "if_it_holds", "action if the answer is B": "if_not"}
+#: what the question asked (``parts.received``), and where the Question stage itself holds each
+_ASKED = {"smallest difference that matters": "sesoi", "direction": "direction",
+          "rows the answer is read on": "confirm_on", "prediction": "supports",
+          "falsification": "refuted_if", "claim kind": "claim_kind", "outcome": "outcome",
+          "population": "population", "contrast": "contrast", "answered when": "answered_when",
+          "rival": "rivals", "confounder": "confounders"}  # fmt: skip
 #: what a point is about, read from the quantity its cells hold (a field, the name of a count,
 #: the part of a split): points on one subject state one fact, whatever their words
 _SUBJECTS = {
     "the sealed rows: the answer is not read on them": {
         "confirm_on", "rows the answer is read on", "sealed rows", "development rows",
-        "sealed_rows", "development_rows", "opened"},
+        "sealed_rows", "development_rows", "opened", "read_here"},
     "the power the plan stated": {
         "power_at_sesoi", "power_at_sesoi_low", "se", "expected_se", "measured_se",
-        "expected_power", "measured_power_t", "se_ratio", "detectable", "inflation",
+        "expected_power", "measured_power", "se_ratio", "detectable", "inflation",
         "exaggeration", "target power"},
 }  # fmt: skip
-#: what a limitation is about, first match wins
-_THEMES = (
-    ("what the independent review asks of the literature", r"noted by the independent review"),
-    ("leads and other questions not followed", r"\bleads of the data|other questions were opened"),
-    ("the sealed rows: exploration, not confirmation",
-     r"sealed|as an exploration|needs the data at confirmation"),
-    ("rival explanations not tested", r"\brival"),
-    ("what is known: the literature read",
-     r"literature:|synthesis:|\bpapers?\b|kept card|kept stud"),
-    ("the unit of observation and repeated rows",
-     r"unit of observation|repeat customers|unit may recur|exact_duplicates|same unit"
-     r"|rows that repeat another"
-     r"|copy of a training row"),
-    ("missing values and codes", r"missing"),
-    ("how the models were tuned and can be rerun", r"random search|not reproducible"),
-    ("how sure: precision, power and folds", r"precision section|\bpower\b|fold scores"),
-    ("calibration and decision thresholds", r"calibration|decision-relevant"),
-    ("change over time", r"change_point|\bdrift\b|sudden change along"),
-    ("what the data checks found in the columns", r"data stage (found|did not check)"),
-)  # fmt: skip
 #: numbers of Execution no planned run made, by the analysis they stand in
 _MAKERS = {"reviews": "review", "explorations": "exploration", "exploration_results": "exploration",
            "exploration_tables": "exploration", "sealed": "seal"}  # fmt: skip
@@ -147,7 +114,7 @@ FILES = [
      "what": "each column from Dataset to the model"},
     {"name": "limitations.csv", "media_type": "text/csv", "holds_rows": False,
      "what": "every limitation, once, where it was born and where it went"},
-    {"name": "research.zip", "media_type": "application/zip", "holds_rows": False,
+    {"name": "research.zip", "media_type": "application/zip", "holds_rows": True,
      "what": "this page, each Workspace's results and the stages' rerunnable packages when "
              "made (Execution's research package with verify.py, the data notebook, the plan "
              "notebook), with SHA256SUMS"},
@@ -158,12 +125,14 @@ FILE_NAMES = {f["name"] for f in FILES}
 # ---- reading the project ------------------------------------------------------------------------
 
 
-def line_of(workspaces: list[Any], items: list[dict[str, Any]]) -> tuple[dict, dict, list]:
+def line_of(workspaces: list[Any], items: list[dict[str, Any]],
+            ending: Any = None) -> tuple[dict, dict, list]:  # fmt: skip
     """The Workspace of each stage and the links between them, from the project's Workspaces and
     link items. The line is the longest chain of accepted links, the furthest along and newest
     when two are as long; a stage the line does not reach takes its newest Workspace. ``joined``
     holds the accepted links of each pair; ``others`` every other link of the project (rejected,
-    withdrawn, still open, or from Explore), with its status."""
+    withdrawn, still open, or from Explore), with its status. ``ending``: the line that leads to
+    this Workspace, and nothing beside it."""
     by_id = {str(w.id): w for w in workspaces if w.kind in ORDER}
     edges: dict[str, list[dict[str, Any]]] = defaultdict(list)
     others: list[dict[str, Any]] = []
@@ -189,14 +158,14 @@ def line_of(workspaces: list[Any], items: list[dict[str, Any]]) -> tuple[dict, d
             memo[key] = best
         return memo[key]
 
-    lines = [back(w) for w in by_id.values()]
+    lines = [back(w) for w in by_id.values() if ending is None or w.id == ending.id]
     line = max(lines, key=lambda x: (len(x), ORDER.index(x[-1].kind), x[-1].created_at),
                default=[])  # fmt: skip
     chosen: dict[str, Any] = {k: None for k in ORDER}
     for w in line:
         chosen[w.kind] = w
     for w in sorted(by_id.values(), key=lambda w: w.created_at):  # the newest last wins
-        if all(x.kind != w.kind for x in line):
+        if ending is None and all(x.kind != w.kind for x in line):
             chosen[w.kind] = w
     joined = {}
     for a, b in zip(ORDER, ORDER[1:], strict=False):
@@ -275,6 +244,36 @@ async def _of_study(
     chain = None if one is None else studies.runs_in(one, line)
     if chain is None:
         raise APIError(404, "NOT_FOUND", "The project has no such study")
+    return await _of_runs(db, project_id, chain)
+
+
+async def _line_to(
+    db: AsyncSession, project_id: UUID, run_id: str
+) -> tuple[tuple[dict, dict, list], dict[UUID, str], list[dict[str, Any]]]:
+    """The line that led to the Run ``run_id``, by the Runs each was started from, and nothing
+    beside it."""
+    kind_of = {w.id: w.kind for w in await db.scalars(
+        select(Workspace).where(Workspace.project_id == project_id))}  # fmt: skip
+    started = {str(r.object_id): r for r in await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.study_id == project_id, StudyRecord.kind == "run.started")
+        .execution_options(include_all_runs=True))}  # fmt: skip
+    chain: dict[str, dict[str, Any] | None] = dict.fromkeys(ORDER)
+    ahead = [run_id]
+    while ahead:
+        row = started.get(ahead.pop(0))
+        kind = None if row is None else kind_of.get(row.workspace_id)
+        if kind not in ORDER or chain[kind] is not None:
+            continue
+        chain[kind] = {"id": str(row.object_id), "workspace": {"id": str(row.workspace_id)}}
+        lineage = (row.payload.get("data") or {}).get("lineage") or {}
+        ahead += [str(x["run_id"]) for x in lineage.get("from_runs") or []]
+    return await _of_runs(db, project_id, chain)
+
+
+async def _of_runs(
+    db: AsyncSession, project_id: UUID, chain: dict[str, dict[str, Any] | None]
+) -> tuple[tuple[dict, dict, list], dict[UUID, str], list[dict[str, Any]]]:
     held = [run for run in chain.values() if run]
     spaces = list(await db.scalars(select(Workspace).where(
         Workspace.id.in_([UUID(run["workspace"]["id"]) for run in held]))))  # fmt: skip
@@ -294,12 +293,18 @@ async def _of_study(
 
 async def collect(app_state, db: AsyncSession, project_id: UUID, actor: Actor,
                   wait: float | None = None, study: str | None = None,
-                  line: str | None = None) -> tuple[dict, dict, dict]:  # fmt: skip
+                  line: str | None = None, ending: str | None = None,
+                  ) -> tuple[dict, dict, dict]:  # fmt: skip
     """The Workspace of each stage, the links between them (with ``others`` under the key
     ``"others"``), and each one's results. A stage still working is not kept in the cache.
 
     ``study`` (and ``line``, one way it was tested) reads the Runs of that study alone; without it
-    each stage is read at the Run it started last, whichever question that Run is about."""
+    each stage is read at the Run it started last, whichever question that Run is about.
+    ``ending``: the Runs that led to this one, and nothing beside them."""
+    if ending is not None:
+        (chosen, joined, others), runs, items = await _line_to(db, project_id, ending)
+        return await _read(app_state, db, f"{project_id}:to:{ending}", actor, wait,
+                           chosen, joined, others, runs, items)  # fmt: skip
     if study is not None:
         (chosen, joined, others), runs, items = await _of_study(db, project_id, study, line)
         return await _read(app_state, db, f"{project_id}:{study}:{line or ''}", actor, wait,
@@ -368,7 +373,8 @@ def _keep(project: str, key: tuple, out: tuple) -> None:
 
 
 async def stage_files(app_state, chosen: dict, made: dict, actor: Actor) -> dict[str, Any]:
-    """The stages' own rerunnable files: ``{path: bytes}`` for those made, ``{path: why}`` not."""
+    """The stages' own rerunnable files: ``{path: bytes}`` for those made (an open file for the
+    research package), ``{path: why}`` not."""
     out: dict[str, Any] = {}
     for kind, name in STAGE_FILES:
         path = f"workspaces/{kind}/{name}"
@@ -403,7 +409,6 @@ def build(chosen: dict[str, Any], joined: dict, made: dict[str, dict[str, Any]])
     handovers = part("the handovers", lambda: _handovers(chosen, joined, made), [])
     columns = part("the columns", lambda: _columns(made), {"rows": [], "not_columns": []})
     breaks = part("what does not carry", lambda: _breaks(made, handovers, columns), [])
-    report = part("the report", lambda: _report(made, breaks), {})
     return {
         "schema": SCHEMA,
         # a bench arm made with one mechanism off says so first, with the check it lacked
@@ -424,9 +429,8 @@ def build(chosen: dict[str, Any], joined: dict, made: dict[str, dict[str, Any]])
         "columns": columns,
         "hypotheses": part("the hypotheses", lambda: _hypotheses(made), []),
         "limitations": part("the limitations", lambda: _limitations(made), {}),
-        "lineage": part("the lineage", lambda: _lineage(chosen, made), {}),
+        "lineage": part("the lineage", lambda: _lineage(made), {}),
         "breaks": breaks,
-        "report": report,
         "effort": part("the effort", lambda: _effort(made), {}),
         "take_away": FILES
         + [
@@ -443,8 +447,8 @@ def build(chosen: dict[str, Any], joined: dict, made: dict[str, dict[str, Any]])
 
 
 def _offered(made: dict, kind: str, name: str) -> dict[str, Any]:
-    """Whether a stage's own file can go into research.zip, which never carries rows of the data:
-    a file the stage does not say is free of them stays out, named."""
+    """Whether a stage's own file can go into research.zip, which every member may take: one that
+    holds rows of the data, or does not say, stays out, named, but the research package."""
     if not _has(made, kind):
         return {"available": False, "why_not": f"no {NAMES[kind]} results yet"}
     f = next((f for f in _ov(made, kind).get("take_away") or [] if f.get("name") == name), None)
@@ -452,7 +456,7 @@ def _offered(made: dict, kind: str, name: str) -> dict[str, Any]:
         return {"available": False, "why_not": f"{NAMES[kind]} does not offer {name}"}
     if f.get("available") is False:
         return {"available": False, "why_not": f.get("why_not") or "not made"}
-    if f.get("holds_rows") is not False:
+    if f.get("holds_rows") is not False and name != "research-package.zip":
         why = (
             "it holds rows of the data"
             if f.get("holds_rows")
@@ -528,11 +532,11 @@ def _first(made: dict, breaks: list[dict], chosen: dict) -> dict[str, Any]:
     answers = efs.get("answer") or []
     answers = answers if isinstance(answers, list) else [answers]
     level = efs.get("level") or (e.get("use") or {}).get("level")
-    sealed = (e.get("headline") or {}).get("sealed_opened")
+    sealed = (e.get("headline") or {}).get("sealed_read_here")
     ceilings = (e.get("use") or {}).get("ceilings") or []
     not_for = [r for c in ceilings for r in c.get("reasons") or []]
     if sealed is False:
-        not_for.insert(0, "a confirmed claim: the sealed rows were never opened, so every number "
+        not_for.insert(0, "a confirmed claim: the sealed rows were not read, so every number "
                           "comes from rows the work had already seen")  # fmt: skip
     usable = efs.get("usable_for") or level
     loud = [b for b in breaks if b.get("importance", 0) >= 5]  # every one is in the breaks
@@ -541,7 +545,8 @@ def _first(made: dict, breaks: list[dict], chosen: dict) -> dict[str, Any]:
         "why_it_matters": q.get("why_it_matters"),
         "decides": q.get("decides"),
         "answer": answers,
-        "in_words": [a.get("in_words") for a in answers if isinstance(a, dict)],
+        "in_words": [f"“{a.get('hypothesis')}” {a.get('in_words')}" for a in answers
+                     if isinstance(a, dict)],
         "answered": bool(answers),
         "level": level if answers else None,
         "why_not_answered": None if answers else (
@@ -591,6 +596,7 @@ def _link(item: dict[str, Any]) -> dict[str, Any]:
         "items": [{k: i.get(k) for k in ("object_id", "kind", "version", "current_version",
                                          "summary")} for i in item.get("items") or []],
         "approved": decision.get("approved_items"), "conditions": decision.get("conditions"),
+        "self_approved": bool(decision.get("self_approved")),
         "comments": decision.get("comments"),
     }  # fmt: skip
 
@@ -917,17 +923,13 @@ def _data_to_question(made: dict) -> list[dict[str, Any]]:
     return out + _column_rows(made)
 
 
-def _asked(made: dict, field: str, main: dict) -> tuple[Any, dict[str, Any]]:
-    """What the question itself holds for a field Design compares: its value and its cell."""
+def _asked(field: str, hyp: dict) -> dict[str, Any]:
+    """Where the question itself holds a thing it asked for."""
     key = _ASKED.get(field)
-    if key and key in main:
-        return main.get(key), _cell("question", "hypotheses", id=main.get("id"), field=key)
-    key = _DECIDES.get(field)
-    decides = (_ov(made, "question").get("headline") or {}).get("decides") or {}
-    if key and key in decides:
-        return decides.get(key), _cell("question", field=f"headline.decides.{key}")
-    return None, _none("question", f"no field of its results states the {field}; what is given is "
-                                   "what Design recorded of it")  # fmt: skip
+    if key and key in hyp:
+        return _cell("question", "hypotheses", id=hyp.get("id"), field=key)
+    return _none("question", f"no field of its results states the {field}; what is given is "
+                             "what Design received of it")  # fmt: skip
 
 
 def _rival_cell(r: dict[str, Any]) -> dict[str, Any]:
@@ -935,113 +937,28 @@ def _rival_cell(r: dict[str, Any]) -> dict[str, Any]:
     return _cell("design", "rivals", row=row, field="tested")
 
 
-def _plain(x: Any) -> str:
-    """A value to compare: numbers as numbers, words without case or spacing, a list as its items
-    joined, a code in the words of either stage."""
-    if isinstance(x, list | tuple):
-        x = ", ".join(map(str, x))
-    try:
-        return repr(float(x))
-    except (TypeError, ValueError):
-        text = " ".join(re.sub(r"[_]+", " ", str(x)).split()).lower().rstrip(".")
-        return _SAME.get(text, text)
-
-
-def _or_blank(x: Any) -> Any:
-    return "" if x is None else x
-
-
-def _empty(x: Any) -> bool:
-    return x is None or x == "" or x == []
-
-
-def _as_given(field: str, own: Any) -> Any:
-    """The question's own value in the form Design records it: rivals as their count, none named
-    as no count (Design records none as no count too)."""
-    if field == "rivals" and isinstance(own, list):
-        return len(own) or None
-    return own
-
-
-def _rejudged(field: str, own: Any, held: Any) -> tuple[str, str]:
-    """The question's own value against what the design holds, read from both sides."""
-    own = _as_given(field, own)
-    how = _JUDGED.get(field, "text")
-    if _empty(own) and _empty(held):
-        return "not given", "neither stage names one"
-    if _empty(held):
-        return "dropped", f"the question holds {own!r}; the design holds none"
-    if _empty(own):
-        return "added", f"the question names none; the design holds {held!r}"
-    if _plain(own) == _plain(held):
-        return "kept", "the same on both sides"
-    if how == "count":
-        return "changed", f"the question names {own}; the design holds {held}"
-    if how in ("code", "number"):
-        return "changed", f"the question holds {own!r}; the design holds {held!r}"
-    return (
-        "unclear",
-        f"two texts, for a person to read: the question holds {own!r}; the design holds {held!r}",
-    )
-
-
-#: what Design names of the hypothesis's roles in its rivals: not a rival the question named
-_ROLES = ("confounder:", "mediator:", "collider:")
-
-
-def _rivals_received(made: dict, design: Any) -> list[str]:
-    """The rivals a design received from the question (its input's question and hypothesis)."""
-    return [str(r.get("rival")) for r in _rows(made, "design", "rivals")
-            if r.get("design") == design and r.get("named_in") in ("question", "hypothesis")
-            and not str(r.get("rival")).startswith(_ROLES)]  # fmt: skip
-
-
-def _rivals_judged(own: list[Any], received: list[str]) -> tuple[str, str]:
-    """The rivals the question named against those the design received, by their words: the
-    same count with other words is for a person to read."""
-    mine, theirs = {_plain(x) for x in own}, {_plain(x) for x in received}
-    if not mine and not theirs:
-        return "not given", "neither stage names one"
-    if mine == theirs:
-        return "kept", "the same rivals on both sides"
-    said = f"the question names {sorted(map(str, own))}; the design received {sorted(received)}"
-    if len(mine) == len(theirs):
-        return "unclear", f"as many rivals, in other words, for a person to read: {said}"
-    return ("dropped" if mine - theirs else "added"), said
-
-
 def _question_to_design(made: dict) -> list[dict[str, Any]]:
-    """Each line Design compares, against the hypothesis that line is of (its ``hypothesis``; the
-    main one for a line that names none)."""
+    """Each thing the question asked, as the plan holds it (Design's ``question_and_design``),
+    with the cell of the hypothesis it is of (the main one for a line that names none)."""
     out = []
     hyps = _rows(made, "question", "hypotheses")
     main = next((h for h in hyps if h.get("main")), {})
     by_id = {h.get("id"): h for h in hyps}
+    rivals = {(r.get("design"), r.get("rival")): r for r in _rows(made, "design", "rivals")}
     lines = (_ov(made, "design").get("comparisons") or {}).get("question_and_design") or []
-    of_design = {r.get("design"): r.get("hypothesis") for r in lines if r.get("hypothesis")}
-
-    def hypothesis_of(hid: Any) -> dict[str, Any]:
-        return main if hid is None else by_id.get(hid, {"id": hid})
-
     for r in lines:
-        field = r.get("field") or r.get("what") or "a field"
-        hyp = hypothesis_of(r.get("hypothesis"))
-        own, given_by = _asked(made, field, hyp)
-        copy, state, why = r.get("question"), _state(r), r.get("how_judged")
-        if "not_recorded" in given_by:
-            own = copy
-        elif field == "rivals" and isinstance(own, list):
-            # by name: a count alone may hide one rival swapped for another
-            state, judged = _rivals_judged(own, _rivals_received(made, r.get("design")))
-            why = f"Design recorded {copy!r} rivals; {judged}"
-        elif _plain(_or_blank(_as_given(field, own))) != _plain(_or_blank(copy)):
-            # what Design recorded is not what the question holds: judged again from both sides
-            state, judged = _rejudged(field, own, r.get("design_holds"))
-            why = f"Design recorded the question's value as {copy!r}; {judged}"
-        row = {k: r[k] for k in ("design", "hypothesis", "field") if k in r}
-        out.append(_row("field", field, own, given_by, r.get("design_holds"),
-                        _cell("design", "question_and_design", row=row, field="design_holds"),
-                        state, why))  # fmt: skip
+        field, hid = r.get("field") or "a field", r.get("hypothesis")
+        rival = rivals.get((r.get("design"), r.get("question"))) if field == "rival" else None
+        row = {k: r[k] for k in ("design", "hypothesis", "field", "question") if k in r}
+        out.append(_row(
+            "field" if rival is None else "rival",
+            field if rival is None else f"rival explanation: {_short(r.get('question'), 200)}",
+            r.get("question"), _asked(field, main if hid is None else by_id.get(hid, {"id": hid})),
+            r.get("design_holds"),
+            _cell("design", "question_and_design", row=row, field="design_holds")
+            if rival is None else _rival_cell(rival),
+            _state(r), r.get("how_judged")))  # fmt: skip
+    planned = {r.get("hypothesis") for r in lines}
     title = (_ov(made, "design").get("headline") or {}).get("question")
     by = (
         _cell("design", field="headline.question")
@@ -1051,26 +968,12 @@ def _question_to_design(made: dict) -> list[dict[str, Any]]:
     for h in hyps:
         if not h.get("main"):
             continue
-        held = bool(title) and str(h.get("statement") or "").strip()[:80] == str(title).strip()[:80]
+        held = h.get("id") in planned
         out.append(_row("item", f"hypothesis {h.get('id')}", h.get("statement"),
                         _cell("question", "hypotheses", id=h.get("id"), field="statement"),
                         title, by, "kept" if held else "unclear",
                         None if held
-                        else "the design does not state this hypothesis as written"))  # fmt: skip
-    for r in _rows(made, "design", "rivals"):
-        hyp = hypothesis_of(of_design.get(r.get("design")))
-        given_by = (
-            _cell("question", "hypotheses", id=hyp.get("id"), field="rival_prediction")
-            if "rival_prediction" in hyp
-            else _none("question", "it records no rival")
-        )
-        tested = bool(r.get("tested"))
-        out.append(_row("rival", f"rival explanation: {_short(r.get('rival'), 200)}",
-                        hyp.get("rival_prediction"), given_by,
-                        "the plan tests it" if tested else "named, not tested by the plan",
-                        _rival_cell(r), "kept" if tested else "dropped",
-                        None if tested else f"Design names it (in {r.get('named_in')}) and plans "
-                        "no run that could tell it from the hypothesis"))  # fmt: skip
+                        else "no design was made for this hypothesis"))  # fmt: skip
     return out
 
 
@@ -1136,16 +1039,16 @@ def _design_to_execution(made: dict) -> list[dict[str, Any]]:
                         _cell("execution", "coverage", row=where, field="status"),
                         _state(r)))  # fmt: skip
     for s in _rows(made, "execution", "sealed"):
-        opened = s.get("opened")
+        read = s.get("read_here")
         rows, given_by = part("seal")
         where = {k: s[k] for k in ("design",) if k in s}
-        took = f"never opened: every number comes from the {s.get('development_rows')} "
+        took = f"not read here: every number comes from the {s.get('development_rows')} "
         out.append(_row("sample", "the sealed rows the question asked its answer on",
                         None if rows is None else f"{rows} rows sealed", given_by,
-                        "opened and read" if opened else took + "development rows",
-                        _cell("execution", "sealed", row=where, field="opened"),
-                        "kept" if opened else "dropped",
-                        None if opened else "the answer stands on rows the work had already used; "
+                        "opened and read" if read else took + "development rows",
+                        _cell("execution", "sealed", row=where, field="read_here"),
+                        "kept" if read else "dropped",
+                        None if read else "the answer stands on rows the work had already used; "
                         "it cannot confirm"))  # fmt: skip
     ran = {f.get("analysis"): f for f in comps.get("main_and_forks") or []}
     shown = {f.get("analysis") for f in _rows(made, "execution", "forks")}
@@ -1200,14 +1103,12 @@ def _design_to_execution(made: dict) -> list[dict[str, Any]]:
                         "kept" if known else "changed" if readings else "unclear",
                         None if known else why))  # fmt: skip
     d_level = (de.get("headline") or {}).get("level")
-    answered = _answer_level((e.get("headline") or {}).get("answers"))
-    e_level = answered or (e.get("use") or {}).get("level")
-    if d_level or e_level:
+    for a in _rows(made, "execution", "answers"):
+        e_level, member = a.get("level"), a.get("member")
         out.append(_row("field", "level of evidence", d_level,
                         _cell("design", field="headline.level") if d_level
                         else _none("design", "it states no level"), e_level,
-                        _cell("execution", field="headline.answers" if answered else "use.level")
-                        if e_level
+                        _cell("execution", "answers", member=member, field="level") if e_level
                         else _none("execution", "it states no level"),
                         "kept" if d_level == e_level else "changed"))  # fmt: skip
     return out
@@ -1299,7 +1200,7 @@ def _columns(made: dict) -> dict[str, Any]:
     variables = defaultdict(list)
     for v in _rows(made, "design", "variables"):
         variables[v.get("column")].append(v)
-    ran = any(r.get("status") == "finished" for r in _rows(made, "execution", "coverage"))
+    entered = {c for r in _rows(made, "execution", "coverage") for c in r.get("columns") or []}
     rows = []
     for c in d.get("columns") or []:
         name = c.get("name")
@@ -1316,9 +1217,8 @@ def _columns(made: dict) -> dict[str, Any]:
             "findings": len(c.get("found") or []), "steps": len(c.get("done") or []),
             "in_plan_as": use, "plan_timing": plan[0].get("timing") if plan else None,
             "plan_set_by": plan[0].get("by") if plan else None,
-            "entered_the_model": bool(use == "feature" and ran),
-            "entered_how": "a feature of the locked plan, and a planned run finished" if (
-                use == "feature" and ran) else None,
+            "entered_the_model": name in entered,
+            "entered_how": "a finished run read it" if name in entered else None,
             "basis": [_cell("data", field="columns", name=name)]
             + ([_cell("design", "variables", column=name)] if plan else []),
         })  # fmt: skip
@@ -1343,10 +1243,7 @@ def _hypotheses(made: dict) -> list[dict[str, Any]]:
     """Each hypothesis from where it was born to its answer."""
     history = _rows(made, "question", "history")
     design = _ov(made, "design")
-    title = str((design.get("headline") or {}).get("question") or "").strip()
-    q_to_d = [r for r in (design.get("comparisons") or {}).get("question_and_design") or []
-              if r.get("field") in ("prediction", "falsification", "smallest difference that "
-                                    "matters", "direction", "answered when")]  # fmt: skip
+    lines = (design.get("comparisons") or {}).get("question_and_design") or []
     answers = _fs(made, "execution").get("answer") or []
     answers = answers if isinstance(answers, list) else [answers]
     out, used = [], set()
@@ -1355,13 +1252,13 @@ def _hypotheses(made: dict) -> list[dict[str, Any]]:
         said = [a for a in answers if isinstance(a, dict)
                 and (a.get("member") == hid or a.get("hypothesis") == text)]  # fmt: skip
         used.update(id(a) for a in said)
-        in_design = bool(title) and text.strip()[:80] == title[:80]
+        held = [r for r in lines if r.get("hypothesis") == hid]
         out.append({"id": hid, "statement": text, "born": "question", "main": h.get("main"),
                     "rival": h.get("rival"), "versions": [r for r in history if r.get("id") == hid
                                                           or r.get("of") == hid],
-                    "in_design": {"stated": in_design, "fields": q_to_d if in_design else []},
+                    "in_design": {"stated": bool(held), "fields": held},
                     "answers": said,
-                    "fate": "answered" if said else "planned, not answered yet" if in_design
+                    "fate": "answered" if said else "planned, not answered yet" if held
                     else "not carried to the plan" if design else "not planned yet"})  # fmt: skip
     for a in answers:
         if isinstance(a, dict) and id(a) not in used:
@@ -1375,12 +1272,6 @@ def _hypotheses(made: dict) -> list[dict[str, Any]]:
                 }
             )
     return out
-
-
-def _theme(text: str) -> str:
-    """What a limitation is about, from its words; one no theme fits says so."""
-    return next((name for name, pattern in _THEMES if re.search(pattern, text, re.I)),
-                "read it as written: no theme fits")  # fmt: skip
 
 
 def _scrub(text: str) -> str:
@@ -1432,7 +1323,6 @@ def _limitations(made: dict) -> dict[str, Any]:
             "kind": x.get("kind") if isinstance(x, dict) else None,
             "carried_to": stage,
             "held_by": [stage],
-            "theme": _theme(text),
         }
         rows.append(row)
         exact[key] = row
@@ -1446,15 +1336,12 @@ def _limitations(made: dict) -> dict[str, Any]:
             add(kind, x, kind)
         for x in (made.get(kind) or {}).get("limitations") or []:
             add(kind, x, kind)
-    themes: dict[str, list[int]] = defaultdict(list)
-    for i, r in enumerate(rows):
+    for r in rows:
         r["held_by"].sort(key=ORDER.index)
-        themes[r["theme"]].append(i)
     return {
         "rows": rows,
         "count": len(rows),
         "by_stage": dict(Counter(r["born"] for r in rows)),
-        "by_theme": {k: {"count": len(v), "rows": v} for k, v in sorted(themes.items())},
         "reached_the_end": sum(r["carried_to"] == "execution" for r in rows),
     }
 
@@ -1463,13 +1350,6 @@ def _matches(made: dict, cell: dict[str, Any]) -> list[dict[str, Any]]:
     where = cell.get("where") or {}
     return [r for r in _rows(made, "execution", cell.get("analysis") or "")
             if all(k in r and str(r[k]) == str(v) for k, v in where.items())]  # fmt: skip
-
-
-def _lookup(made: dict, cell: dict[str, Any]) -> dict[str, Any] | None:
-    """The row of Execution a cell names by every key of its ``where``; none when no row, or more
-    than one, fits: a number is never read from a neighbour."""
-    found = _matches(made, cell)
-    return found[0] if len(found) == 1 else None
 
 
 def _maker(cell: dict[str, Any]) -> str:
@@ -1507,7 +1387,7 @@ def _version_link(made: dict, run: dict[str, Any]) -> tuple[bool, dict[str, Any]
     return True, said
 
 
-def _lineage(chosen: dict, made: dict) -> dict[str, Any]:
+def _lineage(made: dict) -> dict[str, Any]:
     """Each number of Execution back to its source, link by link. A number no planned run made says
     what made it and has the chain of that; a link that is not on record is missing, with why."""
     numbers = [_chain(made, t, cell) for t in _takeaways(made, "execution")
@@ -1575,7 +1455,8 @@ def _chain(made: dict, t: dict[str, Any], cell: dict[str, Any]) -> dict[str, Any
             {"record_seq": row.get("number"), **{k: row.get(k) for k in keys}})  # fmt: skip
     if maker == "seal":
         add("the seal", row.get("how_sealed"),
-            {"how_sealed": row.get("how_sealed"), "opened": row.get("opened")})  # fmt: skip
+            {"how_sealed": row.get("how_sealed"), "opened": row.get("opened"),
+             "read_here": row.get("read_here")})  # fmt: skip
     locked = bool(design) and str(design) == str(deh.get("design_id"))
     add("the plan", locked,
         {"design": design, "lock_hash": deh.get("lock_hash") if locked else None},
@@ -1611,63 +1492,6 @@ def _chain(made: dict, t: dict[str, Any], cell: dict[str, Any]) -> dict[str, Any
     return done()
 
 
-_IMRAD = (
-    ("introduction", "question", "Why this question, and what is known"),
-    ("methods", "data", "The data"),
-    ("methods", "design", "The plan, locked before the result"),
-    ("results", "execution", "What the run found"),
-    ("discussion", None, "What does not carry, and what it may be used for"),
-)
-
-
-def _sentence(text: Any, source: dict[str, Any]) -> dict[str, Any]:
-    return {"text": text, "source": source, "unsourced": not source.get("basis")}
-
-
-def _report(made: dict, breaks: list[dict]) -> dict[str, Any]:
-    """An IMRaD draft: each stage's own written report when it has one, else its takeaways; the
-    introduction adds what the papers kept say. A sentence with no basis is marked."""
-    sections: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for section, kind, title in _IMRAD:
-        if kind is None:
-            sentences = [_sentence(b["text"], {"stage": b.get("stage"), "basis": b.get("basis")})
-                         for b in breaks]  # fmt: skip
-        else:
-            written = _ov(made, kind).get("report")
-            if isinstance(written, dict) and written.get("sections"):
-                sentences = [_sentence(s.get("text"), {"stage": kind, "report": True,
-                                                       "basis": s.get("basis"),
-                                                       "not_found": s.get("not_found")})
-                             for part in written["sections"].values() for s in part]  # fmt: skip
-            else:
-                sentences = [_sentence(t.get("text"), {"stage": kind, "basis": t.get("basis"),
-                                                       "importance": t.get("importance")})
-                             for t in _takeaways(made, kind)]  # fmt: skip
-            if kind == "question":
-                sentences += [_sentence(
-                    f"{r.get('study')}: {r.get('claim')} ({r.get('direction')}; risk of bias "
-                    f"{r.get('risk_of_bias')}; applies {r.get('applies')})",
-                    {"stage": "question", "basis": [_cell("question", "evidence_matrix",
-                                                          study=r.get("study"), field="claim")],
-                     "paper": r.get("doi") or r.get("study")})
-                    for r in _rows(made, "question", "evidence_matrix")]  # fmt: skip
-        sections[section].append(
-            {
-                "title": title,
-                "stage": kind,
-                "sentences": sentences,
-                "unsourced": sum(s["unsourced"] for s in sentences),
-                "empty": None if sentences else "nothing to say yet",
-            }
-        )
-    all_s = [s for parts in sections.values() for p in parts for s in p["sentences"]]
-    return {
-        "sections": dict(sections),
-        "sentences": len(all_s),
-        "unsourced": sum(s["unsourced"] for s in all_s),
-    }
-
-
 def _effort(made: dict) -> dict[str, Any]:
     stages, by = [], Counter()
     for kind in ORDER:
@@ -1678,13 +1502,10 @@ def _effort(made: dict) -> dict[str, Any]:
             d = t.get("decided")
             if not d:
                 continue
-            text = json.dumps(d, ensure_ascii=False, default=str).lower()
-            who = "agent" if ("agent" in text or "assistant" in text) else "person" if (
-                "researcher" in text or "person" in text or (isinstance(d, dict) and d.get("by"))
-            ) and "no person" not in text else "not recorded"  # fmt: skip
-            if text.startswith(('"set by platform', '"set by standard')):
-                who = "platform"  # its reason may name a person who did not decide it
-            decided[who] += 1
+            # who decided is read from its field; a reason in words says nothing of it
+            who = str(d.get("by") or "") if isinstance(d, dict) else ""
+            decided["agent" if who.startswith("agent") else "person" if who
+                    else "not recorded"] += 1  # fmt: skip
         for c in _rows(made, kind, "choices"):
             s = str(c.get("set_by") or "")
             decided["agent" if "agent" in s else "platform" if s in ("platform", "standard")
@@ -1716,22 +1537,6 @@ def _effort(made: dict) -> dict[str, Any]:
 # ---- files --------------------------------------------------------------------------------------
 
 
-def _csv(rows: list[dict[str, Any]]) -> bytes:
-    fields = list(dict.fromkeys(k for r in rows for k in r))
-    out = io.StringIO()
-    writer = csv.DictWriter(out, fields, extrasaction="ignore")
-    writer.writeheader()
-    for r in rows:
-        writer.writerow({k: v if isinstance(v, (str, int, float)) or v is None
-                         else json.dumps(v, ensure_ascii=False, default=str)
-                         for k, v in r.items()})  # fmt: skip
-    return out.getvalue().encode()
-
-
-#: a sentence on what a handover carried
-_HANDED = re.compile(r"(Dataset|Question|Design) → ")
-
-
 def _md(page: dict[str, Any]) -> bytes:
     fs = page.get("first_screen") or {}
     out = ["# Research package", ""]
@@ -1740,9 +1545,8 @@ def _md(page: dict[str, Any]) -> bytes:
     if fs.get("question"):
         out += [f"**Question.** {fs['question']}", ""]
     if fs.get("answered"):
-        level = _answer_level(fs.get("answer")) or fs.get("level")
-        for w in fs.get("in_words") or []:
-            out.append(f"**Answer.** {w} (level of evidence: {level or 'not set'})")
+        for w, a in zip(fs.get("in_words") or [], fs.get("answer") or [], strict=True):
+            out.append(f"**Answer.** {w} (level of evidence: {a.get('level') or 'not set'})")
         out.append("")
         out += [f"- Not usable for: {x}" for x in fs.get("not_usable_for") or []]
     else:
@@ -1783,21 +1587,7 @@ def _md(page: dict[str, Any]) -> bytes:
     lims = (page.get("limitations") or {}).get("rows") or []
     if lims:
         out += ["", f"## Limitations ({len(lims)})", ""]
-        out += [f"- [{x['theme']}] {_readable(x['text'])}" for x in lims]
-    report = page.get("report") or {}
-    for section, parts in (report.get("sections") or {}).items():
-        out += ["", f"## {section.capitalize()}"]
-        for p in parts:
-            out += ["", f"### {p['title']}", ""]
-            for s in p["sentences"]:
-                if _HANDED.match(s["text"]):  # it has its row in the table of its handover
-                    continue
-                src = s.get("source") or {}
-                where = NAMES.get(src.get("stage"), src.get("stage"))
-                tag = f"{where}, source not recorded" if s.get("unsourced") else where
-                out.append(f"- {_readable(s['text'])} [{tag}]")
-            if not p["sentences"]:
-                out.append(f"_{p['empty']}_")
+        out += [f"- [{x['born']}] {_readable(x['text'])}" for x in lims]
     return "\n".join(out).encode()
 
 
@@ -1813,43 +1603,46 @@ def _cell_md(x: Any) -> str:
 
 
 def file(page: dict[str, Any], made: dict[str, Any] | None, name: str,
-         extra: dict[str, Any] | None = None) -> bytes | None:  # fmt: skip
+         extra: dict[str, Any] | None = None) -> bytes | IO[bytes] | None:  # fmt: skip
     """One file of ``take_away``; ``extra``: the stages' own files for the zip (``stage_files``)."""
     if name == "research.json":
-        return results_json(page)
+        return result_files.json_bytes(page)
     if name == "report.md":
         return _md(page)
     if name == "handovers.csv":
-        return _csv([{"handover": h["name"], **r} for h in page["handovers"] for r in h["rows"]])
+        return result_files.table(
+            [{"handover": h["name"], **r} for h in page["handovers"] for r in h["rows"]]
+        )
     if name == "columns.csv":
-        return _csv((page.get("columns") or {}).get("rows") or [])
+        return result_files.table((page.get("columns") or {}).get("rows") or [])
     if name == "limitations.csv":
-        return _csv((page.get("limitations") or {}).get("rows") or [])
+        return result_files.table((page.get("limitations") or {}).get("rows") or [])
     if name == "research.zip":
-        files: dict[str, bytes] = {}
+        files: dict[str, bytes | IO[bytes]] = {}
         for n in sorted(FILE_NAMES - {"research.zip"}):
             got = file(page, None, n)
             if got is not None:
                 files[n] = got
         for kind, m in (made or {}).items():
-            files[f"workspaces/{kind}/results.json"] = results_json(m)
+            files[f"workspaces/{kind}/results.json"] = result_files.json_bytes(m)
         missing = [f"{x['name']}: {x['why']}" for x in page.get("stages_missing") or []]
         for path, got in (extra or {}).items():
-            if isinstance(got, bytes):
-                files[path] = got
-            else:
+            if isinstance(got, str):
                 missing.append(f"{path}: {got}")
+            else:
+                files[path] = got
         if missing:
             files["NOT_INCLUDED.txt"] = ("\n".join(missing) + "\n").encode()
-        sums = "".join(f"{hashlib.sha256(b).hexdigest()}  {n}\n" for n, b in sorted(files.items()))
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+        sums = ""
+        spool = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)  # noqa: SIM115
+        with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as z:
             for n, b in sorted(files.items()):
-                z.writestr(n, b)
+                with io.BytesIO(b) if isinstance(b, bytes) else b as held:
+                    sums += f"{hashlib.file_digest(held, 'sha256').hexdigest()}  {n}\n"
+                    held.seek(0)
+                    with z.open(n, "w", force_zip64=True) as entry:
+                        shutil.copyfileobj(held, entry)
             z.writestr("SHA256SUMS", sums)
-        return buffer.getvalue()
+        spool.seek(0)
+        return spool
     return None
-
-
-def results_json(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, indent=1, default=str).encode()

@@ -68,7 +68,7 @@ from management.datasets.package import (
     upload_package,
     workbook_rows,
 )
-from management.datasets.personal_columns import stored_overrides
+from management.datasets.personal_columns import masks, stored_overrides
 from management.datasets.preview import mask, read_rows, table_rows
 from management.datasets.progress import registry_of
 from management.datasets.relations import (
@@ -90,7 +90,7 @@ from management.datasets.schemas import (
     ImportDataset,
     ImportVersion,
     UploadResult,
-    _clean_name,
+    clean_name,
 )
 from management.datasets.service import (
     _dataset_item,
@@ -278,7 +278,7 @@ async def create_dataset(
     store: FileStore = Depends(get_file_store),
 ) -> DatasetUploadResponse:
     try:
-        name = _clean_name(name)
+        name = clean_name(name)
     except ValueError as exc:
         raise APIError(422, "VALIDATION_ERROR", str(exc)) from exc
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
@@ -402,7 +402,7 @@ async def create_dataset_package(
     store: FileStore = Depends(get_file_store),
 ) -> DatasetUploadResponse:
     try:
-        name = _clean_name(name)
+        name = clean_name(name)
     except ValueError as exc:
         raise APIError(422, "VALIDATION_ERROR", str(exc)) from exc
     await require_project_access(db, principal, project_id, contribute=True)
@@ -978,7 +978,7 @@ async def add_package_version(
         progress = registry_of(request.app.state).get(progress_id, project_id, principal.user.id)
         progress.claim([file.filename or "" for file in files])
     try:
-        version, resources, suggestion, combine_summary = await upload_package(
+        version, resources = await upload_package(
             db,
             store,
             project_id,
@@ -1000,8 +1000,8 @@ async def add_package_version(
             "descriptor": version.descriptor,
             "package_sha256": version.package_sha256,
             "resources": [resource_item(resource) for resource in resources],
-            "combine": combine_summary,
-            "relations": suggestion,
+            "combine": version.combine_summary,
+            "relations": None,
         },
         "Dataset package uploaded",
     )
@@ -1411,9 +1411,8 @@ async def patch_dataset_package(
         "Up to `limit` rows (at most 500) from the start of the file, read from no more than "
         "1 MiB of it. Cells are strings in file order. When `data.pii` and `data.mask` are both "
         "on, personal data is replaced by `[REDACTED]` before it leaves the server: cells "
-        "holding an email address or a phone number, and every cell of a column whose header "
-        "names a person (`name`, `full_name`, ...) or a personal identifier (`ssn`, "
-        "`passport`, `cccd`, `student_id`, ...). Other names or identifiers are not detected. "
+        "holding an email address or a phone number, and every cell of a column named personal "
+        "(see `personal-columns`). Other names or identifiers are not detected. "
         "Masking applies to previews only; a download is the file as uploaded, for those "
         "allowed to read raw data. Same access as a download. `reveal=true` skips the masking "
         "for this preview: whoever may download the file may see its values here, and the "
@@ -1459,7 +1458,6 @@ async def preview_dataset_version(
         )
         result.data.resource = primary.name
         return result
-    data = await effective_section(db, project_id, "data")
     table = b""
     if in_one:
         from management.workspace.data.tables import ParentUnreadable, cached_parent
@@ -1470,7 +1468,7 @@ async def preview_dataset_version(
             raise APIError(409, "PACKAGE_NO_TABLE", str(error)) from error
     elif not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-    available = bool(data["pii"] and data["mask"])
+    available = await masks(db, project_id)
     # A reveal changes nothing when the project does not mask: the preview is raw anyway.
     masking = available and not reveal
     record_audit(
@@ -1534,8 +1532,7 @@ async def preview_package_resource(
         raise APIError(404, "NOT_FOUND", "Table resource was not found")
     if not await store.exists(resource.storage_key):
         raise APIError(409, "DATASET_FILE_MISSING", "The package resource is no longer in storage.")
-    data = await effective_section(db, project_id, "data")
-    available = bool(data["pii"] and data["mask"])
+    available = await masks(db, project_id)
     masking = available and not reveal
     record_audit(
         db,

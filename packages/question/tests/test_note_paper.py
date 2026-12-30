@@ -1,21 +1,28 @@
 """One note per paper read writes every record of it, under the same checks as before."""
 
-import pytest
-
 from logos_data.record import MemoryRecord
-from logos_question import review
+from logos_question import studies
 from logos_question.literature import screening
-from logos_question.literature.note import PaperAppraisal, PaperFinding, note_paper
-from logos_question.objects import EvidenceFinding, ExtractionLimit, FoundPaper, FullText
+from logos_question.literature.note import PaperAppraisal, PaperFinding, PaperNote
+from logos_question.literature.note import note_paper as write
+from logos_question.objects import (
+    EvidenceFinding,
+    FoundPaper,
+    FullText,
+)
 
 BY = "agent:a"
 
 
+def note_paper(record, *, by=BY, **fields):
+    return write(record, PaperNote(**fields), by=by)
+
+
 def _record():
     record = MemoryRecord()
-    review.write_protocol(record, include=["students"], exclude=["no grades"], by="person:t",
+    studies.write_protocol(record, include=["students"], exclude=["no grades"], by="person:t",
                           staged=True, kind="scoping")  # fmt: skip
-    review.log_search(record, queries=["students"], found=3, errors=[], by="person:t", records=[
+    studies.log_search(record, queries=["students"], found=3, errors=[], by="person:t", records=[
         FoundPaper(id=i, title=i, abstract="Working students had lower grades.")
         for i in ("p1", "p2", "p3")
     ])  # fmt: skip
@@ -32,7 +39,7 @@ def _record():
 
 
 def _rounds(record, paper):
-    current = screening.decisions(record, review.protocol(record).id)
+    current = screening.decisions(record)
     return {r: current[(paper, r)].outcome for r in screening.ROUNDS if (paper, r) in current}
 
 
@@ -51,37 +58,25 @@ def test_a_paper_read_in_full_and_kept_is_screened_carded_extracted_and_appraise
     assert _rounds(record, "p1") == {"title": "pass", "abstract": "pass", "full_text": "pass"}
     (finding,) = record.items(EvidenceFinding)
     assert finding.evidence_depth == "full_text" and made["card"] == finding.card
-    assert review.appraisals(record)[finding.card].design == "cohort"
+    assert studies.appraisals(record)[finding.card].design == "cohort"
 
 
-def test_a_paper_set_aside_after_its_abstract_leaves_the_title_round_pending():
+def test_the_part_of_a_note_that_does_not_hold_is_left_out_and_the_rest_is_kept():
     record = _record()
-    note_paper(record, paper_id="p2", read="abstract", keep=False, criterion="exclude_1",
-               reason="no grades", by=BY)  # fmt: skip
-    assert _rounds(record, "p2") == {"title": "pending", "abstract": "exclude"}
-
-
-def test_a_note_that_does_not_hold_writes_nothing_and_says_why():
-    record = _record()
-    before = len(list(record.items()))
     wrong = PaperFinding(quote="a passage not in the paper", claim="x", direction="null")
-    for kw, why in ((dict(keep=True, criterion="nope"), "line of the protocol"),):
-        with pytest.raises(ValueError, match=why):
-            note_paper(record, paper_id="p3", read="abstract", reason="r", by=BY, **kw)
-    assert len(list(record.items())) == before
-    with pytest.raises(ValueError, match="word for word"):
-        note_paper(record, paper_id="p3", read="abstract", keep=True, criterion="include_1",
-                   reason="r", by=BY, findings=[wrong])  # fmt: skip
-    # a paper with nothing usable for the question says why, tied to what was read
-    note_paper(record, paper_id="p3", read="abstract", keep=True, criterion="include_1",
-               reason="r", by=BY, no_finding="it reports no grade")  # fmt: skip
-    (limit,) = record.items(ExtractionLimit)
-    assert limit.reason == "it reports no grade"
+    right = PaperFinding(
+        quote="Working students had lower grades.", claim="Work lowers grades", direction="supports"
+    )
+    made = note_paper(record, paper_id="p3", keep=True, reason="r", findings=[wrong, right])
+    (finding,) = record.items(EvidenceFinding)
+    assert made["findings"] == [finding.id] and made["read"] == "abstract"
+    (left,) = made["not_saved"]
+    assert left["what"] == "finding 'x'" and "word for word" in left["why"]
 
 
 def test_a_text_fetched_ahead_and_not_opened_is_no_ground_for_a_full_text_decision():
     record = MemoryRecord()
     record.append(FullText(paper="p", url="u", text="Results", by="agent:a", ahead=True))
-    assert "p" in review.fetched_texts(record) and "p" not in review.full_texts(record)
+    assert "p" in studies.fetched_texts(record) and "p" not in studies.full_texts(record)
     record.append(FullText(paper="p", url="u", text="Results", by="agent:a"))
-    assert review.full_texts(record)["p"].text == "Results"
+    assert studies.full_texts(record)["p"].text == "Results"

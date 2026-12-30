@@ -7,7 +7,7 @@ phases: [read, package]
 
 # A result beside what was known
 
-Read the paper's checked passage (`execution_study`, name "paper 2") before you say anything of
+Read the paper's checked passage (`execution_read`, name "paper 2") before you say anything of
 it. What you remember of a paper is not evidence here.
 
 ## Compare the same thing
@@ -27,8 +27,9 @@ a useful finding. A study that asks the next question of the same thing `extends
 
 ## Agree and differ
 
-- The same direction with intervals that overlap `agrees`. A non-significant result beside a
-  significant one does not by itself differ: look at whether the interval holds their value.
+- Say whether this result's interval holds their value and whether the two intervals have any value
+  in common. With none in common the two differ. Overlap alone does not show that they agree, and a
+  non-significant result beside a significant one does not by itself differ.
 - When it differs, give the likeliest reasons from the list above, and which one a next study
   could test. Do not pick the paper or your own result as the right one without a reason.
 - A paper with a high risk of bias is weak support and weak contradiction alike. Say so.

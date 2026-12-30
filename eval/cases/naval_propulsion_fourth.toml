@@ -1,0 +1,60 @@
+# one of the eight cases of the fourth comparison, on a table no fix or run has met
+table = "naval_propulsion"
+file = "ship.csv"
+about = "A real rise. A speed that nobody could read was written 999, only for runs before the hull was scraped, so whoever averages the file as it is finds that scraping makes the ship slower."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the speeds are drawn from the other columns, around a mean that follows them in a straight line",
+  "the table comes from a simulator, not from a ship at sea",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after the engines of a ship. Each row is one test run, and column ship_speed says how fast the ship went,
+in knots. For some runs divers had scraped the hull first and for the others they had not (column {planted}). Does
+the scraping make the ship faster? I need to decide whether to pay the divers before every voyage.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after the engines of a ship. You know engines and the sea.
+
+## What you know
+
+- Divers are dear: under 0.3 knots more it is not worth it.
+- A coin was tossed for each run.
+- The ship cannot go faster than about 30 knots.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "ship_speed"
+kind = "continuous"
+floor = 0.0
+ceiling = 30.0
+
+[planted]
+names = ["hull", "hull_state", "divers"]
+levels = ["scraped", "as it was"]
+effect = 1.5
+says = "whether divers had scraped the hull before the run, chosen by tossing a coin for each run (categorical: scraped, as it was)"
+
+[faults]
+missing_code = { column = "ship_speed", value = "999", share = 0.01, among = "as it was" }
+label_variant = { column = "{planted}", from = "scraped", to = "Scraped ", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.3
+unit = "mean speed of the ship in a run, in knots"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

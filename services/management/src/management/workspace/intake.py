@@ -9,10 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.datasets.governance import ensure_publication_use
-from management.datasets.models import DatasetVersion
 from management.projects.models import ProjectFile
 from management.workspace import objects, runs
+from management.workspace.data_use import usable
 from management.workspace.models import StudyRecord, Workspace
 
 DOCUMENT_KINDS = ("pdf", "docx", "text")
@@ -69,18 +68,8 @@ async def inputs(db: AsyncSession, workspace: Workspace):
     run = await current(db, workspace)
     if run is None:
         return pins
-    binding = run.data.get("question_data") or {}
-    return [
-        pin
-        for pin in pins
-        if (str(pin.id), pin.object_id, pin.version, str(pin.source_workspace_id))
-        == (
-            binding.get("input_id"),
-            binding.get("object_id"),
-            binding.get("version"),
-            binding.get("workspace_id"),
-        )
-    ]
+    read = {i["input_id"] for i in run.data["inputs"]}
+    return [pin for pin in pins if str(pin.id) in read]
 
 
 async def unavailable_publication(
@@ -102,15 +91,10 @@ async def unavailable_publication(
         or result.get("dataset_sha256") != binding.get("dataset_sha256")
     ):
         raise APIError(409, "PRODUCT_INTEGRITY", "The publication differs from the accepted input")
-    published = await db.get(DatasetVersion, UUID(version_id))
-    if published is None or published.status == "withdrawn":
-        return "The pinned data publication was withdrawn or is unavailable."
-    if published.kind != "published" or published.sha256 != binding.get("dataset_sha256"):
-        raise APIError(409, "PRODUCT_INTEGRITY", "The data version differs from the accepted input")
     try:
-        await ensure_publication_use(db, row.study_id, published)
+        await usable(db, row.study_id, version_id, "question", str(binding.get("dataset_sha256")))
     except APIError as error:
-        if error.status_code != 403:
+        if error.code not in ("HANDOFF_STALE", "DATA_USE_DENIED"):
             raise
         return error.message
     return None

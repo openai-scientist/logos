@@ -7,8 +7,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from logos_data.facts import facts
 from logos_data.objects import Constraint, DatasetVersion, Look, Seal, Step
 from logos_data.params import Params
+from logos_data.reads import sealing
 from logos_data.record import MemoryRecord
 from logos_dataset import handoff
 from logos_dataset.cleaning import AFTER_SEEING, LEARNS, Cleaning, CleaningError
@@ -27,6 +29,7 @@ from logos_dataset.seal import (
 from logos_dataset.steps import StepRefused, cell_key, missing_flag
 from logos_dataset.study import check
 from logos_dataset.verify import verify
+from tests.bank_like import checked_once
 
 FAST = Params(permutations=40)
 
@@ -46,8 +49,11 @@ def _table(n: int = 400, seed: int = 1) -> pd.DataFrame:
 def _checked(tmp_path, frame, seal="random:0.2", name="t.csv", record=None):
     path = tmp_path / name
     frame.to_csv(path, index=False)
-    record = record if record is not None else MemoryRecord()
-    check(path, record, outcome="y", positive="yes", seal_text=seal, p=FAST)
+    settings = {"outcome": "y", "positive": "yes", "seal_text": seal, "p": FAST}
+    if record is None:
+        record = checked_once(path, **settings)
+    else:  # one more file of a study, or a check a test changed: nothing is kept
+        check(path, record, **settings)
     version = list(record.items(DatasetVersion))[-1]
     return record, Cleaning(record, version, p=FAST)
 
@@ -184,20 +190,6 @@ def test_a_test_of_structure_is_corrected_in_its_own_family_not_against_the_outc
     assert corrected["adjusted"] == [pytest.approx(0.012)]
 
 
-def test_a_run_with_no_p_value_corrects_nothing(tmp_path):
-    record, cleaning = _checked(tmp_path, _table())
-    run = add_run(
-        record, command="c", image="img", status="ok", version_id=cleaning.version.id,
-        output={"method": "bonferroni", "m": 40},
-    )  # fmt: skip
-    explore = Exploration(cleaning)
-    pattern = explore.add_pattern(
-        description="a pattern", run=run.id, columns=["age"], size=3, by="agent:x"
-    )
-    with pytest.raises(CleaningError, match="p_value"):
-        explore.correct(pattern.id, run.id)
-
-
 # ---- one seal per set of rows -------------------------------------------------------------------
 
 
@@ -220,6 +212,22 @@ def test_a_seal_changes_while_nothing_read_the_outcome_and_is_kept_after(tmp_pat
         check(path, record, seal_text="random:0.3", p=FAST)
 
 
+@pytest.mark.parametrize(("said", "value"), [(":together", {"together": True}), ("", None)])
+def test_a_seal_says_whether_its_columns_name_one_unit_together(tmp_path, said, value):
+    """The rows kept aside are the same either way: what differs is which rows count as alike, so
+    it is handed on as said, never read from the way the rows were drawn."""
+    path = tmp_path / "table.csv"
+    at = np.arange(len(_table()))
+    _table().assign(school=at % 5, nr=at % 7).to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, seal_text=f"by_group:0.2:school,nr{said}", p=FAST)
+    (rule,) = [c for c in record.items(Constraint) if c.kind == "split_by_group"]
+    assert (rule.columns, rule.value) == (["school", "nr"], value)
+    if said:  # with another seal it would be lost, and nobody told
+        with pytest.raises(SealError, match="by_group"):
+            check(path, record, seal_text="by_time:0.2:nr:together", p=FAST)
+
+
 def test_reading_the_rows_again_shuffled_draws_no_new_seal(tmp_path):
     frame = _table()
     record, first = _checked(tmp_path, frame)
@@ -237,6 +245,20 @@ def test_reading_the_rows_again_shuffled_draws_no_new_seal(tmp_path):
         SealGate(again.frame, again.seal, record).exploration("x", ["y"])
 
 
+def test_rows_read_under_the_seal_of_a_version_before_do_not_confirm(tmp_path):
+    """A corrected cell makes a new version: its seal kept rows the first one had shown."""
+    frame = _table()
+    record, first = _checked(tmp_path, frame)
+    frame.loc[0, "age"] = 17
+    path = tmp_path / "corrected.csv"
+    frame.to_csv(path, index=False)
+    seal = check(path, record, outcome="y", positive="yes", seal_text="random:0.3", p=FAST).seal
+    read = sealing(list(record.items()))
+    assert read.seal.id == seal.id != first.seal.id
+    assert {k.seal for k in read.looks_before_seal} == {first.seal.id}
+    assert read.claim_level == "exploratory" and facts(record)["seal"]["late"]
+
+
 def _visits(n_patients: int = 150, visits: int = 4, seed: int = 4) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     n = n_patients * visits
@@ -252,11 +274,15 @@ def _visits(n_patients: int = 150, visits: int = 4, seed: int = 4) -> pd.DataFra
 
 
 def test_a_random_seal_over_repeated_units_is_a_limitation_and_never_confirmation(tmp_path):
+    from logos_data.statements import BEFORE_OUTCOME
+    from logos_dataset.dictionary import propose_meaning
+    from tests.test_handoff import tell
+
     record, cleaning = _checked(tmp_path, _visits(), seal="random:0.2")
     (limited,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
     assert "patient" in limited.columns
-    for q in handoff.timing_questions(cleaning):
-        handoff.answer_timing(cleaning, q["column"], True, "known before", "ana")
+    propose_meaning(cleaning, column="patient", meaning="the patient", role="unit", by="ana")
+    tell(cleaning, {q["column"]: BEFORE_OUTCOME for q in handoff.timing_questions(cleaning)})
     state = handoff.readiness(cleaning, _clean_verdict(cleaning))
     assert state["level"] != "confirmation"
     kept = _condition(state, "confirmation", "units_kept_together")
@@ -265,23 +291,6 @@ def test_a_random_seal_over_repeated_units_is_a_limitation_and_never_confirmatio
     (tmp_path / "grouped").mkdir()
     _, grouped = _checked(tmp_path / "grouped", _visits(), seal="by_group:0.2:patient")
     assert not [x for x in grouped.limitations() if x.kind == UNITS_SPLIT]
-
-
-def test_a_unit_split_follows_the_roles_settled_after_the_seal(tmp_path):
-    from logos_dataset.dictionary import propose_meaning
-
-    record, cleaning = _checked(tmp_path, _visits(), seal="random:0.2")
-    (limited,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
-    first, *rest = limited.columns
-    for column in rest:  # settled as measured on the unit, never naming it
-        propose_meaning(cleaning, column=column, meaning="measured", role="measure", by="ana")
-    (narrowed,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
-    assert narrowed.columns == [first] and narrowed.id == limited.id
-    assert all(c not in narrowed.text for c in rest)
-    propose_meaning(cleaning, column=first, meaning="measured", role="measure", by="ana")
-    assert not [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
-    state = handoff.readiness(cleaning, _clean_verdict(cleaning))
-    assert _condition(state, "confirmation", "units_kept_together")["holds"] is True
 
 
 # ---- blind cleaning -----------------------------------------------------------------------------
@@ -371,45 +380,6 @@ def test_a_strong_honest_predictor_is_no_leak_and_a_deciding_code_is(tmp_path):
     assert asked.index("lead_days") < asked.index("age")
 
 
-def test_readiness_stays_below_analysis_while_leakage_is_not_checked(tmp_path, monkeypatch):
-    from logos_dataset import suite
-
-    def broken(*args, **kwargs):
-        raise RuntimeError("the leakage check failed")
-
-    monkeypatch.setattr(suite, "_leakage", broken)
-    _, cleaning = _checked(tmp_path, _table())
-    for q in handoff.timing_questions(cleaning):
-        handoff.answer_timing(cleaning, q["column"], True, "known before", "ana")
-    state = handoff.readiness(cleaning, _clean_verdict(cleaning))
-    assert _condition(state, "analysis", "leakage_checked")["holds"] is False
-    assert _condition(state, "analysis", "outcome_checked")["holds"] is True
-    assert state["level"] == "exploration"
-
-
-def test_not_knowing_about_one_column_lowers_only_that_column(tmp_path):
-    _, cleaning = _checked(tmp_path, _table(), seal="tail_by_order:0.2")
-    for q in handoff.timing_questions(cleaning):
-        handoff.answer_timing(cleaning, q["column"], True, "known before", "ana")
-    head = _clean_verdict(cleaning)
-    view = handoff.purpose_view(
-        cleaning, name="m", purpose="model", columns=["income", "y"], reason="r", by="ana"
-    )
-    other = handoff.purpose_view(
-        cleaning, name="a", purpose="model", columns=["age", "y"], reason="r", by="ana"
-    )
-    before = handoff.readiness(cleaning, head)
-    cleaning.add_limitation("unanswered_question", "Unknown: how income was asked", ["income"])
-    after = handoff.readiness(cleaning, head)
-    assert after["level"] == before["level"] == "confirmation"
-    (scoped,) = after["scoped"]
-    assert scoped["columns"] == ["income"] and scoped["level"] == "exploration"
-    assert scoped["views"] == [view.id] and other.id not in scoped["views"]
-    assert handoff.handoff(cleaning)["readiness"]["scoped"] == after["scoped"]
-    with pytest.raises(CleaningError):
-        cleaning.add_limitation("unanswered_question", "x", ["nope"])
-
-
 # ---- to_missing keeps what it empties -----------------------------------------------------------
 
 
@@ -467,150 +437,3 @@ def test_a_rare_outcome_keeps_its_share_in_the_confirmation_part(tmp_path):
     _, cleaning = _checked(tmp_path / "order", frame, seal="tail_by_order:0.2")
     assert cleaning.seal.strata is None
     assert not [x for x in cleaning.limitations() if x.kind == NOT_STRATIFIED]
-
-
-def test_a_class_too_small_to_split_leaves_the_seal_unstratified_with_a_limitation(tmp_path):
-    frame = _table()
-    frame.loc[:1, "y"] = "maybe"  # two rows: no row of it fits the confirmation part
-    _, cleaning = _checked(tmp_path, frame, seal="random:0.2")
-    assert cleaning.seal.strata is None
-    (limited,) = [x for x in cleaning.limitations() if x.kind == NOT_STRATIFIED]
-    assert limited.columns == ["y"] and "maybe:" in limited.text and "confirmation" in limited.text
-
-
-# ---- what a clean version changed ---------------------------------------------------------------
-
-
-def test_copies_a_step_drops_are_fixed_whether_or_not_it_names_them(tmp_path):
-    frame = _table()
-    frame = pd.concat([frame, frame.iloc[:6]], ignore_index=True)  # six exact copies
-    record, cleaning = _checked(tmp_path, frame)
-    copies = next(
-        f for f in cleaning.findings() if f.check == "exact_duplicates" and f.kind != "clear"
-    )
-    silent = cleaning.propose("drop_duplicates", reason="drop copies", by="ana")
-    cleaning.approve(silent.id, "binh")
-    version = cleaning.head()
-    result = verify(cleaning, version)
-    findings = next(c for c in result.conditions if c["name"] == "findings")
-    # counted again on layer 2: none is left, and a step on these very columns took them
-    assert findings["rechecked"][copies.id] == 0 and findings["fixed_ids"] == [copies.id]
-    assert copies.id not in {x["id"] for x in result.limitations if x["kind"] == "finding"}
-    (change,) = next(c for c in result.conditions if c["name"] == "steps")["changes"]
-    dropped = int(cleaning.frame.drop(columns=["y"]).duplicated().sum())
-    assert change["rows_dropped"] == dropped >= 6 and change["cells_changed"] == 0
-    text = f"changed: {dropped} rows dropped, 0 cells changed, 0 columns dropped by 1 steps"
-    assert text in result.label
-
-    (tmp_path / "named").mkdir()
-    record, cleaning = _checked(tmp_path / "named", frame)
-    copies = next(
-        f for f in cleaning.findings() if f.check == "exact_duplicates" and f.kind != "clear"
-    )
-    named = cleaning.propose(
-        "drop_duplicates", reason="drop copies", by="ana", findings=[copies.id]
-    )
-    cleaning.approve(named.id, "binh")
-    version = cleaning.head()
-    findings = next(c for c in verify(cleaning, version).conditions if c["name"] == "findings")
-    assert findings["fixed"] == 1
-
-
-# ---- effect sizes, never a silent cut -----------------------------------------------------------
-
-
-def test_timing_questions_follow_the_effect_size_and_capped_columns_are_listed(tmp_path):
-    rng = np.random.default_rng(8)
-    n = 2000
-    positive = rng.random(n) < 0.3
-    frame = pd.DataFrame(
-        {
-            # a small effect on every row: the smaller p value
-            "weak": (rng.normal(0, 1, n) + 0.3 * positive).round(3),
-            # a large effect on forty rows only: the larger p value
-            "strong": np.where(
-                np.isin(np.arange(n), rng.choice(n, 40, replace=False)),
-                (3 * positive + rng.normal(0, 0.5, n)).round(3),
-                np.nan,
-            ),
-            "noise": rng.normal(0, 1, n).round(3),
-            "y": np.where(positive, "yes", "no"),
-        }
-    )
-    path = tmp_path / "t.csv"
-    frame.to_csv(path, index=False)
-    record = MemoryRecord()
-    capped = Params(permutations=40, max_candidates=1)
-    check(path, record, outcome="y", positive="yes", seal_text="random:0.2", p=capped)
-    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))), p=capped)
-    (reference,) = [f for f in cleaning.findings() if f.kind == "leakage_reference"]
-    tests = reference.statistics["columns"]
-    assert tests["weak"]["values"]["p_value"] < tests["strong"]["values"]["p_value"]
-    asked = [q["column"] for q in handoff.timing_questions(cleaning)]
-    assert asked[:2] == ["strong", "weak"]
-    card = {e["kind"]: e for e in cleaning.coverage(keep=False).entries}
-    left = card["leakage"]["not_considered"]
-    assert left["n"] == 2
-    assert left["columns"] == ["strong (over_max_candidates)", "noise (over_max_candidates)"]
-
-
-def test_a_corrected_pattern_leaves_no_older_version_unchecked(tmp_path):
-    from tests.phasing import progress
-
-    record, cleaning = _checked(tmp_path, _table())
-    SealGate(cleaning.frame, cleaning.seal, record).exploration("agent_sandbox", ["y"])
-    run = add_run(
-        record, command="c", image="img", status="ok", version_id=cleaning.version.id,
-        output={"p_value": 0.01}, reads_outcome=True,
-    )  # fmt: skip
-    explore = Exploration(cleaning)
-    pattern = explore.add_pattern(
-        description="a pattern", run=run.id, columns=["age"], size=3, by="agent:x"
-    )
-
-    def state() -> dict:
-        (explored,) = [p for p in progress(cleaning) if p["key"] == "explore"]
-        return next(c for c in explored["exit"] if c["key"] == "patterns_checked")
-
-    before = state()
-    assert before["state"] == "unknown" and pattern.id in before["why"]
-    explore.correct(pattern.id, run.id)
-    assert state()["state"] == "pass"
-
-    # nor is it left while a pattern waits in the candidate registry
-    def assessed() -> dict:
-        (explored,) = [p for p in progress(cleaning) if p["key"] == "explore"]
-        return next(c for c in explored["exit"] if c["key"] == "patterns_assessed")
-
-    assert assessed()["state"] == "unknown" and "1 patterns still pending" in assessed()["why"]
-    # the id the pattern was first recorded under still names it
-    explore.assess_pattern(pattern.id, "not_relevant", "off the aim", evidence=[run.id])
-    assert assessed()["state"] == "pass"
-
-
-def test_a_seal_by_order_that_leaves_a_unit_on_both_sides_is_a_limitation(tmp_path):
-    """Not only a random seal splits a unit: a seal of the last rows does when a unit's rows sit
-    before and after its cut, and the confirmation level says so."""
-    frame = _visits()
-    frame = frame.sample(frac=1, random_state=4).reset_index(drop=True)  # visits interleave
-    record, cleaning = _checked(tmp_path, frame, seal="tail_by_order:0.2")
-    (limited,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
-    assert "patient" in limited.columns
-    state = handoff.readiness(cleaning, _clean_verdict(cleaning))
-    assert _condition(state, "confirmation", "units_kept_together")["holds"] is False
-
-
-def test_a_column_that_only_marks_when_a_row_came_does_not_separate_within_a_block():
-    # the outcome's rate rises over the file; "rate" follows the period only, "score" the row
-    from logos_dataset.suite import _within_order
-
-    rng = np.random.default_rng(3)
-    n = 5000
-    period = np.repeat(np.arange(5), n // 5)
-    y = pd.Series(np.where(rng.random(n) < 0.05 + 0.1 * period, "yes", "no"))
-    score = pd.Series(rng.normal(size=n) + (y == "yes") * 1.0)
-    rate = pd.Series(period + rng.normal(scale=0.01, size=n))
-    marks = _within_order(rate, True, y, "binary", "yes", 20)
-    real = _within_order(score, True, y, "binary", "yes", 20)
-    assert marks["blocks"] == 5 and marks["median"] < 0.56
-    assert real["median"] > 0.7

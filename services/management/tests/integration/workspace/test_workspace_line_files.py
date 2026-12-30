@@ -1,4 +1,6 @@
-"""Arbitrary file combinations and input overrides are rejected before any writes."""
+"""A research line made of several files: the primary table, a file stacked under it and a
+lookup joined to it. The researcher reads what they would make, starts a Run on them, and the
+core studies, publishes and exports the one table they make, every file named and hashed."""
 
 from __future__ import annotations
 

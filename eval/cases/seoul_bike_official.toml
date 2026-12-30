@@ -1,0 +1,65 @@
+# one of the eight cases of the official comparison, on a table held out from development
+table = "seoul_bike"
+file = "rentals.csv"
+about = "No effect. Staff sent the message in warm hours, when more people ride, and a counter that failed wrote 65535 only in hours with a message: each alone makes the message look good."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the counts are drawn from a model of the real ones, so an hour with no service (Functioning Day = No) can show rentals, unlike the real table, where every such hour has 0",
+  "the hours are drawn as if they were independent, given the weather and the day",
+  "the repeated rows stand at the end of the file, where a study that keeps the last rows aside finds them",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run the public bikes of a city. Each row is one hour, with the weather and in column Rented Bike Count
+how many bikes were taken. In some hours we sent a message to everybody who has our app and in others
+not (column {planted}). Does the message raise the number of bikes taken? I need to decide whether to go on
+paying for the messages.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run the public bikes of a city. You know bikes, stations and riders.
+
+## What you know
+
+- The messages cost money: under 100 more bikes in an hour they do not pay.
+- Your staff chose the hours for the message. Nobody drew lots. They liked to send it when it was warm.
+- The counts come from the counters at the stations. The whole city has never had more than a few
+  thousand bikes out in one hour.
+- One row is one hour of one day.
+- You have not checked the file and have seen nothing wrong with it.
+- The columns mean what the file's description says. The rows go from the first day to the last.
+"""
+
+[outcome]
+column = "Rented Bike Count"
+kind = "continuous"
+count = true          # whole bikes
+
+[planted]
+names = ["app_message", "phone_message", "push_message"]
+levels = ["sent", "not sent"]
+effect = 0.0
+says = "whether our staff sent a message to the users of the app at the start of the hour, chosen by the staff (categorical: sent, not sent)"
+given_by = { column = "Temperature(°C)", strength = 0.8 }
+
+[faults]
+missing_code = { column = "Rented Bike Count", value = "65535", share = 0.005, among = "sent" }
+label_variant = { column = "{planted}", from = "sent", to = " sent", share = 0.04 }
+repeated_rows = { share = 0.01 }
+real_zeros = ["Rainfall(mm)", "Snowfall (cm)"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 100.0
+unit = "mean number of bikes rented in an hour"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "both"

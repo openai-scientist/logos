@@ -4,6 +4,7 @@ core (cards, notebook, Methods, instructor's zip). Read at export; nothing of it
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -18,9 +19,9 @@ from logos_data.objects import (
     Look,
     Multiverse,
     Stored,
-    TimingAnswer,
 )
 from logos_data.params import Params
+from logos_data.statements import before_outcome, timing
 from logos_dataset import cards, explain, handoff, notebook, review_pack
 from logos_dataset.cleaning import Cleaning, current
 from logos_dataset.rebuild import table_from_bytes
@@ -29,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.datasets.intake import decimal_comma_of, int_decimal_comma_of
+from management.datasets.intake import read_as
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
@@ -44,6 +45,7 @@ from management.workspace.data.tables import (
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.run_scope import data_floor
+from management.workspace.statements import STATED, known
 
 UNIT_KINDS = ("key_candidate", "unit_candidate", "repeated_configuration")
 NO_UNIT = "No finding names a key or a repeated unit and nothing states it: ask the data's source."
@@ -131,20 +133,6 @@ async def revision_steps(
 # ---- the cards ------------------------------------------------------------------------------
 
 
-def forbidden_constraints(items: list[Stored]) -> list[Constraint]:
-    """The forbidden columns that the latest answer on each column still forbids."""
-    latest = {a.column: a for a in items if isinstance(a, TimingAnswer)}
-    return [
-        c
-        for c in items
-        if isinstance(c, Constraint)
-        and c.kind == "forbidden_column"
-        and (answer := latest.get(c.columns[0])) is not None
-        and not answer.known_before
-        and answer.id in c.based_on
-    ]
-
-
 def _measure(before, entry: dict, outcome: list[str], p: Params):
     """The measured effect of one step on ``before``, or why it cannot be measured."""
     try:
@@ -178,7 +166,7 @@ def core_cards(record, removed: list[dict[str, Any]] | None = None) -> dict[str,
     work: Cleaning = service.cleaning(record)
     findings = {f.id: f for f in handoff.open_findings(work)}
     meanings = [m for m in current(list(record.items(ColumnMeaning)))]
-    forbidden = [c for x in forbidden_constraints(list(record.items())) for c in x.columns]
+    forbidden = handoff.forbidden(work)
     steps = work.steps()
     described = work.step_dicts()
     proposals = []
@@ -345,8 +333,7 @@ async def _file_parts(db: AsyncSession, inputs: list[dict[str, Any]]) -> list[no
                 file_name=source.original_filename,
                 stored_name=source.storage_key.rsplit("/", 1)[-1], file_sha256=source.sha256,
                 kind=version.kind, output_sha256=version.output_sha256,
-                decimal_comma=version.kind == "intake" and decimal_comma_of(version),
-                int_decimal_comma=version.kind == "intake" and int_decimal_comma_of(version),
+                **read_as(version if version.kind == "intake" else None),
             )
         )  # fmt: skip
     return parts
@@ -401,10 +388,8 @@ async def study(
         if (v.source_details or {}).get("recipe_object_id") == revision.object_id
         and v.source_details.get("revision") == revision.number
     ]
-    origin = await _origin(db, original, rows)
     first = next((v for v in chain if v.kind == "intake"), None)
-    origin.decimal_comma = first is not None and decimal_comma_of(first)
-    origin.int_decimal_comma = first is not None and int_decimal_comma_of(first)
+    origin = replace(await _origin(db, original, rows), **read_as(first))
     made = notebook.Study(
         title=f"{original.original_filename}: revision {revision.number}",
         origin=origin,
@@ -436,20 +421,16 @@ async def study(
         for x in items
         if isinstance(x, Limitation)
     ]
-    defaults = {
-        r.payload.get("question"): r.payload.get("safe_default")
-        for r in rows
-        if r.kind == "ask.safe_default"
-    }
     records = review_pack.Records(
         limitations=limits,
         forbidden=[
             {
-                "columns": list(c.columns),
-                "reason": c.value["reason"],
-                "ref": _core_ref(c, workspace.id, floor),
+                "columns": [column],
+                "reason": s.words,
+                "ref": {"kind": STATED, "id": s.id, "version": None},
             }
-            for c in forbidden_constraints(items)
+            for column, s in timing(await known(db, workspace.project_id)).items()
+            if before_outcome(s.value) is False
         ],
         looks=[
             {
@@ -461,15 +442,6 @@ async def study(
             }
             for x in items
             if isinstance(x, Look)
-        ],
-        unknown_questions=[
-            {
-                "question": r.payload.get("question"),
-                "safe_default": defaults.get(r.payload.get("question")),
-                "ref": {"kind": r.kind, "id": str(r.id), "version": None},
-            }
-            for r in rows
-            if r.kind == "ask.instructor"
         ],
         fast_approvals=[
             {**r.payload, "ref": {"kind": r.kind, "id": str(r.id), "version": None}}

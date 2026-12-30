@@ -1,0 +1,2925 @@
+{
+  "schema": "logos.research-package.contents/1",
+  "title": "Campaign family",
+  "question": {
+    "state": "not_delivered",
+    "why": "not_stored"
+  },
+  "data": {
+    "rows": 2000,
+    "outcome": "y",
+    "outcome_kind": "binary",
+    "positive_class": "yes",
+    "readiness": "confirmation",
+    "sealed": {
+      "method": "random",
+      "rows": 400,
+      "spent": false,
+      "id": "seal-b238be41df07a672"
+    },
+    "columns": [
+      {
+        "name": "age",
+        "role": null,
+        "forbidden": false,
+        "measured_after_outcome": false,
+        "timing_open": false,
+        "level": "confirmation"
+      },
+      {
+        "name": "city",
+        "role": null,
+        "forbidden": false,
+        "measured_after_outcome": false,
+        "timing_open": false,
+        "level": "confirmation"
+      },
+      {
+        "name": "income",
+        "role": null,
+        "forbidden": false,
+        "measured_after_outcome": false,
+        "timing_open": true,
+        "level": "exploration"
+      },
+      {
+        "name": "y",
+        "role": null,
+        "forbidden": false,
+        "measured_after_outcome": false,
+        "timing_open": false,
+        "level": "confirmation"
+      }
+    ],
+    "limitations": [
+      {
+        "kind": "treated_on_assumption",
+        "text": "to_missing on income rests on an assumption, not on evidence: the codebook says so"
+      }
+    ],
+    "state": "not_delivered",
+    "why": "not_published"
+  },
+  "designs": [
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "member": "H1",
+      "question": "Clients aged 50 or more say yes more often.",
+      "question_type": "compare_groups",
+      "level": "confirmation",
+      "ceiling": {
+        "level": "confirmation",
+        "basis": "sealed_part",
+        "reasons": [
+          "The sealed rows are whole: the confirmation runs once on them."
+        ]
+      },
+      "estimand": {
+        "claim": "associational",
+        "population": "Clients reached by the campaign",
+        "unit": "one row",
+        "exposure": "50 or more (age >= 50) against Under 50 (age < 50)",
+        "contrast": "50 or more minus Under 50",
+        "outcome": "y",
+        "measure": "risk_difference",
+        "summary": "The difference in the share of rows where y is yes between the two groups, with its 95% interval",
+        "intercurrent": [],
+        "level": "confirmation",
+        "direction": "increase",
+        "prediction": "A larger share of older clients say yes.",
+        "falsification": "An interval wholly within ten points."
+      },
+      "estimator": {
+        "name": "Difference of two proportions",
+        "model": "No model: the share of y in each group",
+        "contrast": "The share under 50 or more minus under Under 50",
+        "interval": "95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)",
+        "source": "Welch 1947; MacKinnon, Nielsen & Webb 2023",
+        "executed_as": "The platform's harness: the difference of the two shares, checked on the twin in the dry run"
+      },
+      "outcome": "y",
+      "metric": "risk_difference",
+      "secondary_metrics": [],
+      "rule": {
+        "template": "comparison_min_effect_equivalence",
+        "smallest_difference": 0.15,
+        "higher_is_better": true,
+        "text": "50 or more is better by a meaningful amount if the 95% interval of the difference lies wholly beyond 0.15 on the better side; practically equivalent if it lies wholly within ±0.15; better with unclear size if it excludes zero but not 0.15; worse if it lies wholly on the other side of zero and not wholly within ±0.15; otherwise inconclusive. The conditions are read in this order and the first that holds is the conclusion.",
+        "smallest_difference_basis": "practical",
+        "smallest_difference_source": "The campaign team"
+      },
+      "known_before": "The column list only.",
+      "validation": {
+        "scheme": "sealed_part",
+        "folds": null,
+        "repeats": null,
+        "origins": null,
+        "unit": [],
+        "time": [],
+        "sealed": true,
+        "tuning": "none",
+        "learned_in_fold": [],
+        "ruled_out": [
+          {
+            "value": "cross-validation",
+            "why_not": "This question does not need predictions on new rows."
+          }
+        ]
+      },
+      "test": "registered_method_ci",
+      "multiplicity": "family",
+      "configs": [
+        {
+          "id": "E1",
+          "model": "registered:risk_difference",
+          "role": "estimate",
+          "steps": [],
+          "arm": null,
+          "arm_label": null
+        }
+      ],
+      "features": [],
+      "adjust_for": [],
+      "groups": {
+        "a": [
+          {
+            "column": "age",
+            "op": ">=",
+            "value": 50
+          }
+        ],
+        "b": [
+          {
+            "column": "age",
+            "op": "<",
+            "value": 50
+          }
+        ],
+        "a_label": "50 or more",
+        "b_label": "Under 50"
+      },
+      "choices": [
+        {
+          "field": "level",
+          "value": "confirmation",
+          "set_by": "researcher",
+          "why": "The sealed rows are whole: the confirmation runs once on them.",
+          "alternatives": []
+        },
+        {
+          "field": "primary_metric",
+          "value": "risk_difference",
+          "set_by": "researcher",
+          "why": "The difference in the share of cases between the two groups, in percentage points.",
+          "alternatives": []
+        },
+        {
+          "field": "sesoi",
+          "value": 0.15,
+          "set_by": "researcher",
+          "why": "Entered by the researcher; the standard has no default.",
+          "alternatives": []
+        },
+        {
+          "field": "validation.scheme",
+          "value": "sealed_part",
+          "set_by": "standard",
+          "why": "The confirmation runs once on the sealed rows, after the plan is locked.",
+          "alternatives": [
+            {
+              "value": "cross-validation",
+              "why_not": "This question does not need predictions on new rows."
+            }
+          ]
+        },
+        {
+          "field": "analysis.test",
+          "value": "registered_method_ci",
+          "set_by": "standard",
+          "why": "The interval of the estimate from the registered method.",
+          "alternatives": []
+        },
+        {
+          "field": "analysis.multiplicity",
+          "value": "none_needed",
+          "set_by": "standard",
+          "why": "1 comparisons counted from the matrix.",
+          "alternatives": []
+        },
+        {
+          "field": "sesoi_basis",
+          "value": "practical",
+          "set_by": "researcher",
+          "why": "The campaign team",
+          "alternatives": []
+        }
+      ],
+      "variables": [
+        {
+          "column": "age",
+          "use": "group",
+          "role": null,
+          "timing": "unknown",
+          "ground": "Defines the two sides of the comparison.",
+          "by": "researcher"
+        },
+        {
+          "column": "city",
+          "use": "unused",
+          "role": null,
+          "timing": "unknown",
+          "ground": "Not needed by this question.",
+          "by": "standard"
+        },
+        {
+          "column": "income",
+          "use": "unused",
+          "role": null,
+          "timing": "open",
+          "ground": "Not needed by this question.",
+          "by": "standard"
+        },
+        {
+          "column": "y",
+          "use": "outcome",
+          "role": null,
+          "timing": "unknown",
+          "ground": "The outcome the question asks about.",
+          "by": "researcher"
+        }
+      ],
+      "readings": [
+        {
+          "id": "better_meaningful",
+          "when": "The whole 95% interval of the difference lies beyond +0.15 on the better side",
+          "conclusion": "Better by a meaningful amount",
+          "hypothesis": "fits",
+          "say": "50 or more is better than Under 50 by more than the smallest difference that matters."
+        },
+        {
+          "id": "better_size_unclear",
+          "when": "The interval excludes zero on the better side, reaches inside +0.15 and is not wholly within ±0.15",
+          "conclusion": "Better, but the size is unclear",
+          "hypothesis": "fits",
+          "say": "50 or more is better than Under 50; whether the difference matters is not shown."
+        },
+        {
+          "id": "equivalent",
+          "when": "The whole interval lies within ±0.15",
+          "conclusion": "Practically equivalent",
+          "hypothesis": "against",
+          "say": "50 or more and Under 50 are practically equivalent: any difference is smaller than the smallest that matters."
+        },
+        {
+          "id": "worse",
+          "when": "The whole interval is on the worse side of zero and not wholly within ±0.15",
+          "conclusion": "Worse",
+          "hypothesis": "against",
+          "say": "50 or more is worse than Under 50."
+        },
+        {
+          "id": "inconclusive",
+          "when": "Any other interval: it crosses zero and reaches beyond ±0.15",
+          "conclusion": "Inconclusive: a valid result, reported as such",
+          "hypothesis": "not_settled",
+          "say": "The data cannot tell 50 or more from Under 50: a valid result, reported as such."
+        },
+        {
+          "id": "fragile",
+          "when": "The main result and the other analyses disagree",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "If the main result holds but one of the 3 other analyses reaches another conclusion, the result is reported as fragile, with both."
+        },
+        {
+          "id": "falsified",
+          "when": "The result the hypothesis stage named",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "The hypothesis stage named the result that would refute it: An interval wholly within ten points."
+        },
+        {
+          "id": "population",
+          "when": "Any result",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "The result describes the population as its rows came into the data: carrying it to other people, or acting on it for them, assumes they would come in the same way (STROBE: generalisability)."
+        },
+        {
+          "id": "e_value",
+          "when": "Any result",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "Apart from the reading above, and only as a hypothetical causal sensitivity analysis: the E-value of the estimate and of the interval bound nearer the null, from the two observed group risks, says how strong an unmeasured confounder would have to be to explain the difference away if it were read as an effect."
+        },
+        {
+          "id": "family_holm",
+          "when": "The other hypotheses of the family",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "With 2 primary hypotheses the family shares 0.05: each condition above is judged by its Holm-adjusted test against 0.05, not by the 95% interval alone, so the strongest claim is held to 0.025 and the chance of any false claim stays at 0.05."
+        }
+      ],
+      "rivals": [
+        {
+          "statement": "Older clients live in other cities",
+          "testable": true,
+          "how": "If the difference shrinks once city is held equal, the rival explains it."
+        }
+      ],
+      "if_then": [
+        {
+          "id": "outcome_missing",
+          "signal": "A row has no outcome (on rows not counted before the plan, or any row when some are missing)",
+          "action": "The row is left out of fitting and of scoring (in every fold when the plan has folds), which assumes outcomes are missing for reasons unrelated to them within each group; the report gives how many rows were left out in each group, and when more than 5% are, the result is reported with that assumption stated as a limit."
+        },
+        {
+          "id": "group_empty",
+          "signal": "A side of the comparison has fewer than 2 rows after the filters",
+          "action": "No estimate is reported; the result is 'not enough data' and the plan is not changed after the fact."
+        }
+      ],
+      "forks": [
+        {
+          "id": "missing_handling_alternatives",
+          "name": "missing handling alternatives",
+          "change": "Other reasonable ways to treat missing values.",
+          "why": "A reasonable alternative the standard runs beside the main analysis.",
+          "source": "standard",
+          "kept": true,
+          "reason_off": null
+        },
+        {
+          "id": "robust_standard_errors",
+          "name": "robust standard errors",
+          "change": "Intervals that do not rely on equal spread.",
+          "why": "A reasonable alternative the standard runs beside the main analysis.",
+          "source": "standard",
+          "kept": true,
+          "reason_off": null
+        },
+        {
+          "id": "rival:1",
+          "name": "Rival 1",
+          "change": "Repeat the main analysis with city added to the adjustment.",
+          "why": "Tells the rival apart: Older clients live in other cities",
+          "source": "rival",
+          "kept": true,
+          "reason_off": null
+        }
+      ],
+      "diagnosis": {
+        "method": "analytic",
+        "se": 0.045054,
+        "detectable": 0.138902,
+        "power_at_sesoi": 0.8617,
+        "power_at_sesoi_low": null,
+        "equivalence_at_zero": 0.7234,
+        "adequate": true
+      },
+      "sample_size": null,
+      "missing": {
+        "rows": [
+          {
+            "column": "y",
+            "use": "outcome",
+            "share": 0.0
+          },
+          {
+            "column": "age",
+            "use": "group",
+            "share": 0.0
+          }
+        ],
+        "largest": 0.0,
+        "mechanism": null,
+        "reason": null,
+        "primary": "none",
+        "primary_text": "No value is missing in the columns the plan reads, on the rows counted before the plan (the outcome on the exploration rows only); rows counted later are covered by the if-then rule for a missing outcome.",
+        "sensitivity": [],
+        "limit": null
+      },
+      "subgroups": {
+        "subgroups": [],
+        "multiplicity": "holm",
+        "text": "No subgroup analysis is planned; a subgroup looked at after the result is only exploratory."
+      },
+      "leakage": [
+        {
+          "code": "L1.1",
+          "text": "A part of the rows is kept for scoring and never trained on.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L1.2",
+          "text": "Every step that learns from data (imputing, encoding, scaling, resampling) is fitted on the training fold only.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L1.3",
+          "text": "No variable is selected on the rows used for scoring.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L1.4",
+          "text": "No row of the scoring fold is a copy of a training row.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L2",
+          "text": "No variable is the outcome in disguise: forbidden columns, columns measured after the outcome and columns with an open timing question are left out.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L3.1",
+          "text": "With data in time order, every training row comes before every scoring row.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L3.2",
+          "text": "With several rows per unit, a unit is never on both sides of a split.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L3.3",
+          "text": "The scoring rows come from the population the conclusion is about.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        }
+      ],
+      "plan_review": [
+        {
+          "id": "code:validation",
+          "source": "code",
+          "ref": "REFORMS 5c-5e, 6a-6c",
+          "text": "Validation by sealed part.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:metric",
+          "source": "code",
+          "ref": "REFORMS 7a",
+          "text": "One primary metric decides the conclusion: risk difference.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:tests",
+          "source": "code",
+          "ref": "REFORMS 7b-7c; SAP 16-18",
+          "text": "Test: registered method ci; 1 comparisons counted by code, corrected by family.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:rule",
+          "source": "code",
+          "ref": "SAP 12, 27e",
+          "text": "50 or more is better by a meaningful amount if the 95% interval of the difference lies wholly beyond 0.15 on the better side; practically equivalent if it lies wholly within ±0.15; better with unclear size if it excludes zero but not 0.15; worse if it lies wholly on the other side of zero and not wholly within ±0.15; otherwise inconclusive. The conditions are read in this order and the first that holds is the conclusion. Read with the other 1 primary hypothesis: the family shares 0.05 by Holm's method. Execution compares each test behind this rule (beyond zero, beyond the margin, within it) by its Holm-adjusted p-value with 0.05, so the strongest claim in the family is held to 0.025; the power above is planned at that first step. The 95% interval is shown; the conclusion follows the adjusted tests.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:precision",
+          "source": "code",
+          "ref": "SAP 11",
+          "text": "Expected half-width 0.0883 is below 0.15: the plan can tell 'meaningful' from 'equivalent'.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:sensitivity",
+          "source": "code",
+          "ref": "SAP 27f",
+          "text": "Sensitivity analyses fixed now: missing handling alternatives, robust standard errors. They say whether the conclusion holds, never which one to report.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:missing",
+          "source": "code",
+          "ref": "SAP 28",
+          "text": "Rows without the outcome are left out of the analysis; missing values of the variables are imputed inside the folds; other ways run as sensitivity analyses.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:question",
+          "source": "code",
+          "ref": "Question stage",
+          "text": "The question was typed in by hand: the question stage has not checked it.",
+          "verdict": "limit",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        }
+      ],
+      "deviations_locked": [],
+      "limits": [],
+      "statement": null,
+      "guidelines": [
+        "STROBE"
+      ]
+    },
+    {
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "member": "H2",
+      "question": "Clients in Hanoi say yes more often.",
+      "question_type": "compare_groups",
+      "level": "confirmation",
+      "ceiling": {
+        "level": "confirmation",
+        "basis": "sealed_part",
+        "reasons": [
+          "The sealed rows are whole: the confirmation runs once on them."
+        ]
+      },
+      "estimand": {
+        "claim": "associational",
+        "population": "Clients reached by the campaign",
+        "unit": "one row",
+        "exposure": "Hanoi (city == hanoi) against Elsewhere (city != hanoi)",
+        "contrast": "Hanoi minus Elsewhere",
+        "outcome": "y",
+        "measure": "risk_difference",
+        "summary": "The difference in the share of rows where y is yes between the two groups, with its 95% interval",
+        "intercurrent": [],
+        "level": "confirmation",
+        "direction": "increase",
+        "prediction": "A larger share of clients in Hanoi say yes.",
+        "falsification": "An interval wholly within ten points."
+      },
+      "estimator": {
+        "name": "Difference of two proportions",
+        "model": "No model: the share of y in each group",
+        "contrast": "The share under Hanoi minus under Elsewhere",
+        "interval": "95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)",
+        "source": "Welch 1947; MacKinnon, Nielsen & Webb 2023",
+        "executed_as": "The platform's harness: the difference of the two shares, checked on the twin in the dry run"
+      },
+      "outcome": "y",
+      "metric": "risk_difference",
+      "secondary_metrics": [],
+      "rule": {
+        "template": "comparison_min_effect_equivalence",
+        "smallest_difference": 0.15,
+        "higher_is_better": true,
+        "text": "Hanoi is better by a meaningful amount if the 95% interval of the difference lies wholly beyond 0.15 on the better side; practically equivalent if it lies wholly within ±0.15; better with unclear size if it excludes zero but not 0.15; worse if it lies wholly on the other side of zero and not wholly within ±0.15; otherwise inconclusive. The conditions are read in this order and the first that holds is the conclusion.",
+        "smallest_difference_basis": "practical",
+        "smallest_difference_source": "The campaign team"
+      },
+      "known_before": "The column list only.",
+      "validation": {
+        "scheme": "sealed_part",
+        "folds": null,
+        "repeats": null,
+        "origins": null,
+        "unit": [],
+        "time": [],
+        "sealed": true,
+        "tuning": "none",
+        "learned_in_fold": [],
+        "ruled_out": [
+          {
+            "value": "cross-validation",
+            "why_not": "This question does not need predictions on new rows."
+          }
+        ]
+      },
+      "test": "registered_method_ci",
+      "multiplicity": "family",
+      "configs": [
+        {
+          "id": "E1",
+          "model": "registered:risk_difference",
+          "role": "estimate",
+          "steps": [],
+          "arm": null,
+          "arm_label": null
+        }
+      ],
+      "features": [],
+      "adjust_for": [],
+      "groups": {
+        "a": [
+          {
+            "column": "city",
+            "op": "==",
+            "value": "hanoi"
+          }
+        ],
+        "b": [
+          {
+            "column": "city",
+            "op": "!=",
+            "value": "hanoi"
+          }
+        ],
+        "a_label": "Hanoi",
+        "b_label": "Elsewhere"
+      },
+      "choices": [
+        {
+          "field": "level",
+          "value": "confirmation",
+          "set_by": "researcher",
+          "why": "The sealed rows are whole: the confirmation runs once on them.",
+          "alternatives": []
+        },
+        {
+          "field": "primary_metric",
+          "value": "risk_difference",
+          "set_by": "researcher",
+          "why": "The difference in the share of cases between the two groups, in percentage points.",
+          "alternatives": []
+        },
+        {
+          "field": "sesoi",
+          "value": 0.15,
+          "set_by": "researcher",
+          "why": "Entered by the researcher; the standard has no default.",
+          "alternatives": []
+        },
+        {
+          "field": "validation.scheme",
+          "value": "sealed_part",
+          "set_by": "standard",
+          "why": "The confirmation runs once on the sealed rows, after the plan is locked.",
+          "alternatives": [
+            {
+              "value": "cross-validation",
+              "why_not": "This question does not need predictions on new rows."
+            }
+          ]
+        },
+        {
+          "field": "analysis.test",
+          "value": "registered_method_ci",
+          "set_by": "standard",
+          "why": "The interval of the estimate from the registered method.",
+          "alternatives": []
+        },
+        {
+          "field": "analysis.multiplicity",
+          "value": "none_needed",
+          "set_by": "standard",
+          "why": "1 comparisons counted from the matrix.",
+          "alternatives": []
+        },
+        {
+          "field": "sesoi_basis",
+          "value": "practical",
+          "set_by": "researcher",
+          "why": "The campaign team",
+          "alternatives": []
+        }
+      ],
+      "variables": [
+        {
+          "column": "age",
+          "use": "unused",
+          "role": null,
+          "timing": "unknown",
+          "ground": "Not needed by this question.",
+          "by": "standard"
+        },
+        {
+          "column": "city",
+          "use": "group",
+          "role": null,
+          "timing": "unknown",
+          "ground": "Defines the two sides of the comparison.",
+          "by": "researcher"
+        },
+        {
+          "column": "income",
+          "use": "unused",
+          "role": null,
+          "timing": "open",
+          "ground": "Not needed by this question.",
+          "by": "standard"
+        },
+        {
+          "column": "y",
+          "use": "outcome",
+          "role": null,
+          "timing": "unknown",
+          "ground": "The outcome the question asks about.",
+          "by": "researcher"
+        }
+      ],
+      "readings": [
+        {
+          "id": "better_meaningful",
+          "when": "The whole 95% interval of the difference lies beyond +0.15 on the better side",
+          "conclusion": "Better by a meaningful amount",
+          "hypothesis": "fits",
+          "say": "Hanoi is better than Elsewhere by more than the smallest difference that matters."
+        },
+        {
+          "id": "better_size_unclear",
+          "when": "The interval excludes zero on the better side, reaches inside +0.15 and is not wholly within ±0.15",
+          "conclusion": "Better, but the size is unclear",
+          "hypothesis": "fits",
+          "say": "Hanoi is better than Elsewhere; whether the difference matters is not shown."
+        },
+        {
+          "id": "equivalent",
+          "when": "The whole interval lies within ±0.15",
+          "conclusion": "Practically equivalent",
+          "hypothesis": "against",
+          "say": "Hanoi and Elsewhere are practically equivalent: any difference is smaller than the smallest that matters."
+        },
+        {
+          "id": "worse",
+          "when": "The whole interval is on the worse side of zero and not wholly within ±0.15",
+          "conclusion": "Worse",
+          "hypothesis": "against",
+          "say": "Hanoi is worse than Elsewhere."
+        },
+        {
+          "id": "inconclusive",
+          "when": "Any other interval: it crosses zero and reaches beyond ±0.15",
+          "conclusion": "Inconclusive: a valid result, reported as such",
+          "hypothesis": "not_settled",
+          "say": "The data cannot tell Hanoi from Elsewhere: a valid result, reported as such."
+        },
+        {
+          "id": "fragile",
+          "when": "The main result and the other analyses disagree",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "If the main result holds but one of the 2 other analyses reaches another conclusion, the result is reported as fragile, with both."
+        },
+        {
+          "id": "falsified",
+          "when": "The result the hypothesis stage named",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "The hypothesis stage named the result that would refute it: An interval wholly within ten points."
+        },
+        {
+          "id": "population",
+          "when": "Any result",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "The result describes the population as its rows came into the data: carrying it to other people, or acting on it for them, assumes they would come in the same way (STROBE: generalisability)."
+        },
+        {
+          "id": "e_value",
+          "when": "Any result",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "Apart from the reading above, and only as a hypothetical causal sensitivity analysis: the E-value of the estimate and of the interval bound nearer the null, from the two observed group risks, says how strong an unmeasured confounder would have to be to explain the difference away if it were read as an effect."
+        },
+        {
+          "id": "family_holm",
+          "when": "The other hypotheses of the family",
+          "conclusion": "Qualifies the reading",
+          "hypothesis": "qualifies",
+          "say": "With 2 primary hypotheses the family shares 0.05: each condition above is judged by its Holm-adjusted test against 0.05, not by the 95% interval alone, so the strongest claim is held to 0.025 and the chance of any false claim stays at 0.05."
+        }
+      ],
+      "rivals": [],
+      "if_then": [
+        {
+          "id": "outcome_missing",
+          "signal": "A row has no outcome (on rows not counted before the plan, or any row when some are missing)",
+          "action": "The row is left out of fitting and of scoring (in every fold when the plan has folds), which assumes outcomes are missing for reasons unrelated to them within each group; the report gives how many rows were left out in each group, and when more than 5% are, the result is reported with that assumption stated as a limit."
+        },
+        {
+          "id": "group_empty",
+          "signal": "A side of the comparison has fewer than 2 rows after the filters",
+          "action": "No estimate is reported; the result is 'not enough data' and the plan is not changed after the fact."
+        }
+      ],
+      "forks": [
+        {
+          "id": "missing_handling_alternatives",
+          "name": "missing handling alternatives",
+          "change": "Other reasonable ways to treat missing values.",
+          "why": "A reasonable alternative the standard runs beside the main analysis.",
+          "source": "standard",
+          "kept": true,
+          "reason_off": null
+        },
+        {
+          "id": "robust_standard_errors",
+          "name": "robust standard errors",
+          "change": "Intervals that do not rely on equal spread.",
+          "why": "A reasonable alternative the standard runs beside the main analysis.",
+          "source": "standard",
+          "kept": true,
+          "reason_off": null
+        }
+      ],
+      "diagnosis": {
+        "method": "analytic",
+        "se": 0.048289,
+        "detectable": 0.148877,
+        "power_at_sesoi": 0.8064,
+        "power_at_sesoi_low": null,
+        "equivalence_at_zero": 0.6129,
+        "adequate": true
+      },
+      "sample_size": null,
+      "missing": {
+        "rows": [
+          {
+            "column": "y",
+            "use": "outcome",
+            "share": 0.0
+          },
+          {
+            "column": "city",
+            "use": "group",
+            "share": 0.0
+          }
+        ],
+        "largest": 0.0,
+        "mechanism": null,
+        "reason": null,
+        "primary": "none",
+        "primary_text": "No value is missing in the columns the plan reads, on the rows counted before the plan (the outcome on the exploration rows only); rows counted later are covered by the if-then rule for a missing outcome.",
+        "sensitivity": [],
+        "limit": null
+      },
+      "subgroups": {
+        "subgroups": [],
+        "multiplicity": "holm",
+        "text": "No subgroup analysis is planned; a subgroup looked at after the result is only exploratory."
+      },
+      "leakage": [
+        {
+          "code": "L1.1",
+          "text": "A part of the rows is kept for scoring and never trained on.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L1.2",
+          "text": "Every step that learns from data (imputing, encoding, scaling, resampling) is fitted on the training fold only.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L1.3",
+          "text": "No variable is selected on the rows used for scoring.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L1.4",
+          "text": "No row of the scoring fold is a copy of a training row.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L2",
+          "text": "No variable is the outcome in disguise: forbidden columns, columns measured after the outcome and columns with an open timing question are left out.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L3.1",
+          "text": "With data in time order, every training row comes before every scoring row.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L3.2",
+          "text": "With several rows per unit, a unit is never on both sides of a split.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        },
+        {
+          "code": "L3.3",
+          "text": "The scoring rows come from the population the conclusion is about.",
+          "status": "not_applicable",
+          "detail": "A method of the platform with no model fitted: nothing is trained, so nothing can leak into training. The rule fixed before the result guards the conclusion."
+        }
+      ],
+      "plan_review": [
+        {
+          "id": "code:validation",
+          "source": "code",
+          "ref": "REFORMS 5c-5e, 6a-6c",
+          "text": "Validation by sealed part.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:metric",
+          "source": "code",
+          "ref": "REFORMS 7a",
+          "text": "One primary metric decides the conclusion: risk difference.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:tests",
+          "source": "code",
+          "ref": "REFORMS 7b-7c; SAP 16-18",
+          "text": "Test: registered method ci; 1 comparisons counted by code, corrected by family.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:rule",
+          "source": "code",
+          "ref": "SAP 12, 27e",
+          "text": "Hanoi is better by a meaningful amount if the 95% interval of the difference lies wholly beyond 0.15 on the better side; practically equivalent if it lies wholly within ±0.15; better with unclear size if it excludes zero but not 0.15; worse if it lies wholly on the other side of zero and not wholly within ±0.15; otherwise inconclusive. The conditions are read in this order and the first that holds is the conclusion. Read with the other 1 primary hypothesis: the family shares 0.05 by Holm's method. Execution compares each test behind this rule (beyond zero, beyond the margin, within it) by its Holm-adjusted p-value with 0.05, so the strongest claim in the family is held to 0.025; the power above is planned at that first step. The 95% interval is shown; the conclusion follows the adjusted tests.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:precision",
+          "source": "code",
+          "ref": "SAP 11",
+          "text": "Expected half-width 0.0946 is below 0.15: the plan can tell 'meaningful' from 'equivalent'.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:sensitivity",
+          "source": "code",
+          "ref": "SAP 27f",
+          "text": "Sensitivity analyses fixed now: missing handling alternatives, robust standard errors. They say whether the conclusion holds, never which one to report.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:missing",
+          "source": "code",
+          "ref": "SAP 28",
+          "text": "Rows without the outcome are left out of the analysis; missing values of the variables are imputed inside the folds; other ways run as sensitivity analyses.",
+          "verdict": "pass",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        },
+        {
+          "id": "code:question",
+          "source": "code",
+          "ref": "Question stage",
+          "text": "The question was typed in by hand: the question stage has not checked it.",
+          "verdict": "limit",
+          "blocking": false,
+          "resolution": null,
+          "reason": null
+        }
+      ],
+      "deviations_locked": [],
+      "limits": [],
+      "statement": null,
+      "guidelines": [
+        "STROBE"
+      ]
+    }
+  ],
+  "results": [
+    {
+      "key": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/development/E1",
+      "member": "H1",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "part": "development",
+      "result": "E1",
+      "kind": "estimate",
+      "compared": null,
+      "reference": null,
+      "metric": "risk_difference",
+      "method": "Difference of the two means or shares; interval by Welch's method (unequal spreads)",
+      "estimate": -0.00010657238145389547,
+      "low": -0.04438481550855249,
+      "high": 0.0441716707456447,
+      "conclusion": "equivalent",
+      "rule_says": "Practically equivalent",
+      "plan_says": "50 or more and Under 50 are practically equivalent: any difference is smaller than the smallest that matters.",
+      "for_the_hypothesis": "against",
+      "level": "exploration",
+      "level_reasons": [
+        "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+      ],
+      "p": {
+        "better": 1.0,
+        "worse": 0.9962337848801346,
+        "beyond_margin": 1.0,
+        "within_margin": 4.2995498820009014e-11
+      },
+      "p_adjusted": {
+        "within_margin": 4.2995498820009014e-11,
+        "better": 1.0,
+        "worse": 0.9962337848801346,
+        "beyond_margin": 1.0
+      },
+      "adjusted_by": "none",
+      "read_with": [],
+      "units": null,
+      "fragile": [],
+      "notes": [],
+      "sensitivity": {
+        "true_difference": 0.15,
+        "se": 0.022574036702265442,
+        "alpha": 0.05,
+        "power": 0.9999985990915792,
+        "type_s": 3.823642568250361e-18,
+        "exaggeration": 1.0000010293070623
+      },
+      "why_no_conclusion": null
+    },
+    {
+      "key": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/sealed/E1",
+      "member": "H1",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "part": "sealed",
+      "result": "E1",
+      "kind": "estimate",
+      "compared": null,
+      "reference": null,
+      "metric": "risk_difference",
+      "method": "Difference of the two means or shares; interval by Welch's method (unequal spreads)",
+      "estimate": -0.06065606560656067,
+      "low": -0.149250726848992,
+      "high": 0.027938595635870644,
+      "conclusion": "equivalent",
+      "rule_says": "Practically equivalent",
+      "plan_says": "50 or more and Under 50 are practically equivalent: any difference is smaller than the smallest that matters.",
+      "for_the_hypothesis": "against",
+      "level": "confirmation",
+      "level_reasons": [
+        "Confirmed once on the sealed rows."
+      ],
+      "p": {
+        "better": 1.0,
+        "worse": 0.17907222580911208,
+        "beyond_margin": 1.0,
+        "within_margin": 0.04810285966690658
+      },
+      "p_adjusted": {
+        "within_margin": 0.04810285966690658,
+        "better": 1.0,
+        "worse": 0.35814445161822417,
+        "beyond_margin": 1.0
+      },
+      "adjusted_by": "holm",
+      "read_with": [
+        "6aeb6435-bf74-4e67-abed-95dd89b5c038/sealed/E1"
+      ],
+      "units": null,
+      "fragile": [],
+      "notes": [],
+      "sensitivity": {
+        "true_difference": 0.15,
+        "se": 0.045063730398599705,
+        "alpha": 0.05,
+        "power": 0.9144465299927718,
+        "type_s": 6.740000510091818e-08,
+        "exaggeration": 1.0513716456851494
+      },
+      "why_no_conclusion": null
+    },
+    {
+      "key": "6aeb6435-bf74-4e67-abed-95dd89b5c038/development/E1",
+      "member": "H2",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "part": "development",
+      "result": "E1",
+      "kind": "estimate",
+      "compared": null,
+      "reference": null,
+      "metric": "risk_difference",
+      "method": "Difference of the two means or shares; interval by Welch's method (unequal spreads)",
+      "estimate": 0.017085953878406723,
+      "low": -0.029953184136482403,
+      "high": 0.06412509189329585,
+      "conclusion": "equivalent",
+      "rule_says": "Practically equivalent",
+      "plan_says": "Hanoi and Elsewhere are practically equivalent: any difference is smaller than the smallest that matters.",
+      "for_the_hypothesis": "against",
+      "level": "exploration",
+      "level_reasons": [
+        "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+      ],
+      "p": {
+        "better": 0.47617300415552677,
+        "worse": 1.0,
+        "beyond_margin": 1.0,
+        "within_margin": 3.7174159141557735e-08
+      },
+      "p_adjusted": {
+        "within_margin": 3.7174159141557735e-08,
+        "better": 0.47617300415552677,
+        "worse": 1.0,
+        "beyond_margin": 1.0
+      },
+      "adjusted_by": "none",
+      "read_with": [],
+      "units": null,
+      "fragile": [],
+      "notes": [],
+      "sensitivity": {
+        "true_difference": 0.15,
+        "se": 0.023972785372259713,
+        "alpha": 0.05,
+        "power": 0.9999913488603771,
+        "type_s": 1.04277991144707e-16,
+        "exaggeration": 1.0000062351107106
+      },
+      "why_no_conclusion": null
+    },
+    {
+      "key": "6aeb6435-bf74-4e67-abed-95dd89b5c038/sealed/E1",
+      "member": "H2",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "part": "sealed",
+      "result": "E1",
+      "kind": "estimate",
+      "compared": null,
+      "reference": null,
+      "metric": "risk_difference",
+      "method": "Difference of the two means or shares; interval by Welch's method (unequal spreads)",
+      "estimate": -0.0018382352941176405,
+      "low": -0.09712450358620073,
+      "high": 0.09344803299796545,
+      "conclusion": "equivalent",
+      "rule_says": "Practically equivalent",
+      "plan_says": "Hanoi and Elsewhere are practically equivalent: any difference is smaller than the smallest that matters.",
+      "for_the_hypothesis": "against",
+      "level": "confirmation",
+      "level_reasons": [
+        "Confirmed once on the sealed rows."
+      ],
+      "p": {
+        "better": 1.0,
+        "worse": 0.9697214328390144,
+        "beyond_margin": 1.0,
+        "within_margin": 0.0024362791397759716
+      },
+      "p_adjusted": {
+        "within_margin": 0.004872558279551943,
+        "better": 1.0,
+        "worse": 0.9697214328390144,
+        "beyond_margin": 1.0
+      },
+      "adjusted_by": "holm",
+      "read_with": [
+        "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/sealed/E1"
+      ],
+      "units": null,
+      "fragile": [],
+      "notes": [],
+      "sensitivity": {
+        "true_difference": 0.15,
+        "se": 0.048379854648234105,
+        "alpha": 0.05,
+        "power": 0.8729611960869917,
+        "type_s": 2.3959617720879527e-07,
+        "exaggeration": 1.0769193882322472
+      },
+      "why_no_conclusion": null
+    }
+  ],
+  "not_computed": [],
+  "figures": [
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "member": "H1",
+      "id": "F1",
+      "key": "flow",
+      "title": "From the data to the analysis",
+      "shows": "How many rows each filter, the sealed part and missing values leave, step by step",
+      "data": "row counts",
+      "answers": "Which rows the result speaks for",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "order": 0,
+          "step": "version",
+          "rows": 2000,
+          "dropped": 0
+        },
+        {
+          "part": "development",
+          "order": 1,
+          "step": "other_part",
+          "rows": 1600,
+          "dropped": 400
+        },
+        {
+          "part": "development",
+          "order": 2,
+          "step": "outside_groups",
+          "rows": 1600,
+          "dropped": 0
+        },
+        {
+          "part": "development",
+          "order": 3,
+          "step": "outcome_missing",
+          "rows": 1600,
+          "dropped": 0
+        },
+        {
+          "part": "sealed",
+          "order": 0,
+          "step": "version",
+          "rows": 2000,
+          "dropped": 0
+        },
+        {
+          "part": "sealed",
+          "order": 1,
+          "step": "other_part",
+          "rows": 400,
+          "dropped": 1600
+        },
+        {
+          "part": "sealed",
+          "order": 2,
+          "step": "outside_groups",
+          "rows": 400,
+          "dropped": 0
+        },
+        {
+          "part": "sealed",
+          "order": 3,
+          "step": "outcome_missing",
+          "rows": 400,
+          "dropped": 0
+        }
+      ],
+      "references": []
+    },
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "member": "H1",
+      "id": "F2",
+      "key": "effect",
+      "title": "The main difference and its interval",
+      "shows": "The difference with its 95% interval, drawn against zero and the smallest difference that matters",
+      "data": "the main estimate",
+      "answers": "Which reading of the table above the result meets",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/development/E1",
+          "label": "50 or more minus Under 50",
+          "level": "exploration",
+          "estimate": -0.00010657238145389547,
+          "low": -0.04438481550855249,
+          "high": 0.0441716707456447,
+          "conclusion": "equivalent"
+        },
+        {
+          "part": "sealed",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/sealed/E1",
+          "label": "50 or more minus Under 50",
+          "level": "confirmation",
+          "estimate": -0.06065606560656067,
+          "low": -0.149250726848992,
+          "high": 0.027938595635870644,
+          "conclusion": "equivalent"
+        }
+      ],
+      "references": [
+        {
+          "axis": "x",
+          "value": 0.0,
+          "kind": "zero"
+        },
+        {
+          "axis": "x",
+          "value": 0.15,
+          "kind": "smallest_difference"
+        },
+        {
+          "axis": "x",
+          "value": -0.15,
+          "kind": "smallest_difference_other_side"
+        }
+      ]
+    },
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "member": "H1",
+      "id": "F3",
+      "key": "groups",
+      "title": "The outcome in each group",
+      "shows": "The distribution of the outcome in each group, with its mean or proportion and interval",
+      "data": "the outcome by group",
+      "answers": "What the difference looks like in the rows behind it",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "group": "50 or more",
+          "n": 756,
+          "share": 0.2830687830687831
+        },
+        {
+          "part": "development",
+          "group": "Under 50",
+          "n": 844,
+          "share": 0.283175355450237
+        },
+        {
+          "part": "sealed",
+          "group": "50 or more",
+          "n": 202,
+          "share": 0.2524752475247525
+        },
+        {
+          "part": "sealed",
+          "group": "Under 50",
+          "n": 198,
+          "share": 0.31313131313131315
+        }
+      ],
+      "references": [
+        {
+          "kind": "estimate",
+          "part": "development",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/development/E1",
+          "label": "50 or more minus Under 50",
+          "level": "exploration",
+          "estimate": -0.00010657238145389547,
+          "low": -0.04438481550855249,
+          "high": 0.0441716707456447,
+          "conclusion": "equivalent"
+        },
+        {
+          "kind": "estimate",
+          "part": "sealed",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/sealed/E1",
+          "label": "50 or more minus Under 50",
+          "level": "confirmation",
+          "estimate": -0.06065606560656067,
+          "low": -0.149250726848992,
+          "high": 0.027938595635870644,
+          "conclusion": "equivalent"
+        }
+      ]
+    },
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "member": "H1",
+      "id": "F4",
+      "key": "robustness",
+      "title": "The other analyses",
+      "shows": "The main analysis and each other analysis on one row each, with its estimate and interval",
+      "data": "the estimates of the other analyses",
+      "answers": "Whether the conclusion holds when one reasonable choice changes",
+      "state": "delivered",
+      "rows": [
+        {
+          "analysis": "main",
+          "part": "development",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/development/E1",
+          "estimate": -0.00010657238145389547,
+          "low": -0.04438481550855249,
+          "high": 0.0441716707456447,
+          "conclusion": "equivalent"
+        },
+        {
+          "analysis": "main",
+          "part": "sealed",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/sealed/E1",
+          "estimate": -0.06065606560656067,
+          "low": -0.149250726848992,
+          "high": 0.027938595635870644,
+          "conclusion": "equivalent"
+        },
+        {
+          "analysis": "missing_handling_alternatives",
+          "name": "missing handling alternatives",
+          "part": "sealed",
+          "result": null,
+          "kind": "same",
+          "holds": null,
+          "not_carried_out": "No value the plan reads was missing when it was locked: nothing to treat."
+        },
+        {
+          "analysis": "robust_standard_errors",
+          "name": "robust standard errors",
+          "part": "sealed",
+          "result": null,
+          "kind": "same",
+          "holds": null,
+          "not_carried_out": "The main interval already does not rely on equal spread (95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)): it is this one."
+        },
+        {
+          "analysis": "rival:1",
+          "name": "Rival 1",
+          "part": "sealed",
+          "result": null,
+          "kind": "agent",
+          "holds": null,
+          "not_carried_out": "**Not carried out**: locked beside the main analysis and never run."
+        }
+      ],
+      "references": [
+        {
+          "axis": "x",
+          "value": 0.0,
+          "kind": "zero"
+        },
+        {
+          "axis": "x",
+          "value": 0.15,
+          "kind": "smallest_difference"
+        },
+        {
+          "axis": "x",
+          "value": -0.15,
+          "kind": "smallest_difference_other_side"
+        }
+      ]
+    },
+    {
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "member": "H2",
+      "id": "F1",
+      "key": "flow",
+      "title": "From the data to the analysis",
+      "shows": "How many rows each filter, the sealed part and missing values leave, step by step",
+      "data": "row counts",
+      "answers": "Which rows the result speaks for",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "order": 0,
+          "step": "version",
+          "rows": 2000,
+          "dropped": 0
+        },
+        {
+          "part": "development",
+          "order": 1,
+          "step": "other_part",
+          "rows": 1600,
+          "dropped": 400
+        },
+        {
+          "part": "development",
+          "order": 2,
+          "step": "outside_groups",
+          "rows": 1600,
+          "dropped": 0
+        },
+        {
+          "part": "development",
+          "order": 3,
+          "step": "outcome_missing",
+          "rows": 1600,
+          "dropped": 0
+        },
+        {
+          "part": "sealed",
+          "order": 0,
+          "step": "version",
+          "rows": 2000,
+          "dropped": 0
+        },
+        {
+          "part": "sealed",
+          "order": 1,
+          "step": "other_part",
+          "rows": 400,
+          "dropped": 1600
+        },
+        {
+          "part": "sealed",
+          "order": 2,
+          "step": "outside_groups",
+          "rows": 400,
+          "dropped": 0
+        },
+        {
+          "part": "sealed",
+          "order": 3,
+          "step": "outcome_missing",
+          "rows": 400,
+          "dropped": 0
+        }
+      ],
+      "references": []
+    },
+    {
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "member": "H2",
+      "id": "F2",
+      "key": "effect",
+      "title": "The main difference and its interval",
+      "shows": "The difference with its 95% interval, drawn against zero and the smallest difference that matters",
+      "data": "the main estimate",
+      "answers": "Which reading of the table above the result meets",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/development/E1",
+          "label": "Hanoi minus Elsewhere",
+          "level": "exploration",
+          "estimate": 0.017085953878406723,
+          "low": -0.029953184136482403,
+          "high": 0.06412509189329585,
+          "conclusion": "equivalent"
+        },
+        {
+          "part": "sealed",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/sealed/E1",
+          "label": "Hanoi minus Elsewhere",
+          "level": "confirmation",
+          "estimate": -0.0018382352941176405,
+          "low": -0.09712450358620073,
+          "high": 0.09344803299796545,
+          "conclusion": "equivalent"
+        }
+      ],
+      "references": [
+        {
+          "axis": "x",
+          "value": 0.0,
+          "kind": "zero"
+        },
+        {
+          "axis": "x",
+          "value": 0.15,
+          "kind": "smallest_difference"
+        },
+        {
+          "axis": "x",
+          "value": -0.15,
+          "kind": "smallest_difference_other_side"
+        }
+      ]
+    },
+    {
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "member": "H2",
+      "id": "F3",
+      "key": "groups",
+      "title": "The outcome in each group",
+      "shows": "The distribution of the outcome in each group, with its mean or proportion and interval",
+      "data": "the outcome by group",
+      "answers": "What the difference looks like in the rows behind it",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "group": "Hanoi",
+          "n": 540,
+          "share": 0.29444444444444445
+        },
+        {
+          "part": "development",
+          "group": "Elsewhere",
+          "n": 1060,
+          "share": 0.27735849056603773
+        },
+        {
+          "part": "sealed",
+          "group": "Hanoi",
+          "n": 128,
+          "share": 0.28125
+        },
+        {
+          "part": "sealed",
+          "group": "Elsewhere",
+          "n": 272,
+          "share": 0.28308823529411764
+        }
+      ],
+      "references": [
+        {
+          "kind": "estimate",
+          "part": "development",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/development/E1",
+          "label": "Hanoi minus Elsewhere",
+          "level": "exploration",
+          "estimate": 0.017085953878406723,
+          "low": -0.029953184136482403,
+          "high": 0.06412509189329585,
+          "conclusion": "equivalent"
+        },
+        {
+          "kind": "estimate",
+          "part": "sealed",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/sealed/E1",
+          "label": "Hanoi minus Elsewhere",
+          "level": "confirmation",
+          "estimate": -0.0018382352941176405,
+          "low": -0.09712450358620073,
+          "high": 0.09344803299796545,
+          "conclusion": "equivalent"
+        }
+      ]
+    },
+    {
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "member": "H2",
+      "id": "F4",
+      "key": "robustness",
+      "title": "The other analyses",
+      "shows": "The main analysis and each other analysis on one row each, with its estimate and interval",
+      "data": "the estimates of the other analyses",
+      "answers": "Whether the conclusion holds when one reasonable choice changes",
+      "state": "delivered",
+      "rows": [
+        {
+          "analysis": "main",
+          "part": "development",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/development/E1",
+          "estimate": 0.017085953878406723,
+          "low": -0.029953184136482403,
+          "high": 0.06412509189329585,
+          "conclusion": "equivalent"
+        },
+        {
+          "analysis": "main",
+          "part": "sealed",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/sealed/E1",
+          "estimate": -0.0018382352941176405,
+          "low": -0.09712450358620073,
+          "high": 0.09344803299796545,
+          "conclusion": "equivalent"
+        },
+        {
+          "analysis": "missing_handling_alternatives",
+          "name": "missing handling alternatives",
+          "part": "sealed",
+          "result": null,
+          "kind": "same",
+          "holds": null,
+          "not_carried_out": "No value the plan reads was missing when it was locked: nothing to treat."
+        },
+        {
+          "analysis": "robust_standard_errors",
+          "name": "robust standard errors",
+          "part": "sealed",
+          "result": null,
+          "kind": "same",
+          "holds": null,
+          "not_carried_out": "The main interval already does not rely on equal spread (95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)): it is this one."
+        }
+      ],
+      "references": [
+        {
+          "axis": "x",
+          "value": 0.0,
+          "kind": "zero"
+        },
+        {
+          "axis": "x",
+          "value": 0.15,
+          "kind": "smallest_difference"
+        },
+        {
+          "axis": "x",
+          "value": -0.15,
+          "kind": "smallest_difference_other_side"
+        }
+      ]
+    }
+  ],
+  "tables": [
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "member": "H1",
+      "id": "T1",
+      "key": "characteristics_groups",
+      "title": "Characteristics of the two groups",
+      "rows_planned": [
+        "city",
+        "income"
+      ],
+      "columns_planned": [
+        "50 or more",
+        "Under 50",
+        "SMD"
+      ],
+      "note": "Mean (SD) or share of each column in each group, with the standardized difference: the columns adjusted for or, with none, every column known before the outcome.",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "column": "city",
+          "group": "50 or more",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "danang",
+          "share": 0.34656084656084657
+        },
+        {
+          "part": "development",
+          "column": "city",
+          "group": "50 or more",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "hue",
+          "share": 0.328042328042328
+        },
+        {
+          "part": "development",
+          "column": "city",
+          "group": "50 or more",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "hanoi",
+          "share": 0.3253968253968254
+        },
+        {
+          "part": "development",
+          "column": "city",
+          "group": "Under 50",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "hanoi",
+          "share": 0.34834123222748814
+        },
+        {
+          "part": "development",
+          "column": "city",
+          "group": "Under 50",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "hue",
+          "share": 0.3293838862559242
+        },
+        {
+          "part": "development",
+          "column": "city",
+          "group": "Under 50",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "danang",
+          "share": 0.3222748815165877
+        },
+        {
+          "part": "development",
+          "column": "city",
+          "group": "standardized difference",
+          "value": 0.05149365295348568
+        },
+        {
+          "part": "development",
+          "column": "income",
+          "group": "50 or more",
+          "missing": 0.10185185185185185,
+          "kind": "number",
+          "mean": 1805.3107511045655,
+          "sd": 1237.1347578946393,
+          "median": 1520.0,
+          "q25": 872.5,
+          "q75": 2433.5
+        },
+        {
+          "part": "development",
+          "column": "income",
+          "group": "Under 50",
+          "missing": 0.10900473933649289,
+          "kind": "number",
+          "mean": 1837.1143617021276,
+          "sd": 1235.4589588897952,
+          "median": 1616.0,
+          "q25": 925.0,
+          "q75": 2462.5
+        },
+        {
+          "part": "development",
+          "column": "income",
+          "group": "standardized difference",
+          "value": -0.025724892106027793
+        },
+        {
+          "part": "sealed",
+          "column": "city",
+          "group": "50 or more",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "danang",
+          "share": 0.3564356435643564
+        },
+        {
+          "part": "sealed",
+          "column": "city",
+          "group": "50 or more",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "hue",
+          "share": 0.32673267326732675
+        },
+        {
+          "part": "sealed",
+          "column": "city",
+          "group": "50 or more",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "hanoi",
+          "share": 0.3118811881188119
+        },
+        {
+          "part": "sealed",
+          "column": "city",
+          "group": "Under 50",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "hue",
+          "share": 0.3686868686868687
+        },
+        {
+          "part": "sealed",
+          "column": "city",
+          "group": "Under 50",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "hanoi",
+          "share": 0.3282828282828283
+        },
+        {
+          "part": "sealed",
+          "column": "city",
+          "group": "Under 50",
+          "missing": 0.0,
+          "kind": "category",
+          "level": "danang",
+          "share": 0.30303030303030304
+        },
+        {
+          "part": "sealed",
+          "column": "city",
+          "group": "standardized difference",
+          "value": 0.11378402105007682
+        },
+        {
+          "part": "sealed",
+          "column": "income",
+          "group": "50 or more",
+          "missing": 0.09900990099009901,
+          "kind": "number",
+          "mean": 1998.1978021978023,
+          "sd": 1434.4391994824032,
+          "median": 1702.5,
+          "q25": 1021.25,
+          "q75": 2572.5
+        },
+        {
+          "part": "sealed",
+          "column": "income",
+          "group": "Under 50",
+          "missing": 0.1414141414141414,
+          "kind": "number",
+          "mean": 1823.9941176470588,
+          "sd": 1231.254248168847,
+          "median": 1547.5,
+          "q25": 918.5,
+          "q75": 2465.0
+        },
+        {
+          "part": "sealed",
+          "column": "income",
+          "group": "standardized difference",
+          "value": 0.13032243680760483
+        }
+      ],
+      "references": []
+    },
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "member": "H1",
+      "id": "T2",
+      "key": "main_groups",
+      "title": "The main result",
+      "rows_planned": [
+        "Main analysis"
+      ],
+      "columns_planned": [
+        "Estimate",
+        "95% interval",
+        "Conclusion"
+      ],
+      "note": "The difference with its 95% interval and the conclusion of the rule.",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/development/E1",
+          "label": "50 or more minus Under 50",
+          "metric": "risk_difference",
+          "difference": -0.00010657238145389547,
+          "low": -0.04438481550855249,
+          "high": 0.0441716707456447,
+          "conclusion": "equivalent",
+          "level": "exploration"
+        },
+        {
+          "part": "sealed",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/sealed/E1",
+          "label": "50 or more minus Under 50",
+          "metric": "risk_difference",
+          "difference": -0.06065606560656067,
+          "low": -0.149250726848992,
+          "high": 0.027938595635870644,
+          "conclusion": "equivalent",
+          "level": "confirmation"
+        }
+      ],
+      "references": []
+    },
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "member": "H1",
+      "id": "T3",
+      "key": "robustness",
+      "title": "The other analyses",
+      "rows_planned": [
+        "Main analysis",
+        "missing_handling_alternatives",
+        "robust_standard_errors"
+      ],
+      "columns_planned": [
+        "Estimate",
+        "95% interval",
+        "Conclusion"
+      ],
+      "note": "Each analysis on one row, with its estimate, interval and conclusion.",
+      "state": "delivered",
+      "rows": [
+        {
+          "analysis": "main",
+          "part": "development",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/development/E1",
+          "estimate": -0.00010657238145389547,
+          "low": -0.04438481550855249,
+          "high": 0.0441716707456447,
+          "conclusion": "equivalent"
+        },
+        {
+          "analysis": "main",
+          "part": "sealed",
+          "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/sealed/E1",
+          "estimate": -0.06065606560656067,
+          "low": -0.149250726848992,
+          "high": 0.027938595635870644,
+          "conclusion": "equivalent"
+        },
+        {
+          "analysis": "missing_handling_alternatives",
+          "name": "missing handling alternatives",
+          "part": "sealed",
+          "result": null,
+          "kind": "same",
+          "holds": null,
+          "not_carried_out": "No value the plan reads was missing when it was locked: nothing to treat."
+        },
+        {
+          "analysis": "robust_standard_errors",
+          "name": "robust standard errors",
+          "part": "sealed",
+          "result": null,
+          "kind": "same",
+          "holds": null,
+          "not_carried_out": "The main interval already does not rely on equal spread (95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)): it is this one."
+        },
+        {
+          "analysis": "rival:1",
+          "name": "Rival 1",
+          "part": "sealed",
+          "result": null,
+          "kind": "agent",
+          "holds": null,
+          "not_carried_out": "**Not carried out**: locked beside the main analysis and never run."
+        }
+      ],
+      "references": [
+        {
+          "axis": "x",
+          "value": 0.0,
+          "kind": "zero"
+        },
+        {
+          "axis": "x",
+          "value": 0.15,
+          "kind": "smallest_difference"
+        },
+        {
+          "axis": "x",
+          "value": -0.15,
+          "kind": "smallest_difference_other_side"
+        }
+      ]
+    },
+    {
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "member": "H2",
+      "id": "T1",
+      "key": "characteristics_groups",
+      "title": "Characteristics of the two groups",
+      "rows_planned": [
+        "age",
+        "income"
+      ],
+      "columns_planned": [
+        "Hanoi",
+        "Elsewhere",
+        "SMD"
+      ],
+      "note": "Mean (SD) or share of each column in each group, with the standardized difference: the columns adjusted for or, with none, every column known before the outcome.",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "column": "age",
+          "group": "Hanoi",
+          "missing": 0.0,
+          "kind": "number",
+          "mean": 46.94814814814815,
+          "sd": 17.781009034319958,
+          "median": 46.0,
+          "q25": 31.0,
+          "q75": 62.0
+        },
+        {
+          "part": "development",
+          "column": "age",
+          "group": "Elsewhere",
+          "missing": 0.0,
+          "kind": "number",
+          "mean": 48.39433962264151,
+          "sd": 17.94449437077017,
+          "median": 48.0,
+          "q25": 33.0,
+          "q75": 64.0
+        },
+        {
+          "part": "development",
+          "column": "age",
+          "group": "standardized difference",
+          "value": -0.08096044530787326
+        },
+        {
+          "part": "development",
+          "column": "income",
+          "group": "Hanoi",
+          "missing": 0.10185185185185185,
+          "kind": "number",
+          "mean": 1811.4639175257732,
+          "sd": 1193.1762394835444,
+          "median": 1645.0,
+          "q25": 959.0,
+          "q75": 2375.0
+        },
+        {
+          "part": "development",
+          "column": "income",
+          "group": "Elsewhere",
+          "missing": 0.10754716981132076,
+          "kind": "number",
+          "mean": 1827.4376321353066,
+          "sd": 1257.863800477054,
+          "median": 1525.5,
+          "q25": 871.25,
+          "q75": 2484.5
+        },
+        {
+          "part": "development",
+          "column": "income",
+          "group": "standardized difference",
+          "value": -0.013029696909251659
+        },
+        {
+          "part": "sealed",
+          "column": "age",
+          "group": "Hanoi",
+          "missing": 0.0,
+          "kind": "number",
+          "mean": 49.6640625,
+          "sd": 18.090010008463214,
+          "median": 48.5,
+          "q25": 37.75,
+          "q75": 64.25
+        },
+        {
+          "part": "sealed",
+          "column": "age",
+          "group": "Elsewhere",
+          "missing": 0.0,
+          "kind": "number",
+          "mean": 48.70955882352941,
+          "sd": 17.742734612763684,
+          "median": 50.0,
+          "q25": 34.0,
+          "q75": 63.0
+        },
+        {
+          "part": "sealed",
+          "column": "age",
+          "group": "standardized difference",
+          "value": 0.05327299726265617
+        },
+        {
+          "part": "sealed",
+          "column": "income",
+          "group": "Hanoi",
+          "missing": 0.15625,
+          "kind": "number",
+          "mean": 2112.4444444444443,
+          "sd": 1388.3601793262947,
+          "median": 1680.5,
+          "q25": 1117.25,
+          "q75": 2952.0
+        },
+        {
+          "part": "sealed",
+          "column": "income",
+          "group": "Elsewhere",
+          "missing": 0.10294117647058823,
+          "kind": "number",
+          "mean": 1826.2581967213114,
+          "sd": 1312.991377324475,
+          "median": 1553.5,
+          "q25": 905.75,
+          "q75": 2411.25
+        },
+        {
+          "part": "sealed",
+          "column": "income",
+          "group": "standardized difference",
+          "value": 0.211801328603065
+        }
+      ],
+      "references": []
+    },
+    {
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "member": "H2",
+      "id": "T2",
+      "key": "main_groups",
+      "title": "The main result",
+      "rows_planned": [
+        "Main analysis"
+      ],
+      "columns_planned": [
+        "Estimate",
+        "95% interval",
+        "Conclusion"
+      ],
+      "note": "The difference with its 95% interval and the conclusion of the rule.",
+      "state": "delivered",
+      "rows": [
+        {
+          "part": "development",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/development/E1",
+          "label": "Hanoi minus Elsewhere",
+          "metric": "risk_difference",
+          "difference": 0.017085953878406723,
+          "low": -0.029953184136482403,
+          "high": 0.06412509189329585,
+          "conclusion": "equivalent",
+          "level": "exploration"
+        },
+        {
+          "part": "sealed",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/sealed/E1",
+          "label": "Hanoi minus Elsewhere",
+          "metric": "risk_difference",
+          "difference": -0.0018382352941176405,
+          "low": -0.09712450358620073,
+          "high": 0.09344803299796545,
+          "conclusion": "equivalent",
+          "level": "confirmation"
+        }
+      ],
+      "references": []
+    },
+    {
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "member": "H2",
+      "id": "T3",
+      "key": "robustness",
+      "title": "The other analyses",
+      "rows_planned": [
+        "Main analysis",
+        "missing_handling_alternatives",
+        "robust_standard_errors"
+      ],
+      "columns_planned": [
+        "Estimate",
+        "95% interval",
+        "Conclusion"
+      ],
+      "note": "Each analysis on one row, with its estimate, interval and conclusion.",
+      "state": "delivered",
+      "rows": [
+        {
+          "analysis": "main",
+          "part": "development",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/development/E1",
+          "estimate": 0.017085953878406723,
+          "low": -0.029953184136482403,
+          "high": 0.06412509189329585,
+          "conclusion": "equivalent"
+        },
+        {
+          "analysis": "main",
+          "part": "sealed",
+          "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/sealed/E1",
+          "estimate": -0.0018382352941176405,
+          "low": -0.09712450358620073,
+          "high": 0.09344803299796545,
+          "conclusion": "equivalent"
+        },
+        {
+          "analysis": "missing_handling_alternatives",
+          "name": "missing handling alternatives",
+          "part": "sealed",
+          "result": null,
+          "kind": "same",
+          "holds": null,
+          "not_carried_out": "No value the plan reads was missing when it was locked: nothing to treat."
+        },
+        {
+          "analysis": "robust_standard_errors",
+          "name": "robust standard errors",
+          "part": "sealed",
+          "result": null,
+          "kind": "same",
+          "holds": null,
+          "not_carried_out": "The main interval already does not rely on equal spread (95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)): it is this one."
+        }
+      ],
+      "references": [
+        {
+          "axis": "x",
+          "value": 0.0,
+          "kind": "zero"
+        },
+        {
+          "axis": "x",
+          "value": 0.15,
+          "kind": "smallest_difference"
+        },
+        {
+          "axis": "x",
+          "value": -0.15,
+          "kind": "smallest_difference_other_side"
+        }
+      ]
+    }
+  ],
+  "promises": [
+    {
+      "kind": "figure",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "F1",
+      "name": "From the data to the analysis",
+      "state": "delivered",
+      "where": "figures/0699e87c-5a00-4150-b9d0-0fddf4afdfc8/F1",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "figure",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "F2",
+      "name": "The main difference and its interval",
+      "state": "delivered",
+      "where": "figures/0699e87c-5a00-4150-b9d0-0fddf4afdfc8/F2",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "figure",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "F3",
+      "name": "The outcome in each group",
+      "state": "delivered",
+      "where": "figures/0699e87c-5a00-4150-b9d0-0fddf4afdfc8/F3",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "figure",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "F4",
+      "name": "The other analyses",
+      "state": "delivered",
+      "where": "figures/0699e87c-5a00-4150-b9d0-0fddf4afdfc8/F4",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "figure",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "id": "F1",
+      "name": "From the data to the analysis",
+      "state": "delivered",
+      "where": "figures/6aeb6435-bf74-4e67-abed-95dd89b5c038/F1",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "figure",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "id": "F2",
+      "name": "The main difference and its interval",
+      "state": "delivered",
+      "where": "figures/6aeb6435-bf74-4e67-abed-95dd89b5c038/F2",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "figure",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "id": "F3",
+      "name": "The outcome in each group",
+      "state": "delivered",
+      "where": "figures/6aeb6435-bf74-4e67-abed-95dd89b5c038/F3",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "figure",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "id": "F4",
+      "name": "The other analyses",
+      "state": "delivered",
+      "where": "figures/6aeb6435-bf74-4e67-abed-95dd89b5c038/F4",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "table",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "T1",
+      "name": "Characteristics of the two groups",
+      "state": "delivered",
+      "where": "tables/0699e87c-5a00-4150-b9d0-0fddf4afdfc8/T1",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "table",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "T2",
+      "name": "The main result",
+      "state": "delivered",
+      "where": "tables/0699e87c-5a00-4150-b9d0-0fddf4afdfc8/T2",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "table",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "T3",
+      "name": "The other analyses",
+      "state": "delivered",
+      "where": "tables/0699e87c-5a00-4150-b9d0-0fddf4afdfc8/T3",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "table",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "id": "T1",
+      "name": "Characteristics of the two groups",
+      "state": "delivered",
+      "where": "tables/6aeb6435-bf74-4e67-abed-95dd89b5c038/T1",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "table",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "id": "T2",
+      "name": "The main result",
+      "state": "delivered",
+      "where": "tables/6aeb6435-bf74-4e67-abed-95dd89b5c038/T2",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "table",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "id": "T3",
+      "name": "The other analyses",
+      "state": "delivered",
+      "where": "tables/6aeb6435-bf74-4e67-abed-95dd89b5c038/T3",
+      "why": null,
+      "detail": null
+    },
+    {
+      "kind": "fork",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "missing_handling_alternatives",
+      "name": "missing handling alternatives",
+      "state": "not_applicable",
+      "by": "platform",
+      "why": "same_as_the_main_analysis",
+      "detail": "No value the plan reads was missing when it was locked: nothing to treat."
+    },
+    {
+      "kind": "fork",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "robust_standard_errors",
+      "name": "robust standard errors",
+      "state": "not_applicable",
+      "by": "platform",
+      "why": "same_as_the_main_analysis",
+      "detail": "The main interval already does not rely on equal spread (95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)): it is this one."
+    },
+    {
+      "kind": "fork",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "rival:1",
+      "name": "Rival 1",
+      "state": "not_delivered",
+      "by": "assistant",
+      "why": "not_carried_out",
+      "detail": "**Not carried out**: locked beside the main analysis and never run."
+    },
+    {
+      "kind": "rival",
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "id": "R1",
+      "name": "Older clients live in other cities",
+      "state": "not_delivered",
+      "why": "not_checked",
+      "detail": "If the difference shrinks once city is held equal, the rival explains it."
+    },
+    {
+      "kind": "fork",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "id": "missing_handling_alternatives",
+      "name": "missing handling alternatives",
+      "state": "not_applicable",
+      "by": "platform",
+      "why": "same_as_the_main_analysis",
+      "detail": "No value the plan reads was missing when it was locked: nothing to treat."
+    },
+    {
+      "kind": "fork",
+      "design": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+      "id": "robust_standard_errors",
+      "name": "robust standard errors",
+      "state": "not_applicable",
+      "by": "platform",
+      "why": "same_as_the_main_analysis",
+      "detail": "The main interval already does not rely on equal spread (95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)): it is this one."
+    }
+  ],
+  "explorations": {
+    "analyses": [
+      {
+        "number": 45,
+        "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+        "member": "H1",
+        "part": "sealed",
+        "fork": null,
+        "purpose": "HC3 errors",
+        "planned": false,
+        "after_the_reading": true,
+        "after_the_review": false,
+        "items": [
+          {
+            "label": "share positive",
+            "n": 400,
+            "estimate": 0.2825,
+            "low": 0.2383789078217685,
+            "high": 0.32662109217823143
+          }
+        ],
+        "tables": [],
+        "notes": "share positive",
+        "failure": null,
+        "same_on_a_rerun": true,
+        "level": "exploration"
+      },
+      {
+        "number": 50,
+        "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+        "member": "H1",
+        "part": "development",
+        "fork": null,
+        "purpose": "one row",
+        "planned": false,
+        "after_the_reading": true,
+        "after_the_review": false,
+        "items": [],
+        "tables": [],
+        "notes": null,
+        "failure": "an item over fewer than 5 rows does not leave the sandbox: n counts the rows of the data behind it, not the units",
+        "same_on_a_rerun": null,
+        "level": "exploration"
+      }
+    ],
+    "counts": {
+      "sealed": 1,
+      "after_the_reading": 2,
+      "unplanned": 2,
+      "with_result": 1,
+      "development": 1,
+      "without_result": 1
+    },
+    "total": 2
+  },
+  "deviations": [
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "what": "Read the bootstrap seed from the standard",
+      "why": "The platform's seed was recorded after the run, not before it.",
+      "after_results": true,
+      "changes_test": false,
+      "by": "49df7c37-f9ea-4e67-97b8-29c6cc734671",
+      "at": "2026-12-16T16:43:12.343335+00:00"
+    },
+    {
+      "design": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "what": "Report the calibration slope too",
+      "why": "The team asked for calibration beside discrimination.",
+      "after_results": true,
+      "changes_test": false,
+      "by": "49df7c37-f9ea-4e67-97b8-29c6cc734671",
+      "at": "2026-12-16T16:43:15.503295+00:00"
+    }
+  ],
+  "seal": {
+    "reason": "Both plans ran; confirm the family once.",
+    "opened_before": false,
+    "designs": [
+      "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+      "6aeb6435-bf74-4e67-abed-95dd89b5c038"
+    ],
+    "at": "2026-12-16T16:43:11.229470"
+  },
+  "reviews": [
+    {
+      "state": "failed",
+      "stage": "conclusions",
+      "model": "independent-execution-reviewer",
+      "reason": "the review ended with no reading of the work",
+      "seq": 83,
+      "points": []
+    },
+    {
+      "state": "done",
+      "stage": "conclusions",
+      "model": "independent-execution-reviewer",
+      "reason": null,
+      "seq": 95,
+      "points": [
+        {
+          "id": "95.1",
+          "on": "H1",
+          "text": "The draft leans on one fork.",
+          "evidence": [
+            "forks"
+          ],
+          "taken_up_by": []
+        }
+      ]
+    }
+  ],
+  "literature": [],
+  "drafts": {
+    "H1": "The locked rule concluded at the confirmation level, with the interval shown; the forks agree."
+  },
+  "conclusions": {
+    "H1": "My reading of H1, in my own words.",
+    "H2": "My reading of H2, in my own words."
+  },
+  "limitations": [
+    {
+      "source": "data",
+      "member": "H1",
+      "text": "to_missing on income rests on an assumption, not on evidence: the codebook says so"
+    },
+    {
+      "source": "data",
+      "member": "H2",
+      "text": "to_missing on income rests on an assumption, not on evidence: the codebook says so"
+    },
+    {
+      "source": "level",
+      "member": "H1",
+      "result": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/development/E1",
+      "text": "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+    },
+    {
+      "source": "level",
+      "member": "H2",
+      "result": "6aeb6435-bf74-4e67-abed-95dd89b5c038/development/E1",
+      "text": "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+    },
+    {
+      "source": "request",
+      "to": "data",
+      "text": "A unit column for the split",
+      "why": "Rows may repeat a person; a grouped split needs the unit."
+    },
+    {
+      "source": "review",
+      "on": "H1",
+      "text": "The draft leans on one fork."
+    }
+  ],
+  "guidelines": [
+    "STROBE"
+  ],
+  "trace": {
+    "family": {
+      "object_id": "1e37a87f-e321-4714-8444-f062f97b10f7",
+      "version": 1
+    },
+    "products": [
+      {
+        "stage": "data",
+        "kind": "data.version",
+        "title": "Data version cleanversion-683133460cc69fcc",
+        "sha256": "9814959a6a67a2bd9795c1f0c2de00b91d3d84ff2d244949263aa75b042856b6",
+        "ref": {
+          "workspace_id": "85d16cf2-ccf1-4c87-8577-eba993fac745",
+          "publication_id": null
+        },
+        "current_sha256": null
+      },
+      {
+        "stage": "question",
+        "kind": "external",
+        "title": "Clients aged 50 or more say yes more often.",
+        "sha256": "cf35c08eeb6bc7cac0a9c3a4113aaee3dc81ad77f5dd35cd0fd70f6ba95a68dd",
+        "ref": {
+          "object_id": "2225930e-1e44-41da-baea-cf071d8e695e",
+          "version": 1
+        },
+        "current_sha256": null
+      },
+      {
+        "stage": "design",
+        "kind": "design.protocol",
+        "title": "H1: Campaign",
+        "sha256": "081e073048bfbc7b3f5439bdad19f50221c80360da3e37b8c8959be24eb7af6e",
+        "ref": {
+          "object_id": "0699e87c-5a00-4150-b9d0-0fddf4afdfc8",
+          "version": 2
+        },
+        "current_sha256": null
+      },
+      {
+        "stage": "question",
+        "kind": "external",
+        "title": "Clients in Hanoi say yes more often.",
+        "sha256": "6f0e7acfc02c23dc3bc5975ae2123c00aa8dfd03f6d719a5421dde64881a76aa",
+        "ref": {
+          "object_id": "7d2a5d35-2c3f-4361-b0b3-b686322d2e01",
+          "version": 1
+        },
+        "current_sha256": null
+      },
+      {
+        "stage": "design",
+        "kind": "design.protocol",
+        "title": "H2: Campaign",
+        "sha256": "ef11e2c5b8e322a39bae4b202618f1b4827d81cfcdee2b19bd9f95721d6ad2bb",
+        "ref": {
+          "object_id": "6aeb6435-bf74-4e67-abed-95dd89b5c038",
+          "version": 2
+        },
+        "current_sha256": null
+      },
+      {
+        "stage": "execution",
+        "kind": "execution.result",
+        "title": "H2 on the development rows",
+        "sha256": "cad58f3a4363646d953c59a4ee823f9e3b1681e6ff3fa7d845cceddcad6b79db",
+        "ref": {
+          "job_id": "8143d075-1f75-4e65-876c-6cfa78eb1943"
+        },
+        "current_sha256": null
+      },
+      {
+        "stage": "execution",
+        "kind": "execution.result",
+        "title": "H1 on the development rows",
+        "sha256": "b9d3fc0990030c6acd6c928d2fd7c2b47d84e33b9fe3d9abcf76ba8a4266b9f3",
+        "ref": {
+          "job_id": "795b5418-ee4b-4f3c-943f-62edfb8537e3"
+        },
+        "current_sha256": null
+      },
+      {
+        "stage": "execution",
+        "kind": "execution.result",
+        "title": "H2 on the sealed rows",
+        "sha256": "8c93709f7aae383d1c8446eb959f886a23a9362d873c6a6fb6027e279da5418b",
+        "ref": {
+          "job_id": "4e38cc5b-10c3-41dc-9513-5da58084101c"
+        },
+        "current_sha256": null
+      },
+      {
+        "stage": "execution",
+        "kind": "execution.result",
+        "title": "H1 on the sealed rows",
+        "sha256": "246a0747101aac2093806356b0e95ceeba3dc865893e0a8ab0f59f78d61ab361",
+        "ref": {
+          "job_id": "723c4d21-f89f-4a15-b829-49c6383d32a0"
+        },
+        "current_sha256": null
+      }
+    ],
+    "runs": {
+      "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/development": {
+        "job_id": "795b5418-ee4b-4f3c-943f-62edfb8537e3",
+        "result_sha256": "b9d3fc0990030c6acd6c928d2fd7c2b47d84e33b9fe3d9abcf76ba8a4266b9f3",
+        "at": "2026-12-16T16:43:11.195532"
+      },
+      "0699e87c-5a00-4150-b9d0-0fddf4afdfc8/sealed": {
+        "job_id": "723c4d21-f89f-4a15-b829-49c6383d32a0",
+        "result_sha256": "246a0747101aac2093806356b0e95ceeba3dc865893e0a8ab0f59f78d61ab361",
+        "at": "2026-12-16T16:43:12.267153"
+      },
+      "6aeb6435-bf74-4e67-abed-95dd89b5c038/development": {
+        "job_id": "8143d075-1f75-4e65-876c-6cfa78eb1943",
+        "result_sha256": "cad58f3a4363646d953c59a4ee823f9e3b1681e6ff3fa7d845cceddcad6b79db",
+        "at": "2026-12-16T16:43:11.193994"
+      },
+      "6aeb6435-bf74-4e67-abed-95dd89b5c038/sealed": {
+        "job_id": "4e38cc5b-10c3-41dc-9513-5da58084101c",
+        "result_sha256": "8c93709f7aae383d1c8446eb959f886a23a9362d873c6a6fb6027e279da5418b",
+        "at": "2026-12-16T16:43:12.263334"
+      }
+    },
+    "read_at": null,
+    "package": {
+      "object_id": "b1ea7ecc-7b10-465a-ba31-f18cf873f8e0",
+      "version": 1,
+      "sha256": "de5a8e2b16dabff02e698bac6a372e9c155d716a159d60a5f34cedd2c78ec7bc"
+    }
+  },
+  "reporting": [
+    {
+      "topic": "The question and what would answer it",
+      "asked_by": {
+        "STROBE": "3"
+      },
+      "state": "held",
+      "where": "designs[].question, designs[].rule",
+      "why": null
+    },
+    {
+      "topic": "The population the claim is about",
+      "asked_by": {
+        "STROBE": "6"
+      },
+      "state": "held",
+      "where": "designs[].estimand",
+      "why": null
+    },
+    {
+      "topic": "Why the question is asked: the papers behind it",
+      "asked_by": {
+        "STROBE": "2"
+      },
+      "state": "missing",
+      "where": null,
+      "why": "the question Workspace's hand-off is not in this package: not stored"
+    },
+    {
+      "topic": "Where the data come from",
+      "asked_by": {
+        "STROBE": "8"
+      },
+      "state": "missing",
+      "where": null,
+      "why": "the data Workspace's hand-off is not in this package: not published"
+    },
+    {
+      "topic": "The rows used, and those kept aside",
+      "asked_by": {
+        "STROBE": "13"
+      },
+      "state": "held",
+      "where": "data.rows, data.sealed",
+      "why": null
+    },
+    {
+      "topic": "Each variable and its role",
+      "asked_by": {
+        "STROBE": "7"
+      },
+      "state": "held",
+      "where": "designs[].variables",
+      "why": null
+    },
+    {
+      "topic": "What was done to missing values",
+      "asked_by": {
+        "STROBE": "12"
+      },
+      "state": "held",
+      "where": "designs[].missing",
+      "why": null
+    },
+    {
+      "topic": "The size of the study",
+      "asked_by": {
+        "STROBE": "10"
+      },
+      "state": "held",
+      "where": "designs[].sample_size, designs[].diagnosis",
+      "why": null
+    },
+    {
+      "topic": "The method, step by step",
+      "asked_by": {
+        "STROBE": "12"
+      },
+      "state": "held",
+      "where": "designs[].estimator, designs[].validation",
+      "why": null
+    },
+    {
+      "topic": "Each result with its uncertainty",
+      "asked_by": {
+        "STROBE": "16"
+      },
+      "state": "held",
+      "where": "results[]",
+      "why": null
+    },
+    {
+      "topic": "Every other analysis, planned or not",
+      "asked_by": {
+        "STROBE": "17"
+      },
+      "state": "held",
+      "where": "promises, explorations",
+      "why": null
+    },
+    {
+      "topic": "What limits the study",
+      "asked_by": {
+        "STROBE": "19"
+      },
+      "state": "held",
+      "where": "limitations",
+      "why": null
+    },
+    {
+      "topic": "What the researcher concludes",
+      "asked_by": {
+        "STROBE": "20"
+      },
+      "state": "held",
+      "where": "conclusions",
+      "why": null
+    },
+    {
+      "topic": "Who paid for the study, and their part in it",
+      "asked_by": {
+        "STROBE": "22"
+      },
+      "state": "missing",
+      "where": null,
+      "why": "no Workspace records it: for the researcher to add"
+    }
+  ]
+}

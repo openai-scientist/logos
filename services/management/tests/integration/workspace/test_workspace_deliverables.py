@@ -1,6 +1,4 @@
-"""The read routes of what a student hands over: cards, the comparison of two revisions, the
-handoff with its Methods, the notebook (run here to its published hash) and the instructor's
-zip."""
+"""What a student hands over; the notebook, run here, rebuilds the published hash."""
 
 import hashlib
 import io

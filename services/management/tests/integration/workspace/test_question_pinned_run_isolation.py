@@ -58,14 +58,14 @@ async def test_pinned_analysis_uses_its_run_with_another_run_active(harness):
         )
         tools = {spec.name: spec.fn for spec in question_toolkit(context)}
         prior_run, prior_studio = requested_run.get(), studio_read.get()
-        result = await tools["question_analyse_data"]("subgroups", ["city"])
+        result = await tools["question_run_code"](["city"], method="subgroups")
         assert result.data["method"] == "subgroups" and result.data["run"]
         sandbox = LocalSandbox()
         harness.app.state.workspace_sandbox = lambda: (sandbox, None)
         result = await tools["question_run_code"](
+            ["city"],
             "import json, pandas as pd\nt = pd.read_parquet('exploration.parquet')\n"
             "print(json.dumps({'n': len(t)}))\n",
-            ["city"],
             1,
             "pilot",
         )

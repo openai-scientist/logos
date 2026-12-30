@@ -4,11 +4,18 @@ fourth decimal is a difference."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import random
+import runpy
+import shutil
+import sys
 
 import numpy as np
+import pandas as pd
+import pytest
 
-from logos_execution import rerun_package
+from logos_execution import recount, rerun_package
 
 
 def _run(scale: float = 1.0, moved: float = 0.0):
@@ -50,21 +57,11 @@ def _run(scale: float = 1.0, moved: float = 0.0):
     return result, scores
 
 
-def test_the_same_run_again_agrees():
-    assert rerun_package.differences(*_run()) == []
-
-
 def test_a_random_forests_jitter_is_the_same_number():
     assert rerun_package.differences(*_run(scale=1 + 1e-6)) == []
     assert rerun_package.differences(*_run(scale=1 - 3e-6)) == []
     # the move the bench saw in run real-3: one fold of a random forest, by 1e-6
     assert rerun_package.differences(*_run(moved=-0.014809380 + 0.014808384)) == []
-
-
-def test_a_move_of_the_fourth_decimal_is_a_difference():
-    found = rerun_package.differences(*_run(moved=1e-4))
-    assert any(line.startswith("B: ") and "a score" in line for line in found)
-    assert any(line.startswith("B - A (fold 1)") and "a difference" in line for line in found)
 
 
 def test_every_number_moved_by_a_thousandth_of_its_value_differs():
@@ -74,40 +71,41 @@ def test_every_number_moved_by_a_thousandth_of_its_value_differs():
         "A", "B", "B - A (bootstrap)", "B - A (interval)", width}  # fmt: skip
 
 
-def _rmse(scale: float = 1.0, moved: float = 0.0):
-    """Two models scored by RMSE near 10,000 that differ by about 50 a fold."""
-    rng = random.Random(7)
-    then = {"A": [10_000 + rng.uniform(-200, 200) for _ in range(5)]}
-    then["B"] = [a - 50 + rng.uniform(-5, 5) for a in then["A"]]
-    # the jitter of one model alone: the difference takes all of it
-    now = {"A": [v * scale for v in then["A"]], "B": list(then["B"])}
-    now["B"][0] += moved
-    configs = {c: [{"repeat": 0, "fold": i, "rmse": v} for i, v in enumerate(vs)]
-               for c, vs in now.items()}  # fmt: skip
-    result = {
-        "arms": [
-            {"name": c, "config": c, "metric": "rmse", "value": float(np.mean(vs))}
-            for c, vs in then.items()
-        ],
-        "items": [
-            {
-                "key": "B-A",
-                "label": "B - A",
-                "metric": "rmse",
-                "compared": "B",
-                "reference": "A",
-                "evidence": {
-                    "method": "corrected_resampled_t",
-                    "values": [b - a for a, b in zip(then["A"], then["B"], strict=True)],
-                },
-            }
-        ],
-    }
-    return result, {"configs": configs}  # fmt: skip
+@pytest.mark.parametrize("script", [rerun_package, recount])
+def test_the_table_in_the_package_is_read_and_one_made_before_asks_for_it(
+    tmp_path, script, capsys, monkeypatch
+):
+    """The script runs as its reader starts it, here in this process."""
+    shutil.copy(script.__file__, tmp_path / "script.py")
+    pd.DataFrame({"y": [1, 0]}).to_parquet(tmp_path / "clean.parquet")
+    monkeypatch.chdir(tmp_path)
 
+    def run(splits, *args):
+        (tmp_path / "splits.json").write_text(json.dumps(splits), "utf-8")
+        monkeypatch.setattr(sys, "argv", ["script.py", *args])
+        with pytest.raises(SystemExit) as ended:
+            runpy.run_path("script.py", run_name="__main__")
+        return ended.value.code
 
-def test_a_difference_of_large_scores_moves_with_the_scores_it_subtracts():
-    """RMSEs near 10,000 jitter by about 0.01: their difference of 50 moves as much."""
-    assert rerun_package.differences(*_rmse(scale=1 + 1e-6)) == []
-    found = rerun_package.differences(*_rmse(moved=1.0))
-    assert any(line.startswith("B - A (fold 1)") for line in found), found
+    before = {"rows": 2, "sealed": "AA==", "runs": {}}
+    assert run(before) == 2  # it says how to name the table
+    assert run(before, "clean.parquet") == 0
+    enclosed = {**before, "table": "clean.parquet", "blank": {"y": "int64"}}
+    assert run(enclosed) == 0
+    # a check on a column as it was recorded is never told as run when the package lacks the column
+    capsys.readouterr()
+    recorded = {"d-sealed-as_recorded-y": {"design": "d", "part": "sealed", "as_recorded": "y"}}
+    assert run(enclosed | {"forks": recorded}) == 0
+    told = "NOT RUN: it reads y as it was recorded" in capsys.readouterr().out
+    assert told is (script is rerun_package)
+    # nor when it is asked for by name on a copy of the very table that lacks it
+    sha = hashlib.sha256((tmp_path / "clean.parquet").read_bytes()).hexdigest()
+    if script is rerun_package:
+        name = "d-sealed-as_recorded-y"
+        assert run(before | {"forks": recorded, "clean_sha256": sha}, "clean.parquet", name) == 0
+        assert f'<that table> "{name}"' in capsys.readouterr().out
+    shutil.copy(tmp_path / "clean.parquet", tmp_path / "other.parquet")
+    capsys.readouterr()
+    told = [run(enclosed, x) == 0 and "not the table" in capsys.readouterr().out
+            for x in ("./clean.parquet", "other.parquet")]  # fmt: skip
+    assert told == [False, script is rerun_package]

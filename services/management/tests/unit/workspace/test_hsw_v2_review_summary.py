@@ -73,12 +73,12 @@ def test_review_answers_and_stale_legacy_handoff_are_traceable():
     )
     before = list(record.lines)
     result = review_summary(record, None)
-    assert result["critique"]["state"] == "stale"
+    assert result["critique"]["state"] == phases.critique_state(record) == "done"
     assert result["critique"]["id"] == critique.id
     assert result["critique"]["objections"][0]["evidence"] == ["missing-1"]
     assert result["critique"]["objections"][0]["resolution"]["id"] == answer.id
     assert result["critique"]["objections"][1]["resolution"] is None
-    assert result["critique"]["blockers"] == phases.open_blockers(record, include_stale=True)
+    assert result["critique"]["blockers"] == phases.open_blockers(record)
     assert result["handoff"]["latest"]["id"] == old.id
     assert not result["handoff"]["latest"]["document_available"]
     assert not result["handoff"]["current"]

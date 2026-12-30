@@ -16,13 +16,13 @@ from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.datasets.models import (
     CLASSIFICATIONS,
+    NEEDS_GRANT,
     DatasetClassification,
     DatasetVersion,
     DataUseGrant,
 )
 
 DEFAULT_LEVEL = "internal"
-NEEDS_GRANT = ("confidential", "restricted")
 
 
 def rank(level: str) -> int:

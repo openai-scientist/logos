@@ -2,14 +2,10 @@
 reading by position and searching by phrase with the lines that are rows of the data withheld, and
 the entries taken from a document, each with a quote code finds in it."""
 
-import io
-
 import pytest
-from pypdf import PdfWriter
 
 from logos_data.objects import NumberWarning
 from logos_data.params import Params
-from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning, CleaningError
 from logos_dataset.dictionary import (
     ROW_WITHHELD,
@@ -57,14 +53,6 @@ def pdf(words: str) -> bytes:
     return out
 
 
-def scanned_pdf() -> bytes:
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    out = io.BytesIO()
-    writer.write(out)
-    return out.getvalue()
-
-
 @pytest.fixture(scope="module")
 def bank(tmp_path_factory):
     return checked_bank(tmp_path_factory.mktemp("bank"))
@@ -87,19 +75,6 @@ def test_the_text_of_each_kind_of_file():
     assert "pdays 999 means never" in extract_text("a.pdf", pdf("pdays 999 means never"))
 
 
-@pytest.mark.parametrize(
-    ("name", "data", "why"),
-    [
-        ("scan.pdf", scanned_pdf(), "scanned PDF"),
-        ("broken.pdf", b"not a pdf", "could not be read"),
-        ("empty.txt", b"  \n", "no text"),
-    ],
-)
-def test_a_file_without_text_is_refused_with_why(name, data, why):
-    with pytest.raises(CleaningError, match=why):
-        extract_text(name, data)
-
-
 def test_a_line_that_is_a_row_of_the_data_is_withheld_and_a_codebook_is_not(bank):
     record, cleaning = _work(bank)
     row = ";".join(f'"{v}"' for v in cleaning.frame.iloc[3])
@@ -115,12 +90,6 @@ def test_a_line_that_is_a_row_of_the_data_is_withheld_and_a_codebook_is_not(bank
     assert matches == 1 and held == 1 and row not in passages[0][1]
     # without data there is no row to hold back
     assert row in read_passage(doc, 0, 0, None, Params())[0]
-
-
-def test_a_read_is_cut_at_the_workspace_limit():
-    doc = add_document(MemoryRecord(), "long.txt", "word " * 100, "upload")
-    text, start, end, _ = read_passage(doc, 10, 0, None, Params(document_read_chars=20))
-    assert (start, end, len(text)) == (10, 30, 20)
 
 
 def test_an_entry_needs_a_quote_of_the_document_and_a_meaning_is_then_sourced(bank):

@@ -21,12 +21,13 @@ from .runtime import (
     ToolSpec,
     answer_of,
     caller_of,
+    cancelled_with_turn,
     needs_approval,
     option_labels,
     response_of,
     tool,
 )
-from .sandbox import Sandbox, ShellRun, call_key, shell, shell_guardrail
+from .sandbox import Sandbox, ShellRun, renew, shell, shell_guardrail
 from .skills import (
     LIST_SKILLS,
     PROJECT_LABEL,
@@ -70,8 +71,8 @@ __all__ = [
     "answer_of",
     "build_model",
     "ensure_api",
-    "call_key",
     "caller_of",
+    "cancelled_with_turn",
     "index_text",
     "parse_skill",
     "skill_sha256",
@@ -89,6 +90,7 @@ __all__ = [
     "PROVIDER_UNAVAILABLE",
     "RESPONSES",
     "shell",
+    "renew",
     "shell_guardrail",
     "tool",
 ]

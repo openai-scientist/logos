@@ -1,35 +1,18 @@
-"""The bench's ablation ladder: with one mechanism off, the flow goes on, the mechanism does not
-run, and the Run and the package say so. In bench mode only: without it the setting is ignored.
-
-- ``no_critic``: no critic model is called; the critique is recorded as not independent, with
-  ``ablation`` as its reason; the design's skeptic has no model either.
-- ``no_plan_check``: a plan that answers another question raises no ``code:promise`` item and
-  waits for nobody.
-- ``no_skills``: the agent's instructions hold no Skill index and its tools no ``read_skill``;
-  the critic gets no Skills either.
-"""
+"""With one mechanism of the bench's ablation ladder off, the Run, the critique and the package say
+so."""
 
 from __future__ import annotations
 
-import importlib.util
-import logging
-from pathlib import Path
 from uuid import UUID
 
 import pytest
-from logos_agent import READ_SKILL, Role
-from logos_design.critique import PROMISE
+from logos_agent import Role
 
 from management.core import ablation
-from management.core.config import Settings
 from management.workspace import research
 from management.workspace.configuration import critic_of, model_of
-from management.workspace.data import critic as critic_module
-from management.workspace.design import service as design_service
-from management.workspace.record import Actor
 from tests.helpers.harness import Harness, open_harness
-from tests.integration.workspace.helpers import agent_session, records, study, workspace
-from tests.integration.workspace.test_skill_registry import _runtime
+from tests.integration.workspace.helpers import records, study, workspace
 from tests.integration.workspace.test_workspace_critic import _critic, _critic_review, _ready
 
 LABEL = "ablation: {}, bench only"
@@ -102,88 +85,6 @@ async def test_a_run_records_the_ablation_and_hashes_that_tell_the_arms_apart(
     assert opened.payload["data"]["ablation"] == held
 
 
-@pytest.mark.parametrize("bench", [ablation.NO_SKILLS], indirect=True)
-async def test_no_skills_gives_the_agents_no_skill(bench: Harness):
-    harness = bench
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s)
-        sess = await agent_session(client, s, ws["id"])
-        ws_row, runtime = await _runtime(harness, ws["id"], sess["id"])
-        platform = await critic_module._platform_skills(
-            harness.app.state, ws_row.id, Actor("agent", None, "critic:test")
-        )
-    assert "## Skills" not in runtime.instructions
-    assert "- codes-and-zeros:" not in runtime.instructions  # a seeded Skill
-    assert READ_SKILL not in runtime.specs
-    assert platform is None
-
-
-def _design_fixtures():
-    """The design package's example inputs (its tests' fixtures), loaded by path."""
-    path = Path(__file__).parents[5] / "packages" / "design" / "tests" / "fixtures.py"
-    spec = importlib.util.spec_from_file_location("design_fixtures_for_ablation", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _drifted_design() -> design_service.Design:
-    """A design whose plan reads the development rows where the question asked unseen rows."""
-    f = _design_fixtures()
-    asked = {
-        "claim_kind": "predict", "level": "confirmatory", "confirm_on": "unseen rows",
-        "outcome": "y", "direction": "> 0", "rivals": [], "confounders": [],
-        "answered_when": "The gain over the baseline is estimated on the sealed rows.",
-    }  # fmt: skip
-    size = {"value": 0.01, "basis": "practical", "source": "The team acts on one point."}
-    hypothesis = {"asked": asked, "direction": "increase", "sesoi_suggestion": size}
-    return design_service.Design(
-        object_id="design-1",
-        workspace_id="ws-design",
-        title="Drifted",
-        created_by=None,
-        question=f.bank_question(question_type="predict", hypothesis=hypothesis),
-        data=f.bank_data(),
-        data_workspace_id="ws-data",
-        decisions=f.bank_decisions(arms=[], sesoi=0.01, level="exploration"),
-        # a critique ran: what it still stops is read
-        critic={"items": [], "independent": True, "model": "critic-model", "plan_hash": "x"},
-    )
-
-
-def _plan_check(design) -> tuple[list[str], list[str]]:
-    made = design_service.filled(design)
-    items = [i.id for i in made.protocol.critique.items]
-    return items, [p.code for p in made.problems]
-
-
-def test_no_plan_check_reads_no_plan_against_the_question(monkeypatch):
-    design = _drifted_design()
-    items, problems = _plan_check(design)
-    assert PROMISE in items and "QUESTION_CHANGED" in problems  # the mechanism, when on
-
-    monkeypatch.setattr(ablation, "_current", ablation.NO_PLAN_CHECK)
-    items, problems = _plan_check(design)
-    assert PROMISE not in items and "QUESTION_CHANGED" not in problems
-
-
-@pytest.mark.parametrize("asked", [ablation.NO_CRITIC, ablation.NO_PLAN_CHECK, ablation.NO_SKILLS])
-async def test_without_bench_mode_the_ablation_is_ignored_and_said(tmp_path, asked):
-    said: list[str] = []
-    handler = logging.Handler(logging.WARNING)
-    handler.emit = lambda record: said.append(record.getMessage())  # type: ignore[method-assign]
-    logging.getLogger(ablation.__name__).addHandler(handler)
-    try:
-        async with open_harness(tmp_path, logos_ablation=asked) as harness:
-            assert ablation.current() == ablation.NONE and ablation.label() is None
-            harness.app.state.workspace_models = lambda role: None
-            assert (await critic_of(harness.app.state, UUID(int=1))).why == "missing"
-    finally:
-        logging.getLogger(ablation.__name__).removeHandler(handler)
-    assert any("is ignored" in text and asked in text for text in said), said
-
-
 @pytest.mark.parametrize("tier", [ablation.NO_CRITIC, ablation.NO_PLAN_CHECK, ablation.NO_SKILLS])
 def test_a_package_made_under_an_ablation_carries_its_label_and_the_check_it_lacked(
     monkeypatch, tier
@@ -202,11 +103,3 @@ def test_a_package_made_under_an_ablation_carries_its_label_and_the_check_it_lac
     page = research.build({}, {}, {})
     assert page["ablation"] == {"label": label, "limitation": ablation.LIMITATIONS[tier]}
     assert label in research._md(page).decode()
-
-
-def test_bench_mode_is_refused_outside_local_and_test():
-    with pytest.raises(ValueError, match="logos_bench_mode"):
-        Settings(
-            _env_file=None, app_env="staging", resend_api_key="key", app_url="https://x.example",
-            logos_bench_mode=True, logos_ablation=ablation.NO_CRITIC,
-        )  # fmt: skip

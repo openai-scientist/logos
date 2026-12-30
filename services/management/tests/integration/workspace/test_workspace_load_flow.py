@@ -6,9 +6,8 @@ import pytest
 
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import study, workspace
-from tests.integration.workspace.test_workspace_eda import table
-from tests.integration.workspace.test_workspace_eda_gate import _job
+from tests.integration.workspace.helpers import read_names, study, workspace
+from tests.integration.workspace.test_workspace_eda_gate import _job, table
 from tests.integration.workspace.test_workspace_formulator import (  # noqa: F401
     _explorer,
     _frame,
@@ -26,6 +25,7 @@ async def _loaded(harness: Harness, client, outcome=None):
         client, s.session, s.project["id"], content=table(), filename="bank.csv"
     )
     version_id = uploaded.json()["data"]["latest_version"]["id"]
+    await read_names(client, s, uploaded.json()["data"]["id"])
     await _job(
         harness,
         client,

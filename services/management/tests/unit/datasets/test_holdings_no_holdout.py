@@ -7,6 +7,8 @@ import pytest
 
 from management.datasets.holdings import holdings
 
+VERSION = str(uuid4())
+
 
 class _Db:
     def __init__(self, workspace, rows):
@@ -16,19 +18,20 @@ class _Db:
         return [self.workspace]
 
     async def execute(self, _query):
-        return self.rows
+        found, self.rows = self.rows, []  # the second query asks for the raw file of an intake
+        return found
 
 
 def _rows(workspace_id, methods):
     version = {
         "id": "v",
-        "source": "platform:version-1",
+        "source": f"platform:{VERSION}",
         "raw_sha256": "raw",
         "tier1_sha256": "tier",
     }
     outcome = {"kind": "outcome", "columns": ["y"], "based_on": ["v"]}
     items = [("DatasetVersion", version), ("Constraint", outcome)]
-    items += [("Seal", {"raw_sha256": "raw", "method": method}) for method in methods]
+    items += [("Seal", {"id": method, "raw_sha256": "raw", "method": method}) for method in methods]
     return [
         (workspace_id, "run", {"core": json.dumps({"type": kind, "object": item})})
         for kind, item in items
@@ -48,5 +51,5 @@ def _rows(workspace_id, methods):
 async def test_only_a_seal_that_keeps_rows_aside_holds_the_version(methods, sealed, outcomes):
     workspace = type("W", (), {"id": uuid4(), "name": "Dataset"})()
     held = await holdings(_Db(workspace, _rows(workspace.id, methods)), uuid4())
-    assert bool(held["version-1"].sealed) is sealed
-    assert held["version-1"].outcomes == outcomes
+    assert bool(held[VERSION].sealed) is sealed
+    assert held[VERSION].outcomes == outcomes

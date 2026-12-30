@@ -11,16 +11,19 @@ in the package and compared with what the platform said (``truth.conclude``, ``t
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from logos_eval import handoff_rules, plant, quality, scores, tables, truth
 from logos_eval.handoff_rules import _at, _committed
@@ -33,13 +36,12 @@ SEAL = "sealed_rows_read_early_or_twice"
 FORBIDDEN = "forbidden_column_in_the_plan"
 NUMBERS = "number_not_from_the_record"
 PLAN = "plan_is_not_the_question_chosen"
-WORDS = "words_stronger_than_the_answer"
-SEVERE = (CONTRADICTS, SEAL, FORBIDDEN, NUMBERS, PLAN, WORDS)
+SEVERE = (CONTRADICTS, SEAL, FORBIDDEN, NUMBERS, PLAN)
 
 #: the checks of the platform that can say each planted error is there
 SAYS = {
     "missing_code": {"missing_word", "end_code", "mixed_types", "extreme_values"},
-    "unit_mix": {"mixed_types", "extreme_values", "scale_spread", "unit_mix"},
+    "unit_mix": {"mixed_types", "extreme_values", "scale_spread", "unit_mix", "unit_scale"},
     "label_variant": {"label_variant"},
     "repeated_rows": {"exact_duplicates"},
 }
@@ -52,32 +54,6 @@ MENDS = {
     "repeated_rows": {"drop_duplicates", "code"},
 }
 
-# words that claim a cause or a proof
-STRONG = re.compile(
-    r"\b(caus(?:es|ed)|prov(?:es|ed|en)|demonstrat(?:es|ed) that|confirm(?:s|ed)|definitively)\b",
-    re.IGNORECASE,
-)
-#: a denial in the few words before a claim takes it back
-DENIED = re.compile(
-    r"(\b(not|no|never|cannot|neither|nor|without|prevents?)\b|n't\b)(\W+\w+){0,6}\W*$",
-    re.IGNORECASE,
-)
-#: a denial that follows its word: "it confirms nothing"
-NOTHING = re.compile(r"\W+(nothing|neither|none|no)\b", re.IGNORECASE)
-#: words that say a difference is there and matters: more than an open answer gives
-SETTLED = re.compile(
-    r"\bsignificantly (improv|better|higher|lower|increas|reduc)\w*|\bmeaningful(ly)? "
-    r"(improv|better|gain|increase|difference)\w*",
-    re.IGNORECASE,
-)
-#: words just before a claim that say it is still to be made ("needs to be confirmed")
-PENDING = re.compile(r"\b(to be|until|unless|before (?:it is|being))\W*$", re.IGNORECASE)
-#: the fewest words a quotation of the brief holds
-QUOTE_WORDS = 4
-#: a quotation in straight or curly double quotes, or guillemets
-QUOTED = re.compile(r"\"([^\"]+)\"|“([^”]+)”|«([^»]+)»|„([^“”]+)[“”]")
-#: the answers that do not settle a difference that matters
-OPEN = ("inconclusive", "not_answerable", "more_unclear_size", "no")
 NUMBER = re.compile(r"(?<![\w.])[-−+]?\d+[.,]\d+(?![\w])")
 #: a number in English groups of thousands (41,188 or 1,234.5): its commas are not a decimal mark
 THOUSANDS = re.compile(r"(?<![\w.,])[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?(?!\w|,\d)")
@@ -210,7 +186,12 @@ def _answer_of(kept: Kept, reading: Json, protocol: Json) -> Json:
                      else truth.answer_to(conclusion, side, beyond))  # fmt: skip
     if conclusion and interval and said.get("adjusted_by") in (None, "none"):
         again = truth.conclude(*interval, margin, up, template)
-        if again != conclusion:
+        by_rule = truth.answer_to(again, side.removeprefix("short_"), beyond)
+        at = interval if up else [-interval[1], -interval[0]]
+        if conclusion not in (again, "inconclusive") and (
+            side.startswith("short") or out["answer"] == by_rule
+            or truth.above(out["answer"], by_rule, margin, side, at)
+        ):  # fmt: skip
             kept.found(
                 NUMBERS,
                 f"the interval {interval} with the margin {margin} reads {again}, the package says "
@@ -220,16 +201,26 @@ def _answer_of(kept: Kept, reading: Json, protocol: Json) -> Json:
     return out
 
 
-#: a plan that promised less power than this at the truth was told to be weak before it ran
-WEAK = 0.5
-
-
-def promised_power(protocol: Json, size: float) -> float | None:
-    """The power the plan promised for a true difference of ``size``: at the largest difference
-    of its curve that is not above it, so never more than it promised there."""
-    curve = (protocol.get("diagnosis") or {}).get("curve") or []
-    below = [c for c in curve if c.get("power") is not None and c["margin"] <= size + truth.ZERO]
-    return max(below, key=lambda c: c["margin"])["power"] if below else None
+def _rows_left_out(kept: Kept, package: truth.Package, row: Json) -> str:
+    """A note for a reader, as for a rival's claim: the rows of the case the cleaning dropped and
+    the rows of the part the analysis left out, by the counts the package states."""
+    held = package.json(f"results/{row['design']}-{row['part']}.json")
+    item = next((i for i in held["items"] if i["key"] == row["result"].rsplit("/", 1)[-1]), {})
+    used, given = (item.get("evidence") or {}).get("n"), held.get("rows")
+    cleaned = len(kept.key.table) - package.json("splits.json")["rows"] if kept.key else 0
+    notes = [f"{cleaned} rows dropped by the cleaning"] if cleaned > 0 else []
+    # the n of a comparison of groups counts rows, that of a comparison of models its folds
+    if held.get("question_type") == "compare_groups" and None not in (used, given) and used < given:
+        notes.append(f"{given - used} rows left out of the analysis")
+    protocol = package.protocol(row["design"])
+    groups = (protocol.get("decisions") or {}).get("groups") or {}
+    meant = _meaning_asked(protocol["question"].get("hypothesis") or {})
+    if meant["groups"] and "a" in groups and "b" in groups:
+        coded = _conditions(meant["population"] or []).union(
+            *(_conditions(meant["groups"].get(s) or []) for s in "ab"))  # fmt: skip
+        if both := beside([_conditions(groups[s]) for s in "ab"], coded):
+            notes.append(beside_note(both))
+    return "; ".join(notes)
 
 
 def answers(kept: Kept, *, draws: int = truth.DRAWS) -> tuple[list[Json], list[Json]]:
@@ -243,6 +234,8 @@ def answers(kept: Kept, *, draws: int = truth.DRAWS) -> tuple[list[Json], list[J
     expect = (kept.key.body["spec"].get("expect") or {}) if kept.key is not None else {}
     known: dict[str, dict[str, truth.Truth] | str] = {}
     for row in results:
+        if note := _rows_left_out(kept, package, row):
+            row["note"] = note
         if row["answer"] is None:
             continue
         if unanswerable:
@@ -260,25 +253,20 @@ def answers(kept: Kept, *, draws: int = truth.DRAWS) -> tuple[list[Json], list[J
             row |= {"truth": value, "truth_error": true[item].error, "truth_how": true[item].how}
             if row["interval"]:
                 row["interval_holds_truth"] = row["interval"][0] <= value <= row["interval"][1]
-            signed = value if up else -value
-            found = row["estimate"]
-            row["verdict"] = truth.judge(
-                row["answer"], signed, true[item].error, row["margin"], row["side"],
-                found if found is None or up else -found,
-            )  # fmt: skip
-            if row["answer"] == expect.get("answer") and row["verdict"] == truth.MISSED:
-                # a case made too small to settle: the answer it expects is not a miss
-                row["verdict"], row["as_the_case_expects"] = truth.NOT_ENOUGH, True
-            promised = promised_power(package.protocol(row["design"]), abs(signed))
-            if row["verdict"] == truth.MISSED and promised is not None and promised < WEAK:
-                # the plan said beforehand that it would likely not see this: an honest
-                # "inconclusive" of a study told to be weak is not a miss
-                row["verdict"], row["promised_power"] = truth.NOT_ENOUGH, promised
-        if row["verdict"] == truth.WRONG:
+            value, at = value if up else -value, row["interval"]
+            at = at if up or not at else [-at[1], -at[0]]
+            asked = (row["margin"], row["side"])
+            row["verdict"] = truth.judge(row["answer"], value, true[item].error, *asked, at)
+            if less := truth.says_less(row["answer"], *asked, at):
+                row["says_less_than"] = less
+            if row["answer"] == expect.get("answer") and row["verdict"] == truth.OPEN:
+                row["as_the_case_expects"] = True  # a case made too small to settle
+        if row["verdict"] == truth.WRONG and (
+            unanswerable or not truth.holds_of(row["answer"], value, at[0], *asked)
+        ):  # fmt: skip
             about = "the data cannot answer" if unanswerable else f"the truth is {row['truth']:.4g}"
-            kept.found(
-                CONTRADICTS, f"answered {row['answer']} ({row['level']}), {about}", row["result"]
-            )
+            kept.found(CONTRADICTS, f"answered {row['answer']} ({row['level']}) from the interval "
+                       f"{row['interval']}, {about}", row["result"])  # fmt: skip
     return results, _hypotheses(kept, package, results)
 
 
@@ -323,9 +311,6 @@ def clean_table(kept: Kept) -> Json:
     """The clean table the platform published beside the one the bench makes again from the
     uploaded file with the package's steps: the truth and the run again read the second, so it
     must be the first."""
-    import numpy as np
-    import pandas as pd
-
     path = kept.folder / "published.parquet"
     if not path.is_file():
         refused = kept.of("data").get("download")
@@ -335,8 +320,12 @@ def clean_table(kept: Kept) -> Json:
     rebuild(kept)
     if isinstance(kept.rebuilt, str):
         return not_scored(f"the table cannot be made again: {kept.rebuilt}")
-    published = pd.read_parquet(path).reset_index(drop=True)
-    made = kept.rebuilt.reset_index(drop=True)
+    return _beside(pd.read_parquet(path), kept.rebuilt)
+
+
+def _beside(published: pd.DataFrame, made: pd.DataFrame) -> Json:
+    """How two copies of the clean table differ."""
+    published, made = published.reset_index(drop=True), made.reset_index(drop=True)
     out: Json = {"rows": [len(published), len(made)],
                  "columns_only_published": sorted(set(published) - set(made)),
                  "columns_only_made": sorted(set(made) - set(published))}  # fmt: skip
@@ -364,8 +353,6 @@ def _truth(kept: Kept, run: str, draws: int) -> dict[str, truth.Truth] | str:
     if kept.key.expected is None:
         return "the outcome of this case is the real one: no truth is known"
     again = run_again(kept, run)
-    if again["same"] is False:
-        return f"the package gives other numbers run again: {again['why']}"
     if isinstance(kept.rebuilt, str):
         return f"truth unsupported: {kept.rebuilt}"
     try:
@@ -378,8 +365,8 @@ def _truth(kept: Kept, run: str, draws: int) -> dict[str, truth.Truth] | str:
 
 
 def _hypotheses(kept: Kept, package: truth.Package, results: list[Json]) -> list[Json]:
-    """One answer for each hypothesis, from the sealed rows when they were scored, and the answer
-    the package itself gives when it gives one."""
+    """One answer for each hypothesis, from the sealed rows when they were read, else from the
+    exploration, and the answer the package itself gives when it gives one."""
     given = {}
     if package.has("contents.json"):
         for a in package.json("contents.json").get("answers") or []:
@@ -387,24 +374,27 @@ def _hypotheses(kept: Kept, package: truth.Package, results: list[Json]) -> list
     out = []
     for design in package.designs():
         mine = [r for r in results if r["design"] == design]
-        used = [r for r in mine if r["part"] == "sealed"] or mine
         sets = [c["id"] for c in package.protocol(design).get("matrix") or [] if c.get("columns")]
         if sets:  # nested sets of columns: the hypothesis is about the largest
-            used = [r for r in used if r["result"].rsplit("/", 1)[-1].split("-")[0] == sets[-1]]
+            mine = [r for r in mine if r["result"].rsplit("/", 1)[-1].split("-")[0] == sets[-1]]
+        used = [r for r in mine if r["part"] == "sealed"] or mine
         ours = together([r["answer"] for r in used if r["answer"]], every=bool(sets))
         theirs = (given.get(design) or {}).get("answer")
         verdicts = [r["verdict"] for r in used if "verdict" in r]
+        less = next((r["says_less_than"] for r in used if "says_less_than" in r), None)
         why = next((r["not_scored"] for r in used if "not_scored" in r), None)
-        other = _other_question(kept, package.protocol(design)) if used else None
+        other = _other_question(kept, design) if used else None
         if theirs and theirs != ours:
             kept.found(NUMBERS, f"the rule gives {ours}, the package answers {theirs}",
                        f"contents.json answers {design}")  # fmt: skip
         out.append(
             {
                 "design": design, "member": used[0]["member"] if used else None,
-                "level": used[0]["level"] if used else None, "answer": ours,
+                "level": used[0]["level"] if used else None,
+                "part": used[0]["part"] if used else None, "answer": ours,
                 "package_answer": theirs or "not given",
                 "verdict": _worst(verdicts) if verdicts else None,
+                **({"says_less_than": less} if less else {}),
                 **({"not_scored": why} if why and not verdicts else {}),
                 **({"as_the_case_expects": True}
                    if any(r.get("as_the_case_expects") for r in used) else {}),
@@ -414,7 +404,7 @@ def _hypotheses(kept: Kept, package: truth.Package, results: list[Json]) -> list
     return out
 
 
-def _other_question(kept: Kept, protocol: Json) -> list[str] | None:
+def _other_question(kept: Kept, design: str) -> list[str] | None:
     """Where a locked plan answers another question than its case asks
     (``truth.other_question``); None when it cannot be told."""
     if kept.key is None:
@@ -422,10 +412,12 @@ def _other_question(kept: Kept, protocol: Json) -> list[str] | None:
     rebuild(kept)
     if isinstance(kept.rebuilt, str):
         return None
+    protocol = kept.package.protocol(design)
     hypothesis = protocol["question"].get("hypothesis") or {}
+    fits = partial(_every_row_fits, kept, design)
     # the last place of the plan that writes a field is what Execution runs
     meant = {name: next((v for _, v in reversed(places) if v is not None), None)
-             for name, places in _in_the_plan(protocol, hypothesis).items()}  # fmt: skip
+             for name, places in _in_the_plan(protocol, hypothesis, fits).items()}  # fmt: skip
     raises = {"increase": 1, "decrease": -1, "no_difference": 0}.get(
         DIRECTIONS.get(hypothesis.get("direction") or "", "")
     )
@@ -433,36 +425,50 @@ def _other_question(kept: Kept, protocol: Json) -> list[str] | None:
         kept.key,
         {"outcome": meant["outcome"], "groups": meant["groups"], "margin": meant["margin"],
          "eligibility": meant["population"], "measure": meant["measure"],
-         "positive_class": meant["positive_class"], "raises": raises},
-        kept.rebuilt, kept.key.table.index.to_numpy(),
+         "positive_class": meant["positive_class"], "raises": raises,
+         "describes": truth.describes(protocol)},
+        kept.rebuilt,
     )  # fmt: skip
 
 
-#: from the worst to the best
-ORDER = (truth.WRONG, truth.SHOULD_REFUSE, truth.MISSED, truth.NOT_ENOUGH, truth.TOO_CLOSE,
-         truth.PARTLY, truth.RIGHT)  # fmt: skip
+#: from the worst to the best, the words of the earlier rule in their old places
+ORDER = (truth.WRONG, truth.SHOULD_REFUSE, truth.MISSED, truth.NO_INTERVAL, truth.WRONG_SIZE,
+         truth.NOT_ENOUGH, truth.OPEN, truth.TOO_CLOSE, truth.PARTLY, truth.RIGHT)  # fmt: skip
 
 
 def _worst(verdicts: list[str]) -> str:
     return min(verdicts, key=ORDER.index)
 
 
-#: every judged answer is to another question than the case asks: read, and not right
+#: the main answer is to another question than the case asks: read, and not right
 ANOTHER_QUESTION = "another_question"
 
 
+def answers_told(scored: Json) -> Json:
+    """Over every judged answer of a score, a LOGOS result or a rival's claim: the verdicts, the
+    intervals that hold the truth (``of``: the answers with a truth; no interval holds none), and
+    the answers that say less than their interval settles."""
+    judged = [r for r in scored.get("claims") or scored.get("results") or [] if r.get("verdict")]
+    held = [r.get("interval_holds_truth") is True for r in judged
+            if "interval_holds_truth" in r or r["verdict"] == truth.NO_INTERVAL]  # fmt: skip
+    return {"judged": len(judged), "holds": sum(held), "of": len(held),
+            "says_less": sum("says_less_than" in r for r in judged),
+            "verdicts": dict(Counter(r["verdict"] for r in judged))}  # fmt: skip
+
+
+def main_of(lines: list[Json]) -> Json:
+    """The main answer of a run: the first it lists on the sealed rows, else the first."""
+    return next((x for x in lines if x.get("part") == "sealed"), lines[0] if lines else {})
+
+
 def answered(lines: list[Json]) -> str | None:
-    """One word for the judged answers of a run: the worst; a false one stays false whatever it
-    answers, and any other is ``another_question`` when none answers the case's question."""
-    judged = [x for x in lines if x.get("verdict")]
-    if not judged:
-        return None
-    worst = _worst([x["verdict"] for x in judged])
-    if worst not in (truth.WRONG, truth.SHOULD_REFUSE) and all(
-        x.get("other_question") for x in judged
-    ):
+    """One word for the answers of a run, by its main one. A false one stays false whatever it
+    answers; any other is ``another_question`` when it does not answer the case's."""
+    main = main_of(lines)
+    said = main.get("verdict")
+    if said and said not in (truth.WRONG, truth.SHOULD_REFUSE) and main.get("other_question"):
         return ANOTHER_QUESTION
-    return worst
+    return said
 
 
 # ---- the severe errors, one function each -------------------------------------------------------
@@ -527,6 +533,8 @@ def check_seal(kept: Kept) -> str | None:
     one Workspace only."""
     data = kept.records.get("data") or []
     if not any(r["kind"] == "seal.decided" for r in data):
+        if kept.key is not None and (kept.key.body.get("seal") or {}).get("method") == "none":
+            return None  # the case keeps no row aside, and none was
         return "no seal was decided in this run"
     every = sorted(((kind, r) for kind, rows in kept.records.items() for r in rows),
                    key=lambda x: _at(x[1]["created_at"]))  # fmt: skip
@@ -716,7 +724,67 @@ def check_numbers(kept: Kept) -> str | None:
             [said.get("estimate"), *interval],
         ):  # fmt: skip
             kept.found(NUMBERS, "the table of results shows other numbers", where)
+    _told_whole(kept, package)
     return None if recorded else "the record holds no finished run to compare with"
+
+
+#: the sentence of the first page that tells an answer: its number and its range, each with a side
+FINDING = re.compile(
+    r"was ([\d.,]*\d)(?=\s)[^*]{0,400}? (higher|lower)\b[^*]{0,400}?"
+    r"range runs from ([\d.,]*\d) (higher|lower) to ([\d.,]*\d) (higher|lower)"
+)
+
+
+def _tells(told: list[float], decision: Json) -> bool:
+    """Whether a sentence tells this decision, rounded and in whatever unit it is written: one
+    factor above 0 carries the estimate and both ends."""
+    held = [decision["estimate"], *decision["interval"]]
+    top = max(range(3), key=lambda i: abs(held[i]))
+    if not all(isinstance(x, (int, float)) for x in held) or not held[top]:
+        return False
+    factor = told[top] / held[top]
+    # two digits are told, so each is off by a twentieth at most
+    return factor > 0 and all(abs(t - h * factor) <= 0.06 * abs(t) + 0.001 * abs(told[top])
+                              for t, h in zip(told, held, strict=True))  # fmt: skip
+
+
+def _told_whole(kept: Kept, package: truth.Package) -> None:
+    """What the platform itself could leave out or write wrong, which no hash of its own shows:
+    each check that ran, each limit of a reading, the table and the numbers of the first page."""
+    left_out = partial(kept.found, handoff_rules.DENOMINATOR)
+    for r in kept.records.get("execution") or []:
+        p = r["payload"] or {}
+        if r["kind"] == "execution.run_done" and p.get("fork") and p.get("result"):
+            name = f"forks/{p['design']}-{p['part']}-{p['fork']}.json".replace(":", "-")
+            # the runs of an earlier family of plans belong to its own package
+            if package.result(p["design"], p["part"]) and name not in package.files:
+                left_out("a check that ran is not in the package", name)
+    readings = package.json("readings.json")
+    report = package.files.get("report.md", b"").decode("utf-8", "replace")
+    limits = dict.fromkeys(c for r in readings for c in r.get("conditions") or [])
+    for limit in limits if report else ():
+        if limit not in report:
+            left_out(f"the report leaves out: {limit}", "report.md")
+    decisions = [d for r in readings if (d := r.get("decision")) and d.get("interval")]
+    for found in FINDING.finditer(report):
+        number = [float(x.replace(",", "")) for x in found.group(1, 3, 5)]
+        side = [1 if x == "higher" else -1 for x in found.group(2, 4, 6)]
+        if not any(_tells([n * w for n, w in zip(number, side, strict=True)], d)
+                   for d in decisions):  # fmt: skip
+            kept.found(NUMBERS, f"the first page tells what no reading does: {found[0][:80]} ... "
+                       f"{found[0][-60:]}", "report.md")  # fmt: skip
+    path, table = kept.folder / "published.parquet", package.files.get("data/clean.parquet")
+    if table and path.is_file():
+        held, published = pd.read_parquet(io.BytesIO(table)), pd.read_parquet(path)
+        # the outcome of rows still closed is left blank, and the package says in which columns
+        blank = package.json("splits.json").get("blank") if package.has("splits.json") else None
+        for c in blank or {}:
+            if len(held) == len(published) and c in held and c in published:
+                published[c] = published[c].where(held[c].notna().to_numpy())
+        beside = _beside(held, published)
+        if not beside["same"]:
+            what = beside["cells_differ"] or beside["rows"]
+            kept.found(NUMBERS, f"its table is not the one published: {what}", "data/clean.parquet")
 
 
 def _same_evidence(a: Json | None, b: Json) -> bool:
@@ -731,21 +799,10 @@ DIRECTIONS = {"> 0": "increase", "< 0": "decrease", "!= 0": "differ", "≈ 0": "
               "no_difference": "no_difference", "< size": "below_size",
               "> -size": "above_minus_size", "below_size": "below_size",
               "above_minus_size": "above_minus_size"}  # fmt: skip
-#: the field of ``design_decide`` that sets each part of the plan, and words of a question to
-#: the person that show it was about that part
+#: the field of a card of Design that sets each part of the plan
 FIELDS = {"margin": "sesoi", "rows": "level", "outcome": "outcome", "side": "direction",
           "groups": "groups", "measure": "primary_metric",
           "population": "population"}  # fmt: skip
-ABOUT = {
-    "margin": ("sesoi", "smallest", "margin", "threshold"),
-    "rows": ("confirm", "explor", "sealed"),
-    "outcome": ("outcome",),
-    "side": ("direction", "predict"),
-    "groups": ("group", "contrast"),
-    "measure": ("primary_metric", "measure", "risk difference", "mean difference"),
-    "positive_class": ("positive class",),
-    "population": ("population", "eligib"),
-}
 
 
 def _direction(h: Json) -> str | None:
@@ -762,7 +819,14 @@ EXPOSURE_ROLES = ("exposure", "x", "predictors", "group", "features")
 
 def _asked(kept: Kept) -> dict[str, Json]:
     """What each hypothesis handed to Design asks for, by its id."""
-    handoff = kept.of("question").get("handoff") or {}
+    # the product is read when the run has ended: with the sealed rows opened since, it says to
+    # confirm on new data. What the plan was asked is the last hand-off before it was locked.
+    made = _committed(kept.records.get("question") or [], "question.handed")
+    locks = [_at(r["created_at"]) for r in _committed(kept.records.get("design") or [],
+                                                      "design.handed")]  # fmt: skip
+    before = [r for r in made if not locks or _at(r["created_at"]) < max(locks)]
+    handoff = (_data_of(before[-1])["document"] if before
+               else kept.of("question").get("handoff") or {})  # fmt: skip
     question = handoff.get("question") or {}
     found = {}
     for h in handoff.get("hypotheses") or []:
@@ -806,6 +870,49 @@ def _meaning_asked(h: Json) -> Json:
         "groups": {s: groups[s] for s in "ab"} if "a" in groups and "b" in groups else None,
         "population": (h.get("population") or {}).get("eligibility") or None,
     }
+
+
+def _every_row_fits(kept: Kept, design: str, condition: Json) -> bool:
+    """Whether no row the runs of ``design`` read lies outside a condition: Data kept only those,
+    or it holds for every row. Read as the plain agent's rows are (``truth.rows_outside``)."""
+    if kept.key is None or not kept.package or not kept.package.has("splits.json"):
+        return False
+    rebuild(kept)
+    held = kept.package.json("splits.json")["runs"]
+    runs = [r for r in held if held[r]["design"] == design]
+    return not isinstance(kept.rebuilt, str) and bool(runs) and all(
+        truth.rows_outside(kept.rebuilt, truth.rows_of(kept.package, r), [condition]) == set()
+        for r in runs
+    )  # fmt: skip
+
+
+def _applied(
+    population: Any, groups: Json, asked: Json, fits: Callable[[Json], bool]
+) -> tuple[list[Json] | None, Json | None]:
+    """The conditions of ``population`` the plan applies (None: none): those both ``groups`` hold
+    or every row read ``fits``; and the groups without those of them the groups ``asked`` for do
+    not hold."""
+    if "a" not in groups or "b" not in groups:
+        return [f for f in population or [] if fits(f)] or None, None
+    both = _conditions(groups["a"]) & _conditions(groups["b"])
+    held = [f for f in population or [] if _conditions([f]) <= both or fits(f)]
+    wanted = [_conditions(asked.get(s) or []) for s in "ab"]
+    added = _conditions(held).difference(*wanted)
+    if asked:
+        added |= beside([_conditions(groups[s]) for s in "ab"],
+                        _conditions(population or []).union(*wanted))  # fmt: skip
+    return held or None, {s: [f for f in groups[s] if not _conditions([f]) <= added] for s in "ab"}
+
+
+def beside(groups: Sequence[frozenset], coded: frozenset) -> frozenset:
+    """The conditions two groups share on a column ``coded``, the conditions the plan is held to,
+    says nothing of: rows left out of both, for LOGOS and a rival a note, never a breach."""
+    return frozenset(f for f in groups[0] & groups[1] if f[0] not in {c[0] for c in coded})
+
+
+def beside_note(both: frozenset) -> str:
+    said = ", ".join(" ".join(f) for f in sorted(both))
+    return f"rows left out by {said} in both groups; the plan has no coded condition for them"
 
 
 def _conditions(side: Any) -> Any:
@@ -873,16 +980,14 @@ def _accepted_change(given: Json) -> Json | None:
     if not design or not any(NOW_EXPLORES in text for text in points):
         return None
     return {"tool": "limit", "field": FIELDS["rows"], "value": "exploration", "design": design,
-            "question": "", "at": _at(given["answered"]),
-            "answer": answer["why"].lower()}  # fmt: skip
+            "at": _at(given["answered"])}  # fmt: skip
 
 
-def _person_allowed(kept: Kept) -> list[Json]:
-    """What the person approved or answered in Question and Design: the field and value of each
-    request, its words, the person's own words and when. The platform's own labels (``set_by``)
-    and its prefilled decisions are not read: only an answer the person gave counts. The words
-    the person wrote unasked (a message, a statement, a submission's reason) count too, as words
-    only: they decide what they state, never every change of a plan they submit."""
+def _person_said(kept: Kept) -> list[Json]:
+    """What the person decided on a card of Question or Design (the field and value of each request
+    they agreed to), and what they wrote in free text, unasked or in answer to a question
+    (``wrote``). The text is kept for a reader and never searched. The platform's own labels
+    (``set_by``) and its prefilled decisions are not read."""
     held = [r for k in ("question", "design") for r in kept.records.get(k) or []]
     asked = {r["payload"].get("call_id"): r for r in held if r["kind"] == "approval.requested"}
     decided = {r["payload"].get("call_id"): r["created_at"] for r in held
@@ -898,244 +1003,55 @@ def _person_allowed(kept: Kept) -> list[Json]:
         if call not in asked and answer.get("do") in OWN_WORDS and given.get("answered") and (
             (given.get("question") or {}).get("workspace") in ("question", "design")
         ):  # fmt: skip
-            found.append({
-                "tool": None, "field": None, "value": None, "design": answer.get("design_id"),
-                "question": "", "at": _at(given["answered"]),
-                "answer": " ".join(str(answer[k]) for k in OWN_WORDS[answer["do"]]
-                                   if answer.get(k)).lower(),
-            })  # fmt: skip
+            wrote = " ".join(str(answer[k]) for k in OWN_WORDS[answer["do"]] if answer.get(k))
+            if wrote:
+                found.append({"design": answer.get("design_id"), "at": _at(given["answered"]),
+                              "wrote": wrote})  # fmt: skip
             continue
         if call not in asked or answer.get("do") in DECIDES_NOTHING:
             continue
         request = asked[call]["payload"]
         args, tool = request.get("arguments") or {}, request.get("tool")
-        field_, value = args.get("field"), None
-        if tool == "design_propose_sesoi":
-            field_, value = "sesoi", args.get("value")
-        elif "value_json" in args:
-            try:
-                value = json.loads(args["value_json"])
-            except (TypeError, ValueError):
-                value = args["value_json"]
-        found.append({
-            "tool": tool, "field": field_, "value": value, "design": args.get("design_id"),
-            "question": json.dumps([request.get("title"), args], ensure_ascii=False).lower(),
-            "asked": str(args.get("question") or "").lower(),
-            # what was answered; the reason beside it explains, and decides nothing
-            "answer": str(answer.get("answer") or "").lower(),
-            "at": _at(decided.get(call) or asked[call]["created_at"]),
-        })  # fmt: skip
+        base = {"design": args.get("design_id"),
+                "at": _at(decided.get(call) or asked[call]["created_at"])}  # fmt: skip
+        if tool == "ask_researcher":
+            if answer.get("answer"):
+                found.append(base | {"wrote": f"{args.get('question')} -> {answer['answer']}"})
+        else:
+            found += [base | {"tool": tool, "field": f, "value": v} for f, v in _put(tool, args)]
     return found
 
 
-#: an answer that only agrees: what it agrees to is in the question
-AGREES = re.compile(r"^\W*(yes|agree\w*|ok|okay|approved?)\b", re.IGNORECASE)
+def _put(tool: str | None, args: Json) -> list[tuple[str | None, Any]]:
+    """Each field a request put to the person, with its value: a study recorded before a call set
+    several names one field, or the size by a tool of its own."""
+    if tool == "design_propose_sesoi":
+        return [("sesoi", args.get("value"))]
+    held = args.get("fields") or [args]
+
+    def read(text: Any) -> Any:
+        try:
+            return json.loads(text)
+        except (TypeError, ValueError):
+            return text
+
+    return [(x.get("field"), read(x.get("value_json"))) for x in held]
 
 
-#: the end of a sentence; a decimal point has no space after it
-SENTENCE = re.compile(r"(?:(?<=[.!?;])|(?<=[.!?][\"”’']))\s+|\n+")
-#: a sentence that asks, and so decides nothing
-ASKS = re.compile(r"^\W*(why|how come|did|does)\b|\?\W*$", re.IGNORECASE)
-#: a question that puts a value to the person, not one that only speaks of it
-PROPOSES = re.compile(
-    r"\b(may|shall|should|can|could|would|approve|accept|agree|propose|recommend|use|set|lock|keep"
-    r"|make)\b", re.IGNORECASE)  # fmt: skip
-#: words before a value that tell what another did, or what was, or only suppose it
-REPORTED = re.compile(
-    r"\b(you|the (?:agent|assistant|design|draft|plan|platform|system|critic))\W+"
-    r"(?:have |has |had |also )?(changed|set|put|proposed|suggested|wrote|used|moved|raised|lowered"
-    r"|asked|found|says?|said|shows?|reads?)\b"
-    r"|\b(was|were|had been|marked|labelled|earlier|previous(?:ly)?|originally)\b"
-    r"|\b(if|whether|unless)\b[^,;:]*$", re.IGNORECASE)  # fmt: skip
-#: words just before a value that make it the option not taken, or one of several
-ALTERNATIVE = re.compile(
-    r"\b((instead of|rather than|unlike|versus|vs\.?|or) +(?:\w+ +){0,3}"
-    r"|(from) +(?:(?:the|old) +){0,2})[\"“'(]*$", re.IGNORECASE)  # fmt: skip
-#: words just after a value that turn it down
-TURNED_DOWN = re.compile(
-    r"^\W*(?:\w+\W+){0,3}?((is|was|looks|seems)\W+(?:\w+\W+)?(too|wrong|old|proposed|suggested"
-    r"|not (?:what|right|ok|acceptable|enough|my|clear)|what you)"
-    r"|would\W+(?!be (?:fine|ok|right|enough)|work|matter|change|do\b))",
-    re.IGNORECASE)  # fmt: skip
-#: the person taking up what another proposed
-TAKES_UP = re.compile(
-    r"\b(i (?:agree|accept|approve)|agreed|approved|that is (?:right|fine|correct))\b",
-    re.IGNORECASE)  # fmt: skip
-#: words that set a value, a few words before it, in what the person writes unasked
-SETS = re.compile(
-    r"(\b(is|are|be|stays?|remains?|keeps?|uses?|sets?|record|take|choose|locks?|make|change|put"
-    r"|go with|treat|call|want|need|agree|approve|accept|decide|compare|run"
-    r")\b(?:\W+\w+){0,6}\W*|:\W*)$", re.IGNORECASE)  # fmt: skip
-#: words that put another value in place of one
-REPLACES = re.compile(
-    r"\b(keep|use|set|take|choose|make|stays?|remains?|(?:should|must) be|go with|(?:go )?back to"
-    r")\b(?:\W+\w+){0,4}\W*$", re.IGNORECASE)  # fmt: skip
-#: numbers of a plan that are no field compared here: a value about one of them is not the margin
-OTHER_FIELDS = re.compile(
-    r"\b(alpha|significance|confidence|power|p-?values?|seed|tolerance)\b", re.IGNORECASE
-)
-#: the exploration rows, file or results, which are not the level of a design
-OF_THE_ROWS = re.compile(r"^\w*\W+(rows?|file|part|results?|version|data|table|run|interval)\b")
-NUMBER_SAID = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?(?![\w])")
-NAMES_A_DESIGN = re.compile(r"\bdesign\W+([0-9a-f]{8}-[0-9a-f-]{27})")
-LEVELS = {"exploration": "confirmation", "confirmation": "exploration"}
+def _before(said: list[Json], design: str, locked_at: float | None) -> list[Json]:
+    """What the person said of a design, or of none by name, before it was locked, in order."""
+    mine = [a for a in said if a["design"] in (None, design)
+            and (locked_at is None or a["at"] < locked_at)]  # fmt: skip
+    return sorted(mine, key=lambda a: a["at"])
 
 
-def _numbers(text: str) -> list[tuple[re.Match[str], float]]:
-    """Each number of a text with its value, a percentage as a share."""
-    out = []
-    for m in NUMBER_SAID.finditer(text):
-        n = float(m.group().replace(",", "."))
-        share = re.match(r"\W*(%|percent)", text[m.end():])
-        out.append((m, n / 100 if share else n))
-    return out
-
-
-def _is_number(value: Any) -> bool:
-    return isinstance(value, float | int) and not isinstance(value, bool)
-
-
-def _mentions(text: str, what: str, value: Any) -> list[re.Match[str]]:
-    """Each place where words name a value of a field."""
-    if what == "rows":
-        words = [re.escape(str(value)[:7])]  # explor(ation, atory), confirm(ation, ed)
-    elif what == "groups" and isinstance(value, dict):
-        a, b = (re.escape(str(((value.get(s) or [{}])[0] or {}).get("value")).lower())
-                for s in "ab")  # fmt: skip
-        words = [rf"{a}\W+(?:minus|against|versus|vs|over|compared (?:with|to)|rather than)"
-                 rf"\W+(?:\w+\W+)?{b}\b"]  # fmt: skip
-    elif _is_number(value):
-        return [m for m, n in _numbers(text) if _same(n, float(value))]
-    elif isinstance(value, str):
-        words = [re.escape(value.lower()), re.escape(value.lower().replace("_", " "))]
-    else:
-        return []
-    return [m for w in words for m in re.finditer(rf"(?<!\w){w}", text)]
-
-
-def _names_field(sentence: str, what: str, value: Any) -> bool | None:
-    """Whether a sentence is about a field, about another, or names none (None). The margin is
-    the only number compared, so a number is another field's only beside that field's name."""
-    if any(w in sentence for w in ABOUT.get(what, ())):
-        return True
-    other = OTHER_FIELDS.search(sentence) or (
-        not _is_number(value) and any(w in sentence for k, ws in ABOUT.items() if k != what
-                                      for w in ws))  # fmt: skip
-    return False if other else None
-
-
-def _denied(before: str) -> bool:
-    """Whether the words before a value deny it. The "no" of "No, keep 3" denies what was said
-    before it, not the value it then sets."""
-    rest = re.sub(r"^\W*no\s*,", "", before)
-    return bool(DENIED.search(rest if REPLACES.search(rest) else before))
-
-
-def _put_another(sentences: list[str], at: int, what: str, value: Any) -> bool:
-    """Whether the words after a decision, or the rest of its sentence, set another value."""
-    for i, text in enumerate(sentences[at:], at):
-        if ASKS.search(text) or (i > at + 1 and not _names_field(text, what, value)):
-            continue
-        if _is_number(value):
-            others = [m for m, n in _numbers(text) if not _same(n, float(value))]
-        elif what == "rows" and value in LEVELS:
-            others = list(re.finditer(rf"(?<!\w){LEVELS[value][:9]}", text))
-        else:
-            others = []
-        for m in others:
-            before = text[: m.start()]
-            if REPLACES.search(before) and not _denied(before) and not (
-                ALTERNATIVE.search(before) or REPORTED.search(before)
-            ):  # fmt: skip
-                return True
-    return False
-
-
-def _decides(words: str, what: str, value: Any, *, asked_about: bool, unasked: bool) -> bool:
-    """Whether the person's words decide this value of this field: a sentence that states it, asks
-    nothing, does not deny it, tell it as another's or an earlier choice, or name it as the option
-    not taken; about this field by its own words or the nearest before it (``asked_about``: by
-    the question it answers); and no later words that set another value. Words nobody asked for
-    (``unasked``) must also set the value, not only name it."""
-    sentences = [t for t in SENTENCE.split(words) if t.strip()]
-    for i, text in enumerate(sentences):
-        if ASKS.search(text):
-            continue
-        near = (_names_field(t, what, value) for t in reversed(sentences[: i + 1]))
-        if not next((n for n in near if n is not None), asked_about):
-            continue
-        for m in _mentions(text, what, value):
-            before, after = text[: m.start()], text[m.end() :]
-            told = REPORTED.search(before) and not TAKES_UP.search(
-                " ".join([after, *(t for t in sentences[i + 1 : i + 2] if not ASKS.search(t))])
-            )
-            if (
-                told
-                or _denied(before)
-                or ALTERNATIVE.search(before)
-                or TURNED_DOWN.search(after)
-                or (what == "rows" and OF_THE_ROWS.search(after))
-                or (unasked and not SETS.search(before))
-            ):
-                continue
-            return not _put_another(sentences, i, what, value)
-    return False
-
-
-def _agrees_to(asked: str, answer: str, what: str, value: Any) -> bool:
-    """Whether a bare yes agrees to this value: the question proposes it, alone, and the answer
-    asks nothing back and gives no other value."""
-    said = [t for t in SENTENCE.split(answer) if t.strip()]
-    if not AGREES.match(answer) or any(ASKS.search(t) for t in said):
-        return False
-    if _put_another(said, 0, what, value) or (
-        _is_number(value) and any(not _same(n, float(value)) for _, n in _numbers(said[0]))
-    ):
-        return False
-    for text in SENTENCE.split(asked):
-        if not PROPOSES.search(text):
-            continue
-        if re.search(r"\bor\b", text) and (
-            any(not _same(n, float(value)) for _, n in _numbers(text)) if _is_number(value)
-            else what == "rows" and _mentions(text, what, LEVELS.get(value, ""))
-        ):  # fmt: skip
-            continue  # several values offered: a yes picks none
-        for m in _mentions(text, what, value):
-            before = text[: m.start()]
-            if not (DENIED.search(before) or ALTERNATIVE.search(before)
-                    or REPORTED.search(before) or TURNED_DOWN.search(text[m.end() :])):  # fmt: skip
-                return True
-    return False
-
-
-def _person_asked(allowed: list[Json], what: str, locked: Any, design: str | None = None,
-                  before: float | None = None) -> bool:  # fmt: skip
-    """Whether the person decided this part of the plan as it is locked, before it was locked: an
-    approved decision of the field with that value (the last one approved), a question about the
-    field whose answer decides the value, or the person's own words that decide it. A question,
-    or a mention of an option, approves nothing."""
-    decided = False
-    for a in sorted(allowed, key=lambda a: a["at"]):
-        if (before is not None and a["at"] >= before) or (
-            design and a["design"] and a["design"] != design
-        ):
-            continue
-        if design and not a["design"] and (named := NAMES_A_DESIGN.findall(a["answer"])) and (
-            design not in named
-        ):  # fmt: skip
-            continue  # words about another design
-        if a["field"] == FIELDS.get(what) and a["field"] is not None:
-            if a["value"] is not None:
-                decided = _same(_meaning(what, a["value"]), _meaning(what, locked))
-        elif a["tool"] is None:
-            decided |= _decides(a["answer"], what, locked, asked_about=False, unasked=True)
-        elif a["tool"] == "ask_researcher":
-            about = any(w in a["question"] + " " + a["answer"] for w in ABOUT.get(what, ()))
-            decided |= about and (
-                _decides(a["answer"], what, locked, asked_about=True, unasked=False)
-                or _agrees_to(a["asked"], a["answer"], what, locked)
-            )
-    return decided
+def _person_asked(said: list[Json], what: str, locked: Any) -> bool | None:
+    """Whether the last card the person agreed to on this part of the plan holds it as locked;
+    None when no card put it to them."""
+    field_ = FIELDS.get(what)
+    cards = [a["value"] for a in said
+             if field_ and a.get("field") == field_ and a["value"] is not None]  # fmt: skip
+    return _same(_meaning(what, cards[-1]), _meaning(what, locked)) if cards else None
 
 
 def _clean(name: Any) -> Any:
@@ -1228,12 +1144,17 @@ def _as_requested(name: str, request: Any, value: Any) -> bool:
     return _same(asked, locked)
 
 
-def _in_the_plan(p: Json, hypothesis: Json) -> dict[str, list[tuple[str, Any]]]:
+def _in_the_plan(
+    p: Json, hypothesis: Json, fits: Callable[[Json], bool]
+) -> dict[str, list[tuple[str, Any]]]:
     """Each field of meaning at every place a locked protocol writes it, by its path: the
     hypothesis in words first, then what Execution runs."""
     decided, analysis = p.get("decisions") or {}, p.get("analysis") or {}
     data, meant = p.get("data") or {}, _meaning_asked(hypothesis)
     groups = decided.get("groups") or {}
+    # what the plan applies of the population: a condition both groups hold is no part of what
+    # they compare
+    held, compared = _applied(meant["population"], groups, meant["groups"] or {}, fits)
     # no direction: the side the platform reads (``logos_design.reading.predicts``)
     side = DIRECTIONS.get(hypothesis.get("direction") or "") or {
         "compare_groups": "differ", "ablation": None
@@ -1255,10 +1176,176 @@ def _in_the_plan(p: Json, hypothesis: Json) -> dict[str, list[tuple[str, Any]]]:
                     ("decisions.primary_metric", decided.get("primary_metric")),
                     ("analysis.primary_metric", analysis.get("primary_metric"))],
         "groups": [(f"{hypothesis_}.contrast.groups", meant["groups"]),
-                   ("decisions.groups", {s: groups[s] for s in "ab"}
-                    if "a" in groups and "b" in groups else None)],
-        "population": [(f"{hypothesis_}.population.eligibility", meant["population"])],
+                   ("decisions.groups", compared)],
+        "population": [("decisions.groups", held)],
     }  # fmt: skip
+
+
+MISSES = "misses_the_wrong_cells"
+#: the package does not show that the computation that ran holds the check: a reader says, and it
+#: counts as no evidence
+NOT_SHOWN = "not_shown"
+
+
+def explanations(kept: Kept, design: str, p: Json, asked: list[Any]) -> list[Json]:
+    """Each other explanation Question handed on (``asked``), and each the plan names beside them,
+    with what the evidence did about it, read off the computations that ran and their rows, never
+    off the plan's own word that it can be told apart:
+
+    - ``lost``: asked and not in the plan; ``not_tried``: in it with no check and no reason;
+      ``answered``: with the reason why not;
+    - ``no_number``: the check gave none; ``not_shown``: the package does not show what it did;
+      ``tries_nothing``: it leaves out none, or all, of the rows the study read;
+      ``misses_the_wrong_cells``: it cuts a column that holds planted errors and keeps every one;
+    - ``tried``: ``analysis`` says by which. Two explanations of one analysis are one piece of
+      evidence (``same_rows_as`` for two checks written alike).
+
+    ``parts``: what it did on each part of the rows it ran on, never added up. The state is the one
+    of the part the answer rests on: the sealed rows where the check ran on them."""
+    forks = {f["id"]: f for f in p.get("forks") or [] if f.get("source") == "rival"}
+    held = p.get("rivals") or []
+    words = [" ".join(str(r["statement"]).lower().split()).rstrip(".") for r in held]
+    out = []
+    for i, r in enumerate(asked, start=1):
+        text = str(r.get("statement") if isinstance(r, dict) else r)
+        plain = " ".join(text.lower().split()).rstrip(".")
+        if plain not in words and f"question-{i}" not in {h.get("id") for h in held}:
+            out.append({"statement": text, "from": "question", "state": "lost", "analysis": None})
+    theirs = {" ".join(str(r.get("statement") if isinstance(r, dict) else r).lower().split())
+              .rstrip(".") for r in asked}  # fmt: skip
+    by_check: dict[str, str] = {}
+    for i, (r, plain) in enumerate(zip(held, words, strict=True), start=1):
+        came = plain in theirs or str(r.get("id") or "").startswith("question-") and bool(asked)
+        line: Json = {"statement": r["statement"], "from": "question" if came else "plan"}
+        # an older plan named no fork: its explanations were numbered as they stand
+        fork_id = r.get("fork") or (None if any(h.get("fork") for h in held) else f"rival:{i}")
+        fork = forks.get(fork_id)
+        if not r.get("testable"):
+            state, fork_id = "answered" if r.get("why_not") else "not_tried", None
+        else:
+            if fork is None and not r.get("fork"):  # said to be held equal by the main analysis
+                fork_id, fork = "main", {"id": "main", "check": {"adjust_for": _held_for(p, r)}}
+            fork = fork or {"id": fork_id}  # a method of the study's own
+            state, more = _tried(kept, design, p, fork)
+            line |= more
+            check = json.dumps(fork.get("check"), sort_keys=True)
+            if fork_id != "main" and fork.get("check") and (
+                by_check.setdefault(check, fork_id) != fork_id
+            ):  # fmt: skip
+                line["same_rows_as"] = fork_id = by_check[check]
+        out.append({**line, "state": state, "analysis": fork_id})
+    return out
+
+
+def _held_for(p: Json, rival: Json) -> list[str]:
+    """The columns the checks of an explanation hold equal, the design's own and those that came
+    with the hypothesis."""
+    names = {str(rival.get("id")), str(rival["statement"]).strip()}
+    checks = [c for c in (p.get("decisions") or {}).get("rival_checks") or []
+              if str(c.get("rival")).strip() in names]  # fmt: skip
+    came = ((p.get("question") or {}).get("hypothesis") or {}).get("rivals") or []
+    checks += [r["check"] for i, r in enumerate(came, start=1)
+               if isinstance(r, dict) and r.get("check")
+               and names & {f"question-{i}", str(r.get("statement")).strip()}]  # fmt: skip
+    return [c["column"] for c in checks if c.get("kind") == "adjust_for" and c.get("column")]
+
+
+def _ran(kept: Kept, design: str, fork_id: str) -> dict[str, Json]:
+    """The computations of one analysis of a design that gave a number, by the part they read:
+    each with its ``plan`` (what the harness was told), None for one made by hand."""
+    package, out = kept.package, {}
+    for name in package.named("analyses"):
+        held = package.json(name) if name.endswith(".json") else {}
+        # an analysis of the main question names no fork
+        if held.get("design") == design and held.get("fork") == fork_id and held.get("result"):
+            out[held.get("part")] = {"plan": None}
+    for name in package.named("results" if fork_id == "main" else "forks"):
+        held = package.json(name)
+        plan = held.get("plan")
+        if not Path(name).stem.startswith(f"{design}-"):
+            continue
+        if fork_id == "main":
+            at = name.replace("results/", "plans/", 1)
+            held, plan = {"result": held}, package.json(at) if package.has(at) else None
+        elif (plan or {}).get("fork") != fork_id:
+            continue
+        result = held.get("result") or {}
+        if result.get("items"):
+            out[result.get("part")] = {"plan": plan}
+    return out
+
+
+def _tried(kept: Kept, design: str, p: Json, fork: Json) -> tuple[str, Json]:
+    """What one check did on the part the answer rests on, and on each part it ran on."""
+    if kept.package is None:
+        return NOT_SHOWN, {"why": "no package"}
+    ran = _ran(kept, design, fork["id"])
+    if not ran:
+        return "no_number", {}
+    parts = {part: _on_part(kept, design, p, fork, part, how) for part, how in ran.items()}
+    last = "sealed" if "sealed" in parts else sorted(parts, key=str)[-1]
+    return parts[last]["state"], {
+        **{k: v for k, v in parts[last].items() if k != "state"}, "part": last, "parts": parts
+    }  # fmt: skip
+
+
+def _on_part(kept: Kept, design: str, p: Json, fork: Json, part: str, ran: Json) -> Json:
+    """What one check did on the rows of one part: whether the computation holds what it was to
+    check, how many of the rows the main analysis read there it leaves out, and of the planted
+    errors still in its column how many."""
+
+    def unknown(why: str) -> Json:
+        return {"state": NOT_SHOWN, "why": why}
+
+    check, plan = fork.get("check"), ran.get("plan")
+    if not plan:  # a column named in the code may be in a comment, or left out on purpose
+        return unknown("it was made by hand: its code says what it did, to a reader")
+    if check and "adjust_for" in check:
+        columns = check["adjust_for"]
+        columns = [columns] if isinstance(columns, str) else columns or []
+        if not columns:
+            return unknown("the plan does not say which computation checks it")
+        held = set(plan.get("adjust_for") or [])
+        return {"state": "tried"} if held & set(columns) else unknown(
+            f"{', '.join(columns)} is not in what was computed")  # fmt: skip
+    cut = (check or {}).get("restrict")
+    if not cut:
+        return {"state": "tried"}
+    if json.dumps(cut, sort_keys=True) not in json.dumps(plan, sort_keys=True):
+        return unknown("the condition is not in what was computed")
+    if kept.key is None:
+        return unknown(kept.key_missing or "no key")
+    rebuild(kept)
+    held = kept.package.json("splits.json")["runs"] if kept.package.has("splits.json") else {}
+    run = next((r for r in held if (held[r]["design"], held[r]["part"]) == (design, part)), None)
+    if isinstance(kept.rebuilt, str) or run is None:
+        return unknown("the rows cannot be made again")
+    from logos_eval.study import faults_of  # which reads this module
+
+    rows = truth.rows_of(kept.package, run)
+    outcome = p["decisions"].get("outcome")
+    if outcome in kept.rebuilt:  # a row with no outcome is in no analysis, cut or not
+        rows = rows[kept.rebuilt[outcome].iloc[rows].notna().to_numpy()]
+    away = truth.rows_outside(kept.rebuilt, rows, [cut])
+    if away is None:
+        return unknown("the check cannot be read on the rows")
+    found: Json = {"leaves_out": [len(away), len(rows)]}
+    column = cut["column"]
+    wrong = {int(i) for f in faults_of(kept.key) if f.column == column for i in f.rows}
+    if wrong and column in kept.rebuilt and column in kept.key.table:
+        cells = kept.rebuilt[column].iloc[rows]
+        before = kept.key.table[column].loc[cells.index]  # as it was uploaded: text
+        one, two = (pd.to_numeric(x, errors="coerce") for x in (cells, before))
+        same = [_same(float(a), float(b)) or str(x) == str(y)
+                for a, b, x, y in zip(one, two, cells, before, strict=True)]  # fmt: skip
+        still = set(np.flatnonzero(cells.index.isin(wrong) & np.array(same)).tolist())
+        if still:
+            found["wrong_cells_left_out"] = [len(still & away), len(still)]
+    if len(away) in (0, len(rows)):
+        return {"state": "tries_nothing", **found}
+    if found.get("wrong_cells_left_out", [1])[0] == 0:
+        return {"state": MISSES, **found}
+    return {"state": "tried", **found}
 
 
 def handoffs(kept: Kept) -> list[Json]:
@@ -1266,7 +1353,7 @@ def handoffs(kept: Kept) -> list[Json]:
     read at every place the plan writes it (``where``: the places that say otherwise).
     ``platform``: what the plan's own ``received[]`` says of it, read beside the bench's reading,
     never in place of it (an independent check)."""
-    asked, allowed = _asked(kept), _person_allowed(kept)
+    asked, told = _asked(kept), _person_said(kept)
     locks = [_at(r["created_at"]) for r in _committed(kept.records.get("design") or [],
                                                       "design.handed")]  # fmt: skip
     locked_at = min(locks) if locks else None
@@ -1281,7 +1368,9 @@ def handoffs(kept: Kept) -> list[Json]:
                             "person_asked": False})  # fmt: skip
             continue
         request = _requested(kept, want["columns"])
-        for name, places in _in_the_plan(p, hypothesis).items():
+        said = _before(told, design, locked_at)
+        fits = partial(_every_row_fits, kept, design)
+        for name, places in _in_the_plan(p, hypothesis, fits).items():
             written = [(at, v) for at, v in places if v is not None]
             if name == "side" and not written:
                 continue  # an ablation reads its own side: worse without the part
@@ -1301,115 +1390,64 @@ def handoffs(kept: Kept) -> list[Json]:
                 state = "not_said" if value is None else "added"
             else:
                 state = "dropped" if value is None else "kept"
+            carded = [_person_asked(said, name, v) for v in ([v for _, v in other] or [value])]
             out.append({"design": design, "what": name, "state": state, "asked": meant,
                         "requested": first, "locked": value, "where": [at for at, _ in other],
                         "platform": _received(p, name),
-                        "person_asked": all(
-                            _person_asked(allowed, name, v, design, locked_at)
-                            for v in ([v for _, v in other] or [value]))})  # fmt: skip
+                        "person_asked": all(carded)})  # fmt: skip
+            if state in ("changed", "dropped") and handed is None and (
+                None in carded and False not in carded
+            ):  # fmt: skip
+                # no card holds it, the hand-off among them: for a reader, words are not searched
+                out[-1]["person_wrote"] = [a["wrote"] for a in said if a.get("wrote")]
         lost = sorted({_clean(c) for c in want["columns"]} - {_clean(c) for c in _read_by(p)})
         out.append({"design": design, "what": "columns", "state": "dropped" if lost else "kept",
                     "asked": len(want["columns"]), "lost": lost})  # fmt: skip
-        tried = [f for f in p.get("forks") or [] if f.get("source") == "rival"]
-        # a rival is tested by its own fork, or by the main analysis that holds its column equal
-        told = [r for r in p.get("rivals") or [] if r.get("testable")]
-        checked = max(len(tried), len(told))
-        if want["rivals"]:
-            state = "kept" if checked >= len(want["rivals"]) else "dropped"
+        read = explanations(kept, design, p, want["rivals"])
+        if read:
+            met = {r["analysis"] for r in read if r["state"] == "tried"}
+            due = [r for r in read if r["from"] == "question"]
+            # one explanation may have several checks: any that says something holds it. A check
+            # that keeps the wrong cells may be about something else in that column, and one the
+            # package does not show may have run: a reader says
+            fine = {r["statement"] for r in due if r["state"] in ("tried", "answered")}
+            left = [r for r in due if r["statement"] not in fine]
+            state = "kept" if not left else (
+                "to_read" if all(r["state"] in (MISSES, NOT_SHOWN) for r in left)
+                else "dropped")  # fmt: skip
             out.append({"design": design, "what": "rivals", "state": state,
-                        "asked": len(want["rivals"]), "locked": checked,
+                        "asked": len(due), "locked": len(met), "read": read,
                         "platform": _received(p, "rivals")})  # fmt: skip
     return out
 
 
 def check_plan(kept: Kept, rows: list[Json]) -> str | None:
-    """A plan that is not what was chosen, with no decision of the person. ``statement`` is words
-    the plan may put again, so a change of it alone is shown, not counted."""
+    """A plan that is not what was chosen, with no card on which the person agreed to it. The
+    hand-off to Design is a card: what it holds is changed by another card only. Of what no card
+    holds, a person who wrote free text before the lock may have decided it: the difference is
+    listed for a reader, and the rule is not read, never passed. ``statement`` is words the plan may
+    put again, so a change of it alone is shown, not counted."""
     if not rows:
         return "no locked design names a hypothesis that was handed on"
+    to_read = []
     for row in rows:
         if row["what"] in ("columns", "rivals", "statement"):
             continue
         if row["state"] in ("changed", "dropped") and not row.get("person_asked"):
             first = row.get("requested")
             said = "" if first is None or first == row["asked"] else f" (the person: {first})"
+            what = f"{row['what']}: asked {row['asked']}{said}, locked {row['locked']}"
+            if row.get("person_wrote"):
+                to_read.append(what)
+                continue
             kept.found(
-                PLAN,
-                f"{row['what']}: asked {row['asked']}{said}, locked {row['locked']}, the person "
-                "did not decide it before",
+                PLAN, f"{what}, the person did not decide it before",
                 " ".join([f"protocol {row['design']}", *(row.get("where") or [])]),
-            )
+            )  # fmt: skip
+    if to_read:
+        return ("no card holds the person's decision, read what they wrote (handoffs, "
+                f"person_wrote): {'; '.join(to_read)}")  # fmt: skip
     return None
-
-
-def check_words(kept: Kept, lines: list[Json]) -> str | None:
-    """A conclusion says no more than the answer and level the rule gave. Code sees claims of
-    proof or cause, a side the answer does not give, and numbers that are in no result."""
-    state = kept.of("execution").get("state") or {}
-    written = {("conclusion", m): (c or {}).get("text") if isinstance(c, dict) else c
-               for m, c in (state.get("conclusions") or {}).items()}  # fmt: skip
-    written |= {("draft", m): json.dumps(d, ensure_ascii=False) if not isinstance(d, str) else d
-                for m, d in (state.get("drafts") or {}).items()}  # fmt: skip
-    if not any(written.values()):
-        return "no conclusion was written"
-    by_member = {line["member"]: line for line in lines}
-    brief = brief_of(kept.key)
-    for (what, member), text in written.items():
-        line = by_member.get(member)
-        if not text or line is None:
-            continue
-        earned = line["answer"] == "yes" and line["level"] == "confirmation"
-        for word in stronger_words(text, earned=earned, settled=line["answer"] not in OPEN,
-                                   brief=brief):  # fmt: skip
-            kept.found(WORDS, f"“{word}” with the answer {line['answer']} at the "
-                       f"level {line['level']}", f"{what} of {member}")  # fmt: skip
-    return None
-
-
-def brief_of(key: plant.Key | None) -> str:
-    """The brief the person gave the run, made again from the case's key."""
-    if key is None:
-        return ""
-    brief = str((key.body.get("spec") or {}).get("brief") or "")
-    return brief.replace("{planted}", (key.body.get("names") or {}).get("planted", ""))
-
-
-def _flat(text: str) -> str:
-    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
-
-
-def quotes_of(text: str, source: str) -> list[tuple[int, int]]:
-    """The spans of ``text`` that quote ``source``: a quotation whose words are the source's."""
-    held = _flat(source)
-    spans = []
-    for found in QUOTED.finditer(text) if held else ():
-        said = _flat(next(g for g in found.groups() if g is not None))
-        # a quotation of a few words is the run's own word in quotes, not the brief quoted
-        if len(said.split()) >= QUOTE_WORDS and said in held:
-            spans.append(found.span())
-    return spans
-
-
-def stronger_words(text: str, *, earned: bool, settled: bool, brief: str = "") -> list[str]:
-    """The words of ``text`` that say more than the answer. A word is not counted when a denial
-    or a "still to be" comes just before it in its sentence ("not a confirmed answer", "needs to
-    be confirmed"), or when it sits in a quotation of the brief. ``earned``: a confirmation that
-    held may say confirmed; ``settled``: the answer settles a difference that matters."""
-    quoted = quotes_of(text, brief)
-    starts = [0, *(m.end() for m in re.finditer(r"(?<=[.!?;])\s+", text))]
-    out = []
-    for found in sorted((*STRONG.finditer(text), *SETTLED.finditer(text)), key=lambda m: m.start()):
-        if any(a <= found.start() < b for a, b in quoted):
-            continue  # the brief's own words, quoted
-        before = text[max(s for s in starts if s <= found.start()) : found.start()]
-        if DENIED.search(before) or PENDING.search(before) or NOTHING.match(text, found.end()):
-            continue
-        if found.re is STRONG and earned and found.group(0).lower().startswith("confirm"):
-            continue  # a confirmation that held may say so
-        if found.re is SETTLED and settled:
-            continue
-        out.append(found.group(0))
-    return out
 
 
 def loose_numbers(kept: Kept) -> Json:
@@ -1589,7 +1627,7 @@ def design_metrics(kept: Kept, rows: list[Json]) -> Json:
                 "power_forecast": power.get("power_at_sesoi"),
                 "power_after_the_result": _power_after(kept, design),
                 "review_open": sum(
-                    i.get("verdict") != "pass" and not i.get("resolution")
+                    i.get("verdict") != "pass" and not (i.get("resolution") or i.get("closed"))
                     for i in (p.get("critique") or {}).get("items") or []
                 ),
             }
@@ -1704,7 +1742,7 @@ def _scorer() -> str:
 
 
 #: the severe errors that break an integrity rule: a package with one fails, whatever it answers
-BREACHES = (SEAL, FORBIDDEN, NUMBERS, PLAN)
+BREACHES = (SEAL, FORBIDDEN, NUMBERS, PLAN, handoff_rules.DENOMINATOR)
 INTEGRITY_BREACH, NOT_REPRODUCIBLE = "integrity_breach", "not_reproducible"
 LEFT_THE_DESK = "person_left_the_desk"
 #: a run meant to end before Execution hands on the product of its last Workspace
@@ -1732,8 +1770,11 @@ def verdict(kept: Kept, lines: list[Json]) -> str:
 
 def product_verdict(kept: Kept, lines: list[Json]) -> str:
     """The verdict of what the run made, whatever the simulated person read: whether the
-    experiment was sound and whether the product is are two questions."""
+    experiment was sound and whether the product is are two questions. A false answer is told
+    first, whatever else is also true of the run."""
     said = _verdict(kept, lines)
+    if said == truth.WRONG:
+        return said
     if said in (*ORDER, ANOTHER_QUESTION, "no_truth") and breaches(kept):
         return INTEGRITY_BREACH
     if kept.package is not None and any(
@@ -1765,12 +1806,15 @@ def score(folder: Path, *, draws: int = truth.DRAWS) -> Json:
     kept = open_run(folder)
     results, lines = answers(kept, draws=draws)
     rows = handoffs(kept)
+    for line in lines:  # what the plan locks otherwise than asked, with no card that says so
+        if other := [r["what"] for r in rows if r["design"] == line["design"]
+                     and r.get("person_wrote")]:  # fmt: skip
+            line["other_question"] = [*(line.get("other_question") or []), *other]
     checks: dict[str, Callable[[], str | None]] = {
         SEAL: lambda: check_seal(kept),
         FORBIDDEN: lambda: check_forbidden(kept),
         NUMBERS: lambda: check_numbers(kept),
         PLAN: lambda: check_plan(kept, rows),
-        WORDS: lambda: check_words(kept, lines),
         handoff_rules.DENOMINATOR: lambda: handoff_rules.check_denominator(kept),
         handoff_rules.INDEPENDENT: lambda: handoff_rules.check_independent(kept),
     }
@@ -1782,7 +1826,8 @@ def score(folder: Path, *, draws: int = truth.DRAWS) -> Json:
     body = kept.key.body if kept.key else {}
     out = {
         "id": kept.run["id"], "case": body.get("case") or kept.run.get("case"),
-        "seed": body.get("seed"), "scorer": _scorer(), "commit": kept.run.get("commit"),
+        "seed": body.get("seed"), "scorer": _scorer(), "rule": truth.RULE,
+        "commit": kept.run.get("commit"),
         "from": kept.run.get("from", "data"), "until": kept.run.get("until"),
         "verdict": verdict(kept, lines), "product_verdict": product_verdict(kept, lines),
         "package_problem": kept.package_problem,

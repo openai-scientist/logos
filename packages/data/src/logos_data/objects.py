@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+#: what a reader sees where a reason was asked for and none was written
+NO_REASON = "no reason given"
 Status = Literal["error", "signal", "unknown"]
 Part = Literal["all", "exploration"]
 Source = Literal["library", "agent", "rejected"]
@@ -119,6 +121,8 @@ class Constraint(Stored):
     kind: str
     columns: list[str] = []
     value: Any = None
+    #: the agent's own reading, which no source and nobody confirmed
+    assumed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Seal(Stored):
@@ -130,6 +134,10 @@ class Seal(Stored):
     method: Method
     fraction: float = Field(ge=0, lt=1)
     columns: list[str] = []
+    #: a value of one of ``columns`` means nothing without the others (pupil 3 of one school is
+    #: not pupil 3 of the next): rows are alike only where all match. Else, as when machines
+    #: share a processor or a card, rows that share any one of them may be alike
+    together: bool = Field(default=False, exclude_if=lambda value: not value)
     # the content sealed: one seal per raw file and per readable table, whatever their name, and
     # per set of rows whatever their order (``rows_sha256``, ``seal.rows_sha256``)
     raw_sha256: str
@@ -144,6 +152,9 @@ class Seal(Stored):
     label: Literal["confirmatory", "exploratory"]
     # the categorical outcome whose class shares each part keeps (``seal.confirmation_mask``)
     strata: str | None = None
+    # the one format the ordering column's dates were read by; None: numbers, no column, or each
+    # cell read on its own, as every seal made before this field was
+    date_format: str | None = None
 
 
 class Look(Stored):
@@ -219,6 +230,8 @@ class Run(Stored):
     #: the agent's tool call that ran it, so the registry is matched to the calls by id (left
     #: out when unknown, so a run recorded before keeps its id)
     call_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: the columns of the data it could read (left out when unknown, as ``call_id``)
+    columns: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
@@ -309,6 +322,11 @@ class ColumnMeaning(Stored):
     sourced: bool = False
     proposed_by: str
     confirmed_by: str | None = None
+    #: a date written with figures: whether the day comes before the month, as who read the source
+    #: says; None when nobody said
+    day_first: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: ``day_first`` is the agent's own reading, which no source and nobody confirmed
+    order_assumed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Step(Stored):
@@ -413,11 +431,11 @@ class DataContext(Stored):
 
     ``domain_source``: ``documented`` when a document, the researcher's answer or their message
     is among the evidence, else ``inferred`` (the agent read it from the columns and findings).
-    ``unknowns``: what stays open after the search, each with what it implies; an ``uncertain``
-    context names at least one. ``history``: what was done to the data before it came, an axis
-    apart from its quality: ``raw`` only on evidence that says the file is the source as
-    collected, never from the absence of traces; ``cleaned`` when ``prior_processing`` names at
-    least one operation with its evidence; else ``unknown``."""
+    ``unknowns``: what stays open after the search, each with what it implies. ``history``: what
+    was done to the data before it came, an axis apart from its quality: ``raw`` only on evidence
+    that says the file is the source as collected, never from the absence of traces; ``cleaned``
+    when a source says so or ``prior_processing`` names an operation with its evidence; else
+    ``unknown``."""
 
     domain: str
     evidence: list[dict[str, Any]]
@@ -434,6 +452,8 @@ class DataContext(Stored):
     #: the understanding of the data, one item per topic of ``UNDERSTANDING`` (``logos_dataset
     #: .context``), each {topic, conclusion, evidence, confidence, unknowns, implication}
     understanding: list[dict[str, Any]] = []
+    #: the column whose groups the researcher's question compares, as the agent read their words
+    compares: str = Field(default="", exclude_if=lambda value: not value)
 
 
 class ParamsChange(Stored):
@@ -556,10 +576,13 @@ class Multiverse(Stored):
     limitations: list[dict[str, Any]]
 
 
+#: how a design input says a column's value is written too late to predict or adjust with
+TOO_LATE = ("after_time_zero", "at_outcome")
+
+
 class TimingAnswer(Stored):
-    """The researcher's answer to "is this column known before the outcome?". A column known only
-    after the outcome is a forbidden predictor; the latest answer on a column is the one kept.
-    ``sure``: false when the agent filled it in and nothing says when the value is written."""
+    """An answer of a study made before the statements (``logos_data.statements``): nothing writes
+    it now, and only the platform's reader of older studies reads it."""
 
     column: str
     known_before: bool

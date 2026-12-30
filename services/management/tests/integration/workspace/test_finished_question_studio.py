@@ -59,7 +59,9 @@ async def test_finished_question_studio_is_read_only_and_isolated(harness: Harne
             assert phases.status_code == 200, phases.text
             assert phases.json()["data"]["phases"]
             if selected == old:
-                assert phases.json()["data"] == original_phases.json()["data"]
+                # who it waits for is of now: the Run was open when the first was read
+                shown, was = phases.json()["data"], original_phases.json()["data"]
+                assert {**shown, "waiting": None} == {**was, "waiting": None}
         historical_session = await client.get(f"{base}/sessions/{old_session}?run_id={old}")
         assert historical_session.status_code == 200, historical_session.text
         assert historical_session.json()["data"]["id"] == old_session

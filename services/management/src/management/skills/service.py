@@ -11,33 +11,28 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from logos_agent import PROJECT_LABEL, Skill, parse_skill, skill_sha256
+from logos_agent.skills import PLATFORM, PROJECT
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.pdp import is_platform_admin
 from management.access.service import ensure_writable_project, require_project_access
+from management.core.clock import utcnow
 from management.core.errors import APIError
 from management.core.sessions import Principal
 from management.skills.models import Skill as SkillRow
 from management.skills.models import SkillVersion, SkillVersionPhases, WorkspaceSkillPin
 
-PLATFORM = "platform"
-PROJECT = "project"
 DEPRECATED_WARNING = (
     "This version is deprecated; it is read because this Workspace pinned it, to rebuild its "
     "results. Do not start new work on it."
 )
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _key(scope: str, project_id: UUID | None) -> str:
@@ -183,7 +178,7 @@ def edit_draft(
 def publish(version: SkillVersion, by: UUID | None) -> SkillVersion:
     if version.status != "draft":
         raise APIError(409, "NOT_A_DRAFT", "Only a draft is published")
-    version.status, version.published_by, version.published_at = "published", by, _now()
+    version.status, version.published_by, version.published_at = "published", by, utcnow()
     return version
 
 
@@ -192,7 +187,7 @@ def deprecate(
 ) -> SkillVersion:
     if version.status != "published":
         raise APIError(409, "NOT_PUBLISHED", "Only a published version is deprecated")
-    version.status, version.deprecated_by, version.deprecated_at = "deprecated", by, _now()
+    version.status, version.deprecated_by, version.deprecated_at = "deprecated", by, utcnow()
     version.deprecation = {"reason": reason, **({"ablation": ablation} if ablation else {})}
     return version
 
@@ -337,7 +332,7 @@ async def upgrade(
         )
     )
     assert row is not None
-    row.version_id, row.pinned_by, row.pinned_at = entry.offer.id, by, _now()
+    row.version_id, row.pinned_by, row.pinned_at = entry.offer.id, by, utcnow()
     return entry.offer
 
 
@@ -377,7 +372,7 @@ async def seed(db: AsyncSession, directories: Iterable[Path]) -> list[SkillVersi
             body=parsed.text,
             sha256=parsed.sha256,
             status="published",
-            published_at=_now(),
+            published_at=utcnow(),
         )
         db.add(row)
         await db.flush()

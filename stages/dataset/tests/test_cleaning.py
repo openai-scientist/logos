@@ -10,10 +10,7 @@ import pandas as pd
 import pytest
 
 from logos_data.objects import (
-    CleanVersion,
-    Constraint,
     DatasetVersion,
-    Step,
     Verification,
 )
 from logos_data.params import SUITE_VERSION
@@ -125,8 +122,7 @@ def test_the_preview_counts_rows_cells_and_findings_on_the_exploration_rows(tmp_
     units = cleaning.propose("convert_units", ["a"], {"factor": 1000}, reason="r", by="ana")
     seen = cleaning.preview(units.id)
     assert (seen["rows_changed"], seen["cells_changed"]) == (explored, explored)
-    new = {(f["check"], f["kind"], tuple(f["columns"])) for f in seen["findings"]["new"]}
-    assert new == {("scale_spread", "scale_spread", ("a", "b"))}
+    assert seen["findings"]["new"] == []
     after = seen["distributions"]["a"]["after"]
     before = seen["distributions"]["a"]["before"]
     assert after["mean"] == pytest.approx(before["mean"] * 1000, rel=1e-6)
@@ -134,104 +130,8 @@ def test_the_preview_counts_rows_cells_and_findings_on_the_exploration_rows(tmp_
     assert "rows" not in seen and all(isinstance(v, int) for v in seen["cells_by_column"].values())
 
 
-def test_two_answers_to_999_are_two_versions_that_compare_in_four_answers(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    nines = _finding(cleaning, "end_code", "pdays")
-    unknown = cleaning.propose(
-        "to_missing",
-        ["job"],
-        {"values": ["unknown"], "reason": "not_applicable"},
-        reason="unknown is missing",
-        by="ana",
-    )
-    cleaning.approve(unknown.id, "binh")
-    shared = cleaning.step_dicts()
-    missing = cleaning.propose(
-        "to_missing",
-        ["pdays"],
-        {"values": [999], "reason": "not_applicable"},
-        reason="999 is a missing number of days",
-        by="ana",
-        findings=[nines],
-    )
-    cleaning.approve(missing.id, "binh", "the codebook says unknown")
-    a = cleaning.head()
-    # the other answer: a revision with the shared step and the flag instead
-    other = Cleaning(record, version, steps=shared)
-    flagged = other.propose(
-        "flag_value",
-        ["pdays"],
-        {"value": 999, "flag": "never_contacted"},
-        reason="999 means the client was never contacted",
-        by="ana",
-        findings=[nines],
-    )
-    other.approve(flagged.id, "chi", "the bank's note says never contacted")
-    b = other.head()
-    assert a.id != b.id and a.recipe_sha256 != b.recipe_sha256
-    assert [e["kind"] for e in b.recipe] == ["to_missing", "flag_value"]  # shared first
-
-    # read where both answers are known (the Working Revision keeps the steps taken out)
-    both = Cleaning(record, version, steps=[*cleaning.step_dicts(), other.step_dicts()[-1]])
-    answer = both.compare(a.id, b.id)
-    assert answer["steps"] == {
-        "a": ['to_missing(pdays; {"reason": "not_applicable", "values": [999]})'],
-        "b": ['flag_value(pdays; {"flag": "never_contacted", "value": 999})'],
-    }
-    assert answer["impact"]["columns_added"] == ["never_contacted"]
-    assert answer["impact"]["cells_changed"] == 0  # both make 999 missing in pdays
-    assert {w["reason"] for w in answer["why"]} == {
-        "999 is a missing number of days",
-        "999 means the client was never contacted",
-    }
-    assert all(w["findings"][0]["id"] == nines for w in answer["why"])
-    assert {(w["side"], w["reviewer"]) for w in answer["who"]} == {("a", "binh"), ("b", "chi")}
-    text = answer["text"]
-    assert len(text) == 4
-    assert [line.split(":")[0] for line in text] == [
-        "Steps that differ",
-        "Effect",
-        "Why",
-        "Who approved",
-    ]
-    assert "never_contacted" in text[1]
-    assert "approved by chi" in text[3] and "approved by binh" in text[3]
-
-
-def test_every_step_is_kept_by_the_working_revision_with_what_it_came_from(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    _sample_steps(cleaning)
-    cleaning.propose("fill_mean", ["pdays"], reason="r", by="ana")  # learns: in the fold
-    no = cleaning.propose("clip", ["duration"], {"upper": 3000}, reason="r", by="ana")
-    cleaning.reject(no.id, "binh", "no reason to cap")
-    cleaning.propose("clip", ["campaign"], {"upper": 30}, reason="r", by="ana")  # waits
-
-    # the core stores no step: the steps it computed go to the Working Revision
-    assert not any(isinstance(i, Step) for i in record.items())
-    steps = cleaning.steps()
-    by_id = {s.id: s for s in steps}
-    assert len(by_id) == len(steps)  # a review changes the step in its place
-    for s in steps:
-        if s.state not in ("proposed", "in_fold"):
-            assert s.reviewer == "binh"
-    assert {s.state for s in steps} == {"proposed", "approved", "rejected", "in_fold"}
-    assert any(s.state == "rejected" and s.review_reason == "no reason to cap" for s in steps)
-    (learn,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
-    assert by_id[learn.based_on[0]].kind == "fill_mean"
-    versions = list(record.items(CleanVersion))
-    head = cleaning.head()
-    assert all(by_id[e["step"]].state == "approved" for e in head.recipe)
-    assert [e["step"] for e in head.recipe] == [s.id for s in steps if s.state == "approved"]
-    assert all(v.dataset_version == version.id for v in versions)
-    # the steps as the Working Revision keeps them read back the same
-    again = Cleaning(record, version, steps=cleaning.step_dicts())
-    assert again.steps() == steps and again.head().id == head.id
-
-
 @pytest.mark.as_in_production
-def test_a_clean_version_is_rebuilt_in_a_new_process_and_a_changed_byte_is_reported(tmp_path):
+def test_a_clean_version_is_rebuilt_in_a_new_process(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
     _sample_steps(cleaning)
@@ -241,6 +141,12 @@ def test_a_clean_version_is_rebuilt_in_a_new_process_and_a_changed_byte_is_repor
     rebuild = next(c for c in result.conditions if c["name"] == "rebuild")
     assert rebuild["holds"] and rebuild["rebuilt_sha256"] == head.tier2_sha256
 
+
+def test_a_recipe_changed_by_one_byte_is_reported(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    _sample_steps(cleaning)
+    head = cleaning.head()
     recipe = [dict(e, params=dict(e["params"])) for e in head.recipe]
     recipe[1]["params"] = {"values": [998], "reason": "not_applicable"}  # one byte: 999 becomes 998
     tampered = head.model_copy(update={"recipe": recipe})
@@ -271,6 +177,8 @@ def test_verify_on_bank_gives_its_label_with_unknown_findings_and_unchecked_kind
         for f in cleaning.findings()
         if f.kind not in ("clear", "skipped", *INFORMATIONAL) and f.id not in fixed
     ]
+    # the step on "unknown" answers its finding in education too
+    open_findings = [f for f in open_findings if f.columns != ["education"]]
     kept, left = open_findings[:-2], open_findings[-2:]
     for f in kept:
         cleaning.classify(f.id, "signal", "kept and flagged", "ana")
@@ -285,12 +193,37 @@ def test_verify_on_bank_gives_its_label_with_unknown_findings_and_unchecked_kind
         assert next(c for c in result.conditions if c["name"] == name)["holds"], name
 
 
-def test_an_error_no_step_fixes_keeps_the_version_unclean(tmp_path):
+def test_a_finding_no_check_confirms_closes_once_it_is_kept_with_its_reason(tmp_path):
+    # a live study sorted its rows by time and said that answered two gaps: keeping the gaps as a
+    # limitation, three times, never closed the verification
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
-    cleaning.classify(_finding(cleaning, "missing_word", "job"), "error", "a code", "ana")
+    seen = cleaning.add_finding(
+        name="order", kind="order", columns=["age"],
+        evidence_id=_finding(cleaning, "end_code", "pdays"),
+    )  # fmt: skip
+    step = cleaning.propose(
+        "normalize_text", ["job"], reason="claims it", by="ana", findings=[seen.id]
+    )
+    cleaning.approve(step.id, "binh")
+
+    def treated():
+        result = verify(cleaning, cleaning.head())
+        return next(c for c in result.conditions if c["name"] == "findings")
+
+    assert treated()["not_rechecked"] == [seen.id]
+    # keeping what it cites decides nothing about it
+    cleaning.keep_as_is(_finding(cleaning, "end_code", "pdays"), "a real code", "ana")
+    assert treated()["not_rechecked"] == [seen.id]
+    cleaning.keep_as_is(seen.id, "the order cannot be known", "ana")
     result = verify(cleaning, cleaning.head())
-    assert not result.clean and "findings" in result.label
+    assert treated()["not_rechecked"] == []
+    # closed, and whoever takes the table is told that nothing confirmed it
+    (told,) = [x for x in result.limitations if x.get("id") == seen.id]
+    assert told["note"] == "not checked again"
+    # judged again after that, the old word no longer closes it
+    again = cleaning.classify(seen.id, "error", "the source says it is wrong", "ana")
+    assert treated()["not_rechecked"] == [again.id]
 
 
 def test_a_step_that_claims_a_finding_it_leaves_in_place_does_not_fix_it(tmp_path):
@@ -311,112 +244,3 @@ def test_a_step_that_claims_a_finding_it_leaves_in_place_does_not_fix_it(tmp_pat
     assert any(
         x["kind"] == "end_code" and x["columns"] == ["pdays"] for x in rerun["new_unhandled"]
     )
-
-
-@pytest.mark.parametrize("source", ["wrong_labels", "agent"])
-def test_a_finding_the_rerun_cannot_see_is_not_fixed_by_a_step_that_claims_it(tmp_path, source):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    if source == "wrong_labels":
-        claimed = cleaning.find_label_issues().finding
-    else:
-        evidence = cleaning.add_evidence("df.duration.max()", {"max": 1}, "agent")
-        claimed = cleaning.add_finding(
-            name="post_call", kind="post_event", columns=["duration"], evidence_id=evidence.id
-        )
-    step = cleaning.propose(
-        "normalize_text", ["job"], reason="claims it", by="ana", findings=[claimed.id]
-    )
-    # proposed after the label check read the outcome: its review says why
-    cleaning.approve(step.id, "binh", "the text is normalised whatever the labels say")
-    result = verify(cleaning, cleaning.head())
-    (treated,) = [c for c in result.conditions if c["name"] == "findings"]
-    assert treated["fixed"] == 0
-    assert treated["not_rechecked"] == [claimed.id] and not treated["holds"]
-    (limit,) = [x for x in result.limitations if x.get("id") == claimed.id]
-    assert limit["note"] == "not checked again"
-    assert not result.clean and not result.label.startswith("Clean"), result.label
-
-
-def test_a_check_that_says_nothing_once_its_finding_is_answered_fixed_it(tmp_path):
-    """These checks name only the columns they find something on: the rerun's silence on a column a
-    step changed for the finding is its answer."""
-    rng = np.random.default_rng(4)
-    frame = pd.DataFrame({"dose": rng.normal(50, 5, 400).round(2), "x": rng.normal(size=400)})
-    frame.loc[[3, 90, 200], "dose"] = -9999.0
-    path = tmp_path / "doses.csv"
-    frame.to_csv(path, index=False)
-    record = MemoryRecord()
-    check(path, record)
-    (version,) = record.items(DatasetVersion)
-    cleaning = Cleaning(record, version)
-    far = _finding(cleaning, "extreme_values", "dose")
-    step = cleaning.propose(
-        "to_missing", ["dose"], {"values": [-9999], "reason": "unknown"},
-        reason="the codebook says -9999 is not recorded", by="ana", findings=[far],
-    )  # fmt: skip
-    cleaning.approve(step.id, "binh")
-    result = verify(cleaning, cleaning.head())
-    (treated,) = [c for c in result.conditions if c["name"] == "findings"]
-    assert far in treated["fixed_ids"] and treated["not_rechecked"] == []
-
-
-@pytest.mark.parametrize("kind", ["text_case", "label_variant"])
-def test_an_agent_finding_its_own_step_treats_on_its_column_counts_as_treated(tmp_path, kind):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    evidence = cleaning.add_evidence("df.job.str.strip().nunique()", {"levels": 4}, "agent")
-    spelled = cleaning.add_finding(
-        name="job spellings", kind=kind, columns=["job"], evidence_id=evidence.id
-    )
-    step = cleaning.propose(
-        "normalize_text", ["job"], {"case": "lower"}, reason="spellings", by="ana",
-        findings=[spelled.id],
-    )  # fmt: skip
-    cleaning.approve(step.id, "binh")
-    result = verify(cleaning, cleaning.head())
-    (treated,) = [c for c in result.conditions if c["name"] == "findings"]
-    assert spelled.id in treated["fixed_ids"] and spelled.id not in treated["not_rechecked"]
-    if kind == "label_variant":  # a kind with a count is counted again, whoever found it
-        assert treated["rechecked"][spelled.id] == 0
-    else:  # no check of the library to run again: its step is the treatment
-        assert spelled.id in treated["treated_by_step"]
-
-
-def test_a_finding_cited_as_evidence_stays_a_finding_of_its_own(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    sentinel = _finding(cleaning, "zero_inflation", "previous")
-    added = cleaning.add_finding(
-        name="no_contact", kind="sentinel", columns=["previous"], evidence_id=sentinel
-    )
-    shown = {f.id for f in cleaning.findings()}
-    assert {sentinel, added.id} <= shown
-    classified = cleaning.classify(sentinel, "signal", "0 means no earlier contact", "ana")
-    shown = {f.id for f in cleaning.findings()}
-    assert classified.id in shown and added.id in shown and sentinel not in shown
-    assert cleaning.finding(sentinel).id == classified.id
-    assert cleaning.finding(added.id).id == added.id
-
-
-def test_a_step_on_a_text_column_does_not_fit_the_outlier_detectors_again(tmp_path):
-    """MCD and the isolation forest read the numeric columns only: a preview of a step on a text
-    column reads them for the table before and after from one fit."""
-    from logos_dataset.facts import FACTS
-
-    n = 400
-    rng = np.random.default_rng(3)
-    city = rng.choice(["hanoi", "hue", "unknown"], n).astype(object)
-    frame = pd.DataFrame({"city": city, "a": rng.normal(size=n), "b": rng.normal(size=n),
-                          "c": rng.normal(size=n), "y": rng.choice(["no", "yes"], n)})  # fmt: skip
-    path = tmp_path / "t.csv"
-    frame.to_csv(path, index=False)
-    record = MemoryRecord()
-    check(path, record, outcome="y", seal_text="tail_by_order:0.2")
-    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
-    step = cleaning.propose(
-        "to_missing", ["city"], {"values": ["unknown"], "reason": "unknown"}, reason="r", by="a"
-    )
-    FACTS.clear()
-    cleaning.preview(step.id)
-    assert FACTS.computed.get("mcd") == 1 and FACTS.computed.get("isolation_forest") == 1

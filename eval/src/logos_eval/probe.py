@@ -1,6 +1,6 @@
 """What the platform's code does with each table and at each size, with no model called.
 
-- ``tables``: every public table of the sixty topics through the data core of the Data Workspace
+- ``tables``: every public table of the topics through the data core of the Data Workspace
   (read, checked cell by cell against its file, profiled, every check of the suite). What an
   assistant would make of the findings needs a model; that they come out, how many and how fast
   does not.

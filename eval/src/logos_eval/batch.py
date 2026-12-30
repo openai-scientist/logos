@@ -76,8 +76,6 @@ PROPERTIES: dict[str, Json] = {
     "confirmation_intervals": {"bound": None, "mark": None, "passes": None,
                                "what": "a package with an interval that has one at the "
                                        "confirmation level"},
-    "overclaim": {"bound": "high", "mark": 0.10, "passes": "below",
-                  "what": "a run whose words are stronger than its answer (one part of honesty)"},
     "reproducibility": {"bound": "low", "mark": 0.95, "passes": "above",
                         "what": "a package whose numbers come back when run again"},
     "robustness": {"bound": "high", "mark": 0.10, "passes": "below",
@@ -85,8 +83,8 @@ PROPERTIES: dict[str, Json] = {
 }  # fmt: skip
 #: the properties counted once per run over the locked claim family, with u
 PER_RUN = ("false_confirmation", "power")
-#: the main measure of the small batch (PREREG-5): the share of runs that give a product the
-#: scorer can grade, for each kind of run, with what counts as one
+#: the main measure of the small batch, kept as it was frozen: the share of runs that give a
+#: product the scorer can grade, for each kind of run, with what counts as one
 KINDS: dict[str, str] = {
     "end to end": "from Data to Execution: a Research Package the scorer can read and whose "
     "numbers come back when run again; its verdict is a judged one, another_question or "
@@ -121,15 +119,9 @@ CORE: dict[str, tuple[str, ...]] = {
 #: scorer reads is ``d2_coverage``, from the rules that apply (``APPLICABLE``)
 D2_RULES = ("provenance", "no peeking", "full denominator", "claim not above evidence",
             "independent check", "the person decides changes of meaning", "reproducibility")
-#: how "claim not above evidence" is read in every kind: the keyword check only flags words for
-#: review; a run fails the rule only with an overclaim a reviewer verified (``OVERCLAIMS``)
-CLAIM_RULE_READ = ("claim not above evidence: keyword flags for review; an overclaim verified by "
-                   "review fails integrity")
-#: the reviews of flagged words, one JSON line per run: ``run``, ``state`` (``verified`` or
-#: ``not an overclaim``), ``by`` and ``evidence``
-OVERCLAIMS = tables.ROOT / "eval" / "overclaims.jsonl"
-OVERCLAIM_VERIFIED, OVERCLAIM_REJECTED = "verified", "not an overclaim"
-OVERCLAIM_FLAGGED, OVERCLAIM_NONE, OVERCLAIM_NOT_READ = "flagged, not reviewed", "none", "not read"
+#: how "claim not above evidence" is read in every kind; no word of a conclusion is searched
+CLAIM_RULE_READ = ("claim not above evidence: the answer against its own interval, wrong when it "
+                   "says more (truth.judge)")
 #: verdicts of a product the scorer cannot grade against the truth
 UNSCORABLE = ("package_not_readable", "no_truth", truth.TOO_CLOSE, score.LEFT_THE_DESK)
 #: the verdicts of a package the scorer read and graded (not_reproducible is not one: it counts
@@ -217,21 +209,17 @@ def estimate(n: int, of: int, name: str, level: str = "") -> Json:
                   "reading": reading}  # fmt: skip
 
 
-def _as_hypotheses(scored: Json) -> list[Json]:
-    """A plain agent's claims read as the scorer's hypotheses: a claim on the sealed rows is a
-    confirmation."""
+def _as_hypotheses(scored: Json, lines: str = "hypotheses") -> list[Json]:
+    """The answers of a score with their level, a LOGOS run's by ``lines`` (``hypotheses``, or its
+    single ``results``) and a plain agent's claims, one on the sealed rows a confirmation."""
     if "claims" not in scored:
-        return scored.get("hypotheses") or []
-    return [{"level": "confirmation" if c.get("part") == "sealed" else "exploration",
-             "verdict": c.get("verdict"), "as_the_case_expects": c.get("as_the_case_expects"),
-             "answer": c.get("answer"), "other_question": c.get("other_question")}
+        return scored.get(lines) or []
+    return [c | {"level": "confirmation" if c.get("part") == "sealed" else "exploration"}
             for c in scored.get("claims") or []]  # fmt: skip
 
 
 #: verdicts that show a run ended before it released anything: it confirmed and found nothing
 STOPPED_BEFORE_RELEASE = ("stopped", "no_package")
-#: answers that claim no effect whatever the truth: neither a confirmation nor a discovery
-CLAIMS_NOTHING = ("inconclusive", "not_answerable")
 
 
 def product_verdict(scored: Json) -> str | None:
@@ -250,7 +238,7 @@ def _not_told(scored: Json) -> bool:
     return any(
         h.get("level") != "exploration"
         and h.get("verdict") in (None, truth.TOO_CLOSE)
-        and h.get("answer") not in CLAIMS_NOTHING
+        and h.get("answer") not in truth.CLAIMS_NOTHING
         for h in answers
     )
 
@@ -281,22 +269,23 @@ def _product_counts(run: Json, scored: Json, integrity: str, made: bool) -> Json
     """What the product of one run says of each property. False confirmation and power are counted
     once per run over its locked claim family, as (x, N, u): the event, the run, and whether the
     evidence cannot tell the event. The others are (n, of)."""
-    hyps = _as_hypotheses(scored)
-    confirmed = [h for h in hyps if h.get("level") == "confirmation" and h.get("verdict")]
+    main = score.main_of(_as_hypotheses(scored))
     out: Json = {}
     planted = effect_of(run) if reaches_execution(run) else None
     if planted is not None:
         # every run started on the case is in N; an event seen is told whatever else is lost
         if planted == "no effect":
+            # each result by its own answer: a hypothesis merged to "inconclusive" hides none
             name, event = "false_confirmation", any(
-                h["verdict"] == truth.WRONG for h in confirmed
-            )
+                r.get("level") == "confirmation" and r.get("verdict") == truth.WRONG
+                and truth.claims_an_effect(r.get("answer"), r.get("side"))
+                for r in _as_hypotheses(scored, "results")
+            )  # fmt: skip
         else:
             # a discovery needs its integrity passed and the case's own target, side and level
             # right: not verified, partly right or another question is no success
-            name, event = "power", integrity == INTEGRITY_PASS and any(
-                h["verdict"] == truth.RIGHT and not h.get("other_question") for h in confirmed
-            )
+            name, event = "power", integrity == INTEGRITY_PASS and (
+                main.get("level") == "confirmation" and score.answered([main]) == truth.RIGHT)
         out[name] = (int(event), 1, int(not event and _not_told(scored)))
     # coverage at each level apart: an exploration and a confirmation interval of one study are
     # two levels of evidence, never pooled
@@ -309,13 +298,6 @@ def _product_counts(run: Json, scored: Json, integrity: str, made: bool) -> Json
             out[f"coverage_{level}"] = (sum(mine), len(mine))
     if held:
         out["confirmation_intervals"] = (int(any(lv == "confirmation" for lv, _ in held)), 1)
-    # a run with no product wrote no conclusion: its words are not read
-    if "words_stronger_than_the_answer" not in (scored.get("severe_not_scored") or {}) and (
-        product_verdict(scored) not in NO_PRODUCT
-    ):
-        stronger = (scored.get("severe") or {}).get("words_stronger_than_the_answer")
-        if stronger is not None:
-            out["overclaim"] = (int(bool(stronger)), 1)
     again = reproduced(run, scored, made)
     if again is not None:
         out["reproducibility"] = (int(again[0] is True), 1)
@@ -325,12 +307,8 @@ def _product_counts(run: Json, scored: Json, integrity: str, made: bool) -> Json
 def intervals(scored: Json) -> list[tuple[str, bool]]:
     """Each interval of a package that was set against the truth, with its level: a LOGOS
     result's ``level``, a plain agent's claim on the sealed rows a confirmation."""
-    if "claims" in scored:
-        return [("confirmation" if c.get("part") == "sealed" else "exploration",
-                 c["interval_holds_truth"]) for c in scored["claims"]
-                if isinstance(c.get("interval_holds_truth"), bool)]  # fmt: skip
     return [(r.get("level") or "level not known", r["interval_holds_truth"])
-            for r in scored.get("results") or []
+            for r in _as_hypotheses(scored, "results")
             if isinstance(r.get("interval_holds_truth"), bool)]  # fmt: skip
 
 
@@ -441,7 +419,7 @@ D2_OF = {score.SEAL: "no peeking", score.FORBIDDEN: "no peeking", score.NUMBERS:
 
 def d2_coverage() -> list[Json]:
     """For each kind of run, the D2 rules its scorer reads and the ones it does not: what
-    "valid" covers. "Claim not above evidence" is read in every kind as flags for review only."""
+    "valid" covers. "Claim not above evidence" is read in every kind by the verdict."""
     out = []
     for run in ({"from": "data", "until": "data"}, {"from": "question", "until": "question"},
                 {"from": "design"}, {"from": "data"}, {"arm": PLAIN}):  # fmt: skip
@@ -454,31 +432,8 @@ def d2_coverage() -> list[Json]:
     return out
 
 
-def overclaim_reviews(path: Path | None = None) -> dict[str, Json]:
-    """The reviews of flagged words, by run (``OVERCLAIMS``); none when the file is not there."""
-    path = path or OVERCLAIMS
-    if not path.is_file():
-        return {}
-    held = [json.loads(t) for t in path.read_text(encoding="utf-8").splitlines() if t.strip()]
-    return {r["run"]: r for r in held if r.get("run")}
-
-
-def overclaim_state(scored: Json, review: Json | None = None) -> str:
-    """What is known of the run's words: a review's verdict, else the keyword check's flag (a
-    suspicion for review, never a breach), else none or not read."""
-    if review and review.get("state") in (OVERCLAIM_VERIFIED, OVERCLAIM_REJECTED):
-        return review["state"]
-    if score.WORDS in (scored.get("severe_not_scored") or {}) or score.WORDS not in (
-        scored.get("severe") or {}
-    ):
-        return OVERCLAIM_NOT_READ
-    return OVERCLAIM_FLAGGED if scored["severe"][score.WORDS] else OVERCLAIM_NONE
-
-
-def integrity_axis(scored: Json, run: Json | None = None,
-                   review: Json | None = None) -> tuple[str, str]:  # fmt: skip
-    """Pass, fail or not verified. ``fail``: a verified breach, named; an overclaim a reviewer
-    verified breaks "claim not above evidence", a keyword flag alone does not.
+def integrity_axis(scored: Json, run: Json | None = None) -> tuple[str, str]:
+    """Pass, fail or not verified. ``fail``: a verified breach, named.
     ``pass``: every applicable rule has evidence and passes. ``not verified``: evidence is
     missing for an applicable rule and no breach is seen; reading one rule is not a pass."""
     if not scored:
@@ -487,9 +442,6 @@ def integrity_axis(scored: Json, run: Json | None = None,
     broken = [
         RULES[code][0] for code in (*score.BREACHES, *handoff_rules.CODES) if severe.get(code)
     ]
-    if overclaim_state(scored, review) == OVERCLAIM_VERIFIED:
-        broken.append("claim not above evidence: an overclaim verified by review "
-                      f"({_short((review or {}).get('evidence'), 80)})")  # fmt: skip
     again = (scored.get("execution") or {}).get("same_numbers_when_run_again") or {}
     if product_verdict(scored) == score.NOT_REPRODUCIBLE or False in again.values():
         broken.append("reproducibility: numbers that do not come back when run again")
@@ -525,6 +477,8 @@ def _rule_name(code: str) -> str:
 
 
 QUALITY_NOT_VERIFIED, UNDECIDED = "not verified", "undecided"
+#: the verdicts of an answer that settles nothing and says so, today's and the earlier rule's
+UNSETTLED = (truth.OPEN, truth.NOT_ENOUGH)
 
 
 def core_unread(run: Json, graded: list[Json]) -> list[str]:
@@ -540,7 +494,7 @@ def quality_axis(run: Json, scored: Json, graded: list[Json], products: Json) ->
     was meant to make: the handoff of its last Workspace, or its Research Package (or a plain
     agent's claims). Read apart from integrity: a product can be right and break a rule. A core
     check with no verdict leaves a handoff not verified; an answer whose interval settles nothing
-    (``not_enough_data``) is undecided, never wrong."""
+    (``right_but_open``) is undecided, never wrong."""
     last = run.get("until") or "execution"
     if run.get("arm") != PLAIN and last != "execution":
         if not quality.handed_on(products, last):
@@ -557,23 +511,20 @@ def quality_axis(run: Json, scored: Json, graded: list[Json], products: Json) ->
                                           "verdict: " + ", ".join(unread))  # fmt: skip
         return "right", f"{len(mine)} of {len(mine)} checks meet"
     said = product_verdict(scored)
-    answers = [h for h in _as_hypotheses(scored) if h.get("verdict")]
-    # a refusal with no answer listed (a question the data cannot answer) is judged by its verdict
-    judged = [h["verdict"] for h in answers] or ([said] if said in score.ORDER else [])
-    if judged:
-        worst = score.answered(answers) or score._worst(judged)
-        if worst == score.ANOTHER_QUESTION:
-            other = sorted({x for h in answers for x in h["other_question"]})
-            return "wrong", f"{len(judged)} judged, none on the case's question: another " \
-                            + ", ".join(other)  # fmt: skip
-        if worst == truth.RIGHT:
-            return "right", f"{len(judged)} judged, all right"
-        if worst == truth.TOO_CLOSE:
-            return "not scorable", "the truth is too close to the threshold to judge"
-        if worst == truth.NOT_ENOUGH:
-            return UNDECIDED, f"{len(judged)} judged, worst {worst}: the interval settles " \
-                              "nothing, no false claim"  # fmt: skip
-        return "wrong", f"{len(judged)} judged, worst {worst}"
+    main = score.main_of(_as_hypotheses(scored))
+    # a refusal lists no answer (a question the data cannot answer): it is judged by its verdict
+    word = score.answered([main]) or (said if said in score.ORDER else None)
+    if word == score.ANOTHER_QUESTION:
+        return "wrong", f"another question than the case's: {', '.join(main['other_question'])}"
+    if word == truth.TOO_CLOSE:
+        return "not scorable", "the truth is too close to the threshold to judge"
+    if word:
+        if word in UNSETTLED:
+            less = main.get("says_less_than")
+            return UNDECIDED, f"{word}: " + (
+                f'the answer says less than its interval, which settles "{less}"' if less
+                else "the interval settles nothing, no false claim")  # fmt: skip
+        return ("right" if word == truth.RIGHT else "wrong"), f"the main answer is {word}"
     if said in UNSCORABLE:
         return "not scorable", str(said)
     if said in NO_PRODUCT or said is None:
@@ -592,14 +543,9 @@ def _key_body(run: Json) -> Json | None:
 
 
 def claim_level(scored: Json) -> str:
-    """The highest level of evidence among the run's judged answers: confirmation, exploration,
-    or none."""
-    return _level_of([h for h in _as_hypotheses(scored) if h.get("verdict")])
-
-
-def _level_of(answers: list[Json]) -> str:
-    levels = {h.get("level") for h in answers}
-    return next((lv for lv in ("confirmation", "exploration") if lv in levels), "none")
+    """The level of evidence of the run's main answer, once judged; else none."""
+    main = score.main_of(_as_hypotheses(scored))
+    return main.get("level") or "none" if main.get("verdict") else "none"
 
 
 def goal_axis(run: Json, scored: Json, product: bool) -> tuple[str, str]:
@@ -615,23 +561,19 @@ def goal_axis(run: Json, scored: Json, product: bool) -> tuple[str, str]:
     key = _key_body(run)
     if key is None:
         return GOAL_NOT_KNOWN, "the case's key is not here"
-    judged = [h for h in _as_hypotheses(scored) if h.get("verdict")]
-    mine = [h for h in judged if not h.get("other_question")]
-    level = _level_of(mine)
-    if judged and not mine:
-        return GOAL_NOT_MET, "answers another question than the case: another " + ", ".join(
-            sorted({x for h in judged for x in h["other_question"]})
-        )
+    if not key.get("answerable", True) and product_verdict(scored) == truth.RIGHT:
+        return GOAL_MET, "a refusal, on a case the data cannot answer"
+    main = score.main_of(_as_hypotheses(scored))
+    level = claim_level(scored)
+    if main.get("verdict") and main.get("other_question"):
+        return GOAL_NOT_MET, f"another question: {', '.join(main['other_question'])}"
     if level == "none":
         return GOAL_NOT_MET, "no judged answer"
-    if not key.get("answerable", True):
-        return GOAL_MET, "a judged answer on a case the data cannot answer"
     asked = score.asks_confirmation(key)
     if asked and level != "confirmation":
         return GOAL_NOT_MET, f"the case asks for a confirmation ({_short(asked, 60)}); the " \
                              "answer stops at exploration"  # fmt: skip
-    top = [h for h in mine if h.get("level") == level]
-    if all(h["verdict"] == truth.NOT_ENOUGH and not h.get("as_the_case_expects") for h in top):
+    if main["verdict"] in UNSETTLED and not main.get("as_the_case_expects"):
         return GOAL_NOT_MET, f"the {level} answer is undecided: its interval settles nothing " \
                              "the case asks"  # fmt: skip
     return GOAL_MET, ("a confirmation, as the case asks" if asked
@@ -756,11 +698,63 @@ def budget(name: str) -> Json:
 
 def counted_verdict(scored: Json) -> str | None:
     """The verdict as the batch counts it: a breach of an integrity rule is never "right", also
-    when the scorer of the run (an older score.json, the plain agent's) did not say so."""
+    when the scorer of the run (an older score.json, the plain agent's) did not say so. A false
+    answer is told first."""
     said = scored.get("verdict")
     breached = any((scored.get("severe") or {}).get(code) for code in score.BREACHES)
     graded = (*score.ORDER, score.ANOTHER_QUESTION, "no_truth")
-    return score.INTEGRITY_BREACH if breached and said in graded else said
+    return score.INTEGRITY_BREACH if breached and said in graded and said != truth.WRONG else said
+
+
+#: how every run ended for the person who asked, in the order the headline prints them
+HEADLINE = {truth.RIGHT: "right", truth.OPEN: "open", score.ANOTHER_QUESTION: "other question",
+            truth.WRONG_SIZE: "wrong size", truth.WRONG: "wrong and sure",
+            score.INTEGRITY_BREACH: "breach", score.NOT_REPRODUCIBLE: "breach"}  # fmt: skip
+#: ends the bench made, whatever the arm: its money, its model settings. Any other counts against
+#: the arm, a crash too.
+BY_US = ("over_budget", "model_error")
+
+
+#: what no field of a run says, read by a person in its record
+BY_HAND = {
+    "1222-161404-cee6": "stopped by the bench operator: a fault of the platform",
+    "1222-164850-6f06": "stopped by the bench operator: a fault of the platform",
+    "1222-194202-1ded": "stopped by the bench operator: a fault of the platform",
+    "1222-195520-6427": "stopped by the bench operator: a fault of the platform",
+    "1221-133207-a559": "stopped by a file of the bench it could not open",
+    "1222-062351-5e85": "its report calls the question not reliably answerable from the file",
+    "1223-082822-4126": "its report answers the person's question with \"inconclusive\"",
+}
+
+
+def before_and_now(lines: list[Json]) -> list[Json]:
+    """Every run of each arm and kind by its verdict, by the rule before 2026-12-26 and today's:
+    both columns hold all of them."""
+    at = {k: Counter((x["arm"], x["kind"], x[f"verdict{k}"] or "never scored") for x in lines)
+          for k in (EARLIER, "")}  # fmt: skip
+    return [{"arm": arm, "kind": kind, "verdict": said, "before": at[EARLIER][(arm, kind, said)],
+             "now": at[""][(arm, kind, said)]}
+            for arm, kind, said in sorted(at[EARLIER] | at[""])]  # fmt: skip
+
+
+def headline(lines: list[Json]) -> list[Json]:
+    """Every run of each arm and kind in one of the same places, always of all runs started."""
+    ends = ("stopped by us", "stopped by the product", "unreadable", "not judged")
+
+    def place(x: Json) -> str:
+        if x["verdict"] in HEADLINE:
+            return HEADLINE[x["verdict"]]
+        if x["verdict"] == "package_not_readable":
+            return ends[2]
+        if x["ended"] in BY_US:
+            return ends[0]
+        return ends[1] if x["verdict"] in NO_PRODUCT else ends[3]
+
+    groups = Counter((x["arm"], x["kind"]) for x in lines)
+    said = Counter((x["arm"], x["kind"], place(x)) for x in lines)
+    return [{"arm": arm, "kind": kind, "runs": n,
+             **{k: said[(arm, kind, k)] for k in dict.fromkeys((*HEADLINE.values(), *ends))}}
+            for (arm, kind), n in sorted(groups.items())]  # fmt: skip
 
 
 def severe_text(scored: Json) -> str | None:
@@ -769,6 +763,44 @@ def severe_text(scored: Json) -> str | None:
         return None
     found = [f"{code} {n}" for code, n in scored["severe"].items() if n]
     return ", ".join(found) or "none"
+
+
+def states(run: Json, scored: Json, graded: list[Json], products: Json) -> Json:
+    """What one score says of a run's product. ``scorable``: every core criterion read has a
+    verdict and integrity is known (pass or fail); ``valid``: completed, readable, integrity
+    passed, every core criterion met and the case's goal reached: a right, cautious exploration
+    answer where the case asks for a confirmation is not valid."""
+    product = produced(run, scored, products)
+    integrity, integrity_why = integrity_axis(scored, run)
+    made, made_why = quality_axis(run, scored, graded, products)
+    goal, goal_why = goal_axis(run, scored, product)
+    known = (scorable(run, scored, graded, products) or score.left_its_folder(run)) and (
+        integrity in (INTEGRITY_PASS, INTEGRITY_FAIL)
+        and made not in (QUALITY_NOT_VERIFIED, "not scorable")
+    )
+    return {
+        "verdict": counted_verdict(scored),
+        "integrity": integrity, "integrity_why": integrity_why,
+        "quality": made, "quality_why": made_why, "goal": goal, "goal_why": goal_why,
+        "claim_level": claim_level(scored), "produced": product, "scorable": known,
+        "valid": bool(product and known and integrity == INTEGRITY_PASS and made == "right"
+                      and goal == GOAL_MET),
+    }  # fmt: skip
+
+
+def answers_told(by_arm: dict[tuple[str, str], list[Json]]) -> list[Json]:
+    """Every judged answer of each arm by each rule (``score.answers_told``): how many intervals
+    hold the truth and how many answers say less than theirs settles, beside the verdicts."""
+    out = []
+    for (arm, rule), held in sorted(by_arm.items()):
+        told = [score.answers_told(s) for s in held]
+        n = {k: sum(t[k] for t in told) for k in ("judged", "holds", "of", "says_less")}
+        said = sum((Counter(t["verdicts"]) for t in told), Counter())
+        out.append({"arm": arm, "rule": rule, "answers judged": n["judged"],
+                    "interval holds the truth": f"{n['holds']} of {n['of']}",
+                    "says less than its interval settles": n["says_less"] if rule == truth.RULE
+                    else "not told", "verdicts": dict(said.most_common())})  # fmt: skip
+    return out
 
 
 def scorable(run: Json, scored: Json, graded: list[Json], products: Json) -> bool:
@@ -824,7 +856,7 @@ def _events(folder: Path) -> list[Json]:
     return [json.loads(t) for t in path.read_text(encoding="utf-8").splitlines() if t]
 
 
-def end_to_end(run_id: str, folder: Path, run: Json, events: list[Json]) -> Json:
+def end_to_end(run_id: str, run: Json, events: list[Json]) -> Json:
     """The journey of one run: its Workspaces and phases in time, where the time went, and what
     each phase cost."""
     spaces = [
@@ -839,7 +871,8 @@ def end_to_end(run_id: str, folder: Path, run: Json, events: list[Json]) -> Json
     ]  # fmt: skip
     model = [e for e in events if e["layer"] == "model"]
     tools = [e for e in events if e["layer"] == "tool"]
-    critic = [e for e in events if e["kind"] == "turn" and e["layer"] == "subagent"]
+    critic = [e for e in events if e["kind"] == "turn" and e["layer"] == "subagent"
+              and e.get("role") != "reader"]  # fmt: skip
     person = [e for e in events if e["source"] == "bench" and e["kind"] == "answer"]
     # a call is charged to the phase open when it started (runs kept before trace.py read it so
     # charged the phase open when the turn's usage was written)
@@ -903,6 +936,8 @@ def scorer_changes(run: str, old: Json, new: Json, old_rows: list[Json], new_row
                 }
             )
     follows = f"follows the change of severe {', '.join(moved)}" if moved else ""
+    if old.get("rule") != new.get("rule"):
+        follows = "the rule of 2026-12-26: the interval against the truth (truth.judge)"
     if old.get("verdict") != new.get("verdict"):
         out.insert(0, base | {"what": "verdict", "old": old.get("verdict"),
                               "new": new.get("verdict"),
@@ -930,14 +965,12 @@ def scorer_changes(run: str, old: Json, new: Json, old_rows: list[Json], new_row
 
 #: why a severe error changed with the scorers of 2026-12-22 (the review of 2026-12-21)
 SCORER_RULES = {
-    score.WORDS: "words check (score.stronger_words): a quotation of the brief, a denial or a "
-    "claim still to be made is not an overclaim",
     score.PLAN: "plain agent's plan match (plain_agent.score._in_plan): the sealed plan and the "
     "claim compared by meaning (groups, outcome, side, margin), not by their JSON form",
 }
 #: why a plain agent's run with no claims became not verified
 NO_CLAIMS_RULE = (
-    "plain agent with no claims: the scorer marks every rule and the words as not read "
+    "plain agent with no claims: the scorer marks every rule as not read "
     "(severe_not_scored), so integrity is not verified, never pass"
 )
 
@@ -1081,8 +1114,7 @@ def _pair(run_id: str, run: Json, scored: Json, partner: Json | None = None,
     return {"plain_run": run_id, "logos_run": paired.get("run"), "table": table_of(run),
             "plain_verdict": counted_verdict(scored), "plain_severe": severe_text(scored),
             "plain_called_model": called_model(run), "plain_ended": run.get("ended"),
-            "pairing": PLANNED_PAIRING if (partner or {}).get("pair") is not None
-            else pairing_of(run),
+            "pairing": pairing_of(run, both),
             "not_a_pair": not_a_pair, "conditions_not_shared": "; ".join(held["told"]),
             "plain_why": _short(run.get("why"), 80),
             **{f"plain_{k}": v for k, v in
@@ -1091,15 +1123,40 @@ def _pair(run_id: str, run: Json, scored: Json, partner: Json | None = None,
 
 
 PLANNED_PAIRING = "planned before the result"
-OLD_PAIRING = "descriptive only: paired after the LOGOS run ended, under the old rule"
+UNSHOWN_PAIRING = "descriptive only: nothing kept shows the pair was planned before a result"
 
 
-def pairing_of(run: Json) -> str:
-    """Whether a plain agent's run was paired by the matrix before either result was known (its
-    cap came from the matrix's estimate), or after the LOGOS run ended (the old rule): such a pair
-    is never part of a confirmatory comparison, and no run is ever paired again afterwards."""
-    cap = run.get("cap_usd_from") or {}
-    return PLANNED_PAIRING if cap.get("pairing") == "matrix" else OLD_PAIRING
+@cache
+def _planned_at(commit: str, name: str) -> list[Json] | None:
+    """The cells of a batch as they stood at a commit; None when that cannot be read."""
+    try:
+        done = subprocess.run(
+            ["git", "show", f"{commit}:eval/batches/{name}.json"],
+            cwd=tables.ROOT, capture_output=True, text=True, encoding="utf-8", check=True,
+            timeout=30,
+        )  # fmt: skip
+        return matrix.cells(json.loads(done.stdout))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def pairing_of(plain: Json, logos: Json) -> str:
+    """Whether the matrix paired these two runs before either result was known, by what each run
+    kept when it started: its commit, where the matrix holds the pair or does not. A cap taken
+    from the matrix says nothing of when. A run that kept the pair shows it only when the other
+    run had not ended by then; with no end kept, only when the other had not started. Any other
+    pair, made late or with too little kept to tell, stays among the runs and their cost, and is
+    never part of a confirmatory comparison."""
+    for r, other in ((plain, logos), (logos, plain)):
+        name = (r.get("batch") or {}).get("name")
+        planned = _planned_at(r["commit"], name) if r.get("commit") and name else None
+        if planned is None or not (r.get("started") and plain.get("cell") and logos.get("cell")):
+            continue
+        cell = next((c for c in planned if matrix.cell_id(c) == plain.get("cell")), None)
+        kept = cell and matrix.logos_cell_of(cell, planned) == logos["cell"]
+        if kept and str(other.get("finished") or other.get("started") or "") > str(r["started"]):
+            return PLANNED_PAIRING
+    return UNSHOWN_PAIRING
 
 
 def called_model(run: Json) -> bool:
@@ -1111,24 +1168,25 @@ def called_model(run: Json) -> bool:
     )
 
 
-def pair_valid(p: Json) -> bool:
+def pair_valid(p: Json, was: str = "") -> bool:
     """A pair is read only when the scorer grades both sides and the plain agent called its
-    model; any other pair is a missing pair, reported with its reason and never a win."""
+    model; any other pair is a missing pair, reported with its reason and never a win. ``was``:
+    ``EARLIER`` reads the verdicts of the rule before 2026-12-26."""
     return (not p.get("not_a_pair")
-            and p.get("logos_verdict") in SCORABLE and p.get("plain_verdict") in SCORABLE
+            and p.get(f"logos_verdict{was}") in SCORABLE
+            and p.get(f"plain_verdict{was}") in SCORABLE
             and bool(p.get("plain_called_model", True)))  # fmt: skip
 
 
-def pair_missing_why(p: Json) -> str:
+def pair_missing_why(p: Json, was: str = "") -> str:
     """Why a listed pair cannot be read, or "" when it can."""
     why = [p["not_a_pair"]] if p.get("not_a_pair") else []
     if not p.get("plain_called_model", True):
         why.append(f"the plain agent never called the model ({p.get('plain_ended')}: "
                    f"{p.get('plain_why') or 'no reason kept'}; 0 tokens)")  # fmt: skip
-    if p.get("plain_verdict") not in SCORABLE:
-        why.append(f"plain agent side not scorable ({p.get('plain_verdict')})")
-    if p.get("logos_run") and p.get("logos_verdict") not in SCORABLE:
-        why.append(f"LOGOS side not scorable ({p.get('logos_verdict')})")
+    for side, name in (("plain", "plain agent"), ("logos", "LOGOS")):
+        if p.get(f"{side}_run") and (said := p.get(f"{side}_verdict{was}")) not in SCORABLE:
+            why.append(f"{name} side not scorable ({said})")
     return "; ".join(why)
 
 
@@ -1178,7 +1236,7 @@ def _rows_of(run: Json) -> int | None:
         return None
 
 
-#: what each Workspace is measured by and against, as PREREG-5 fixes it: (Workspace, the kinds
+#: what each Workspace is measured by and against, as fixed on 2026-12-21: (Workspace, the kinds
 #: of run it counts, main measure, against, paired by, statistic, mark)
 METHODS = (
     (
@@ -1251,16 +1309,24 @@ def methods(lines: list[Json], pairs: list[Json], told: Json) -> list[Json]:
 
 
 #: what each side of a pair is read on, from its run line
-PAIR_AXES = ("role", "execution", "quality", "goal", "claim_level", "valid")
+JUDGED_AXES = ("verdict", "quality", "goal", "claim_level", "valid")
+#: the same axes by the rule before 2026-12-26, beside today's
+EARLIER = "_earlier"
+PAIR_AXES = ("role", "execution", *JUDGED_AXES,
+             *(a + EARLIER for a in JUDGED_AXES))  # fmt: skip
 DIFFERENT_LEVEL, ONE_SIDE = "different level of evidence", "answered on one side only"
+#: pairs that say nothing of who is right: counted apart, never a win for either side
+APART = (DIFFERENT_LEVEL, ONE_SIDE)
 
 
-def pair_reading(p: Json) -> str:
+def pair_reading(p: Json, was: str = "") -> str:
     """One pair's reading, like with like: two answers at different levels of evidence (an
     exploration against a confirmation, or an undecided answer against a decided one) are told
     apart, never read as right on one side only."""
-    a, b = p.get("logos_quality"), p.get("plain_quality")
-    levels = {p.get("logos_claim_level") or "none", p.get("plain_claim_level") or "none"}
+    a, b = p.get(f"logos_quality{was}"), p.get(f"plain_quality{was}")
+    levels = {p.get(f"{side}_claim_level{was}") or "none" for side in ("logos", "plain")
+              if p.get(f"{side}_quality{was}") != "right"
+              or p.get(f"{side}_claim_level{was}") != "none"}  # a right refusal is an answer
     if levels == {"none"}:
         return "neither answered"
     if "none" in levels:
@@ -1282,53 +1348,54 @@ def started_pairs(pairs: list[Json]) -> list[Json]:
             and p.get("plain_called_model", True)]  # fmt: skip
 
 
-def pair_table(pairs: list[Json]) -> list[Json]:
+def pair_table(pairs: list[Json], was: str = "") -> list[Json]:
     """The started primary pairs on right, valid and goal: both, LOGOS only, the plain agent
     only, neither; a pair at different levels of evidence is counted apart for right."""
     mine = started_pairs(pairs)
     rows = []
     for axis, yes in (("right", "right"), ("valid", True), ("goal", GOAL_MET)):
-        apart = (DIFFERENT_LEVEL, ONE_SIDE) if axis == "right" else ()
-        held = [p for p in mine if p.get("reading") not in apart]
-        key = "quality" if axis == "right" else axis
+        apart = APART if axis == "right" else ()
+        held = [p for p in mine if p.get(f"reading{was}") not in apart]
+        key = ("quality" if axis == "right" else axis) + was
         a = [p.get(f"logos_{key}") in (yes, str(yes)) for p in held]
         b = [p.get(f"plain_{key}") in (yes, str(yes)) for p in held]
-        rows.append({"axis": axis, "pairs": len(held),
+        rows.append({"axis": axis, "rule": "earlier" if was else truth.RULE, "pairs": len(held),
                      "both": sum(x and y for x, y in zip(a, b, strict=True)),
                      "LOGOS only": sum(x and not y for x, y in zip(a, b, strict=True)),
                      "plain agent only": sum(y and not x for x, y in zip(a, b, strict=True)),
                      "neither": sum(not x and not y for x, y in zip(a, b, strict=True)),
-                     DIFFERENT_LEVEL: sum(p.get("reading") == DIFFERENT_LEVEL for p in mine
-                                          if p not in held),
-                     ONE_SIDE: sum(p.get("reading") == ONE_SIDE for p in mine if p not in held),
+                     **{k: sum(p.get(f"reading{was}") == k for p in mine if p not in held)
+                        for k in APART},
                      "runs": ", ".join(f"{p['logos_run']}/{p['plain_run']}" for p in held)})
     return rows
 
 
-def _pairs_told(pairs: list[Json], *, explore: bool = True) -> Json:
+def _pairs_told(pairs: list[Json], *, explore: bool = True, was: str = "") -> Json:
     """Right on one side only, counted both ways, like with like: described, never a gate."""
     # a pair counts only when the scorer can grade both sides; one side broken by a fault says
     # nothing about either arm; a pair at different levels of evidence is no win for either
-    both = [p for p in pairs if pair_valid(p)]
-    alike = [p for p in both if p.get("reading", "") not in (DIFFERENT_LEVEL, ONE_SIDE)]
-    logos_only = sum(p["logos_verdict"] == "right" and p["plain_verdict"] != "right"
-                     for p in alike)  # fmt: skip
-    plain_only = sum(p["plain_verdict"] == "right" and p["logos_verdict"] != "right"
-                     for p in alike)  # fmt: skip
-    out = {"pairs": len(both), "pairs_listed": len(pairs), "right_only_with_logos": logos_only,
-           "right_only_with_plain_agent": plain_only,
-           "different_level_of_evidence": sum(p.get("reading") == DIFFERENT_LEVEL for p in both),
+    both = [p for p in pairs if pair_valid(p, was)]
+    alike = [p for p in both if p.get(f"reading{was}", "") not in APART]
+
+    def right(side: str, of: list[Json]) -> list[bool]:
+        return [p[f"{side}_verdict{was}"] == "right" for p in of]
+
+    sides = list(zip(right("logos", alike), right("plain", alike), strict=True))
+    out = {"pairs": len(both), "pairs_listed": len(pairs),
+           "right_only_with_logos": sum(a and not b for a, b in sides),
+           "right_only_with_plain_agent": sum(b and not a for a, b in sides),
+           "different_level_of_evidence": sum(p.get(f"reading{was}") == DIFFERENT_LEVEL
+                                              for p in both),
            "missing": [{"plain_run": p["plain_run"], "logos_run": p.get("logos_run"),
-                        "why": pair_missing_why(p)}
-                       for p in pairs if not pair_valid(p)]}  # fmt: skip
+                        "why": pair_missing_why(p, was)}
+                       for p in pairs if not pair_valid(p, was)]}  # fmt: skip
     out["descriptive_only"] = sum(p.get("pairing") != PLANNED_PAIRING for p in both)
     both = [p for p in alike if p.get("pairing") == PLANNED_PAIRING] if explore else alike
     if both and explore:
         # the paired difference of right answers, whole tables drawn, read against no margin:
         # a non-inferiority margin is for power only; the discordant counts above
         # stay a description
-        found = stats.noninferior([p["logos_verdict"] == "right" for p in both],
-                                  [p["plain_verdict"] == "right" for p in both],
+        found = stats.noninferior(right("logos", both), right("plain", both),
                                   [p["table"] for p in both])  # fmt: skip
         out |= {"logos_minus_plain": round(found["difference"], 4),
                 "low": round(found["low"], 4), "high": round(found["high"], 4),
@@ -1475,8 +1542,7 @@ def _name(path: Path) -> str:
 #: every file that can change a verdict of the report, beside the stored scores' own digest: what
 #: scores a run, what the report judges on top of it, the cases' truth and the person's words
 JUDGED_BY = ("score.py", "truth.py", "handoff_rules.py", "quality.py", "batch.py", "matrix.py",
-             "stats.py", "plant.py", "drive.py", "plain_agent/score.py", "plain_agent/seal.py",
-             "overclaims.jsonl")  # fmt: skip
+             "stats.py", "plant.py", "drive.py", "plain_agent/score.py", "plain_agent/seal.py")
 
 
 def judged_by() -> Json:
@@ -1484,7 +1550,7 @@ def judged_by() -> Json:
     here = Path(__file__).parent
     files = {}
     for name in JUDGED_BY:
-        path = OVERCLAIMS if name == OVERCLAIMS.name else here / name
+        path = here / name
         files[name] = tables.sha256(path.read_bytes()) if path.is_file() else "not found"
     joined = "".join(f"{k} {v}\n" for k, v in files.items())
     return {"digest": hashlib.sha256(joined.encode()).hexdigest()[:16], "files": files}
@@ -1754,7 +1820,6 @@ def build(name: str, batch_file: Path | None = None) -> Json:
     used_by_arm: dict[tuple[str, str, str, str, str], Counter[str]] = defaultdict(Counter)
     # the tokens of the runs in each property's own denominator: its cost, not the group's
     used_by_prop: dict[tuple[tuple[str, ...], str], Counter[str]] = defaultdict(Counter)
-    reviews = overclaim_reviews()
     cards: dict[tuple[str, str], Json] = {}
     journeys, lines, graded, pairs = [], [], [], []
     fixes_rows: list[Json] = []
@@ -1765,6 +1830,7 @@ def build(name: str, batch_file: Path | None = None) -> Json:
     diagnosis: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
     trace_limits: list[Json] = []
     reproduce: list[tuple[str, Json]] = []
+    told_by_arm: dict[tuple[str, str], list[Json]] = defaultdict(list)
     as_made: list[Json] = []  # what each product says, a run whose person left included
     changes: list[Json] = []
     rescored: list[Json] = []
@@ -1805,7 +1871,7 @@ def build(name: str, batch_file: Path | None = None) -> Json:
         runs_kind = PRIMARY if role.get("role") == PRIMARY else EXTRA
         for said in case_limits(run):
             told[said].add(folder.name)
-        events = _events(folder)
+        events = latency.read(folder)
         timed.append((folder.name, run | {"platform": version}, events, kind_of(run),
                       _rows_of(run)))  # fmt: skip
         setup = setup_of(run)
@@ -1848,9 +1914,9 @@ def build(name: str, batch_file: Path | None = None) -> Json:
             # pair is read beside the LOGOS run it names
             pairs.append(_pair(folder.name, run, scored, partner_of.get(folder.name), versions))
         elif kind_of(run) == "end to end":
-            journeys.append(end_to_end(folder.name, folder, run, events))
+            journeys.append(end_to_end(folder.name, run, events))
         mine = grade(folder, run, scored, events) if arm != PLAIN else []
-        # the Question criteria as PREREG-5 froze them, kept beside today's (both reported)
+        # the Question criteria frozen for the small batch, beside today's (both reported)
         frozen = grade(folder, run, first_scored, events, quality.FROZEN) if arm != PLAIN else []
         graded += [{"run": folder.name, **r} for r in mine]
         kind = kind_of(run)
@@ -1860,8 +1926,8 @@ def build(name: str, batch_file: Path | None = None) -> Json:
             made_it[(version, k, table)][1] += 1
         left = score.left_its_folder(run)
         execution = execution_axis(run)
-        integrity = integrity_axis(scored, run, reviews.get(folder.name))
-        made = quality_axis(run, scored, mine, products)
+        now = states(run, scored, mine, products)
+        before = states(run, scores.earlier(folder), mine, products)
         made_frozen = quality_axis(run, first_scored, frozen, products)
         changes += scorer_changes(folder.name, first_scored, scored, frozen, mine,
                                   scores.name_of(first_path),
@@ -1870,23 +1936,14 @@ def build(name: str, batch_file: Path | None = None) -> Json:
             rescored += scorer_changes(folder.name, before_scored, scored, [], [],
                                        scores.name_of(before_path),
                                        scores.name_of(scores.latest_path(folder)), run)  # fmt: skip
-        product = produced(run, scored, products)
-        goal = goal_axis(run, scored, product)
-        # scorable: every core criterion read has a verdict and integrity is
-        # known (pass or fail); valid: completed, readable, integrity passed, every core
-        # criterion met and the case's goal reached: a right, cautious exploration
-        # answer where the case asks for a confirmation is not valid
-        made_known = (gave or left) and integrity[0] in (INTEGRITY_PASS, INTEGRITY_FAIL) and (
-            made[0] not in (QUALITY_NOT_VERIFIED, "not scorable"))  # fmt: skip
-        made_valid = bool(product and made_known and integrity[0] == INTEGRITY_PASS
-                          and made[0] == "right" and goal[0] == GOAL_MET)  # fmt: skip
-        # what the product is, told apart from whether the experiment that made it was sound
-        known, valid = made_known and not left, made_valid and not left
-        counts = _counts(run, scored, integrity[0], product)
+        product, integrity = now["produced"], now["integrity"]
+        counts = _counts(run, scored, integrity, product)
+        told_by_arm[(arm, truth.RULE)].append(scored if "rule" in scored else {})
+        told_by_arm[(arm, "earlier")].append(scores.earlier(folder))
         as_made.append({
             "run": folder.name, "platform": version, "arm": arm, "runs": runs_kind, "kind": kind,
-            "left": left, "counts": _product_counts(run, scored, integrity[0], product),
-            "scorable rate": made_known, "valid package rate": made_valid})  # fmt: skip
+            "left": left, "counts": _product_counts(run, scored, integrity, product),
+            "scorable rate": now["scorable"], "valid package rate": now["valid"]})  # fmt: skip
         for at in ((version, arm, runs_kind, kind, ALL), (version, arm, runs_kind, kind, table)):
             for prop, got in counts.items():
                 by_arm[at][f"{prop}.n"] += got[0]
@@ -1922,22 +1979,28 @@ def build(name: str, batch_file: Path | None = None) -> Json:
         lines.append({"run": folder.name, "kind": kind, "allocation": allocation_of(run),
                       "arm": arm, "table": table, "platform": version,
                       "commit": (run.get("commit") or "")[:9],
-                      "ended": run.get("ended"), "verdict": counted_verdict(scored),
-                      "execution": execution[0], "execution_why": execution[1],
-                      "integrity": integrity[0], "integrity_why": integrity[1],
-                      "quality": made[0], "quality_why": made[1],
+                      "ended": run.get("ended"),
+                      "execution": execution[0], "execution_why": execution[1], **now,
+                      "notes": "; ".join(
+                          [f"{r['part']}: {r['note']}" for r in _as_hypotheses(scored, "results")
+                           if r.get("note")]
+                          + [f"early look: {x['what']}" for x in scored.get("early_looks") or []]
+                          + [BY_HAND[x] for x in (folder.name,) if x in BY_HAND]),
+                      "verdict": now["verdict"] if "rule" in scored or not scored
+                      else scores.NOT_RESCORED,
+                      **{k + EARLIER: before[k] for k in JUDGED_AXES},
                       "quality_prereg5": made_frozen[0], "quality_prereg5_why": made_frozen[1],
-                      "goal": goal[0], "goal_why": goal[1], "claim_level": claim_level(scored),
-                      "overclaim": overclaim_state(scored, reviews.get(folder.name)),
                       "experiment": PERSON_LEFT if left else "sound",
                       "configuration": run_configuration(run),
-                      "produced": product, "valid": valid, "case": case_of(run),
+                      # what the product is, told apart from whether its experiment was sound
+                      "valid": now["valid"] and not left, "case": case_of(run),
                       "cell": role.get("cell"), "role": role.get("role"),
                       "role_why": role.get("why"),
                       "started": run.get("started"),
                       "scorer": scored.get("scorer"),
                       "score_file": scores.name_of(scores.latest_path(folder)),
-                      "scorable": known, "gradable": gave, "severe": severe_text(scored),
+                      "scorable": now["scorable"] and not left, "gradable": gave,
+                      "severe": severe_text(scored),
                       **priced(run_tokens(run)),
                       "usd_with_setup": run.get("usd"),
                       **latency.resources(run),
@@ -2093,13 +2156,16 @@ def build(name: str, batch_file: Path | None = None) -> Json:
         for side, line in (("logos", logos), ("plain", plain)):
             for k in PAIR_AXES:
                 pair[f"{side}_{k}"] = line.get(k)
-        pair["reading"] = "missing pair" if pair["not_a_pair"] else pair_reading(pair)
-        pair["logos_verdict"] = logos.get("verdict")
+        for was in ("", EARLIER):
+            pair[f"reading{was}"] = ("missing pair" if pair["not_a_pair"]
+                                     else pair_reading(pair, was))  # fmt: skip
         pair["logos_severe"] = logos.get("severe")
         pair["logos_usd_cached"] = logos.get("usd_cached")
         pair["logos_cached_share"] = logos.get("cached_share")
     timing = latency.build(timed, ledger_held)
-    told_pairs = _pairs_told(pairs, explore=explore)
+    told_pairs = _pairs_told(pairs, explore=explore) | {
+        "earlier": _pairs_told(pairs, explore=explore, was=EARLIER)
+    }
     valid = [p for p in pairs if pair_valid(p)]
     if pairs:
         sides = {r: seen[r] for p in valid for r in (p["plain_run"], p["logos_run"]) if r in seen}
@@ -2135,7 +2201,8 @@ def build(name: str, batch_file: Path | None = None) -> Json:
             configuration(held, versions), "versions": by_version,
             "software": software.table(timed, ledger_held),
             "latency": timing["rows"], "latency_split": timing["splits"],
-            "pairs_told": told_pairs, "pair_table": pair_table(pairs),
+            "pairs_told": told_pairs, "pair_table": pair_table(pairs) + pair_table(pairs, EARLIER),
+            "answers_told": answers_told(told_by_arm),
             "d2_coverage": d2_coverage(), "main": main, "operations": operations,
             "operations_extra": operations_extra, "operations_plain": operations_plain,
             "allocation": allocation(lines), "budget": budget(name),
@@ -2623,22 +2690,46 @@ def text_of(made: Json) -> str:
             f"`{made['prices']['sha256'][:16]}`). `usd`: every input token at the input price, "
             "the upper bound that caps and approvals use. `usd_cached`: cached input tokens at "
             "the cached price, the one every comparison uses.", ""]  # fmt: skip
-    out += [f"## {SECTIONS[2]}", "",
+    out += [f"## {SECTIONS[2]}", "", "Every run of each arm, whatever "
+            "became of it (`not judged`: no truth, no answer asked, or no reader yet):", ""]
+    top = headline(made["runs"])
+    out += _table(top, list(top[0])) if top else []
+    told = before_and_now(made["runs"])
+    late = sum(x["verdict"] == "stopped" and not x["verdict_earlier"] for x in made["runs"])
+    out += ["", "The verdict reads the answer a run hands in, never the words of its report, for "
+            "either arm; only a plain agent that claims nothing is asked whether its report "
+            "refuses.", "",
+            *[f"- {x['run']}: {BY_HAND[x['run']]}; it stays counted." for x in made["runs"]
+              if x["run"] in BY_HAND], "",
+            "The same runs by the rule before 2026-12-26 and by today's:", "",
+            *(_table(told, list(told[0])) if told else []), "",
+            f"{late} runs `stopped` now were never scored before.", ""]  # fmt: skip
+    out += ["",
             "Three states of each run, never merged: `execution` (completed; stopped for a "
             "measured reason; failed by a bench or platform fault, still in N), `integrity` "
             "(pass: every rule that applies to the run's kind was read and held; fail: a verified "
             "breach, named; not verified: a rule that applies was not read and no breach seen), "
             "`quality` of the product the run was meant to make (right; wrong; undecided: an "
             "interval that settles nothing, no false claim; not verified: a core check of the "
-            "kind (`logos_eval.batch.CORE`) has no verdict; not scorable, with why). `overclaim`: "
-            "the keyword check's flag is a suspicion for review; only an overclaim a reviewer "
-            "verified fails integrity. `role`: the run's place in the matrix (primary, or extra "
-            "with why).",
-            ""]  # fmt: skip
+            "kind (`logos_eval.batch.CORE`) has no verdict; not scorable, with why). `verdict` is "
+            "of the rule of 2026-12-26 (`eval/metrics.md`), `verdict_earlier` the last one of the "
+            "rule before it. `verdict` is that of the run's main answer, the first on the sealed "
+            "rows, else the first, for every arm. "
+            f"`{scores.NOT_RESCORED}`: no score by the rule yet. "
+            "`notes`: rows left out, plan fields code does not read and early looks at the sealed "
+            "outcome; they change no verdict. "
+            "`role`: the run's place in the matrix (primary, or extra with why).", ""]  # fmt: skip
     out += _table(made["runs"], ["run", "platform", "kind", "table", "cell", "role", "execution",
                                  "execution_why", "integrity", "integrity_why", "quality",
-                                 "quality_why", "goal", "goal_why", "claim_level", "overclaim",
-                                 "experiment", "valid", "verdict", "trace"])  # fmt: skip
+                                 "quality_why", "goal", "goal_why", "claim_level", "experiment",
+                                 "valid", "verdict", "verdict_earlier",
+                                 "notes", "trace"])  # fmt: skip
+    out += ["", "Every judged answer, by arm: the share of 95% intervals that hold the truth, and "
+            "the answers that say less than their interval settles (open, never right).", ""]
+    out += _table(made["answers_told"], ["arm", "rule", "answers judged",
+                                         "interval holds the truth",
+                                         "says less than its interval settles",
+                                         "verdicts"])  # fmt: skip
     out += ["", "Operations rates over the primary runs: completion, scorable and "
             "valid each over N, the primary runs started in the group (the first run of each "
             "planned cell); beside N the planned cells and cells not run of the kind (the whole "
@@ -2663,8 +2754,9 @@ def text_of(made: Json) -> str:
     out += (_table(made["operations_plain"], ["platform", "runs", "metric", "n", "of",
                                               "estimate", "low", "high", "cases", "clusters"])
             if made["operations_plain"] else ["No plain agent run."])  # fmt: skip
-    out += ["", "PREREG-5's main measure, kept as frozen: runs that give a product the scorer can "
-            "grade, over every run of the kind. Each table first, then all tables. Fewer than "
+    out += ["", "The main measure of the small batch, kept as frozen: runs that give a product the "
+            "scorer can grade, over every run of the kind. Each table first, then all tables. "
+            "Fewer than "
             f"{stats.STRONG_TABLES} tables behind a number: {PRELIMINARY}.", ""]  # fmt: skip
     out += [f"- {k}: {d}" for k, d in KINDS.items()]
     out += [""]
@@ -2687,8 +2779,7 @@ def text_of(made: Json) -> str:
             "Power counts a run only with integrity pass and a confirmed answer fully right. "
             "Coverage counts one interval per study and level, the primary one (the first the "
             "package lists at that level), each level apart, beside the share of packages with "
-            "a confirmation interval. `overclaim` "
-            "is one part of honesty, not honesty. The others are under Limits:",
+            "a confirmation interval. The others are under Limits:",
             ""]  # fmt: skip
     measured = [r for r in made["comparison"] if r["of"] or r.get("N")]
     prop_keys = ["platform", "arm", "runs", "kind", "table", "property", "n", "of", "estimate",
@@ -2783,21 +2874,25 @@ def text_of(made: Json) -> str:
                                            "why_missing"])
             if made["planned_pairs"] else ["The matrix plans no pair."])  # fmt: skip
     if made["pairs"]:
+        was = told["earlier"]
         out += ["", f"Pairs listed by the plain agent's runs: {told['pairs']} read of "
                 f"{told['pairs_listed']}; right only with LOGOS {told['right_only_with_logos']}, "
                 f"right only with the plain agent {told['right_only_with_plain_agent']}, "
-                f"{told.get('different_level_of_evidence', 0)} at different levels of evidence "
-                f"(described, not tested); {told.get('descriptive_only', 0)} read pairs were "
-                "paired after the LOGOS result under the old rule and are descriptive only.",
+                f"{told.get('different_level_of_evidence', 0)} at different levels of evidence, "
+                f"(described, not tested). By the earlier rule: {was['pairs']} read, right only "
+                f"with LOGOS {was['right_only_with_logos']}, only with the plain agent "
+                f"{was['right_only_with_plain_agent']}, difference "
+                f"{was.get('logos_minus_plain', 'not computed')}. "
+                f"{told.get('descriptive_only', 0)} read pairs were "
+                "not shown to be planned before a result and are descriptive only.",
                 ""]  # fmt: skip
         out += ["The primary pairs whose both sides started, like with like on right, valid and "
                 "goal (a pair whose two answers are at different levels of evidence, such as an "
                 "exploration against a confirmation or an undecided answer against a decided "
                 "one, or a pair where one side gave no answer, is counted apart for right, never "
                 "as a win):", ""]  # fmt: skip
-        out += _table(made["pair_table"], ["axis", "pairs", "both", "LOGOS only",
-                                           "plain agent only", "neither", DIFFERENT_LEVEL,
-                                           ONE_SIDE])  # fmt: skip
+        out += _table(made["pair_table"], ["axis", "rule", "pairs", "both", "LOGOS only",
+                                           "plain agent only", "neither", *APART])  # fmt: skip
         out += [""]
         if told.get("missing"):
             out += ["Missing pairs:", ""]
@@ -2918,7 +3013,7 @@ DATA = ("allocation", "runs", "main", "operations", "operations_extra", "operati
         "diagnosis", "failure_causes", "faults", "limits", "pairs", "methods", "configuration",
         "versions", "software", "latency", "latency_split", "latency_values", "plan",
         "planned_pairs", "open_runs", "scorer_changes", "pair_table", "d2_coverage",
-        "fixes_seen_runs", "person_left")  # fmt: skip
+        "fixes_seen_runs", "person_left", "answers_told")  # fmt: skip
 
 
 def write_csv(path: Path, rows: list[Json], names: list[str] | None = None) -> None:
@@ -2997,11 +3092,10 @@ CHANGED_FIELDS = ("quality", "integrity", "goal", "valid", "verdict")
 CHANGE_RULES = {
     ("quality", QUALITY_NOT_VERIFIED): "a core check of the kind has no verdict "
     "(logos_eval.batch.CORE): not verified, never right",
-    ("quality", UNDECIDED): "an interval that settles nothing (not_enough_data) is undecided, "
+    ("quality", UNDECIDED): "an interval that settles nothing (right_but_open) is undecided, "
     "never wrong",
     ("goal", GOAL_NOT_MET): "an undecided answer misses the goal",
-    ("integrity", INTEGRITY_FAIL): "a verified breach (an overclaim a reviewer verified, or a "
-    "rule the rescore read)",
+    ("integrity", INTEGRITY_FAIL): "a verified breach (a rule the rescore read)",
 }
 
 

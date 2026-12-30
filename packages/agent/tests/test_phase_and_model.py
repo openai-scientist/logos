@@ -1,33 +1,25 @@
 """The phase heads the instructions and the Skill index and changes between two model calls of one
-turn; a tool of another phase is refused with why, and every call records the phase. The
-reasoning effort is sent only
-when set, for the assistant and the critic apart, and the usage event names it. On the Responses
-API the encrypted reasoning comes back and is sent again; an endpoint without it is refused at
-once."""
+turn, and every call records the phase. The reasoning effort is sent only when set, for the
+assistant and the critic apart, and the usage event names it. On the Responses API the encrypted
+reasoning comes back and is sent again; an endpoint without it is refused at once."""
 
 from __future__ import annotations
 
 import json
 
 import httpx
-import pytest
-from agents import OpenAIChatCompletionsModel, OpenAIResponsesModel
+from agents import OpenAIResponsesModel
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from logos_agent import (
     AgentConfig,
     CellDisclosure,
-    ConfigError,
     MemoryRecord,
     PhaseNow,
     Runtime,
     Skill,
     StaticSkills,
     build_model,
-    ensure_api,
-    index_text,
-    parse_skill,
-    skill_sha256,
     tool,
 )
 
@@ -51,7 +43,7 @@ def make(model, tools, record, **more) -> Runtime:
         tools=tools,
         instructions="You are a research assistant.",
         record=record,
-        disclosure=CellDisclosure(),
+        disclosure=CellDisclosure(min_cell=5),
         **more,
     )
 
@@ -117,52 +109,6 @@ async def test_the_phase_heads_the_instructions_and_changes_within_a_turn():
     assert {e["status"] for e in record.of_type("tool.finished")} == {"ran"}
 
 
-async def test_the_skills_of_the_phase_come_whole_in_the_instructions_read_once():
-    skills = StaticSkills(
-        [
-            Skill(name="alpha-general", description="Any time.", text="General rule."),
-            Skill(name="zeta-survey", description="d", text="Survey rule.", phases=("survey",)),
-        ]
-    )
-    phase = PhaseNow("survey", "## Current phase")
-    model = Seen(
-        [[function_call("count_rows", {"group": "a"}, call_id="c1")], [assistant_message("ok")]]
-    )
-    await make(model, [count_rows], MemoryRecord(), skills=skills, phase=lambda: phase).run("go")
-    first, second = model.instructions
-    assert "Survey rule." in first and first == second  # the same text at each call
-    assert "General rule." not in first  # a Skill of no phase is read on demand
-    assert [r["name"] for r in skills.reads] == ["zeta-survey"]  # read once, and recorded
-
-
-async def test_a_tool_of_another_phase_is_refused_with_the_phase_it_belongs_to():
-    why = "refused: count_rows does the work of Survey; the study is in Understand."
-    model = Seen(
-        [
-            [function_call("count_rows", {"group": "a"}, call_id="c1")],
-            [assistant_message("It belongs to the survey.")],
-        ]
-    )
-    record = MemoryRecord()
-    phase = PhaseNow("understand", "## Current phase", {"count_rows": why})
-    await make(model, [count_rows], record, phase=lambda: phase).run("count")
-    (finished,) = record.of_type("tool.finished")
-    assert (finished["status"], finished["reason"]) == ("refused", "other_phase")
-
-
-def test_a_skill_names_its_phases_and_the_index_puts_them_first():
-    raw = "---\nname: a\ndescription: d\nstages: data\nphases: [understand, diagnose]\n---\nBody"
-    skill = parse_skill(raw)
-    assert skill.phases == ("diagnose", "understand")
-    assert skill.sha256 == skill_sha256("a", "d", ["data"], "Body", ["understand", "diagnose"])
-    # a Skill without phases keeps the hash it had before phases existed
-    plain = parse_skill("---\nname: a\ndescription: d\nstages: data\n---\nBody")
-    assert plain.phases == () and plain.sha256 == skill_sha256("a", "d", ["data"], "Body")
-    text = index_text(SKILLS.index(), "survey")
-    assert text.index("zeta-survey") < text.index("alpha-general")
-    assert index_text(SKILLS.index()) == index_text(SKILLS.index(), None)
-
-
 # ---- the model settings -------------------------------------------------------------------------
 
 
@@ -177,56 +123,6 @@ def chunks(message: dict) -> bytes:
                                           "total_tokens": 5}},
     ]  # fmt: skip
     return ("".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n").encode()
-
-
-async def _chat_request(config: AgentConfig) -> tuple[dict, MemoryRecord]:
-    sent: list[dict] = []
-
-    def router(request: httpx.Request) -> httpx.Response:
-        sent.append(json.loads(request.content))
-        return httpx.Response(
-            200, content=chunks({"content": "Hi."}), headers={"content-type": "text/event-stream"}
-        )
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(router))
-    model = build_model(config, http_client=client)
-    assert isinstance(model, OpenAIChatCompletionsModel)
-    record = MemoryRecord()
-    await make(model, [count_rows], record, model_settings=config.model_settings()).run("hi")
-    (body,) = sent
-    return body, record
-
-
-@pytest.mark.parametrize(
-    ("env", "assistant", "critic"),
-    [
-        ({}, "medium", "medium"),  # unset, medium is sent: no effort named thinks longest
-        (
-            {"LOGOS_AGENT_REASONING_EFFORT": "low", "LOGOS_CRITIC_REASONING_EFFORT": "high"},
-            "low",
-            "high",
-        ),
-    ],
-)
-async def test_each_role_sends_its_effort_and_medium_when_none_is_set(env, assistant, critic):
-    config = AgentConfig.from_env({**ENV, **env})
-    for role_config, effort in ((config, assistant), (config.critic(), critic)):
-        body, record = await _chat_request(role_config)
-        assert body["model"] == role_config.model
-        assert body["reasoning_effort"] == effort
-        (usage,) = record.of_type("usage")
-        assert usage["reasoning_effort"] == effort
-
-
-def test_an_unknown_effort_or_api_is_refused():
-    with pytest.raises(ConfigError, match="LOGOS_AGENT_REASONING_EFFORT=hard"):
-        AgentConfig.from_env({**ENV, "LOGOS_AGENT_REASONING_EFFORT": "hard"})
-    with pytest.raises(ConfigError, match="LOGOS_AGENT_API=grpc"):
-        AgentConfig.from_env({**ENV, "LOGOS_AGENT_API": "grpc"})
-    assert AgentConfig.from_env(ENV).api == "chat"
-    # several tool calls in one step are always allowed; unset, the effort is medium
-    plain = AgentConfig.from_env(ENV).model_settings()
-    assert plain.parallel_tool_calls is True and plain.reasoning.effort == "medium"
 
 
 # ---- the Responses API --------------------------------------------------------------------------
@@ -313,36 +209,6 @@ async def test_the_responses_api_sends_the_encrypted_reasoning_again():
     assert usage["reasoning_effort"] == "medium"
 
 
-async def test_an_endpoint_without_the_responses_api_is_refused_at_once():
-    config = AgentConfig.from_env({**ENV, "LOGOS_AGENT_API": "responses"})
-    calls: list[str] = []
-
-    def router(request: httpx.Request) -> httpx.Response:
-        calls.append(request.url.path)
-        return httpx.Response(404, json={"error": {"message": "not found"}})
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(router))
-    with pytest.raises(ConfigError, match=r"does not serve the Responses API.*HTTP 404"):
-        await ensure_api(config, http_client=client)
-    assert calls == ["/v1/responses"]  # once, never retried, never sent to chat instead
-
-    served = AgentConfig.from_env(
-        {**ENV, "LOGOS_AGENT_API": "responses", "LOGOS_AGENT_MODEL": "served-model"}
-    )
-
-    def ok(request: httpx.Request) -> httpx.Response:
-        calls.append("ok")
-        return httpx.Response(200, json=_response(ANSWER))
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(ok))
-    await ensure_api(served, http_client=client)
-    await ensure_api(served, http_client=client)  # checked once per process
-    assert calls.count("ok") == 1
-    # chat is never checked
-    await ensure_api(AgentConfig.from_env(ENV), http_client=client)
-    assert calls.count("ok") == 1
-
-
 def test_old_tool_results_are_sent_as_a_line_and_the_recent_ones_whole():
     """A long turn does not send every result it ever read at each model call: the last
     ``KEPT_RESULTS`` go whole, older long ones become a line naming the tool ``TRIM_STEP`` at a
@@ -369,35 +235,3 @@ def test_old_tool_results_are_sent_as_a_line_and_the_recent_ones_whole():
     assert outputs[-1] == "short"
     assert out[0] == items[0] and len(out) == len(items)
     assert items[2]["output"] == long  # the input itself is left as it was
-
-
-def test_the_work_of_a_phase_left_is_not_sent_again():
-    from logos_agent.runtime import PHASE_LEFT, folded
-
-    def call(n, name, output):
-        return [{"type": "function_call", "call_id": n, "name": name, "arguments": "{}"},
-                {"type": "function_call_output", "call_id": n, "output": output}]  # fmt: skip
-
-    first = [
-        {"role": "user", "content": "go"},
-        {"type": "reasoning", "id": "r1", "summary": []},
-        *call("a", "data_add_pattern", "recorded"),
-        *call("q", "ask_researcher", "yes, my shop"),
-        *call("no", "propose_phase_change", "refused: not done"),
-    ]
-    assert folded(first) == first  # no phase was left: nothing changes
-    beside = [
-        {"type": "function_call", "call_id": "m", "name": "propose_phase_change",
-         "arguments": "{}"},
-        {"type": "function_call", "call_id": "b", "name": "data_seal", "arguments": "{}"},
-        {"type": "function_call_output", "call_id": "m", "output": '{"phase": "verify"}'},
-        {"type": "function_call_output", "call_id": "b", "output": "sealed"},
-    ]  # fmt: skip
-    now = call("c", "data_verify", "holds")
-    out = folded([*first, *beside, *now])
-    assert [i.get("call_id", i.get("role")) for i in out] == ["user", "q", "q", "m", "m", "c", "c"]
-    assert out[4]["output"] == '{"phase": "verify"}' + PHASE_LEFT
-    assert out[-2:] == now
-    # every result still has its call, and every call its result
-    made = {i["call_id"] for i in out if i.get("type") == "function_call"}
-    assert made == {i["call_id"] for i in out if i.get("type") == "function_call_output"}

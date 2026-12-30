@@ -1,0 +1,59 @@
+# one of the eight cases of the whole-study comparison (batches/whole-study.json)
+table = "student_dropout"
+file = "students.csv"
+about = "No effect, and nothing hides it: places were drawn by lot, and the grades typed on the other scale fall on both groups alike."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "no repeated rows are planted: the copies would stand among rows a study may keep aside",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I work in the admission office of a college. Each row is one student. Some had taken our free summer
+course before the admission exam and some had not (column {planted}). Does the summer course raise the
+admission grade (column Admission grade)? I need to decide whether we offer it again.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You work in the admission office of a college. You know students and forms.
+
+## What you know
+
+- The course is a lot of work for the teachers: under 5 points of the admission grade it is not worth it.
+- More students asked for the course than there were places, so places were drawn by lot.
+- The admission grade goes from 0 to 200. Some schools write grades from 0 to 20.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "Admission grade"
+kind = "continuous"
+floor = 0.0
+ceiling = 200.0
+
+[planted]
+names = ["summer_course", "prep_course", "course_before_exam"]
+levels = ["yes", "no"]
+effect = 0.0
+says = "whether the student took the summer course before the admission exam, places drawn by lot (categorical: yes, no)"
+
+[faults]
+unit_mix = { column = "Admission grade", factor = 0.1, share = 0.02 }
+label_variant = { column = "{planted}", from = "yes", to = "Yes", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 5.0
+unit = "mean admission grade, in points of 200"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

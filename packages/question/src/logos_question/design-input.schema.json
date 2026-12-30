@@ -42,7 +42,6 @@
         },
         "meaning": {
           "description": "What the column measures, in plain words",
-          "minLength": 3,
           "title": "Meaning",
           "type": "string"
         },
@@ -54,7 +53,8 @@
             "ordinal",
             "date",
             "text",
-            "id"
+            "id",
+            "unknown"
           ],
           "title": "Kind",
           "type": "string"
@@ -106,6 +106,17 @@
           ],
           "title": "Measured",
           "type": "string"
+        },
+        "timing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "forbidden_reason": {
           "anyOf": [
@@ -228,11 +239,12 @@
     },
     "Contrast": {
       "additionalProperties": false,
-      "description": "What is compared: two groups, models or arms of one factor, components of a pipeline.",
+      "description": "What is compared: two groups, more against less of an amount, models or arms of one factor,\ncomponents of a pipeline.",
       "properties": {
         "kind": {
           "enum": [
             "groups",
+            "amount",
             "models",
             "arms",
             "components",
@@ -252,6 +264,18 @@
             }
           ],
           "default": null
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exposure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "kind amount: the numeric exposure, and the step its answer is given for"
         },
         "arms": {
           "default": [],
@@ -310,16 +334,30 @@
           "type": "integer"
         },
         "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "Where the data come from, and the licence",
-          "minLength": 3,
-          "title": "Source",
-          "type": "string"
+          "title": "Source"
         },
         "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "What one row is (a student, a visit)",
-          "minLength": 3,
-          "title": "Unit",
-          "type": "string"
+          "title": "Unit"
         },
         "unit_keys": {
           "default": [],
@@ -409,8 +447,6 @@
         "clean_version_id",
         "sha256",
         "rows",
-        "source",
-        "unit",
         "dictionary"
       ],
       "title": "DataPart",
@@ -445,6 +481,61 @@
         "nodes"
       ],
       "title": "Diagram",
+      "type": "object"
+    },
+    "Exposure": {
+      "additionalProperties": false,
+      "description": "An amount whose relation with the outcome is asked, in place of two groups: the change in\nthe outcome for ``step`` more of ``column``. With no step the plan takes the distance from the\nfirst to the third quarter of its values on the exploration rows, or 1.",
+      "properties": {
+        "column": {
+          "minLength": 1,
+          "title": "Column",
+          "type": "string"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How much more of it: 1",
+          "title": "Step"
+        },
+        "words": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The step in words, read after 'each extra': hour of study",
+          "title": "Words"
+        },
+        "step_from": {
+          "default": "stated",
+          "enum": [
+            "stated",
+            "quarters",
+            "one"
+          ],
+          "title": "Step From",
+          "type": "string"
+        }
+      },
+      "required": [
+        "column"
+      ],
+      "title": "Exposure",
       "type": "object"
     },
     "Groups": {
@@ -787,8 +878,7 @@
       "description": "An event after the start that changes what the outcome means, and how it is handled.",
       "properties": {
         "event": {
-          "maxLength": 200,
-          "minLength": 3,
+          "minLength": 1,
           "title": "Event",
           "type": "string"
         },
@@ -805,7 +895,6 @@
         },
         "note": {
           "default": "",
-          "maxLength": 1000,
           "title": "Note",
           "type": "string"
         }
@@ -1033,7 +1122,7 @@
     },
     "QuestionAsked": {
       "additionalProperties": false,
-      "description": "What the question stage handed on for this hypothesis, copied by code from its snapshot,\nnever by whoever fills in the design fields: the plan is read against it before it is locked\n(``parts.received``). ``claim_kind``: the question's family; ``level``: ``exploratory`` when\nthe hypothesis was stated after looking; ``confirm_on``: the rows its answer is read on;\n``direction``: which way it predicts (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``,\n``< size``, ``> -size``); ``answered_when``:\nthe question's criterion of done; ``confounders``: the causes of the question's causal sketch\nthat point into both an exposure and the outcome. Empty: the question named none.",
+      "description": "What the question stage handed on for this hypothesis, copied by code from its snapshot,\nnever by whoever fills in the design fields: the plan is read against it before it is locked\n(``parts.received``). ``claim_kind``: the question's family; ``level``: ``exploratory`` when\nthe hypothesis was stated after looking and no unseen row is left for it;\n``confirm_on``: the rows its answer is read on;\n``direction``: which way it predicts (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``,\n``< size``, ``> -size``); ``answered_when``:\nthe question's criterion of done; ``confounders``: the causes of the question's causal sketch\nthat point into both an exposure and the outcome. Empty: the question named none.",
       "properties": {
         "claim_kind": {
           "anyOf": [
@@ -1062,6 +1151,19 @@
           ],
           "default": null,
           "title": "Level"
+        },
+        "ceiling": {
+          "anyOf": [
+            {
+              "const": "explore",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ceiling"
         },
         "confirm_on": {
           "anyOf": [
@@ -1162,6 +1264,80 @@
           ],
           "default": null,
           "title": "Sesoi"
+        },
+        "sesoi_unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi Unit"
+        },
+        "sesoi_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi Source"
+        },
+        "sesoi_given_by": {
+          "anyOf": [
+            {
+              "const": "researcher",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi Given By"
+        },
+        "sesoi_as_recorded": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi As Recorded"
+        },
+        "compared": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Compared",
+          "type": "array"
+        },
+        "known_after": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Known After",
+          "type": "array"
+        },
+        "assigned": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Assigned",
+          "type": "object"
         }
       },
       "title": "QuestionAsked",
@@ -1361,19 +1537,20 @@
             ">",
             ">=",
             "in",
-            "not_in"
+            "not_in",
+            "is_missing"
           ],
           "title": "Op",
           "type": "string"
         },
         "value": {
+          "default": null,
           "title": "Value"
         }
       },
       "required": [
         "column",
-        "op",
-        "value"
+        "op"
       ],
       "title": "RowFilter",
       "type": "object"
@@ -1464,6 +1641,55 @@
         }
       },
       "title": "TestAsked",
+      "type": "object"
+    },
+    "Timing": {
+      "additionalProperties": false,
+      "description": "When a column was measured, as it was known when the plan was made\n(``logos_data.statements``): a copy, so what is said later changes no plan.",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "enum": [
+                "before_groups",
+                "after_groups",
+                "before_outcome",
+                "after_outcome"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        },
+        "status": {
+          "enum": [
+            "said",
+            "sourced",
+            "assumed",
+            "not_known"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "words": {
+          "title": "Words",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "words",
+        "source"
+      ],
+      "title": "Timing",
       "type": "object"
     }
   },

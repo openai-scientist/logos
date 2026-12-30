@@ -25,8 +25,6 @@ class Records:
     forbidden: list[dict[str, Any]] = field(default_factory=list)
     #: reads of the outcome: check, columns, rows_read, comparisons
     looks: list[dict[str, Any]] = field(default_factory=list)
-    #: questions answered "I don't know" or left to the system: question and safe_default
-    unknown_questions: list[dict[str, Any]] = field(default_factory=list)
     #: approvals given faster than the threshold, as the assistant's nudge recorded them
     fast_approvals: list[dict[str, Any]] = field(default_factory=list)
     #: records that say how much the numbers move under another way of cleaning
@@ -192,7 +190,6 @@ def pack(
         ),
         "methods.md": methods_text(study, records),
         "limitations.json": _json(records.limitations),
-        "questions_for_instructor.json": _json(records.unknown_questions),
         "fast_approvals.json": _json(records.fast_approvals),
         "looks.json": _json(records.looks),
     }

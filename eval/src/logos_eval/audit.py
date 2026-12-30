@@ -18,7 +18,6 @@ from logos_eval import plant, tables, topics, truth
 Json = dict[str, Any]
 HERE = Path(__file__).resolve().parents[2]
 SPEC, SOURCES, SPLIT = (HERE / "tables" / n for n in ("spec.json", "sources.json", "split.json"))
-PUBLIC = HERE.parent / ".cache" / "bench" / "public"
 #: the share of a table's columns its documentation must name for a person to read it
 NAMED = 0.5
 
@@ -45,7 +44,7 @@ def check_tables() -> list[Json]:
         named = intake.get("columns_named_in_documentation")
         if named is None or named < NAMED:
             failed.append(f"documentation names {named} of the columns")
-        csv = PUBLIC / name / f"{name}.csv"
+        csv = tables.PUBLIC / name / f"{name}.csv"
         if not csv.is_file():
             failed.append("table not downloaded")
         elif tables.sha256(csv.read_bytes()) != t.get("sha256"):
@@ -126,7 +125,7 @@ def run(verify: bool = False) -> Json:
 
 
 def markdown(made: Json) -> str:
-    """The section "After the repairs" for ``plans/benchmark/input-audit.md``, written by code."""
+    """The section "After the repairs" of ``plans/benchmark/history/input-audit.md``, by code."""
     c = made["counts"]
     out = ["## After the repairs (made by `task bench -- audit-inputs`)", "",
            f"Tables: {c['table']['pass']} pass, {c['table']['fail']} fail. "

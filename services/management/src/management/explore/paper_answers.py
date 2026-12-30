@@ -317,7 +317,6 @@ async def verify_claims(
     text: str,
     chunks: list[dict],
     snapshot: dict | None = None,
-    question: str = "",
 ) -> tuple[str, dict[int, str]]:
     """Check each cited sentence and table cell independently against exact quotations."""
     lines = text.splitlines()
@@ -666,7 +665,7 @@ async def _answer(
     quotes = {}
     if supported:
         verification_started = time.monotonic()
-        text, quotes = await verify_claims(state, model, text, chunks, snapshot, question)
+        text, quotes = await verify_claims(state, model, text, chunks, snapshot)
         logger.info(
             "Paper verification completed (duration_ms=%s)",
             int((time.monotonic() - verification_started) * 1000),

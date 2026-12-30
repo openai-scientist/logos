@@ -8,19 +8,18 @@ import pytest
 from logos_design.model import Config, Sealed
 from scipy import stats
 
-from logos_execution.answer import answers, kind_of
-from logos_execution.decide import Claimed, answer_of, decide
+from logos_execution.answer import _numbers, answers, kind_of
+from logos_execution.decide import Claimed, decide
 from logos_execution.evidence import Evidence
 from logos_execution.family import Reading
-from logos_execution.report import render
 from tests.test_family_run import _protocols
 
 
-def _protocol(direction: str = "increase", *, spent: bool = False, sets: bool = False):
+def _protocol(direction: str = "increase", *, sets: bool = False):
     p = _protocols()["D-H1"]
     question = p.question.model_copy(update={"hypothesis": {"id": "H1", "direction": direction}})
     data = p.data.model_copy(
-        update={"sealed": Sealed(id="s", method="tail_by_order", rows=50, spent=spent)}
+        update={"sealed": Sealed(id="s", method="tail_by_order", rows=50)}
     )
     matrix = p.matrix
     if sets:
@@ -32,7 +31,9 @@ def _protocol(direction: str = "increase", *, spent: bool = False, sets: bool = 
     return p.model_copy(update={"question": question, "data": data, "matrix": matrix})
 
 
-def _read(p, estimate: float, se: float, *, part="development", key="C2-C1") -> Reading:
+def _read(
+    p, estimate: float, se: float, *, part="development", key="C2-C1", alpha=0.05
+) -> Reading:
     claimed = Claimed(
         key=f"D/{part}/{key}",
         design="D",
@@ -40,16 +41,24 @@ def _read(p, estimate: float, se: float, *, part="development", key="C2-C1") -> 
         rule=p.analysis.rule,  # the size that matters is 0.01
         evidence=Evidence(method="registered_interval", estimate=estimate, se=se, n=100),
     )
-    (d,) = decide([claimed], within={}, family=None, level="exploration")
+    (d,) = decide([claimed], within={}, family=None, level="exploration", alpha=alpha)
     return Reading(
         design="D", member="H1", part=part, key=claimed.key, item=key, level="exploration",
         reasons=[], conditions=["rows may repeat one client"], decision=d,
     )  # fmt: skip
 
 
-def _answer(p, *readings, values=None):
-    (found,) = answers({"D": p}, {"D": "H1"}, list(readings), values or {})
+def _answer(p, *readings, evidence=None, rows_opened=False):
+    held = {r.key: _evidence(r) for r in readings} | (evidence or {})
+    (found,) = answers({"D": p}, {"D": "H1"}, list(readings), held, rows_opened=rows_opened)
     return found
+
+
+def _evidence(r: Reading, df=None, values=()) -> Evidence:
+    """What ``_read`` read a result from."""
+    half = (r.decision.interval[1] - r.decision.interval[0]) / 2
+    return Evidence(method="registered_interval", estimate=r.decision.estimate, n=100, df=df,
+                    values=list(values), se=half / stats.norm.ppf(1 - r.decision.alpha / 2))
 
 
 def test_each_of_the_five_answers():
@@ -99,83 +108,47 @@ def test_less_than_the_size_that_matters_is_answered_on_that_size_not_on_zero():
     assert kind_of(_read(other, 3 * size, size / 4), other) == "yes"
 
 
-def test_a_claim_of_less_than_the_size_read_with_others_is_answered_on_that_size_too():
-    p = _protocol("below_size")
-    rule = p.analysis.rule.model_copy(update={"higher_is_better": False})
-    lower = p.model_copy(update={"analysis": p.analysis.model_copy(update={"rule": rule})})
-    size = rule.sesoi
-
-    def pair(plan, estimate, se):
-        asked = [Claimed(key=k, design="D", member="H1", rule=plan.analysis.rule,
-                         evidence=Evidence(method="registered_interval", estimate=estimate, se=se,
-                                           n=100)) for k in ("a", "b")]  # fmt: skip
-        return decide(asked, within={"D": "holm"}, family=None, level="exploration")
-
-    for plan in (p, lower):
-        assert {answer_of(d, plan) for d in pair(plan, -size, size / 2)} == {"yes"}
-        assert {answer_of(d, plan) for d in pair(plan, 2 * size, size / 4)} == {"no"}
-        # clear of the size alone, not once two are read together
-        near = pair(plan, 0.0, size / 2.1)
-        assert near[0].interval[1] < size and answer_of(near[0], plan) == "inconclusive"
+@pytest.mark.parametrize(("direction", "estimate", "opposite"), [
+    ("increase", -0.01, True), ("increase", 0.01, False), ("increase", -0.001, False),
+    ("decrease", 0.01, True), ("no_difference", -0.01, False),
+])  # fmt: skip
+def test_a_result_wholly_on_the_side_not_predicted_says_so(direction, estimate, opposite):
+    p = _protocol(direction)
+    assert _numbers(_read(p, estimate, 0.001), p).get("opposite", False) is opposite
 
 
-def test_a_result_whose_estimate_settles_nothing_either_leans_nowhere():
-    from logos_design.rules import comparison
-
-    p = _protocol("no_difference")
-    rule = comparison(sesoi=None, higher_is_better=True, compared="a", reference="b")
-    p = p.model_copy(update={"analysis": p.analysis.model_copy(update={"rule": rule})})
-    found = _answer(p, _read(p, 5.0, 3.0))
-    assert found["answer"] == "inconclusive" and "leans" not in found["results"][0]
-
-
-def test_an_open_answer_says_why_and_drafts_a_second_round_on_the_sealed_rows():
+def test_how_many_more_rows_is_read_under_the_t_the_result_was_read_with():
+    """Five folds of five repeats are read on 4 degrees of freedom; the folds were counted, 24."""
     p = _protocol()
-    found = _answer(p, _read(p, 0.014, 0.03), values={"D/development/C2-C1": [0.01, 0.02, 0.012]})
-    (why,) = found["causes"]
-    assert why["code"] == "too_imprecise" and why["times_more_data"] > 50
-    # three folds: a t interval with two degrees of freedom, sized under the same t
-    assert why["df"] == 2
-    assert why["se"] == pytest.approx(why["half_width"] / stats.t.ppf(0.975, 2))
-    needed = why["size_that_matters"] / (stats.t.ppf(0.975, 2) + stats.t.ppf(0.8, 2))
-    assert why["times_more_data"] == math.ceil((why["se"] / needed) ** 2)
-    # what to go by until more is known: the numbers, and the side the estimate alone is on
-    (numbers,) = found["results"]
-    assert numbers["low"] < numbers["estimate"] == 0.014 < numbers["high"]
-    assert numbers["leans"] == "yes"  # 0.014 is beyond the 0.01 that matters
-    text = render(
-        title="T", products=[], protocols={"D": p}, readings=[], deviations=[], conclusions={},
-        limitations=[], not_computed=[], answers=[found],
-    )  # fmt: skip
-    opening = text.split("## 1.")[0]
-    claim = (p.question.hypothesis or {}).get("statement") or p.question.text
-    assert claim in opening and "0.014" in opening and "leans to yes" in opening
-    draft = found["round_two"]
-    assert draft["changes"][0] == "confirm_on_sealed" and draft["may_confirm"]
-    assert draft["rows"] == "sealed_rows_still_closed" and draft["needs_approval"]
-    assert found["conditions"] == ["rows may repeat one client"]
+    read = _read(p, 0.0, 0.01)
+    held = {read.key: _evidence(read, df=4, values=[0.001] * 25)}
+    [why] = _answer(p, read, evidence=held)["causes"]
+    # n times the rows put the size n^0.5 standard errors away: n is the first to see it 80%
+    chance = stats.nct.sf(stats.t.ppf(0.975, 4), 4, math.sqrt(why["times_more_data"]))
+    before = stats.nct.sf(stats.t.ppf(0.975, 4), 4, math.sqrt(why["times_more_data"] - 1))
+    assert why["df"] == 4 and before < 0.8 <= chance
 
 
-def test_a_result_that_flips_between_periods_is_not_cured_by_more_of_the_same_rows():
+def test_opened_rows_that_spread_unlike_the_open_ones_say_so_beside_the_missing_rows():
+    """1228-091137-492a: one 99 among 84 opened rows; the reading asked for 5093 times the data."""
     p = _protocol()
-    values = {"D/development/C2-C1": [0.06, 0.05, -0.04, 0.03]}
-    found = _answer(p, _read(p, 0.014, 0.03), values=values)
-    assert [c["code"] for c in found["causes"]] == ["changes_across_folds", "too_imprecise"]
-    assert found["causes"][0]["opposite"] == 1
-    assert found["round_two"]["changes"][0] == "ask_when_it_holds"
-    # one period carries it, the one on the other side is a hair below zero
-    values = {"D/development/C2-C1": [0.001, 0.01, 0.002, -0.003, 0.062]}
-    (first, *_) = _answer(p, _read(p, 0.014, 0.03), values=values)["causes"]
-    assert first["code"] == "one_fold_carries_it" and first["fold"] == 5
+    lead, sealed = _read(p, 0.05, 0.01), _read(p, 0.014, 0.5, part="sealed")
+    [why] = _answer(p, lead, sealed)["causes"]
+    assert why["spread_beside_open_rows"] == pytest.approx(50)  # both of 100 rows
+    [alone] = _answer(p, sealed)["causes"]
+    assert "spread_beside_open_rows" not in alone
 
 
 def test_rows_already_opened_confirm_nothing_a_second_time():
-    p = _protocol(spent=True)
+    p = _protocol()  # they were closed when the plan was locked
     lead = _read(p, 0.05, 0.01)
     sealed = _read(p, 0.014, 0.03, part="sealed")
-    found = _answer(p, lead, sealed)
+    found = _answer(p, lead, sealed, rows_opened=True)
     assert found["part"] == "sealed" and found["answer"] == "inconclusive"
-    assert found["round_two"]["rows"] == "new_data_needed" and not found["round_two"]["may_confirm"]
+    # another Workspace opened them after the lock, and this one read its development rows alone
+    beside = _answer(p, _read(p, 0.014, 0.03), rows_opened=True)
+    for draft in (found["round_two"], beside["round_two"]):
+        assert draft["rows"] == "new_data_needed" and not draft["may_confirm"]
 
 
 def test_the_full_model_must_beat_every_rival_it_was_set_against():
@@ -189,3 +162,7 @@ def test_the_full_model_must_beat_every_rival_it_was_set_against():
     open_ = _read(p, 0.014, 0.03, key="C3-C2")
     found = _answer(p, rival_alone, beats_constant, open_)
     assert found["answer"] == "inconclusive" and len(found["results"]) == 2
+    # "by less than the size" fails on one of the two; the person asked for both to be beaten
+    short = _protocol("below_size", sets=True)
+    found = _answer(short, rival_alone, beats_constant, loses)
+    assert (found["answer"], found["asked"]) == ("no", "no")

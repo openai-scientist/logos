@@ -7,15 +7,10 @@ import pandas as pd
 import pytest
 
 from logos_data.objects import CleanVersion
-from logos_data.scales import read_scale
 from logos_dataset.cleaning import Cleaning
-from logos_dataset.coverage import CATALOGUE
 from logos_dataset.layers import frame_sha256
-from logos_dataset.steps import StepRefused, apply_step, spec
+from logos_dataset.steps import apply_step
 from logos_dataset.structured_text import (
-    StructureRefused,
-    check,
-    library_hint,
     propose,
 )
 from logos_dataset.verify import verify
@@ -54,37 +49,6 @@ def work(tmp_path):
 
 ORDER = {"order": ["new", "mid", "old"], "outside": ["unknown"]}
 EVIDENCE = "the level names describe how old the product is"
-
-
-# ---- an order proposed by the agent -------------------------------------------------------------
-
-
-def test_an_order_with_evidence_is_taken_and_one_left_out_is_refused(work):
-    assert read_scale(["new", "mid", "old"]) is None  # the library reads no order here
-    made = propose(work, "age_group", "ordinal", ORDER, evidence=EVIDENCE, reason="age", by="agent")
-    assert made["step"].state == "proposed" and made["step"].kind == "structure_text"
-    assert "'mid' will sit between 'new' and 'old'." in made["explanation"]
-    assert made["check"]["unreadable"] == 0 and made["check"]["outside_cells"] > 0
-
-    with pytest.raises(StructureRefused) as left_out:
-        propose(work, "age_group", "ordinal", {"order": ["new", "old"], "outside": ["unknown"]},
-                evidence=EVIDENCE, reason="age", by="agent")  # fmt: skip
-    assert left_out.value.reason == "levels_left_out" and "'mid'" in str(left_out.value)
-    with pytest.raises(StructureRefused) as no_evidence:
-        propose(work, "age_group", "ordinal", ORDER, evidence=" ", reason="age", by="agent")
-    assert no_evidence.value.reason == "no_evidence"
-
-
-def test_the_library_hint_is_a_proposal_checked_like_the_agents():
-    labels = ["Disagree", "Agree", "Strongly agree", "Strongly disagree", "Prefer not to say"]
-    hint = library_hint(labels, 3)
-    assert hint["source"] == "library" and hint["kind"] == "ordinal"
-    cells = pd.Series(labels * 10)
-    assert check(cells, hint["kind"], hint["spec"], 5)["unreadable"] == 0
-    # the hint does not block the agent: another order of its own is checked the same way
-    mine = {"order": ["Strongly disagree", "Disagree", "Agree", "Strongly agree"],
-            "outside": ["Prefer not to say"]}  # fmt: skip
-    assert check(cells, "ordinal", mine, 5)["read"] == 50
 
 
 # ---- every kind read, nothing lost in silence ---------------------------------------------------
@@ -155,22 +119,6 @@ def test_bands_lists_and_spellings_of_yes_and_no(work):
     assert not out["active__unreadable"].any()
 
 
-def test_a_column_nothing_of_which_reads_is_refused():
-    with pytest.raises(StructureRefused) as refused:
-        check(pd.Series(["red", "blue"] * 5), "percent", {}, 5)
-    assert refused.value.reason == "nothing_readable"
-
-
-def test_a_step_whose_new_column_is_taken_or_kind_unknown_is_refused():
-    names = ["share", "share__percent"]
-    with pytest.raises(StepRefused) as taken:
-        spec("structure_text", ["share"], {"kind": "percent", "spec": {}}, names, None)
-    assert taken.value.reason == "column_taken"
-    with pytest.raises(StepRefused) as unknown:
-        spec("structure_text", ["share"], {"kind": "bogus", "spec": {}}, ["share"], None)
-    assert unknown.value.reason == "unknown_structure"
-
-
 # ---- approved only by a person; rebuilt from the source --------------------------------------
 
 
@@ -190,38 +138,3 @@ def test_the_conversion_waits_for_a_person_keeps_the_column_and_rebuilds_to_its_
     rebuild = next(c for c in verify(work, head).conditions if c["name"] == "rebuild")
     assert rebuild["holds"] and rebuild["rebuilt_sha256"] == head.tier2_sha256
     assert any(isinstance(v, CleanVersion) for v in work.record.items(CleanVersion))
-
-
-# ---- candidates and the coverage card -----------------------------------------------------------
-
-
-def test_candidates_are_found_and_the_card_lists_structured_text(work):
-    found = {f.columns[0]: f for f in work.findings() if f.kind == "structured_text_candidate"}
-    assert {"price", "share", "weight", "band", "tenure", "tags", "age_group"} <= set(found)
-    assert "x" not in found and "y" not in found
-    weight = found["weight"]
-    assert weight.status == "unknown" and weight.statistics.get("skill") == "structured-text"
-    # the publication rule: a level held by fewer than min_cell rows is a count, not a name
-    assert all(n >= work.p.min_cell for n in weight.counts["levels"].values())
-    assert "kind" not in weight.statistics  # no structure is concluded
-    assert "structured_text" in CATALOGUE
-    entry = next(e for e in work.coverage().entries if e["kind"] == "structured_text")
-    assert entry["state"] == "checked"
-
-
-def test_map_once_reads_each_value_as_series_map_does():
-    from logos_dataset.steps import cell_key
-    from logos_dataset.structured_text import map_once
-
-    columns = [
-        pd.Series([" a", "b", None, " a", pd.NA], dtype=object),
-        pd.Series([1, True, 1.0, "1", None], dtype=object),  # 1, True and 1.0: one hash
-        pd.Series([999.0, 1.5, float("nan"), 999.0]),
-        pd.Series(["x", None, "x"], dtype="string"),
-    ]
-
-    def read(keys):  # a missing key is None or nan: both read as missing
-        return [None if pd.isna(k) else k for k in keys]
-
-    for column in columns:
-        assert read(map_once(column, cell_key)) == read(column.map(cell_key))

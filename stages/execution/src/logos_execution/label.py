@@ -9,9 +9,11 @@ what changed after the lock.
   part chose the plan's details: what they show is a lead.
 - The deviations: each is recorded with what changed, why and when (Chambers & Tzavella 2022;
   Willroth & Atherton 2024). One that changes the test after a result was seen makes the result
-  an exploration; one decided before any result is reported and keeps the level.
+  an exploration, once the family was read (``family.after_reading``); one decided before any
+  result is reported and keeps the level.
 - The checks: a run whose code does not do what the Protocol says, or whose result an
-  independent computation does not reproduce, is not used for a claim."""
+  independent computation does not reproduce, is not used for a claim: the first is not usable,
+  the second a lead with both numbers told (``recount``)."""
 
 from __future__ import annotations
 
@@ -31,8 +33,8 @@ class Deviation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     design: str
-    what: str = Field(min_length=5)
-    why: str = Field(min_length=20)
+    what: str = Field(min_length=1)
+    why: str = Field(min_length=1)
     #: whether a result of this design had been seen when it was decided
     after_results: bool
     #: whether it changes a test, the rows, the metric or the rule (else: reported only)
@@ -50,13 +52,21 @@ class Label(BaseModel):
     conditions: list[str] = []
 
 
+def size_unconfirmed(protocol: Protocol) -> str | None:
+    """What a conclusion says of a size that matters the researcher never confirmed."""
+    own = any(c.field == "sesoi" and c.set_by == "agent" for c in protocol.choices)
+    if protocol.analysis.rule.sesoi is None or not own:
+        return None
+    return ("The size that matters is the assistant's own choice, which the researcher did not "
+            "confirm: another size could change what is concluded.")  # fmt: skip
+
+
 def label(
     protocol: Protocol,
     part: Part,
     *,
     deviations: list[Deviation] = (),  # type: ignore[assignment]
     code_check: str = "passed",
-    recompute: Literal["match", "mismatch", "unproven"] | None = None,
     seal_opened_before: bool = False,
 ) -> Label:
     reasons: list[str] = []
@@ -64,11 +74,6 @@ def label(
         return Label(
             level="not_usable",
             reasons=["The run's code did not do what the Protocol says (the code check failed)."],
-        )
-    if recompute == "mismatch":
-        return Label(
-            level="not_usable",
-            reasons=["An independent computation from the locked plan gave another result."],
         )
     level: Level = "exploration" if protocol.level == "exploration" else "confirmation"
     if level == "exploration":
@@ -100,21 +105,19 @@ def label(
                 if basis == "sealed_part"
                 else "Confirmed on every row, the main relation hidden until the lock."
             )
-    mine = [d for d in deviations if d.design and d.changes_test]
-    late = [d for d in mine if d.after_results]
-    if late and level == "confirmation":
-        level = "exploration"
-        reasons.append(
-            f"{len(late)} deviation(s) changed a test after a result was seen: an exploration."
-        )
-    elif mine:
-        reasons.append(f"{len(mine)} deviation(s) decided before any result, reported.")
-    if recompute == "unproven":
-        reasons.append("The independent computation could not reproduce this kind of result.")
+            if basis == "sealed_part" and protocol.question.looked == "after":
+                reasons.append(
+                    "Stated after looking at the open rows; tested on rows nobody had read."
+                )
+    if early := sum(d.changes_test and not d.after_results for d in deviations):
+        reasons.append(f"{early} deviation(s) decided before any result, reported.")
     return Label(
         level=level,
         reasons=reasons,
-        conditions=protocol.ceiling.conditions if protocol.ceiling is not None else [],
+        conditions=[
+            *(protocol.ceiling.conditions if protocol.ceiling is not None else []),
+            *([said] if (said := size_unconfirmed(protocol)) else []),
+        ],
     )
 
 

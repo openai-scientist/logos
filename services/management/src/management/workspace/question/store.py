@@ -14,38 +14,57 @@ from __future__ import annotations
 
 import json
 from collections import OrderedDict
+from dataclasses import asdict
 from typing import Any
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
 from logos_agent import Refused
-from logos_data.objects import PhaseEntered, PhaseSummary, Stored
+from logos_data.objects import Look, PhaseEntered, PhaseSummary, Stored
 from logos_data.product import ProductDraft, sha256
 from logos_data.record import MemoryRecord
+from logos_data.statements import IN_WORDS, Known, timing
 from logos_question import data_view, feasibility
 from logos_question.objects import (
+    Appraisal,
+    CausalSketch,
+    Challenge,
+    ChallengeCheck,
     Critique,
     DataHandoffRef,
     Decision,
+    EvidenceComparison,
+    EvidenceFinding,
+    ExtractionLimit,
+    FullText,
+    Gap,
     Handed,
     Hypothesis,
+    HypothesisCandidate,
+    Protocol,
+    Purpose,
     Question,
+    Resolution,
     ScreeningDecision,
     SearchRun,
+    SourceCard,
     Stopped,
+    StudyGroup,
 )
-from logos_question.phases import PLAN, critique_state, handed_of, publication_basis
+from logos_question.phases import PLAN, handed_of, publication_basis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.workspace import intake, kinds, objects, products
+from management.workspace import intake, kinds, objects, products, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import creation
+from management.workspace.opened import rows_opened
 from management.workspace.readable import short_levels
 from management.workspace.record import (
     CAUSATION,
     CORE,
+    PHASE_ENTERED,
     Actor,
     append_record,
     core_events,
@@ -54,15 +73,46 @@ from management.workspace.record import (
     object_id,
     parse,
     replay,
+    study_writes,
 )
 from management.workspace.record import head as record_head
+from management.workspace.statements import known
 
 KIND_PREFIX = "question."
-PHASE_ENTERED = "phase.entered"
 
 
 def object_kind(item: Stored) -> str:
     return KIND_PREFIX + type(item).__name__.lower()
+
+
+#: What goes on through a new data version: the person's work. What was computed on the data before
+#: stays behind, so a claim resting on it is named by ``grounded``; so does the review, which read
+#: that data: this version gets its own.
+WORK = (
+    CausalSketch, Challenge, ChallengeCheck, Decision, Hypothesis, HypothesisCandidate, Look,
+    Purpose, Question, Resolution,
+)  # fmt: skip
+#: What goes on with it, unless the new Run chose its own sources.
+LITERATURE = (
+    Appraisal, EvidenceComparison, EvidenceFinding, ExtractionLimit, FullText, Gap, Protocol,
+    ScreeningDecision, SearchRun, SourceCard, StudyGroup,
+)  # fmt: skip
+
+
+def _carried(rows, selected_only: bool) -> list[StudyRecord]:
+    """The rows of the work before a new Data link that go on in its Run."""
+    kinds_ = WORK if selected_only else (*WORK, *LITERATURE)
+    out, on = [], set()
+    for r, item in ((r, parse(r.payload[CORE])) for r in rows if CORE in (r.payload or {})):
+        # the first reading of the review is of the questions, so it goes on with them; one that
+        # went on from a review left behind does not
+        if isinstance(item, kinds_) or (
+            isinstance(item, Critique) and item.early and item.goes_on in {None, *on}
+        ):
+            if getattr(item, "stop", "") not in runs.OF_ONE_VERSION:
+                out.append(r)
+                on.add(item.id)
+    return out
 
 
 class QuestionRecord(MemoryRecord):
@@ -76,6 +126,8 @@ class QuestionRecord(MemoryRecord):
     #: the data version the pinned package was made of, whatever step the data stage takes next
     clean_version: str | None = None
     question_intake: dict[str, Any] | None = None
+    #: what is known of the study beside its rows (``statements``), from every Workspace of it
+    known: Known = {}
     pin_status: str = "na"
     pin_reason: str | None = None
     run_id: str | None = None
@@ -170,7 +222,7 @@ async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | 
         if source is None or source.kind != "data":
             continue
         made = await pinned_record(db, workspace.project_id, pinned.object_id, pinned.version)
-        if made is not None and made.object_kind == "data.handoff":
+        if made is not None and made.object_kind == objects.DATA_HANDOFF:
             return source
         if fallback is None:
             fallback = source
@@ -209,9 +261,20 @@ async def _pinned_handoff(
         if pin.source_workspace_id != data.id:
             continue
         row = await pinned_record(db, workspace.project_id, pin.object_id, pin.version)
-        if row is not None and row.object_kind == "data.handoff":
+        if row is not None and row.object_kind == objects.DATA_HANDOFF:
             return row
     return None
+
+
+async def with_openings(
+    db: AsyncSession, project_id: UUID, facts: dict[str, Any]
+) -> dict[str, Any]:
+    """``facts`` with what was opened of the rows kept aside since the package was frozen."""
+    seal = facts.get("seal")
+    opened = await rows_opened(db, project_id, seal["id"]) if seal and seal.get("id") else None
+    if opened is None:
+        return facts
+    return {**facts, "seal": {**seal, "opened": opened.text}}
 
 
 async def package_facts(
@@ -245,12 +308,14 @@ async def package_facts(
             },
         }
         if frozen:
-            return {**frozen, **carried}, True
+            return {**await with_openings(db, workspace.project_id, frozen), **carried}, True
         built = kinds.kind_of(data.kind).facts
-        return {**await built(db, data, made.seq), **carried}, False
+        live = await built(db, data, made.seq)
+        return {**await with_openings(db, workspace.project_id, live), **carried}, False
     # no package frozen yet: the source kind builds its facts from its own record
     built = kinds.kind_of(data.kind).facts
-    return await built(db, data, await pinned_at(db, workspace, data)), False
+    live = await built(db, data, await pinned_at(db, workspace, data))
+    return await with_openings(db, workspace.project_id, live), False
 
 
 async def _product(
@@ -298,46 +363,7 @@ async def _product(
     )  # fmt: skip
 
 
-#: Whether a study was judged before ``clean_version`` was carried, by what it was read from.
-_JUDGED_KEPT = 256
-_judged_before: OrderedDict[tuple, bool] = OrderedDict()
-
-
-def _facts_as_judged(
-    record: QuestionRecord, workspace_id: UUID, handoff_id: UUID | None
-) -> dict[str, Any] | None:
-    """The data facts as the study's review and handoff read them. Both keep a hash of the facts,
-    and ``clean_version`` was added to the facts later: read with it, every study judged before
-    looks changed though nothing in it was, and no design can start from its handoff. Such a study
-    is read without it, only while one of its own hashes shows it is otherwise the same."""
-    facts = record.facts
-    if not facts or "clean_version" not in facts:
-        return facts
-    if not any(True for kind in (Handed, Critique) for _ in record.items(kind)):
-        return facts
-    before = {name: value for name, value in facts.items() if name != "clean_version"}
-    key = (workspace_id, record.run_id, record.head, handoff_id)
-    if key not in _judged_before:
-        _judged_before[key] = not _judged(record) and _judged(record, before)
-        while len(_judged_before) > _JUDGED_KEPT:
-            _judged_before.popitem(last=False)
-    return before if _judged_before[key] else facts
-
-
-def _judged(record: QuestionRecord, facts: dict[str, Any] | None = None) -> bool:
-    """Whether the study's handoff or its last review still holds, read with ``facts``."""
-    kept = record.facts
-    try:
-        record.facts = facts if facts is not None else kept
-        return handed_of(record) is not None or critique_state(record) not in (None, "stale")
-    finally:
-        record.facts = kept
-
-
-async def load(
-    db: AsyncSession,
-    workspace: Workspace,
-) -> QuestionRecord:
+async def load(db: AsyncSession, workspace: Workspace) -> QuestionRecord:
     run = await intake.current(db, workspace)
     data = await data_workspace(db, workspace)
     made = None if data is None else await _pinned_handoff(db, workspace, data)
@@ -355,18 +381,22 @@ async def load(
             data = None
     facts, pinned = (None, False) if data is None else await package_facts(db, workspace, data)
     if run is not None:
-        scoped = list(
+        rows = list(
             await db.scalars(
                 core_events(workspace.id, KIND_PREFIX)
-                .where(StudyRecord.seq > run.start_seq)
+                .where(StudyRecord.seq > run.since)
                 .order_by(StudyRecord.seq.asc())
             )
         )
+        sources = run.data["question_intake"]["public_sources"]
+        carried = _carried([r for r in rows if r.seq < run.began], sources == "selected_only")
+        scoped = carried + [r for r in rows if r.seq > run.began]
         own = core_lines(scoped)
     else:
         scoped = []
         own = await replay(db, workspace.id, KIND_PREFIX)
     record = QuestionRecord(own, data, facts, pinned, await record_head(db, workspace.id))
+    record.known = await known(db, workspace.project_id)
     record.run_id = run.id if run else None
     record.object_ids = {
         parse(row.payload[CORE]).id: row.object_id
@@ -374,7 +404,6 @@ async def load(
         if CORE in (row.payload or {}) and row.object_id
     }
     record.clean_version = (facts or {}).get("clean_version")
-    record.facts = _facts_as_judged(record, workspace.id, made.id if made is not None else None)
     record.question_intake = run.data["question_intake"] if run is not None else None
     record.pin_reason = pin_reason
     record.pin_status = "fail" if pin_reason else ("pass" if pinned else "na")
@@ -406,15 +435,18 @@ async def read_pinned(
 def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: int) -> dict:
     """Page the data publication's recorded observations. Every item stays with its source ref."""
     facts = record.facts or {}
-    ref = record.data_handoff
+    ref, when = record.data_handoff, timing(record.known)
     sections = {
-        "dictionary": facts.get("dictionary", []) + facts.get("timing", []),
+        "dictionary": [
+            {**d, **({"timing": asdict(when[d["column"]])} if d["column"] in when else {})}
+            for d in facts.get("dictionary", [])
+        ],  # fmt: skip
         "profile": [
             {
                 "column": c,
                 "role": facts.get("roles", {}).get(c),
                 "distinct": facts.get("distinct", {}).get(c),
-                "known_before": facts.get("known_before", {}).get(c),
+                "when_measured": IN_WORDS[when[c].value] if c in when else None,
             }
             for c in facts.get("columns", [])
         ],
@@ -478,7 +510,7 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
 
 
 async def handoff_current(db: AsyncSession, workspace: Workspace, snapshot: Handed) -> bool:
-    """Check whether an accepted or pending handoff still describes the current study."""
+    """Whether a handoff nobody accepted yet still describes the current study."""
     from management.workspace.run_scope import requested_run, studio_read
 
     # The study a snapshot describes is the one of the Run that published it: read without that
@@ -525,7 +557,7 @@ async def approved_card(
     cause = CAUSATION.get()
     started = await db.get(StudyRecord, cause) if cause else None
     if started is None or started.workspace_id != workspace.id:
-        raise Refused("This decision needs a researcher approval card.")
+        raise Refused(f"The researcher approves this on its card: call {tool_name} again.")
     call_id = started.payload.get("call_id")
     rows = list(
         await db.scalars(
@@ -546,7 +578,7 @@ async def approved_card(
     )
     latest = next((r for r in reversed(rows) if r.kind == "approval.decided"), None)
     if previewed is None or latest is None or latest.payload.get("decision") != "approved":
-        raise Refused("This decision needs a researcher approval of its preview.")
+        raise Refused(f"Its card was not approved with a preview: call {tool_name} again.")
     return str(previewed.id), previewed.payload["preview"]
 
 
@@ -563,7 +595,7 @@ def _summary(item: Stored) -> str:
             chosen = f", chosen by {item.chosen_by}" if item.chosen_by else ""
             return f"Question ({item.family}, ceiling {item.ceiling}{chosen}): {item.text}"
         case Hypothesis():
-            return f"Hypothesis ({item.form}): {item.statement}"
+            return f"Hypothesis{f' ({item.form})' if item.form else ''}: {item.statement}"
         case Decision():
             return f"Decision at {item.stop} on {item.subject}: {item.choice}"
         case PhaseEntered():
@@ -577,6 +609,15 @@ def _summary(item: Stored) -> str:
             return f"Left phase {item.phase} ({item.by}): {item.text}{left}."
         case _:
             return f"{type(item).__name__}."
+
+
+async def add(app_state, workspace: Workspace, actor: Actor, made: Stored) -> dict[str, Any]:
+    """Put one object on the study's record, in a write of its own; returns it."""
+    async with study_writes(app_state, workspace.id) as db:
+        record = await load(db, workspace)
+        record.append(made)
+        await flush(db, workspace, record, actor)
+    return made.model_dump(mode="json")
 
 
 async def flush(

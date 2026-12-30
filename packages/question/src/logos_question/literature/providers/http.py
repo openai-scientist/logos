@@ -134,7 +134,6 @@ async def request_with_retry(
     provider: str,
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
-    json_body: Any = None,
     max_retries: int = 3,
     timeout: float = 30.0,  # noqa: ASYNC109 - forwarded to httpx, not an asyncio timeout
     breaker: CircuitBreaker | None = None,
@@ -157,7 +156,7 @@ async def request_with_retry(
             await spacer.wait()
         try:
             response = await client.request(
-                method, url, params=params, headers=headers, json=json_body, timeout=timeout
+                method, url, params=params, headers=headers, timeout=timeout
             )
         except httpx.TimeoutException:
             last_error = f"timeout after {timeout:.0f}s"
@@ -189,7 +188,11 @@ async def request_with_retry(
             if status in _RETRYABLE_STATUS:
                 last_error = f"HTTP {status}"
             else:
-                raise ProviderError(f"{provider}: HTTP {status}")
+                key = "x-api-key" in (headers or {}) or "api_key" in (params or {})
+                refused = key and status in (401, 403)
+                raise ProviderError(
+                    f"{provider}: HTTP {status}" + (" (it refused the API key)" if refused else "")
+                )
         if attempt < max_retries - 1:
             wait = min(2.0**attempt, MAX_WAIT_SEC)
             await sleep(wait + random.uniform(0, wait * 0.2))

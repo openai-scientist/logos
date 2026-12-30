@@ -60,7 +60,8 @@ async def test_goal_review(harness, action):
 
 def test_legacy_goal_review_uses_the_last_assistant_turn_only():
     def event(seq, kind, **fields):
-        return StudyRecord(seq=seq, kind=kind, payload={"role": "assistant", "turn_id": "old", **fields})
+        payload = {"role": "assistant", "turn_id": "old", **fields}
+        return StudyRecord(seq=seq, kind=kind, payload=payload)
 
     records = [
         event(1, "turn.started"),

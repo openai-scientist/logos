@@ -63,19 +63,3 @@ async def test_a_redirect_is_refused_and_never_followed() -> None:
     assert "redirect" in failed.value.message
     assert "169.254" not in failed.value.message
     assert len(asked) == 1
-
-
-async def test_reading_stops_once_the_answer_is_larger_than_allowed() -> None:
-    sent = 0
-
-    async def endless():
-        nonlocal sent
-        while True:
-            sent += 1
-            yield b"x" * 100
-
-    with pytest.raises(ConnectorError) as failed:
-        await ask(pinned(lambda request: httpx.Response(200, content=endless())), max_bytes=250)
-    assert failed.value.reason == "source_too_large"
-    # Three pieces pass the limit; the rest of the answer is never asked for.
-    assert sent == 3

@@ -7,6 +7,8 @@ import pytest
 
 from management.workspace.design import draft, intake
 
+NONE = frozenset()
+
 
 @pytest.mark.parametrize("opened", [False, True])
 async def test_the_rows_kept_aside_are_counted_as_published_and_known_to_be_opened(
@@ -85,7 +87,7 @@ def test_a_hypothesis_is_drafted_from_the_question_family_and_its_look():
         "prediction": "AUC improves over the baseline",
         "chain": {"mechanism": "Engagement carries signal."},
     }
-    spec = draft._hypothesis(h, question, {}, {"positive_class": "1"})
+    spec = draft._hypothesis(h, question, {}, {"positive_class": "1"}, NONE)
 
     assert spec["question_type"] == "predict" and spec["claim"] == "predictive"
     assert spec["contrast"]["kind"] == "models" and "sessions" in spec["contrast"]["text"]
@@ -190,8 +192,9 @@ def test_a_rival_hypothesis_takes_the_baseline_of_the_one_that_names_it():
     rival = _handed("b", "Sessions add nothing because they overlap.", columns)
     other = _handed("c", "Sessions add nothing.", ["sessions", "region"])
     document = {"question": {"family": "predict"}, "hypotheses": [named, rival, other]}
-    assert draft._baselines(document) == {"a": ["contract_type"], "b": ["contract_type"], "c": []}
-    assert draft._baselines({**document, "question": {"family": "compare"}}) == {}
+    column = ["contract_type"]
+    assert draft._baselines(document, NONE) == {"a": column, "b": column, "c": []}
+    assert draft._baselines({**document, "question": {"family": "compare"}}, NONE) == {}
 
 
 def _association(**hypothesis):
@@ -209,15 +212,28 @@ def _association(**hypothesis):
     return h, {"question": {"family": "associate"}, "hypotheses": [h]}
 
 
+def test_an_association_of_one_amount_is_tested_as_the_association_it_claims():
+    """More against less of the column: what ``design_input.build`` compares of an amount."""
+    h, document = _association()
+    numeric = frozenset({"study_hours"})
+    spec = draft._hypothesis(h, document["question"], document, {}, numeric)
+    assert (spec["question_type"], spec["claim"]) == ("compare_groups", "associational")
+    assert spec["contrast"] == {"kind": "amount"} and spec["outcome"]["column"] == "exam_score"
+    assert "sesoi_suggestion" not in spec  # its size is one of the association
+    assert not draft.as_prediction(h, document, numeric)
+    assert draft._read(h, document, numeric) == ["study_hours"]
+    assert draft._baselines(document, numeric) == {}
+
+
 def test_an_association_is_tested_by_what_it_adds_to_the_columns_held_equal():
     h, document = _association()
-    spec = draft._hypothesis(h, document["question"], document, {})
+    spec = draft._hypothesis(h, document["question"], document, {}, NONE)
     assert (spec["question_type"], spec["claim"]) == ("predict", "predictive")
     assert spec["outcome"]["column"] == "exam_score"  # an exploration lost it
     # points per hour is no size of an error
     assert spec["sesoi_suggestion"] is None
-    assert draft._read(h, document) == ["study_hours", "absences", "sleep"]
-    assert draft._baselines(document) == {"h1": ["absences", "sleep"]}
+    assert draft._read(h, document, NONE) == ["study_hours", "absences", "sleep"]
+    assert draft._baselines(document, NONE) == {"h1": ["absences", "sleep"]}
 
 
 @pytest.mark.parametrize(
@@ -231,14 +247,14 @@ def test_an_association_is_tested_by_what_it_adds_to_the_columns_held_equal():
 )
 def test_an_association_a_prediction_cannot_stand_for_stays_an_exploration(changed):
     h, document = _association(**changed)
-    spec = draft._hypothesis(h, document["question"], document, {})
+    spec = draft._hypothesis(h, document["question"], document, {}, NONE)
     assert spec["question_type"] == "explore" and "outcome" not in spec
 
 
 def test_an_effect_is_never_read_as_a_prediction():
     h, document = _association()
     document["question"]["family"] = "effect"
-    assert not draft.as_prediction(h, document)
+    assert not draft.as_prediction(h, document, NONE)
 
 
 def test_an_association_read_as_a_prediction_keeps_its_size_in_words_and_no_sign():

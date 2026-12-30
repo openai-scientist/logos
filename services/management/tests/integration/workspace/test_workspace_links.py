@@ -1,13 +1,17 @@
 """Links between the Workspaces of a Study: pinned inputs, external sources, stale marks,
 requests back up the chain, and the shared life of objects."""
 
+from uuid import UUID
+
 import pytest
 from agents.testing import assistant_message, function_call
 
 from management.core.errors import APIError
 from management.workspace import objects
-from management.workspace.record import study_writes
+from management.workspace.models import Workspace
+from management.workspace.record import RecordMoved, expect, head, study_writes
 from tests.helpers.harness import Harness
+from tests.helpers.projects import PROJECTS, create_project
 from tests.integration.workspace.helpers import (
     agent_session,
     make_object,
@@ -82,10 +86,14 @@ async def test_a_new_version_upstream_marks_the_pinned_input_and_what_was_built_
     added = (await records(harness, b["id"]))[before:]
     assert [r.kind for r in added] == ["input.stale", "object.stale"]
     assert added[1].object_id == question["id"]
-    assert all(r.actor_kind == "user" for r in added)  # nothing ran: only marks
+    assert [r.actor_kind for r in added] == ["user", "platform"]  # nothing ran: only marks
     assert [i["stale"] for i in graph["inputs"]] == [True]
     superseded = [r for r in await records(harness, a["id"]) if r.kind == "object.superseded"]
     assert [(r.object_id, r.version) for r in superseded] == [(v1["id"], 1)]
+    # replaced once more: what was built on it is told only once
+    await make_object(harness, a["id"], "dataset_version", object_id=v1["id"])
+    marks = [r for r in await records(harness, b["id"]) if r.kind == "object.stale"]
+    assert len(marks) == 1
 
 
 async def test_an_external_input_labels_everything_built_on_it(harness: Harness):
@@ -123,8 +131,7 @@ async def test_an_external_input_labels_everything_built_on_it(harness: Harness)
     assert saved.payload["refs"] == [{"kind": "finding", "id": made.object_id, "version": 1}]
 
 
-@pytest.mark.parametrize("approve", [True, False])
-async def test_a_request_back_goes_through_its_life_in_the_target_stream(harness: Harness, approve):
+async def test_a_request_back_goes_through_its_life_in_the_target_stream(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
         a = await workspace(client, s, name="A")
@@ -142,9 +149,9 @@ async def test_a_request_back_goes_through_its_life_in_the_target_stream(harness
         request = sent.json()["data"]
         open_graph = (await client.get(f"{s.base}/graph", headers=s.headers)).json()["data"]
         url = f"{s.base}/{a['id']}/requests/{request['object_id']}/decision"
-        decided = await client.post(url, json={"approve": approve}, headers=s.headers)
+        decided = await client.post(url, json={"approve": True}, headers=s.headers)
         assert decided.status_code == 200, decided.text
-        again = await client.post(url, json={"approve": not approve}, headers=s.headers)
+        again = await client.post(url, json={"approve": False}, headers=s.headers)
         closed_graph = (await client.get(f"{s.base}/graph", headers=s.headers)).json()["data"]
 
     assert again.status_code == 409  # a decided request stays decided
@@ -155,14 +162,35 @@ async def test_a_request_back_goes_through_its_life_in_the_target_stream(harness
         ("data_request", [{"kind": "workspace", "id": b["id"], "version": None}])
     ]
     assert proposed[0].payload["data"]["preview"]["available"] is False
-    status = "approved" if approve else "rejected"
-    assert [r.kind for r in rows_a][-1] == f"object.{status}"
+    assert [r.kind for r in rows_a][-1] == "object.approved"
     rows_b = [r.kind for r in await records(harness, b["id"])]
-    assert rows_b[-2:] == ["request.sent", "request.decided"]
+    assert [k for k in rows_b if k.startswith("request.")] == [
+        "request.sent", "request.decided",
+    ]  # fmt: skip
     assert [(r["kind"], r["to_workspace_id"]) for r in open_graph["requests"]] == [
         ("data_request", a["id"])
     ]
     assert closed_graph["requests"] == []
+
+
+async def test_a_workspace_opens_only_in_its_project_and_a_decision_only_on_its_latest_state(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        a = await workspace(client, s, name="A")
+        other = await create_project(client, s.session, name="Another study")
+        assert (await client.get(f"{s.base}/{a['id']}/sessions")).status_code == 200
+        crossed = await client.get(f"{PROJECTS}/{other['id']}/workspaces/{a['id']}/sessions")
+        assert crossed.status_code == 404
+        here = UUID(a["id"])
+        async with study_writes(harness.app.state) as db:
+            read = await head(db, here)
+            await expect(db, here, read)
+        await make_object(harness, a["id"], "finding")  # what a colleague wrote meanwhile
+        async with study_writes(harness.app.state) as db:
+            with pytest.raises(RecordMoved):
+                await expect(db, here, read)
 
 
 async def test_nothing_overwrites_an_approved_or_committed_object(harness: Harness):
@@ -172,10 +200,8 @@ async def test_nothing_overwrites_an_approved_or_committed_object(harness: Harne
         b = await workspace(client, s, name="B")
         made = await make_object(harness, a["id"], "dataset_version")
     async with study_writes(harness.app.state) as db:
-        from management.workspace.models import Workspace
-
-        ws_a = await db.get(Workspace, __import__("uuid").UUID(a["id"]))
-        ws_b = await db.get(Workspace, __import__("uuid").UUID(b["id"]))
+        ws_a = await db.get(Workspace, UUID(a["id"]))
+        ws_b = await db.get(Workspace, UUID(b["id"]))
         study_id = ws_a.project_id
         attempts = [
             objects.transition(db, study_id, made["id"], 1, "committed", actor_kind="user",

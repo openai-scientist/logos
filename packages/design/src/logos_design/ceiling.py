@@ -12,11 +12,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from logos_data.product import HANDOFF_VERSIONS
+
 from logos_design.model import Ceiling, DataFacts, QuestionFacts
 from logos_design.problems import DesignError
 
-#: The data handoff schema versions this core reads.
-HANDOFF_VERSIONS = ("1.2", "1.3")  # 1.3 adds the limitations of the data version
 OFFICIAL = ("approved", "committed")
 #: How the outcome is scored: a choice of the analysis the handoff lists with the limitations.
 CLASS_METRIC = "class_outcome_metric"
@@ -98,6 +98,13 @@ def ceiling(
     return found.model_copy(update={"conditions": conditions(data, used)})
 
 
+def seen(data: DataFacts) -> str:
+    """Why the sealed rows are no longer unseen, with how many another split opened."""
+    said = data.sealed_seen()
+    under = [x.check for x in data.looks if x.part == "sealed" and not x.columns and x.check]
+    return " ".join([said, *(f"{x[0].upper()}{x[1:]}." for x in under)]) if said else ""
+
+
 def _ceiling(
     question: QuestionFacts,
     data: DataFacts,
@@ -110,14 +117,23 @@ def _ceiling(
     exposed = {c for c in exposures if c}
     if data.readiness != "confirmation":
         reasons.append(
-            f"The data stage holds this version at {data.readiness}: a confirmation needs the "
-            "data at confirmation."
+            "These data can give a first answer, not a confirmed one: they do not meet yet what "
+            "a confirmation needs."
         )
         # what the data stage still needs, so the design neither waits blind nor asks again
-        reasons += [f"Not met for a confirmation: {c.name}: {c.why}." for c in data.unmet]
+        reasons += [f"Not met for a confirmation: {c.why}." for c in data.unmet]
         return Ceiling(level="exploration", basis=None, reasons=reasons)
     if data.rows < 1:
         reasons.append("The data has no rows.")
+        return Ceiling(level="exploration", basis=None, reasons=reasons)
+
+    this = (question.hypothesis or {}).get("id")
+    members = question.family.members if question.family is not None else []
+    if any(m.id == this and not m.primary for m in members):
+        reasons.append(
+            "This is read beside the main hypotheses, and their correction does not count it: its "
+            "plan explores. To confirm it, make it a hypothesis of its own in Question."
+        )
         return Ceiling(level="exploration", basis=None, reasons=reasons)
 
     sealed = data.sealed
@@ -125,14 +141,14 @@ def _ceiling(
         relation = _looked(data, outcome, exposed, ("sealed", "all"))
         if sealed.spent:
             reasons.append(
-                data.sealed_seen()
+                seen(data)
                 + (
                     " The main relation was among what was read."
                     if relation
                     else " No look is recorded on the main relation, but rows whose outcome was "
                     "read are not unseen for another relation."
                 )
-                + " A confirmation needs new rows."
+                + " A confirmation needs new rows, or a split over rows nobody opened."
             )
         elif sealed_held_by_other:
             reasons.append(

@@ -23,8 +23,8 @@ Rubin (1976) names three mechanisms:
   not reject on few rows says little.
 - The missingness models (`missing_model`, `co_missing`, `completers`) show which observed
   columns predict a mask: evidence against MCAR, consistent with MAR.
-- Nothing in the data separates MAR from MNAR. Say so; ask the researcher or the documents how
-  the data were collected (skip logic, drop-out, a device that failed).
+- Nothing in the data separates MAR from MNAR. Say so; how the data were collected can (skip
+  logic, drop-out, a device that failed).
 
 ## How to write it
 
