@@ -1384,9 +1384,10 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
         why = "The results or the conclusions changed after the last independent review."
         out.append({"source": "review", "kind": "not_current", "text": why})
     if work.rewritten:
+        on = f" on {', '.join(work.rewritten)}" if len(work.protocols) > 1 else ""
         out.append({"source": "review", "kind": "not_current", "text": "The researcher's "
-                    f"conclusion on {', '.join(work.rewritten)} was written after the last "
-                    "independent review read it."})  # fmt: skip
+                    f"conclusion{on} was written after the last independent review read "
+                    "it."})  # fmt: skip
     doc = sources.question or {}
     out += [{"source": "question", "text": t} for t in r.texts(doc.get("limitations"))]
     return out

@@ -7,7 +7,7 @@ from logos_design import rules
 from logos_design.reading import says
 
 from logos_execution.decide import Decision, answer_of, asked_of, read_as
-from logos_execution.page import _answered, first_page
+from logos_execution.page import DETAILS, _answered, first_page
 from logos_execution.words import Scale
 from tests.test_answer import _protocol
 from tests.test_page import SEALED, _contents
@@ -38,7 +38,7 @@ def test_the_action_printed_is_the_one_the_person_tied_to_the_answer(answer, sho
     page = _page(result=result, answer=answer, size=1.0, purpose=tied)
     assert ("Open the clinic early." in page) == ("a" in shown)
     said = page.index("Open the clinic" if "a" in shown else "Keep the usual")
-    assert page.index("Do early visits") < said < page.index("## What was found")
+    assert page.index("## How sure this is") < said < page.index(DETAILS)  # the answer first
     assert ("Keep the usual hours." in page) == ("b" in shown)
     assert "you said" not in page  # nothing records these words as the person's
     page = _page(result=result, answer=answer, size=1.0, purpose=tied | {"by": "researcher"})

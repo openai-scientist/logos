@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from logos_execution.page import first_page
+from logos_execution.page import DETAILS, first_page
 from logos_execution.report import _limitations
 
 SEALED = {"part": "sealed", "estimate": 0.064, "low": 0.052, "high": 0.075, "level": "confirmation"}
@@ -48,7 +48,7 @@ def test_the_page_opens_with_the_question_and_the_finding_and_draws_it():
     ]}))  # fmt: skip
     assert text.index("Do early visits change deaths?") < text.index("6.4 percentage points higher")
     assert "for early than for usual" in text and "set at 6 percentage points" in text
-    assert "**Differs:** By category: 0.6 percentage points" in text
+    assert "answers otherwise:\n\n- By category: 0.6 percentage points" in text
     assert "“The wards chose.”" in text
     assert "price: 1,031 cells divided by 100 (values above 33,720)" in text
     (path, drawn), *_ = files.items()
@@ -66,18 +66,18 @@ def test_an_answer_that_rests_on_a_change_of_unit_says_what_it_holds_on():
     assert "“The till slips of shop B are in cents.”" in beside and "judgement" not in beside
 
 
-def test_the_result_beside_the_researchers_words_is_never_read_as_a_yes_to_them():
+def test_the_page_gives_one_answer_and_nothing_after_the_researchers_words_reads_as_a_yes():
     """After "can I tell my partner the video makes our stones sell for more?" stood "The result
-    fits it.", said of the hypothesis (run e80d)."""
+    fits it.", said of the hypothesis (run e80d); then the answer stood there a second time."""
     held = _contents(SEALED)
     held["answers"][0] |= {"member": "h", "asked": "more_unclear_size"}
     held["conclusions"] = {"h": "So the video makes our stones sell for more, right?"}
     text, _ = first_page(held)
     after = text[text.index("sell for more, right?") :]
-    assert "results of the study say: The difference asked about is there; whether" in after
-    assert " yes" not in after.partition("##")[0].lower()
+    assert text.count("The difference asked about is there; whether") == 1
+    assert not after.partition("##")[0].replace("sell for more, right?", "").strip()
     assert "fits it" not in text and "goes against it" not in text
-    assert "nothing here shows that" not in after  # said with the number: the groups chose
+    assert "nothing here shows that" not in text  # said with the number: the groups chose
     held["designs"][0]["groups"] = None
     assert "nothing here shows that" in first_page(held)[0]
 
@@ -197,9 +197,35 @@ def test_a_check_that_ran_is_told_with_the_doubt_and_the_rows_it_left_out():
          "state": state, "name": "", "why": None}
         for i, state in ((1, "delivered"), (2, "not_delivered"))
     ]  # fmt: skip
-    said = first_page(found)[0]
+    page, said = first_page(found)[0].split(DETAILS)
     told = "Large ages. Tried by: Only the rows where age > 0 (4 of 1,690 open rows left out)"
-    assert told in said and "Nobody asked. Nothing in the plan tries it" in said
+    assert told in said and "Nobody asked. Nothing in the plan tries it" in page
+
+
+def test_what_could_turn_the_answer_stays_on_the_first_page():
+    """A first cut of the short page left these to the details: 865 missing prices that could
+    settle the answer the other way were a count without a size."""
+    found = _contents({**SEALED, "bend": {"clear": True, "at": 3.0,
+                                          "below": [0.05, 0.03, 0.07], "above": [0.09, 0.07, 0.11]},
+                       "if_blanks_differ": ["If the blanks average under 4, it is not settled."],
+                       "counted": ["Each ward counts once."]})  # fmt: skip
+    found["coverage"]["runs"][1]["recount"] = {"state": "match", "interval": True}
+    found["designs"][0] |= {
+        "rivals": [{"statement": "Large ages", "fork": "rival:1"}],
+        "forks": [{"id": "rival:1", "name": "Ages under 120"}],
+    }
+    found["promises"] = [{"kind": "rival", "design": "d", "id": "R1", "fork": "rival:1",
+                          "state": "delivered", "name": "", "why": None}]  # fmt: skip
+    found["beside"] = {"d": [{"analysis": "rival:1", "name": "Ages under 120", "holds": False,
+                              "estimate": -0.02, "low": -0.03, "high": -0.01}]}  # fmt: skip
+    found["limitations"] = [
+        {"source": "review", "kind": "not_current", "text": "The results changed after it."}
+    ]
+    page, details = first_page(found)[0].split(DETAILS)
+    assert "If the blanks average under 4" in page and "Each ward counts once." in details
+    assert "the two parts where it bends were computed once" in page
+    assert "- The results changed after it." in page
+    assert "Large ages. Tried, with another answer: Ages under 120" in page
 
 
 def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_printed():
@@ -210,6 +236,7 @@ def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_pr
         {"source": "plan", "text": "Not reviewed independently: no model was available."},
         *({"source": "data", "columns": ["age"], "text": f"Age limit {i}."} for i in range(4)),
         {"source": "data", "columns": ["row_number"], "text": "Row numbers."},
+        {"source": "data", "kind": "phase_exit_unmet", "columns": [], "text": "Survey: all read."},
         *({"source": "review", "model": "m", "where": "H1", "text": f"Doubt {i}.",
            "harm": "Too sure.", "stands": "no answer"} for i in range(2)),
         {"source": "review", "model": "m", "where": "Draft", "text": "Doubt since gone.",
@@ -218,19 +245,23 @@ def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_pr
     small = {"where": "H1", "text": "A word.", "harm": "", "level": "minor", "stands": "minor"}
     found["reviews"] = [{"state": "done", "model": "m", "points": [small]}]
     found["review_counts"] = "2 important points: 2 with no answer; 1 minor one in the appendix"
-    said = first_page(found)[0].split("## What could change this answer")[1].split("##")[0]
+    page, whole = first_page(found)[0].split(DETAILS)
+    said = page.split("## What could change this answer")[1].split("##")[0]
     limits, opinion = said.split("What the independent reviewer noted and did not close")
     assert "- H1: Doubt 1. Too sure. How it stands: no answer." in opinion
+    assert "- H1: Doubt 1. Too sure. How it stands: no answer." in whole
     assert "A word" not in said
     # a point on words written again since is counted here, and stands whole in the appendix
     assert "Doubt since gone" not in said and "nobody checked again: 1, each" in said
     assert all(f"- Rival {i}." in limits for i in range(4))
     assert all(f"- Age limit {i}." in limits for i in range(4))
     assert "- Not reviewed independently" in limits
-    # the plan's and the rows'
-    assert "- 2 more: see Limitations in the appendix" in limits
+    # the plan's, the rows' and how the work went
+    assert "Survey" not in page
+    assert "- 3 more: see Limitations in the appendix" in limits
     appendix = "\n".join(_limitations(found))
     assert "Doubt since gone." in appendix
+    assert "Survey: all read." in appendix
     assert "wards differ." in appendix and "Row numbers." in appendix
     assert "An independent reviewer (m) noted, on H1: Doubt 1." in appendix
     assert "- On H1: A word." in appendix and "2 with no answer; 1 minor one" in appendix
