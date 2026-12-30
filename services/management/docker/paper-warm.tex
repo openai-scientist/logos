@@ -1,0 +1,44 @@
+% Compiled once when the image is built, so tectonic holds the packages and the fonts a paper uses
+% (logos_paper/render.py) and needs no network when a paper is exported.
+\documentclass[11pt]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{fontspec}
+\usepackage{parskip}
+\usepackage{booktabs}
+\usepackage{adjustbox}
+\usepackage{tikz}
+\title{Nghiên cứu $\beta$}
+\date{}
+\begin{document}
+\maketitle
+\begin{abstract}
+Tỷ lệ $\pm$ \textbf{bold} \emph{italic} \texttt{code}
+\end{abstract}
+\section{Results}
+% every style of text and every sign, at every size a title, a heading, a caption or a note has
+\newcommand{\every}{Ệ0 \textbf{Ệ0} \emph{Ệ0} \textbf{\emph{Ệ0}} \texttt{Ệ0}
+  $0\pm\times\le\to\ne\approx\infty\surd\alpha\varphi\Delta\Omega-$\par}
+{\footnotesize\every}{\small\every}{\normalsize\every}{\large\every}{\Large\every}{\LARGE\every}
+% a formula in the text, at its three sizes (logos_paper.render._SYMBOLS)
+\newcommand{\formula}{\(Y_{i_j}^{2}=\hat\beta_0+\bar{\varepsilon}+\frac{\tilde a}{\sqrt{b_i}}
+  \sum_i\left[\left(\mathrm{SE}\cdot\mbox{se}\right)\right]\leq\geq\neq\sim\mid\{x\}\ldots\)\par}
+{\small\formula}{\normalsize\formula}
+\[ Y_i=\beta_0+\sum_{i=1}^{n}\frac{x_i}{\sqrt{n}}+\left(\frac{a}{b}\right)+\epsilon_i \]
+\begin{figure}[htbp]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tikzpicture}[font=\footnotesize]
+\draw[orange!80!black, dashed] (0,0) -- (1,1);
+\fill (0,0) circle (2pt) node[below] {$-$0.1};
+\end{tikzpicture}
+\end{adjustbox}
+\caption{Figure}
+\end{figure}
+\begin{table}[htbp]
+\begin{tabular}{l}\toprule a \\\midrule b \\\bottomrule\end{tabular}
+\end{table}
+\section*{Notes}
+\begin{itemize}
+\item A note
+\end{itemize}
+\end{document}

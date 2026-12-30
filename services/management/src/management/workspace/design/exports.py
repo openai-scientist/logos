@@ -40,6 +40,7 @@ class Exported:
 
 
 def compile_pdf(source: str) -> tuple[bytes | None, list[str]]:
+    """The PDF, and what its reader misses in it; None and why where there is none."""
     binary = shutil.which("tectonic")
     if binary is None:
         return None, ["tectonic is not installed on this server"]
@@ -62,7 +63,15 @@ def compile_pdf(source: str) -> tuple[bytes | None, list[str]]:
             log = done.stdout + done.stderr
             errors = re.findall(r"^(?:error|!)[: ].*$", log, flags=re.M)[:5]
             return None, errors or [f"tectonic exited with {done.returncode}"]
-        return pdf.read_bytes(), []
+        log = root / "plan.log"
+        said = log.read_text("utf-8", errors="replace") if log.exists() else ""
+        lost = dict.fromkeys(
+            re.findall(r"Missing character: There is no .+? \((U\+[0-9A-F]+)\)", said)
+        )
+        return pdf.read_bytes(), [
+            f"The font of this PDF has no letter for {len(lost)} character(s) "
+            f"({', '.join(list(lost)[:20])}): the text file holds them."
+        ] if lost else []
 
 
 async def _admin(

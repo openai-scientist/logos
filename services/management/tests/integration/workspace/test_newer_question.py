@@ -382,8 +382,10 @@ async def test_a_plan_is_started_from_the_name_of_its_hypothesis_and_is_not_give
     async with harness.client() as client:
         made = await _plan(harness, client)
         made.design = fresh = await workspace(client, made.s, kind="design")
-        made.accepted = {**made.accepted,
-                         "target": {**made.accepted["target"], "workspace_id": fresh["id"]}}
+        made.accepted = {
+            **made.accepted,
+            "target": {**made.accepted["target"], "workspace_id": fresh["id"]},
+        }
         harness.app.state.workspace_toolkits = None
         ended = [assistant_message("The question was not recognised.")]
         _, _, named = handed = await _hand_on_again(harness, made, _words)

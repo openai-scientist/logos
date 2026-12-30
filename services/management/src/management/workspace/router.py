@@ -75,6 +75,7 @@ from management.workspace.turns import (
     set_running,
     turns_of,
 )
+from management.workspace.writing.routes import router as writing_router
 
 router = APIRouter(prefix="/projects", tags=["workspaces"])
 router.include_router(data_router)
@@ -89,6 +90,7 @@ router.include_router(execution_router)
 router.include_router(explore_router)
 router.include_router(question_router)
 router.include_router(design_router)
+router.include_router(writing_router)
 router.include_router(configuration_router)
 
 KEEP_ALIVE_SECONDS = 15

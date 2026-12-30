@@ -7297,6 +7297,35 @@
         "title": "FamilyPut",
         "type": "object"
       },
+      "FeedbackIn": {
+        "description": "``version``: the version of the paper the person read.",
+        "properties": {
+          "section": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Section",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "section",
+          "text"
+        ],
+        "title": "FeedbackIn",
+        "type": "object"
+      },
       "Finding": {
         "additionalProperties": false,
         "properties": {
@@ -10760,6 +10789,51 @@
           "outcome"
         ],
         "title": "OutcomeDeclaration",
+        "type": "object"
+      },
+      "OutlineIn": {
+        "description": "``attempt_id``: the outline as the person read it (the field of the same name).",
+        "properties": {
+          "attempt_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "sections": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Sections",
+            "type": "object"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "warrants": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Warrants",
+            "type": "object"
+          }
+        },
+        "required": [
+          "attempt_id"
+        ],
+        "title": "OutlineIn",
         "type": "object"
       },
       "PackageIn": {
@@ -17431,7 +17505,8 @@
               "question",
               "design",
               "execution",
-              "explore"
+              "explore",
+              "writing"
             ],
             "title": "Kind",
             "type": "string"
@@ -44820,6 +44895,325 @@
         "summary": "Upgrade Skill",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing": {
+      "get": {
+        "description": "The package handed on, the job running or why the last one stopped, the steps, the outline,\nthe review and the paper. ``source_changed``: the outline or the paper rests on a package\nanother has replaced here.",
+        "operationId": "read_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Writing",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/feedback": {
+      "post": {
+        "description": "Revise one section of the version the person read, then check it again: the next version.",
+        "operationId": "give_feedback_api_v1_projects__project_id__workspaces__workspace_id__writing_feedback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Give Feedback",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/outline": {
+      "post": {
+        "description": "Accept the outline, with the person's edits; the paper is then written. One accepted whose\nwriting stopped is written again as it was accepted.",
+        "operationId": "accept_outline_api_v1_projects__project_id__workspaces__workspace_id__writing_outline_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutlineIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Accept Outline",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/paper.{fmt}": {
+      "get": {
+        "description": "The paper as a file, the latest version or ``version``, with its figures, tables and\nreferences, and what a reader must know of it. 503 ``PDF_UNAVAILABLE`` where the server cannot\ncompile it: the LaTeX source needs no other file.",
+        "operationId": "download_paper_api_v1_projects__project_id__workspaces__workspace_id__writing_paper__fmt__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fmt",
+            "required": true,
+            "schema": {
+              "enum": [
+                "md",
+                "tex",
+                "pdf"
+              ],
+              "title": "Fmt",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Download Paper",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/start": {
+      "post": {
+        "description": "Plan the paper from the package an approved link handed on; the outline then waits.",
+        "operationId": "start_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Start Writing",
+        "tags": [
+          "workspaces",
+          "workspace writing"
         ]
       }
     },

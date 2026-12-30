@@ -8,5 +8,6 @@ from management.workspace.design.kind import KIND as DESIGN
 from management.workspace.execution.kind import KIND as EXECUTION
 from management.workspace.explore.kind import KIND as EXPLORE
 from management.workspace.question.kind import KIND as QUESTION
+from management.workspace.writing.kind import KIND as WRITING
 
-kinds.register((DATA, QUESTION, DESIGN, EXECUTION, EXPLORE))
+kinds.register((DATA, QUESTION, DESIGN, EXECUTION, EXPLORE, WRITING))

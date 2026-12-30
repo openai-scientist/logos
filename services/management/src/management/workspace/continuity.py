@@ -313,6 +313,8 @@ JOBS = (
     Job("a job on the data", "job.queued", ("job.finished", "job.failed"), "job.failed"),
     Job("the rehearsal of the plan", "design.dry_run_started",
         ("design.dry_run", "design.dry_run_lost"), "design.dry_run_lost"),
+    Job("the writing of the paper", "writing.started", ("writing.done", "writing.failed"),
+        "writing.failed"),
 )  # fmt: skip
 
 
