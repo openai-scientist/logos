@@ -225,6 +225,7 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
             {
                 "label": label[c["id"]],
                 "title": c.get("title"),
+                **{k: c[k] for k in ("authors", "year") if c.get(k)},
                 "doi": c.get("doi"),
                 "kind": c.get("doc_type") or None,
                 "kept": bool(c.get("included")),

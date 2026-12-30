@@ -22,6 +22,7 @@ or imported into the target: what it reads is the pinned version of a committed 
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -105,7 +106,7 @@ def item(row: StudyRecord) -> dict[str, Any]:
     }
 
 
-async def _approved_record(
+async def approved_record(
     db: AsyncSession,
     study_id: UUID,
     data: dict,
@@ -132,7 +133,7 @@ async def question_snapshots(db: AsyncSession, study_id: UUID, link: StudyRecord
     snapshots = []
     for i in data["decision"]["approved_items"]:
         key = i["object_id"], i["version"]
-        row = await _approved_record(db, study_id, data, i)
+        row = await approved_record(db, study_id, data, i)
         if row.object_kind != "question.handed":
             raise APIError(409, "HANDOFF_UNAVAILABLE", "The approved question handoff is missing")
         snapshot = Handed.model_validate(row.payload["data"])
@@ -203,6 +204,14 @@ def _brief(kind: str, data: dict[str, Any]) -> dict[str, Any]:
     elif kind == "design.handed":
         decides = f"Run the locked plans as they are written, to test: {' '.join(asked)}"
         reading = " ".join(p["statement"] for p in plans if p.get("statement"))
+    elif kind == "execution.package":
+        decides = f"Write a paper from the finished study: {data.get('title')}"
+        document = json.loads(data["files"]["contents.json"])
+        reading = " ".join(
+            f"{r.get('member')} ({r.get('part')} rows): {r['rule_says']}."
+            for r in document.get("results") or []
+            if r.get("rule_says")
+        )
     elif kind == "question.handed":
         decides = "Go on from a study that found no question to test"
         if question:
@@ -717,7 +726,7 @@ async def respond(
                     raise APIError(409, "HANDOFF_STALE", STUDY_CHANGED)
         else:
             for i in decision["approved_items"]:
-                publication = await _approved_record(db, study_id, data, i)
+                publication = await approved_record(db, study_id, data, i)
                 if question_intake is None:
                     continue
                 preview = data["items"][0]["preview"]

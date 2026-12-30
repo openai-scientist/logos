@@ -199,6 +199,9 @@ class RequestBack(_Strict):
 class HandedCard(_Strict):
     id: str
     title: str
+    #: as its source gives them; empty for a study no search found
+    authors: list[str] = Field(default=[], exclude_if=lambda v: not v)
+    year: int = Field(default=0, exclude_if=lambda v: not v)
     doi: str | None
     quote: str
     quote_checked: bool
@@ -458,7 +461,11 @@ def _evidence(record: StudyRecord) -> Evidence:
         synthesis=(
             review_work.progress(record, limit=1)["coverage"] if rules and rules.staged else {}
         ),
-        cards=[HandedCard(**_fields(HandedCard, c)) for c in cards],
+        cards=[
+            HandedCard(**_fields(HandedCard, c, authors=p.authors if p else [],
+                                 year=p.year if p else 0))
+            for c, p in ((c, found.get(c.paper)) for c in cards)
+        ],  # fmt: skip
         appraisals=[
             a.model_dump(exclude={"id", "based_on", "version"})
             for a in studies.appraisals(record).values()

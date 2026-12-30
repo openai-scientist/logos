@@ -19,7 +19,7 @@ from sqlalchemy import select
 from management.workspace.models import Workspace
 
 #: Every kind of Workspace a project may hold.
-Kind = Literal["data", "question", "design", "execution", "explore"]
+Kind = Literal["data", "question", "design", "execution", "explore", "writing"]
 NAMES: tuple[str, ...] = get_args(Kind)
 #: the kinds a study is made in, in the order the work goes through them
 MAKING: tuple[str, ...] = ("data", "question", "design", "execution")
@@ -127,6 +127,9 @@ class WorkspaceKind:
     #: workspace, object_id, version, topic, query, cursor)`` gives the facts on ``topic``, or
     #: None to read the publication as any object
     read_pinned: Callable[..., Any] | None = None
+    #: what its agent reads of a research package it pinned (``read_input``): ``read_package(db,
+    #: workspace, object_id, version)``; the package itself holds more than a model may be sent
+    read_package: Callable[..., Any] | None = None
     #: what each of its phases ran and gathered, and what it adds up to (``results``)
     results: ResultsOf | None = None
     #: a Workspace downstream analyses this one's pinned rows with its methods: ``mine(app_state,

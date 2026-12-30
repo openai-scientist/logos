@@ -36,6 +36,7 @@ from management.core.errors import APIError
 from management.datasets.models import Dataset
 from management.datasets.personal_columns import decide
 from management.workspace import continuity, objects, phases
+from management.workspace import links as linking
 from management.workspace.data import service as data_service
 from management.workspace.data.tables import ParentUnreadable
 from management.workspace.design import run as design_run
@@ -44,7 +45,7 @@ from management.workspace.design.service import KIND
 from management.workspace.execution import initiative
 from management.workspace.execution import service as execution
 from management.workspace.execution.tools import execution_toolkit
-from management.workspace.models import Workspace
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 from tests.helpers import python_here
 from tests.helpers.harness import Harness
@@ -68,6 +69,7 @@ from tests.integration.workspace.test_workspace_design import (
     _published_data,
     _two_hypotheses,
 )
+from tests.integration.workspace.test_writing_workspace import written_from
 
 
 async def _lock(harness: Harness, design_ws: dict, view: dict, user_id, agreed=None) -> None:
@@ -782,6 +784,34 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             inner = zipfile.ZipFile(io.BytesIO(z.read("workspaces/execution/research-package.zip")))
         assert "research-package/data/clean.parquet" in inner.namelist()
         await execution.settle()  # the step after the package ends in this test's loop
+
+        # a paper is written from that very package, and the four Workspaces stay as they were
+        runs = (await client.get(f"{s.base}/{exec_ws['id']}/runs")).json()["data"]
+        run = next(r for r in runs if r["status"] == "running")
+        done = await client.post(f"{s.base}/{exec_ws['id']}/runs/{run['id']}/finish",
+                                 json={"status": "completed"}, headers=s.headers)  # fmt: skip
+        assert done.status_code == 200, done.text
+        await execution.settle()
+
+        others = [UUID(w["id"]) for w in (await client.get(s.base)).json()["data"]]
+        assert len(others) >= 3
+
+        async def as_it_is() -> list:
+            async with harness.factory() as db:
+                kept = await db.scalars(
+                    select(StudyRecord)
+                    .where(StudyRecord.workspace_id.in_(
+                        others))
+                    .order_by(StudyRecord.id))  # fmt: skip
+                return [(r.id, r.status, r.payload) for r in kept if r.object_kind != linking.LINK]
+
+        before = await as_it_is()
+        view, tex = await written_from(harness, client, s, exec_ws, run)
+        assert view["failed"] is None and view["paper"]["version"] == 1, view["failed"]
+        assert {c["id"] for c in view["paper"]["cards"]} == {"H1", "H2"}
+        assert r"\begin{tikzpicture}" in tex and r"\end{document}" in tex
+        assert await as_it_is() == before
+        assert (await client.get(f"{base}/package/contents")).json()["data"] == frozen
 
 
 async def _received(harness, client, s, design_ws, key, exec_ws=None) -> str:

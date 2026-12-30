@@ -12,13 +12,14 @@ from management.workspace.execution.reading import analysed as execution_analyse
 from management.workspace.execution.reading import filed as execution_filed
 from management.workspace.execution.reading import gathered as execution_gathered
 from management.workspace.execution.results import listed as execution_files
-from management.workspace.execution.service import held, worked_out
+from management.workspace.execution.service import handed_on, held, worked_out
 from management.workspace.execution.tools import execution_toolkit
 from management.workspace.kinds import ResultsOf, ReviewOf, WorkspaceKind
 
 KIND = WorkspaceKind(
     "execution",
     execution_toolkit,
+    {"writing": "execution.package"},
     plan=EXECUTION_PLAN,
     review=ReviewOf(critic.report, critic.answer),
     phases=execution_phases,
@@ -30,4 +31,5 @@ KIND = WorkspaceKind(
     instructions=EXECUTION_INSTRUCTIONS,
     jobs=held,
     worked_out=worked_out,
+    preview=handed_on,
 )

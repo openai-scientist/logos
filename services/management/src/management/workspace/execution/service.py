@@ -2423,6 +2423,19 @@ def package_names(made: dict[str, Any]) -> list[str]:
     return sorted([*made["files"], *([made["table"]["name"]] if made.get("table") else [])])
 
 
+def handed_on(made: dict[str, Any]) -> dict[str, Any]:
+    """What a manager reads of a package before it is handed on (``links.preview``)."""
+    held_in = json.loads(made["files"]["contents.json"])
+    return {
+        "title": made["title"],
+        "package_sha256": made["sha256"],
+        "stale": made["stale"],
+        "answers": [{k: a.get(k) for k in ("member", "answer", "level", "why_no_result")}
+                    for a in held_in.get("answers") or []],
+        "limitations": [str(x["text"]) for x in held_in.get("limitations") or []][:20],
+    }  # fmt: skip
+
+
 async def withdrawn_note(db: AsyncSession, made: dict[str, Any]) -> str | None:
     """What a reader of an assembled package is told first when the data version it rests on was
     withdrawn since; None while that version stands. The package itself is never rewritten."""

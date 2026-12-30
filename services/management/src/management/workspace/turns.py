@@ -624,6 +624,11 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
                     for k, v in data.items()}  # fmt: skip
         try:
             manifest = products.verified(row)
+            read_package = kinds.kind_of(context.kind).read_package
+            if read_package is not None and row.object_kind == "execution.package":
+                workspace = await db.get(Workspace, context.workspace_id)
+                facts = await read_package(db, workspace, object_id, version)
+                return facts, objects.ref(row.object_kind, object_id, version)
             read_pinned = kinds.kind_of(context.kind).read_pinned
             if read_pinned is not None and row.object_kind == objects.DATA_HANDOFF:
                 workspace = await db.get(Workspace, context.workspace_id)
