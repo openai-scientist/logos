@@ -27,11 +27,11 @@ _watching: dict[tuple[UUID, str], asyncio.Task] = {}
 
 
 async def drop_notice(db, run_id: str, user_id: UUID | None = None) -> list[str]:
-    """Take back the unread notices that this Run waits; the notes they had."""
+    """Take back the notices that this Run waits, read ones too: they say what is no longer so,
+    and one Run shows in the bell once. The notes of the unread ones."""
     where = [
         Notification.kind == NOTICE,
         Notification.subject_id == run_id,
-        Notification.read_at.is_(None),
         *([Notification.recipient_user_id == user_id] if user_id is not None else []),
     ]
     old = list(await db.scalars(select(Notification).where(*where)))
@@ -39,7 +39,7 @@ async def drop_notice(db, run_id: str, user_id: UUID | None = None) -> list[str]
         await db.execute(delete(Notification).where(Notification.id.in_([n.id for n in old])))
         for notice in old:
             notifications_changed(db, notice.recipient_user_id)
-    return [notice.note or "" for notice in old]
+    return [notice.note or "" for notice in old if notice.read_at is None]
 
 
 async def _why(db, workspace: Workspace, run_id: str, given_up: bool) -> str | None:
@@ -68,8 +68,8 @@ async def _why(db, workspace: Workspace, run_id: str, given_up: bool) -> str | N
 
 
 async def tell(app_state, workspace_id: UUID, run_id: str, *, given_up: bool = False) -> None:
-    """Notify the starter of the Run when it is open and nothing works in it. A notice they have
-    not read yet is replaced, never added to."""
+    """Notify the starter of the Run when it is open and nothing works in it. The notice they
+    have of this Run is replaced, never added to."""
     async with app_state.session_factory() as db:
         # outside a request the session does not reach the open pages by itself
         if (hub := getattr(app_state, "notification_hub", None)) is not None:

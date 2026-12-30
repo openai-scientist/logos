@@ -122,7 +122,8 @@ NOTICE_KINDS = (
     "'dataset_pending_approval', 'dataset_approved', 'dataset_rejected', "
     "'link_requested', 'link_decided', 'link_answered', "
     "'design_submitted', 'design_decided', "
-    "'study_finished', 'tokens_requested', 'design_assigned', 'tokens_decided'"
+    "'study_finished', 'tokens_requested', 'design_assigned', 'tokens_decided', "
+    "'documents_read'"
 )
 
 

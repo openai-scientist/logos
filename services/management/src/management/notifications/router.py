@@ -80,6 +80,9 @@ NotificationKind = Literal[
     # A Project Manager's answer to such a request (sent to who asked; `note` holds "approved" or
     # "rejected" and the new limit or the reason).
     "tokens_decided",
+    # Documents the recipient added were read, or could not be. `note` is "ready: 3: name" or
+    # "failed: 1: name": how many since they last looked, and the latest one.
+    "documents_read",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15

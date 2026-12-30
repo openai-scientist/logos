@@ -111,3 +111,41 @@ async def test_paused_legacy_job_is_resubmitted(harness):
             await db.commit()
         assert await jobs.poll_once(harness.app.state)
         assert calls == ["GET", "POST"]
+
+
+async def test_who_added_documents_hears_once_that_they_were_read(harness):
+    harness.settings.papers_service_url = "http://papers.test"
+    harness.settings.papers_service_token = SecretStr("test-token")
+    said = {"status": "searchable", "chunk_count": 1}
+    harness.app.state.papers_transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, json=said)
+    )
+    async with harness.client() as http:
+        auth = await login(harness, http, uid="doc-read", email="doc-read@example.com")
+        project = await create_project(http, auth)
+        headers = mutation_headers(auth["csrf_token"])
+        base = f"{PROJECTS}/{project['id']}"
+
+        async def add(name: str) -> str:
+            files = {"file": (name, name.encode())}
+            made = await http.post(f"{base}/files", files=files, headers=headers)
+            assert await jobs.poll_once(harness.app.state)
+            return made.json()["data"]["id"]
+
+        async def notes() -> list[str]:
+            items = (await http.get("/api/v1/notifications")).json()["data"]
+            return sorted(n["note"] for n in items if n["kind"] == "documents_read")
+
+        first = await add("one.txt")
+        assert await notes() == ["ready: 1: one.txt"]
+        await add("two - draft.txt")
+        assert await notes() == ["ready: 2: two - draft.txt"]  # one notice for both
+        said["status"], said["error"] = "failed", "No text was found"
+        await add("three.txt")
+        assert await notes() == ["failed: 1: three.txt", "ready: 2: two - draft.txt"]
+        # reading a document again is no news
+        said["status"] = "searchable"
+        again = await http.post(f"{base}/papers/{first}/reindex", headers=headers)
+        assert again.status_code == 202
+        assert await jobs.poll_once(harness.app.state)
+        assert await notes() == ["failed: 1: three.txt", "ready: 2: two - draft.txt"]

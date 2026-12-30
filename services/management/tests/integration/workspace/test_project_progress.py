@@ -408,6 +408,8 @@ async def test_who_started_a_run_hears_that_it_waits_and_that_another_ended_it(h
                 await attention.tell(harness.app.state, data, run_id)
                 await asyncio.wait_for(page.get(), 5)  # their open pages hear it at once
             assert await notes() == [f"{note}: Clean the survey"]  # one notice, the latest
+            read = await other.post("/api/v1/notifications/read-all")
+            assert read.status_code < 300, read.text  # one of a Run they saw is replaced too
         assert await _told(client, "run_awaiting_review") == []
 
         async def ended(status: str) -> None:

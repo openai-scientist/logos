@@ -37,6 +37,7 @@ KIND_GROUP = {
     "run_awaiting_review": "review",
     "run_finished": "finished",
     "study_finished": "finished",
+    "documents_read": "finished",
     "run_commented": "comments",
     "added_to_project": "members",
     "invite_accepted": "members",
