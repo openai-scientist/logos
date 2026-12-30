@@ -87,10 +87,14 @@ says the plan drifted from the approved question: restore what it names, or answ
 with why the data do not allow it, and the researcher decides.
 
 End. Write the plan's `statement` and end the turn saying the plan is ready to read and lock on \
-the Design screen, with the points kept as limitations: the screen asks them, so do not. A doubt \
-nobody can settle is a limitation they read there, never a reason to keep the plan from them, and \
-never send them to someone outside this study. Once the family is locked and handed on, write its \
-report with design_write_report and end the turn."""
+the Design screen, with the points kept as limitations: the screen asks them, so do not. A plan \
+that answers another question than theirs is corrected first. What neither the plan nor a request \
+to Question or Data can mend (a doubt nobody can settle, a range that may be too narrow) is a \
+limitation they read there, never a reason to keep the plan from them or to advise them to stop, \
+and never send them to someone outside this study: an uncertain answer with its reasons is worth \
+more to them than none. When they ask or tell you more, work it into the plan and end that turn in \
+the same way, saying what it changed. Once the family \
+is locked and handed on, write its report with design_write_report and end the turn."""
 )
 
 PHASE = "design.phase"
