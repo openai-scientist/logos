@@ -14,7 +14,9 @@ The adapter reads the table of the Workspace's current data version and follows 
   which gives the exploration rows only and writes a ``Look`` to the study record.
 
 The model is the admin's "explore" profile when saved, else the Platform's stage model
-(``explore_config``); its key is never logged nor answered back.
+(``explore_config``); its key is never logged nor answered back. ``model`` hands it out for one
+project and one member and refuses once the project spent its tokens; whoever calls the model with
+it books what the call used with ``book``.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
 import httpx
 from logos_dataset.seal import SealGate
@@ -57,6 +60,10 @@ class Table:
     with_outcome: bool
     #: the columns left out since nobody has said whether they hold personal data
     unread: list[str] = field(default_factory=list)
+    #: The columns whose personal values are codes (see ``datasets.pseudonyms``).
+    personal: tuple[str, ...] = ()
+    #: How many rows the whole table has, when only a part of them was read.
+    whole: int | None = None
 
 
 def table(
@@ -88,7 +95,10 @@ def table(
     buffer = io.BytesIO()
     frame.to_parquet(buffer, index=False)
     unread = [] if without is None else sorted(without.unread & set(map(str, work.frame.columns)))
-    return Table(buffer.getvalue(), len(frame), list(frame.columns), part, with_outcome, unread)
+    whole = len(work.frame) if part == "exploration" else None
+    return Table(
+        buffer.getvalue(), len(frame), list(frame.columns), part, with_outcome, unread, whole=whole
+    )
 
 
 def left_out(unread: Iterable[str]) -> str | None:
@@ -119,14 +129,43 @@ class Model:
     base_url: str
     api_key: str
     model: str
+    #: Whose tokens its calls use.
+    project_id: UUID
+    user_id: UUID | None
 
 
-async def model(db, app_state) -> Model:
-    """The explorer's model (``explore_config``); 503 FORMULATOR_OFF when none is configured."""
+async def model(db, app_state, project_id: UUID, user_id: UUID | None) -> Model:
+    """The explorer's model (``explore_config``) for this member's work in the project. 503
+    FORMULATOR_OFF when none is configured; the budget's own errors when the project spent its
+    tokens."""
+    from management.workspace.turns import ensure_turn_allowed  # it imports the data kind
+
     config = await explore_config(db, getattr(app_state, "secret_box", None))
     if config is None:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator has no model on this server.")
-    return Model(config.base_url, config.api_key, config.model)
+    await ensure_turn_allowed(app_state, db, project_id)
+    return Model(config.base_url, config.api_key, config.model, project_id, user_id)
+
+
+async def book(app_state, model: Model, usage: Any) -> None:
+    """Book what a call of the model used, as the explorer reports it (``input_tokens`` and
+    ``output_tokens``), in a transaction of its own: the tokens are spent whatever becomes of the
+    answer, and an answer is never lost because they could not be booked."""
+    if not isinstance(usage, dict):
+        return
+    try:
+        async with app_state.session_factory() as db:
+            await app_state.workspace_spending.record_explore(
+                db,
+                model.project_id,
+                model.user_id,
+                model=model.model,
+                input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0),
+            )
+            await db.commit()
+    except Exception:  # noqa: BLE001 - see above; the log says what is missing from the ledger
+        logger.exception("the tokens of an Explore call were not booked: %s", usage)
 
 
 async def _explore_stream(client, url, request, on_code, model):
@@ -172,6 +211,7 @@ async def explain(
         "model": model.model,
     }
     pieces: list[str] = []
+    usage = None
     try:
         async with (
             httpx.AsyncClient(
@@ -190,9 +230,11 @@ async def explain(
             async for line in response.aiter_lines():
                 if line.startswith("event: error"):
                     failed = True
-                elif line.startswith("data:") and not failed:
-                    piece = json.loads(line[5:]).get("text")
-                    if isinstance(piece, str) and piece:
+                elif line.startswith("data:"):
+                    event = json.loads(line[5:])
+                    usage = event.get("usage") or usage
+                    piece = event.get("text")
+                    if isinstance(piece, str) and piece and not failed:
                         piece = piece.replace(model.api_key, "[key]")
                         pieces.append(piece)
                         on_text(piece)
@@ -201,6 +243,8 @@ async def explain(
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("explanation stream failed: %s", type(exc).__name__)
         return None
+    finally:
+        await book(app_state, model, usage)
     return "".join(pieces) or None
 
 
@@ -233,6 +277,24 @@ def tidy(text: str, limit: int) -> str:
     return "\n".join(kept) if kept else (lines and next((x for x in lines if x), ""))[:limit]
 
 
+def scoped(question: str, reads: list[tuple[str, Table]]) -> str:
+    """The question, with what an answer must know about the rows it did not read: without it a
+    count of the rows read is told as the size of the whole dataset."""
+    parts = [
+        f"{read.rows} of the {read.whole} rows of {name}"
+        for name, read in reads
+        if read.whole is not None and read.rows < read.whole
+    ]
+    if not parts:
+        return question
+    return (
+        f"{question}\n\nOnly a part of the data is read here: {', '.join(parts)}. The other rows "
+        "are kept aside to test hypotheses later. Every count, total and average is of the rows "
+        "read: when the answer gives one, say in its first sentence that it is among those rows, "
+        "with both numbers, and never call them the whole dataset or the whole study."
+    )
+
+
 async def ask(
     app_state,
     model: Model,
@@ -261,10 +323,11 @@ async def ask(
             "with_outcome": False, "label": None,
         }  # fmt: skip
     settings = app_state.settings
+    engine_question = scoped(question, [(name, read), *(extra_tables or [])])
     request = {
         "table": base64.b64encode(reads[0][1].parquet).decode(),
         "table_name": reads[0][0],
-        "question": question,
+        "question": engine_question,
         "gateway_base": model.base_url,
         "lease": model.api_key,
         "model": model.model,
@@ -313,6 +376,7 @@ async def ask(
         message = "Data Formulator timed out."
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("explorer call failed: %s", type(exc).__name__)
+    await book(app_state, model, (answer or {}).get("usage"))
     shown = {
         "part": read.part,
         "rows_read": read.rows,
@@ -328,7 +392,10 @@ async def ask(
     columns = answer.get("columns") or (list(rows[0]) if rows else [])
     if not rows and not columns and not answer.get("row_count"):
         names = ", ".join(read.columns)
-        message = "Data Formulator returned no table for this question. Check the column names: "
+        message = (
+            "No table came back for this question. Ask for one thing at a time, and name the "
+            "columns to use: "
+        )
         return {
             "status": "error",
             "message": f"{message}{names}."[:300],
@@ -343,7 +410,7 @@ async def ask(
         text = answer.get("explanation")
         if on_text is not None and rows:
             text = await explain(
-                app_state, model, question, answer.get("refined_goal"), rows, on_text
+                app_state, model, engine_question, answer.get("refined_goal"), rows, on_text
             )
         if isinstance(text, str):
             explanation = tidy(text, EXPLANATION_CHARS) or None

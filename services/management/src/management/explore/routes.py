@@ -26,6 +26,7 @@ from management.access.service import ensure_writable_project, require_project_a
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.pseudonyms import told
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.explore import (
@@ -38,6 +39,7 @@ from management.explore import (
     reference_documents,
     reports,
     service,
+    suggested_questions,
     titles,
 )
 from management.explore.models import ProjectExploreSession, ProjectExploreStep
@@ -220,28 +222,22 @@ async def suggestions(
     )
     prompts = []
     held = await service.holdings(db, project_id)
-    for version, dataset in versions:
+    names = await service.dataset_names(db, session) if len(versions) > 1 else []
+    for index, (version, _) in enumerate(versions):
         holding = held.get(str(version.id), service.Holding())
         columns = (
             []
             if holding.sealed
             else [name for name in (version.column_names or []) if name not in holding.outcomes]
         )
-        if columns:
-            prompts.append(f"What patterns are present in {columns[0]} in {dataset.name}?")
-            prompts.append(f"How is {columns[0]} distributed in {dataset.name}?")
-            prompts.append(f"Are there unusual values in {columns[0]} in {dataset.name}?")
+        # The name the screen shows, and only when there is more than one table to tell apart.
+        where = f" in {names[index]}" if len(names) > 1 else ""
+        prompts += suggested_questions.for_table(columns, where)
     for _, file in chosen:
         profile = await db.get(PaperProfile, file.id)
         topics = profile.profile.get("topics", []) if profile else []
-        if topics:
-            prompts.append(f"What does {file.original_filename} report about {topics[0]}?")
-            prompts.append(f"What methods does {file.original_filename} use?")
-            prompts.append(f"What limitations does {file.original_filename} describe?")
-        else:
-            prompts.append(f"What are the main findings of {file.original_filename}?")
-            prompts.append(f"What methods does {file.original_filename} use?")
-            prompts.append(f"What limitations does {file.original_filename} describe?")
+        name = file.original_filename if len(chosen) > 1 else None
+        prompts += suggested_questions.for_document(name, topics[0] if topics else None)
     return ok(prompts[:4])
 
 
@@ -331,7 +327,11 @@ async def regenerate_title(
     if step is None:
         raise APIError(409, "TITLE_NO_ANSWER", "An answered question is required.")
     titles.start(
-        request.app.state, session, step.question, await service.dataset_names(db, session)
+        request.app.state,
+        session,
+        step.question,
+        await service.dataset_names(db, session),
+        principal.user.id,
     )
     return ok({"accepted": True})
 
@@ -411,7 +411,9 @@ async def ask_in_session(
         if scope == "auto":
             ask_progress.emit("route", "Classifying the question for the selected sources")
             scope = await paper_answers.route(
-                request.app.state, await formulator.model(db, request.app.state), body.question
+                request.app.state,
+                await formulator.model(db, request.app.state, project_id, principal.user.id),
+                body.question,
             )
     elif paper_ids:
         scope = "papers"
@@ -454,7 +456,13 @@ async def ask_in_session(
             _running[key] = task
         try:
             payload = await paper_answers.answer(
-                request.app.state, db, project_id, paper_ids, body.question, parent
+                request.app.state,
+                db,
+                project_id,
+                paper_ids,
+                body.question,
+                principal.user.id,
+                parent,
             )
             step = ProjectExploreStep(
                 session_id=session.id,
@@ -509,7 +517,7 @@ async def ask_in_session(
             request.app.state, db, project_id, body.reference_document_ids, body.question
         )
         reference_documents.check_parent(parent, references)
-        model = await formulator.model(db, request.app.state)
+        model = await formulator.model(db, request.app.state, project_id, principal.user.id)
         selected_versions = versions
         versions, names, reads = await service.read_all(
             request,
@@ -525,7 +533,7 @@ async def ask_in_session(
                 for v, d in versions
             }.values()
         )
-        ask_progress.emit("retrieve", "Loaded authorized dataset tables", actual_sources)
+        ask_progress.emit("retrieve", "Opened the dataset", actual_sources)
         tables = await service.snapshot_tables(
             db, project_id, selected_versions, reads, session.dataset_resources
         )
@@ -561,9 +569,11 @@ async def ask_in_session(
             await db.commit()
             return ok(service.step_item(step))
         before = None if parent is None or constraints else (parent.dialog, parent.rows or [])
-        engine_question = reference_documents.apply(
-            guard.engine_question(question, preflight.constraints, tables), reference_context
-        )
+        engine_question = guard.engine_question(question, preflight.constraints, tables)
+        if before is not None:
+            engine_question = guard.follow_up(engine_question, parent.question)
+        engine_question = told(engine_question, guard.personal(tables))
+        engine_question = reference_documents.apply(engine_question, reference_context)
         ask_progress.emit("synthesize", "Running data analysis")
         answer = await formulator.ask(
             request.app.state,
@@ -580,16 +590,11 @@ async def ask_in_session(
             ask_progress.emit("code", "Analysis returned executable code")
         elif answer.get("status") != "ok":
             ask_progress.emit("error", "Data analysis did not complete")
-        for (version, _), read, table in zip(versions, reads, tables, strict=True):
-            hidden = (
-                sorted(set(version.column_names or []) - set(read.columns))
-                if version.layout != "package"
-                else []
-            )
-            if hidden:
-                table["hidden_columns"] = hidden
+        guard.held_back(versions, reads, tables)
         if answer.get("status") == "ok":
             checked = guard.verify(question, frames, answer, preflight.constraints)
+            if before is not None and checked.status != "blocked":
+                data_checks.compare_with_previous(checked, before[1], guard.result_data(answer))
             outcome = "answered" if checked.status != "blocked" else "insufficient_evidence"
             if checked.status == "blocked":
                 answer = {"status": "error", "message": "; ".join(checked.reasons)}
@@ -885,7 +890,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
     versions = await service.versions_of(
         db, project_id, [UUID(v) for v in session.dataset_version_ids]
     )
-    model = await formulator.model(db, request.app.state)
+    model = await formulator.model(db, request.app.state, project_id, principal.user.id)
     selected_versions = versions
     versions, names, reads = await service.read_all(
         request,
@@ -910,6 +915,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
     guard.store(
         tables, guard.metadata(preflight, tables, outcome=outcome if blocked else "running")
     )
+    held_back = guard.held_back(versions, reads, tables)
     tables[0]["_explore"]["reference_documents"] = references
     tables[0]["_explore"]["reference_provenance"] = reference_provenance
     if body.request_id:
@@ -951,7 +957,11 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
                 names,
                 reads,
                 reference_documents.apply(
-                    guard.engine_question(question, preflight.constraints, tables),
+                    told(
+                        guard.engine_question(question, preflight.constraints, tables),
+                        guard.personal(tables),
+                    )
+                    + guard.held_back_words(held_back),
                     reference_context,
                 ),
                 body.max_steps,
@@ -959,6 +969,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
             frames,
             preflight.constraints,
             question,
+            model,
             note,
         )
     )
@@ -1031,7 +1042,7 @@ async def rewrite_explanation(
         raise APIError(409, "EXPLANATION_RUNNING", "An explanation is already running.")
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
-    model = await formulator.model(db, request.app.state)
+    model = await formulator.model(db, request.app.state, project_id, principal.user.id)
     claimed = await db.execute(
         update(ProjectExploreStep)
         .where(
@@ -1119,7 +1130,7 @@ async def chart_insight(
     await service.require_sendable(db, project_id, step, "INSIGHT_UNAVAILABLE")
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
-    model = await formulator.model(db, request.app.state)
+    model = await formulator.model(db, request.app.state, project_id, principal.user.id)
     try:
         async with httpx.AsyncClient(
             timeout=request.app.state.settings.explorer_timeout_seconds,
@@ -1135,9 +1146,11 @@ async def chart_insight(
                     "model": model.model,
                 },
             )
+        answer = response.json()
+        result = answer if response.is_success else answer["detail"]
+        await formulator.book(request.app.state, model, result.get("usage"))
         if not response.is_success:
             raise APIError(422, "INSIGHT_UNAVAILABLE", "Chart insight is unavailable.")
-        result = response.json()
         if not isinstance(result.get("title"), str) or not isinstance(
             result.get("takeaways"), list
         ):
@@ -1146,7 +1159,7 @@ async def chart_insight(
             "title": result["title"].replace(model.api_key, "[key]"),
             "takeaways": [str(v).replace(model.api_key, "[key]") for v in result["takeaways"]],
         }
-    except (httpx.HTTPError, ValueError, TypeError):
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
         raise APIError(422, "INSIGHT_UNAVAILABLE", "Chart insight is unavailable.") from None
     if block is not None:
         report = dict(step.report)

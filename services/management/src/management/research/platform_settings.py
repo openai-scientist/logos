@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.configuration import store
 from management.configuration.resolve import CHOSEN
+from management.projects.token_ceiling import DEFAULT_CEILING, MOST_TOKENS
 
 logger = logging.getLogger(__name__)
 CACHE_KEY = "platform_settings"
@@ -60,6 +61,12 @@ class PlatformSettings(BaseModel):
     # Who may sign up: an address on none of these domains gets no account and no code. Empty
     # means any domain. An existing user signs in whatever the list says.
     allowed_signup_domains: list[str] = []
+    # The most tokens a project may use in a month, unless an administrator gave it its own
+    # ceiling (``projects/token_ceiling.py`` reads this one).
+    project_token_ceiling: int = Field(DEFAULT_CEILING, gt=0, le=MOST_TOKENS)
+    # What a million tokens cost on average, in US dollars; 0 while nobody entered it. Only to
+    # estimate the cost on the administrators' screens: it stops nothing.
+    usd_per_million_tokens: float = Field(0, ge=0, le=1000)
     # The rate card: credits a million tokens (input + output) cost. Its version is the
     # Platform settings version in force when usage is recorded.
     credits_per_million_tokens: int = Field(1_000_000, ge=0)

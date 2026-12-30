@@ -2,11 +2,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, select
+from sqlalchemy import DateTime, func, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.monitoring.admin_overview_series import series_interval
+from management.monitoring.agent_traffic import runs_by_stage, runs_by_state
 from management.monitoring.models import MonitoringEvent
 from management.monitoring.queries import (
     MAX_EVENT_ROWS,
@@ -149,6 +151,53 @@ async def _tokens_by_model(
     ]
 
 
+async def _tokens_by_day(
+    db: AsyncSession, start: datetime, end: datetime, timezone: str
+) -> list[dict[str, Any]]:
+    """Tokens of each calendar day the window touches, in the caller's timezone: all of them
+    (``token_usage``), then those of each model role (``token_usage:<role>``). A day without
+    usage is 0. The first and the last day count only what falls inside the window."""
+    minute = func.date_trunc("minute", CostEntry.occurred_at, "UTC")
+    if db.get_bind().dialect.name == "sqlite":
+        minute = func.strftime("%Y-%m-%d %H:%M:00", CostEntry.occurred_at)
+    rows = await db.execute(
+        select(
+            CostEntry.role,
+            type_coerce(minute, DateTime(timezone=True)),
+            func.sum(CostEntry.input_tokens + CostEntry.output_tokens),
+        )
+        .where(CostEntry.occurred_at >= start, CostEntry.occurred_at < end)
+        .group_by(CostEntry.role, minute)
+    )
+    zone = ZoneInfo(timezone)
+    day = start.astimezone(zone).date()
+    last = (end - timedelta(microseconds=1)).astimezone(zone).date()
+    days = [day + timedelta(days=i) for i in range((last - day).days + 1)]
+    totals: dict[str, dict[Any, int]] = {"token_usage": dict.fromkeys(days, 0)}
+    for role, at, used in rows:
+        of_role = totals.setdefault(f"token_usage:{role or 'unknown'}", dict.fromkeys(days, 0))
+        d = as_utc(at).astimezone(zone).date()
+        totals["token_usage"][d] += int(used)
+        of_role[d] += int(used)
+    return [
+        {
+            "key": key,
+            "unit": "tokens",
+            "interval_seconds": 86_400,
+            "points": [
+                {
+                    "timestamp": datetime(d.year, d.month, d.day, tzinfo=zone).astimezone(UTC),
+                    "value": used,
+                    "target": None,
+                }
+                for d, used in by_day.items()
+            ],
+            "available": True,
+        }
+        for key, by_day in totals.items()
+    ]
+
+
 def _breakdown(
     key: str, unit: str, items: list[dict[str, Any]], total: int | float | None
 ) -> dict[str, Any]:
@@ -240,6 +289,7 @@ async def build_admin_overview(
         )
         token_total = await _tokens_used(db, start, end)
         model_items = await _tokens_by_model(db, start, end)
+        series.extend(await _tokens_by_day(db, start, end, timezone))
         metrics.update(
             {
                 "active_projects": _count_metric(active_projects, scope="snapshot"),
@@ -277,6 +327,18 @@ async def build_admin_overview(
             breakdowns.append(
                 _breakdown("projects_by_status", "count", project_items, project_total)
             )
+            stage_runs = await runs_by_stage(db)
+            breakdowns.append(
+                _breakdown(
+                    "runs_by_stage",
+                    "count",
+                    [
+                        {"id": f"{stage}:{state}", "label": f"{stage} {state}", "value": count}
+                        for (stage, state), count in sorted(stage_runs.items())
+                    ],
+                    stage_runs.total(),
+                )
+            )
             for key in (
                 "validated_findings",
                 "active_project_capacity",
@@ -286,6 +348,9 @@ async def build_admin_overview(
                 metrics[key] = _unavailable()
                 _mark_unavailable(unavailable_fields, f"metrics.{key}")
         else:
+            runs = await runs_by_state(db)
+            metrics["active_runs"] = _count_metric(runs["running"], scope="snapshot")
+            metrics["waiting_runs"] = _count_metric(runs["waiting_approval"], scope="snapshot")
             _mark_unavailable(unavailable_fields, "recent_events")
     elif section == "operations":
         coverage = await check_capture_coverage(

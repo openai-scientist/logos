@@ -36,7 +36,7 @@ async def test_a_new_address_gets_an_account_and_signs_in_with_the_code(harness:
         (message,) = harness.emails.sent
         code = emailed_code(harness, EMAIL, keep=True)
         token = emailed_link_token(harness, EMAIL, keep=True)
-        assert message["subject"] == "Your AI Research Platform sign-in code"
+        assert message["subject"] == "Your BeyondAI Scientist sign-in code"
         assert code not in message["subject"] and token not in message["subject"]
         assert f"\nSign-in code: {code}\n" in message["text"]
         assert (
@@ -140,15 +140,12 @@ async def test_an_unverified_account_gets_no_project_and_no_admin_role(harness: 
             json={"email": EMAIL, "role": "researcher"},
             headers=mutation_headers(manager["csrf_token"]),
         )
-        assert invited.status_code == 404
+        # invited only: the project opens to them once they sign in and accept
+        assert invited.status_code == 201, invited.text
+        assert invited.json()["data"]["status"] == "invited"
         with pytest.raises(APIError, match="Sign in with an emailed code first"):
             await bootstrap_admin(EMAIL, settings=harness.settings, session_factory=harness.factory)
 
         code = emailed_code(harness, EMAIL)
         assert (await post(client, "email/verify", email=EMAIL, code=code)).status_code == 200
-        invited = await manager_client.post(
-            f"{PROJECTS}/{project['id']}/members",
-            json={"email": EMAIL, "role": "researcher"},
-            headers=mutation_headers(manager["csrf_token"]),
-        )
-        assert invited.status_code == 201, invited.text
+        assert (await client.get(f"{PROJECTS}/{project['id']}")).status_code == 404

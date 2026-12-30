@@ -28,6 +28,7 @@ from tests.integration.workspace.helpers import (
     workspace,
 )
 from tests.integration.workspace.test_workspace_data import table
+from tests.integration.workspace.test_workspace_multi_outcome import two_outcomes
 
 
 @pytest.fixture(autouse=True)
@@ -142,3 +143,92 @@ async def test_checks_a_restart_cut_off_are_queued_again_and_count_only_when_fin
         assert job["status"] == "failed" and "server restarted" in job["error"]
         async with study_reads(state) as db:
             assert await data_routes.checked(state, db, UUID(ws["id"]))
+
+
+async def test_manual_split_previews_then_seals_during_initial_checks(harness: Harness):
+    async with harness.client() as client:
+        s, ws, _, version_id = await _fresh(harness, client)
+        split = {"method": "by_group", "column": "age", "fraction": 0.25}
+        body = {
+            "title": "Grouped holdout",
+            "inputs": [{"dataset_version_id": version_id}],
+            "aim": "predict_or_test",
+            "outcome": "y",
+            "split": split,
+        }
+        url = _runs(s, ws)
+        for change in (
+            {"aim": "explore"},
+            {"outcome": None},
+            {"defer_checks": True},
+            {"split": {"method": "by_time"}},
+            {"split": {**split, "column": "y"}},
+            {"split": {**split, "column": "absent"}},
+            {"split": {**split, "method": "random"}},
+            {"split": {**split, "fraction": 0.75}},
+        ):
+            for endpoint in (url + "/preview", url):
+                refused = await client.post(endpoint, json={**body, **change}, headers=s.headers)
+                assert refused.status_code == 422, refused.text
+        preview = await client.post(url + "/preview", json=body, headers=s.headers)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["data"]["split"] == split
+        assert (await client.get(url)).json()["data"] == []
+        started = await client.post(url, json=body, headers=s.headers)
+        assert started.status_code == 201, started.text
+        run = started.json()["data"]
+        assert run["plan"]["split"] == split
+        await _done(harness)
+        data = f"{s.base}/{ws['id']}/data"
+        params = {"run_id": run["id"]}
+        job = await client.get(f"{data}/jobs/{run['work']['checks_job_id']}", params=params)
+        assert job.json()["data"]["status"] == "finished", job.text
+        seal = job.json()["data"]["result"]["seal"]
+        assert seal["method"] == "by_group" and seal["columns"] == ["age"]
+        assert seal["fraction"] == 0.25 and 0 < seal["confirmation_rows"] < 400
+        rows = await client.get(f"{s.base}/{ws['id']}/phases", params=params)
+        phases = rows.json()["data"]["phases"]
+        assert next(p for p in phases if p["key"] == "intake")["sealed"]
+
+
+async def test_fresh_data_runs_isolate_recipes_and_repeated_core_ids(harness: Harness):
+    async with harness.client() as client:
+        s, ws, _, version_id = await _fresh(harness, client)
+        other = await upload_dataset(
+            client, s.session, s.project["id"], name="Other", content=two_outcomes(),
+            filename="other.csv",
+        )
+        assert other.status_code == 201, other.text
+        other_id = await intake_of(client, s, other.json()["data"])
+        made_runs = []
+        for chosen in (version_id, version_id, other_id):
+            body = {"title": "Prepare", "inputs": [{"dataset_version_id": chosen}],
+                    "aim": "explore"}
+            preview = await client.post(f"{_runs(s, ws)}/preview", json=body, headers=s.headers)
+            assert preview.status_code == 200, preview.text
+            assert preview.json()["data"]["datasets"][0]["version_id"] == chosen
+            response = await client.post(_runs(s, ws), json=body, headers=s.headers)
+            assert response.status_code == 201, response.text
+            made = response.json()["data"]
+            assert made["workspace_id"] == ws["id"]
+            assert made["plan"]["fresh_data"] is True
+            assert made["datasets"][0]["version_id"] == chosen
+            await _done(harness)
+            ended = await client.post(
+                f"{_runs(s, ws)}/{made['id']}/finish",
+                json={"status": "stopped", "reason": "Selection complete"}, headers=s.headers,
+            )
+            assert ended.status_code == 200, ended.text
+            made_runs.append((made, ended.json()["data"]))
+        rows = await records(harness, ws["id"])
+        recipe_ids = []
+        core_ids = []
+        for made, ended in made_runs:
+            own = [r for r in rows if made["seq"]["from"] < r.seq < ended["seq"]["to"]]
+            recipe_ids.append(next(r.object_id for r in own if r.object_kind == "recipe"))
+            core_ids.append(next(r.object_id for r in own
+                                 if r.object_kind == "data.datasetversion"))
+            detail = (await client.get(f"{_runs(s, ws)}/{made['id']}")).json()["data"]
+            assert detail["datasets"][0]["version_id"] == made["datasets"][0]["version_id"]
+        assert len(set(recipe_ids)) == 3
+        assert core_ids[0] != core_ids[1]

@@ -107,8 +107,11 @@ async def named_in(db: AsyncSession, study_id: UUID, text: str) -> list[dict[str
     ]  # fmt: skip
 
 
-async def creation(db: AsyncSession, study_id: UUID, object_id: str, version: int):
-    """The record that created ``object_id`` at ``version``, or None."""
+async def creation(
+    db: AsyncSession, study_id: UUID, object_id: str, version: int, *, any_run: bool = False
+):
+    """The record that created ``object_id`` at ``version``, or None. ``any_run``: made in another
+    Run of the Workspace too, for what holds across Runs."""
     return await db.scalar(
         select(StudyRecord)
         .where(
@@ -118,6 +121,7 @@ async def creation(db: AsyncSession, study_id: UUID, object_id: str, version: in
         )
         .order_by(StudyRecord.created_at.asc(), StudyRecord.seq.asc())
         .limit(1)
+        .execution_options(include_all_runs=any_run)
     )
 
 

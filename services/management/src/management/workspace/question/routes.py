@@ -10,6 +10,7 @@ The question stage writes to its own Workspace. No route returns a row of data."
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Literal
 from uuid import UUID
 
@@ -19,6 +20,7 @@ from logos_question import (
     canvas,
     cards,
     data_view,
+    ethics,
     feasibility,
     framing,
     handoff,
@@ -26,6 +28,7 @@ from logos_question import (
     phases,
     proposals,
     studies,
+    synthesis,
 )
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
@@ -58,10 +61,11 @@ from management.workspace import continuity, evidence, intake, runs
 from management.workspace import review as reviews
 from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
-from management.workspace.question import critic, store
+from management.workspace.question import critic, store, studio_summary
 from management.workspace.question import evidence as question_evidence
 from management.workspace.question.phase_hooks import CHOSEN, go_on
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
+from management.workspace.turns import ensure_turn_allowed
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(
@@ -116,6 +120,8 @@ class HypothesisWritten(BaseModel):
     grounds: list[str] = Field(default_factory=list, max_length=50)
     rival: bool = False
     limits: list[str] = Field(default_factory=list, max_length=20)
+    #: The current hypothesis of the question this one is a new version of; it leaves the set.
+    replaces: str | None = Field(default=None, max_length=100)
 
 
 class FullText(BaseModel):
@@ -253,21 +259,69 @@ async def _run(
     """Load the record with the data stage's readiness, run ``work`` on it and write what it
     appended; a refusal of the core is 422 with its reasons."""
     readiness = await _readiness(request, workspace, principal)
-    async with study_writes(request.app.state, workspace.id) as db:
+    read_only = request.method == "GET"
+    session = study_reads if read_only else study_writes
+    async with session(request.app.state, workspace.id) as db:
         record = await store.load(db, workspace)
         try:
             result = work(record, data_view.read(record, readiness, record.facts))
         except (ValueError, HandoffRefused) as error:
             raise APIError(422, "QUESTION_REFUSED", str(error)) from error
-        try:
-            await store.flush(db, workspace, record, _actor(principal))
-        except RecordMoved as error:
-            raise APIError(409, "RECORD_MOVED", str(error)) from error
+        if not read_only:
+            try:
+                await store.flush(db, workspace, record, _actor(principal))
+            except RecordMoved as error:
+                raise APIError(409, "RECORD_MOVED", str(error)) from error
         return result
 
 
 def _dump(item) -> dict[str, Any]:
     return item.model_dump(mode="json")
+
+
+@router.get("/studio-summary", response_model=Item)
+async def read_studio_summary(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    run_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """Project the selected run for the read-only studio."""
+    from management.workspace import context as context_engine
+    from management.workspace.opened import rows_opened
+    from management.workspace.question import studio_evidence, studio_review
+
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    mapped = await context_engine.view(request.app.state, workspace.id)
+
+    def work(record, data):
+        if record.question_intake is not None:
+            mapped.update(
+                question_intake=record.question_intake,
+                pin_status=record.pin_status,
+                pin_reason=record.pin_reason,
+            )
+        record.studio_context = mapped
+        return {
+            "context": studio_summary.context_summary(record, data),
+            "questions": studio_summary.questions_summary(record, data),
+            "hypotheses": studio_summary.hypotheses_summary(record, data),
+            "evidence": studio_evidence.evidence_summary(record, data),
+            "review": studio_review.review_summary(record, data),
+        }
+
+    summary = await _run(request, workspace, principal, work)
+    # how many review rounds the Run has left: once spent, it is completed with a restatement
+    summary["review"]["critique"]["rounds"] = await reviews.rounds_of(
+        request.app.state, db, workspace.id
+    )
+    # the rows kept aside open once: whether an earlier test of the project read them already
+    holdout = summary["context"]["data"]["holdout"]
+    seal_id = (holdout["seal"] or {}).get("id")
+    holdout["opened"] = bool(seal_id and await rows_opened(db, project_id, seal_id))
+    return ok(summary)
 
 
 @router.get("/progress", response_model=Item)
@@ -293,7 +347,7 @@ async def read_progress(
                 if record.data_workspace is None
                 else str(record.data_workspace.id),
                 "version": data.version,
-                "domain": data.domain,
+                "domain": studio_summary.shown_domain(record, data),
                 "domain_known": data.domain_known,
                 "roles": data.roles,
                 "readiness": data.readiness,
@@ -356,12 +410,50 @@ async def read_canvas(
     """The stage as the run screen draws a run: the discourse graph (``nodes``, ``edges``) and
     the nine pieces of the research canvas (``pieces``), from the Study Record only."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
-    result = await _run(
-        request,
-        workspace,
-        principal,
-        lambda record, data: {**canvas.canvas(record, data), "intake": record.question_intake},
-    )
+
+    def work(record: store.QuestionRecord, data: data_view.DataView) -> dict[str, Any]:
+        given = phases.intake_of(record)
+        research_intake = (
+            None
+            if given is None
+            else given.model_dump(include={"problem", "documents", "papers", "scope", "by"})
+        )
+        purpose_obj = framing.purpose(record)
+        purpose = (
+            None
+            if purpose_obj is None
+            else purpose_obj.model_dump(
+                include={"use", "users", "if_a", "if_b", "same_action", "by"}
+            )
+        )
+        questions = proposals.questions(record)
+        chosen = next((q for q in questions if q.chosen_by), None)
+        gaps = [
+            {
+                "id": g.id,
+                "kind": g.kind,
+                "text": g.text,
+                "scope": g.scope,
+                "justification": (
+                    g.justification.model_dump(mode="json") if g.justification else None
+                ),
+                "cards": list(g.based_on),
+            }
+            for g in synthesis.gaps(record)
+        ]
+        return {
+            **canvas.canvas(
+                record, replace(data, domain=studio_summary.shown_domain(record, data))
+            ),
+            "intake": record.question_intake,
+            "research_intake": research_intake,
+            "purpose": purpose,
+            "ethics": ethics.checklist(record, [chosen] if chosen else questions, data),
+            "gaps": gaps,
+            "critique": handoff._critique(record),
+        }
+
+    result = await _run(request, workspace, principal, work)
     return ok(result)
 
 
@@ -487,6 +579,32 @@ async def write_hypothesis(
         made = proposals.new_hypothesis(
             record, data, question_id=question_id, proposed_by=_actor_id(principal), **fields
         )
+        return _dump(made)
+
+    return ok(await _run(request, workspace, principal, work))
+
+
+class HypothesisWithdrawn(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/hypotheses/{hypothesis_id}/withdraw", status_code=201, response_model=Item)
+async def withdraw_hypothesis(
+    project_id: UUID,
+    workspace_id: UUID,
+    hypothesis_id: str,
+    body: HypothesisWithdrawn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """A person withdraws a current hypothesis (a draft they no longer hold, or one to write again
+    whole), with the reason; it stays on the record, out of the current set."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+
+    def work(record, data):
+        by = _actor_id(principal)
+        made = proposals.withdraw_hypothesis(record, hypothesis_id, body.reason, by)
         return _dump(made)
 
     return ok(await _run(request, workspace, principal, work))
@@ -810,6 +928,7 @@ async def run_critique(
     """The independent critique of the questions and hypotheses, by the critic's own
     model; without one it is recorded as not independent. It changes nothing."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    await ensure_turn_allowed(request.app.state, db, project_id)
     asked = critic.critique(request.app.state, workspace, principal.user.id, "person")
     return ok(await continuity.stoppable(workspace.id, asked))
 

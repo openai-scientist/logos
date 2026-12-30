@@ -250,7 +250,7 @@ def _rows_of(h: Held, key: str, kind: str = "figures") -> list[dict[str, Any]]:
 
 def _none_yet(h: Held, absent: str = "its runs keep no such rows") -> str:
     if not h.handed:
-        return "no locked design was handed on yet"
+        return "no locked design was handed off yet"
     if not h.runs:
         return "no run finished yet"
     return f"not applicable to a {h.kind_of_study()}: {absent}"
@@ -269,7 +269,7 @@ def _answers(h: Held) -> dict[str, Any]:
              "round_two_approved": a.get("round_two_approved")} for a in h.answers]  # fmt: skip
     return _analysis(
         "answers", "What does the study answer for each hypothesis, at which level?", rows,
-        {"kind": "table"}, "no locked design was handed on yet" if not h.handed
+        {"kind": "table"}, "no locked design was handed off yet" if not h.handed
         else "the results are not read yet: no answer before the reading",
     )  # fmt: skip
 
@@ -303,7 +303,7 @@ def _effect(h: Held) -> dict[str, Any]:
                         {"axis": "x", "field": "margin_on_the_better_side",
                          "kind": "smallest_difference"}],
          "beside": "folds"},
-        "no locked design was handed on yet" if not h.handed else "no result was read yet",
+        "no locked design was handed off yet" if not h.handed else "no result was read yet",
     )  # fmt: skip
 
 
@@ -693,7 +693,7 @@ def _sensitivity(h: Held) -> dict[str, Any]:
         "sensitivity", "Was the study as sensitive as the plan expected?", rows,
         {"kind": "compare", "pairs": [["expected_se", "measured_se"],
                                       ["expected_power", "measured_power"]]},
-        "no locked design was handed on yet" if not h.handed else "no result was read yet",
+        "no locked design was handed off yet" if not h.handed else "no result was read yet",
         notes=[note, "measured_power: under the t test the result was read with, on its degrees "
                "of freedom (df); with no df, the estimate is taken as normal."],
     )  # fmt: skip
@@ -707,7 +707,7 @@ def _p_values(h: Held) -> dict[str, Any]:
     return _analysis(
         "p_values", "What are the p-values of each test, before and after adjusting?", rows,
         {"kind": "table"},
-        "no locked design was handed on yet" if not h.handed else "no result was read yet",
+        "no locked design was handed off yet" if not h.handed else "no result was read yet",
     )  # fmt: skip
 
 
@@ -874,7 +874,7 @@ def _sealed(h: Held) -> dict[str, Any]:
         })  # fmt: skip
     return _analysis(
         "sealed", "Were the sealed rows opened, when and why?", rows, {"kind": "table"},
-        "no locked design was handed on yet",
+        "no locked design was handed off yet",
     )  # fmt: skip
 
 
@@ -903,7 +903,7 @@ def _development_and_sealed(h: Held) -> dict[str, Any]:
 def _coverage(h: Held) -> dict[str, Any]:
     return _analysis(
         "coverage", "Which planned runs ran, on how many rows, and did their code pass its check?",
-        list(h.coverage), {"kind": "table"}, "no locked design was handed on yet",
+        list(h.coverage), {"kind": "table"}, "no locked design was handed off yet",
         running=h.extra.get("running") or [], interrupted=h.extra.get("interrupted") or [],
     )  # fmt: skip
 
@@ -911,7 +911,7 @@ def _coverage(h: Held) -> dict[str, Any]:
 def _promises(h: Held) -> dict[str, Any]:
     return _analysis(
         "promises", "What did the plan promise, and was each delivered?", list(h.promises),
-        {"kind": "table", "color": "state"}, "no locked design was handed on yet",
+        {"kind": "table", "color": "state"}, "no locked design was handed off yet",
     )  # fmt: skip
 
 
@@ -957,7 +957,7 @@ def _not_computed(h: Held) -> dict[str, Any]:
              for x in h.promises if x.get("state") == "not_delivered"]  # fmt: skip
     return _analysis(
         "not_computed", "What was planned and not computed, and why?", rows, {"kind": "table"},
-        "everything planned was computed" if h.handed else "no locked design was handed on yet",
+        "everything planned was computed" if h.handed else "no locked design was handed off yet",
     )  # fmt: skip
 
 
@@ -965,7 +965,7 @@ def _reporting(h: Held) -> dict[str, Any]:
     return _analysis(
         "reporting", "Which items of the reporting guidelines does the package hold?",
         list(h.found.get("reporting") or []), {"kind": "table", "color": "state"},
-        "no locked design was handed on yet", guidelines=h.found.get("guidelines") or [],
+        "no locked design was handed off yet", guidelines=h.found.get("guidelines") or [],
     )  # fmt: skip
 
 
@@ -1383,7 +1383,7 @@ TAKEAWAYS = (_t_answers, _t_folds, _t_sensitivity, _t_sealed, _t_secondary, _t_r
 def _takeaways(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     if not h.handed:
         return [_takeaway(3, "open", "receive", "summary",
-                          "No locked design was handed on yet: nothing ran.")]  # fmt: skip
+                          "No locked design was handed off yet: nothing ran.")]  # fmt: skip
     out = []
     for group in TAKEAWAYS:
         name = group.__name__.removeprefix("_t_")
@@ -1438,7 +1438,7 @@ def take_away(h: Held) -> list[dict[str, Any]]:
     for f in listed():
         available, why = True, None
         if not h.handed:
-            available, why = False, "No locked design was handed on yet."
+            available, why = False, "No locked design was handed off yet."
         elif f["name"] == "research-package.zip" and package is None:
             available = False
             why = (
@@ -1517,7 +1517,7 @@ def overview(h: Held) -> dict[str, Any]:
     top = _top(takeaways)
     first = {
         "what_it_is": "; ".join(str(d.get("question")) for d in h.designs)
-        or "No locked design was handed on yet",
+        or "No locked design was handed off yet",
         "about": "The locked plan carried out as it was locked, and what its results answer.",
         "what_was_done": f"{work['runs_finished']} of {work['runs_planned']} planned runs "
         f"finished; {_count(work['forks_run'], 'alternative')} run; "

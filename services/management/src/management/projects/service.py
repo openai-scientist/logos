@@ -4,7 +4,9 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from management.access.service import (
     invite_expired,
@@ -12,6 +14,8 @@ from management.access.service import (
     lock_user,
     require_project_access,
 )
+from management.audit.models import AuditEvent
+from management.audit.service import record_audit
 from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, paginated
@@ -19,9 +23,12 @@ from management.core.roles import ProjectRole
 from management.core.search import matches
 from management.core.sessions import (
     Principal,
+    email_local_part,
+    normalize_email,
 )
 from management.core.urls import avatar_url
 from management.identity.models import User, UserPlatformRole, UserStatus
+from management.identity.service import may_sign_up
 from management.infra.email_sender import EmailSender
 from management.infra.email_templates import project_invite
 from management.notifications.service import (
@@ -39,6 +46,7 @@ from management.projects.settings_service import effective_section, email_domain
 def _project_item(project: Project, membership: ProjectMembership) -> ProjectItem:
     return ProjectItem(
         id=str(project.id),
+        slug=project.slug,
         name=project.name,
         description=project.description,
         domain=project.domain,
@@ -111,8 +119,80 @@ async def _email_invitation(
             (membership.invite_expires_at - membership.invite_sent_at).total_seconds() / 3600
         ),
         app_url=settings.app_url,
+        first_sign_in=user.email_verified_at is None,
     )
     return await sender.send(to=user.email, subject=subject, text=text, html=html)
+
+
+#: Accounts one member may open in a day by inviting addresses nobody has used here yet.
+NEW_ACCOUNTS_PER_DAY = 20
+ACCOUNT_BY_INVITE = "user.created_by_invite"
+
+
+async def account_to_invite(
+    db: AsyncSession, principal: Principal, project: Project, email: str, request_id: str | None
+) -> User:
+    """The locked account of ``email``, opened now when nobody has used the address here.
+
+    An account opened this way is like one the person would open by signing in: the address has
+    to be allowed to sign up, and only its owner can sign in to it."""
+    normalized = normalize_email(email)
+    held = select(User).where(User.email_normalized == normalized).with_for_update()
+    user = await db.scalar(held)
+    if user is None:
+        if not await may_sign_up(db, normalized):
+            raise APIError(
+                403,
+                "INVITE_SIGN_UP_NOT_ALLOWED",
+                "No account uses this email, and people at its domain cannot sign up here. "
+                "Ask an administrator to create the account.",
+            )
+        since = datetime.now(UTC) - timedelta(days=1)
+        opened = await db.scalar(
+            select(func.count(AuditEvent.id)).where(
+                AuditEvent.actor_user_id == principal.user.id,
+                AuditEvent.action == ACCOUNT_BY_INVITE,
+                AuditEvent.created_at > since,
+            )
+        )
+        if opened >= NEW_ACCOUNTS_PER_DAY:
+            raise APIError(
+                429,
+                "INVITE_LIMIT_REACHED",
+                f"You invited {NEW_ACCOUNTS_PER_DAY} new people in the last 24 hours. "
+                "Try again tomorrow.",
+                retry_after=3600,
+            )
+        user = User(
+            tenant_id=project.tenant_id,
+            email=email,
+            email_normalized=normalized,
+            display_name=email_local_part(email),
+            status=UserStatus.ACTIVE,
+            created_by_user_id=principal.user.id,
+        )
+        try:
+            async with db.begin_nested():
+                db.add(user)
+                await db.flush()
+        except IntegrityError:
+            # They signed in, or someone else invited them, between the check and the insert.
+            user = await db.scalar(held)
+        else:
+            record_audit(
+                db,
+                actor_user_id=principal.user.id,
+                action=ACCOUNT_BY_INVITE,
+                resource_type="user",
+                resource_id=user.id,
+                request_id=request_id,
+            )
+    if user is None or user.tenant_id != project.tenant_id:
+        # Someone of another tenant is not found, as if no such account existed.
+        raise APIError(
+            404, "REGISTERED_USER_NOT_FOUND", "No registered user has this verified email"
+        )
+    return user
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +219,7 @@ class ProjectAccess:
 
     @property
     def can_read_raw_data(self) -> bool:
-        return self.role != ProjectRole.REVIEWER or self.access["reviewers_see_data"]
+        return self.role != ProjectRole.REVIEWER
 
 
 async def project_access(
@@ -165,7 +245,7 @@ async def require_invite_access(
 
 
 def ensure_invitable_role(rights: ProjectAccess, role: str) -> None:
-    """A Researcher who may invite gives out Researcher or Reviewer, never Project Manager."""
+    """A Researcher who may invite gives out Researcher, never Project Manager."""
     if role == ProjectRole.MANAGER and not rights.can_manage:
         raise APIError(
             403, "INVITE_NOT_ALLOWED", "Only a Project Manager can invite a Project Manager"
@@ -219,7 +299,20 @@ async def _invite_candidates(
     offset: int,
     prefix: str,
     domains: list[str],
+    inviter_id: UUID,
 ) -> ApiResponse[list[ProjectInviteCandidate]]:
+    """Whom ``inviter_id`` may pick: the people they already share a project with, and anyone
+    whose whole email they typed. Everybody else on the Platform stays unnamed."""
+    mine = aliased(ProjectMembership)
+    known = (
+        select(ProjectMembership.user_id)
+        .join(mine, mine.project_id == ProjectMembership.project_id)
+        .where(
+            mine.user_id == inviter_id,
+            mine.status == "active",
+            ProjectMembership.status == "active",
+        )
+    )
     existing_membership = (
         select(ProjectMembership.id)
         .where(
@@ -236,6 +329,7 @@ async def _invite_candidates(
         == select(Project.tenant_id).where(Project.id == project_id).scalar_subquery(),
         User.id.not_in(select(UserPlatformRole.user_id)),
         ~existing_membership,
+        or_(User.id.in_(known), User.email_normalized == normalize_email(q or "")),
     ]
     if domains:
         # Exact domain after the @, the same rule an invitation is checked against.

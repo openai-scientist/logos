@@ -157,6 +157,7 @@ async def _data_of(db: AsyncSession, project_id: UUID, kinds: Iterable[str]) -> 
         select(StudyRecord.workspace_id, StudyRecord.created_at, StudyRecord.payload)
         .where(StudyRecord.study_id == project_id, StudyRecord.object_kind.in_(kinds))
         .order_by(StudyRecord.created_at, StudyRecord.seq)
+        .execution_options(include_all_runs=True)
     ):  # fmt: skip
         if CORE not in payload:  # a deleted dataset leaves its seal with no core line
             continue
@@ -253,7 +254,11 @@ async def _read_whole(
     Explore cell or project Explore step, or by a data Workspace opened or checked on one."""
     if not versions:
         return set()
-    of_study = select(StudyRecord.payload).where(StudyRecord.study_id == project_id)
+    of_study = (
+        select(StudyRecord.payload)
+        .where(StudyRecord.study_id == project_id)
+        .execution_options(include_all_runs=True)
+    )
     read = {
         table.get("dataset_version_id")
         for table in [*await db.scalars(of_study.where(StudyRecord.kind == LOOK)), *steps]
@@ -320,7 +325,8 @@ async def may_be_read(db: AsyncSession, project_id: UUID, seal_id: str) -> bool:
     on them is worth, never who may read them: between an opening and its own result nobody else
     looks, and each check that opened unseen rows waits for its own."""
     rows = list(await db.scalars(select(StudyRecord).where(
-        StudyRecord.study_id == project_id, StudyRecord.kind.in_((*OPENINGS, READ)))))  # fmt: skip
+        StudyRecord.study_id == project_id, StudyRecord.kind.in_((*OPENINGS, READ)))
+        .execution_options(include_all_runs=True)))  # fmt: skip
     mine = [r for r in rows if r.kind != READ and r.payload.get("seal_id") == seal_id]
     read = [r for r in rows if r.kind == READ]
     over = [r.kind == EXPLORED or await _over(db, r, read) for r in mine]
@@ -346,10 +352,10 @@ async def outcome_read(
         select(StudyRecord.payload).where(
             StudyRecord.study_id == project_id, StudyRecord.kind == RUN_DONE,
             StudyRecord.payload["result_sha256"].as_string().is_not(None),
-        )
+        ).execution_options(include_all_runs=True)
     ):  # fmt: skip
         handed = await objects.creation(
-            db, project_id, p["family"]["object_id"], p["family"]["version"]
+            db, project_id, p["family"]["object_id"], p["family"]["version"], any_run=True
         )
         for m in handed.payload["data"]["members"] if handed is not None else ():
             held, chosen = m["protocol"]["data"], m["protocol"]["decisions"]
@@ -391,6 +397,7 @@ async def reads_of(db: AsyncSession, project_id: UUID) -> Reads:
             select(StudyRecord.payload["seal_id"].as_string())
             .where(StudyRecord.study_id == project_id, StudyRecord.kind.in_(OPENINGS))
             .distinct()
+            .execution_options(include_all_runs=True)
         )
     ) - {None}
     versions = await _parts(db, project_id)

@@ -43,6 +43,7 @@ SAFE_KEYS = frozenset(
         "previous_token_budget",
         "tokens_used",
         "token_limit",
+        "token_ceiling",
         "trace_id",
         "email_verified",
     }

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from management.workspace.question import results
 from management.workspace.question.store import QuestionRecord
 
@@ -58,3 +60,18 @@ def test_only_an_approved_question_changed_without_the_person_is_told_as_not_app
                            known=True)  # fmt: skip
     kept = changed.model_copy(update={"chosen_by": "person"})
     assert warned([draft, rewritten, chosen, kept], [said]) == ["changed"]
+
+
+def test_only_the_last_change_of_meaning_is_told():
+    def version(number, replaces):
+        return {
+            "id": f"q-{number}", "kind": "question", "version": number, "text": f"wording {number}",
+            "replaces": replaces, "meaning_changed": replaces is not None, "changed": "outcome",
+            "decided": None, "decided_by": None, "current": number == 3, "chosen_by": None,
+        }  # fmt: skip
+
+    held = SimpleNamespace(main=None, stopped=None, purpose=None)
+    rows = [version(1, None), version(2, "q-1"), version(3, "q-2")]
+    told = results._t_question(held, {"history": {"rows": rows}}, results.Tally())
+    changes = [t["text"] for t in told if "changed its meaning" in t["text"]]
+    assert len(changes) == 1 and "version 3" in changes[0]

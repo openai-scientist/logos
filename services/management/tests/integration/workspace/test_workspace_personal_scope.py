@@ -408,8 +408,8 @@ async def test_a_question_to_the_explorer_leaves_out_what_nobody_read(
         sent.append(json.loads(request.content))
         return httpx.Response(200, json={"status": "error", "message": "no"})
 
-    async def model(db, app_state):
-        return formulator.Model("http://gateway/v1", "key", "m")
+    async def model(*_args, **_kwargs):
+        return formulator.Model("http://gateway/v1", "key", "m", UUID(int=0), None)
 
     monkeypatch.setattr(formulator, "model", model)
     async with harness.client() as client:
@@ -481,8 +481,8 @@ async def test_a_yes_on_the_card_confirms_the_names_and_the_version_hides_what_w
 async def test_project_explore_leaves_out_what_nobody_read_and_says_so(
     harness: Harness, monkeypatch
 ):
-    async def model(db, app_state):
-        return formulator.Model("http://gateway/v1", "key", "m")
+    async def model(*_args, **_kwargs):
+        return formulator.Model("http://gateway/v1", "key", "m", UUID(int=0), None)
 
     monkeypatch.setattr(formulator, "model", model)
     sent: list[dict] = []
@@ -533,8 +533,8 @@ async def _named(client, s, url=None, **personal: bool):
     assert put.status_code == 200, put.text
 
 
-async def _explorer_model(db, app_state):
-    return formulator.Model("http://gateway/v1", "key", "m")
+async def _explorer_model(*_args, **_kwargs):
+    return formulator.Model("http://gateway/v1", "key", "m", UUID(int=0), None)
 
 
 async def test_an_answer_of_project_explore_is_not_sent_again_once_its_column_is_left_out(

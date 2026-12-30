@@ -58,6 +58,7 @@ async def said_in(db: AsyncSession, workspace: Workspace, named: str) -> UUID | 
         .join(Workspace, Workspace.id == StudyRecord.workspace_id)
         .where(StudyRecord.study_id == workspace.project_id, StudyRecord.kind.in_(WORDS))
         .order_by(here.desc(), StudyRecord.created_at.desc(), StudyRecord.seq.desc())
+        .execution_options(include_all_runs=True)
     )
     held = [(row, kind) for row, kind in rows if their_words(row)]
     if named.startswith(RECORD):
@@ -167,6 +168,7 @@ async def known(db: AsyncSession, project_id: UUID) -> dict[tuple[str, str], Sta
             ),
         )
         .order_by(StudyRecord.created_at, StudyRecord.workspace_id, StudyRecord.seq)
+        .execution_options(include_all_runs=True)
     )
     return standing(
         one

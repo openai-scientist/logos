@@ -8,18 +8,21 @@ codes; no route returns a row of data."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import UUID
 
+import httpx2
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
-from logos_agent import Role
+from logos_agent import AgentConfig, Role, build_model
 from sqlalchemy import select
 
 from management.research.models import BudgetAccount
 from management.workspace import objects, sandbox
 from management.workspace.design import service as design_service
 from management.workspace.design.run import design_jobs
+from management.workspace.model_errors import watched_client
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
 from tests.helpers.harness import Harness
@@ -43,6 +46,17 @@ from tests.integration.workspace.test_dataset_lifecycle import (
     bank,
 )
 from tests.integration.workspace.test_explore_workspace import LocalSandbox
+
+
+def _on_a_card(toolkit):
+    """``toolkit`` with the code of the run on a card: what a card of Design must hold, tried on
+    the call that is simplest to make."""
+    return lambda context: [
+        replace(t, waits=None) if t.name == "design_write_run_function" else t
+        for t in toolkit(context)
+    ]
+
+
 
 QUESTION = {
     "question_type": "compare_methods",
@@ -222,7 +236,7 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness,
         assert design["question"]["external"] is True
         assert design["data"]["outcome"] == "y" and design["data"]["outcome_kind"] == "binary"
         assert design["protocol"] is None
-        assert design["stale"] == {"question": False, "data": False}
+        assert design["stale"] == {"question": False, "data": False, "movable": False}
         assert RAW_VALUE not in made.text  # names, counts and states only
         url = f"{_base(s, design_ws)}/{design['id']}"
 
@@ -394,8 +408,8 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness,
         assert returned.json()["data"]["status"] == "rejected"
         again = await client.post(f"{url}/submit", headers=s.headers)
         assert again.status_code == 200, again.text
-        # a manager approves their own plan, with another manager in the project too: it is said
-        from tests.helpers.identity import login
+        # the plan is approved by another manager when the project has one, never by its designer
+        from tests.helpers.identity import login, mutation_headers
         from tests.helpers.projects import add_member
 
         async with harness.client() as other:
@@ -412,13 +426,17 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness,
         monkeypatch.setattr("management.workspace.design.facts.data_stale", moved_on)
         waiting = (await client.get(url)).json()["data"]
         assert "after the plan was submitted" in str(waiting["brief"])
-        approved = await _vote(client, url, s.headers)
+        own = await _vote(client, url, s.headers)
+        assert own.status_code == 403 and own.json()["error"]["code"] == "SELF_APPROVAL"
+        async with harness.client() as other:
+            second = await login(harness, other, uid="pm2", email="pm2@example.com")
+            approved = await _vote(other, url, mutation_headers(second["csrf_token"]))
         assert approved.status_code == 200, approved.text
-        locked = approved.json()["data"]
+        locked = (await client.get(url)).json()["data"]
         said = [x for x in locked["protocol"]["limits"] if "after the plan was submitted" in x]
         assert len(said) == 1
-        assert locked["versions"][-1]["self_approved"] is True
-        assert any("not an independent check" in x for x in locked["limits"])
+        assert not locked["versions"][-1].get("self_approved")
+        assert not any("not an independent check" in x for x in locked["limits"])
         assert locked["status"] == "committed"
         statuses = [(v["version"], v["status"]) for v in locked["versions"]]
         assert statuses[0] == (1, "draft")
@@ -1091,3 +1109,34 @@ async def test_a_project_asking_for_review_before_lock_refuses_an_unreviewed_pla
         assert relaxed.status_code == 200, relaxed.text
         approved = await _vote(client, url, s.headers)
         assert approved.status_code == 200, approved.text
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_a_busy_model_provider_is_said_with_when_to_try_again(harness: Harness, status: int):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        _, _, url, _ = await _decided(harness, client, s)
+        calls = []
+
+        def provider(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            return httpx2.Response(status, headers={"retry-after": "180"}, json={})
+
+        refusals: dict = {}
+        critic = build_model(
+            AgentConfig(base_url="http://provider.test/v1", model="critic-model", api_key="k"),
+            http_client=watched_client(refusals, transport=httpx2.MockTransport(provider)),
+        )
+        critic.refusals = refusals
+        assistant = s.model
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else assistant
+        )
+        done = await client.post(f"{url}/critique", headers=s.headers)
+        assert done.status_code == 503, done.text
+        assert done.headers["retry-after"] == "180"
+        assert done.json()["error"]["code"] == "AI_SERVICE_BUSY"
+        assert done.json()["message"] == "The AI service is busy. Try again in about 3 minutes."
+        assert len(calls) == 1
+        stored = (await client.get(url)).json()["data"]["protocol"]["critique"]
+        assert stored["model"] is None  # nothing was recorded

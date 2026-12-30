@@ -308,7 +308,7 @@ async def test_a_group_smaller_than_the_rule_of_the_data_record_is_named_and_not
         s, ws, _ = await _explore(harness, client)
         _explorer(harness, [])
         spaces = (await client.get(s.base)).json()["data"]
-        (data,) = [w for w in spaces if w["kind"] == "data"]
+        (data,) = [w for w in spaces if w["kind"] == "data" and w["name"] == "Data A"]
         raised = await client.post(
             f"{s.base}/{data['id']}/data/params",
             json={"field": "min_cell", "value": rule, "reason": "few people: wider cells"},

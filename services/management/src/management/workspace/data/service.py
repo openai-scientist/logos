@@ -10,7 +10,8 @@ import hashlib
 import json
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from string import ascii_letters, digits
 from typing import Any
@@ -30,6 +31,7 @@ from logos_data.objects import (
     Document,
     Finding,
     Limitation,
+    Look,
     Multiverse,
     ParamsChange,
     Run,
@@ -79,9 +81,9 @@ from logos_dataset.multiverse import multiverse as run_multiverse
 from logos_dataset.numbers import unknown
 from logos_dataset.profile import Profile, profile
 from logos_dataset.rebuild import recipe_sha256
-from logos_dataset.seal import SealGate, seed_of, split_in_use
+from logos_dataset.seal import UNSEALED, SealGate, seed_of, split_in_use
 from logos_dataset.steps import CODE, StepRefused, apply_recipe
-from logos_dataset.study import check, recheck
+from logos_dataset.study import SealSpec, check, recheck
 from logos_dataset.suite import number_outcome
 from logos_dataset.verify import verify as verify_version
 from pandas.api.types import is_bool_dtype, is_numeric_dtype
@@ -89,11 +91,11 @@ from sqlalchemy import select
 
 from management.datasets.holdings import SOURCE_PREFIX
 from management.workspace import objects, plain
-from management.workspace.data import store
+from management.workspace.data import shapes, store
 from management.workspace.data.store import WorkspaceRecord, shown_facts
 from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, core_id, object_id, study_writes
+from management.workspace.record import append_record, core_id, study_writes
 
 #: The source of a document the researcher uploaded.
 UPLOAD_SOURCE = "upload"
@@ -140,6 +142,32 @@ def cleaning(record: WorkspaceRecord) -> Cleaning:
         lambda: Cleaning(record, version, outcome=record.outcome, p=p, steps=record.steps or []),
         key=made_of,
         moves_with_lines=False,
+    )
+
+
+class PublishedCleaning(Cleaning):
+    """The cleaning of a Workspace whose version is published, to be read: its clean version is
+    the one that was verified and published, also once the suite of checks has a newer version
+    (the core then names another clean version of the same recipe, verified by no one)."""
+
+    def head(self) -> CleanVersion:
+        now = super().head()
+        verified = {v.clean_version for v in self.record.items(Verification)}  # type: ignore[attr-defined]
+        if now.id in verified:
+            return now
+        same = [
+            v
+            for v in self.versions()
+            if v.id in verified
+            and v.recipe_sha256 == now.recipe_sha256
+            and v.tier1_sha256 == now.tier1_sha256
+        ]
+        return same[-1] if same else now
+
+
+def _as_published(work: Cleaning) -> Cleaning:
+    return PublishedCleaning(
+        work.record, work.version, outcome=work.outcome, p=work.p, steps=work.record.steps or []
     )
 
 
@@ -290,7 +318,7 @@ def _check(
     *,
     outcome: str | None,
     positive: str | None,
-    seal_text: str | None,
+    seal_text: str | SealSpec | None,
     allow_unsealed: bool = False,
     dataset_name: str | None = None,
     unreadable: dict[str, Any] | None = None,
@@ -352,6 +380,7 @@ def run_checks(
     outcome: str | None,
     positive: str | None,
     allow_unsealed: bool = False,
+    split: SealSpec | None = None,
     dataset_name: str | None = None,
     unreadable: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -370,11 +399,26 @@ def run_checks(
         source,
         outcome=outcome,
         positive=positive,
-        seal_text=None,
+        seal_text=split,
         allow_unsealed=allow_unsealed,
         dataset_name=dataset_name,
         unreadable=unreadable,
     )
+
+
+def declared_outcome(record: WorkspaceRecord) -> str | None:
+    """The outcome declared for the latest data version (a constraint of its checks), else the
+    one a Workspace opened with a purpose was opened with."""
+    version = _opened_version(record) if record.opened_from else None
+    if version is None:
+        versions = list(record.items(DatasetVersion))
+        version = versions[-1] if versions else None
+    if version is None:
+        return record.outcome
+    for c in record.items(Constraint):
+        if version.id in c.based_on and c.kind == "outcome":  # type: ignore[attr-defined]
+            return c.columns[0]  # type: ignore[attr-defined,no-any-return]
+    return record.outcome
 
 
 def declare_outcome(record: WorkspaceRecord, column: str) -> dict[str, Any]:
@@ -491,6 +535,32 @@ def dictionary(record: WorkspaceRecord) -> dict[str, Any]:
         "documents": [_document(d) for d in record.items(Document)],  # type: ignore[arg-type]
         "extracts": [dump(e) for e in extracts(record)],
     }
+
+
+def preview_rows(record: WorkspaceRecord) -> tuple[UUID, list[str], list[list[str]], bool]:
+    """Sample the run's input in sheet order, excluding sealed rows and protected values."""
+    import pandas as pd
+
+    from management.datasets.preview import PREVIEW_MAX_BYTES, REDACTED
+
+    work = cleaning(record)
+    source = work.version.source
+    if not source or not source.startswith(SOURCE_PREFIX):
+        raise CleaningError("The data version has no platform dataset")
+    version_id = UUID(source.removeprefix(SOURCE_PREFIX).partition("#")[0])
+    columns = list(work.frame.columns)
+    visible = work.exploration(work.frame.index.to_frame(index=True))
+    sample = work.frame.loc[visible.index[:40]].drop(columns=work.protected)
+    sample = sample.reindex(columns=columns, fill_value=REDACTED)
+    rows: list[list[str]] = []
+    remaining = PREVIEW_MAX_BYTES
+    for values in sample.itertuples(index=False, name=None):
+        row = ["" if pd.isna(value) else str(value) for value in values]
+        remaining -= sum(len(cell.encode()) + 1 for cell in row)
+        if remaining < 0:
+            break
+        rows.append(row)
+    return version_id, columns, rows, len(rows) < len(visible)
 
 
 def columns_view(
@@ -887,14 +957,38 @@ def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
 AGENT_DECIDES = ("format", "value")
 
 
-def researcher_approves(record: WorkspaceRecord, step_id: str) -> bool:
+@dataclass(frozen=True)
+class CleaningPolicy:
+    """How far the agent approves steps by itself beyond format and evidenced values, from the
+    Workspace's configuration (``cleaning.*``). The defaults keep both with the researcher."""
+
+    #: a change of values on an assumption (it keeps its limitation)
+    auto_assumption: bool = False
+    #: dropping or merging rows waits for the researcher
+    confirm_destructive: bool = True
+
+    @classmethod
+    def of(cls, values: Mapping[str, Any]) -> CleaningPolicy:
+        return cls(
+            auto_assumption=bool(values.get("cleaning.auto_assumption", False)),
+            confirm_destructive=bool(values.get("cleaning.confirm_destructive", True)),
+        )
+
+
+def researcher_approves(
+    record: WorkspaceRecord, step_id: str, policy: CleaningPolicy | None = None
+) -> bool:
     """Whether the step waits for the researcher: a step that drops or merges rows,
     touches the outcome, changes values on an assumption, or empties a number whose meaning nobody
-    knows, whatever was measured of it. How the step is written, of the catalogue or as code,
-    changes nothing: its class is what it measurably changed."""
+    knows, whatever was measured of it, save what ``policy`` leaves to the agent (rows, values on
+    an assumption). How the step is written, of the catalogue or as code, changes nothing: its
+    class is what it measurably changed."""
+    policy = policy or CleaningPolicy()
     step = next((s for s in cleaning(record).steps() if s.id == step_id), None)
     if step is None:
         return True  # refused when it runs: nothing to decide
+    if step.step_class == "rows":
+        return policy.confirm_destructive
     if step.step_class not in AGENT_DECIDES:
         return True
     if step.kind == "to_missing" and step.params.get("reason") == "unknown":
@@ -903,7 +997,88 @@ def researcher_approves(record: WorkspaceRecord, step_id: str) -> bool:
         values = [str(v) for v in step.params.get("values", ())]
         if numbers_of(pd.Series(values, dtype=str)).notna().any():  # "NA" says itself it is missing
             return True
-    return step.step_class == "value" and step.basis == "assumption"
+    if step.step_class == "value" and step.basis == "assumption":
+        return not policy.auto_assumption
+    return False
+
+
+#: What a step changes, from its id prefix in the record: the kinds of evidence a step cites.
+EVIDENCE_KINDS = {
+    "documentextract": "document",
+    "columnmeaning": "document",
+    "run": "computation",
+    "pattern": "computation",
+    "finding": "check",
+    "timinganswer": "source_answer",
+    "answer": "source_answer",
+    "datacontext": "context",
+}
+
+
+def _evidence_kinds(evidence: list[str]) -> list[str]:
+    kinds = {EVIDENCE_KINDS.get(ref.split("-", 1)[0].split("~", 1)[0], "other") for ref in evidence}
+    return sorted(kinds)
+
+
+def applied_of(
+    step: Any,
+    before: Any,
+    after: Any,
+    impact: Mapping[str, Any] | None,
+    *,
+    by_agent: bool,
+) -> dict[str, Any]:
+    """What ``step.applied`` keeps of one approved step: the decision, who approved it,
+    the evidence and its kinds, the parameters' hash, the table before and
+    after (their clean versions' hashes), the measured impact and the findings it was expected
+    to answer, whether it can be undone, and the limitation it carries."""
+    impact = dict(impact or {})
+    assumption = step.basis == "assumption"
+    return {
+        "summary": f"Applied {step.kind} on {', '.join(step.columns[:4]) or 'the table'}"
+        + (" on an assumption" if assumption else ""),
+        "step_id": step.id,
+        "kind": step.kind,
+        "step_class": step.step_class,
+        "columns": list(step.columns),
+        "findings": list(step.findings),
+        "reason": step.reason,
+        "proposed_by": step.proposed_by,
+        "approved_by": "agent" if by_agent else "researcher",
+        "reviewer": step.reviewer,
+        "basis": step.basis,
+        "evidence": list(step.evidence),
+        "evidence_kinds": _evidence_kinds(list(step.evidence)),
+        "params_sha256": hashlib.sha256(
+            json.dumps(step.params, sort_keys=True, default=str).encode()
+        ).hexdigest(),
+        "before": None if before is None else {"id": before.id, "sha256": before.tier2_sha256},
+        "after": None if after is None else {"id": after.id, "sha256": after.tier2_sha256},
+        "state": step.state,
+        "impact": {
+            k: impact[k]
+            for k in (
+                "rows_dropped",
+                "rows_added",
+                "rows_changed",
+                "cells_changed",
+                "cells_to_missing",
+                "outcome_touched",
+            )
+            if k in impact
+        },  # fmt: skip
+        # what the preview's suite expected the step to answer and to raise (checks, no values)
+        "predicted_findings": {
+            "gone": list((impact.get("findings") or {}).get("gone") or []),
+            "new": list((impact.get("findings") or {}).get("new") or []),
+        },
+        # every clean version is rebuilt from the original file and its recipe: a step undone
+        # (``undo``) leaves the table as it was before it
+        "reversible": True,
+        "limitation": "assumption-based: the change rests on no cited evidence"
+        if assumption
+        else None,
+    }
 
 
 def approve(
@@ -915,8 +1090,14 @@ def approve(
     by_agent: bool = False,
 ) -> dict[str, Any]:
     """Approve a step; the next revision's table is its parent's plus the approved steps.
-    ``by_agent``: the agent decided it (``researcher_approves``)."""
+    ``by_agent``: the agent decided it (``researcher_approves``). The answer carries
+    ``applied``: what ``step.applied`` keeps of it (``applied_of``)."""
     work = _revising(record)
+    before = work.head()
+    try:
+        impact = work.preview(step_id)  # measured once and kept: usually seen before approval
+    except Exception:  # an impact that cannot be measured leaves the approval as it is
+        impact = None
     review = work.approve(step_id, reviewer, reason, by_agent=by_agent)
     _revised(record, work, f"approved step {review.step.kind}")
     version = work.head() if review.step.state == "approved" else None
@@ -924,6 +1105,7 @@ def approve(
         "step": _step(review.step),
         "version": dump(version),
         "constraint": dump(review.constraint),
+        "applied": applied_of(review.step, before, version, impact, by_agent=by_agent),
     }
 
 
@@ -989,6 +1171,38 @@ def versions(record: WorkspaceRecord) -> list[dict[str, Any]]:
 
 def compare(record: WorkspaceRecord, a: str, b: str) -> dict[str, Any]:
     return cleaning(record).compare(core_id(a), core_id(b))
+
+
+def step_outcomes(record: WorkspaceRecord) -> dict[str, Any]:
+    """What the latest verification says of each approved step's findings: fixed, still present
+    or not checked again. ``{}`` before any verification. Read against the findings each
+    ``step.applied`` expected to answer, this is the predicted against the actual."""
+    from logos_data.objects import Verification
+
+    found = list(record.items(Verification))
+    if not found:
+        return {}
+    latest: Any = found[-1]
+    findings = next((c for c in latest.conditions if c.get("name") == "findings"), {})
+    fixed = set(findings.get("fixed_ids") or [])
+    unfixed = set(findings.get("errors_unfixed") or [])
+    unchecked = set(findings.get("not_rechecked") or [])
+    work = cleaning(record)
+    out: dict[str, Any] = {
+        "verification": latest.id,
+        "clean_version": latest.clean_version,
+        "steps": {},
+    }
+    for step in work.steps():
+        if step.state != "approved":
+            continue
+        answered = set(step.findings)
+        out["steps"][step.id] = {
+            "fixed": sorted(answered & fixed),
+            "still_present": sorted(answered & unfixed),
+            "not_rechecked": sorted(answered & unchecked),
+        }
+    return out
 
 
 def verify(record: WorkspaceRecord, version_id: str | None) -> dict[str, Any]:
@@ -1105,11 +1319,9 @@ async def mark_stale_after_params(
     """Mark stale, through the Study Record's own stale mechanism, every object the old thresholds
     made and what was built on them; nothing runs again by itself. Returns how many objects of
     this Workspace were marked."""
-    cause = objects.ref(
-        "data.paramschange", object_id(change["id"], workspace_id), change.get("version", 1)
-    )
     why = f"threshold {change.get('field')} changed. Nothing reruns by itself"
-    return await _mark_stale(app_state, workspace_id, cause, computed, why)
+    return await _mark_stale(app_state, workspace_id, "data.paramschange", change["id"],
+                             change.get("version", 1), computed, why)
 
 
 async def mark_stale_after_role(
@@ -1119,11 +1331,9 @@ async def mark_stale_after_role(
     (``rerun_after_roles``), as for a change of a threshold. Returns how many were marked."""
     if not computed:
         return 0
-    cause = objects.ref(
-        "data.columnmeaning", object_id(meaning["id"], workspace_id), meaning.get("version", 1)
-    )
     why = f"the role of column {meaning.get('column')} changed to {meaning.get('role')}"
-    return await _mark_stale(app_state, workspace_id, cause, computed, why)
+    return await _mark_stale(app_state, workspace_id, "data.columnmeaning", meaning["id"],
+                             meaning.get("version", 1), computed, why)
 
 
 async def stale_after_defaults(
@@ -1160,9 +1370,14 @@ async def stale_after_defaults(
 
 
 async def _mark_stale(
-    app_state, workspace_id: UUID, cause: dict[str, Any], computed: list[str], why: str
+    app_state, workspace_id: UUID, kind: str, cause_id: str, version: int,
+    computed: list[str], why: str,
 ) -> int:
     async with study_writes(app_state, workspace_id) as db:
+        from management.workspace.run_scope import data_floor
+
+        cause = objects.ref(kind, store.data_id(cause_id, workspace_id,
+                                               await data_floor(db, workspace_id)), version)
         workspace = await db.get(Workspace, workspace_id)
         return await _stale_in(db, workspace, cause, computed, why)
 
@@ -1171,11 +1386,15 @@ async def _stale_in(
     db, workspace: Workspace, cause: dict[str, Any], computed: list[str], why: str
 ) -> int:
     workspace_id = workspace.id
-    marks = {object_id(c, workspace_id) for c in computed}
+    from management.workspace.run_scope import data_floor
+
+    floor = await data_floor(db, workspace_id)
+    marks = {store.data_id(c, workspace_id, floor) for c in computed}
     rows = await db.scalars(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == workspace_id,
+            StudyRecord.seq > floor,
             StudyRecord.object_id.in_(marks),
             StudyRecord.kind.like("object.%"),
         )
@@ -1262,10 +1481,14 @@ async def mark_stale_after_context(
     mechanism); nothing runs again by itself."""
     if replaced is None:
         return
-    cause = objects.ref("data.datacontext", object_id(context["id"], workspace_id), 1)
     async with study_writes(app_state, workspace_id) as db:
+        from management.workspace.run_scope import data_floor
+
+        floor = await data_floor(db, workspace_id)
+        context_id = store.data_id(context["id"], workspace_id, floor)
+        cause = objects.ref("data.datacontext", context_id, 1)
         workspace = await db.get(Workspace, workspace_id)
-        old = object_id(replaced, workspace_id)
+        old = store.data_id(replaced, workspace_id, floor)
         await objects._mark_stale(db, workspace.project_id, [(old, 1)], cause)
 
 
@@ -1345,6 +1568,33 @@ def outcome(
         forbidden=forbidden,
     )
     return view.as_dict()
+
+
+def outcome_shapes(record: WorkspaceRecord) -> dict[str, Any] | None:
+    """How the outcome changes along each column its chart compared: counts and middle halves of
+    groups of the exploration rows, never a row (``shapes``). None until a prediction opened that
+    chart: the look recorded then read these same columns beside the outcome on these same rows,
+    so this draws what it read and is no new comparison."""
+    work = cleaning(record)
+    if work.outcome is None or not handoff_core.outcome_open(work):
+        return None
+    key = UNSEALED if work.seal is None else work.seal.id
+    looks = [k for k in record.items(Look) if k.check == eda_core.OUTCOME_LOOK and k.seal == key]
+    read = {c for k in looks for c in k.columns}
+    view = _profiled(record)[1].view
+    rows = work.exploration(view.typed)
+    target, numeric = eda_core._target(view, rows, work.p)
+    level = None if numeric else shapes.level_shown(target, work.positive_raw())
+    drawn = []
+    if numeric or level is not None:
+        for column in [c for c in eda_core.outcome_columns(view, work.p) if c in read]:
+            found = shapes.shape(
+                rows[column], target, numeric=column in view.numeric, level=level,
+                fewest=max(work.p.min_cell, shapes.FEWEST),
+            )  # fmt: skip
+            if found is not None:
+                drawn.append({"column": column, **found})
+    return {"outcome": work.outcome, "level": level, "rows": len(rows), "columns": drawn}
 
 
 def chart(record: WorkspaceRecord, run_id: str, spec: dict[str, Any]) -> dict[str, Any]:
@@ -1579,14 +1829,15 @@ def progress(
 ) -> dict[str, Any]:
     """A read (nothing it computes is written). The constraints, the
     limitations, the coverage card and the label;
-    ``published``: a version published from the Workspace's recipe is active. ``critique``: the
+    ``published``: a version published from the Workspace's recipe is active, read as it was
+    verified (``PublishedCleaning``). ``critique``: the
     state of the independent critique (``critic.latest``): "stale" once the Study Record marked
     it so (a newer revision or data version); a stale one's limitations leave the label. The
     phases are the platform's (``GET .../phases``)."""
     return copy.deepcopy(
         record.derived(
             "progress",
-            lambda: record.read(lambda: _progress(record, critique)),
+            lambda: record.read(lambda: _progress(record, critique, published)),
             # what is known of the columns is said in any Workspace: it moves with no line here
             key=(
                 published,
@@ -1597,7 +1848,9 @@ def progress(
     )
 
 
-def _progress(record: WorkspaceRecord, critique: dict[str, Any] | None) -> dict[str, Any]:
+def _progress(
+    record: WorkspaceRecord, critique: dict[str, Any] | None, published: bool
+) -> dict[str, Any]:
     state = None if critique is None else critique["state"]
     work = _work_or_none(record)
     if work is None:
@@ -1611,6 +1864,8 @@ def _progress(record: WorkspaceRecord, critique: dict[str, Any] | None) -> dict[
             "coverage": None,
             "clean_version": None,
         }
+    if published:
+        work = _as_published(work)
     head_version = work.head()
     document = handoff_core.handoff(work, gated=True, purpose=purpose_of(record))
     limits = list(critique["limitations"]) if critique and state != "stale" else []
@@ -1633,12 +1888,19 @@ def _progress(record: WorkspaceRecord, critique: dict[str, Any] | None) -> dict[
 
 
 def phase_rows(
-    record: WorkspaceRecord, published: bool = False, critique: str | None = None
+    record: WorkspaceRecord,
+    published: bool = False,
+    critique: str | None = None,
+    *,
+    as_published: bool = False,
 ) -> dict[str, Any]:
     """Each phase's exit conditions as the data core reads them (``handoff.readings``), with the
     work left in it (``worklist``): what the platform's phase service shows. A Workspace opened
-    from a dataset version has chosen its data even before the core read it."""
+    from a dataset version has chosen its data even before the core read it. ``as_published``:
+    a published version is read as it was verified (``PublishedCleaning``), for a summary only."""
     work = _work_or_none(record)
+    if as_published and published and work is not None:
+        work = _as_published(work)
     found = handoff_core.readings(work, published, critique, chosen=record.opened_from is not None)
     if work is None:
         return data_phases.rows(found)

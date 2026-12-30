@@ -987,21 +987,32 @@ def design_toolkit(context) -> list[ToolSpec]:
     ]
 
 
-async def suggestions_of(db, workspace_id: UUID, design_id: str) -> list[dict[str, Any]]:
-    """What was proposed for a design, the latest per field."""
+def _fits(design, field: str, value: Any) -> bool:
+    try:
+        decision.changed(design, {field: value})
+    except Refused:
+        return False
+    return True
+
+
+async def suggestions_of(db, workspace_id: UUID, design) -> list[dict[str, Any]]:
+    """The assistant's proposals for a design, the latest per field. One the plan cannot take
+    (kept before proposals were checked) is left out: accepting it could only fail."""
     from management.workspace.models import StudyRecord
 
     rows = await db.scalars(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == workspace_id,
-            StudyRecord.object_id == design_id,
+            StudyRecord.object_id == design.object_id,
             StudyRecord.kind == SUGGESTED,
         )
         .order_by(StudyRecord.seq)
     )
     latest: dict[str, dict[str, Any]] = {}
     for row in rows:
+        if not _fits(design, row.payload["field"], row.payload["value"]):
+            continue
         latest[row.payload["field"]] = {
             "field": row.payload["field"],
             "value": row.payload["value"],

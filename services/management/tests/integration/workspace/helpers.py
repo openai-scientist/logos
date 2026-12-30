@@ -11,7 +11,7 @@ from uuid import UUID
 from agents.testing import ScriptedModel, function_call
 from httpx import AsyncClient
 from logos_agent import Result, tool
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from management.workspace import objects
 from management.workspace.models import StudyRecord, Workspace
@@ -142,10 +142,50 @@ async def workspace(client: AsyncClient, s, kind="data", name="Data A") -> dict:
     return response.json()["data"]
 
 
+async def open_run(client, s, workspace_id: str, title="Study") -> str:
+    """Open a Run of the Workspace on nothing yet, for a test that is not about how one starts:
+    all work is a Run's. What the test recorded in the Workspace before it becomes the Run's."""
+    from management.workspace.runs import start_run
+
+    app_state = client._transport.app.state
+    async with study_writes(app_state, UUID(workspace_id)) as db:
+        row = await db.get(Workspace, UUID(workspace_id))
+        run = await start_run(
+            db, app_state, row, actor_user_id=UUID(s.session["user"]["id"]), title=title
+        )
+        await db.execute(
+            update(StudyRecord)
+            .where(StudyRecord.workspace_id == row.id, StudyRecord.run_id.is_(None),
+                   StudyRecord.kind.not_in(("object.proposed", "object.transitioned")))
+            .values(run_id=run.id)
+            .execution_options(synchronize_session=False)
+        )  # fmt: skip
+        return run.id
+
+
+@asynccontextmanager
+async def writes_in_run(harness: Harness, workspace_id: str) -> AsyncIterator:
+    """Write as a request of the open Run does: what is kept outside it, its agent never sees."""
+    from management.workspace.run_scope import requested_run, selected_run_id
+
+    async with harness.factory() as db:
+        run_id = await selected_run_id(db, UUID(workspace_id))
+    token = requested_run.set((UUID(workspace_id), run_id))
+    try:
+        async with study_writes(harness.app.state, UUID(workspace_id)) as db:
+            yield db
+    finally:
+        requested_run.reset(token)
+
+
 async def agent_session(client, s, workspace_id: str, role="assistant") -> dict:
-    """A session of the Workspace."""
+    """A session of the Workspace, in its open Run: one is opened when there is none."""
     body = {"role": role}
-    response = await client.post(f"{s.base}/{workspace_id}/sessions", json=body, headers=s.headers)
+    url = f"{s.base}/{workspace_id}/sessions"
+    response = await client.post(url, json=body, headers=s.headers)
+    if response.status_code == 409 and "RUN_ID_REQUIRED" in response.text:
+        await open_run(client, s, workspace_id)
+        response = await client.post(url, json=body, headers=s.headers)
     assert response.status_code == 201, response.text
     return response.json()["data"]
 

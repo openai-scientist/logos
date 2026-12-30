@@ -7,9 +7,9 @@ deviation, writing the conclusions, and opening the sealed rows where the approv
 not cover it (``State.asks_first``). Where it does, they open once the assistant's turn that called
 ``execution_final_check`` ended (``service.open_seal``), and on no other end.
 
-``go_on`` is called after anything changes (a link accepted, a run ended, a conclusion written, a
-turn ended). It reads the record and does what is due, so it can be called twice and after a
-restart:
+``go_on`` is called after anything changes in a Run (a link accepted, a run ended, a conclusion
+written, a turn ended). It reads the record and does what is due, so it can be called twice and
+after a restart:
 
 1. the development runs start once the locks and the data version hold;
 2. once every run the family needs ended, the family is read. A run that failed is first looked
@@ -35,10 +35,11 @@ from logos_execution.forks import agrees, apart
 from sqlalchemy.exc import DBAPIError
 
 from management.core.errors import APIError
-from management.workspace import phases, plain, runs
+from management.workspace import attention, phases, plain, runs
 from management.workspace.execution import service
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes, work_of
+from management.workspace.run_scope import run_key
 from management.workspace.show import latest_words
 from management.workspace.turns import free_session, main_sessions, start, turns_of
 from management.workspace.waiting import Stand
@@ -305,15 +306,18 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
 
 #: how long the next step waits, in seconds, each time the database was lost under one
 DATABASE_LOST = (2, 10, 60)
-_running: dict[UUID, asyncio.Task] = {}
-_again: dict[UUID, UUID] = {}
+_running: dict[tuple[UUID, str | None], asyncio.Task] = {}
+_again: dict[tuple[UUID, str | None], UUID] = {}
 
 
 def go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
     """Do what is due in the Workspace, in the background, one step at a time: called while a
     step runs, it runs once more after it."""
-    if workspace_id in _running:
-        _again[workspace_id] = user_id
+    key = run_key(workspace_id)
+    if not key[1]:
+        return  # all work is a Run's: outside one, code writes and starts nothing
+    if key in _running:
+        _again[key] = user_id
         return
 
     async def steps() -> None:
@@ -335,12 +339,13 @@ def go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
                     logger.info("execution did not go on by itself: %s", error.code)
                 except Exception:  # noqa: BLE001 - the Workspace still goes on by hand
                     logger.warning("execution did not go on by itself", exc_info=True)
-                by = _again.pop(workspace_id, None)
+                by = _again.pop(key, None)
         finally:
-            _running.pop(workspace_id, None)
-            _again.pop(workspace_id, None)
+            _running.pop(key, None)
+            _again.pop(key, None)
+        attention.watch(app_state, workspace_id, key[1])
 
-    task = _running[workspace_id] = asyncio.create_task(steps(), name=work_of(workspace_id))
+    task = _running[key] = asyncio.create_task(steps(), name=work_of(workspace_id))
     tasks.add(task)
     task.add_done_callback(tasks.discard)
 
@@ -352,7 +357,7 @@ async def restarted(app_state, workspace: Workspace, rows: list[StudyRecord]) ->
 
 async def quiet(app_state, workspace_id: UUID) -> None:
     """Until the step running for the Workspace ends (a review it started, above all)."""
-    task = _running.get(workspace_id)
+    task = _running.get(run_key(workspace_id))
     if task is not None:
         await asyncio.gather(task, return_exceptions=True)
 
@@ -367,7 +372,8 @@ async def stands(app_state, db, workspace: Workspace) -> Stand | None:
     state = await service.state_of(db, workspace)
     wrote = state.called is not None and await service.heard(db, state.called)
     over = await runs.ended_run(db, workspace.id) is not None
-    return standing(state, workspace.id in _running, workspace.id in going_on, wrote, over)
+    key = run_key(workspace.id)
+    return standing(state, key in _running, key in going_on, wrote, over)
 
 
 def _chance(family: service.Family) -> str:

@@ -101,7 +101,8 @@ async def test_the_stream_ends_when_the_member_is_removed(harness: Harness, monk
         async with open_stream(harness, member, f"{s.base}/{ws['id']}/events") as (_, stream):
             assert await stream.frame() == "retry: 3000"
             await stream.record()
-            assert await stream.frame() == ": keep-alive"
+            while await stream.frame() != ": keep-alive":
+                pass
             removed = await remove(client, s.session, s.project["id"], joined["id"])
             assert removed.status_code == 200
             frame = await stream.frame()

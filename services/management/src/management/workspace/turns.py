@@ -54,6 +54,7 @@ from management.core.responses import request_id_context
 from management.core.telemetry import emit
 from management.datasets.personal_columns import NOT_SENT_AGAIN, shown
 from management.workspace import (
+    attention,
     configuration_proposal,
     continuity,
     intake,
@@ -94,6 +95,7 @@ from management.workspace.record import (
 from management.workspace.record import (
     object_id as record_object_id,
 )
+from management.workspace.run_scope import data_floor, requested_run, selected_run_id
 from management.workspace.runs import (
     Starter,
     ensure_open,
@@ -103,6 +105,7 @@ from management.workspace.runs import (
     runs_of,
     turn_key,
 )
+from management.workspace.session_scope import current_sessions, session_is_current
 from management.workspace.settled import for_a_critic
 from management.workspace.skill_context import skill_source
 
@@ -155,12 +158,14 @@ class Spending:
     project_id)`` raises once the month's enforced limit is spent, ``frozen(db, project_id)`` and
     ``frozen_error()`` refuse work while the budget account is frozen, and ``record_usage``
     books a turn's running totals (``cost_ledger.record_workspace_usage``), sending the budget
-    alerts and freezing the account past its cap."""
+    alerts and freezing the account past its cap. ``record_explore`` books one request of
+    Explore (``cost_ledger.record_explore_usage``)."""
 
     ensure_within_budget: Callable[..., Awaitable[None]]
     frozen: Callable[..., Awaitable[bool]]
     frozen_error: Callable[[], Exception]
     record_usage: Callable[..., Awaitable[None]]
+    record_explore: Callable[..., Awaitable[None]]
 
 
 def spending_of(app_state) -> Spending:
@@ -233,6 +238,7 @@ async def continuation(
     )
     query = _session_records(query, own_session_id)
     async with study_reads(app_state, workspace_id) as db:
+        query = query.where(StudyRecord.seq > await data_floor(db, workspace_id))
         rows = (await db.execute(query.order_by(StudyRecord.seq.desc()).limit(400))).all()
     rows.reverse()
     turn_id = next(
@@ -283,6 +289,7 @@ async def book_usage(db, context: "WorkspaceContext", event: Mapping[str, Any]) 
         db,
         context.study_id,
         turn_key(event["turn_id"]),
+        user_id=context.user_id,
         report=int(event.get("requests") or 0),
         role=str(event.get("role")),
         model=event.get("model"),
@@ -468,6 +475,7 @@ async def study_sealed(db, study_id: UUID) -> bool:
         select(StudyRecord.id)
         .where(StudyRecord.study_id == study_id, StudyRecord.kind == SEAL_DECIDED)
         .limit(1)
+        .execution_options(include_all_runs=True)
     )
     return found is not None
 
@@ -604,11 +612,11 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
             raise Refused(f"{object_id} has no version {version}: read it without a version")
         if row.object_kind == "question.proposedsources":
             raise Refused("Approve the proposed papers before citing them as evidence.")
-        earlier = False
         if context.kind == "question" and row.workspace_id == context.workspace_id:
             workspace = await db.get(Workspace, context.workspace_id)
             run = await intake.current(db, workspace)
-            earlier = run is not None and row.seq <= run.since
+            if run is not None and not run.holds(row.seq):
+                raise Refused("This object was produced outside the current Research Run.")
         data = row.payload.get("data", {})
         if context.kind == "data":  # an item on a column of personal data: what it is, no more
             workspace = await db.get(Workspace, context.workspace_id)
@@ -649,9 +657,6 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
             data = _said_once(data)
         if context.role == Role.CRITIC:
             data = for_a_critic(data)
-        if earlier:
-            data = {"from_an_earlier_run": "made before this Research Run: it may be out of date, "
-                    "so do not cite it as this Run's work", **data}  # fmt: skip
         return data, objects.ref(row.object_kind, object_id, version)
 
     async def reading(
@@ -743,8 +748,30 @@ async def plan_of(
     )
     query = _session_records(query, own_session_id)
     async with study_reads(app_state, workspace_id) as db:
+        query = query.where(StudyRecord.seq > await data_floor(db, workspace_id))
         payload = await db.scalar(query.order_by(StudyRecord.seq.desc()).limit(1))
     return list((payload or {}).get("steps") or [])
+
+
+async def require_active_run(db, workspace: Workspace) -> None:
+    """Require research work to name an active run before changing its session."""
+    if workspace.kind in ("data", "question", "design", "execution"):
+        if await selected_run_id(db, workspace.id) is None:
+            raise APIError(409, "RUN_ID_REQUIRED", "Start and select a Run before starting work")
+
+
+def mark_running(app_state, row: AgentSession, *, waiting: bool) -> None:
+    """Change a locked session only after validating its turn state."""
+    turns = turns_of(app_state)
+    busy, status = turns.busy(row.id), turns.status_of(row)
+    if waiting:
+        if status != "waiting_approval" or row.run_state is None or busy:
+            raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
+    elif status != "idle" or busy:
+        raise APIError(409, "SESSION_BUSY", f"The session is {status}")
+    else:
+        row.turn_id = str(uuid4())
+    row.status = "running"
 
 
 async def set_running(
@@ -753,6 +780,8 @@ async def set_running(
     session_id: UUID,
     *,
     waiting: bool,
+    run_actor: UUID | None = None,
+    run_title: str | None = None,
     also: Callable[[AsyncSession], Awaitable[None]] | None = None,
 ) -> AgentSession:
     """Check the session's status and set it ``running`` in one transaction, its row locked (and
@@ -760,24 +789,20 @@ async def set_running(
     other is refused. ``waiting``: the session must wait for a decision, else be idle.
     ``also``: what is written with it, or not at all."""
     async with study_writes(app_state, workspace_id) as writes:
+        if run_title is not None:
+            workspace = await writes.get(Workspace, workspace_id, with_for_update=True)
+            await ensure_open(
+                writes, app_state, workspace, actor_user_id=run_actor, title=run_title
+            )
         row = await writes.scalar(
             select(AgentSession).where(AgentSession.id == session_id).with_for_update()
         )
-        turns = turns_of(app_state)
-        busy, status = turns.busy(session_id), turns.status_of(row)
-        if waiting:
-            if status != "waiting_approval" or row.run_state is None or busy:
-                raise APIError(
-                    409, "NOTHING_WAITING", "No call of this session waits for a decision"
-                )
-        elif status != "idle" or busy:
-            raise APIError(409, "SESSION_BUSY", f"The session is {status}")
-        else:
-            row.turn_id = str(uuid4())
+        if row is None or not await session_is_current(writes, workspace_id, session_id):
+            raise APIError(404, "NOT_FOUND", "Session was not found")
+        mark_running(app_state, row, waiting=waiting)
         if also is not None:
             await also(writes)
-        row.status = "running"
-        turns.starting[session_id] = asyncio.current_task()
+        turns_of(app_state).starting[session_id] = asyncio.current_task()
     return row
 
 
@@ -906,6 +931,12 @@ def build_runtime(
             context_index=context_index, model_settings=model_settings,
         )  # fmt: skip
     instructions = INSTRUCTIONS
+    if workspace.kind == "data" and role == Role.ASSISTANT:
+        instructions += (
+            "\nIf the pinned dataset and research goal conflict, call data_review_goal once "
+            "and end the turn. Do not ask for a replacement upload or use ask_researcher for "
+            "this mismatch. Missing documentation alone is not a goal mismatch."
+        )
     kind = kinds.kind_of(workspace.kind)
     if kind.instructions and kit is kind.toolkit:
         instructions = f"{instructions}\n\n{kind.instructions}"
@@ -933,6 +964,8 @@ def build_runtime(
             phase = phase_service.reader(app_state, workspace.id, actor)
             tools += phase_service.toolkit(context)
             settle = walk.settle_of(app_state, workspace, actor, phase, until)
+            if kind.holding is not None:
+                blocked = kind.holding(app_state, workspace.id, actor, phase, blocked)
     elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)
@@ -1113,12 +1146,14 @@ class Turns:
 
     async def _run(self, app_state, session_id, runtime: Runtime, workspace_id, events) -> None:
         hub = hub_of(app_state)
+        scope = requested_run.get()
+        run_id = scope[1] if scope and scope[0] == workspace_id else None
         error: str | None = None
         session = ended = None
         try:
             async for event in events:
                 if event["type"] == "message.delta":
-                    hub.publish(workspace_id, ("delta", event))
+                    hub.publish(workspace_id, ("delta", event, run_id))
         except Exception as exc:
             # the message of an exception may quote data: only its type is logged
             error = type(exc).__name__
@@ -1132,6 +1167,8 @@ class Turns:
                             app_state, session_id, runtime, workspace_id, error
                         )
                         break
+                    except APIError:  # its Run ended under it: that takes no more
+                        raise
                     except Exception as exc:  # a blip of the database must not lose the turn
                         if wait is None:
                             raise
@@ -1160,14 +1197,23 @@ class Turns:
                         ended(app_state, workspace_id, session.created_by)
                     if main:
                         continuity.deliver(app_state, workspace_id, starts=not stopped)
+                        if not stopped:
+                            attention.watch(app_state, workspace_id, run_id)
 
-    @staticmethod
-    async def _ended(app_state, session_id, runtime: Runtime, workspace_id, error):
-        """Give the session back as its turn left it; the session and its Workspace."""
+    async def _ended(self, app_state, session_id, runtime: Runtime, workspace_id, error):
+        """Give the session back as its turn left it; the session (None when another turn has it,
+        or it is of another Run) and its Workspace."""
         outcome = runtime.outcome
         async with study_writes(app_state, workspace_id) as db:
             session = await db.get(AgentSession, session_id)
             workspace = await db.get(Workspace, workspace_id)
+            mine = self.running.get(session_id)
+            if session is not None and (
+                mine is None
+                or mine.turn_id != session.turn_id
+                or not await session_is_current(db, workspace_id, session_id)
+            ):
+                session = None
             if session is not None:
                 if outcome is not None:
                     waiting = outcome.state is not None
@@ -1229,19 +1275,15 @@ def turns_of(app_state) -> Turns:
 
 
 async def main_sessions(db, workspace_id: UUID) -> list[AgentSession]:
-    """The Workspace's conversations with its assistant, the latest first: never one bound to a
-    design, nor a tutor's."""
-    return list(
-        await db.scalars(
-            select(AgentSession)
-            .where(
-                AgentSession.workspace_id == workspace_id,
-                AgentSession.role == Role.ASSISTANT,
-                AgentSession.design_id.is_(None),
-            )
-            .order_by(AgentSession.created_at.desc())
-        )
+    """The conversations of the Workspace's selected Run with its assistant, the latest first:
+    never one bound to a design, nor a tutor's."""
+    query = select(AgentSession).where(
+        AgentSession.workspace_id == workspace_id,
+        AgentSession.role == Role.ASSISTANT,
+        AgentSession.design_id.is_(None),
     )
+    query = await current_sessions(db, workspace_id, query)
+    return list(await db.scalars(query.order_by(AgentSession.created_at.desc())))
 
 
 async def free_session(
@@ -1257,8 +1299,9 @@ async def free_session(
     found = next((s for s in free if s.created_by == user_id), None)
     if found is None:
         found = AgentSession(
-            workspace_id=workspace_id, role=Role.ASSISTANT, status="idle", created_by=user_id
-        )
+            workspace_id=workspace_id, run_id=await selected_run_id(db, workspace_id),
+            role=Role.ASSISTANT, status="idle", created_by=user_id,
+        )  # fmt: skip
         db.add(found)
         await db.flush()
     return found

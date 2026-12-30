@@ -946,8 +946,13 @@ def _t_question(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
         if h.purpose.same_action:
             out.append(_takeaway(5, "warning", "context", framing.SAME_ACTION,
                                  ids=[h.purpose.id], section="limits"))  # fmt: skip
-    for row in _of(made, "history"):
+    history = _of(made, "history")
+    # one change per wording that still stands: the ones before it were reworded again since
+    reworded_again = {x["replaces"] for x in history if x["meaning_changed"] and x["replaces"]}
+    for row in history:
         person = row["decided"] is not None and not str(row["decided_by"]).startswith("agent:")
+        if row["id"] in reworded_again:
+            continue
         # one chosen again as it reads now was approved by that choice
         if row["meaning_changed"] and (person or (row["current"] and not row["chosen_by"])):
             out.append(_takeaway(
@@ -957,7 +962,7 @@ def _t_question(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
                 + ("" if person else " No person's decision on this change is recorded."),
                 why=(f"A person decided: {row['decided']}." if person else
                      "A change of meaning is the person's to decide; until they do, what is "
-                     "handed on was not approved as it reads now."),
+                     "handed off was not approved as it reads now."),
                 decided={"choice": row["decided"], "by": row["decided_by"]} if person else None,
                 ids=[row["id"], row["replaces"]], section="question" if person else "limits",
                 basis=[_cell("history", f, id=row["id"]) for f in ("version", "text")]

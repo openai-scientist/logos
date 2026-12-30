@@ -112,17 +112,18 @@ from management.workspace.data.lifecycle import (
     revision_at,
     seal_suggestion,
 )
-from management.workspace.data.store import WorkspaceRecord
+from management.workspace.data.store import WorkspaceRecord, data_id
 from management.workspace.data.tools import data_toolkit
+from management.workspace.model_errors import ended
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.notebook import CODE_SECONDS
 from management.workspace.record import (
     Actor,
     core_id,
-    object_id,
     study_reads,
     study_writes,
 )
+from management.workspace.run_scope import data_floor
 from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
@@ -484,6 +485,16 @@ def open_blockers(review: dict[str, Any] | None) -> list[dict[str, Any]]:
     return unmet_findings(points((review or {}).get("critique") or {}))
 
 
+def publication_review(review: dict[str, Any] | None) -> dict[str, Any]:
+    """What the review still asks before the version is handed off, for the screen."""
+    waiting = open_blockers(review)
+    code = "REVIEW_RUNNING" if (review or {}).get("state") == "running" else (
+        "REVIEW_RECHECK_REQUIRED" if waiting else None
+    )  # fmt: skip
+    return {"code": code, "pending_rechecks": len(waiting), "open_blockers": 0,
+            "requires_restatement": False}  # fmt: skip
+
+
 #: how the assistant of a data Workspace weighs the review
 READ_FINDINGS = (
     f"{ASKED} Those of not_supported came without evidence that "
@@ -547,9 +558,10 @@ class _Work:
 async def _refs(app_state, workspace_id: UUID, version: str | None) -> list[dict[str, Any]]:
     """The data version and the recipe the critique rests on; its revision is in ``_read``."""
     refs = []
-    if version is not None:
-        refs.append(objects.ref("data.datasetversion", object_id(version, workspace_id), 1))
     async with study_reads(app_state, workspace_id) as db:
+        if version is not None:
+            held = data_id(version, workspace_id, await data_floor(db, workspace_id))
+            refs.append(objects.ref("data.datasetversion", held, 1))
         recipe = await recipe_id(db, workspace_id)
     return refs if recipe is None else [*refs, objects.ref("recipe", recipe, None)]
 
@@ -729,7 +741,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
             del work.checks[n]["now"]
     counts = await _counts(app_state, workspace_id, since)
     data = {
-        "state": "done" if blind_out.status == compared.status == "done" else "failed",
+        "state": "done" if ended(blind_out)[0] == ended(compared)[0] == "done" else "failed",
         **({"reason": why} if (why := blind_out.reason or compared.reason) else {}),
         "model": name,
         "dataset_version": version,
@@ -756,7 +768,10 @@ async def _pass_on(context, actor, judged) -> None:
         approved = {core_id(s.id): s for s in service.cleaning(record).steps()
                     if s.state == "approved" and s.approved_by == "researcher"}  # fmt: skip
         return [
-            told.objection(steps, d["text"], object_id(core_id(steps[0].id), context.workspace_id))
+            told.objection(
+                steps, d["text"],
+                data_id(core_id(steps[0].id), context.workspace_id, record.floor),
+            )
             for d in judged if d["status"] == OPEN
             if (steps := [approved[i] for i in dict.fromkeys(map(core_id, d["evidence"]))
                           if i in approved])
@@ -941,9 +956,6 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
     """What the library and the researcher made: given to the critique (``_given``), and the tools
     of the check of an answer. The last reads one document whole."""
 
-    def oid(core: str) -> str:
-        return object_id(core, context.workspace_id)
-
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the column profile")
     async def critic_columns() -> Result:
         """Each column of the data version: its storage type, missing and distinct counts. The
@@ -989,8 +1001,9 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
 
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             return {
-                oid(f.id): {"n": int(f.counts.get("n", 0) or 0), "label": f.check,
-                            "group": f.kind, "column": (f.columns or [""])[0]}
+                data_id(f.id, context.workspace_id, record.floor): {
+                    "n": int(f.counts.get("n", 0) or 0), "label": f.check,
+                    "group": f.kind, "column": (f.columns or [""])[0]}
                 for f in _library(record)
             }  # fmt: skip
 
@@ -1200,9 +1213,9 @@ def _assistant_tool(context, actor) -> ToolSpec:
             work = service.cleaning(record)
             hidden = service.concealed(record)
             findings = {
-                object_id(f.id, context.workspace_id): {"n": 1, "label": f.check,
-                                                        "group": f"{f.kind}: {f.status}",
-                                                        "column": ", ".join(f.columns)}
+                data_id(f.id, context.workspace_id, record.floor): {
+                    "n": 1, "label": f.check, "group": f"{f.kind}: {f.status}",
+                    "column": ", ".join(f.columns)}
                 # the assistant's own findings and the library's it classified or rejected
                 for f in work.findings()
                 if f.source != "library" or f.status != "unknown" or f.reason
@@ -1551,7 +1564,9 @@ async def _answer_holds(context, actor, items: list[Any]) -> None:
     quote found word for word in a source document."""
 
     def read(record: WorkspaceRecord) -> tuple[set[str], dict[str, str]]:
-        library = {object_id(f.id, context.workspace_id) for f in _library(record)}
+        library = {
+            data_id(f.id, context.workspace_id, record.floor) for f in _library(record)
+        }
         return library, {d.sha256: d.text for d in record.items(Document)}
 
     library, docs = await _work_on(context, actor, read)

@@ -4,6 +4,7 @@ asked again. When they accept a newer version of a question here, its plan goes 
 every choice is open again, for the researcher to confirm on one card. What was read before
 stays on the record; a locked plan stays as it was locked, and goes on as its next version."""
 
+import logging
 from uuid import UUID
 
 from logos_design import inputs
@@ -17,6 +18,9 @@ from management.datasets.models import DatasetVersion
 from management.workspace.design import aggregates, decision, facts, intake, service
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.run_scope import requested_run
+
+logger = logging.getLogger(__name__)
 
 
 async def _question(app_state, db, workspace: Workspace, design, actor: Actor) -> dict | None:
@@ -184,6 +188,14 @@ async def follow(app_state, workspace_id: UUID, user_id: UUID) -> list[str]:
 async def data_published(app_state, workspace_id: UUID, user_id: UUID) -> None:
     """What Design does once Data published: its open plans follow, and the assistant goes on."""
     from management.workspace.design import initiative
+    from management.workspace.runs import runs_of
 
-    if await follow(app_state, workspace_id, user_id):
-        initiative.turn_ended(app_state, workspace_id, user_id)
+    async with study_reads(app_state, workspace_id) as db:
+        going = [r.id for r in await runs_of(db, workspace_id) if r.finished is None]
+    for run_id in going:  # a plan is its Run's: what moves it is written there
+        token = requested_run.set((workspace_id, run_id))
+        try:
+            if await follow(app_state, workspace_id, user_id):
+                initiative.turn_ended(app_state, workspace_id, user_id)
+        finally:
+            requested_run.reset(token)

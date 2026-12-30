@@ -58,10 +58,10 @@ async def test_a_membership_change_and_its_event_are_committed_together(harness:
 
         refused = await pm_client.post(
             f"{PROJECTS}/{project['id']}/members",
-            json={"email": "nobody@example.com", "role": "researcher"},
+            json={"email": "pm@example.com", "role": "researcher"},
             headers=mutation_headers(pm["csrf_token"]),
         )
-        assert refused.status_code == 404
+        assert refused.status_code == 409  # already a member
         assert (await admin_client.get(EVENTS)).json()["data"] == before
 
         member = await add_member(pm_client, pm, project["id"], "r@example.com", "researcher")

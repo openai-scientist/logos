@@ -14,6 +14,7 @@ from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
+from management.projects import token_requests
 from management.projects.schemas.settings import (
     AccessContext,
     AccessPermissions,
@@ -69,9 +70,9 @@ async def read_access_context(
     if rights.can_invite:
         access = rights.access
         invitation = InvitationDefaults(
-            default_role=access["default_role"],
+            default_role="researcher",
             allowed_roles=([ProjectRole.MANAGER] if rights.can_manage else [])
-            + [ProjectRole.RESEARCHER, ProjectRole.REVIEWER],
+            + [ProjectRole.RESEARCHER],
             allowed_domains=access["domains"],
             configured_expiry_days=access["expiry_days"],
             effective_ttl_hours=invite_ttl_hours(access, request.app.state.settings),
@@ -141,6 +142,7 @@ async def update_project_settings(
 ) -> ApiResponse[ProjectSettingsData]:
     project, _ = await _manage_project(db, principal, project_id)
     ensure_writable_project(project)
+    before = (await get_snapshot(db, project_id)).sections["spending"]
     data = await patch_section(
         db,
         project_id=project_id,
@@ -148,6 +150,14 @@ async def update_project_settings(
         version=body.version,
         values=body.values,
         actor_user_id=principal.user.id,
+        request_id=getattr(request.state, "request_id", None),
+    )
+    await token_requests.settle_raised(
+        db,
+        project_id,
+        before,
+        data.sections["spending"],
+        by=principal.user.id,
         request_id=getattr(request.state, "request_id", None),
     )
     return ok(data, "Settings saved")
@@ -256,12 +266,21 @@ async def rollback_settings(
 ) -> ApiResponse[ProjectSettingsData]:
     project, _ = await _manage_project(db, principal, project_id)
     ensure_writable_project(project)
+    before = (await get_snapshot(db, project_id)).sections["spending"]
     data = await rollback(
         db,
         project_id=project_id,
         to_version=body.to_version,
         version=body.version,
         actor_user_id=principal.user.id,
+        request_id=getattr(request.state, "request_id", None),
+    )
+    await token_requests.settle_raised(
+        db,
+        project_id,
+        before,
+        data.sections["spending"],
+        by=principal.user.id,
         request_id=getattr(request.state, "request_id", None),
     )
     return ok(data, "Settings rolled back")

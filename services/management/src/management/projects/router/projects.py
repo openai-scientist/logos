@@ -28,7 +28,6 @@ from management.core.sessions import (
     Principal,
     ensure_recent_auth,
     get_principal,
-    normalize_email,
     require_active_csrf,
     require_active_principal,
     require_origin,
@@ -46,7 +45,9 @@ from management.notifications.service import (
     notify_user,
 )
 from management.projects.models import Project, ProjectMembership
+from management.projects.progress import project_progress
 from management.projects.project_status import derive_project_status
+from management.projects.schemas.progress import ProjectProgress
 from management.projects.schemas.projects import (
     ProjectCreate,
     ProjectInviteCandidate,
@@ -66,12 +67,15 @@ from management.projects.service import (
     _member_item,
     _project_item,
     _send_invitation,
+    account_to_invite,
     ensure_invitable_email,
     ensure_invitable_role,
     project_access,
     require_invite_access,
 )
 from management.projects.settings_service import invite_ttl_hours
+from management.projects.slugs import add_with_slug, project_id_for_slug
+from management.workspace.provision import provision
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -159,8 +163,7 @@ async def create_project(
         status="draft",
         owner_user_id=principal.user.id,
     )
-    db.add(project)
-    await db.flush()
+    await add_with_slug(db, project)
     membership = ProjectMembership(
         project_id=project.id,
         user_id=principal.user.id,
@@ -170,6 +173,7 @@ async def create_project(
     )
     db.add(membership)
     await db.flush()
+    await provision(db, project.id, principal.user.id)
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -192,6 +196,38 @@ async def create_project(
     )
     await db.flush()
     return ok(_project_item(project, membership), "Project created")
+
+
+@router.get(
+    "/progress",
+    response_model=ApiResponse[list[ProjectProgress]],
+    summary="How far my projects are, and who works in them",
+    description="Every project you are an active member of, archived ones too. Counts only.",
+)
+async def get_projects_progress(
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[ProjectProgress]]:
+    return ok(await project_progress(db, principal.user.id, api_prefix(request)))
+
+
+@router.get(
+    "/by-slug/{slug}",
+    response_model=ApiResponse[ProjectItem],
+    summary="Get a project by the name in its address",
+    responses={404: PROJECT_ERRORS[404]},
+)
+async def get_project_by_slug(
+    slug: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[ProjectItem]:
+    project_id = await project_id_for_slug(db, principal, slug)
+    if project_id is None:
+        raise APIError(404, "NOT_FOUND", "Project was not found")
+    project, membership = await require_project_access(db, principal, project_id)
+    return ok(_project_item(project, membership))
 
 
 @router.get(
@@ -431,6 +467,8 @@ async def list_project_members(
         "`researchers` (403 INVITE_NOT_ALLOWED otherwise). With allowed `domains` set, only "
         "emails at one of them are listed. "
         "Platform Admin accounts are excluded from the candidates. "
+        "Only people who already share a project with the caller are listed, and whoever has "
+        "exactly the email given as `q`. "
         "Existing active members and pending invitations (including expired ones) are "
         "excluded before pagination. Removed members and cancelled or declined invitations "
         "can be invited again. Archived projects are read-only."
@@ -452,7 +490,7 @@ async def list_project_invite_candidates(
     rights = await require_invite_access(db, principal, project_id)
     ensure_writable_project(rights.project)
     return await _invite_candidates(
-        db, project_id, q, limit, offset, prefix, rights.access["domains"]
+        db, project_id, q, limit, offset, prefix, rights.access["domains"], principal.user.id
     )
 
 
@@ -485,12 +523,12 @@ async def stream_project_invite_candidates(
     factory = request.app.state.session_factory
     prefix = api_prefix(request)
 
-    async def authorize(db: AsyncSession) -> list[str]:
+    async def authorize(db: AsyncSession) -> tuple[list[str], UUID]:
         """Checked again on every event, so a changed role or setting ends the stream."""
         principal = await get_principal(request, db)
         rights = await require_invite_access(db, principal, project_id)
         ensure_writable_project(rights.project)
-        return rights.access["domains"]
+        return rights.access["domains"], principal.user.id
 
     async with factory() as db:
         await authorize(db)
@@ -510,11 +548,11 @@ async def stream_project_invite_candidates(
                 try:
                     # Never keep a database transaction/connection across an SSE wait.
                     async with factory() as db:
-                        domains = await authorize(db)
+                        domains, inviter_id = await authorize(db)
                         if refresh or domains != last_domains:
                             last_domains, refresh = domains, True
                             snapshot = await _invite_candidates(
-                                db, project_id, q, limit, offset, prefix, domains
+                                db, project_id, q, limit, offset, prefix, domains, inviter_id
                             )
                             await db.commit()
                 except APIError as exc:
@@ -547,10 +585,13 @@ async def stream_project_invite_candidates(
     "/{project_id}/members",
     response_model=ApiResponse[ProjectMemberItem],
     status_code=201,
-    summary="Invite a registered user to the project",
+    summary="Invite someone to the project by email",
     description=(
-        "The person must already have an account. They are told in the app and by email "
-        "and join with the given role once they accept; until then they have no access. "
+        "The person is told in the app and by email and joins with the given role once they "
+        "accept; until then they have no access. An address nobody has used here gets an "
+        "account, and the email says how to sign in to it; 403 INVITE_SIGN_UP_NOT_ALLOWED "
+        "when its domain may not sign up, 429 INVITE_LIMIT_REACHED after 20 such accounts in "
+        "a day. "
         "The invitation can be accepted for as long as the project's access settings say "
         "(7 days unless changed). Who may invite follows the access setting `inviters` "
         "(403 INVITE_NOT_ALLOWED); a Researcher may not invite a Project Manager. An email "
@@ -577,20 +618,13 @@ async def add_project_member(
     ensure_writable_project(current.project)
     ensure_invitable_role(current, body.role)
     ensure_invitable_email(current, str(body.email))
-    user = await db.scalar(
-        select(User)
-        .where(
-            User.email_normalized == normalize_email(str(body.email)),
-            User.email_verified_at.is_not(None),
-            # Someone of another tenant is not found, as if no such account existed.
-            User.tenant_id == current.project.tenant_id,
-        )
-        .with_for_update()
+    user = await account_to_invite(
+        db,
+        principal,
+        current.project,
+        str(body.email),
+        getattr(request.state, "request_id", None),
     )
-    if user is None:
-        raise APIError(
-            404, "REGISTERED_USER_NOT_FOUND", "No registered user has this verified email"
-        )
     if user.status == UserStatus.SUSPENDED:
         raise APIError(409, "USER_SUSPENDED", "A suspended user cannot be added to a project")
     rights = await require_invite_access(db, principal, project_id, lock=True)
@@ -667,6 +701,13 @@ async def resend_project_invitation(
         raise APIError(409, "INVITE_NOT_PENDING", "This user is already a project member")
     if user.status == UserStatus.SUSPENDED:
         raise APIError(409, "USER_SUSPENDED", "A suspended user cannot be invited")
+    if membership.role_code == ProjectRole.REVIEWER:
+        raise APIError(
+            409,
+            "INVALID_STATE",
+            "The Reviewer role is no longer used. Cancel this invitation and invite them again.",
+            reason="M02.ROLE_RETIRED",
+        )
     if not invite_expired(membership):
         raise APIError(
             409, "INVITE_STILL_VALID", "The invitation can be sent again once it has expired"
@@ -727,6 +768,13 @@ async def update_project_member_role(
     ):
         raise APIError(
             409, "LAST_PROJECT_MANAGER", "The last Project Manager role cannot be removed"
+        )
+    # The owner stays a Project Manager: only transferring the project changes that.
+    if membership.user_id == project.owner_user_id and body.role != ProjectRole.MANAGER:
+        raise APIError(
+            409,
+            "OWNER_ROLE_PROTECTED",
+            "Transfer the project to another member before changing its owner's role",
         )
     before = membership.role_code
     membership.role_code = body.role

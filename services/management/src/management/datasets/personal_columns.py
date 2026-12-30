@@ -173,6 +173,17 @@ async def personal_of(
     return await said_of(db, versions) if await masks(db, project_id) else Personal()
 
 
+async def _profiled_personal(db: AsyncSession, table_sha256: str) -> set[str]:
+    """The columns where the upload profile's scan found a personal value, if it ran. One it only
+    guessed from the name is not among them: the assistant or a person reads the names."""
+    from management.datasets import profiling
+
+    row = (await profiling.current_checks(db, table_sha256)).get("privacy")
+    if row is None or row.status != "done" or not row.result:
+        return set()
+    return {name for name, x in (row.result.get("columns") or {}).items() if x.get("matches")}
+
+
 async def said_of(db: AsyncSession, versions: Iterable[DatasetVersion]) -> Personal:
     """What is said of the columns of ``versions``, read together: those named personal, those
     whose cells read as personal at upload (``personal_values``, on the version or one it comes
@@ -188,6 +199,9 @@ async def said_of(db: AsyncSession, versions: Iterable[DatasetVersion]) -> Perso
         seen: DatasetVersion | None = version
         while seen is not None:
             found |= set(seen.personal_values or [])
+            if table := seen.output_sha256 or seen.package_sha256:
+                # the upload profile reads every cell of each column, not the first rows only
+                found |= await _profiled_personal(db, table)
             parent = seen.parent_version_id
             seen = await db.get(DatasetVersion, parent) if parent is not None else None
         names = await columns_of(db, version)

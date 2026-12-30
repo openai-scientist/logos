@@ -13,9 +13,11 @@ id with the Workspace's mark; the core line is kept in ``payload.core``.
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 from dataclasses import asdict
 from typing import Any
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from logos_agent import Refused
 from logos_data.objects import Look, PhaseEntered, PhaseSummary, Stored
@@ -58,6 +60,7 @@ from management.workspace import intake, kinds, objects, products, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import creation
 from management.workspace.opened import rows_opened
+from management.workspace.readable import short_levels
 from management.workspace.record import (
     CAUSATION,
     CORE,
@@ -119,6 +122,9 @@ class QuestionRecord(MemoryRecord):
     whether they come from a pinned package, or from the data Workspace as it stands."""
 
     data_handoff: DataHandoffRef | None = None
+    data_source_run_id: str | None = None
+    #: the data version the pinned package was made of, whatever step the data stage takes next
+    clean_version: str | None = None
     question_intake: dict[str, Any] | None = None
     #: what is known of the study beside its rows (``statements``), from every Workspace of it
     known: Known = {}
@@ -154,6 +160,55 @@ class QuestionRecord(MemoryRecord):
         return objects.ref(object_kind(item), selected, 1)
 
 
+#: Published handoffs kept in memory, by the id of their record. A handoff carries the facts of the
+#: whole data stage (megabytes for a large table) and every read of a question Run needs it several
+#: times; decoding and hashing it each time took seconds. A record is never changed once written.
+_HANDOFFS_KEPT = 4
+_handoffs: OrderedDict[UUID, StudyRecord] = OrderedDict()
+_manifests: WeakKeyDictionary[StudyRecord, dict[str, Any] | None] = WeakKeyDictionary()
+
+
+async def pinned_record(
+    db: AsyncSession, study_id: UUID, object_id: str, version: int
+) -> StudyRecord | None:
+    """``objects.creation`` for a pinned object, with a data handoff read once. Which record it is
+    is asked of the database every time, under the Run the request reads; only its content is
+    kept. The row is shared and detached: it is read, never written."""
+    found = (
+        await db.execute(
+            select(StudyRecord.id, StudyRecord.object_kind)
+            .where(
+                StudyRecord.study_id == study_id,
+                StudyRecord.object_id == object_id,
+                StudyRecord.version == version,
+            )
+            .order_by(StudyRecord.created_at.asc(), StudyRecord.seq.asc())
+            .limit(1)
+        )
+    ).first()
+    if found is None:
+        return None
+    if found.object_kind == "data.handoff" and found.id in _handoffs:
+        _handoffs.move_to_end(found.id)
+        return _handoffs[found.id]
+    row = await creation(db, study_id, object_id, version)
+    if row is not None and row.object_kind == "data.handoff" and row not in db.dirty:
+        db.expunge(row)
+        _handoffs[row.id] = row
+        while len(_handoffs) > _HANDOFFS_KEPT:
+            _handoffs.popitem(last=False)
+    return row
+
+
+def verified(row: StudyRecord) -> dict[str, Any] | None:
+    """``products.verified``, once for a handoff kept in memory; anything else is checked anew."""
+    if _handoffs.get(row.id) is not row:
+        return products.verified(row)
+    if row not in _manifests:
+        _manifests[row] = products.verified(row)
+    return _manifests[row]
+
+
 async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | None:
     """The data Workspace the question stage reads: the one whose object this Workspace pinned
     (a data handoff accepted through a link), the latest pin first. With no such pin, the
@@ -166,7 +221,7 @@ async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | 
         source = await db.get(Workspace, pinned.source_workspace_id)
         if source is None or source.kind != "data":
             continue
-        made = await creation(db, workspace.project_id, pinned.object_id, pinned.version)
+        made = await pinned_record(db, workspace.project_id, pinned.object_id, pinned.version)
         if made is not None and made.object_kind == objects.DATA_HANDOFF:
             return source
         if fallback is None:
@@ -193,7 +248,7 @@ async def pinned_at(db: AsyncSession, workspace: Workspace, data: Workspace) -> 
     for pinned in reversed(await intake.inputs(db, workspace)):
         if pinned.source_workspace_id != data.id:
             continue
-        made = await creation(db, workspace.project_id, pinned.object_id, pinned.version)
+        made = await pinned_record(db, workspace.project_id, pinned.object_id, pinned.version)
         if made is not None:
             return made.seq
     return None
@@ -205,7 +260,7 @@ async def _pinned_handoff(
     for pin in reversed(await intake.inputs(db, workspace)):
         if pin.source_workspace_id != data.id:
             continue
-        row = await creation(db, workspace.project_id, pin.object_id, pin.version)
+        row = await pinned_record(db, workspace.project_id, pin.object_id, pin.version)
         if row is not None and row.object_kind == objects.DATA_HANDOFF:
             return row
     return None
@@ -231,7 +286,7 @@ async def package_facts(
     builds them as its record stands up to the pin (``WorkspaceKind.facts``)."""
     made = await _pinned_handoff(db, workspace, data)
     if made is not None:
-        manifest = products.verified(made)
+        manifest = verified(made)
         payload = made.payload.get("data") or {}
         frozen = payload.get("facts")
         contract = payload.get("research_contract", {})
@@ -312,7 +367,7 @@ async def load(db: AsyncSession, workspace: Workspace) -> QuestionRecord:
     run = await intake.current(db, workspace)
     data = await data_workspace(db, workspace)
     made = None if data is None else await _pinned_handoff(db, workspace, data)
-    manifest = products.verified(made) if made is not None else None
+    manifest = verified(made) if made is not None else None
     pin_reason = None
     if run is not None and run.data["question_intake"]["mode"] == "dsw":
         binding = run.data.get("question_data") or {}
@@ -348,10 +403,12 @@ async def load(db: AsyncSession, workspace: Workspace) -> QuestionRecord:
         for row in scoped
         if CORE in (row.payload or {}) and row.object_id
     }
+    record.clean_version = (facts or {}).get("clean_version")
     record.question_intake = run.data["question_intake"] if run is not None else None
     record.pin_reason = pin_reason
     record.pin_status = "fail" if pin_reason else ("pass" if pinned else "na")
     if data is not None and made is not None:
+        record.data_source_run_id = made.run_id
         record.data_handoff = DataHandoffRef(
             workspace_id=str(data.id),
             object_id=made.object_id,
@@ -393,7 +450,7 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
             }
             for c in facts.get("columns", [])
         ],
-        "findings": facts.get("findings", []),
+        "findings": short_levels(facts.get("findings", [])),
         "transformations": facts.get("transformations", []) + facts.get("features", []),
         "candidates": facts.get("candidates", []),
         "patterns": facts.get("patterns", []),
@@ -454,12 +511,22 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
 
 async def handoff_current(db: AsyncSession, workspace: Workspace, snapshot: Handed) -> bool:
     """Whether a handoff nobody accepted yet still describes the current study."""
+    from management.workspace.run_scope import requested_run, studio_read
+
+    # The study a snapshot describes is the one of the Run that published it: read without that
+    # Run, a Workspace with several open Runs refuses the read and every handoff looks stale.
+    scope = (workspace.id, snapshot.run_id) if snapshot.run_id else None
+    tokens = (requested_run.set(scope), studio_read.set(scope)) if scope else None
     try:
         record = await load(db, workspace)
         if record.question_intake:
             await intake.check_documents(db, workspace.project_id, record.question_intake)
     except APIError:
         return False
+    finally:
+        if tokens is not None:
+            requested_run.reset(tokens[0])
+            studio_read.reset(tokens[1])
     current = handed_of(record)
     binding = record.data_handoff
     if binding is not None and snapshot.data_handoff and not snapshot.data_handoff.product_sha256:

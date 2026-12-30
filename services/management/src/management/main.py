@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import management.projects.membership_events  # noqa: F401  Records MembershipChanged.
+import management.workspace.run_waiting  # noqa: F401  Lists what waits in the inbox.
 from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
 from management.audit.secrets import refuse_secrets
@@ -48,6 +49,7 @@ from management.core.telemetry import emit, set_sink
 from management.datasets.approval import router as dataset_approval_router
 from management.datasets.governance_router import router as data_governance_router
 from management.datasets.personal_columns import router as personal_columns_router
+from management.datasets.profiling_routes import router as dataset_profile_router
 from management.datasets.progress import ProgressRegistry
 from management.datasets.router import router as datasets_router
 from management.db.session import ask_rested_connections, get_db
@@ -77,6 +79,7 @@ from management.monitoring.router.admin_provider_metrics import (
     router as admin_provider_metrics_router,
 )
 from management.monitoring.router.admin_usage import router as admin_usage_router
+from management.monitoring.router.client_errors import router as client_errors_router
 from management.monitoring.stream import MonitoringHub
 from management.monitoring.webhook import AlertWebhook
 from management.notifications.email_dispatch import dispatch_forever
@@ -93,6 +96,8 @@ from management.projects.classification import poll_forever as poll_document_cla
 from management.projects.invite_candidates_stream import InviteCandidatesHub
 from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
+from management.projects.router.admin_details import router as admin_project_details_router
+from management.projects.router.admin_ownership import router as admin_ownership_router
 from management.projects.router.invitations import router as invitations_router
 from management.projects.router.ownership import router as project_ownership_router
 from management.projects.router.project_files import router as project_files_router
@@ -101,7 +106,7 @@ from management.projects.router.settings import router as project_settings_route
 from management.projects.router.spending import router as project_spending_router
 from management.projects.spent_rows import prune_forever
 from management.research import credits
-from management.research.cost_ledger import record_workspace_usage
+from management.research.cost_ledger import record_explore_usage, record_workspace_usage
 from management.research.ledger_retention import router as ledger_router
 from management.research.project_budget import ensure_within_budget
 from management.research.router.admin_models import router as admin_models_router
@@ -146,11 +151,14 @@ v1_router.include_router(project_activity_router)
 v1_router.include_router(project_spending_router)
 v1_router.include_router(notification_preferences_router)
 v1_router.include_router(project_ownership_router)
+v1_router.include_router(admin_ownership_router)
+v1_router.include_router(admin_project_details_router)
 v1_router.include_router(invitations_router)
 v1_router.include_router(legal_holds_router)
 v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
 v1_router.include_router(datasets_router)
+v1_router.include_router(dataset_profile_router)
 v1_router.include_router(dataset_approval_router)
 v1_router.include_router(personal_columns_router)
 v1_router.include_router(platform_inbox_router)
@@ -164,6 +172,7 @@ v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_provider_metrics_router)
 v1_router.include_router(admin_log_monitoring_router)
 v1_router.include_router(outbox_router)
+v1_router.include_router(client_errors_router)
 v1_router.include_router(ledger_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_writing_bank_router)
@@ -281,9 +290,18 @@ def create_app(
         from management.explore.names import poll_names_forever
 
         name_poller = asyncio.create_task(poll_names_forever(app.state))
+        from management.datasets import fact_store
+        from management.datasets.profiling import profile_forever
+
+        # the core's table checks kept in the database, shared by upload and Survey
+        fact_store.install(app.state)
+        # the upload checks of every new table, in the background (datasets/profiling.py)
+        table_profiler = asyncio.create_task(profile_forever(app.state))
         try:
             yield
         finally:
+            table_profiler.cancel()
+            fact_store.uninstall()
             name_poller.cancel()
             paper_poller.cancel()
             document_classifier.cancel()
@@ -351,6 +369,7 @@ def create_app(
         frozen=credits.frozen,
         frozen_error=credits.frozen_error,
         record_usage=record_workspace_usage,
+        record_explore=record_explore_usage,
     )
     app.state.secret_box = (
         SecretBox(settings.connection_secret_key.get_secret_value())

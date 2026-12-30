@@ -14,7 +14,7 @@ from management.workspace.design.run import design_jobs
 from management.workspace.execution import initiative
 from management.workspace.execution import service as execution
 from tests.helpers.harness import open_harness
-from tests.integration.workspace.helpers import records
+from tests.integration.workspace.helpers import open_run, records
 from tests.integration.workspace.test_execution_workspace import (
     _lock,
     _phases_alone,
@@ -47,6 +47,7 @@ async def _study(harness, client, *, paper: bool) -> tuple[dict, dict | None]:
     harness.app.state.workspace_sandbox = lambda: (LocalSandbox(), None)
     made = await _designed_from_handoff(harness, client)
     s, user = made.s, made.s.session["user"]["id"]
+    await open_run(client, s, made.design["id"])  # the design is locked and handed on in one
 
     async def send(method, url, body=None):
         done = await client.request(method, url, json=body, headers=s.headers)
@@ -83,7 +84,8 @@ async def _study(harness, client, *, paper: bool) -> tuple[dict, dict | None]:
     (run,) = [r for r in await send("GET", f"{root}/runs") if r["status"] == "running"]
     await send("POST", f"{root}/runs/{run['id']}/finish", {"status": "completed"})
     await execution.settle()
-    four = await send("GET", s.base)
+    # a project opens with an empty Workspace of each kind: the ones worked in were made after
+    four = list({w["kind"]: w for w in await send("GET", s.base)}.values())
     view = None
     if paper:
         view, _ = await written_from(harness, client, s, {"id": root.rsplit("/", 1)[1]}, run)

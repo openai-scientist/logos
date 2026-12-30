@@ -67,7 +67,7 @@ class NameSuggestion(BaseModel):
     name_edited: bool
 
 
-async def generate(state, db, source_id, sha, scope, sources):
+async def generate(state, db, source_id, sha, scope, sources, project_id, user_id):
     result = {
         "status": "uncertain",
         "name": None,
@@ -83,7 +83,7 @@ async def generate(state, db, source_id, sha, scope, sources):
     if not sources:
         return result
     try:
-        model = await formulator.model(db, state)
+        model = await formulator.model(db, state, project_id, user_id)
         result["model"] = model.model
         raw = await paper_answers.complete(
             state,
@@ -138,7 +138,7 @@ def cached(value, sha, refresh):
     )
 
 
-async def suggest_dataset(state, db, dataset, version, refresh=False):
+async def suggest_dataset(state, db, dataset, version, user_id, refresh=False):
     dataset_id = dataset.id
     # Schema only: no data file is opened, so masked cells and held-out rows cannot leave.
     if not cached(version.name_suggestion, version.sha256, refresh):
@@ -159,11 +159,18 @@ async def suggest_dataset(state, db, dataset, version, refresh=False):
         ][:100]
         sources = [{"source_id": column, "text": column} for column in columns]
         version.name_suggestion = await generate(
-            state, db, version.id, version.sha256, "schema_only_no_rows", sources
+            state,
+            db,
+            version.id,
+            version.sha256,
+            "schema_only_no_rows",
+            sources,
+            dataset.project_id,
+            user_id,
         )
 
 
-async def suggest_paper(state, db, row, file, project_id, refresh=False):
+async def suggest_paper(state, db, row, file, project_id, user_id, refresh=False):
     if not cached(row.name_suggestion, row.sha256, refresh):
         try:
             async with client.client_for(state) as http:
@@ -179,7 +186,14 @@ async def suggest_paper(state, db, row, file, project_id, refresh=False):
                 and item.get("file_id", str(file.id)) == str(file.id)
             ]
             row.name_suggestion = await generate(
-                state, db, file.id, row.sha256, "parsed_paper_excerpts", sources
+                state,
+                db,
+                file.id,
+                row.sha256,
+                "parsed_paper_excerpts",
+                sources,
+                project_id,
+                user_id,
             )
         except Exception:  # noqa: BLE001 - naming cannot block an uploaded paper
             row.name_suggestion = {
@@ -234,7 +248,7 @@ async def dataset_name(
             "Name suggestions are unavailable for sealed data or declared outcomes",
         )
     previous = version.name_suggestion
-    await suggest_dataset(request.app.state, db, dataset, version, refresh)
+    await suggest_dataset(request.app.state, db, dataset, version, principal.user.id, refresh)
     result = version.name_suggestion
     version.name_suggestion = previous
     await db.refresh(principal.user)
@@ -291,7 +305,7 @@ async def paper_name(
         raise APIError(409, "NAME_SOURCE_NOT_READY", "Wait until the paper is searchable")
     previous = row.name_suggestion
     expected_sha = row.sha256
-    await suggest_paper(request.app.state, db, row, file, project_id, refresh)
+    await suggest_paper(request.app.state, db, row, file, project_id, principal.user.id, refresh)
     result = row.name_suggestion
     row.name_suggestion = previous
     await db.refresh(principal.user)
@@ -466,9 +480,9 @@ async def _process_name(state, model, row_id, kind):
             reason, source, project_id = await current_eligibility(db, row, kind)
             if reason is None:
                 if kind == "dataset":
-                    await suggest_dataset(state, db, source, row)
+                    await suggest_dataset(state, db, source, row, row.created_by_user_id)
                 else:
-                    await suggest_paper(state, db, row, source, project_id)
+                    await suggest_paper(state, db, row, source, project_id, row.created_by_user_id)
                 result = row.name_suggestion
                 # Prevent the provisional suggestion from flushing while the policy is re-read.
                 row.name_suggestion = {"status": "running", "lease": token}

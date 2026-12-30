@@ -4,8 +4,9 @@ import re
 
 _COMMAND = re.compile(
     r"^\s*(?:(?:please)\s+)?"
-    r"(?:create|write|generate|prepare|produce|draft|make)\s+"
-    r"(?:(?:me|us|a|an|the|detailed|full)\s+)*"
+    r"(?:create|write|generate|prepare|produce|draft|make|give)\s+"
+    r"(?:(?:me|us|a|an|the|detailed|full|short|brief|quick|simple|small|clear|concise|complete|"
+    r"comprehensive|one[- ]page|multi[- ]chart|summary|final|new|data|analysis)\s+)*"
     r"report\b",
     re.IGNORECASE,
 )

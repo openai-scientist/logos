@@ -3,9 +3,8 @@
 A Workspace is where a project's data, documents and current results live; a Run is one piece of
 work in it. A Run is a bounded part of the Workspace's Study Record: the records between its
 ``run.started`` and its ``run.finished``, which are the two versions of one ``workspace.run``
-object. A Workspace has at most one open Run, so the records of a Run are those whose ``seq``
-lies between the two: no record carries a Run id, and nothing written before Runs existed
-changes. The Study Record is only added to (a trigger refuses any change on Postgres), so a
+object. Each record carries its owning Run id, including when Runs overlap. The Study Record is
+only added to (a trigger refuses any change on Postgres), so a
 finished Run is never changed; a correction is a new Run.
 
 ``run.started`` holds what the Run starts from: the inputs pinned then, each with the version it
@@ -46,13 +45,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core import ablation
 from management.core.clock import as_utc
 from management.core.errors import APIError
+from management.core.roles import ProjectRole
 from management.datasets.models import Dataset, DatasetVersion
+from management.notifications.service import notify_project_members, tell_project_changed
+from management.projects.models import Project
+from management.projects.project_status import refresh_project_status
 from management.research.models import CostEntry
 from management.workspace import configuration, kinds
 from management.workspace.kinds import MAKING
 from management.workspace.models import AgentMemoryItem, AgentSession, StudyRecord, Workspace
 from management.workspace.objects import active_inputs, creation, ref
+from management.workspace.pending import STAGE_KINDS
 from management.workspace.record import append_record, record_item
+from management.workspace.run_scope import requested_run, run_key, selected_run_id
 
 RUN = "workspace.run"
 #: The object a link between Workspaces is (``links``); an accepted one binds the Runs that read
@@ -124,6 +129,7 @@ class Run:
     started: StudyRecord
     finished: StudyRecord | None = None
     data: dict[str, Any] = field(default_factory=dict)
+    revised_goal: str | None = None
     #: where its data version was given, and after what its work counts (``work_since``)
     began: int = 0
     since: int = 0
@@ -153,7 +159,7 @@ class Run:
             "workspace_id": str(self.workspace_id),
             "number": self.number,
             "title": started.get("title"),
-            "purpose": started.get("purpose"),
+            "purpose": self.revised_goal or started.get("purpose"),
             "trigger": started.get("trigger"),
             "status": self.status,
             "started_at": self.started.created_at.isoformat(),
@@ -191,10 +197,13 @@ def _runs_of(rows: list[StudyRecord]) -> list[Run]:
     for row in rows:
         if row.kind == STARTED:
             data = row.payload.get("data") or {}
+            began, since = work[row.seq]
             runs[str(row.object_id)] = Run(
-                str(row.object_id), row.workspace_id, int(data["number"]), row, None, data,
-                *work[row.seq],
+                str(row.object_id), row.workspace_id, int(data["number"]), row, data=data,
+                began=began, since=since,
             )  # fmt: skip
+        elif row.kind == "run.goal_updated" and row.run_id in runs:
+            runs[row.run_id].revised_goal = row.payload["purpose"]
         elif row.kind == FINISHED and str(row.object_id) in runs:
             runs[str(row.object_id)].finished = row
     return sorted(runs.values(), key=lambda r: r.number)
@@ -204,6 +213,7 @@ async def runs_of(db: AsyncSession, workspace_id: UUID) -> list[Run]:
     rows = await db.scalars(
         select(StudyRecord)
         .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == RUN)
+        .execution_options(include_all_runs=True)
         .order_by(StudyRecord.seq.asc())
     )
     return _runs_of(list(rows))
@@ -217,18 +227,27 @@ async def run_of(db: AsyncSession, workspace_id: UUID, run_id: str) -> Run:
 
 
 async def open_run(db: AsyncSession, workspace_id: UUID) -> Run | None:
-    return next((r for r in await runs_of(db, workspace_id) if r.finished is None), None)
+    selected = await selected_run_id(db, workspace_id)
+    return None if selected is None else await run_of(db, workspace_id, selected)
 
 
 async def ended_run(db: AsyncSession, workspace_id: UUID) -> Run | None:
-    """The last Run, when it is over and none is open."""
-    last = (await runs_of(db, workspace_id) or [None])[-1]
-    return last if last is not None and last.finished is not None else None
+    """The Run asked for, when it is over; with none asked for, the last one when none is open."""
+    runs, asked = await runs_of(db, workspace_id), run_key(workspace_id)[1]
+    if asked:
+        return next((r for r in runs if r.id == asked and r.finished is not None), None)
+    return runs[-1] if runs and all(r.finished is not None for r in runs) else None
 
 
 async def run_holding(db: AsyncSession, workspace_id: UUID, seq: int) -> Run | None:
     """The Run of ``workspace_id`` during which its record ``seq`` was written, or None."""
-    return next((r for r in await runs_of(db, workspace_id) if r.holds(seq)), None)
+    row = await db.scalar(
+        select(StudyRecord).where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq == seq)
+        .execution_options(include_all_runs=True)
+    )
+    if row is None or row.run_id is None:
+        return None
+    return next((r for r in await runs_of(db, workspace_id) if r.id == row.run_id), None)
 
 
 # ---- what a Run starts from --------------------------------------------------------------------
@@ -318,6 +337,8 @@ async def describe_version(
         "status": version.status,
         "sha256": version.sha256,
         "output_sha256": version.output_sha256,
+        "layout": version.layout,
+        "package_sha256": version.package_sha256,
         "rows": version.row_count,
         "role": role,
         **extra,
@@ -363,7 +384,7 @@ async def _binding_links(
             StudyRecord.study_id == workspace.project_id,
             StudyRecord.object_kind == LINK,
             StudyRecord.status == "accepted",
-        )
+        ).execution_options(include_all_runs=True)
     ):
         data = row.payload.get("data") or {}
         if data.get("target", {}).get("workspace_id") != str(workspace.id):
@@ -389,24 +410,26 @@ async def start_run(
     plan: dict[str, Any] | None = None,
     question_intake: dict[str, Any] | None = None,
     question_data: dict[str, Any] | None = None,
+    handoff_link_id: str | None = None,
 ) -> Run:
     """Open the next Run of ``workspace``, in ``db``'s transaction (under the Workspace's write
-    lock). Refused while another Run is open: a Workspace's Runs follow one another.
+    lock). Runs can overlap in the same Workspace.
     ``datasets``: the versions the researcher chose for it (the Run then names those, before the
     Workspace is opened on them); ``plan``: what the researcher asked of it (``until``, the
     phase the work stops after, the aim and the outcome)."""
     if trigger not in TRIGGERS:
         raise ValueError(f"no trigger {trigger}")
-    # the Workspace's row, locked before the check: two processes never open two Runs at once
+    project = await db.get(Project, workspace.project_id)
+    if workspace.kind in STAGE_KINDS and project is not None and project.status == "completed":
+        # what was open may still be finished
+        raise APIError(
+            409,
+            "PROJECT_COMPLETED",
+            "This project is completed. A Project Manager can reopen it to start a new run",
+        )
+    # Serialize run numbering across processes with the Workspace row lock.
     await db.scalar(select(Workspace).where(Workspace.id == workspace.id).with_for_update())
     runs = await runs_of(db, workspace.id)
-    if any(r.finished is None for r in runs):
-        raise APIError(409, "RUN_OPEN", "A Run of this Workspace is open: finish it first")
-    if workspace.kind == "question" and question_intake is None and runs:
-        previous = runs[-1].data
-        if "question_intake" in previous:
-            question_intake = previous["question_intake"]
-            question_data = previous.get("question_data")
     title = " ".join(str(title).split())[:120] or "Run"
     inputs, sources = await _inputs(db, workspace)
     if question_intake is not None:
@@ -424,11 +447,16 @@ async def start_run(
                 s["object_id"] == i["object_id"] and s["version"] == i["version"] for i in inputs
             )
         ]
+    if (binds_run := kinds.kind_of(workspace.kind).binds_run) is not None:
+        inputs, handed_by = await binds_run(db, workspace, inputs, runs, handoff_link_id)
+        lineage = {**(lineage or {}), **handed_by}
+        sources = [s for s in sources if any(s["object_id"] == i["object_id"]
+                   and s["version"] == i["version"] for i in inputs)]  # fmt: skip
     if conditions is None:
         conditions, bound = await _binding_links(db, workspace, inputs)
         if bound:
             lineage = {**(lineage or {}), "bound_by_links": bound}
-    number = len(runs) + 1
+    number = max((run.number for run in runs), default=0) + 1
     settings = await configuration.opening(db, app_state, workspace)
     environment = environment_of(app_state, settings["values"])
     if workspace.kind == "question":
@@ -454,33 +482,42 @@ async def start_run(
         ),
     }
     run_id = str(uuid4())
-    await append_record(
-        db,
-        workspace.id,
-        kind=STARTED,
-        payload={
-            "summary": f"Started Run #{number:03d}: {title}."
-            + (f" ({label})" if (label := ablation.label()) else ""),
-            "data": data,
-        },
-        actor_kind="user",
-        actor_user_id=actor_user_id,
-        object_id=run_id,
-        object_kind=RUN,
-        version=1,
-        status="running",
-        refs=[
-            ref(s.get("object_kind"), s["object_id"], s["version"])
-            for s in inputs
-            if s.get("source_workspace_id")
-        ],  # fmt: skip
-        based_on=[{"kind": RUN, "id": s["run_id"], "version": s["run_version"]} for s in sources],
-    )
-    opened = kinds.kind_of(workspace.kind).run_opened
-    if opened is not None:
-        # the Run before; None for the first, or one opened before Runs kept their configuration
-        before = ((runs[-1].data.get("configuration") or {}).get("values") or {}) if runs else None
-        await opened(db, app_state, workspace, before, settings["values"], run_id)
+    token = requested_run.set((workspace.id, run_id))
+    try:
+        await append_record(
+            db,
+            workspace.id,
+            kind=STARTED,
+            payload={
+                "summary": f"Started Run #{number:03d}: {title}."
+                + (f" ({label})" if (label := ablation.label()) else ""),
+                "data": data,
+            },
+            actor_kind="user",
+            actor_user_id=actor_user_id,
+            object_id=run_id,
+            object_kind=RUN,
+            version=1,
+            status="running",
+            refs=[
+                ref(s.get("object_kind"), s["object_id"], s["version"])
+                for s in inputs
+                if s.get("source_workspace_id")
+            ],  # fmt: skip
+            based_on=[
+                {"kind": RUN, "id": s["run_id"], "version": s["run_version"]} for s in sources
+            ],
+        )
+        opened = kinds.kind_of(workspace.kind).run_opened
+        if opened is not None:
+            # the Run before; None for the first, or one opened before Runs kept their configuration
+            before = (
+                ((runs[-1].data.get("configuration") or {}).get("values") or {}) if runs else None
+            )
+            await opened(db, app_state, workspace, before, settings["values"], run_id)
+    finally:
+        requested_run.reset(token)
+    await refresh_status(db, workspace)
     return await run_of(db, workspace.id, run_id)
 
 
@@ -489,30 +526,38 @@ Starter = Literal["person", "code", "request"]
 
 
 async def may_work(db: AsyncSession, workspace_id: UUID, by: Starter) -> Run | None:
-    """The one gate of work: the open Run, or None when ``by`` may open the next. Once a Run is
-    over a person opens the next, and a request does where it was completed; anything else is
-    refused (409 ``RUN_FINISHED``). Asked under the Workspace's lock, in the transaction of the
-    act, so nothing starts beside a person's stop."""
-    last = (await runs_of(db, workspace_id) or [None])[-1]
-    if last is None or last.finished is None:
-        return last
-    if by == "code" or (by == "request" and last.status != "completed"):
-        reason = str(last.item()["reason"] or last.status).rstrip(".")
+    """The one gate of work: the open Run this work belongs to, or None outside one. What code or
+    another Workspace's request starts goes on only in an open Run (409 ``RUN_FINISHED``). Asked
+    under the Workspace's lock, in the transaction of the act, so nothing starts beside a
+    person's stop."""
+    if by != "person" and (over := await ended_run(db, workspace_id)) is not None:
+        reason = str(over.item()["reason"] or over.status).rstrip(".")
         raise APIError(
             409, "RUN_FINISHED", f"The work here was ended ({reason}): a person starts it again"
         )
-    return None
+    return await open_run(db, workspace_id)
+
+
+async def refresh_status(db: AsyncSession, workspace: Workspace) -> None:
+    """A Run opening or ending, or a step of a handoff or a design, moves the project's own
+    status; the members' open pages follow."""
+    project = await db.get(Project, workspace.project_id)
+    if project is not None:
+        await refresh_project_status(db, project)
+        await tell_project_changed(db, project.id)
 
 
 async def ensure_open(
     db: AsyncSession, app_state, workspace: Workspace, *, actor_user_id: UUID | None, title: str,
     by: Starter = "person",
 ) -> Run:  # fmt: skip
-    """The open Run, or a new one a turn of the agent opens (``may_work``): no work goes outside
-    a Run."""
+    """The open Run this work belongs to (``may_work``). In a research stage a person starts each
+    Run; elsewhere a turn of the agent opens one: no work goes outside a Run."""
     found = await may_work(db, workspace.id, by)
     if found is not None:
         return found
+    if workspace.kind in ("data", "question", "design", "execution"):
+        raise APIError(409, "RUN_ID_REQUIRED", "Start and select a Run before starting work")
     return await start_run(
         db, app_state, workspace, actor_user_id=actor_user_id, title=title, trigger="turn"
     )
@@ -542,6 +587,12 @@ def instructions_for(run: Run | None) -> str | None:
         f"## The current Run\n\nThis work is Run #{run.number:03d} of this Workspace, titled "
         f'"{title}" (the title of the Run, not the name of the Workspace).'
     ]
+    if run.revised_goal:
+        lines.append(
+            "The researcher corrected the goal for the pinned dataset. This replaces earlier "
+            "goals and requests to switch datasets. Keep the existing seal and outcome. "
+            f"Current research goal: {run.revised_goal}"
+        )
     selection = run.data.get("question_intake")
     if selection:
         if selection["mode"] == "literature_only":
@@ -589,7 +640,8 @@ def instructions_for(run: Run | None) -> str | None:
             f'theirs is asked on a card. Once the phase "{until}" is done, do not propose the '
             "next one: say what was done and what is left, and end the turn."
         )
-    return "\n\n".join(lines) if selection or apart or link or conditions or until else None
+    given = selection or apart or link or conditions or until or run.revised_goal
+    return "\n\n".join(lines) if given else None
 
 
 # ---- what a Run made and cost ------------------------------------------------------------------
@@ -604,10 +656,12 @@ def turn_key(turn_id: str) -> UUID:
 
 
 async def _records_between(
-    db: AsyncSession, workspace_id: UUID, start: int, end: int | None
+    db: AsyncSession, workspace_id: UUID, run_id: str, start: int, end: int | None
 ) -> list[StudyRecord]:
     query = select(StudyRecord).where(
-        StudyRecord.workspace_id == workspace_id, StudyRecord.seq > start
+        StudyRecord.workspace_id == workspace_id,
+        StudyRecord.run_id == run_id,
+        StudyRecord.seq > start
     )
     if end is not None:
         query = query.where(StudyRecord.seq < end)
@@ -749,6 +803,7 @@ async def ensure_finishable(
     sessions = await db.scalars(
         select(AgentSession).where(
             AgentSession.workspace_id == workspace.id,
+            AgentSession.run_id == run.id,
             AgentSession.status.in_(BUSY),
             AgentSession.role != "tutor",  # a question to the tutor is not work of the Run
             AgentSession.design_id.is_(None),  # an older conversation about one plan: read only
@@ -771,15 +826,20 @@ class PreparedCompletion:
     dataset_id: UUID | None = None
 
 
-async def _close_cards(app_state, db, workspace: Workspace, run: Run, user_id) -> None:
+async def put_down_questions(
+    app_state, db, workspace: Workspace, run: Run, user_id, *, session_id: UUID | None = None
+) -> int:
     """The Run ends over a card nobody answered: its turn ends with it, and the session is free. The
-    record says the Run closed the card; the person declined nothing."""
+    record says the Run closed the card; the person declined nothing. ``session_id``: only that
+    conversation's. How many were closed."""
     from management.workspace.turns import turns_of
 
+    taken = 0
     for s in await db.scalars(
         select(AgentSession).where(
             AgentSession.workspace_id == workspace.id, AgentSession.role != "tutor",
-            AgentSession.run_state.is_not(None),
+            AgentSession.run_id == run.id, AgentSession.run_state.is_not(None),
+            *([AgentSession.id == session_id] if session_id is not None else []),
         ).with_for_update()
     ):  # fmt: skip
         if turns_of(app_state).status_of(s) != "waiting_approval":
@@ -791,6 +851,7 @@ async def _close_cards(app_state, db, workspace: Workspace, run: Run, user_id) -
             for text in json.loads(s.run_state).get("inbox") or []
         )  # fmt: skip
         s.status, s.run_state = "idle", None
+        taken += 1
         await append_record(
             db, workspace.id, kind=TURN_FINISHED, actor_kind="platform", actor_user_id=user_id,
             payload={"v": VERSION, "type": TURN_FINISHED, "turn_id": s.turn_id,
@@ -798,6 +859,8 @@ async def _close_cards(app_state, db, workspace: Workspace, run: Run, user_id) -
                      "reason": "run_ended",
                      "summary": f"Run #{run.number:03d} ended, which closed the open card."},
         )  # fmt: skip
+    await db.flush()
+    return taken
 
 
 async def finish_run(
@@ -820,8 +883,8 @@ async def finish_run(
     run = await run_of(db, workspace.id, run_id)
     await ensure_finishable(app_state, db, workspace, run, status)
     if status != "completed":
-        await _close_cards(app_state, db, workspace, run, actor_user_id)
-    rows = await _records_between(db, workspace.id, run.start_seq, None)
+        await put_down_questions(app_state, db, workspace, run, actor_user_id)
+    rows = await _records_between(db, workspace.id, run.id, run.start_seq, None)
     finished_at = datetime.now(UTC)
     inputs, _ = await _inputs(db, workspace)
     data = {
@@ -829,7 +892,9 @@ async def finish_run(
         **({"handoff": True} if handoff else {}),
         **({"data_revision": data_revision} if data_revision is not None else {}),
         "reason": (reason or "").strip() or None,
-        "datasets": await datasets_of(db, workspace, inputs),
+        "datasets": (run.data.get("datasets") or []) if workspace.kind == "data"
+        and (run.data.get("plan") or {}).get("fresh_data")
+        else await datasets_of(db, workspace, inputs),
         "outputs": await described_outputs(db, rows),
         "metrics": await metrics_of(db, rows, run.started.created_at, finished_at),
         "requested": await requested_of(db, workspace, run, rows),
@@ -848,7 +913,70 @@ async def finish_run(
         version=2,
         status=status,
     )  # fmt: skip
+    await refresh_status(db, workspace)
+    from management.workspace.attention import drop_notice
+
+    await drop_notice(db, run.id)
+    starter = run.started.actor_user_id
+    studied = workspace.kind == "execution" and status == "completed"
+    if starter is not None and starter != actor_user_id:
+        await notify_project_members(
+            db,
+            workspace.project_id,
+            "run_finished",
+            actor_user_id=actor_user_id,
+            only_user_id=starter,
+            # a manager hears of the finished study below
+            roles=(ProjectRole.RESEARCHER,) if studied else None,
+            note=f"{status}: {title}",
+            workspace_id=workspace.id,
+            subject_id=run.id,
+        )
+    if studied:
+        # the last stage is done: whoever decides what the project does next hears of it
+        await notify_project_members(
+            db,
+            workspace.project_id,
+            "study_finished",
+            actor_user_id=actor_user_id,
+            roles=(ProjectRole.MANAGER,),
+            exclude_user_id=actor_user_id,
+            note=title,
+            workspace_id=workspace.id,
+            subject_id=run.id,
+        )
     return run
+
+
+def goal_review(rows: list[StudyRecord]) -> dict[str, Any] | None:
+    """Only a completed assistant turn can leave a goal decision for the researcher."""
+    end = next(
+        (r for r in reversed(rows) if r.kind in ("turn.started", "turn.finished")
+         and r.payload.get("role") == "assistant"), None
+    )
+    if end is None or end.kind != "turn.finished" or end.payload.get("status") != "done":
+        return None
+    last_reply = None
+    for row in reversed(rows):
+        if row.kind in ("run.goal_updated", "phase.entered", "run.finished"):
+            break
+        if row.kind == "data.goal_review":
+            return {"seq": row.seq, "reason": row.payload["reason"],
+                    "suggestion": row.payload["suggestion"]}
+        if row.kind == "turn.started" and row.payload.get("role") == "assistant":
+            break
+        if (row.kind == "message.done" and row.payload.get("role") == "assistant"
+                and row.payload.get("turn_id") == end.payload.get("turn_id") and not last_reply):
+            last_reply = row
+    # Older turns had no structured review. Only offer a choice for an explicit
+    # replacement request alongside a conflicting dataset. Never act on prose.
+    if last_reply:
+        text = str(last_reply.payload.get("text", "")).lower()
+        if ("dataset" in text and "upload or connect" in text
+                and any(x in text for x in ("still contains", "do not match", "remains blocked"))):
+            why = "The selected dataset does not match the research goal."
+            return {"seq": last_reply.seq, "reason": why, "suggestion": None}
+    return None
 
 
 async def detail(
@@ -857,9 +985,11 @@ async def detail(
     """A Run with its records, ``limit`` at a time after the record ``after``; an open Run's
     outputs and metrics are computed as they stand."""
     run = await run_of(db, workspace.id, run_id)
-    rows = await _records_between(db, workspace.id, run.start_seq, run.end_seq)
+    rows = await _records_between(db, workspace.id, run.id, run.start_seq, run.end_seq)
     item = run.item()
     if run.finished is None:
+        if workspace.kind == "data":
+            item["goal_review"] = goal_review(rows)
         item["outputs"] = await described_outputs(db, rows)
         item["metrics"] = await metrics_of(db, rows, run.started.created_at, None)
         item["requested"] = await requested_of(db, workspace, run, rows)
@@ -872,15 +1002,33 @@ async def detail(
     }
 
 
+def whole_title(title: Any, texts: Iterable[str]) -> Any:
+    """A title stored cut ("Adding sleep to…") as the text it was cut from, when that is among
+    ``texts``."""
+    if not isinstance(title, str) or not title.endswith(("…", "...")):
+        return title
+    start = title.rstrip("….").rstrip()
+    return next((t for t in texts if len(start) >= 20 and t.startswith(start)), title)
+
+
 async def project_history(db: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
     """Every Run of every Workspace of the project, the latest first."""
     workspaces = {
         w.id: w
-        for w in await db.scalars(select(Workspace).where(Workspace.project_id == project_id))
+        for w in await db.scalars(
+            select(Workspace)
+            .where(Workspace.project_id == project_id)
+            .order_by(Workspace.created_at, Workspace.id)
+        )
     }
+    # Run numbers count per Workspace, so only the first of each stage may name a Run by number.
+    primary: dict[str, UUID] = {}
+    for w in workspaces.values():
+        primary.setdefault(w.kind, w.id)
     rows = await db.scalars(
         select(StudyRecord)
         .where(StudyRecord.study_id == project_id, StudyRecord.object_kind == RUN)
+        .execution_options(include_all_runs=True)
         .order_by(StudyRecord.seq.asc())
     )
     by_workspace: dict[UUID, list[StudyRecord]] = {}
@@ -893,8 +1041,28 @@ async def project_history(db: AsyncSession, project_id: UUID) -> list[dict[str, 
             items.append(
                 {**run.item(), "workspace": {"id": str(workspace_id),
                                              "kind": None if w is None else w.kind,
-                                             "name": None if w is None else w.name}}
+                                             "name": None if w is None else w.name,
+                                             "primary": w is not None
+                                             and primary[w.kind] == workspace_id}}
             )  # fmt: skip
+    if any(str(i.get("title") or "").endswith(("…", "...")) for i in items):
+        # runs of a design were once named by the first words of its hypothesis
+        question = StudyRecord.payload["data"]["question"]["text"].as_string()
+        texts = [
+            t
+            for t in await db.scalars(
+                select(question)
+                .where(
+                    StudyRecord.study_id == project_id,
+                    StudyRecord.object_kind == "design.protocol",
+                    question.is_not(None),
+                )
+                .distinct()
+                .execution_options(include_all_runs=True)
+            )
+            if t
+        ]
+        items = [{**i, "title": whole_title(i.get("title"), texts)} for i in items]
     return sorted(items, key=lambda i: i["started_at"], reverse=True)
 
 
@@ -942,12 +1110,14 @@ async def modules(db: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
     lines: dict[str, list[dict[str, Any]]] = {kind: [] for kind in MAKING}
     for w in workspaces:
         own = by_workspace.get(str(w.id), [])
-        open_run = next((r for r in own if r["status"] == "running"), None)
+        active = [r for r in own if r["status"] == "running"]
+        open_run = active[0] if len(active) == 1 else None
         lines.setdefault(w.kind, []).append(
             {
                 "workspace": {"id": str(w.id), "kind": w.kind, "name": w.name},
                 "runs": len(own),
                 "open_run": None if open_run is None else summary(open_run),
+                "open_runs": [summary(run) for run in active],
                 "latest": [summary(r) for r in own[:5]],
             }
         )

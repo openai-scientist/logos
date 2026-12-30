@@ -31,14 +31,14 @@ APPLIES = {
     "design": "in designs made from now on; a design already made keeps its own",
     "now": "from the next step that reads it",
 }
+SettingValue = str | int | float | bool | list[str] | None
 
 
 class ProposedValue(BaseModel):
     label: str = Field(description="What the researcher reads on the option.")
-    # a JSON type each model's tool schema accepts: a setting holds a count, a word or a list
-    value: str | int | float | bool | list[str] | None = Field(
-        description="The value, as the setting holds it; null gives the setting back to the "
-        "project's choice."
+    value: SettingValue = Field(
+        description="The value, as the setting holds it; null gives the setting "
+        "back to the project's choice."
     )
     consequence: str = Field(description="What this value changes in the work, and its cost.")
     recommended: bool

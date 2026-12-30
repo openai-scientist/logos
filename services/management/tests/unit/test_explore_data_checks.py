@@ -1,7 +1,14 @@
 import pandas as pd
 import pytest
 
-from management.explore.data_checks import DataResult, DataTable, preflight, verify
+from management.explore.data_checks import (
+    DataResult,
+    DataTable,
+    GuardResult,
+    compare_with_previous,
+    preflight,
+    verify,
+)
 
 
 def table(name, **columns):
@@ -141,3 +148,198 @@ def test_comparison_requires_every_source_and_checks_labeled_pair(question, reve
         pd.DataFrame({"source": ["sales_a", "sales_a"], "mean": [25, 25]}), ["a", "b"]
     )
     assert codes(verify(question, sources, duplicate, checked.constraints))["output"] == "blocked"
+
+
+@pytest.mark.parametrize("question", ["Mean value_usd for sales_a."])
+def test_targeted_single_source_ignores_distractor(question):
+    a = table("a", value_usd=[10, 40])
+    a.metadata["dataset_name"] = "sales_a"
+    planet = table("planet", radius=[1, 2])
+    for data in ([a, planet], [planet, a]):
+        check = preflight(question, data, None)
+        assert check.status == "pass"
+        assert check.constraints["source_id"] == "a"
+        assert (
+            codes(
+                verify(
+                    question,
+                    data,
+                    DataResult(pd.DataFrame({"mean": [25]}), ["a"]),
+                    check.constraints,
+                )
+            )["output"]
+            == "pass"
+        )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Count rows in the raw inner join on id.",
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicit_raw_inner_join_count_allows_multiplicity(question, reverse):
+    a = table("a", id=[1, 1, 2])
+    b = table("b", id=[1, 1, 3])
+    data = [b, a] if reverse else [a, b]
+    check = preflight(question, data, None)
+    assert check.status == "pass"
+    assert (
+        codes(
+            verify(
+                question,
+                data,
+                DataResult(pd.DataFrame({"count": [4]}), ["a", "b"]),
+                check.constraints,
+            )
+        )["output"]
+        == "pass"
+    )
+    assert (
+        codes(
+            verify(
+                question,
+                data,
+                DataResult(pd.DataFrame({"count": [3]}), ["a", "b"]),
+                check.constraints,
+            )
+        )["output"]
+        == "blocked"
+    )
+    assert preflight("Sum amount after join on id.", data, None).status == "blocked"
+    assert preflight("Count rows in the join on id.", data, None).status == "blocked"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Compare mean value_usd by file",
+        "Compare average value_usd per dataset",
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicit_comparison_phrases_require_complete_correct_source_values(question, reverse):
+    first = table("a", value_usd=[10, 40])
+    second = table("b", value_usd=[30, 50])
+    missing = table("c", radius=[3])
+    data = [second, first] if reverse else [first, second]
+    checked = preflight(question, data, None)
+    assert checked.constraints["source_mode"] == "compare"
+    assert preflight(question, [first, missing], None).status == "blocked"
+    assert preflight(question, [missing, first], None).status == "blocked"
+    partial = DataResult(pd.DataFrame({"mean": [25]}), ["a", "b"])
+    assert codes(verify(question, data, partial, checked.constraints))["output"] == "blocked"
+    correct = DataResult(pd.DataFrame({"source": ["b", "a"], "mean": [40, 25]}), ["a", "b"])
+    assert codes(verify(question, data, correct, checked.constraints))["output"] == "pass"
+    wrong = DataResult(pd.DataFrame({"source": ["b", "a"], "mean": [25, 40]}), ["a", "b"])
+    assert codes(verify(question, data, wrong, checked.constraints))["output"] == "blocked"
+
+
+def test_single_source_group_by_file_remains_column_grouping():
+    data = [table("a", file=["a", "a", "b"], value_usd=[10, 20, 40])]
+    question = "Compare mean value_usd by file"
+    checked = preflight(question, data, None)
+    assert checked.constraints["group_by"] == ["file"]
+    assert checked.constraints.get("source_mode") != "compare"
+    result = DataResult(pd.DataFrame({"file": ["a", "b"], "mean": [15, 40]}), ["a"])
+    assert codes(verify(question, data, result, checked.constraints))["output"] == "pass"
+
+
+def test_unrelated_and_filtered_comparison_is_not_silently_interpreted():
+    data = [table("a", value_usd=[10]), table("b", value_usd=[20])]
+    for question in ("Compare mean value_usd by file where region is west", "Describe file sizes"):
+        checked = preflight(question, data, None)
+        assert "comparison_column" not in checked.constraints
+        assert checked.status == "unverified"
+
+
+def _orders_and_customers():
+    orders = pd.DataFrame({"order_id": ["o1", "o2"], "customer_id": ["c1", "c2"]})
+    customers = pd.DataFrame({"customer_id": ["c1", "c2"], "customer_state": ["SP", "RJ"]})
+    return [
+        DataTable("a", orders, {"name": "olist_orders_dataset"}),
+        DataTable("b", customers, {"name": "olist_customers_dataset"}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Join orders to customers using customer_id. Which customer states have the highest late "
+        "rates? Treat delivery on the estimated calendar date as on time.",
+        "Join the two tables, then show the late rate per customer state.",
+    ],
+)
+def test_a_stated_join_runs_as_unverified(question):
+    checked = preflight(question, _orders_and_customers(), None)
+    assert checked.status == "unverified"
+    assert checked.constraints["join"]["left_key"] == "customer_id"
+
+
+def test_a_third_table_does_not_hide_the_join():
+    items = DataTable(
+        "c", pd.DataFrame({"order_id": ["o1"], "price": [1.0]}), {"name": "olist_items"}
+    )
+    checked = preflight(
+        "Join orders to customers using customer_id and count states.",
+        [*_orders_and_customers(), items],
+        None,
+    )
+    assert (checked.constraints["join"]["left"], checked.constraints["join"]["right"]) == ("a", "b")
+
+
+def test_an_unsettled_join_asks_which_key():
+    tables = _orders_and_customers()
+    for table in tables:
+        table.frame["region"] = "x"
+    checked = preflight("Join the tables and show late rates.", tables, None)
+    assert checked.status == "blocked"
+    assert "customer_id" in checked.clarification and "region" in checked.clarification
+
+
+def test_a_join_already_made_in_the_one_table_is_not_asked_about():
+    joined = pd.DataFrame({"order_id": ["o1"], "customer_id": ["c1"], "customer_state": ["SP"]})
+    checked = preflight(
+        "Join orders to customers using customer_id and show late rates by state.",
+        [DataTable("a", joined, {"name": "olist"})],
+        None,
+    )
+    assert checked.status == "unverified"
+    assert checked.clarification is None
+
+
+def test_what_the_researcher_is_asked_is_in_english():
+    tables = _orders_and_customers()
+    for table in tables:
+        table.frame["region"] = "x"
+    for question in ("Join the tables and show late rates.", "Average profit"):
+        asked = preflight(question, tables, None).clarification
+        assert asked and asked.isascii()
+
+
+def _followed_up(rows, previous=None):
+    checked = GuardResult("pass")
+    compare_with_previous(
+        checked,
+        previous or [{"customer_state": "AL", "late_percentage": 21.41, "eligible_orders": 397}],
+        DataResult(pd.DataFrame(rows)),
+    )
+    return checked
+
+
+def test_a_follow_up_that_changes_a_number_says_so():
+    checked = _followed_up(
+        [{"customer_state": "AL", "late_percentage": 23.93, "eligible_orders": 397}]
+    )
+    assert checked.status == "unverified"
+    assert "late_percentage for AL is 23.93 here and 21.41 before" in checked.reasons[0]
+    assert "eligible_orders" not in checked.reasons[0]
+
+
+def test_a_follow_up_with_the_same_numbers_or_other_columns_is_quiet():
+    assert _followed_up([{"customer_state": "AL", "late_percentage": 21.41}]).status == "pass"
+    assert _followed_up([{"customer_state": "AL", "median_delay": 3.0}]).status == "pass"
+    assert _followed_up([{"late_percentage": 5.0}]).status == "pass"
+    repeated = [{"customer_state": "AL", "late_percentage": n} for n in (1.0, 2.0)]
+    assert _followed_up(repeated).status == "pass"

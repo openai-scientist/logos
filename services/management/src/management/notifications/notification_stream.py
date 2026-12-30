@@ -13,6 +13,8 @@ from management.infra.listen_hub import ListenHub
 
 CHANNEL = "platform_notifications"
 RECIPIENTS_KEY = "notification_stream_recipients"
+#: who is told, alone or with the project that changed
+Recipient = UUID | tuple[UUID, UUID]
 
 
 def notifications_changed(db: AsyncSession, user_id: UUID) -> None:
@@ -20,7 +22,13 @@ def notifications_changed(db: AsyncSession, user_id: UUID) -> None:
     stream_changed(db.sync_session, RECIPIENTS_KEY, user_id)
 
 
-def stream_changed(session: Session, recipients_key: str, recipient_id: UUID) -> None:
+def project_changed(db: AsyncSession, user_id: UUID, project_id: UUID) -> None:
+    """Tell this user's open pages, if the current transaction commits, that the work of a project
+    moved on. It leaves no notice: the pages only read the project again."""
+    stream_changed(db.sync_session, RECIPIENTS_KEY, (user_id, project_id))
+
+
+def stream_changed(session: Session, recipients_key: str, recipient_id: Recipient) -> None:
     """Record an invalidation in its owning transaction, including savepoints."""
     transaction = session.get_nested_transaction() or session.get_transaction() or session.begin()
     session.info.setdefault(recipients_key, {}).setdefault(transaction, set()).add(recipient_id)
@@ -29,7 +37,8 @@ def stream_changed(session: Session, recipients_key: str, recipient_id: UUID) ->
 class NotificationHub(ListenHub):
     """One PostgreSQL listener per API process, with bounded queues per connection.
 
-    Signals carry only a recipient ID. Streams read fresh, authorized snapshots;
+    Signals carry only a recipient ID, and the project when its work changed. Streams read
+    fresh, authorized snapshots, and the projects add up until a stream takes them;
     coalescing signals therefore loses no state. SQLite uses the same contract
     with local delivery after commit, for tests and local non-PostgreSQL use.
     """
@@ -39,6 +48,7 @@ class NotificationHub(ListenHub):
     ) -> None:
         super().__init__(engine, channel)
         self._recipients_key = recipients_key
+        self._projects: dict[asyncio.Queue[bool], set[UUID]] = {}
 
     def bind(self, db: AsyncSession) -> None:
         """Cover implicit request commits and explicit commits."""
@@ -52,10 +62,11 @@ class NotificationHub(ListenHub):
             return
         # PostgreSQL delivers these only after commit; rollback cancels them.
         transaction = session.get_transaction()
-        for user_id in session.info.get(self._recipients_key, {}).get(transaction, ()):
+        for recipient in session.info.get(self._recipients_key, {}).get(transaction, ()):
+            parts = recipient if isinstance(recipient, tuple) else (recipient,)
             session.execute(
                 text("SELECT pg_notify(:channel, :recipient)"),
-                {"channel": self._channel, "recipient": str(user_id)},
+                {"channel": self._channel, "recipient": ":".join(map(str, parts))},
             )
 
     def _after_commit(self, session: Session) -> None:
@@ -68,8 +79,8 @@ class NotificationHub(ListenHub):
             pending.setdefault(transaction.parent, set()).update(recipients)
             return
         if not self._postgres:
-            for user_id in recipients:
-                self._signal(user_id)
+            for recipient in recipients:
+                self._deliver(recipient)
 
     def _after_transaction_end(self, session: Session, transaction: SessionTransaction) -> None:
         pending = session.info.get(self._recipients_key, {})
@@ -79,10 +90,21 @@ class NotificationHub(ListenHub):
 
     def _notification(self, _connection, _pid: int, _channel: str, payload: str) -> None:
         try:
-            user_id = UUID(payload)
+            user_id, *project = map(UUID, payload.split(":"))
         except ValueError:
             return
-        self._signal(user_id)
+        self._deliver((user_id, project[0]) if project else user_id)
+
+    def _deliver(self, recipient: Recipient) -> None:
+        if isinstance(recipient, tuple):
+            recipient, project_id = recipient
+            for queue in self._subscribers.get(recipient, ()):
+                self._projects.setdefault(queue, set()).add(project_id)
+        self._signal(recipient)
+
+    def take_projects(self, queue: asyncio.Queue[bool]) -> set[UUID]:
+        """The projects whose work changed since this stream last asked."""
+        return self._projects.pop(queue, set())
 
     @asynccontextmanager
     async def subscribe(self, user_id: UUID) -> AsyncIterator[asyncio.Queue[bool]]:
@@ -93,3 +115,4 @@ class NotificationHub(ListenHub):
             yield queue
         finally:
             self.release(user_id, queue)
+            self._projects.pop(queue, None)

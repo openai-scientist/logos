@@ -5,6 +5,7 @@ from logos_dataset.phases import PLAN as DATA_PLAN
 from management.workspace.data import critic, names
 from management.workspace.data.agent import agent_toolkit, hanging_of
 from management.workspace.data.agent import phase_access as data_phases
+from management.workspace.data.few_codes import holding
 from management.workspace.data.files import listed as data_files
 from management.workspace.data.jobs import held
 from management.workspace.data.jobs import min_cell_of as data_min_cell
@@ -55,6 +56,7 @@ KIND = WorkspaceKind(
     agent_tools=agent_toolkit,
     sandbox=SandboxOf(data_sandbox, INSTRUCTIONS, OPEN_INSTRUCTIONS),
     hanging=hanging_of,
+    holding=holding,
     turn_ended=turn_ended,
     datasets=datasets_read,
     jobs=held,

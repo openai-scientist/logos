@@ -114,7 +114,10 @@ class ServiceMetricsData(BaseModel):
     latency_statistic: Literal["p95"]
     points: list[MetricsPoint]
     available: bool = Field(
-        description="False when capture coverage or the bounded sample limit is incomplete."
+        description=(
+            "False when no bucket was fully captured or the sample limit is exceeded. Buckets a "
+            "capture gap touches, such as a restart, are null while the others keep their values."
+        )
     )
     reason_code: str | None = Field(
         default=None,

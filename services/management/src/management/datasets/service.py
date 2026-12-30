@@ -78,7 +78,7 @@ ACCEPTED_EXTENSIONS = [*DATA_TYPES, ".zip"]
 async def require_dataset_reader(
     db: AsyncSession, principal: Principal, project_id: UUID
 ) -> ProjectAccess:
-    """Any member, except a Reviewer while `access.reviewers_see_data` is off (403)."""
+    """Any member, except a Reviewer of before the role was retired (403)."""
     rights = await project_access(db, principal, project_id)
     if not rights.can_read_raw_data:
         raise APIError(
@@ -87,6 +87,23 @@ async def require_dataset_reader(
             "Reviewers can't see this project's data. Ask a Project Manager for access.",
         )
     return rights
+
+
+def _data_bytes(version: DatasetVersion) -> int:
+    """A file's size, or a package's resource files summed."""
+    if version.layout != "package":
+        return version.size_bytes
+    resources = (version.descriptor or {}).get("resources", [])
+    sizes = [entry.get("bytes") for entry in resources if isinstance(entry, dict)]
+    return sum(size for size in sizes if isinstance(size, int)) or version.size_bytes
+
+
+def _table_columns(version: DatasetVersion) -> int:
+    """The columns of the table studies read: a package's combined table when it combines."""
+    combined = (version.combine_summary or {}).get("columns")
+    if version.layout == "package" and isinstance(combined, list) and combined:
+        return len(combined)
+    return len(version.column_names or [])
 
 
 def _source_shown(details: dict[str, Any]) -> dict[str, Any]:
@@ -112,6 +129,8 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         sha256=version.sha256,
         row_count=version.row_count,
         column_names=version.column_names,
+        data_bytes=_data_bytes(version),
+        table_columns=_table_columns(version),
         source_type=version.source_type,
         source=version.source_details and _source_shown(version.source_details),
         sheet=version.sheet or "",

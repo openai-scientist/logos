@@ -126,6 +126,16 @@ layers = [
 ignore_imports = [
     "management.** -> management.*.models",
     "management.** -> management.research.release.models",
+    # What a project shows of its Workspaces, read for its overview and its activity
+    "management.projects.activity -> management.workspace.pending",
+    "management.projects.project_status -> management.workspace.pending",
+    "management.projects.progress -> management.workspace.run_counts",
+    "management.projects.router.projects -> management.workspace.provision",
+    # A package's tables are combined by the code a data Run reads them with (inside functions)
+    "management.datasets.profiling -> management.workspace.data.store",
+    "management.datasets.profiling -> management.workspace.data.tables",
+    "management.datasets.router -> management.workspace.data.tables",
+    "management.datasets.pseudonyms -> management.workspace.data.formulator",
 ]
 
 # No module imports a router of another feature, or of its own. `management.main` mounts the

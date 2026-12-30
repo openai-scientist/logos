@@ -26,12 +26,14 @@ from pydantic import BaseModel, Field
 from management.workspace import objects
 from management.workspace.ask import answered
 from management.workspace.data import service
+from management.workspace.data.applied import cleaning_policy, record_applied
 from management.workspace.data.cite import Citations, Evidence, card, open_result
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.sandbox import STARTS_AGAIN
+from management.workspace.data.store import data_id
 from management.workspace.exposure import OPEN
 from management.workspace.models import Workspace
-from management.workspace.record import Actor, core_id, object_id, study_reads
+from management.workspace.record import Actor, core_id, study_reads
 
 #: the most findings one read lists; it says how to read on
 FINDINGS_SHOWN = 80
@@ -422,10 +424,17 @@ def data_toolkit(context) -> list[ToolSpec]:
         """Who proposes: ``agent:critic`` for a call of the critic, else the session's role."""
         return f"agent:{caller_of() or context.role}"
 
+    floor = 0
+
     async def run(work) -> Any:
+        def scoped(record):
+            nonlocal floor
+            floor = record.floor
+            return work(record)
+
         try:
             return await jobs_of(context.app_state).run(
-                context.app_state, context.workspace_id, work, actor
+                context.app_state, context.workspace_id, scoped, actor
             )
         except NotSealed as error:
             raise Refused(f"{error}: {NEEDS_SEAL}") from error
@@ -435,7 +444,8 @@ def data_toolkit(context) -> list[ToolSpec]:
     cites = Citations(context, run)
 
     def ref(kind: str, any_id: str) -> dict[str, Any]:
-        return objects.ref(f"data.{kind}", object_id(core_id(any_id), context.workspace_id), 1)
+        held = data_id(core_id(any_id), context.workspace_id, floor)
+        return objects.ref(f"data.{kind}", held, 1)
 
     # ---- the findings --------------------------------------------------------------------------
 
@@ -574,7 +584,10 @@ def data_toolkit(context) -> list[ToolSpec]:
         reason = item.whatever_outcome.strip()
         if made.get("label") == AFTER_SEEING and not reason:
             return {**out, "state": "waits", "next": WHY_WHATEVER}
-        if caller_of() == "critic" or await run(lambda r: service.researcher_approves(r, step_id)):
+        policy = await cleaning_policy(context.app_state, context.workspace_id)
+        if caller_of() == "critic" or await run(
+            lambda r: service.researcher_approves(r, step_id, policy)
+        ):
             return {**out, "state": "waits"}
         done = await apply_step(step_id, reason, by_agent=True)
         return {**out, "state": "applied" if done["step"]["state"] == "approved" else "in_fold"}
@@ -588,6 +601,11 @@ def data_toolkit(context) -> list[ToolSpec]:
         if done["step"]["state"] == "rejected":
             why = done["step"]["locality"].get("message") or done["step"]["review_reason"]
             raise Refused(f"{step_id} could not be applied, the table is unchanged: {why}")
+        await record_applied(
+            context.app_state, context.workspace_id, done.get("applied"),
+            actor_kind="agent" if by_agent else "user", actor_user_id=context.user_id,
+            actor_label=f"{context.role}:{context.model}" if by_agent else None,
+        )  # fmt: skip
         return done
 
     @tool(
@@ -973,7 +991,7 @@ def data_toolkit(context) -> list[ToolSpec]:
             words.extend([text, *where, *where.values()])
             return text
 
-        run_id = object_id(made["run"], context.workspace_id)
+        run_id = data_id(made["run"], context.workspace_id, floor)
         words.append(run_id)
         out: dict[str, Any] = {"rows": {"n": rows}, "run": {"n": rows, "label": run_id}}
         if method == "clusters":
@@ -1056,7 +1074,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         if method != "code":
             return mined(await run(lambda r: service.mine(r, method, list(columns or []))))
         made = await run(lambda r: service.check_pattern(r, code, null, larger))
-        run_id = object_id(made["run"], context.workspace_id)
+        run_id = data_id(made["run"], context.workspace_id, floor)
         numbers = {
             name: {
                 "n": made["rows"], "estimate": v["observed"], "mean": v["null_mean"],

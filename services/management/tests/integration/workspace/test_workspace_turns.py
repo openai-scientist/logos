@@ -21,6 +21,7 @@ from management.workspace.record import (
     record_content,
 )
 from management.workspace.review import background_of
+from management.workspace.run_scope import requested_run, selected_run_id
 from management.workspace.turns import turns_of
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -313,10 +314,14 @@ async def test_a_stop_ends_the_review_that_runs_beside_the_assistant(harness: Ha
             with reads.at_work(UUID(ws["id"])):
                 await asyncio.Event().wait()
 
+        async with harness.factory() as db:
+            run_id = await selected_run_id(db, UUID(ws["id"]))
+        scope = requested_run.set((UUID(ws["id"]), run_id))  # a review is of one Run
         reads.start(UUID(ws["id"]), review)
         await asyncio.sleep(0)
         url = f"{s.base}/{ws['id']}/sessions/{sess['id']}/cancel"
         stopped = await client.post(url, headers=s.headers)
         assert stopped.status_code == 200, stopped.text
         assert not reads.running(UUID(ws["id"]))
+        requested_run.reset(scope)
         assert (await client.post(url, headers=s.headers)).status_code == 409

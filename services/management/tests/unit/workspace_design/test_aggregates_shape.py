@@ -147,3 +147,28 @@ def test_the_reviewer_reads_the_spread_of_the_outcome_and_no_number_of_a_group()
     for number in [*by_arm.mean(), *by_arm.std(), *by_arm.median(), 77777.0]:
         assert f"{number:.4g}" not in held and str(round(float(number), 6)) not in held
     assert "days" not in json.dumps(shown["groups"].get("balance"))
+
+
+def test_missing_values_of_a_prediction_are_counted_on_every_row():
+    """Models are fitted on the rows outside the kept ones, so what is missing there counts."""
+    from types import SimpleNamespace as N
+
+    whole = pd.DataFrame({"hours": [None, None, 3.0, 4.0], "score": [1.0, 2.0, 3.0, 4.0]})
+    protocol = N(
+        decisions=N(groups=None, declared_subgroups=[], exposed=[], rival_checks=[]),
+        question_type="predict",
+        features=["hours"],
+        adjust_for=[],
+        models=None,
+        strategy=N(part="sealed_part"),
+        question=N(hypothesis=None),
+    )
+    explore, answered = whole.iloc[:2], whole.iloc[2:]
+
+    def share():
+        facts = aggregates._plan_facts(protocol, whole, answered, explore, "score", "sealed_part")
+        return facts["missing"]["hours"]
+
+    assert share() == 0.5
+    protocol.question_type = "estimate"
+    assert share() == 0.0

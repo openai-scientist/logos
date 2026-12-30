@@ -9,6 +9,7 @@ from tests.helpers.identity import login
 from tests.helpers.projects import add_member
 from tests.integration.workspace.helpers import (
     agent_session,
+    open_run,
     records,
     settle,
     study,
@@ -101,6 +102,7 @@ async def test_the_tutor_is_asked_only_from_the_ask_and_only_where_a_kind_offers
     async with harness.client() as client, harness.client() as other:
         s = await study(harness, client, steps=[[assistant_message("hi")]])
         ws = await workspace(client, s)
+        await open_run(client, s, ws["id"])
         made = await ask(client, s, ws["id"])
         assert made.status_code == 202, made.text
         await settle(harness)

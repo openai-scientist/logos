@@ -318,6 +318,8 @@ class Writer:
             try:
                 async with study_writes(self.app_state, self.workspace_id) as db:
                     return await self._append(db, service.FAILED, said)
+            except APIError:  # the Run is over and takes no more (``service.state_of`` says so)
+                return
             except Exception:  # noqa: BLE001 - a restart ends the job where no try does
                 if wait is None:
                     raise

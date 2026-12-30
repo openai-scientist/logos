@@ -88,10 +88,12 @@ def _key(body: EmbeddingProbe) -> str | None:
 
 @router.get("/embedding")
 async def get_embedding(
+    request: Request,
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
     chosen, version = await papers.embedding_preference(db)
+    box = request.app.state.secret_box
     saved = {
         row.name: row
         for row in await db.scalars(
@@ -116,7 +118,9 @@ async def get_embedding(
                     "needs_base_url": p.needs_base_url,
                     "key_link": p.key_link,
                     "shared_key": p.shared_key,
-                    "key_configured": p.secret in saved,
+                    "key_configured": papers.open_key(box, saved.get(p.secret)) is not None,
+                    "key_unreadable": p.secret in saved
+                    and papers.open_key(box, saved[p.secret]) is None,
                     "key_updated_at": saved[p.secret].updated_at if p.secret in saved else None,
                 }
                 for p in papers.PROVIDERS.values()
@@ -498,6 +502,7 @@ async def test_model(
 
 @router.get("/integrations")
 async def get_integrations(
+    request: Request,
     principal: Principal = Depends(require_platform_admin), db=Depends(get_db, scope="function")
 ):
     rows = await db.scalars(
@@ -506,7 +511,16 @@ async def get_integrations(
         .order_by(IntegrationSecret.name)
     )
     return ok(
-        [{"name": row.name, "configured": True, "updated_at": row.updated_at} for row in rows]
+        [
+            {
+                "name": row.name,
+                "configured": True,
+                # Saved under another CONNECTION_SECRET_KEY: an admin has to save it again.
+                "unreadable": papers.open_key(request.app.state.secret_box, row) is None,
+                "updated_at": row.updated_at,
+            }
+            for row in rows
+        ]
     )
 
 

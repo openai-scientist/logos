@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from html import escape
 
-PRODUCT = "AI Research Platform"
+PRODUCT = "BeyondAI Scientist"
 
 # Vietnam has no daylight saving time, so a fixed offset is exact.
 VIETNAM_TIME = timezone(timedelta(hours=7))
@@ -82,7 +82,7 @@ def _render(message: _Message) -> tuple[str, str]:
 
 
 def _sign_in_step(app_url: str | None, how: str = "") -> str:
-    return f"Open {app_url or f'the {PRODUCT}'} and sign in{how}."
+    return f"Open {app_url or f'{PRODUCT}'} and sign in{how}."
 
 
 def account_invite(email: str, display_name: str, app_url: str | None) -> tuple[str, str, str]:
@@ -92,7 +92,7 @@ def account_invite(email: str, display_name: str, app_url: str | None) -> tuple[
     text, html = _render(
         _Message(
             greeting_name=display_name,
-            intro=f"An administrator created an account for you on the {PRODUCT}.",
+            intro=f"An administrator created an account for you on {PRODUCT}.",
             details=details,
             steps=[
                 _sign_in_step(app_url, " with this email"),
@@ -122,10 +122,12 @@ def project_invite(
     expires_at: datetime,
     expires_hours: int,
     app_url: str | None,
+    first_sign_in: bool = False,
 ) -> tuple[str, str, str]:
     """An email names no project and no person: it says what to do and links to the app.
 
     The project and the inviter are shown after sign-in, where access is checked.
+    ``first_sign_in``: this address never signed in, so the email also says how.
     """
     role_name = ROLE_NAMES.get(role, role)
     details = [
@@ -137,10 +139,18 @@ def project_invite(
     text, html = _render(
         _Message(
             greeting_name=recipient_name,
-            intro=f"You were invited to a project on the {PRODUCT}.",
+            intro=f"You were invited to a project on {PRODUCT}.",
             details=details,
             steps=[
-                _sign_in_step(app_url),
+                *(
+                    [
+                        _sign_in_step(app_url, " with this email address"),
+                        "Enter the 6-digit code we email you, or open the sign-in link in that "
+                        "email. You need no password.",
+                    ]
+                    if first_sign_in
+                    else [_sign_in_step(app_url)]
+                ),
                 "Open your invitations and choose Accept or Decline.",
             ],
             notes=[
@@ -149,12 +159,13 @@ def project_invite(
                 "send it again."
             ],
             reason=(
-                "You received this email because a project manager invited your account. "
-                "If you do not want to join, decline the invitation or ignore this email."
+                "You received this email because a project manager invited "
+                + ("this address. " if first_sign_in else "your account. ")
+                + "If you do not want to join, decline the invitation or ignore this email."
             ),
         )
     )
-    return f"Invitation to a project on the {PRODUCT}", text, html
+    return f"Invitation to a project on {PRODUCT}", text, html
 
 
 # Project notice emails: (subject, what happened, what to do next) per notice kind.
@@ -162,9 +173,9 @@ def project_invite(
 # work and a link. The app shows the rest after sign-in, where access is checked again.
 _NOTICES = {
     "run_awaiting_review": (
-        "Review needed",
-        "A research run in one of your projects is waiting for a review decision.",
-        "Open the run and approve it or send it back.",
+        "Your run waits for you",
+        "A research run you started stopped and waits for you: it asks a question or broke off.",
+        "Open the run to answer it or to go on.",
     ),
     "run_finished": (
         "Run ended",
@@ -173,8 +184,8 @@ _NOTICES = {
     ),
     "run_commented": (
         "New comment",
-        "A project member commented on one of your research runs.",
-        "Open the run to read the comment and reply.",
+        "A project member commented on a research report.",
+        "Open the report to read the comment and reply.",
     ),
     "added_to_project": (
         "Added to project",
@@ -206,6 +217,26 @@ _NOTICES = {
         "One of your projects has reached its model budget for this month.",
         "Open Settings, Spending to raise the limit if runs must continue.",
     ),
+    "tokens_requested": (
+        "More tokens requested",
+        "A project member asks for a higher monthly token limit in one of your projects.",
+        "Open Needs you in the project to raise the limit or turn the request down.",
+    ),
+    "tokens_decided": (
+        "Token request answered",
+        "A project manager answered your request for a higher monthly token limit.",
+        "Open the project to read the answer.",
+    ),
+    "study_finished": (
+        "Study finished",
+        "A study in one of your projects was run to its conclusion.",
+        "Open the project's research report to read the result.",
+    ),
+    "design_assigned": (
+        "Question to design",
+        "A project manager gave you a question to design an experiment for.",
+        "Open Needs you in the project to see the question and its designs.",
+    ),
     "link_requested": (
         "Link to review",
         "A project member asks to pass a result of one workspace on to another.",
@@ -220,6 +251,16 @@ _NOTICES = {
         "Link answered",
         "A member accepted or declined a link you asked for or decided on.",
         "Open the project's link requests to see what runs now.",
+    ),
+    "design_submitted": (
+        "Design to review",
+        "A project member submitted an experiment design for approval.",
+        "Open Needs you in the project to approve the design or return it.",
+    ),
+    "design_decided": (
+        "Design decided",
+        "A project manager approved or returned the design you submitted.",
+        "Open the project's designs to read the decision.",
     ),
     "integration_failed": (
         "Integration failed",

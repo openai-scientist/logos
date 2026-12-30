@@ -73,6 +73,10 @@ source_modules =
     management.workspace.question
 forbidden_modules =
     management.workspace.data
+; the upload profile combines a package's tables with the code a data Run reads them with
+ignore_imports =
+    management.datasets.profiling -> management.workspace.data.store
+    management.datasets.profiling -> management.workspace.data.tables
 ; The experiment design core is pure: the same inputs give the same Protocol. It reads the data
 ; stage's handoff as plain facts the platform hands it, never the data package itself.
 [importlinter:contract:design-is-a-leaf]

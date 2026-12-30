@@ -162,7 +162,7 @@ def hub_of(app_state) -> WorkspaceHub:
 
 def work_of(workspace_id: UUID) -> str:
     """The name of every task that works in the Workspace beside its turns, by which they are
-    found and stopped (``continuity.halt``)."""
+    found."""
     return f"work in {workspace_id}"
 
 
@@ -172,7 +172,14 @@ async def study_writes(app_state, workspace_id: UUID | None = None) -> AsyncIter
     hub = hub_of(app_state)
     async with hub.lock_of(workspace_id), app_state.session_factory() as db:
         db.info["touched_workspaces"] = set()
+        # a notice written here (a handoff, a design) reaches its recipient's open pages at once
+        notices = getattr(app_state, "notification_hub", None)
+        if notices is not None:
+            notices.bind(db)
         try:
+            from management.workspace.run_scope import guard_write
+
+            await guard_write(db, workspace_id)
             yield db
             await db.commit()
         except BaseException:
@@ -310,11 +317,18 @@ async def append_record(
     )
     if workspace is None:
         raise LookupError("workspace not found")
+    from management.workspace.run_scope import guard_write, requested_run
+
+    if kind != "run.started":
+        await guard_write(db, workspace_id)
+    requested = requested_run.get()
     workspace.last_seq += 1
     row = StudyRecord(
         id=uuid4(),
         study_id=workspace.project_id,
         workspace_id=workspace.id,
+        run_id=(requested[1] or None)
+        if requested is not None and requested[0] == workspace_id else None,
         seq=workspace.last_seq,
         kind=kind,
         object_id=object_id,
@@ -387,13 +401,11 @@ def record_item(row: StudyRecord) -> dict[str, Any]:
 
 
 async def records_after(
-    db: AsyncSession, workspace_id: UUID, after: int, limit: int
+    db: AsyncSession, workspace_id: UUID, after: int, limit: int, *, run_id: str | None = None
 ) -> list[StudyRecord]:
-    return list(
-        await db.scalars(
-            select(StudyRecord)
-            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq > after)
-            .order_by(StudyRecord.seq.asc())
-            .limit(limit)
-        )
+    query = select(StudyRecord).where(
+        StudyRecord.workspace_id == workspace_id, StudyRecord.seq > after
     )
+    if run_id is not None:
+        query = query.where(StudyRecord.run_id == run_id)
+    return list(await db.scalars(query.order_by(StudyRecord.seq.asc()).limit(limit)))

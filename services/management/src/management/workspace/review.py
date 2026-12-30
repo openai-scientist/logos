@@ -33,6 +33,7 @@ from sqlalchemy import func, select
 
 from management.core.errors import APIError
 from management.workspace import continuity, kinds, phases, runs
+from management.workspace.model_errors import ended, run_or_busy
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import (
     Actor,
@@ -41,6 +42,7 @@ from management.workspace.record import (
     study_writes,
     work_of,
 )
+from management.workspace.run_scope import run_key
 
 STARTED, ENDED = continuity.REVIEW_STARTED, continuity.REVIEW_ENDED
 REVIEW_TIMEOUT_SECONDS = 900
@@ -56,16 +58,17 @@ logger = logging.getLogger("management.workspace.review")
 
 @dataclass
 class Background:
-    """The reviews code started in this process, by Workspace: one at a time, awaited by the
-    agent's review tools instead of refused while it runs."""
+    """The reviews code started in this process, by Workspace and Run: one at a time in each,
+    awaited by the agent's review tools instead of refused while it runs."""
 
-    tasks: dict[UUID, asyncio.Task] = field(default_factory=dict)
+    tasks: dict[tuple[UUID, str | None], asyncio.Task] = field(default_factory=dict)
     #: what reads the work now in each Workspace, whoever started it: a person's stop ends it
-    reading: dict[UUID, set[asyncio.Task]] = field(default_factory=dict)
+    reading: dict[tuple[UUID, str | None], set[asyncio.Task]] = field(default_factory=dict)
 
     @contextmanager
     def at_work(self, workspace_id: UUID):
-        task, held = asyncio.current_task(), self.reading.setdefault(workspace_id, set())
+        task = asyncio.current_task()
+        held = self.reading.setdefault(run_key(workspace_id), set())
         held.add(task)
         try:
             yield
@@ -74,14 +77,15 @@ class Background:
 
     async def stop(self, workspace_id: UUID) -> bool:
         """End the review running in the Workspace; False when none does."""
-        found = [t for t in self.reading.get(workspace_id, ()) if t is not asyncio.current_task()]
+        held = self.reading.get(run_key(workspace_id), ())
+        found = [t for t in held if t is not asyncio.current_task()]
         for task in found:
             task.cancel()
         await asyncio.gather(*found, return_exceptions=True)
         return bool(found)
 
     def running(self, workspace_id: UUID) -> bool:
-        return workspace_id in self.tasks
+        return run_key(workspace_id) in self.tasks
 
     def start(self, workspace_id: UUID, perform: Callable[[], Awaitable[Any]]) -> bool:
         """Start ``perform`` (a kind's review, its round policy included); False when one runs."""
@@ -96,10 +100,11 @@ class Background:
                     logger.warning("the review did not run: %s", error.code)
 
         task = asyncio.create_task(perform_and_log(), name=work_of(workspace_id))
-        self.tasks[workspace_id] = task
+        key = run_key(workspace_id)
+        self.tasks[key] = task
 
         def done(t: asyncio.Task) -> None:
-            self.tasks.pop(workspace_id, None)
+            self.tasks.pop(key, None)
             if not t.cancelled() and t.exception() is not None:
                 logger.warning("the review failed: %s", type(t.exception()).__name__)
 
@@ -108,7 +113,7 @@ class Background:
 
     async def wait(self, workspace_id: UUID) -> None:
         """Until the review running for ``workspace_id`` ends (its own timeout bounds it)."""
-        task = self.tasks.get(workspace_id)
+        task = self.tasks.get(run_key(workspace_id))
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
 
@@ -161,6 +166,17 @@ async def _failures(db, workspace_id: UUID, events, work: str) -> int:
     return failures(_ends(since))
 
 
+async def rounds_of(app_state, db, workspace_id: UUID) -> dict[str, int] | None:
+    """The review rounds the open Run has used and may use; None where they are not counted."""
+    workspace = await db.get(Workspace, workspace_id)
+    if workspace is None or not kinds.kind_of(workspace.kind).completes_by_handoff:
+        return None
+    if (run := await runs.open_run(db, workspace_id)) is None:
+        return None
+    used = _rounds_used(await _events(db, workspace_id, run))
+    return {"used": used, "max": app_state.settings.workspace_final_review_max_rounds}
+
+
 async def given_up(db, workspace_id: UUID, work: str) -> bool:
     """Whether ``run`` would refuse another attempt at ``work`` nobody asked for."""
     events = await _events(db, workspace_id, await runs.open_run(db, workspace_id))
@@ -182,11 +198,13 @@ async def ran(runtime: Runtime, text: str, turn_id: str | None = None) -> tuple[
     """How a run of a reviewer ended, and what it said: a model that calls a tool it does not
     have, or answers out of shape, ends the review ``failed`` on the record, never in an error."""
     try:
-        outcome = await runtime.run(text, turn_id=turn_id)
+        outcome = await run_or_busy(
+            runtime, getattr(runtime, "model", None), text, turn_id=turn_id
+        )
     except AgentsException as error:
         return f"an error of the model ({type(error).__name__})", ""
-    status = outcome.status if outcome.reason is None else f"{outcome.status}: {outcome.reason}"
-    return status, outcome.output or ""
+    status, said = ended(outcome)
+    return status if outcome.reason is None else f"{status}: {outcome.reason}", said
 
 
 async def run(
@@ -266,6 +284,8 @@ async def run(
         why = error.message if isinstance(error, APIError) else type(error).__name__
         if gave_up(failed + 1):
             raise _limit(failed + 1, f": {why}") from error
+        if isinstance(error, APIError) and error.code == "AI_SERVICE_BUSY":
+            raise  # it says when to try again
         raise APIError(503, "CRITIC_UNAVAILABLE", f"The review did not finish: {why}") from error
     finally:
         reading.discard(key)

@@ -16,6 +16,7 @@ import dataclasses
 import hashlib
 import json
 import time
+from contextlib import contextmanager
 from inspect import cleandoc
 from typing import Any, Literal
 
@@ -74,8 +75,24 @@ from management.workspace.phases import PhaseAccess
 from management.workspace.question import expectations, store
 from management.workspace.question import results as question_results
 from management.workspace.question.literature import literature_of
+from management.workspace.readable import short_levels
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
+from management.workspace.run_scope import requested_run, studio_read
 from management.workspace.statements import NAME_IT, said_in, state
+
+
+@contextmanager
+def _pinned_data_scope(workspace_id, run_id):
+    """Read the run that created the pinned handoff, without writing to it."""
+    scope = (workspace_id, run_id or "")
+    selected = requested_run.set(scope)
+    snapshot = studio_read.set(scope)
+    try:
+        yield
+    finally:
+        studio_read.reset(snapshot)
+        requested_run.reset(selected)
+
 
 #: The stops the agent may ask the researcher at (``phases``).
 STOPS = frozenset(
@@ -928,8 +945,9 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         mine = kinds.kind_of(source.kind).mine
         if mine is None:
             raise Refused(NOT_DATA)
-        clean = held.facts.get("clean_version") or version
-        found, lines = await mine(context.app_state, source.id, clean, method, columns, actor)
+        clean = held.clean_version or version
+        with _pinned_data_scope(source.id, held.data_source_run_id):
+            found, lines = await mine(context.app_state, source.id, clean, method, columns, actor)
         kept = [item for item in map(parse, lines) if isinstance(item, Run | Look)]
         run_ids = [item.id for item in kept if isinstance(item, Run)]
         _, refs = await run(lambda record, _data: [record.append(item) for item in kept])
@@ -991,15 +1009,16 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
             workspace = await db.get(Workspace, context.workspace_id)
             held = await store.load(db, workspace)
             source, version = held.data_workspace, (held.facts or {}).get("version")
-            clean = (held.facts or {}).get("clean_version") or version
+            clean = held.clean_version or version
             if source is None or not held.pinned or version is None:
                 raise Refused(NO_ROWS)
             # the output answers to the data's own exposure, not to this Workspace's
             min_cell = kinds.kind_of(source.kind).min_cell
             if min_cell is None:
                 raise Refused(NOT_DATA)
-            least = await min_cell(context.app_state, db, source.id)
-            open_ = await scope_of(db, source) == OPEN
+            with _pinned_data_scope(source.id, held.data_source_run_id):
+                least = await min_cell(context.app_state, db, source.id)
+                open_ = await scope_of(db, source) == OPEN
         rows = kinds.kind_of(source.kind).rows
         if rows is None:
             raise Refused(NOT_DATA)
@@ -1024,7 +1043,8 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
             }
             read = [c for c in dict.fromkeys([*looked, *read]) if c not in outcomes]
         whole = f"{earlier}\n{code}" if earlier else code
-        given = await rows(context.app_state, source.id, clean, read, comparisons, actor)
+        with _pinned_data_scope(source.id, held.data_source_run_id):
+            given = await rows(context.app_state, source.id, clean, read, comparisons, actor)
         open_ = open_ and not given["limited"]
         policy = sandbox.disclosure(least, open_=open_)
         tables = {"exploration.parquet": hashlib.sha256(given["table"]).hexdigest()}
@@ -1180,7 +1200,11 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
                 "package": data_view.package_map(record),
                 "leads_unused": data_view.unused_leads(record),
                 "issues": [
-                    {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
+                    {
+                        "kind": i.kind,
+                        "columns": list(i.columns),
+                        "counts": short_levels(i.counts),
+                    }
                     for i in data.issues
                 ],
                 "skipped_checks": sorted(data.skipped),
@@ -2135,7 +2159,7 @@ def question_toolkit(context, stream: Stream | None = None) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["published"],
-        title="Hand the study on",
+        title="Hand off the study to Design",
         preview=preview_handoff_card,
     )
     async def question_request_handoff(summary: str) -> Result:

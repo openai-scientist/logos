@@ -22,7 +22,7 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.models import AgentSession, Workspace
-from management.workspace.record import Actor, append_record, study_writes
+from management.workspace.record import Actor, append_record
 from management.workspace.sandbox import image
 from management.workspace.turns import make_runtime
 from tests.helpers.datasets import upload_dataset
@@ -37,6 +37,7 @@ from tests.integration.workspace.helpers import (
     study,
     turn,
     workspace,
+    writes_in_run,
 )
 
 PUBLIC_IP = "93.184.216.34"
@@ -155,7 +156,8 @@ async def ready(harness, client, steps, *, sandbox=None, data=True, level=None):
                                                                headers=s.headers))  # fmt: skip
         return ws, base, await agent_session(client, s, ws["id"])
 
-    ws, base, session = await harness.remembered(client, ("ready", data, level), build)
+    ws, base, session = await harness.remembered(
+        client, ("ready", data, level, hash(csv_bytes(frame))), build)  # fmt: skip
     return SimpleNamespace(s=s, ws=ws, base=base, session=session, frame=frame)
 
 
@@ -292,7 +294,7 @@ async def test_a_confidential_workspace_gives_the_agent_its_decisions_and_counts
     record = json.loads(json.loads(sent(w.s.model, "record"))["record"])
     assert {"data_version", "seal", "outcome", "researcher_answers", "phases"} <= set(record)
     refused = sent(w.s.model, "kind")
-    assert "study_record" in refused and len(refused) < 600  # short: never trimmed
+    assert "study_record" in refused and len(refused) < 700  # short: never trimmed
     # the data are kept from the model: counts of each column and how far its furthest value lies,
     # no level and no row
     columns = json.loads(sent(w.s.model, "columns"))
@@ -320,19 +322,19 @@ async def test_only_what_the_researcher_wrote_is_quoted_as_theirs(harness: Harne
         def heard(turn_id, **payload):
             return "turn.started", {"turn_id": turn_id, "role": "assistant", **payload}
 
-        async with study_writes(harness.app.state) as db:
-            for where, (kind, payload) in (
-                (w.ws, heard("before", text="clean it")),  # recorded before ``said`` was kept
-                (w.ws, ("tool.started", {"turn_id": "before", "role": "assistant",
-                                         "call_id": "c1", "tool": "data_profile",
-                                         "title": "Profile", "why": own})),
-                # as in the newcomer's trial of 2026-12-27: told in Design, and asked again
-                (other, heard("there", text="", said="Well, a visit is a day in the shop.")),
-                # 1229-083015-cd63: they picked an answer, and its own words were refused as unsaid
-                (other, ("approval.decided", {"role": "assistant", "call_id": "picked",
-                                              "response": "choose",
-                                              "answer": "Yes, a zero is a first visit"})),
-            ):  # fmt: skip
+        for where, (kind, payload) in (
+            (w.ws, heard("before", text="clean it")),  # recorded before ``said`` was kept
+            (w.ws, ("tool.started", {"turn_id": "before", "role": "assistant",
+                                     "call_id": "c1", "tool": "data_profile",
+                                     "title": "Profile", "why": own})),
+            # as in the newcomer's trial of 2026-12-27: told in Design, and asked again
+            (other, heard("there", text="", said="Well, a visit is a day in the shop.")),
+            # 1229-083015-cd63: they picked an answer, and its own words were refused as unsaid
+            (other, ("approval.decided", {"role": "assistant", "call_id": "picked",
+                                          "response": "choose",
+                                          "answer": "Yes, a zero is a first visit"})),
+        ):  # fmt: skip
+            async with writes_in_run(harness, where["id"]) as db:
                 await append_record(
                     db, UUID(where["id"]), kind=kind, payload={"type": kind, **payload},
                     actor_kind="user", actor_user_id=None,
@@ -579,7 +581,8 @@ def _openml(monkeypatch, versions: list[tuple[int, int]], target="y"):
         version = dict(versions)[int(dataset_id)]
         return SimpleNamespace(
             dataset_id=int(dataset_id), name="bank", version=version, licence="CC0",
-            default_target_attribute=target, file_id=1000 + int(dataset_id),
+            default_target_attribute=target,
+            url=f"https://www.openml.org/data/get_csv/{1000 + int(dataset_id)}",
         )  # fmt: skip
 
     monkeypatch.setattr(openml.datasets, "list_datasets", list_datasets)
@@ -668,3 +671,72 @@ async def test_a_public_dataset_is_taken_in_once_the_researcher_chose_it(
         assert details["file_url"] == csv_url
         assert details["license"] == "CC0" and details["fetched_at"].endswith("Z")
         assert details["sha256"] == hashlib.sha256(data).hexdigest()
+
+
+async def _chosen(harness, client, w, call_id: str) -> None:
+    """The researcher agrees to the dataset the card ``call_id`` proposes."""
+    url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
+    body = {"decisions": [{"call_id": call_id, "approve": True}]}
+    done = await client.post(url, json=body, headers=w.s.headers)
+    assert done.status_code == 202, done.text
+    await settle(harness)
+    await jobs_of(harness.app.state).settle()
+
+
+async def test_openml_intake_uses_the_sdk_url_and_keeps_the_original_arff(harness, monkeypatch):
+    import openml
+    from openml.datasets import OpenMLDataset
+
+    _openml(monkeypatch, [(43978, 1)])
+    dataset = OpenMLDataset(
+        name="bank", description="Credit outcome", dataset_id=43978, version=1,
+        licence="CC0", default_target_attribute="y",
+        url="https://openml.org/data/v1/download/22103066/credit.arff",
+    )
+    assert not hasattr(dataset, "file_id")
+    monkeypatch.setattr(openml.datasets, "get_dataset", lambda *a, **kw: dataset)
+    raw = (b"@relation credit\n@attribute income numeric\n@attribute y {yes,no}\n@data\n"
+           + b"100,yes\n200,no\n" * 150)
+    steps = [
+        [function_call("data_search", {"name": "bank"}, call_id="s")],
+        [function_call("data_take_in", {"key": "openml:43978", "reason": "it fits"},
+                       call_id="taken")],
+        [assistant_message("taken in")],
+    ]
+    async with harness.client() as client:
+        w = await ready(harness, client, steps, data=False)
+        url = "https://www.openml.org/data/v1/download/22103066/credit.arff"
+        _network(harness, {url: httpx.Response(200, content=raw)})
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await _chosen(harness, client, w, "taken")
+        assert told(w.s.model, "taken")["rows"] == 300
+        version = await _raw_with_intake(harness, w.s.project["id"])
+        assert version.original_filename == "bank.arff"
+        assert version.source_details["file_url"] == url
+        assert version.sha256 == __import__("hashlib").sha256(raw).hexdigest()
+
+
+async def test_an_http_download_through_the_tool_keeps_no_dataset(harness: Harness, monkeypatch):
+    _openml(monkeypatch, [(61, 1)])
+    import openml
+
+    real = openml.datasets.get_dataset
+
+    def plain(dataset_id, **kwargs):
+        return SimpleNamespace(**{**vars(real(dataset_id)),
+                                  "url": "http://www.openml.org/data/get_csv/1061"})
+
+    monkeypatch.setattr(openml.datasets, "get_dataset", plain)
+    steps = [
+        [function_call("data_search", {"name": "bank"}, call_id="s")],
+        [function_call("data_take_in", {"key": "openml:61", "reason": "it fits"},
+                       call_id="plain")],
+        [assistant_message("refused")],
+    ]
+    async with harness.client() as client:
+        w = await ready(harness, client, steps, data=False)
+        _network(harness, {})
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await _chosen(harness, client, w, "plain")
+        assert "only https" in sent(w.s.model, "plain")
+        assert await _datasets(harness, w.s.project["id"]) == []

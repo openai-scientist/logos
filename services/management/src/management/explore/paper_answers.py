@@ -25,6 +25,8 @@ from management.workspace.data import formulator
 NOT_FOUND = "The answer cannot be found in the provided papers."
 PROMPT_VERSION = "paper-answer-v1"
 logger = logging.getLogger(__name__)
+#: How long a finished answer waits for the provider to say what it cost.
+USAGE_SECONDS = 2
 _paper_effort: ContextVar[bool] = ContextVar("paper_effort", default=False)
 _paper_deadline: ContextVar[float | None] = ContextVar("paper_deadline", default=None)
 
@@ -47,19 +49,53 @@ async def _event_data(response: httpx.Response):
         yield "\n".join(data)
 
 
-async def _stream_text(response: httpx.Response, on_text=None) -> str:
+async def _usage_after(events) -> dict | None:
+    """The usage a provider reports once the answer is complete; None when it does not."""
+    try:
+        async with asyncio.timeout(USAGE_SECONDS):
+            async for data in events:
+                usage = {} if data.strip() == "[DONE]" else json.loads(data).get("usage")
+                if usage is not None:
+                    return usage or None
+    except (TimeoutError, httpx.HTTPError, ValueError, AttributeError):
+        pass  # the answer is there: it does not wait for its bill
+    return None
+
+
+async def _book(state, model, system: str, prompt: str, text: str, usage: Any) -> None:
+    """Book the call's tokens: what the provider reported, else about 4 characters a token."""
+    if not isinstance(usage, dict):
+        usage = {
+            "prompt_tokens": (len(system) + len(prompt)) // 4,
+            "completion_tokens": len(text) // 4,
+        }
+    await formulator.book(
+        state,
+        model,
+        {
+            "input_tokens": usage.get("prompt_tokens"),
+            "output_tokens": usage.get("completion_tokens"),
+        },
+    )
+
+
+async def _stream_text(response: httpx.Response, on_text=None) -> tuple[str, dict | None]:
+    """The answer, and the usage the provider reported with it."""
     pieces = []
-    async for data in _event_data(response):
+    used = None
+    events = _event_data(response)
+    async for data in events:
         data = data.strip()
         if not data:
             continue
         if data == "[DONE]":
-            return _answer_text("".join(pieces))
+            return _answer_text("".join(pieces)), used
         chunk = json.loads(data)
         if not isinstance(chunk, dict) or "error" in chunk:
             raise ValueError("The model stream returned an error")
         usage = chunk.get("usage")
         if isinstance(usage, dict):
+            used = usage
             logger.info(
                 "Explore model usage prompt_tokens=%s completion_tokens=%s",
                 usage.get("prompt_tokens") if type(usage.get("prompt_tokens")) is int else None,
@@ -93,7 +129,7 @@ async def _stream_text(response: httpx.Response, on_text=None) -> str:
                     "Explore model finished (reason=stop)",
                     extra={"request_id": request_id_context.get()},
                 )
-                return _answer_text("".join(pieces))
+                return _answer_text("".join(pieces)), used or await _usage_after(events)
     raise ValueError("The model stream ended before the answer completed")
 
 
@@ -120,6 +156,7 @@ async def complete(state: Any, model: Any, system: str, prompt: str, on_text=Non
             payload = {
                 "model": model.model,
                 "stream": True,
+                "stream_options": {"include_usage": True},
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
@@ -136,10 +173,13 @@ async def complete(state: Any, model: Any, system: str, prompt: str, on_text=Non
             ) as response:
                 response.raise_for_status()
                 if "text/event-stream" in response.headers.get("content-type", "").lower():
-                    return await _stream_text(response, on_text)
+                    text, usage = await _stream_text(response, on_text)
+                    await _book(state, model, system, prompt, text, usage)
+                    return text
                 # Some compatible providers return JSON even when streaming was requested.
                 await response.aread()
-                choice = response.json()["choices"][0]
+                body = response.json()
+                choice = body["choices"][0]
                 if not isinstance(choice, dict) or choice.get("finish_reason") not in (
                     None,
                     "stop",
@@ -148,6 +188,7 @@ async def complete(state: Any, model: Any, system: str, prompt: str, on_text=Non
                 text = _answer_text(choice["message"]["content"])
                 if on_text is not None:
                     on_text(text)
+                await _book(state, model, system, prompt, text, body.get("usage"))
                 return text
     except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as exc:
         response = getattr(exc, "response", None)
@@ -199,9 +240,26 @@ async def route(state: Any, model: Any, question: str) -> str:
     return choice if choice in {"data", "papers", "both"} else "both"
 
 
+#: Where a sentence may end: at its mark with what closes it, before a space or a citation, so
+#: not inside "9.4" or "p < .001".
+_SENTENCE_END = re.compile(r"""[.!?]+[)"'”’*_]*(?=\s|\[\d+\]|$)|\n""")
+#: Words whose own full stop ends no sentence.
+_ABBREVIATED = re.compile(
+    r"\b(?:et al|vs|approx|cf|figs?|eqs?|dr|prof|ca|(?:[a-z]\.)+[a-z])\.$", re.I
+)
+
+
 def cited_sentences(text: str) -> list[str]:
     """Drop uncited sentences while retaining references following punctuation."""
-    sentences = re.findall(r"(?:\d+\.\d+|[^.!?\n])+[.!?]?(?:\s*\[\d+\])*", text)
+    sentences = []
+    start = 0
+    for end in _SENTENCE_END.finditer(text):
+        if end.start() < start or _ABBREVIATED.search(text[start : end.end()]):
+            continue
+        stop = end.end() + len(re.match(r"(?:\s*\[\d+\])*", text[end.end() :]).group())
+        sentences.append(text[start:stop])
+        start = stop
+    sentences.append(text[start:])
     return [sentence.strip() for sentence in sentences if re.search(r"\[\d+\]", sentence)]
 
 
@@ -456,6 +514,7 @@ async def _answer(
     project_id: UUID,
     ids: list[UUID],
     question: str,
+    user_id: UUID,
     parent: Any = None,
 ) -> dict:
     chosen = await sources(db, project_id, ids)
@@ -571,7 +630,7 @@ async def _answer(
         per_chunk = max(500, 24000 // len(chunks))
         chunks = [{**chunk, "content": chunk["content"][:per_chunk]} for chunk in chunks]
     took_ms = int((time.monotonic() - start) * 1000)
-    model = await formulator.model(db, state)
+    model = await formulator.model(db, state, project_id, user_id)
     text = NOT_FOUND
     if chunks:
         ask_progress.emit("synthesize", "Generating an answer from retrieved excerpts")
@@ -691,6 +750,7 @@ async def answer(
     project_id: UUID,
     ids: list[UUID],
     question: str,
+    user_id: UUID,
     parent: Any = None,
 ) -> dict:
     token = _paper_effort.set(True)
@@ -699,7 +759,7 @@ async def answer(
     )
     try:
         async with asyncio.timeout(state.settings.explorer_timeout_seconds):
-            return await _answer(state, db, project_id, ids, question, parent)
+            return await _answer(state, db, project_id, ids, question, user_id, parent)
     except TimeoutError:
         raise APIError(
             502,

@@ -98,7 +98,7 @@ async def test_the_kept_record_gives_what_a_record_read_from_the_start_gives(
         built = projections.built
         kept = await jobs.run(harness.app.state, workspace_id, _state, _actor(s))
         assert projections.built == built  # the kept record answered
-        projections.drop(workspace_id)
+        projections.held.clear()
         fresh = await jobs.run(harness.app.state, workspace_id, _state, _actor(s))
         assert projections.built == built + 1  # read from the start
     assert kept["progress"]["clean_version"] is not None

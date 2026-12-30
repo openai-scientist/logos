@@ -21,11 +21,13 @@ from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 from tests.integration.workspace.helpers import (
     agent_session,
+    open_run,
     records,
     settle,
     study,
     turn,
     workspace,
+    writes_in_run,
 )
 
 
@@ -77,7 +79,7 @@ async def test_each_kind_of_cut_has_its_own_cap_and_any_mix_of_them_ends(monkeyp
     async def latest(_db, _workspace):
         return ends[: continuity.LIMIT_TRIES + len(continuity.DELAYS) + 1]
 
-    monkeypatch.setattr(continuity, "_ends", latest)
+    monkeypatch.setattr(continuity, "ends_of", latest)
     monkeypatch.setattr(continuity, "study_reads", lambda *_: contextlib.nullcontext())
 
     async def until_it_stops(cuts) -> int:
@@ -150,7 +152,7 @@ async def test_a_turn_lost_with_the_server_is_ended_and_taken_up(harness):
         ws = await workspace(client, s)
         session = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], session["id"])
-        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+        async with writes_in_run(harness, ws["id"]) as db:
             row = await db.get(AgentSession, UUID(session["id"]))
             row.status, row.turn_id = "running", "lost-turn"
             await append_record(
@@ -178,7 +180,7 @@ async def test_a_restart_while_a_cut_turn_waits_to_go_on_does_not_lose_the_try(h
         ws = await workspace(client, s)
         session = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], session["id"])
-        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+        async with writes_in_run(harness, ws["id"]) as db:
             await append_record(
                 db, UUID(ws["id"]), kind="turn.finished", actor_kind="agent",
                 actor_user_id=UUID(s.session["user"]["id"]),
@@ -187,10 +189,10 @@ async def test_a_restart_while_a_cut_turn_waits_to_go_on_does_not_lose_the_try(h
                          "reason": continuity.RESTARTED if ended == "restart" else None},
             )  # fmt: skip
         assert await continuity.recover(harness.app.state) == 0
-        assert UUID(ws["id"]) in continuity.going_on  # what the line reads
+        assert UUID(ws["id"]) in {at for at, _ in continuity.going_on}  # what the line reads
         await settle(harness)
         assert await _statuses(harness, ws) == ["done", "interrupted", "done"]
-        assert UUID(ws["id"]) not in continuity.going_on
+        assert UUID(ws["id"]) not in {at for at, _ in continuity.going_on}
 
 
 async def test_every_job_a_restart_cut_off_is_ended_on_the_record(harness):
@@ -226,7 +228,7 @@ async def test_every_job_a_restart_cut_off_is_ended_on_the_record(harness):
 
 
 async def _asked(harness, s, source, target):
-    async with study_writes(harness.app.state, UUID(source["id"])) as db:
+    async with writes_in_run(harness, source["id"]) as db:
         made = await objects.create_request(
             db, await db.get(Workspace, UUID(source["id"])),
             await db.get(Workspace, UUID(target["id"])), kind="data_request",
@@ -259,6 +261,8 @@ async def test_a_request_reaches_the_other_assistant_and_its_answer_comes_back(
         s = await study(harness, client)
         data = await workspace(client, s)
         design = await workspace(client, s, kind="design", name="Design")
+        for ws in (data, design):  # all work is a Run's
+            await open_run(client, s, ws["id"])
         harness.app.state.workspace_toolkits["design"] = lambda ctx: []
         asked: list[str] = []
 
@@ -284,7 +288,7 @@ async def test_a_request_reaches_the_other_assistant_and_its_answer_comes_back(
         harness.app.state.workspace_models = lambda role: model
         # SQLite has no row lock on the audit chain: one Workspace works at a time here
         due: list[UUID] = []
-        monkeypatch.setattr(continuity, "deliver", lambda _app, target, **_: due.append(target))
+        monkeypatch.setattr(continuity, "deliver", lambda _app, at, *_, **_k: due.append(at))
         request_id = await _asked(harness, s, design, data)
         while due:
             await continuity._deliver(harness.app.state, due.pop(0))
@@ -312,7 +316,7 @@ async def _starts(harness, ws):
     return [r.payload for r in await records(harness, ws["id"]) if r.kind == "turn.started"]
 
 
-@pytest.mark.parametrize("fault", ["restart", "budget", "stopped"])
+@pytest.mark.parametrize("fault", ["restart", "budget"])
 async def test_no_request_waits_for_ever(harness, monkeypatch, fault):
     """Sent during a turn the server cut off it is given at the next start; what nobody can
     work on is closed with the reason. Asked again it gives that same answer until the
@@ -321,11 +325,8 @@ async def test_no_request_waits_for_ever(harness, monkeypatch, fault):
         s = await study(harness, client, steps=[[assistant_message("ok")]] * 20)
         data = await workspace(client, s)
         design = await workspace(client, s, kind="design", name="Design")
-        if fault == "stopped":
-            run = (await client.post(f"{s.base}/{data['id']}/runs", json={"title": "R"},
-                                     headers=s.headers)).json()["data"]  # fmt: skip
-            await client.post(f"{s.base}/{data['id']}/runs/{run['id']}/finish", headers=s.headers,
-                              json={"status": "stopped", "reason": "enough of it"})  # fmt: skip
+        for ws in (data, design):  # all work is a Run's
+            await open_run(client, s, ws["id"])
         if fault == "budget":
 
             async def spent(*_args):
@@ -351,17 +352,11 @@ async def test_no_request_waits_for_ever(harness, monkeypatch, fault):
         again = harness.app.state, UUID(design["id"]), "data", "the case", ["v1"]
         assert (await requests.asked_before(*again))["answer"] == found.last.payload["text"]
         assert len(await _starts(harness, data)) == (2 if fault == "restart" else 0)
-        assert len((await client.get(f"{s.base}/{data['id']}/runs")).json()["data"]) == (
-            0 if fault == "budget" else 1
-        )
         cause, fault = fault, None
         if cause != "budget":  # a person works there again
-            if cause == "stopped":
-                session = await agent_session(client, s, data["id"])
             await turn(harness, client, s, data["id"], session["id"], "Go on")
         assert await requests.asked_before(*again) is None
-    why = {"restart": "without answering", "budget": "The budget is spent",
-           "stopped": "enough of it"}[cause]  # fmt: skip
+    why = {"restart": "without answering", "budget": "The budget is spent"}[cause]
     assert found.state == "not_done" and why in found.last.payload["text"]
 
 

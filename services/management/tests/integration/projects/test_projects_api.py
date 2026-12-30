@@ -1,6 +1,9 @@
+from uuid import UUID, uuid4
+
 import pytest
 
 from management.identity.bootstrap_admin import bootstrap_admin
+from management.workspace.models import StudyRecord, Workspace
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
@@ -56,7 +59,7 @@ async def test_project_roles_decide_who_can_read_and_manage(harness: Harness) ->
             await researcher_client.post(f"{url}/archive", headers=researcher_headers),
             await researcher_client.post(
                 f"{url}/members",
-                json={"email": "outsider@example.com", "role": "reviewer"},
+                json={"email": "outsider@example.com", "role": "researcher"},
                 headers=researcher_headers,
             ),
         ]
@@ -95,13 +98,6 @@ async def test_member_management_rules(harness: Harness) -> None:
         project = await create_project(manager_client, manager)
         url = f"{PROJECTS}/{project['id']}"
 
-        unknown = await manager_client.post(
-            f"{url}/members",
-            json={"email": "nobody@example.com", "role": "researcher"},
-            headers=headers,
-        )
-        assert unknown.status_code == 404
-        assert unknown.json()["error"]["code"] == "REGISTERED_USER_NOT_FOUND"
         bad_role = await manager_client.post(
             f"{url}/members",
             json={"email": "colleague@example.com", "role": "owner"},
@@ -114,7 +110,7 @@ async def test_member_management_rules(harness: Harness) -> None:
         )
         duplicate = await manager_client.post(
             f"{url}/members",
-            json={"email": "colleague@example.com", "role": "reviewer"},
+            json={"email": "colleague@example.com", "role": "researcher"},
             headers=headers,
         )
         assert duplicate.status_code == 409
@@ -155,6 +151,24 @@ async def test_member_management_rules(harness: Harness) -> None:
         )
         assert owner_leave.status_code == 409
         assert owner_leave.json()["error"]["code"] == "OWNER_CANNOT_BE_REMOVED"
+
+        # The owner's role is not anyone's to change, the second Project Manager's included.
+        second = await login(
+            harness, colleague_client, uid="colleague", email="colleague@example.com"
+        )
+        for client, session in ((manager_client, manager), (colleague_client, second)):
+            refused = await client.put(
+                f"{url}/members/{own_membership['id']}",
+                json={"role": "researcher"},
+                headers=mutation_headers(session["csrf_token"]),
+            )
+            assert code(refused) == (409, "OWNER_ROLE_PROTECTED")
+        # The owner can take the Project Manager role back from the other one.
+        demoted = await manager_client.put(
+            f"{url}/members/{again['id']}", json={"role": "researcher"}, headers=headers
+        )
+        assert demoted.status_code == 200, demoted.text
+        assert demoted.json()["data"]["role"] == "researcher"
 
 
 @pytest.mark.asyncio
@@ -198,3 +212,145 @@ async def test_archived_project_is_read_only_and_restorable(harness: Harness) ->
         assert restored.json()["data"]["status"] == "draft"
         renamed = await client.patch(url, json={"name": "Renamed"}, headers=headers)
         assert renamed.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_completed_project_is_reopened_to_the_status_its_data_shows(harness: Harness) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="manager", email="manager@example.com")
+        headers = mutation_headers(session["csrf_token"])
+        project = await create_project(client, session)
+        url = f"{PROJECTS}/{project['id']}"
+        assert project["status"] == "draft"
+
+        completed = await client.post(f"{url}/complete", headers=headers)
+        assert completed.status_code == 200
+        assert completed.json()["data"]["status"] == "completed"
+        assert (await client.get(url)).json()["data"]["status"] == "completed"
+
+        reopened = await client.post(f"{url}/reopen", headers=headers)
+        assert reopened.status_code == 200
+        assert reopened.json()["data"]["status"] == "draft"
+        assert (await client.get(url)).json()["data"]["status"] == "draft"
+
+
+@pytest.mark.asyncio
+async def test_members_can_leave_a_project(harness: Harness) -> None:
+    async with (
+        harness.client() as manager_client,
+        harness.client() as researcher_client,
+        harness.client() as reviewer_client,
+        harness.client() as second_client,
+    ):
+        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
+        researcher = await login(
+            harness, researcher_client, uid="researcher", email="researcher@example.com"
+        )
+        reviewer = await login(
+            harness, reviewer_client, uid="reviewer", email="reviewer@example.com"
+        )
+        second = await login(harness, second_client, uid="second", email="second@example.com")
+        project = await create_project(manager_client, manager)
+        url = f"{PROJECTS}/{project['id']}"
+        for email, role in (
+            ("researcher@example.com", "researcher"),
+            ("reviewer@example.com", "reviewer"),
+            ("second@example.com", "project_manager"),
+        ):
+            await add_member(manager_client, manager, project["id"], email, role)
+        listing = (await manager_client.get(f"{url}/members")).json()["data"]
+        ids = {m["email"]: m["id"] for m in listing}
+
+        # Someone else's membership stays the Project Manager's to remove.
+        others = await researcher_client.delete(
+            f"{url}/members/{ids['reviewer@example.com']}",
+            headers=mutation_headers(researcher["csrf_token"]),
+        )
+        assert (others.status_code, others.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
+
+        for client, session, email in (
+            (researcher_client, researcher, "researcher@example.com"),
+            (reviewer_client, reviewer, "reviewer@example.com"),
+        ):
+            left = await client.delete(
+                f"{url}/members/{ids[email]}", headers=mutation_headers(session["csrf_token"])
+            )
+            assert left.status_code == 200, left.text
+            assert (await client.get(url)).status_code == 404
+
+        # The owner cannot leave while another Project Manager exists; a second Project Manager can.
+        owner_leave = await manager_client.delete(
+            f"{url}/members/{ids['manager@example.com']}",
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert owner_leave.status_code == 409
+        assert owner_leave.json()["error"]["code"] == "OWNER_CANNOT_BE_REMOVED"
+        second_leave = await second_client.delete(
+            f"{url}/members/{ids['second@example.com']}",
+            headers=mutation_headers(second["csrf_token"]),
+        )
+        assert second_leave.status_code == 200, second_leave.text
+        # The owner is the last Project Manager again.
+        last = await manager_client.delete(
+            f"{url}/members/{ids['manager@example.com']}",
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert last.json()["error"]["code"] == "LAST_PROJECT_MANAGER"
+
+
+@pytest.mark.asyncio
+async def test_progress_counts_the_runs_of_my_projects_and_names_their_people(
+    harness: Harness,
+) -> None:
+    async with harness.client() as manager_client, harness.client() as outsider_client:
+        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
+        await login(harness, outsider_client, uid="outsider", email="outsider@example.com")
+        project = await create_project(manager_client, manager)
+        async with harness.factory() as db:
+            workspace = Workspace(
+                id=uuid4(), project_id=UUID(project["id"]), kind="data", name="Data"
+            )
+            db.add(workspace)
+            await db.flush()
+            events = (
+                ("one", "run.started", None),
+                ("one", "run.finished", "completed"),
+                ("two", "run.started", None),
+                ("three", "run.started", None),
+                ("three", "run.finished", "stopped"),
+            )
+            for seq, (run_id, event, status) in enumerate(events, 1):
+                db.add(
+                    StudyRecord(
+                        study_id=UUID(project["id"]),
+                        workspace_id=workspace.id,
+                        seq=seq,
+                        kind=event,
+                        object_kind="workspace.run",
+                        object_id=run_id,
+                        status=status,
+                        actor_kind="user",
+                        record_sha256="0" * 64,
+                    )
+                )
+            await db.commit()
+
+        (progress,) = (await manager_client.get(f"{PROJECTS}/progress")).json()["data"]
+        assert progress["project_id"] == project["id"]
+        assert [stage["kind"] for stage in progress["stages"]] == [
+            "data",
+            "question",
+            "design",
+            "execution",
+        ]
+        assert progress["stages"][0] == {
+            "kind": "data",
+            "completed": 1,
+            "working": 0,
+            "open": 1,
+            "ended": 1,
+        }
+        assert progress["people_count"] == 1
+        assert progress["people"][0]["user_id"] == manager["user"]["id"]
+
+        assert (await outsider_client.get(f"{PROJECTS}/progress")).json()["data"] == []

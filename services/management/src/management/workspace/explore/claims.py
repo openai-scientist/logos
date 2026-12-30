@@ -32,6 +32,7 @@ from management.workspace.explore.catalog import present
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.opened import EXPLORED, may_be_read, reads_of, rows_opened
 from management.workspace.record import CELL, append_record
+from management.workspace.run_scope import requested_run
 
 NOMINATION = "explore.nomination"
 #: The names a result column of p values goes by (the coding rules ask for ``p_value``; a model
@@ -202,21 +203,28 @@ async def nominate(
         db, app_state, workspace, actor_user_id=user_id, title="Nomination",
         purpose="nominate", trigger="user",
     )  # fmt: skip
-    made = await objects.create_object(
-        db,
-        workspace,
-        object_kind=NOMINATION,
-        data=data,
-        status="committed",
-        actor_kind="user",
-        actor_user_id=user_id,
-        based_on=[c["ref"] for c in shown],
-        summary=f"Nomination: {data['statement'][:200]}",
-    )
-    await runs.finish_run(
-        app_state, db, workspace, run.id, status="completed", reason=None, actor_user_id=user_id
-    )
-    link = await links.request_link(
-        db, workspace, target, run_id=run.id, items=None, message=message, actor_user_id=user_id
-    )
+    # what it makes is this Run's, whatever Run the request named
+    token = requested_run.set((workspace.id, str(run.id)))
+    try:
+        made = await objects.create_object(
+            db,
+            workspace,
+            object_kind=NOMINATION,
+            data=data,
+            status="committed",
+            actor_kind="user",
+            actor_user_id=user_id,
+            based_on=[c["ref"] for c in shown],
+            summary=f"Nomination: {data['statement'][:200]}",
+        )
+        await runs.finish_run(
+            app_state, db, workspace, run.id, status="completed", reason=None, actor_user_id=user_id
+        )
+        requested_run.set(None)  # the link hands on an ended Run
+        link = await links.request_link(
+            db, workspace, target, run_id=run.id, items=None, message=message,
+            actor_user_id=user_id,
+        )  # fmt: skip
+    finally:
+        requested_run.reset(token)
     return {"object_id": made.object_id, **data, "link_id": link.object_id}

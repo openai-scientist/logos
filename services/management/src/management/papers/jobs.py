@@ -7,16 +7,48 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 
 from management.access.service import get_project
 from management.core.errors import APIError
+from management.notifications.service import notify_project_members
 from management.papers import client, profiles
 from management.papers.models import PaperIndex, PaperProfile
 from management.projects.legal_holds import ensure_no_legal_hold
-from management.projects.models import DocumentClassification, ProjectFile
+from management.projects.models import DocumentClassification, Notification, ProjectFile
 
 logger = logging.getLogger(__name__)
+
+
+async def _tell_read(state: Any, db: Any, row: PaperIndex, name: str) -> None:
+    """Tell who added the document that it was read, or could not be: that takes minutes, and
+    they are elsewhere by then. What they have not looked at yet counts in one notice, so a
+    folder of documents is no pile of notices. A document read before is no news."""
+    if row.status not in ("searchable", "failed") or row.indexed_at is not None:
+        return
+    # outside a request the session does not reach the open pages by itself
+    if (hub := getattr(state, "notification_hub", None)) is not None:
+        hub.bind(db)
+    outcome, count = "failed" if row.status == "failed" else "ready", 1
+    for old in await db.scalars(
+        select(Notification).where(
+            Notification.kind == "documents_read",
+            Notification.project_id == row.project_id,
+            Notification.recipient_user_id == row.created_by_user_id,
+            Notification.read_at.is_(None),
+            Notification.note.startswith(f"{outcome}: "),
+        )
+    ):
+        count += int((old.note or "").split(": ")[1])
+        await db.execute(delete(Notification).where(Notification.id == old.id))
+    await notify_project_members(
+        db,
+        row.project_id,
+        "documents_read",
+        only_user_id=row.created_by_user_id,
+        note=f"{outcome}: {count}: {name}",
+        email=False,
+    )
 
 
 async def poll_once(state: Any) -> bool:
@@ -52,6 +84,7 @@ async def poll_once(state: Any) -> bool:
         if row is None:
             return False
         row_id, project_id, file_id, expected_sha = row.id, row.project_id, file.id, row.sha256
+        name = file.original_filename
         sending = row.status == "queued"
         if sending:
             embedding, _ = await client.embedding_preference(db)
@@ -108,6 +141,7 @@ async def poll_once(state: Any) -> bool:
                 )
                 row.next_run_at = now + timedelta(seconds=30 * 2 ** min(row.attempts, 5))
                 row.lease_id = None
+                await _tell_read(state, db, row, name)
                 await db.commit()
             return True
         row = await db.scalar(
@@ -134,6 +168,7 @@ async def poll_once(state: Any) -> bool:
             row.updated_at = datetime.now(UTC)
             row.next_run_at = now + timedelta(seconds=state.settings.papers_poll_interval_seconds)
             row.lease_id = None
+            await _tell_read(state, db, row, name)
             if row.status == "searchable":
                 row.indexed_at, row.progress = row.updated_at, 1.0
             await db.commit()
@@ -184,10 +219,13 @@ async def profile_once(state: Any) -> bool:
                 await db.commit()
             return True
         row_id, file_id, project_id, sha = row.id, row.project_file_id, row.project_id, row.sha256
+        user_id = row.created_by_user_id
         row.status, row.next_run_at = "profiling", now + timedelta(minutes=10)
         await db.commit()
         try:
-            profile, model = await state.generate_paper_profile(state, db, project_id, file_id, sha)
+            profile, model = await state.generate_paper_profile(
+                state, db, project_id, file_id, sha, user_id
+            )
             row = await db.scalar(
                 select(PaperIndex)
                 .join(

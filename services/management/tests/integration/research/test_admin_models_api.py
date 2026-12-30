@@ -2,11 +2,14 @@ import json
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from management.audit.models import AuditEvent
 from management.configuration.agent_models import opened
 from management.identity.bootstrap_admin import bootstrap_admin
+from management.infra.secret_box import SecretBox
 from management.research.models import CredentialVersion
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import code
@@ -29,6 +32,135 @@ def model_payload(model="draft", key="model-secret"):
         model=model,
         api_key=key,
     )
+
+
+async def test_non_admin_forbidden(harness):
+    async with harness.client() as client:
+        await login(harness, client, uid="member", email="member@example.com")
+        assert (await client.get(MODELS)).status_code == 403
+        assert (await client.get("/api/v1/admin/embedding")).status_code == 403
+
+
+async def test_embedding_providers_keep_their_own_keys(harness):
+    from management.papers.client import embedding_preference, provider_key
+    from management.papers.models import PaperIndex
+
+    tested = []
+
+    def papers_service(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        tested.append(body)
+        if body["model"] == "wide-model":
+            return httpx.Response(422, json={"detail": "wide-model gives 768 dimensions"})
+        return httpx.Response(200, json={"latency_ms": 5, "model": body["model"]})
+
+    harness.settings.papers_service_url = "http://papers.test"
+    harness.settings.papers_service_token = SecretStr("papers-token")
+    harness.app.state.papers_transport = httpx.MockTransport(papers_service)
+    url = "/api/v1/admin/embedding"
+    internal = "/api/v1/internal/papers/embedding"
+    box = harness.app.state.secret_box
+    async with harness.client() as client:
+        auth = await admin_session(harness, client)
+        headers = mutation_headers(auth["csrf_token"])
+        info = (await client.get(url)).json()["data"]
+        assert (info["provider"], info["model"], info["version"]) == ("huggingface", None, 0)
+        providers = {p["id"]: p for p in info["providers"]}
+        assert set(providers) == {"huggingface", "openai", "gemini", "jina", "openai_compatible"}
+        assert "text-embedding-3-small" in providers["openai"]["models"]
+        assert providers["openai_compatible"]["needs_base_url"]
+        assert not any(p["key_configured"] for p in providers.values())
+
+        wide = await client.put(
+            url,
+            json={"provider": "openai", "model": "wide-model", "version": 0, "api_key": "sk"},
+            headers=headers,
+        )
+        assert wide.status_code == 503 and "768 dimensions" in wide.text
+        no_url = await client.put(
+            url, json={"provider": "openai_compatible", "model": "m", "version": 0}, headers=headers
+        )
+        assert no_url.status_code == 422
+
+        saved = await client.put(
+            url,
+            json={
+                "provider": "openai",
+                "model": "text-embedding-3-small",
+                "version": 0,
+                "api_key": " sk-key ",
+            },
+            headers=headers,
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["data"]["version"] == 1 and "sk-key" not in saved.text
+        assert tested[-1] == {
+            "provider": "openai",
+            "model": "text-embedding-3-small",
+            "base_url": None,
+            "api_key": "sk-key",
+        }
+        probe = await client.post(
+            url + "/test",
+            json={
+                "provider": "openai_compatible",
+                "model": "nomic-embed-text",
+                "base_url": "http://ollama:11434/v1/",
+            },
+            headers=headers,
+        )
+        assert probe.status_code == 200 and tested[-1]["base_url"] == "http://ollama:11434/v1"
+        info = (await client.get(url)).json()["data"]
+        assert (info["provider"], info["model"]) == ("openai", "text-embedding-3-small")
+        assert {p["id"] for p in info["providers"] if p["key_configured"]} == {"openai"}
+        # The embedding-only key stays out of the integrations.
+        assert (await client.get("/api/v1/admin/integrations")).json()["data"] == []
+        hidden = await client.put(
+            "/api/v1/admin/integrations/embedding_openai", json={"value": "x"}, headers=headers
+        )
+        assert hidden.status_code == 404
+        hf = await client.put(
+            "/api/v1/admin/integrations/huggingface", json={"value": "hf-key"}, headers=headers
+        )
+        assert hf.status_code == 200
+        async with harness.factory() as db:
+            assert (await embedding_preference(db))[1] == 1
+            assert await provider_key(db, box, "openai") == "sk-key"
+
+        for token in ({}, {"X-Papers-Token": "wrong"}):
+            assert (await client.get(internal, headers=token)).status_code == 401
+        served = await client.get(internal, headers={"X-Papers-Token": "papers-token"})
+        assert served.json() == {
+            "provider": "openai",
+            "model": "text-embedding-3-small",
+            "base_url": None,
+            "keys": {"openai": "sk-key", "huggingface": "hf-key"},
+            "unreadable": [],
+        }
+        # A key saved under another secret key counts as missing, and is named as unreadable.
+        harness.app.state.secret_box = SecretBox(Fernet.generate_key().decode())
+        served = await client.get(internal, headers={"X-Papers-Token": "papers-token"})
+        assert (served.json()["keys"], served.json()["unreadable"]) == (
+            {},
+            ["huggingface", "openai"],
+        )
+        (listed,) = (await client.get("/api/v1/admin/integrations")).json()["data"]
+        assert (listed["name"], listed["unreadable"]) == ("huggingface", True)
+        info = (await client.get(url)).json()["data"]
+        assert not any(p["key_configured"] for p in info["providers"])
+        assert {p["id"] for p in info["providers"] if p["key_unreadable"]} == {
+            "huggingface",
+            "openai",
+        }
+        harness.app.state.secret_box = box
+        stale = await client.put(
+            url,
+            json={"provider": "openai", "model": "text-embedding-3-small", "version": 0},
+            headers=headers,
+        )
+        assert stale.status_code == 409
+    async with harness.factory() as db:
+        assert (await db.scalars(select(PaperIndex))).all() == []
 
 
 async def test_put_and_get_hides_key_and_secret_not_in_audit(harness):

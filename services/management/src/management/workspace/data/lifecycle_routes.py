@@ -35,14 +35,15 @@ from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
 from management.infra.file_store import discard
-from management.workspace import exposure, kinds, objects, results, runs
+from management.workspace import exposure, kinds, objects, runs
 from management.workspace import phases as phase_service
 from management.workspace import review as reviews
 from management.workspace.data import code, critic, dossier, lifecycle, service, store
+from management.workspace.data.applied import STEP_APPLIED, record_applied
 from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, min_cell_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
 from management.workspace.data_use import use_of
-from management.workspace.models import Workspace
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.opened import refuse_kept
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
@@ -105,8 +106,8 @@ class StepItem(BaseModel):
     )
     approved_by: Literal["researcher", "agent"] | None = Field(
         default=None,
-        description="Who approved it: the agent decides a change of format or values where the "
-        "Workspace's mode lets it; the researcher decides the rest.",
+        description="Who approved it: the agent decides a change of format or of values on "
+        "evidence, and what the Workspace's settings leave to it; the researcher the rest.",
     )
 
 
@@ -199,6 +200,7 @@ class Publication(BaseModel):
 
 class PublishPreview(BaseModel):
     revision: int
+    publication_review: dict[str, Any]
     output_sha256: str | None
     integrity_errors: list[dict[str, Any]] = Field(
         description="Each refuses the publication: `code` and `message`."
@@ -309,7 +311,7 @@ async def open_version(
     ``WORKSPACE_ALREADY_OPENED``). ``inputs``: the other files of the research line, kept by
     every revision (``lifecycle.Revision.inputs``). Commits ``db``'s reads before writing."""
     version = await _project_version(db, workspace.project_id, version_id)
-    if version.kind not in lifecycle.OPENABLE:
+    if version.kind not in lifecycle.OPENABLE and version.layout != "package":
         raise APIError(
             409,
             "VERSION_NOT_OPENABLE",
@@ -507,9 +509,18 @@ async def approve_step(
     step that learns from other rows is handed on to the fold (`in_fold`, `learns`) and never
     enters the table; one proposed after seeing the outcome needs the reviewer's reason."""
     by = str(principal.user.id)
-    made = await _changed(
-        request, db, principal, project_id, workspace_id, number,
-        lambda r: service.approve(r, step_id, by, body.reason),
+    await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    approved: dict[str, Any] = {}
+
+    def work(record):
+        done = service.approve(record, step_id, by, body.reason)
+        approved.update(done)
+        return done
+
+    made = await _changed(request, db, principal, project_id, workspace_id, number, work)
+    await record_applied(
+        request.app.state, workspace_id, approved.get("applied"),
+        actor_kind="user", actor_user_id=principal.user.id,
     )  # fmt: skip
     return ok(made, "Step approved")
 
@@ -655,6 +666,46 @@ async def _assessed(
 
 
 @router.get(
+    "/workspaces/{workspace_id}/data/steps/applied",
+    response_model=ApiResponse[list[dict[str, Any]]],
+    summary="Each approved cleaning step with what was predicted and what verification found",
+)
+async def applied_steps(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The ``step.applied`` records of the Workspace, newest last, each with ``actual``: what the
+    latest verification says of the findings the step answered (``fixed``, ``still_present``,
+    ``not_rechecked``), or null before a verification or for a step since undone."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    rows = list(
+        await db.scalars(
+            select(StudyRecord)
+            .where(StudyRecord.workspace_id == workspace.id, StudyRecord.kind == STEP_APPLIED)
+            .order_by(StudyRecord.seq)
+        )
+    )
+    await db.commit()
+    outcomes = await _run(request, workspace, principal, service.step_outcomes)
+    by_step = (outcomes or {}).get("steps") or {}
+    items = []
+    for row in rows:
+        payload = dict(row.payload or {})
+        items.append(
+            {
+                **payload,
+                "recorded_at": row.created_at.isoformat() if row.created_at else None,
+                "actual": by_step.get(payload.get("step_id")),
+                "verification": (outcomes or {}).get("verification"),
+            }
+        )
+    return ok(items)
+
+
+@router.get(
     "/workspaces/{workspace_id}/data/revisions/{number}/publish-preview",
     response_model=ApiResponse[PublishPreview],
     summary="What publishing a revision would meet: integrity errors and quality limitations",
@@ -675,9 +726,11 @@ async def preview_publication(
         request.app.state, db, principal, project_id, workspace_id, number, rebuild=False
     )
     seal = assessment.seal
+    gate = critic.publication_review(await critic.state_of(request.app.state, workspace))
     return ok(
         PublishPreview(
             revision=revision.number,
+            publication_review=gate,
             output_sha256=assessment.output_sha256,
             integrity_errors=assessment.errors,
             limitations=assessment.limitations,
@@ -841,13 +894,11 @@ async def publish_revision_as(
     *,
     republish: bool = False,
 ) -> tuple[DatasetVersion, bool]:
-    """Publish revision ``number`` as ``principal`` (``_hand_on``), in a Run of its own when none
-    is open: what the publish route does, and an approved request of the agent (the researcher
-    who approved is the publisher)."""
+    """Publish revision ``number`` as ``principal`` (``_hand_on``): what the publish route does,
+    and an approved request of the agent (the researcher who approved is the publisher)."""
     workspace, revision, assessment, dataset_id = await _publishable(
         app_state, db, principal, project_id, workspace_id, number
     )
-    own_run = None
     async with AsyncExitStack() as cleanup:
         async with study_writes(app_state, workspace.id) as writes:
             project, _ = await require_project_access(
@@ -855,29 +906,12 @@ async def publish_revision_as(
             )
             ensure_writable_project(project)
             held = await writes.get(Workspace, workspace.id)
-            dataset = await writes.get(Dataset, dataset_id, with_for_update=True)
-
-            async def own() -> None:
-                nonlocal own_run
-                own_run = await runs.start_run(
-                    writes, app_state, held, actor_user_id=principal.user.id,
-                    title=f"Publish {dataset.name} from revision {revision.number}",
-                    purpose="publish", trigger="publish",
-                )  # fmt: skip
-
+            await writes.get(Dataset, dataset_id, with_for_update=True)
             version, made = await _hand_on(
                 app_state, writes, held, revision, assessment, principal, request_id, restatement,
                 cleanup, republish=republish,
-                first=own if await runs.open_run(writes, workspace.id) is None else None,
             )  # fmt: skip
-            if own_run is not None:
-                await runs.finish_run(
-                    app_state, writes, held, own_run.id, status="completed", reason=None,
-                    actor_user_id=principal.user.id,
-                )  # fmt: skip
         cleanup.pop_all()
-    if own_run is not None:
-        await results.keep_later(app_state, workspace, own_run.id, principal.user.id)
     if made:
         await kinds.data_published(app_state, project_id, principal.user.id)
     return version, made

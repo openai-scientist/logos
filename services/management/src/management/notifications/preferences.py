@@ -36,6 +36,8 @@ GROUPS: dict[str, tuple[str, bool, bool]] = {
 KIND_GROUP = {
     "run_awaiting_review": "review",
     "run_finished": "finished",
+    "study_finished": "finished",
+    "documents_read": "finished",
     "run_commented": "comments",
     "added_to_project": "members",
     "invite_accepted": "members",
@@ -43,6 +45,8 @@ KIND_GROUP = {
     "member_role_changed": "members",
     "budget_warning": "budget",
     "budget_exceeded": "budget",
+    "tokens_requested": "budget",
+    "tokens_decided": "budget",
     "integration_failed": "integrations",
     "approval_requested": "review",
     "dataset_pending_approval": "review",
@@ -52,6 +56,11 @@ KIND_GROUP = {
     "link_requested": "review",
     "link_decided": "review",
     "link_answered": "review",
+    # a design: submitted to the managers, decided for who submitted it
+    "design_submitted": "review",
+    "design_decided": "review",
+    # a question given to the member to design
+    "design_assigned": "review",
 }
 # Notices about the member's own access. They always arrive.
 MANDATORY_KINDS = frozenset({"project_invited", "removed_from_project", "release_shared"})

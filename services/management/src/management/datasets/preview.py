@@ -23,8 +23,9 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
 
+import pandas as pd
 import pyreadstat
-from logos_dataset.layers import column_names, delimiter_of, encoding_of
+from logos_dataset.layers import column_names, delimiter_of, encoding_of, read_arff
 
 from management.core.errors import APIError
 from management.datasets.table_inspection import (
@@ -117,6 +118,16 @@ async def read_rows(store: FileStore, key: str, limit: int) -> tuple[list[str], 
         return await asyncio.to_thread(_file_rows, path, extension, limit)
 
 
+def table_rows(table: bytes, limit: int) -> tuple[list[str], list[list[str]]]:
+    """The columns and first rows of a table the Platform built (parquet), as text cells."""
+    frame = pd.read_parquet(io.BytesIO(table)).head(limit).astype(object)
+    rows = [
+        ["" if pd.isna(v) else _cell(v) for v in row]
+        for row in frame.itertuples(index=False, name=None)
+    ]
+    return [str(name) for name in frame.columns], rows
+
+
 async def _head(store: FileStore, key: str) -> tuple[bytes, bool]:
     buffer = bytearray()
     async with aclosing(store.open(key)) as chunks:
@@ -137,11 +148,19 @@ def _text_rows(
     delimiter = delimiter_of(text, extension)
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     header = next(reader, [])
-    rows = [row for row in reader if row]
+    rows = list(reader)
     if not complete and rows:
         rows.pop()
-    # named as the version names them: a missing or repeated name has its positional one
-    return column_names([name.strip() for name in header], len(header))[0], rows[:limit]
+    # an empty line between two rows is an empty row, as the engine counts it; the last are none
+    while rows and not rows[-1]:
+        rows.pop()
+    rows = rows[:limit]
+    # named as the version names them: a missing or repeated name has its positional one, and
+    # so has a column that only some rows reach
+    width = max(len(header), *(len(row) for row in rows), 0)
+    return column_names([name.strip() for name in header], width)[0], [
+        row + [""] * (width - len(row)) for row in rows
+    ]
 
 
 def _cell(value: object) -> str:
@@ -160,6 +179,10 @@ def _statistical_rows(path: Path, extension: str, limit: int) -> tuple[list[str]
 
 
 def _file_rows(path: Path, extension: str, limit: int) -> tuple[list[str], list[list[str]]]:
+    if extension == ".arff":
+        frame = read_arff(path.read_bytes()).frame.head(limit)
+        rows = [[_cell(v) for v in row] for row in frame.itertuples(index=False)]
+        return list(frame.columns), rows
     if extension == ".xlsx":
         from management.datasets.package import workbook_rows
 
@@ -183,7 +206,7 @@ def _file_rows(path: Path, extension: str, limit: int) -> tuple[list[str], list[
             with target.open("wb") as out:
                 # The size in the header can lie: stop at the cap while copying.
                 shutil.copyfileobj(_Capped(member, MAX_ZIP_MEMBER_BYTES), out)
-    return _statistical_rows(target, inner, limit)
+    return _file_rows(target, inner, limit)
 
 
 def _too_large() -> APIError:

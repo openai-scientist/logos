@@ -195,6 +195,12 @@ class WorkspaceKind:
     #: what is left in its last phase: ``handing_on(app_state, workspace_id)`` gives the check
     #: ``phases.going_on`` asks there
     handing_on: Callable[..., Any] | None = None
+    #: what holds a tool of its assistant back, beside a question put off: ``holding(app_state,
+    #: workspace_id, actor, phase, blocked)`` gives the check to ask instead of ``blocked``
+    holding: Callable[..., Any] | None = None
+    #: which of the pinned inputs a new Run works on: ``binds_run(db, workspace, inputs, runs,
+    #: link_id)`` gives them with the Run's lineage; None: all of them
+    binds_run: Callable[..., Any] | None = None
     #: the dataset files a Run of it may be started on; None: it reads what a link hands on
     run_files: RunFilesOf | None = None
     #: the dataset versions it reads by itself, beside its pinned inputs: ``datasets(db,

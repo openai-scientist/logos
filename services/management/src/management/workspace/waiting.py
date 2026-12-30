@@ -209,7 +209,7 @@ async def _elsewhere(app_state, db, workspace_id: UUID, then: str | None) -> Sta
         if asked.state != "waiting" or asked.workspace_id is None:
             continue
         target = await db.get(Workspace, UUID(asked.workspace_id))
-        if target is None or await runs.open_run(db, target.id) is None:
+        if target is None or all(r.finished for r in await runs.runs_of(db, target.id)):
             continue
         theirs = await _sessions(app_state, db, target.id)
         name = target.kind.capitalize()
@@ -226,10 +226,12 @@ async def _elsewhere(app_state, db, workspace_id: UUID, then: str | None) -> Sta
 
 async def _sessions(app_state, db, workspace_id: UUID) -> list[Any]:
 
+    run_id = runs.run_key(workspace_id)[1]
     found = await db.scalars(
         select(AgentSession)
         .where(
             AgentSession.workspace_id == workspace_id,
+            *([AgentSession.run_id == run_id] if run_id else []),
             AgentSession.role.not_in((Role.TUTOR.value, Role.CRITIC.value)),
             AgentSession.design_id.is_(None),  # an older conversation about one plan: read only
         )
@@ -319,8 +321,8 @@ async def stands(
                     rows,
                     sessions,
                     then,
-                    goes_on=workspace.id in continuity.going_on,
-                    why=continuity.stopped_by.get(workspace.id),
+                    goes_on=runs.run_key(workspace.id) in continuity.going_on,
+                    why=continuity.stopped_by.get(runs.run_key(workspace.id)),
                 )  # fmt: skip
                 or await _elsewhere(app_state, db, workspace.id, then)
                 or on_words(rows, sessions, then)

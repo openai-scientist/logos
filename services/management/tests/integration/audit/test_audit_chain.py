@@ -1,4 +1,4 @@
-from sqlalchemy import event, func, select, update
+from sqlalchemy import event, select, update
 
 from management.audit.chain import write_checkpoint
 from management.audit.models import DEFAULT_CHAIN, AuditChainHead, AuditEvent, Incident
@@ -7,7 +7,7 @@ from management.projects.models import Project
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.monitoring import login_admin
-from tests.helpers.projects import PROJECTS
+from tests.helpers.projects import PROJECTS, create_project
 
 INTEGRITY = "/api/v1/audit/integrity"
 
@@ -98,13 +98,17 @@ async def test_an_action_whose_audit_row_cannot_be_written_does_not_happen(harne
 
     async with harness.client() as client:
         session = await login(harness, client, uid="manager", email="manager@example.com")
+        # a change, not a creation: that one takes its slug in a savepoint, which SQLite commits
+        project = await create_project(client, session, name="Study")
         event.listen(AuditEvent, "before_insert", fails)
         try:
-            made = await client.post(
-                PROJECTS, json={"name": "Study"}, headers=mutation_headers(session["csrf_token"])
+            changed = await client.patch(
+                f"{PROJECTS}/{project['id']}",
+                json={"name": "Other"},
+                headers=mutation_headers(session["csrf_token"]),
             )
         finally:
             event.remove(AuditEvent, "before_insert", fails)
-    assert made.status_code == 500
+    assert changed.status_code == 500
     async with harness.factory() as db:
-        assert await db.scalar(select(func.count()).select_from(Project)) == 0
+        assert await db.scalar(select(Project.name)) == "Study"

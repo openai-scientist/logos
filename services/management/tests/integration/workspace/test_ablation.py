@@ -65,7 +65,7 @@ async def test_a_run_records_the_ablation_and_hashes_that_tell_the_arms_apart(
     harness = bench
     async with harness.client() as client:
         s = await study(harness, client)
-        ws = await workspace(client, s)
+        ws = await workspace(client, s, kind="question")
         arm = await _start(client, s, ws)
         ended = await client.post(f"{s.base}/{ws['id']}/runs/{arm['id']}/finish",
                                   json={"status": "stopped", "reason": "next arm"},

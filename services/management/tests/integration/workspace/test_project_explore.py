@@ -5,8 +5,10 @@ import asyncio
 import base64
 import io
 import json
-from uuid import UUID
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
+import httpx
 import pandas as pd
 import pytest
 from sqlalchemy import select
@@ -25,6 +27,7 @@ from tests.integration.workspace.test_workspace_formulator import (
     _explorer,
     _model,  # noqa: F401 - the autouse fixture
 )
+from tests.integration.workspace.test_workspace_run_contract import _done, _fresh, _runs
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +42,7 @@ def _titles(monkeypatch):
     """A session is named in the background: here without the look-up of a model that is not
     there, whose thread the end of each test waited for."""
 
-    async def named(_state, question, _names):
+    async def named(_state, question, *_):
         return titles.fallback(question)
 
     monkeypatch.setattr(titles, "generate", named)
@@ -257,6 +260,66 @@ async def test_the_raw_file_of_a_sealed_intake_is_read_as_the_intake_is(harness)
     ] * 2
 
 
+@pytest.mark.parametrize("archived,second_sealed", [(False, False), (True, False), (False, True)])
+async def test_explore_reads_the_seal_owner_with_concurrent_runs(harness, archived, second_sealed):
+    sent: list[dict] = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s, ws, _, version = await _fresh(harness, client)
+        runs = []
+        for sealed in (True, second_sealed):
+            body = {
+                "title": "Explore ownership",
+                "inputs": [{"dataset_version_id": version}],
+                "aim": "predict_or_test" if sealed else "explore",
+            }
+            if sealed:
+                body.update(outcome="y", split={"method": "tail_by_order", "fraction": 0.2})
+            response = await client.post(_runs(s, ws), json=body, headers=s.headers)
+            assert response.status_code == 201, response.text
+            runs.append(response.json()["data"])
+            await _done(harness)
+        if archived:
+            stopped = await client.post(
+                f"{_runs(s, ws)}/{runs[0]['id']}/finish",
+                json={"status": "stopped", "reason": "Keep sealed evidence"},
+                headers=s.headers,
+            )
+            assert stopped.status_code == 200, stopped.text
+
+        before = await records(harness, ws["id"])
+        session = await _session(client, s, [version])
+        response = await client.get(_url(s, f"/sessions/{session['id']}/data"))
+        assert response.status_code == 200, response.text
+        (preview,) = response.json()["data"]
+        answer = await _ask(client, s, session, "Show city counts")
+        after = await records(harness, ws["id"])
+        added = [row for row in after if row.seq > max(row.seq for row in before)]
+
+        if second_sealed:
+            assert preview["error"] == "SEALED_IN_SEVERAL"
+            assert "multiple runs" in preview["error_message"]
+            assert answer.status_code == 409, answer.text
+            assert answer.json()["error"]["code"] == "SEALED_IN_SEVERAL"
+            assert not sent and not added
+            return
+
+        assert not preview.get("error"), preview
+        assert preview["part"] == "exploration"
+        assert 0 < preview["row_count"] < 400
+        assert all("y" not in row for row in preview["preview"])
+        assert answer.status_code == 201, answer.text
+        (read,) = answer.json()["data"]["tables"]
+        assert read["part"] == "exploration" and read["rows_read"] == preview["row_count"]
+        assert len(_frame(sent[0])) == preview["row_count"]
+        if archived:
+            assert not added
+        else:
+            looks = [row for row in added if row.object_kind == "data.look"]
+            assert len(looks) == 2
+            assert all(row.run_id == runs[0]["id"] for row in added)
+
+
 async def test_an_unsealed_outcome_is_left_out_of_the_table(harness):
     sent: list[dict] = []
     _explorer(harness, sent, REPLY)
@@ -298,6 +361,348 @@ async def test_a_stranger_gets_404_on_every_route(harness):
         assert asked.status_code == 404
 
 
+async def test_cancel_running_ask(harness):
+    entered = asyncio.Event()
+
+    async def block(request):
+        entered.set()
+        await asyncio.Event().wait()
+        return httpx.Response(200, json=REPLY)
+
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+    harness.app.state.explorer_transport = httpx.MockTransport(block)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        session = await _session(client, s, [version])
+        rid = str(uuid4())
+        path = _url(s, f"/sessions/{session['id']}/ask")
+        ask = asyncio.create_task(
+            client.post(path, json={"question": "q", "request_id": rid}, headers=s.headers)
+        )
+        await asyncio.wait_for(entered.wait(), 10)
+        cancelled = await client.post(f"{path}/{rid}/cancel", headers=s.headers)
+        answer = await ask
+        assert cancelled.status_code == 202 and cancelled.json()["data"] == {"cancelled": True}
+        assert answer.status_code == 409 and answer.json()["error"]["code"] == "ASK_CANCELLED"
+        assert (await client.get(_url(s, f"/sessions/{session['id']}"))).json()["data"][
+            "steps"
+        ] == []
+        missing = await client.post(f"{path}/{rid}/cancel", headers=s.headers)
+        assert missing.status_code == 404 and missing.json()["error"]["code"] == "ASK_NOT_RUNNING"
+
+
+async def test_streamed_data_ask_reports_only_observed_work_and_sources(harness):
+    _explorer(harness, [], REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        session = await _session(client, s, [version])
+        response = await client.post(
+            _url(s, f"/sessions/{session['id']}/ask/stream"),
+            json={"question": "What are the jobs?"},
+            headers=s.headers,
+        )
+        assert response.status_code == 200
+        frames = [frame.splitlines() for frame in response.text.strip().split("\n\n")]
+        events = [(frame[0].removeprefix("event: "), json.loads(frame[1][6:])) for frame in frames]
+        progress = [event for name, event in events if name == "progress"]
+        assert [event["type"] for event in progress] == [
+            "route",
+            "retrieve",
+            "synthesize",
+            "code",
+            "summary",
+        ]
+        assert progress[1]["sources"] == [{"id": version, "label": "Bank", "kind": "dataset"}]
+        assert events[-1][0] == "result" and events[-1][1]["status"] == "ok"
+        assert events[-1][1]["progress"] == progress[:-1]
+
+
+async def test_preview_sealed_and_multiple_seals(harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        ws = await _seal(harness, client, s, version)
+        session = await _session(client, s, [version])
+        before = len(await _looks(harness, ws))
+        path = _url(s, f"/sessions/{session['id']}/data")
+        item = (await client.get(path)).json()["data"][0]
+        assert item["part"] == "exploration" and item["row_count"] < 1200
+        assert next(c for c in item["columns"] if c["name"] == "y")["hidden"]
+        assert all("y" not in row for row in item["preview"])
+        assert len(await _looks(harness, ws)) == before + 1
+        await _seal(harness, client, s, version, "Second")
+        assert (await client.get(path)).json()["data"][0]["error"] == "SEALED_IN_SEVERAL"
+
+
+async def test_package_sources_preview_ask_missing_and_seal(harness, monkeypatch):
+    from management.datasets.models import DatasetVersionResource
+    from management.explore import service
+
+    sent = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        async with harness.app.state.session_factory() as db:
+            original = await db.get(DatasetVersion, UUID(version))
+            dataset_id = original.dataset_id
+        url = f"{PROJECTS}/{s.project['id']}/datasets/{dataset_id}/versions/package"
+        uploaded = await client.post(
+            url,
+            files=[
+                ("files", ("one.csv", b"id,x\n1,2\n", "text/csv")),
+                ("files", ("two.csv", b"id,y\n1,3\n", "text/csv")),
+                ("files", ("notes.txt", b"notes", "text/plain")),
+            ],
+            headers=s.headers,
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        await read_names(client, s, str(dataset_id))
+        package = uploaded.json()["data"]["id"]
+        ws = await workspace(client, s)
+        data_base = f"{s.base}/{ws['id']}/data"
+        schema = await client.get(f"{data_base}/schema", params={"dataset_version_id": package})
+        assert (
+            schema.status_code == 409
+            and schema.json()["error"]["code"] == "PACKAGE_RESOURCE_REQUIRED"
+        )
+        checks = await client.post(
+            f"{data_base}/checks", json={"dataset_version_id": package}, headers=s.headers
+        )
+        assert (
+            checks.status_code == 409
+            and checks.json()["error"]["code"] == "PACKAGE_RESOURCE_REQUIRED"
+        )
+        confirmed = await client.patch(
+            f"{PROJECTS}/{s.project['id']}/datasets/{dataset_id}/versions/{package}/package",
+            headers=s.headers,
+            json={"resources": [{"name": "one", "role": "primary"}]},
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        sources = (await client.get(_url(s, "/sources"))).json()["data"]
+        source = next(item for item in sources if item["version_id"] == package)
+        assert source["layout"] == "package" and source["resource_count"] == 3
+        assert source["readable"] is True
+        assert [(r["name"], r["row_count"]) for r in source["resources"]] == [
+            ("one", 1),
+            ("two", 1),
+            ("notes", None),
+        ]
+        session = await _session(client, s, [package])
+        data_url = _url(s, f"/sessions/{session['id']}/data")
+        data = (await client.get(data_url)).json()["data"]
+        assert [item["table"] for item in data] == ["one", "two"]
+        assert [item["preview"] for item in data] == [[{"id": 1, "x": 2}], [{"id": 1, "y": 3}]]
+        answer = await _ask(client, s, session)
+        assert answer.status_code == 201, answer.text
+        assert [item["name"] for item in sent[0]["tables"]] == ["one", "two"]
+        async with harness.app.state.session_factory() as db:
+            resource = await db.scalar(
+                select(DatasetVersionResource).where(
+                    DatasetVersionResource.version_id == UUID(package),
+                    DatasetVersionResource.name == "two",
+                )
+            )
+            await harness.app.state.file_store.delete(resource.storage_key)
+        source = next(
+            item
+            for item in (await client.get(_url(s, "/sources"))).json()["data"]
+            if item["version_id"] == package
+        )
+        assert source["readable"] is False and source["reason"] == "DATASET_FILE_MISSING"
+
+        real_resources = service.package_resources
+
+        async def many_resources(db, version_id):
+            resources = await real_resources(db, version_id)
+            return resources[:1] * 11
+
+        monkeypatch.setattr(service, "package_resources", many_resources)
+        too_many = await client.get(data_url)
+        assert too_many.status_code == 409 and too_many.json()["error"]["code"] == "TOO_MANY_TABLES"
+        too_many_ask = await _ask(client, s, session)
+        assert (
+            too_many_ask.status_code == 409
+            and too_many_ask.json()["error"]["code"] == "TOO_MANY_TABLES"
+        )
+        monkeypatch.setattr(service, "package_resources", real_resources)
+
+        async def sealed(*args):
+            return {package: service.Holding(sealed={uuid4(): "Workspace"})}
+
+        monkeypatch.setattr(service, "holdings", sealed)
+        refusal = await client.get(data_url)
+        assert (
+            refusal.status_code == 409
+            and refusal.json()["error"]["code"] == "PACKAGE_SEALED_UNSUPPORTED"
+        )
+
+
+async def test_title_lifecycle_and_regeneration(harness, monkeypatch):
+    from management.explore import titles
+
+    async def generated(state, question, *_args):
+        return "Subscription rate by job"
+
+    monkeypatch.setattr(titles, "generate", generated)
+    _explorer(harness, [], REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        a = await _upload(client, s, "Bank")
+        session = await _session(client, s, [a])
+        url = _url(s, f"/sessions/{session['id']}")
+        assert session["title"] == "Bank" and session["title_source"] == "data"
+        assert session["dataset_names"] == ["Bank"] and session["first_question"] is None
+        asked = await _ask(client, s, session, "Subscription rate by job?")
+        assert asked.json()["data"]["status"] == "ok", asked.json()
+        for _ in range(100):
+            item = (await client.get(url)).json()["data"]["session"]
+            if item["title_source"] == "auto":
+                break
+            await asyncio.sleep(0.01)
+        assert item["title"] == "Subscription rate by job"
+        assert item["first_question"] == "Subscription rate by job?"
+        changed = await client.patch(url, json={"title": "My title"}, headers=s.headers)
+        assert changed.json()["data"]["title_source"] == "user"
+        refused = await client.post(url + "/title/regenerate", headers=s.headers)
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == "TITLE_IS_USER"
+        reset = await client.patch(url, json={"title": ""}, headers=s.headers)
+        assert reset.json()["data"]["title_source"] == "data"
+        accepted = await client.post(url + "/title/regenerate", headers=s.headers)
+        assert accepted.status_code == 202
+
+
+async def test_collection_selection_is_persisted_and_only_selected_table_is_sent(harness):
+    sent = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        created = await upload_dataset(client, s.session, s.project["id"])
+        dataset = created.json()["data"]["id"]
+        base = f"{PROJECTS}/{s.project['id']}/datasets/{dataset}/versions"
+        package = await client.post(
+            base + "/package",
+            headers=s.headers,
+            files=[("files", ("first.csv", table(100))), ("files", ("second.csv", table(200)))],
+        )
+        assert package.status_code == 201, package.text
+        version = package.json()["data"]["id"]
+        await read_names(client, s, dataset)
+        harness.app.state.settings.explore_data_project_ids += f",{s.project['id']}"
+        session = await client.post(
+            _url(s, "/sessions"),
+            headers=s.headers,
+            json={"dataset_version_ids": [version], "dataset_resources": {version: ["second"]}},
+        )
+        assert session.status_code == 201, session.text
+        data = session.json()["data"]
+        assert data["dataset_resources"] == {version: ["second"]}
+        asked = await _ask(client, s, data, "Summarize this table")
+        assert asked.status_code == 201, asked.text
+        assert sent[0]["table_name"] == "second" and "tables" not in sent[0]
+        assert asked.json()["data"]["tables"][0]["name"] == "second"
+        assert asked.json()["data"]["tables"][0]["resource_name"] == "second"
+        again = await client.get(_url(s, f"/sessions/{data['id']}"))
+        assert again.json()["data"]["session"]["dataset_resources"] == {version: ["second"]}
+        other = await _upload(client, s, "Independent", table(300))
+        mixed = await client.patch(
+            _url(s, f"/sessions/{data['id']}"),
+            headers=s.headers,
+            json={"dataset_version_ids": [version, other]},
+        )
+        assert mixed.status_code == 200, mixed.text
+        assert mixed.json()["data"]["dataset_resources"] == {version: ["second"]}
+        mixed_ask = await _ask(client, s, data, "Compare the sources")
+        assert mixed_ask.status_code == 201, mixed_ask.text
+        assert len(sent[-1]["tables"]) == 2
+        multi = await client.patch(
+            _url(s, f"/sessions/{data['id']}"),
+            headers=s.headers,
+            json={"dataset_resources": {version: ["first", "second"]}},
+        )
+        assert multi.status_code == 409
+        assert multi.json()["error"]["code"] == "PACKAGE_MULTI_TABLE_UNSUPPORTED"
+
+
+async def test_conservative_intent_routing_requires_explicit_scope(harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        project_intent = await client.post(
+            _url(s, "/intent"),
+            headers=s.headers,
+            json={"question": "Create a report", "scope": "data"},
+        )
+        assert project_intent.status_code == 200
+        assert project_intent.json()["data"]["intent"] == "report"
+        assert (await client.get(_url(s, "/sessions"))).json()["data"] == []
+        session = await _session(client, s)
+        url = _url(s, f"/sessions/{session['id']}/intent")
+        answer = await client.post(
+            url, headers=s.headers, json={"question": "What does the report say?", "scope": "data"}
+        )
+        assert answer.status_code == 200 and answer.json()["data"]["intent"] == "answer"
+        report = await client.post(
+            url,
+            headers=s.headers,
+            json={"question": "Create a detailed report on sales", "scope": "data"},
+        )
+        assert report.status_code == 200 and report.json()["data"]["intent"] == "report"
+        paper = await client.post(
+            url,
+            headers=s.headers,
+            json={"question": "Write a report on this paper", "scope": "papers"},
+        )
+        assert paper.status_code == 200 and paper.json()["data"]["intent"] == "report_unavailable"
+        ambiguous = await client.post(url, headers=s.headers, json={"question": "Create a report"})
+        assert (
+            ambiguous.status_code == 422 and ambiguous.json()["error"]["code"] == "SCOPE_REQUIRED"
+        )
+
+
+async def test_metric_confirmation_is_bound_to_question_and_source_snapshot(harness):
+    sent = []
+    _explorer(harness, sent, {**REPLY, "rows": [{"average": 15}], "columns": ["average"]})
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s, content=b"value_usd\n10\n20\n")
+        session = await _session(client, s, [version])
+        first = await _ask(client, s, session, "What is average profit?")
+        assert first.status_code == 201, first.text
+        clarification = first.json()["data"]
+        assert clarification["outcome"] == "clarification"
+        assert clarification["clarification"]["kind"] == "metric_definition"
+        assert clarification["rows"] == [] and not sent
+        source = clarification["provenance"]["loaded_sources"][0]
+        url = _url(s, f"/sessions/{session['id']}/ask")
+        body = {
+            "question": "Confirmed",
+            "parent_step_id": clarification["id"],
+            "clarification_confirmation": {
+                "source_id": source["source_id"],
+                "metric_column": "value_usd",
+                "confirmed": True,
+            },
+        }
+        answer = await client.post(url, json=body, headers=s.headers)
+        assert answer.status_code == 201, answer.text
+        assert answer.json()["data"]["question"] == "What is average profit?"
+        assert len(sent) == 1 and "User-confirmed definition" in sent[0]["question"]
+        again = await client.get(_url(s, f"/sessions/{session['id']}"))
+        assert again.json()["data"]["steps"][0]["outcome"] == "clarification"
+        other = await _upload(client, s, name="Other", content=b"value_usd\n5\n")
+        changed = await client.patch(
+            _url(s, f"/sessions/{session['id']}"),
+            json={"dataset_version_ids": [other]},
+            headers=s.headers,
+        )
+        assert changed.status_code == 200
+        stale = await client.post(url, json=body, headers=s.headers)
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "SOURCE_CHANGED"
+        assert len(sent) == 1
+
+
 async def test_numeric_verification_blocks_wrong_answer_and_keeps_evidence(harness):
     sent = []
     result = {**REPLY, "rows": [{"average": 20}], "columns": ["average"], "row_count": 1}
@@ -323,3 +728,147 @@ async def test_numeric_verification_blocks_wrong_answer_and_keeps_evidence(harne
         assert wrong.json()["data"]["rows"] == []
         history = await client.get(_url(s, f"/sessions/{session['id']}"))
         assert history.json()["data"]["steps"][-1]["verification"]["status"] == "blocked"
+
+
+async def test_data_rollout_requires_an_explicit_project_id(harness):
+    sent = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        session = await _session(client, s, [await _upload(client, s)])
+        harness.app.state.settings.explore_data_project_ids = ""
+        refused = await _ask(client, s, session, "Summarize")
+        assert (
+            refused.status_code == 403
+            and refused.json()["error"]["code"] == "EXPLORE_DATA_DISABLED"
+        )
+        report = await client.post(
+            _url(s, f"/sessions/{session['id']}/analyze"),
+            json={"question": "Summarize"},
+            headers=s.headers,
+        )
+        assert report.status_code == 403 and not sent
+        harness.app.state.settings.explore_data_project_ids = str(s.project["id"])
+        allowed = await _ask(client, s, session, "Summarize")
+        assert allowed.status_code == 201 and len(sent) == 1
+        harness.app.state.settings.explore_data_project_ids = "other, *"
+        everywhere = await _ask(client, s, session, "Summarize")
+        assert everywhere.status_code == 201 and len(sent) == 2
+
+
+async def test_separate_comparison_answer_checks_source_labels_and_history(harness):
+    question = "Compare mean value_usd for each file separately"
+    sent = []
+    reply = {**REPLY, "columns": ["source", "average"], "rows": [], "row_count": 2}
+    _explorer(harness, sent, reply)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        first = await _upload(client, s, "Sales A", b"value_usd\n10\n20\n")
+        second = await _upload(client, s, "Sales B", b"value_usd\n100\n200\n")
+        session = await _session(client, s, [second, first])
+        labels = {f"{first}:": 15, f"{second}:": 150}
+        rows = [{"source": label, "average": value} for label, value in labels.items()]
+        reply["rows"] = rows
+        valid = await _ask(client, s, session, question)
+        item = valid.json()["data"]
+        assert item["rows"] == rows and item["outcome"] == "answered"
+        assert item["verification"]["status"] == "unverified"
+        assert any(
+            c["code"] == "output" and c["status"] == "pass" for c in item["verification"]["checks"]
+        )
+        assert item["provenance"]["used_sources"] is None
+        assert all(label in sent[-1]["question"] for label in labels)
+        for bad_rows, count in [
+            (rows[:1], 1),
+            ([{"source": "unknown", "average": 15}, rows[1]], 2),
+            ([{"average": 15}, {"average": 150}], 2),
+            (rows[:1], 2),
+            ([{"source": rows[0]["source"], "average": 150}, rows[1]], 2),
+        ]:
+            reply["rows"], reply["row_count"] = bad_rows, count
+            denied = await _ask(client, s, session, question)
+            assert denied.json()["data"]["outcome"] == "insufficient_evidence"
+            assert denied.json()["data"]["rows"] == []
+        history = (await client.get(_url(s, f"/sessions/{session['id']}"))).json()["data"]["steps"]
+        assert history[0]["verification"] == item["verification"]
+        assert all(step["verification"]["status"] == "blocked" for step in history[1:])
+
+
+async def test_what_explore_uses_is_booked_on_the_member_and_stops_at_the_limit(
+    harness, monkeypatch
+):
+    from management.explore import titles
+    from management.projects.settings_service import patch_section
+    from management.research.models import CostEntry, CostLedgerStart
+
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+    answered = asyncio.Event()
+
+    async def untitled(*_args):
+        pass
+
+    monkeypatch.setattr(titles, "start_for_step", untitled)
+
+    async def explorer(request):
+        if request.url.path == "/explore":
+            usage = {"input_tokens": 700, "output_tokens": 50}
+            return httpx.Response(200, json={**REPLY, "usage": usage})
+        await answered.wait()  # the sessions of a test share one connection
+        # an explanation that failed spent its tokens all the same
+        failed = {"event": "error", "usage": {"input_tokens": 300, "output_tokens": 20}}
+        return httpx.Response(
+            200, text=json.dumps(failed) + "\n", headers={"content-type": "application/x-ndjson"}
+        )
+
+    harness.app.state.explorer_transport = httpx.MockTransport(explorer)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        project_id, user_id = UUID(s.project["id"]), UUID(s.session["user"]["id"])
+        async with harness.factory() as db:
+            db.add(CostLedgerStart(id=1, started_at=datetime(2026, 1, 1, tzinfo=UTC)))
+            await patch_section(
+                db,
+                project_id=project_id,
+                section="spending",
+                version=0,
+                values={"token_limit": 1000},
+                actor_user_id=user_id,
+                request_id=None,
+            )
+            await db.commit()
+        session = await _session(client, s, [await _upload(client, s)])
+        assert (await _ask(client, s, session)).status_code == 201
+        answered.set()
+        await asyncio.gather(*explanations.running.values(), return_exceptions=True)
+        async with harness.factory() as db:
+            rows = (await db.scalars(select(CostEntry).order_by(CostEntry.occurred_at))).all()
+        assert [(r.source, r.role, r.project_id, r.user_id) for r in rows] == [
+            ("explore", "explore", project_id, user_id)
+        ] * 2
+        assert [(r.input_tokens, r.output_tokens) for r in rows] == [(700, 50), (300, 20)]
+
+        refused = await _ask(client, s, session, "again?")
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == "PROJECT_BUDGET_EXCEEDED"
+
+
+async def test_personal_values_reach_neither_the_data_tab_nor_the_explorer(harness):
+    sent: list[dict] = []
+    _explorer(harness, sent, REPLY)
+    rows = "student_id,score\n" + "".join(f"SV{i // 2:04d},{i}\n" for i in range(40))
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s, "Students", rows.encode(), read=False)
+        (held,) = (await client.get(f"{PROJECTS}/{s.project['id']}/datasets")).json()["data"]
+        await read_names(client, s, held["id"], ["student_id"])
+        session = await _session(client, s, [version])
+        (shown,) = (await client.get(_url(s, f"/sessions/{session['id']}/data"))).json()["data"]
+        asked = await _ask(client, s, session, "How many students?")
+        assert asked.status_code == 201, asked.text
+    assert [c["name"] for c in shown["columns"] if c["personal"]] == ["student_id"]
+    # the person reads that a value is there and never which; the model gets no such column at all
+    assert "SV0001" not in json.dumps(shown)
+    read = pd.read_parquet(io.BytesIO(base64.b64decode(sent[0]["table"])))
+    assert "student_id" not in read.columns and len(read) == 40
+    assert "SV0001" not in json.dumps(sent)
+    assert asked.json()["data"]["question"] == "How many students?"

@@ -119,7 +119,7 @@ async def limit(harness: Harness, project_id: str, user_id: str, tokens: int) ->
             project_id=UUID(project_id),
             section="spending",
             version=0,
-            values={"capped": True, "token_limit": tokens, "warn_at": "80", "at_limit": "stop"},
+            values={"token_limit": tokens, "warn_at": "80", "at_limit": "stop"},
             actor_user_id=UUID(user_id),
             request_id=None,
         )

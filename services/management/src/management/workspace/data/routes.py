@@ -16,14 +16,16 @@ from typing import Any, Literal
 from uuid import UUID
 
 import pandas as pd
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from logos_data.review import Answer
 from logos_data.statements import AFTER_OUTCOME, BEFORE_OUTCOME
 from logos_dataset.layers import delimiter_of
+from logos_dataset.study import SealSpec
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.heavy import PARQUET
 from management.core.responses import ApiResponse, ok
@@ -32,8 +34,14 @@ from management.datasets.intake import unreadable_of
 from management.datasets.models import Dataset, DatasetVersionResource
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.package import resource_bytes
+from management.datasets.personal_columns import stored_overrides
+from management.datasets.preview import mask
+from management.datasets.pseudonyms import told, workspace_read
+from management.datasets.schemas import DatasetPreview
+from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
-from management.workspace import skill_context
+from management.projects.settings_service import effective_section
+from management.workspace import runs, skill_context
 from management.workspace.access import open_workspace
 from management.workspace.data import critic, dossier, evidence, formulator, names, service
 from management.workspace.data.jobs import FINISHED, KNOWN, QUEUED, job_state, jobs_of, refusal
@@ -45,10 +53,13 @@ from management.workspace.data.tables import (
     workspace_table,
 )
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.objects import DATA_HANDOFF
 from management.workspace.opened import refuse_kept
 from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.review import background_of
+from management.workspace.run_scope import requested_run, selected_run_id
 from management.workspace.statements import state
+from management.workspace.turns import ensure_turn_allowed
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}/workspaces/{workspace_id}/data", tags=["workspace data"])
@@ -76,6 +87,17 @@ class OutcomeDeclaration(BaseModel):
 class SchemaColumn(BaseModel):
     name: str
     type: Literal["integer", "number", "boolean", "datetime", "text"]
+    #: How many of its cells are empty, as recorded at the publication; null when not known (a
+    #: version not published here, an outcome, whose gaps may tell of sealed rows).
+    missing: int | None = None
+
+
+class PublishedSplit(BaseModel):
+    exploration: int
+    confirmation: int
+    #: the rows kept aside were read already, by an Explore confirmation or by Execution: they open
+    #: once, so no later test can be made on them
+    opened: bool = False
 
 
 class VersionSchema(BaseModel):
@@ -83,6 +105,9 @@ class VersionSchema(BaseModel):
     columns: list[SchemaColumn]
     rows: int
     column_count: int
+    #: The rows of a published version open for exploration and kept aside, counted on the version
+    #: itself; null when none are kept aside or the version was not published here.
+    split: PublishedSplit | None = None
 
 
 class SealDecision(BaseModel):
@@ -156,11 +181,20 @@ class PurposeViewCreate(BaseModel):
 
 
 async def _data_workspace(
-    db: AsyncSession, principal: Principal, project_id: UUID, workspace_id: UUID, *, write: bool
+    db: AsyncSession,
+    principal: Principal,
+    project_id: UUID,
+    workspace_id: UUID,
+    *,
+    write: bool,
+    run_scoped: bool = True,
 ) -> Workspace:
     row = await open_workspace(db, principal, project_id, workspace_id, write=write)
     if row.kind != "data":
         raise APIError(409, "NOT_A_DATA_WORKSPACE", "This route is for a data Workspace")
+    if run_scoped:
+        run_id = await selected_run_id(db, workspace_id)
+        requested_run.set((workspace_id, run_id or ""))
     return row
 
 
@@ -172,10 +206,12 @@ def _actor_id(principal: Principal) -> str:
     return str(principal.user.id)
 
 
-async def _run(request: Request, workspace: Workspace, principal: Principal, work) -> Any:
+async def _run(
+    request: Request, workspace: Workspace, principal: Principal, work, *, expected_floor=None
+) -> Any:
     try:
         return await jobs_of(request.app.state).run(
-            request.app.state, workspace.id, work, _user(principal)
+            request.app.state, workspace.id, work, _user(principal), expected_floor=expected_floor
         )
     except KNOWN as error:
         raise refusal(error) from error
@@ -218,6 +254,7 @@ async def submit_checks(
     outcome: str | None = None,
     positive: Any = None,
     resource_name: str | None = None,
+    split: SealSpec | None = None,
     by_run: bool = False,
 ) -> str:
     """Queue the check suite on a version of ``workspace``'s project; the job's id. Commits
@@ -227,9 +264,28 @@ async def submit_checks(
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != workspace.project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    run = await runs.open_run(db, workspace.id)
+    if run is not None and (run.data.get("plan") or {}).get("fresh_data"):
+        selected = run.data.get("datasets") or []
+        if len(selected) != 1 or str(version_id) != str(selected[0].get("version_id")):
+            raise APIError(
+                409, "RUN_DATASET_MISMATCH", "Checks must use the dataset selected for this Run."
+            )
+        if resource_name is not None:
+            raise APIError(
+                422, "RESOURCE_OVERRIDE_NOT_ALLOWED", "A Run uses the whole selected dataset."
+            )
     await refuse_kept(db, workspace.project_id, [version])
     store = app_state.file_store
-    if version.layout == "package":
+    if version.layout == "package" and resource_name is None and run is not None:
+        try:
+            data = await workspace_table(app_state, db, workspace.id, version)
+        except ParentUnreadable as error:
+            raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
+        name = TABLE_NAME
+    elif version.layout == "package":
+        if resource_name is None:
+            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
         if not resource_name:
             raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
         resource = await db.scalar(
@@ -282,7 +338,8 @@ async def submit_checks(
             chosen,
             outcome=outcome,
             positive=positive,
-            allow_unsealed=unsealed,
+            allow_unsealed=unsealed and split is None,
+            split=split,
             dataset_name=dataset_name,
             unreadable=unreadable,
         ),
@@ -328,6 +385,53 @@ async def declare_outcome(
     )
 
 
+@router.get("/preview", response_model=ApiResponse[DatasetPreview])
+async def read_run_preview(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[DatasetPreview]:
+    """Preview the selected run's input, including prepared versions and combined collections."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await require_dataset_reader(db, principal, project_id)
+    await db.commit()
+    version_id, columns, rows, truncated = await _run(
+        request, workspace, principal, service.preview_rows
+    )
+    version = await db.get(PlatformVersion, version_id)
+    dataset = None if version is None else await db.get(Dataset, version.dataset_id)
+    if dataset is None or dataset.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    settings = await effective_section(db, project_id, "data")
+    masking = bool(settings["pii"] and settings["mask"])
+    decided = await stored_overrides(db, dataset.id)
+    masked = mask(columns, rows, decided) if masking else None
+    record_audit(
+        db, actor_user_id=principal.user.id, action="data.delivered",
+        resource_type="dataset_version", resource_id=version_id, project_id=project_id,
+        details={"what": "dataset_preview", "dataset_id": str(dataset.id), "limit": 40},
+    )
+    await db.commit()
+    response.headers["Cache-Control"] = "private, no-store"
+    return ok(
+        DatasetPreview(
+            dataset_id=str(dataset.id),
+            version_id=str(version_id),
+            columns=columns,
+            rows=masked.rows if masked else rows,
+            truncated=truncated,
+            masking_applied=masking,
+            masked_cells=masked.masked_cells if masked else 0,
+            masking_available=masking,
+            detection_status="ready" if masking else "off",
+            classification_stored=bool(decided),
+        )
+    )
+
+
 @router.get("/schema", response_model=ApiResponse[VersionSchema])
 async def read_version_schema(
     project_id: UUID,
@@ -342,14 +446,22 @@ async def read_version_schema(
     type (integer, number, boolean, datetime, text; inferred from the first rows), the row and
     column counts. Never a row. 404 NOT_FOUND, 409 DATASET_FILE_MISSING (the file is gone from
     storage), 422 PLATFORM_STORAGE_REQUIRED, as ``checks``."""
-    await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await _data_workspace(db, principal, project_id, workspace_id, write=False, run_scoped=False)
     version = await db.get(PlatformVersion, dataset_version_id)
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     if version.layout == "package":
         if not resource_name:
-            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
+            from management.workspace.data.tables import collection_table
+
+            if (version.descriptor or {}).get("logos:combination_confirmed") is False:
+                raise APIError(
+                    409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection."
+                )
+            content, _ = await collection_table(db, request.app.state.file_store, version)
+            frame = pd.read_parquet(io.BytesIO(content))
+            return ok(_schema(dataset_version_id, frame, len(frame)))
         resource = await db.scalar(
             select(DatasetVersionResource).where(
                 DatasetVersionResource.version_id == version.id,
@@ -380,9 +492,13 @@ async def read_version_schema(
             data = await cached_parent(request.app.state, db, version)
         except ParentUnreadable as error:
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
+        facts = await _published_facts(db, workspace_id, dataset_version_id)
+        from management.workspace.design.facts import seal_opened
+
+        opened = await seal_opened(db, project_id, (facts.get("seal") or {}).get("id"))
         await db.commit()
         frame = pd.read_parquet(io.BytesIO(data))
-        return ok(_schema(dataset_version_id, frame, len(frame)))
+        return ok(_schema(dataset_version_id, frame, len(frame), facts, opened))
     if not version.storage_key:
         raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
     key, rows = version.storage_key, version.row_count
@@ -435,10 +551,48 @@ def _kind(series: pd.Series) -> str:
 _DATE = r"\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?"
 
 
-def _schema(version_id: UUID, frame: pd.DataFrame, rows: int) -> VersionSchema:
-    columns = [SchemaColumn(name=str(c), type=_kind(frame[c])) for c in frame.columns]  # type: ignore[arg-type]
+async def _published_facts(
+    db: AsyncSession, workspace_id: UUID, version_id: UUID
+) -> dict[str, Any]:
+    """What the publication of ``version_id`` recorded of the table it published."""
+    handed = await db.scalar(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.object_kind == DATA_HANDOFF,
+            StudyRecord.payload["data"]["dataset_version_id"].as_string() == str(version_id),
+        )
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+    return {} if handed is None else handed.payload["data"].get("facts") or {}
+
+
+def _schema(
+    version_id: UUID,
+    frame: pd.DataFrame,
+    rows: int,
+    facts: dict[str, Any] | None = None,
+    opened: bool = False,
+) -> VersionSchema:
+    gaps, seal = (facts or {}).get("missing") or {}, (facts or {}).get("seal") or {}
+    kept = seal.get("confirmation_rows")
+    columns = [
+        SchemaColumn(
+            name=str(c),
+            type=_kind(frame[c]),  # type: ignore[arg-type]
+            missing=round(gaps[str(c)] * rows) if str(c) in gaps else None,
+        )
+        for c in frame.columns
+    ]
     return VersionSchema(
-        dataset_version_id=str(version_id), columns=columns, rows=rows, column_count=len(columns)
+        dataset_version_id=str(version_id),
+        columns=columns,
+        rows=rows,
+        column_count=len(columns),
+        split=PublishedSplit(exploration=rows - kept, confirmation=kept, opened=opened)
+        if kept
+        else None,
     )
 
 
@@ -457,6 +611,13 @@ async def decide_seal(
     kept apart, and what they can confirm waits for the outcome (``outcome``)."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
+    outcome = await _run(request, workspace, principal, service.declared_outcome)
+    if outcome is not None:
+        # the outcome's distribution may already have been seen in the upload profile: say so
+        from management.workspace.data.pre_seal import note_pre_seal_view
+
+        await note_pre_seal_view(request.app.state, db, workspace, str(outcome), principal.user.id)
+        await db.commit()
     return await _job(
         request,
         workspace,
@@ -786,6 +947,24 @@ async def list_versions(
     return ok(await _run(request, workspace, principal, service.versions))
 
 
+@router.get("/compare", response_model=ApiResponse[dict[str, Any]])
+async def read_version_comparison(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    pair: Comparison = Depends(),
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Compare two clean version IDs from this run without creating a background job."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    found = await _run(
+        request, workspace, principal, lambda r: service.compare(r, pair.a, pair.b)
+    )
+    return ok(found)
+
+
 @router.post("/compare", status_code=202, response_model=ApiResponse[JobItem])
 async def compare_versions(
     project_id: UUID,
@@ -844,6 +1023,7 @@ async def start_critic_review(
     locked, then the comparison with the assistant's work. Its state is read from
     ``critique``."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await ensure_turn_allowed(request.app.state, db, project_id)
     await db.commit()
     if not critic.start(request.app.state, workspace.id, principal.user.id, asked=True):
         raise APIError(409, "CRITIQUE_RUNNING", "A critique of this Workspace is running")
@@ -969,6 +1149,30 @@ async def read_job(
 # ---- the picture story and the gate of the outcome --------------------------------------
 
 
+@router.get("/eda", response_model=ApiResponse[JobItem | None])
+async def read_eda(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[JobItem | None]:
+    """Read the selected run's last successful chart job without starting another one."""
+    await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    saved = await db.scalar(
+        select(StudyRecord.payload)
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.kind == FINISHED,
+            StudyRecord.payload["job"].as_string() == "eda",
+        )
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+    if saved is None:
+        return ok(None)
+    return ok(JobItem(id=saved["job_id"], kind="eda", status="finished", result=saved["result"]))
+
+
 @router.post("/eda", status_code=202, response_model=ApiResponse[JobItem])
 async def tell_story(
     project_id: UUID,
@@ -1012,6 +1216,22 @@ async def show_outcome(
     )
 
 
+@router.get("/eda/outcome/shapes", response_model=ApiResponse[dict[str, Any] | None])
+async def read_outcome_shapes(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any] | None]:
+    """How the outcome changes along each column its chart compared, as groups of rows (a count
+    and the middle half of the outcome, or the share of one level): null until a prediction opened
+    that chart (``eda/outcome``). Only a read: it records nothing."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.outcome_shapes))
+
+
 # ---- a side branch: questions in plain words, answered by Data Formulator ---------------------
 
 
@@ -1038,13 +1258,18 @@ async def ask_formulator(
     await db.commit()
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
-    model = await formulator.model(db, request.app.state)
+    model = await formulator.model(db, request.app.state, project_id, principal.user.id)
     await names.read(request.app.state, project_id, principal.user.id, workspace=workspace)
-    read = await _run(
+    read, version_id = await _run(
         request, workspace, principal,
-        lambda r: formulator.table(r, allow_unsealed=unsealed, without=r.personal),
+        lambda r: (
+            formulator.table(r, allow_unsealed=unsealed, without=r.personal), r.opened_from
+        ),
     )  # fmt: skip
-    answer = await formulator.ask(request.app.state, model, read, body.question)
+    read = await workspace_read(db, project_id, version_id, read)
+    answer = await formulator.ask(
+        request.app.state, model, read, told(body.question, list(read.personal))
+    )
     answer.pop("dialog", None)  # Data Formulator's conversation never leaves the server
     return ok(answer)
 
@@ -1159,10 +1384,58 @@ async def read_progress(
             principal,
             lambda r: {
                 **service.progress(r, published, critique),
+                "publication_review": critic.publication_review(critique),
                 "open_blockers": critic.open_blockers(critique),
             },
         )
     )
+
+
+@router.get("/studio-summary", response_model=ApiResponse[dict[str, Any]])
+async def read_studio_summary(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Read display summaries from the selected run without starting work or writing."""
+    from management.workspace.data import lifecycle, studio_summary
+    from management.workspace.data.jobs import KNOWN, at_revision, refusal
+    from management.workspace.data.store import load, projections_of
+
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    published = await published_from_recipe(db, workspace)
+    jobs = {}
+    for kind in ("checks", "eda"):
+        payload = await db.scalar(
+            select(StudyRecord.payload)
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.kind == FINISHED,
+                StudyRecord.payload["job"].as_string() == kind,
+            )
+            .order_by(StudyRecord.seq.desc())
+            .limit(1)
+        )
+        jobs[kind] = payload.get("result") if isinstance(payload, dict) else None
+    await db.commit()
+    critique = await critic.state_of(request.app.state, workspace)
+    async with jobs_of(request.app.state)._lock(workspace.id):
+        try:
+            async with study_reads(request.app.state, workspace.id) as reads:
+                revision = await lifecycle.latest_revision(reads, workspace)
+                record = await load(reads, request.app.state, workspace)
+                await at_revision(request.app.state, reads, record, revision)
+                result = studio_summary.summarize(
+                    record, published, critique, jobs.get("checks"), jobs.get("eda")
+                )
+        except KNOWN as error:
+            raise refusal(error) from error
+        finally:
+            # Derived core objects from a read must not enter the shared projection or be saved.
+            projections_of(request.app.state).drop(workspace.id)
+    return ok(result)
 
 
 @router.get("/params", response_model=ApiResponse[dict[str, Any]])

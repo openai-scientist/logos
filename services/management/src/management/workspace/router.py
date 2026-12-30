@@ -27,18 +27,18 @@ from management.core.sessions import (
 from management.datasets import personal_columns
 from management.db.session import get_db
 from management.workspace import (
+    ask,
     continuity,
     every_kind,  # noqa: F401 - the application is where the kinds are put together
     exposure,
     objects,
-    runs,
     skill_context,
     tutor,
 )
 from management.workspace.access import workspace_in, writable
 from management.workspace.configuration import agent_model
 from management.workspace.configuration_routes import router as configuration_router
-from management.workspace.data.agent import close_declined
+from management.workspace.data.agent import check_deferred, close_declined
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.data.threads_routes import router as threads_router
@@ -65,19 +65,27 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
+from management.workspace.report_feedback import router as report_feedback_router
+from management.workspace.request_scope import bind_workspace_run
 from management.workspace.research_routes import router as research_router
 from management.workspace.review import background_of
+from management.workspace.run_scope import selected_run_id
+from management.workspace.runs import run_of
 from management.workspace.runs_routes import router as runs_router
 from management.workspace.screen import Ask
+from management.workspace.session_scope import current_sessions, session_is_current
 from management.workspace.turns import (
     ensure_turn_allowed,
     make_runtime,
+    require_active_run,
     set_running,
     turns_of,
 )
 from management.workspace.writing.routes import router as writing_router
 
-router = APIRouter(prefix="/projects", tags=["workspaces"])
+router = APIRouter(
+    prefix="/projects", tags=["workspaces"], dependencies=[Depends(bind_workspace_run)]
+)
 router.include_router(data_router)
 router.include_router(threads_router)
 router.include_router(lifecycle_router)
@@ -85,6 +93,7 @@ router.include_router(runs_router)
 router.include_router(phases_router)
 router.include_router(results_router)
 router.include_router(research_router)
+router.include_router(report_feedback_router)
 router.include_router(links_router)
 router.include_router(execution_router)
 router.include_router(explore_router)
@@ -182,6 +191,15 @@ class Decisions(BaseModel):
     decisions: list[Decision] = Field(min_length=1)
 
 
+class DeferredAnswer(BaseModel):
+    """The answer to a question the researcher had left for later, named by its text."""
+
+    question: str = Field(min_length=1, max_length=4000)
+    # choose: ``answer`` is one of its options; answer: the researcher's own words
+    response: Literal["choose", "answer"]
+    answer: str = Field(min_length=1, max_length=4000)
+
+
 class MessageCreate(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
@@ -267,6 +285,8 @@ async def _session(
         or ((row.design_id is not None or row.role == Role.TUTOR) and row.created_by != user_id)
     ):
         raise APIError(404, "NOT_FOUND", "Session was not found")
+    if not await session_is_current(db, workspace.id, row.id):
+        raise APIError(404, "NOT_FOUND", "Session was not found")
     return row
 
 
@@ -333,7 +353,8 @@ async def list_workspaces(
 ) -> ApiResponse[list[WorkspaceItem]]:
     await require_project_access(db, principal, project_id)
     rows = await db.scalars(
-        select(Workspace).where(Workspace.project_id == project_id).order_by(Workspace.created_at)
+        select(Workspace).where(Workspace.project_id == project_id)
+        .order_by(Workspace.created_at, Workspace.id)
     )
     return ok([workspace_item(row) for row in rows])
 
@@ -416,10 +437,9 @@ async def list_sessions(
 ) -> ApiResponse[list[SessionItem]]:
     await require_project_access(db, principal, project_id)
     await workspace_in(db, project_id, workspace_id)
+    query = select(AgentSession).where(AgentSession.workspace_id == workspace_id)
     rows = await db.scalars(
-        select(AgentSession)
-        .where(AgentSession.workspace_id == workspace_id)
-        .order_by(AgentSession.created_at)
+        (await current_sessions(db, workspace_id, query)).order_by(AgentSession.created_at)
     )
     # a design's conversation and a tutor are the researcher's own (``_session``)
     return ok(
@@ -535,8 +555,11 @@ async def open_session(
     if body.role == Role.TUTOR:
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor through the Workspace's ask")
     workspace = await workspace_in(db, project_id, workspace_id)
+    workspace = await db.get(Workspace, workspace.id, with_for_update=True)
+    await require_active_run(db, workspace)
     row = AgentSession(
         workspace_id=workspace.id,
+        run_id=await selected_run_id(db, workspace.id),
         role=str(body.role),
         status="idle",
         created_by=principal.user.id,
@@ -581,22 +604,18 @@ async def send_turn(
     """Start a turn in the background; its events come on the Workspace's stream."""
     await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
+    await require_active_run(db, workspace)
     session = await _session(db, workspace, session_id, principal.user.id)
     _goes_on(session)
     if session.role == Role.TUTOR:
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor from the Workspace's ask.")
     await ensure_turn_allowed(request.app.state, db, project_id)
     await agent_model(request.app.state, workspace.id, Role(session.role))
-    session = await set_running(request.app.state, workspace_id, session.id, waiting=False)
-    # no work goes outside a Run: the first turn with none open opens one, before the agent is
-    # built, so the agent reads the Run it works in; a turn that cannot start gives the session
-    # back, so it is never left running with no turn
+    session = await set_running(
+        request.app.state, workspace_id, session.id, waiting=False,
+        run_actor=principal.user.id, run_title=body.text,
+    )
     try:
-        async with study_writes(request.app.state, workspace_id) as writes:
-            await runs.ensure_open(
-                writes, request.app.state, await writes.get(Workspace, workspace_id),
-                actor_user_id=principal.user.id, title=body.text,
-            )  # fmt: skip
         runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     except BaseException:
         async with study_writes(request.app.state, workspace_id) as writes:
@@ -801,6 +820,50 @@ async def decide_approvals(
 
 
 @router.post(
+    "/{project_id}/workspaces/{workspace_id}/questions/deferred",
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def answer_deferred(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: DeferredAnswer,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Answer a question left for later. It starts no turn: the agent reads the answer in the
+    next one."""
+    await writable(db, principal, project_id)
+    workspace = await workspace_in(db, project_id, workspace_id)
+    if workspace.kind != "data":
+        raise APIError(409, "NO_DEFERRED_QUESTION", "This Workspace leaves no question for later")
+    await require_active_run(db, workspace)
+    await db.commit()
+    app_state = request.app.state
+    asked = await ask.deferred_question(app_state, workspace.id, body.question)
+    if asked is None:
+        raise APIError(
+            409, "NO_DEFERRED_QUESTION", "This question no longer waits for an answer: reload it"
+        )
+    given = response_of(asked, {"response": body.response, "text": body.answer})
+    if given is None:
+        raise APIError(
+            422,
+            "ANSWER_NOT_OFFERED",
+            "This question does not take that answer: choose one of its options or say it in "
+            "your own words",
+        )
+    question = str(asked.get("question") or body.question)
+    await ask.answer_deferred(
+        app_state, workspace.id, principal.user.id, question, given["response"], given["text"]
+    )
+    check = None
+    if asked.get("kind") == "fact":
+        check = await check_deferred(app_state, workspace, principal.user.id, asked, given["text"])
+    return ok({"question": question, "answer": given["text"], "check": check})
+
+
+@router.post(
     "/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/messages",
     status_code=202,
     response_model=ApiResponse[MessageQueued],
@@ -942,10 +1005,11 @@ async def stream_events(
     workspace_id: UUID,
     request: Request,
     after: int | None = Query(default=None, ge=0),
+    run_id: str | None = Query(default=None, min_length=1, max_length=64),
 ) -> StreamingResponse:
-    """Every Study Record of the Workspace as ``event: record`` with ``id`` = ``seq``, from the
-    table first, then each as it commits; the live text of an answer as ``event: delta`` (no
-    ``id``, never stored). Reconnect with ``Last-Event-ID``; a keep-alive comes every 15 s."""
+    """Study Records of the Workspace or selected run as ``event: record`` with ``id`` = ``seq``,
+    from the table first, then each as it commits; the live text of an answer as ``event: delta``
+    (no ``id``, never stored). Reconnect with ``Last-Event-ID``; a keep-alive comes every 15 s."""
     if request.headers.get("Origin") is not None:
         require_origin(request)
     start_seq = after or 0
@@ -960,11 +1024,14 @@ async def stream_events(
         principal = await get_principal_without_touch(request, db)
         await require_project_access(db, principal, project_id)
         await workspace_in(db, project_id, workspace_id)
+        if run_id is not None:
+            await run_of(db, workspace_id, run_id)
     hub = hub_of(request.app.state)
 
     async def frames():
         yield "retry: 3000\n\n"
         current = start_seq
+        caught_up_sent = False
         async with hub.subscribe(workspace_id) as queue:
             while True:
                 try:
@@ -975,7 +1042,9 @@ async def stream_events(
                         await require_project_access(db, principal, project_id)
                         page = [
                             (row.seq, json.dumps(record_item(row), ensure_ascii=False))
-                            for row in await records_after(db, workspace_id, current, STREAM_PAGE)
+                            for row in await records_after(
+                                db, workspace_id, current, STREAM_PAGE, run_id=run_id
+                            )
                         ]
                 except APIError as exc:
                     yield f'event: session-ended\ndata: {{"code":"{exc.code}"}}\n\n'
@@ -985,6 +1054,9 @@ async def stream_events(
                     yield f"event: record\nid: {seq}\ndata: {data}\n\n"
                 if len(page) == STREAM_PAGE:
                     continue
+                if not caught_up_sent:
+                    caught_up_sent = True
+                    yield f'event: caught-up\ndata: {{"seq":{current}}}\n\n'
                 while True:
                     try:
                         message = await asyncio.wait_for(queue.get(), KEEP_ALIVE_SECONDS)
@@ -993,6 +1065,8 @@ async def stream_events(
                         break  # read the table again: another process may have written
                     if message[0] == "records":
                         break
+                    if run_id is not None and (len(message) < 3 or message[2] != run_id):
+                        continue
                     data = json.dumps(message[1], ensure_ascii=False)
                     yield f"event: delta\ndata: {data}\n\n"
 

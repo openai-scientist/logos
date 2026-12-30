@@ -75,15 +75,16 @@ async def test_the_owner_hands_the_project_to_an_active_member(harness: Harness)
         moved = await transfer(owner_client, owner, heir_id)
         assert moved.status_code == 200, moved.text
         assert moved.json()["data"]["owner_user_id"] == heir_id
-        assert moved.json()["data"]["my_role"] == "researcher"
+        # The former owner stays a Project Manager until the new owner changes that.
+        assert moved.json()["data"]["my_role"] == "project_manager"
 
         heir_view = (await heir_client.get(f"{PROJECTS}/{project['id']}")).json()["data"]
         assert heir_view["my_role"] == "project_manager"
         settings_url = f"{PROJECTS}/{project['id']}/settings"
         assert (await heir_client.get(settings_url)).status_code == 200
-        assert code(await owner_client.get(settings_url)) == (403, "ROLE_REQUIRED")
+        assert (await owner_client.get(settings_url)).status_code == 200
         # The former owner can no longer hand it on.
-        assert code(await transfer(owner_client, owner, heir_id)) == (403, "ROLE_REQUIRED")
+        assert code(await transfer(owner_client, owner, heir_id)) == (403, "OWNER_REQUIRED")
 
         async with harness.factory() as db:
             managers = await db.scalar(
@@ -95,7 +96,7 @@ async def test_the_owner_hands_the_project_to_an_active_member(harness: Harness)
             event = await db.scalar(
                 select(AuditEvent).where(AuditEvent.action == "project.ownership_transferred")
             )
-        assert managers == 1
+        assert managers == 2
         assert event.details == {
             "from_user_id": owner["user"]["id"],
             "to_user_id": heir_id,

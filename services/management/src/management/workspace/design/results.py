@@ -141,6 +141,28 @@ def _pct(x: Any) -> str:
 _MORE: ContextVar[list[dict[str, Any]] | None] = ContextVar("more", default=None)
 
 
+#: what the question can leave open, in words
+_INPUTS = {
+    "hypotheses": "the hypothesis",
+    "hypotheses.outcome": "the outcome",
+    "hypotheses.outcome.horizon": "when the outcome is measured",
+    "hypotheses.contrast": "what is compared",
+    "hypotheses.contrast.groups": "the groups compared",
+    "hypotheses.confounders": "what else could explain the result",
+    "hypotheses.diagram": "the sketch of causes",
+    "hypotheses.prior_evidence": "what earlier studies found",
+    "hypotheses.sesoi_suggestion": "the smallest difference that matters",
+    "hypotheses.rivals": "other explanations",
+    "hypotheses.rivals.check": "how to test the other explanations",
+    "hypotheses.origin.looks": "what was already seen in the data",
+    "data.unit_keys": "what one row stands for",
+    "data.dictionary.measured": "when each column was measured",
+    "data.time_zero": "when a unit enters the study",
+    "data.sealed": "the rows kept aside",
+    "researcher.intended_use": "what the answer is for",
+}
+
+
 def _list(items: list[Any], n: int = 3, sep: str = "; ") -> str:
     """Every item when they are few, else the first ``n`` and how many more: never cut. The count
     of those not listed is a cell of the takeaway's basis."""
@@ -1120,17 +1142,20 @@ def _t_estimand(h: Held, d: One, say, n) -> None:
             decided=_who_set(d, "level"),
             basis=[n(f"{d.id}:ceiling", ceiling.get("level"), "the strongest claim it allows")],
             figure=_shown("question_and_design"))  # fmt: skip
+    v = _dict(p.get("validation"))
     if d.q.get("looked") == "after" or _dict(d.asked.get("hypothesis")).get("look") == "after":
         say(
             4,
             "warning",
             "estimand",
             "estimand",
-            "The hypothesis was stated after looking at the data: this plan can explore it, "
+            "The hypothesis was stated after looking at the exploration rows: only the rows kept "
+            "aside, which nobody had read, can confirm it."
+            if v.get("sealed")
+            else "The hypothesis was stated after looking at the data: this plan can explore it, "
             "not confirm it on the same rows.",
             figure=_shown("question_and_design"),
         )
-    v = _dict(p.get("validation"))
     known, sealed = _sealed(d)
     used = _used(d)
     lines = question_and_design(d)
@@ -1520,7 +1545,7 @@ def _takeaways(h: Held) -> list[dict[str, Any]]:
     if not h.designs:
         out.append(_takeaway(5, "warning", "estimand", "summary", "No design is made yet."))
     if h.designs and not h.handed:
-        out.append(_takeaway(3, "open", "lock", "next", "Nothing is handed on to Execution yet."))
+        out.append(_takeaway(3, "open", "lock", "next", "Nothing is handed off to Execution yet."))
     if h.withheld:
         out.append(
             _takeaway(
@@ -1759,7 +1784,7 @@ def overview(h: Held) -> dict[str, Any]:
                 {
                     "level": "execution",
                     "reached": bool(h.handed),
-                    "missing": [] if h.handed else ["the locked design is not handed on"],
+                    "missing": [] if h.handed else ["the locked design is not handed off"],
                 },
             ],
             "limits": [] if m is None else m.limits,

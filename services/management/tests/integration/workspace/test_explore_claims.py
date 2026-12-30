@@ -358,16 +358,16 @@ async def test_a_nomination_carries_the_looks_and_the_fdr_correction_through_a_l
             f"{projects}/links/{body['link_id']}/decision",
             json={"version": 1, "decision": "approve"}, headers=s.headers,
         )  # fmt: skip
+        answered = await client.post(
+            f"{projects}/links/{body['link_id']}/response", headers=s.headers,
+            json={"accept": True},
+        )  # fmt: skip
         # the Question works from sources selected for it: the finding joins them, no 422
         opened = await client.post(
             f"{s.base}/{question['id']}/runs", headers=s.headers,
             json={"title": "Review", "question_intake": {"mode": "literature_only"}},
         )  # fmt: skip
         assert opened.status_code == 201, opened.text
-        answered = await client.post(
-            f"{projects}/links/{body['link_id']}/response", headers=s.headers,
-            json={"accept": True, "closes_run_id": opened.json()["data"]["id"]},
-        )  # fmt: skip
         pins = [r for r in await records(harness, question["id"]) if r.kind == "input.pinned"]
         runs = (await client.get(f"{s.base}/{question['id']}/runs")).json()["data"]
         manifest = await context.assemble(harness.app.state, UUID(question["id"]))
@@ -387,7 +387,7 @@ async def test_a_nomination_carries_the_looks_and_the_fdr_correction_through_a_l
     assert decided.status_code == 200, decided.text
     assert answered.status_code == 200, answered.text
     assert any(r.refs and r.refs[0].get("kind") == "explore.nomination" for r in pins)
-    assert [r["status"] for r in runs] == ["running", "stopped"]
+    assert [r["status"] for r in runs] == ["running"]
     assert runs[0]["question_intake"]["mode"] == "literature_only"
     assert any("explore.nomination" in i.title for i in manifest.items if i.source == "input")
 

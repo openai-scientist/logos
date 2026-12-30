@@ -12,6 +12,7 @@ from sqlalchemy import update
 
 from management.explore import data_checks, guard
 from management.explore.models import ProjectExploreStep
+from management.workspace.data import formulator
 
 running: dict[UUID, asyncio.Task] = {}
 
@@ -61,7 +62,8 @@ def payload(model, names, reads, question, max_steps):
     }
 
 
-async def run(state, step_id, request, frames, constraints, question, note=None):
+async def run(state, step_id, request, frames, constraints, question, model, note=None):
+    spent = None
     charts, progress, report = [], [], None
     status, message = "error", "Report generation failed."
     error_stage = None
@@ -92,6 +94,8 @@ async def run(state, step_id, request, frames, constraints, question, note=None)
                                     "label": str(event.get("label") or "")[:300],
                                 }
                             )
+                        elif kind == "usage":
+                            spent = event
                         elif kind == "error":
                             stage = event.get("stage")
                             if stage in {
@@ -114,6 +118,9 @@ async def run(state, step_id, request, frames, constraints, question, note=None)
                             )
                         elif kind == "report":
                             report = event.get("report")
+                            if report is not None:
+                                # the engine titles it with all it was told, not only the question
+                                report["title"] = question
                         elif kind == "final":
                             if event.get("status") == "ok" and report is not None:
                                 status, message = "ok", None
@@ -140,6 +147,7 @@ async def run(state, step_id, request, frames, constraints, question, note=None)
     except Exception:  # noqa: BLE001 - persist a generic error without model credentials
         pass
     finally:
+        await formulator.book(state, model, spent)
         checked = data_checks.verify(
             question, frames, data_checks.DataResult(frame=None), constraints
         )

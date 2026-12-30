@@ -15,6 +15,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 from uuid import UUID
 
@@ -25,6 +26,7 @@ from management.core.errors import APIError
 from management.workspace import kinds, objects, phases
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_writes
+from management.workspace.run_scope import requested_run, studio_read
 
 logger = logging.getLogger("management.workspace")
 
@@ -102,6 +104,32 @@ async def drain() -> None:
         await asyncio.gather(*list(_keeping), return_exceptions=True)
 
 
+@contextmanager
+def reading(workspace_id: UUID, run_id: str | None):
+    """Read the Workspace as the Run ``run_id`` holds it, ended or not; None: as the caller does."""
+    if run_id is None:
+        yield
+        return
+    scope = (workspace_id, run_id)
+    selected, snapshot = requested_run.set(scope), studio_read.set(scope)
+    try:
+        yield
+    finally:
+        studio_read.reset(snapshot)
+        requested_run.reset(selected)
+
+
+@asynccontextmanager
+async def _writes(app_state, workspace_id: UUID):
+    """Write outside any Run: the one the package is of has ended and takes no more records."""
+    selected = requested_run.set(None)
+    try:
+        async with study_writes(app_state, workspace_id) as db:
+            yield db
+    finally:
+        requested_run.reset(selected)
+
+
 async def keep(
     app_state, workspace: Workspace, run_id: str | None, user_id: UUID, ended: str = "completed"
 ) -> bool:
@@ -111,9 +139,10 @@ async def keep(
     if kinds.kind_of(workspace.kind).results is None:
         return False
     try:
-        made = await gather(app_state, workspace, Actor("user", user_id))
-        if run_id is not None and ended != "completed":
-            made["closing"] = await _closing(app_state, workspace, run_id, user_id, ended)
+        with reading(workspace.id, run_id):
+            made = await gather(app_state, workspace, Actor("user", user_id))
+            if run_id is not None and ended != "completed":
+                made["closing"] = await _closing(app_state, workspace, run_id, user_id, ended)
         content = json.dumps(made, ensure_ascii=False, sort_keys=True, default=str).encode()
         sha256 = hashlib.sha256(content).hexdigest()
         key = f"projects/{workspace.project_id}/workspaces/{workspace.id}/results/{sha256}.json"
@@ -123,7 +152,7 @@ async def keep(
 
         if not await app_state.file_store.exists(key):
             await app_state.file_store.put(key, chunks())
-        async with study_writes(app_state, workspace.id) as db:
+        async with _writes(app_state, workspace.id) as db:
             held = await db.get(Workspace, workspace.id, with_for_update=True)
             before = await _versions(db, workspace.id)
             await objects.create_object(
@@ -136,7 +165,7 @@ async def keep(
             )  # fmt: skip
     except Exception:  # noqa: BLE001 - the Run has ended: nothing here may undo it
         logger.exception("the results of workspace %s were not kept", workspace.id)
-        async with study_writes(app_state, workspace.id) as db:
+        async with _writes(app_state, workspace.id) as db:
             await append_record(
                 db, workspace.id, kind=NOT_KEPT, actor_kind="user", actor_user_id=user_id,
                 payload={"run_id": run_id, "summary": "The results of this Run could not be kept "
@@ -182,12 +211,15 @@ async def _versions(db: AsyncSession, workspace_id: UUID) -> list[StudyRecord]:
             StudyRecord.kind == "object.committed",
         )
         .order_by(StudyRecord.seq)
+        .execution_options(include_all_runs=True)
     )
     return list(rows)
 
 
 async def kept(db: AsyncSession, workspace_id: UUID) -> list[dict[str, Any]]:
-    """The versions kept, newest first."""
+    """The versions kept, newest first; with a Run selected, its own and those kept by a person."""
+    selected = requested_run.get()
+    run_id = selected[1] if selected and selected[0] == workspace_id else None
     return [
         {
             "version": r.version,
@@ -196,6 +228,7 @@ async def kept(db: AsyncSession, workspace_id: UUID) -> list[dict[str, Any]]:
             **{k: r.payload["data"][k] for k in ("run_id", "sha256", "size_bytes")},
         }
         for r in reversed(await _versions(db, workspace_id))
+        if not run_id or r.payload["data"]["run_id"] in (None, run_id)
     ]
 
 

@@ -8,6 +8,7 @@ from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     intake_of,
     open_data,
+    open_run,
     records,
     study,
     workspace,
@@ -17,7 +18,8 @@ from tests.integration.workspace.test_workspace_data import _job, table
 
 async def _checked_data(harness, client, s) -> dict:
     """A data Workspace whose checks ran on the bank table: a data version with its columns."""
-    data = await workspace(client, s)
+    # a project opens with a Workspace of each kind: with a second data one, none is guessed
+    (data,) = [w for w in (await client.get(s.base)).json()["data"] if w["kind"] == "data"]
     uploaded = await upload_dataset(
         client, s.session, s.project["id"], content=table(), filename="bank.csv"
     )
@@ -200,8 +202,7 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
                    for c in level["conditions"] if not c["holds"]}  # fmt: skip
         assert handed["readiness"]["level"] is None and missing == {"data"}
         runs_url = f"{s.base}/{ws['id']}/runs"
-        run = await client.post(runs_url, json={"title": "Hand on"}, headers=s.headers)
-        finish = f"{runs_url}/{run.json()['data']['id']}/finish"
+        finish = f"{runs_url}/{await open_run(client, s, ws['id'], 'Hand on')}/finish"
         refused = await client.post(finish, json={"status": "completed"}, headers=s.headers)
         assert refused.status_code != 200, refused.text
         assert not [r for r in await records(harness, ws["id"])

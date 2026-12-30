@@ -1,18 +1,33 @@
 """A Workspace keeps its own thresholds: a change is recorded and marks what it made stale."""
 
 import io
+from types import SimpleNamespace
+from uuid import UUID
 
 import numpy as np
 import pandas as pd
+import pytest
 
-from management.workspace.data.jobs import jobs_of
+from management.workspace import objects
+from management.workspace.data import fetch, service
+from management.workspace.data.brief import brief
+from management.workspace.data.jobs import KNOWN, jobs_of
+from management.workspace.record import Actor, object_id
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
+    make_object,
     records,
     study,
     workspace,
 )
+
+
+async def _core(harness, ws, work):
+    actor = Actor("agent", None, "assistant:test")
+    return await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), work, actor)
+
+
 
 
 def table(n_people: int = 60, visits: int = 4, seed: int = 4) -> bytes:
@@ -86,3 +101,84 @@ async def test_a_change_of_a_threshold_is_recorded_and_marks_what_it_made_stale(
 
         after = (await client.get(f"{base}/params")).json()["data"]
         assert after["params"]["min_cell"] == 10 and len(after["changes"]) == 1
+
+
+async def test_the_coverage_card_holds_the_unit_and_the_missing_mechanism(harness: Harness):
+    async with harness.client() as client:
+        _, _, base = await _checked(harness, client)
+        card = (await client.get(f"{base}/coverage")).json()["data"]
+        entries = {e["kind"]: e for e in card["entries"]}
+        units = entries["repeated_units"]
+        assert units["skill"] == "unit-of-observation"
+        (unit,) = [f for f in units["findings"] if f["kind"] == "unit_candidate"]
+        assert unit["columns"] == ["person"] and unit["status"] == "unknown"
+        assert len(unit["readings"]) == 2 and unit["skill"] == "unit-of-observation"
+        missing = entries["missing"]
+        assert missing["skill"] == "missing-mechanisms"
+        assert missing["findings"], missing  # the mask of income follows level
+        assert all(f["readings"] and f["skill"] for f in missing["findings"])
+
+
+async def test_the_context_rests_on_evidence_goes_stale_when_corrected_and_is_briefed(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _checked(harness, client)
+        with pytest.raises(KNOWN, match="evidence"):
+            await _core(
+                harness, ws,
+                lambda r: service.settle_data_context(
+                    r, "agent:assistant", domain="clinic visits", certainty="settled",
+                    evidence=[],
+                ),
+            )  # fmt: skip
+        settled = await _core(
+            harness, ws,
+            lambda r: service.settle_data_context(
+                r, "agent:assistant", domain="visits of people to a clinic",
+                certainty="uncertain", evidence=[{"ref": "column:person"}, {"ref": "column:age"}],
+                datasheet={"unit_of_observation": "one visit of one person"},
+                unknowns=[{"what": "which clinic", "implication": "no site comparison"}],
+            ),
+        )  # fmt: skip
+        first = settled["context"]
+        assert first["certainty"] == "uncertain" and settled["replaced"] is None
+        assert first["datasheet"]["creator"] == "unknown"
+
+        old = objects.ref("data.datacontext", object_id(first["id"], UUID(ws["id"])), 1)
+        built = await make_object(harness, ws["id"], "data.note", based_on=[old])
+
+        given = await brief(harness.app.state, UUID(ws["id"]), Actor("agent", None, "critic:x"))
+        assert given["context"]["domain"] == "visits of people to a clinic"
+        assert given["context"]["certainty"] == "uncertain"
+
+        corrected = await client.post(
+            f"{base}/context",
+            json={"reason": "It is a gym, not a clinic.", "domain": "visits to a gym"},
+            headers=s.headers,
+        )
+        assert corrected.status_code == 200, corrected.text
+        fixed = corrected.json()["data"]
+        assert fixed["domain"] == "visits to a gym" and fixed["based_on"] == [first["id"]]
+        assert (await client.get(f"{base}/context")).json()["data"]["id"] == fixed["id"]
+
+        rows = await records(harness, ws["id"])
+        stale = [r for r in rows if r.kind == "object.stale" and r.object_id == built["id"]]
+        assert stale and stale[0].payload["by"]["kind"] == "data.datacontext"
+
+
+def test_an_openml_description_becomes_text_to_keep_as_a_document(monkeypatch):
+    import openml
+
+    def get_dataset(dataset_id, **kwargs):
+        return SimpleNamespace(
+            dataset_id=int(dataset_id), name="bank", version=1, licence="CC0",
+            default_target_attribute="y", url="https://www.openml.org/data/v1/download/7/bank.arff",
+            creator="A bank",
+            description="Phone calls of a bank to its clients.", citation=None,
+        )  # fmt: skip
+
+    monkeypatch.setattr(openml.datasets, "get_dataset", get_dataset)
+    found, text = fetch.openml_described("61")
+    assert found.key == "openml:61"
+    assert "Phone calls of a bank to its clients." in text and "Creator: A bank" in text

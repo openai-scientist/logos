@@ -213,7 +213,15 @@ async def _upstream(
             workspace = await db.get(Workspace, UUID(source))
             if workspace is None:
                 continue
-            rows = of_its_run(await _rows(db, workspace.id, handed.seq))
+            # Runs of one Workspace may stand side by side: only the one that handed on counts,
+            # and what was recorded outside any Run
+            rows = of_its_run(
+                [
+                    r
+                    for r in await _rows(db, workspace.id, handed.seq)
+                    if handed.run_id is None or r.run_id in (None, handed.run_id)
+                ]
+            )
             facts = ((handed.payload or {}).get("data") or {}).get("facts") or {}
             steps = facts.get(STEPS) or facts.get("transformations") or ()
             found[source] = workspace, rows, steps, handed.seq

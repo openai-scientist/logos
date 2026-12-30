@@ -143,6 +143,14 @@ GRACE_SECONDS = 300
 #: this process: a run it started and no longer runs was cut short by a crash
 WORKER = uuid4().hex
 _tasks: dict[str, asyncio.Task] = {}
+#: the stage each run of this process is at (``rows``, ``sandbox``, ``harness``, ``scorer``), for
+#: whoever watches: no part of the Study Record, and gone with the run
+_stages: dict[str, str] = {}
+
+
+def stage_of(job_id: str | None) -> str | None:
+    """The stage a run at work is at; None when it has not reported one, or runs elsewhere."""
+    return _stages.get(job_id or "")
 
 
 def held(app_state) -> set[str]:
@@ -257,12 +265,21 @@ class Family:
         return ["development", "sealed"] if design in self.confirms else ["development"]
 
 
+async def _pinned(db: AsyncSession, workspace: Workspace) -> list[tuple[str, int | None]]:
+    """What the selected Run started from; with no Run, what is pinned now."""
+    run = await runs.open_run(db, workspace.id)
+    if run is not None:
+        return [(i["object_id"], i["version"]) for i in run.data.get("inputs") or []]
+    return [(p.object_id, p.version) for p in await objects.active_inputs(db, workspace.id)]
+
+
 async def family_of(db: AsyncSession, workspace: Workspace) -> Family | None:
-    """The family the latest accepted link pinned, or None."""
-    for pin in reversed(await objects.active_inputs(db, workspace.id)):
-        if pin.version is None:
+    """The family of the selected Run (with no Run: the one the latest accepted link pinned), or
+    None."""
+    for object_id, version in reversed(await _pinned(db, workspace)):
+        if version is None:
             continue
-        row = await objects.creation(db, workspace.project_id, pin.object_id, pin.version)
+        row = await objects.creation(db, workspace.project_id, object_id, version)
         if row is None or row.object_kind != HANDED:
             continue
         data = row.payload["data"]
@@ -279,6 +296,35 @@ async def family_of(db: AsyncSession, workspace: Workspace) -> Family | None:
             },
         )
     return None
+
+
+async def run_binding(
+    db: AsyncSession, workspace: Workspace, inputs: list[dict], earlier: list, link_id: str | None
+) -> tuple[list[dict], dict[str, Any]]:
+    """What a new Run works on: one family, the one link ``link_id`` handed on (the latest
+    accepted when none is named). Returns the Run's inputs and its lineage. A family has one Run
+    at a time, and none after a completed one: its results are frozen and its seal opens once."""
+    from management.workspace import links
+
+    handed = [i for i in inputs if i.get("object_kind") == HANDED]
+    lineage: dict[str, Any] = {}
+    if link_id is not None:
+        handed, lineage = await links.handed_by(
+            db, workspace, handed, link_id,
+            "Select an accepted link from Experimental Design whose family is still pinned",
+        )  # fmt: skip
+    if not handed:
+        return inputs, lineage
+    chosen = handed[-1]
+    for run in earlier:
+        same = any(i["object_id"] == chosen["object_id"] and i["version"] == chosen["version"]
+                   for i in run.data.get("inputs") or [])  # fmt: skip
+        if same and run.status in ("running", "completed"):
+            raise APIError(
+                409, "FAMILY_HAS_RUN",
+                f"Run #{run.number:03d} already works on this family: open that Run",
+            )  # fmt: skip
+    return [chosen], lineage
 
 
 # ---- the state, folded from the record ---------------------------------------------------------
@@ -1043,6 +1089,9 @@ async def _execute(
     started = datetime.now(UTC)
     from management.workspace.data.jobs import min_cell_of
 
+    async def step(kind: str, _summary: str, _detail: dict[str, Any]) -> None:
+        _stages[job_id] = kind
+
     try:
         async with _semaphore(app_state):
             actor = Actor("user", user_id, "execution")
@@ -1058,6 +1107,8 @@ async def _execute(
             table, train_rows, read_facts = await run_in_threadpool(
                 _table, protocol, part, whole, development, variant.reads if variant else ()
             )
+            _stages[job_id] = "rows"
+            split = _split(whole, development)
             split, recorded = _split(whole, development), None
             if variant is not None and (column := variant.as_recorded):
                 source = UUID(member["data_workspace_id"])
@@ -1089,7 +1140,7 @@ async def _execute(
             kept: dict[str, bytes | None] = {
                 f"pred_{c['id']}.parquet": None for c in plan.get("configs") or []
             }
-            got = await _sandbox(app_state, files, timeout, more=more, kept=kept)
+            got = await _sandbox(app_state, files, timeout, step, more=more, kept=kept)
             if not isinstance(got, str) and fork is None:
                 keep_predictions(
                     app_state,
@@ -1305,12 +1356,14 @@ async def start_runs(
                 app_state, workspace.id, family, job["design"], job["part"], job["job_id"],
                 user_id, job["fork"],
             ),
-            name=work_of(workspace.id), context=after,
+            # a copy for each: the runs go on side by side, and each keeps the Run it works in
+            name=work_of(workspace.id), context=after.copy(),
         )  # fmt: skip
         _tasks[job["job_id"]] = task
 
         def ended(done: asyncio.Task, job_id: str = job["job_id"]) -> None:
             _tasks.pop(job_id, None)
+            _stages.pop(job_id, None)
             if not done.cancelled():
                 initiative.go_on(app_state, workspace.id, user_id)
 
@@ -1446,6 +1499,7 @@ async def add_deviation(
         if state.family is None:
             raise APIError(409, "NO_FAMILY", "Accept a link from Experimental Design first")
         state.family.member(design)
+        await runs.ensure_open(db, app_state, held, actor_user_id=user_id, title="Execution")
         seen = any(k[0] == design and "result" in v for k, v in state.done.items())
         deviation = Deviation(
             design=design,
@@ -1712,8 +1766,10 @@ def numbers_not_shown(state: State, text: str, said: list[str]) -> list[str]:
 
 
 async def conclude(
-    app_state, workspace: Workspace, member: str, text: str, *, user_id: UUID
-) -> dict[str, Any]:
+    app_state, workspace: Workspace, member: str, text: str, *, user_id: UUID,
+    from_draft: bool = False,
+) -> dict[str, Any]:  # fmt: skip
+    """``from_draft``: the text is the assistant's draft as the researcher read it, unchanged."""
     said = await persons_words(app_state, workspace.id)
     async with study_reads(app_state, workspace.id) as db:
         state = await state_of(db, workspace)
@@ -1725,6 +1781,7 @@ async def conclude(
     async with study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
+        kept = {"from_draft": True} if from_draft and member in state.drafts else {}
         first = lead(state)
         if standing(state) is None:
             raise APIError(409, "NOT_READ", "Read the results before writing a conclusion")
@@ -1742,6 +1799,7 @@ async def conclude(
             body |= {
                 "level": "exploration", "limitation": NOT_READ_HERE,
                 "readings": [r for r in first if r["design"] in own],
+                **kept,
                 "summary": "The researcher's initial conclusion on "
                 f"{state.family.hypothesis(member)}. The rows kept aside were not read here.",
             }  # fmt: skip
@@ -1892,6 +1950,15 @@ def render(
             for a in (done.get("result") or {}).get("arms") or []
         ],
     )
+    # the words of the assistant's draft, kept as they were, are not the researcher's own
+    for member, body in (state.initial if unopened else state.conclusions).items():
+        draft = ((state.drafts.get(member) or {}).get("text") or "").strip()
+        if body.get("from_draft") or (draft and draft == body["text"].strip()):
+            text = text.replace(
+                f"**{member}** (the researcher's own words): ",
+                f"**{member}** (the assistant's draft, accepted by the researcher unchanged): ",
+                1,
+            )
     if unopened:  # the first thing read of it
         head, rest = text.split("\n", 1)
         text = f"{head}\n\n> **A first answer, not confirmed.** {NOT_READ_HERE}\n{rest}"
@@ -2034,7 +2101,7 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
     is kept (``_enclosed``).
     The independent reviewer reads the work first, unless a review did since its main part last
     changed (``critic``)."""
-    from management.workspace.execution import critic, initiative
+    from management.workspace.execution import critic, initiative, report_words
 
     # a review the platform started for this work is waited for, not run a second time
     await initiative.quiet(app_state, workspace.id)
@@ -2066,6 +2133,13 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
                 x["statistics"] = None  # counted on the unopened rows too
         first, drawn = page.first_page(held_in)
         text = render(state, products, held_in, first)
+        text = report_words.readable(
+            text,
+            members=f.members,
+            questions={k: p.question.text for k, p in f.protocols.items()},
+            items={r["key"]: r["item"] for r in now_read["readings"]},
+            columns={c for p in f.protocols.values() for c in p.roles},
+        )
         # a bench arm: its label heads the report, and the check it lacked is a limitation
         held_in, text = ablation.marked(held_in, text)
         arm = ablation.label()

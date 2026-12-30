@@ -109,7 +109,7 @@ async def test_mixed_paper_document_citations_and_history(harness, monkeypatch):
             )
         return "The study describes age [1]. The codebook defines age in years [2]."
 
-    async def generated(_state, question, _names):
+    async def generated(_state, question, *_args):
         return "Age in the Study Sources"
 
     monkeypatch.setattr(paper_answers, "complete", complete)

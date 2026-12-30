@@ -6,7 +6,6 @@
 - ``recover``: at the start of the server, every job and turn its process took with it is ended on
   the record, so nothing reads as running that no process runs, and what the platform had started
   by itself starts again.
-- ``halt``: before a newer version takes the place of the open Run, all that works in it stops.
 - ``deliver``: a request between Workspaces, and its answer, reach the assistant that can act on
   them. What a person decides (approvals, the link to the next Workspace) is not touched."""
 
@@ -16,6 +15,7 @@ import itertools
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -35,6 +35,7 @@ from management.core.errors import APIError
 from management.workspace import kinds, objects, requests, runs
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes, work_of
+from management.workspace.run_scope import finished_run, requested_run, run_key, selected_run_id
 
 logger = logging.getLogger(__name__)
 
@@ -103,13 +104,24 @@ LATER_TEXT = (
     "where two of them differ, the later one stands."
 )
 
-#: the Workspaces whose cut turn goes on by itself in this process, and why one did not: who is
-#: waited for is read here, never guessed from the time that passed (``waiting.on_cut``)
-going_on: set[UUID] = set()
-stopped_by: dict[UUID, str] = {}
+#: the Runs (``run_key``) whose cut turn goes on by itself in this process, and why one did not:
+#: who is waited for is read here, never guessed from the time that passed (``waiting.on_cut``)
+going_on: set[tuple[UUID, str | None]] = set()
+stopped_by: dict[tuple[UUID, str | None], str] = {}
 
 _tasks: set[asyncio.Task] = set()
 _telling: dict[UUID, asyncio.Lock] = {}
+
+
+@contextmanager
+def _in_run(workspace_id: UUID, run_id: str | None):
+    """Read and write as the Run ``run_id`` of the Workspace; None: outside any Run, where what
+    comes from another Workspace is recorded."""
+    token = requested_run.set((workspace_id, run_id) if run_id else None)
+    try:
+        yield
+    finally:
+        requested_run.reset(token)
 
 
 def _spawn(work, what: str, name: str | None = None) -> None:
@@ -130,7 +142,7 @@ def _spawn(work, what: str, name: str | None = None) -> None:
 # ---- a turn that was cut off -------------------------------------------------------------------
 
 
-async def _ends(db, workspace_id: UUID) -> list[StudyRecord]:
+async def ends_of(db, workspace_id: UUID) -> list[StudyRecord]:
     """The latest ends of the assistant's turns, the last first: as many as may go on in a row,
     of both kinds (``goes_on``), and one more."""
     return list(
@@ -145,6 +157,11 @@ async def _ends(db, workspace_id: UUID) -> list[StudyRecord]:
             .limit(LIMIT_TRIES + len(DELAYS) + 1)
         )
     )
+
+
+def gave_up(ends: list[StudyRecord]) -> bool:
+    """Whether the last turn was cut off once more than it is gone on with by itself."""
+    return bool(ends) and not ends[0].payload.get("resume_at")
 
 
 async def _waited_on(db, workspace_id: UUID, ends: list[StudyRecord]) -> bool:
@@ -167,7 +184,7 @@ async def goes_on(app_state, workspace_id: UUID, provider: Mapping | None) -> st
     the researcher: past ``LIMIT_TRIES`` cuts of the provider or as many others as ``DELAYS`` in a
     row. ``provider``: what the provider said when it was the one to stop."""
     async with study_reads(app_state, workspace_id) as db:
-        ends = await _ends(db, workspace_id)
+        ends = await ends_of(db, workspace_id)
     cut = itertools.takewhile(lambda row: row.payload.get("status") in CUT, ends)
     tries = sum(bool(row.payload.get("provider")) == bool(provider) for row in cut)
     if tries >= (LIMIT_TRIES if provider else len(DELAYS)):
@@ -185,15 +202,15 @@ async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID
     from management.workspace.turns import start, turns_of
 
     async with study_reads(app_state, workspace_id) as db:
-        ends = await _ends(db, workspace_id)
-        await runs.may_work(db, workspace_id, "code")  # else nothing is waited for
+        ends = await ends_of(db, workspace_id)
+        run = await runs.may_work(db, workspace_id, "code")  # else nothing is waited for
     at = ends[0].payload.get("resume_at") if ends else None
-    if at is None:
+    if at is None or run is None:
         return
     left = datetime.fromisoformat(at) - datetime.now(UTC)
     await asyncio.sleep(max(0.0, left.total_seconds()))
     async with study_reads(app_state, workspace_id) as db:
-        latest = await _ends(db, workspace_id)
+        latest = await ends_of(db, workspace_id)
         session = await db.get(AgentSession, session_id)
         workspace = await db.get(Workspace, workspace_id)
         waited_on = await _waited_on(db, workspace_id, latest)
@@ -216,15 +233,19 @@ def resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> No
         try:
             await _resume(app_state, workspace_id, session_id, user_id)
         except APIError as error:
-            stopped_by[workspace_id] = error.message
+            from management.workspace import attention
+
+            stopped_by[key] = error.message
+            attention.watch(app_state, workspace_id, key[1], given_up=True)
             raise
         finally:
-            going_on.discard(workspace_id)
+            going_on.discard(key)
             if not asyncio.current_task().cancelling():
                 deliver(app_state, workspace_id)  # one that did not go on answers nothing
 
-    stopped_by.pop(workspace_id, None)
-    going_on.add(workspace_id)
+    key = run_key(workspace_id)
+    stopped_by.pop(key, None)
+    going_on.add(key)
     _spawn(work(), "a turn cut off", work_of(workspace_id))
 
 
@@ -324,14 +345,15 @@ def held_jobs(app_state) -> set[str]:
     return {job for jobs in of for job in jobs(app_state)}
 
 
-async def end_lost_jobs(
-    app_state,
-    workspace_id: UUID | None = None,
-    by: tuple[str, str] = (RESTARTED, "The server restarted"),
-) -> list[StudyRecord]:
-    """End on the record every job (of ``workspace_id``, when given) that started, has no end and
-    is not held by this process: the starts of those ended. One rule for every kind of job, so
-    none is waited for that nobody does. ``by``: what cut them off, as a code and in words."""
+async def _still(db, workspace_id: UUID, run_id: str | None) -> str | None:
+    """The Run a record of the platform goes in: None once it ended, which takes no more."""
+    return None if run_id and await finished_run(db, workspace_id, run_id) else run_id
+
+
+async def end_lost_jobs(app_state) -> list[StudyRecord]:
+    """End on the record every job that started, has no end and is not held by this process: the
+    starts of those ended. One rule for every kind of job, so none is waited for that nobody
+    does."""
     from management.workspace.review import reading
 
     held = held_jobs(app_state) | reading
@@ -341,10 +363,7 @@ async def end_lost_jobs(
             starts = list(
                 await db.scalars(
                     select(StudyRecord)
-                    .where(
-                        StudyRecord.kind == job.started,
-                        workspace_id is None or StudyRecord.workspace_id == workspace_id,
-                    )
+                    .where(StudyRecord.kind == job.started)
                     .order_by(StudyRecord.seq)
                 )
             )
@@ -360,85 +379,38 @@ async def end_lost_jobs(
             name = row.payload.get(job.names) or str(row.id)
             if name in ended or name in held:
                 continue
-            async with study_writes(app_state, row.workspace_id) as db:
-                await append_record(
-                    db, row.workspace_id, kind=job.lost, actor_kind="platform",
-                    actor_user_id=row.actor_user_id, object_id=row.object_id,
-                    object_kind=row.object_kind,
-                    payload={**row.payload, job.names: name, "state": "interrupted",
-                             "reason": by[0], "stopped_by": "restart",
-                             "error": f"{by[1]} before it ended",
-                             "summary": f"{by[1]} and cut off {job.what}."},
-                )  # fmt: skip
+            async with app_state.session_factory() as db:
+                run_id = await _still(db, row.workspace_id, row.run_id)
+            with _in_run(row.workspace_id, run_id):
+                async with study_writes(app_state, row.workspace_id) as db:
+                    await append_record(
+                        db, row.workspace_id, kind=job.lost, actor_kind="platform",
+                        actor_user_id=row.actor_user_id, object_id=row.object_id,
+                        object_kind=row.object_kind,
+                        payload={**row.payload, job.names: name, "state": "interrupted",
+                                 "reason": RESTARTED, "stopped_by": "restart",
+                                 "error": "The server restarted before it ended",
+                                 "summary": f"The server restarted and cut off {job.what}."},
+                    )  # fmt: skip
             lost.append(row)
     return lost
 
 
-# ---- a newer version takes the place of the open Run -------------------------------------------
-
-
-async def _at_work(app_state, db, workspace_id: UUID) -> tuple[list[asyncio.Task], list[UUID]]:
-    """What works in the Workspace now: the tasks beside its turns, and the sessions in a turn. A
-    question to the tutor is no work of the Run."""
-    from management.workspace.turns import turns_of
-
-    sessions = await db.scalars(
-        select(AgentSession).where(
-            AgentSession.workspace_id == workspace_id, AgentSession.role != Role.TUTOR
-        )
-    )
-    return (
-        [t for t in asyncio.all_tasks() if t.get_name() == work_of(workspace_id) and not t.done()],
-        [s.id for s in sessions if turns_of(app_state).status_of(s) == "running"],
-    )
-
-
-async def at_work(app_state, db, workspace_id: UUID) -> bool:
-    return any(await _at_work(app_state, db, workspace_id))
-
-
-async def halt(app_state, workspace_id: UUID, run_id: str) -> bool:
-    """Stop all that works in the open Run ``run_id`` and wait until it stopped: the assistant's
-    turn, the runs in the sandbox, the reviews, and what would go on by itself. False when that
-    Run ended meanwhile: nothing of another one is stopped. Call it without the Workspace's lock:
-    what ends still writes how it ended."""
-    from management.workspace.turns import turns_of
-
-    while True:
-        async with study_reads(app_state, workspace_id) as db:
-            now = await runs.open_run(db, workspace_id)
-            if now is None or now.id != run_id:
-                return False
-            tasks, sessions = await _at_work(app_state, db, workspace_id)
-        if not tasks and not sessions:
-            break
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        for session_id in sessions:
-            if not await turns_of(app_state).cancel(session_id):
-                await asyncio.sleep(0.05)  # it is about to start
-    await end_lost_jobs(app_state, workspace_id, ("replaced", "A newer version was accepted"))
-    deliver(app_state, workspace_id, starts=False)  # what a turn stopped here leaves unanswered
-    return True
-
-
 async def stoppable(workspace_id: UUID, work):
-    """``work`` a person's own request waits for, stopped like any other by ``halt``."""
+    """``work`` a person's own request waits for, named like the rest of the Workspace's work."""
     task = asyncio.create_task(work, name=work_of(workspace_id))
     try:
         return await task
     except asyncio.CancelledError:
         if asyncio.current_task().cancelling():
             raise
-        raise APIError(409, "RUN_REPLACED", "A newer version was accepted here, which stopped "
-                       "this: ask for it again in the new Run") from None  # fmt: skip
+        raise APIError(409, "WORK_STOPPED", "This was stopped: ask for it again") from None
 
 
 async def _start_again(app_state, lost: list[StudyRecord]) -> None:
     """Each kind starts again what the platform had started by itself (``restarted``), in the Run
     it was started in."""
-    by_workspace: dict[UUID, list[StudyRecord]] = {}
+    by_run: dict[tuple[UUID, str | None], list[StudyRecord]] = {}
     async with app_state.session_factory() as db:
         # what Execution does after its runs (the reading, its review) has no start on the
         # record: it reads what is due, unless a turn about to go on does that at its end
@@ -451,20 +423,19 @@ async def _start_again(app_state, lost: list[StudyRecord]) -> None:
             .order_by(StudyRecord.seq)
         )
         for row in recent:
-            if row.workspace_id not in going_on:
-                by_workspace[row.workspace_id] = [row]
+            if (key := (row.workspace_id, row.run_id)) not in going_on:
+                by_run[key] = [row]
     for row in lost:
-        by_workspace.setdefault(row.workspace_id, []).append(row)
-    for workspace_id, rows in by_workspace.items():
-        async with study_reads(app_state, workspace_id) as db:
-            workspace = await db.get(Workspace, workspace_id)
-            run = await runs.open_run(db, workspace_id)
-        again = kinds.kind_of(workspace.kind).restarted
-        rows = [r for r in rows if run and r.payload.get("run_id") in (None, run.id)]
-        if again is None or not rows:
-            continue
+        by_run.setdefault((row.workspace_id, row.run_id), []).append(row)
+    for (workspace_id, run_id), rows in by_run.items():
         try:
-            await again(app_state, workspace, rows)
+            async with app_state.session_factory() as db:
+                if run_id is None or await finished_run(db, workspace_id, run_id):
+                    continue  # all work is a Run's
+                workspace = await db.get(Workspace, workspace_id)
+            if (again := kinds.kind_of(workspace.kind).restarted) is not None:
+                with _in_run(workspace_id, run_id):
+                    await again(app_state, workspace, rows)
         except Exception as error:  # noqa: BLE001 - one Workspace never stops the server's start
             logger.warning("work cut off did not start again: %s", type(error).__name__)
 
@@ -474,11 +445,14 @@ async def recover(app_state) -> int:
     them; the count of the turns. One process serves the Workspaces, so none of its work runs yet
     when this is called."""
     async with app_state.session_factory() as db:
-        cut = set(await db.scalars(
-            select(AgentSession.workspace_id).where(
-                AgentSession.status == "running", AgentSession.role == Role.ASSISTANT.value
+        cut = {
+            (workspace_id, run_id)
+            for workspace_id, run_id in await db.execute(
+                select(AgentSession.workspace_id, AgentSession.run_id).where(
+                    AgentSession.status == "running", AgentSession.role == Role.ASSISTANT.value
+                )
             )
-        ))  # fmt: skip
+        }
     jobs = await end_lost_jobs(app_state)
     if jobs:
         logger.info("ended %s jobs an earlier start left running", len(jobs))
@@ -516,18 +490,21 @@ async def _end_turns_under(app_state) -> None:
         turn = row.payload["turn_id"]
         if turn in over:
             continue
-        async with study_writes(app_state, row.workspace_id) as db:
-            await append_record(
-                db, row.workspace_id, kind=TURN_FINISHED, actor_kind="platform",
-                actor_user_id=row.actor_user_id,
-                payload={"v": VERSION, "type": TURN_FINISHED, "turn_id": turn,
-                         "role": row.payload["role"], "status": "interrupted",
-                         "reason": RESTARTED, "summary": FINISHED["interrupted"]},
-            )  # fmt: skip
+        async with app_state.session_factory() as db:
+            run_id = await _still(db, row.workspace_id, row.run_id)
+        with _in_run(row.workspace_id, run_id):
+            async with study_writes(app_state, row.workspace_id) as db:
+                await append_record(
+                    db, row.workspace_id, kind=TURN_FINISHED, actor_kind="platform",
+                    actor_user_id=row.actor_user_id,
+                    payload={"v": VERSION, "type": TURN_FINISHED, "turn_id": turn,
+                             "role": row.payload["role"], "status": "interrupted",
+                             "reason": RESTARTED, "summary": FINISHED["interrupted"]},
+                )  # fmt: skip
 
 
 async def _recover_turns(app_state) -> int:
-    from management.workspace.turns import memory_of, scoped
+    from management.workspace.turns import scoped
 
     async with app_state.session_factory() as db:
         lost = list(await db.scalars(select(AgentSession).where(AgentSession.status == "running")))
@@ -546,57 +523,85 @@ async def _recover_turns(app_state) -> int:
         )
         # a turn that waited to go on (a usage limit, a try after a cut) waits on: ``_resume``
         # leaves it when more came since
-        waiting = {row.workspace_id: row.payload.get("session_id") for row in ends}
+        waiting = {(row.workspace_id, row.run_id): row.payload.get("session_id") for row in ends}
         found = [await db.get(AgentSession, UUID(i)) for i in waiting.values() if i]
-        for kept in await db.scalars(
-            select(AgentSession).where(AgentSession.status == "waiting_approval")
-        ):
-            if decided(kept):
-                once_allowed(app_state, kept.workspace_id, kept.id, kept.created_by)
-    busy = {session.workspace_id for session in lost}
+        kept = [
+            s for s in await db.scalars(
+                select(AgentSession).where(AgentSession.status == "waiting_approval")
+            )
+            if decided(s)
+        ]  # fmt: skip
+        # a Run that ended takes no more records: only its session is given back
+        closed = {
+            s.id for s in (*lost, *found, *kept)
+            if s is not None and s.run_id and await finished_run(db, s.workspace_id, s.run_id)
+        }  # fmt: skip
+    for session in kept:
+        if session.id not in closed:
+            with _in_run(session.workspace_id, session.run_id):
+                once_allowed(app_state, session.workspace_id, session.id, session.created_by)
+    busy = {(session.workspace_id, session.run_id) for session in lost}
     for session in found:
         if (
             session is not None
-            and session.workspace_id not in busy
+            and session.id not in closed
+            and (session.workspace_id, session.run_id) not in busy
             and session.created_by is not None
             and not scoped(session)
         ):
-            resume(app_state, session.workspace_id, session.id, session.created_by)
+            with _in_run(session.workspace_id, session.run_id):
+                resume(app_state, session.workspace_id, session.id, session.created_by)
+    count = 0
     for session in lost:
-        main = session.role == Role.ASSISTANT and not scoped(session) and session.created_by
-        at = await goes_on(app_state, session.workspace_id, None) if main else None
-        async with study_writes(app_state, session.workspace_id) as db:
-            row = await db.get(AgentSession, session.id)
-            ended = await db.scalar(
-                select(StudyRecord.id).where(
-                    StudyRecord.workspace_id == row.workspace_id,
-                    StudyRecord.kind == TURN_FINISHED,
-                    StudyRecord.payload["turn_id"].as_string() == row.turn_id,
-                    StudyRecord.payload["status"].as_string() != "waiting_approval",
-                )
+        over = session.id in closed
+        try:
+            with _in_run(session.workspace_id, None if over else session.run_id):
+                await _recover_turn(app_state, session, over)
+            count += 1
+        except Exception as error:  # noqa: BLE001 - one Workspace must not keep the server down
+            logger.warning("a lost turn was not ended: %s", type(error).__name__)
+    return count
+
+
+async def _recover_turn(app_state, session: AgentSession, over: bool) -> None:
+    """End one lost turn and go on with it. ``over``: its Run ended."""
+    from management.workspace.turns import memory_of, scoped
+
+    main = (
+        not over and session.role == Role.ASSISTANT and not scoped(session) and session.created_by
+    )
+    at = await goes_on(app_state, session.workspace_id, None) if main else None
+    async with study_writes(app_state, session.workspace_id) as db:
+        row = await db.get(AgentSession, session.id)
+        ended = await db.scalar(
+            select(StudyRecord.id).where(
+                StudyRecord.workspace_id == row.workspace_id,
+                StudyRecord.kind == TURN_FINISHED,
+                StudyRecord.payload["turn_id"].as_string() == row.turn_id,
+                StudyRecord.payload["status"].as_string() != "waiting_approval",
             )
-            # a call that waited for the researcher still waits, on its saved state
-            waits = row.run_state is not None
-            row.status = "waiting_approval" if waits else "idle"
-            unread = [] if ended is not None else await _unread(db, row)
-            if waits and unread:
-                wait_with(row, unread)
-            if ended is None and not waits:
-                await append_record(
-                    db, row.workspace_id, kind=TURN_FINISHED, actor_kind="platform",
-                    actor_user_id=row.created_by,
-                    payload={"v": VERSION, "type": TURN_FINISHED, "turn_id": row.turn_id,
-                             "session_id": str(row.id), "role": row.role,
-                             "status": "interrupted", "reason": RESTARTED, "resume_at": at,
-                             "summary": FINISHED["interrupted"]},
-                )  # fmt: skip
-        if unread and not waits:
-            await memory_of(app_state, session.id).add_items(
-                [{"role": "user", "content": text} for text in unread]
-            )
-        if main and not waits:
-            resume(app_state, session.workspace_id, session.id, session.created_by)
-    return len(lost)
+        )
+        # a call that waited for the researcher still waits, on its saved state
+        waits = row.run_state is not None
+        row.status = "waiting_approval" if waits else "idle"
+        unread = [] if ended is not None else await _unread(db, row)
+        if waits and unread:
+            wait_with(row, unread)
+        if ended is None and not waits and not over:
+            await append_record(
+                db, row.workspace_id, kind=TURN_FINISHED, actor_kind="platform",
+                actor_user_id=row.created_by,
+                payload={"v": VERSION, "type": TURN_FINISHED, "turn_id": row.turn_id,
+                         "session_id": str(row.id), "role": row.role,
+                         "status": "interrupted", "reason": RESTARTED, "resume_at": at,
+                         "summary": FINISHED["interrupted"]},
+            )  # fmt: skip
+    if unread and not waits:
+        await memory_of(app_state, session.id).add_items(
+            [{"role": "user", "content": text} for text in unread]
+        )
+    if main and not waits:
+        resume(app_state, session.workspace_id, session.id, session.created_by)
 
 
 # ---- a request between Workspaces --------------------------------------------------------------
@@ -606,6 +611,17 @@ async def _waiting(db, data: dict, request_id: str) -> bool:
     """Whether the Workspace that sent the request (its ``data``) still waits for its answer."""
     asked = await requests.sent_by(db, UUID(data["from_workspace_id"]))
     return request_id in asked and asked[request_id].state == "waiting"
+
+
+async def _asking_run(db, source_id: UUID, request_id: str) -> str | None:
+    """The Run of the Workspace that sent the request, or None when it was sent outside one."""
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == source_id, StudyRecord.kind == requests.SENT)
+        .order_by(StudyRecord.seq.desc())
+        .execution_options(include_all_runs=True)
+    )
+    return next((r.run_id for r in rows if any(x["id"] == request_id for x in r.refs)), None)
 
 
 async def _given(db, workspace_id: UUID) -> list[str]:
@@ -639,12 +655,14 @@ async def _hears_back(db, workspace_id: UUID) -> bool:
 
 
 async def _waits_here(
-    db, workspace: Workspace
+    db, workspace: Workspace, run_id: str | None
 ) -> tuple[list[tuple[str, str, UUID | None]], list, list]:
-    """What other Workspaces sent and this assistant was not given yet, oldest first, each as its
-    record, its text and who acts; the requests among it, as (record, item); and, the same way,
-    those a turn that ended was given and left unanswered. The start of a turn names the
-    records it was given."""
+    """What other Workspaces sent and the assistant of the Run ``run_id`` was not given yet, oldest
+    first, each as its record, its text and who acts; the requests among it, as (record, item);
+    and, the same way, those a turn that ended was given and left unanswered. The start of a turn
+    names the records it was given. What another Workspace asks is recorded outside any Run and
+    goes to one of them; an answer goes to the Run that asked."""
+    over = {r.id for r in await runs.runs_of(db, workspace.id) if r.finished is not None}
     rows = list(
         await db.scalars(
             select(StudyRecord)
@@ -665,14 +683,17 @@ async def _waits_here(
                 | StudyRecord.object_kind.in_(objects.REQUEST_KINDS),
             )
             .order_by(StudyRecord.seq)
+            .execution_options(include_all_runs=True)
         )
     )
-    given = {str(x) for r in rows if r.kind in (TURN_STARTED, OLD_TOLD)
+    given = {str(x): r.run_id for r in rows if r.kind in (TURN_STARTED, OLD_TOLD)
              for x in r.payload.get("given") or r.payload.get("records") or ()}  # fmt: skip
     out, asks, left = [], [], []
     since: list[str] = []
     for row in rows:
-        if row.kind in (TURN_STARTED, OLD_TOLD):
+        if row.kind in (TURN_STARTED, OLD_TOLD) or row.run_id not in (None, run_id):
+            continue
+        if row.kind == ANSWERED and row.payload.get("run_id") not in (None, run_id):
             continue
         if row.kind == "ask.resolved":
             if any(kind == ANSWERED for kind, _ in out) and row.payload.get("answer"):
@@ -691,6 +712,8 @@ async def _waits_here(
                 continue  # an approved one still waits for its answer
             shape = NOT_DONE_LOCKED_TEXT if workspace.kind == "execution" else NOT_DONE_TEXT
             request_id = next(r["id"] for r in row.refs if r["kind"] != "workspace")
+            if await _asking_run(db, workspace.id, request_id) not in (None, run_id):
+                continue
             text = shape.format(id=request_id, text="a person of that Workspace said no to it.")
         elif row.kind == NEWER_DATA:
             text = row.payload["text"]
@@ -706,7 +729,8 @@ async def _waits_here(
             )  # fmt: skip
         item = str(row.id), text, row.actor_user_id
         if str(row.id) in given:
-            if asked:
+            # another Run that is open may still answer it
+            if asked and given[str(row.id)] in (None, run_id, *over):
                 left.append((row, item))
             continue
         if asked:
@@ -724,28 +748,35 @@ async def _waits_here(
 
 async def unread(db, workspace: Workspace) -> int:
     """How many things other Workspaces sent wait for the assistant here."""
-    return len((await _waits_here(db, workspace))[0])
+    return len((await _waits_here(db, workspace, run_key(workspace.id)[1]))[0])
 
 
 async def _answer(
     db, row: StudyRecord, done: bool, text: str, *, tried: bool = False, **who
-) -> UUID:
-    """The answer to the request ``row``, on the record of the Workspace that asked: its id.
-    ``tried``: the platform's word on a turn that was given it and left it."""
+) -> tuple[UUID, str | None] | None:
+    """The answer to the request ``row``, on the record of the Workspace that asked, in the Run
+    that asked: both, or None when that Run is over and the answer only stays on the record.
+    ``tried``: the platform's word on a turn that was given it and left it. Called outside any
+    Run (``_in_run``), where the request stands."""
     # decided before (by a person, or "not done" and done since): the asker still gets the answer
     if await objects.status_of(db, row.study_id, row.object_id, 1) == "proposed":
         await objects.transition(
             db, row.study_id, row.object_id, 1, "approved" if done else "rejected", **who
         )
     source_id = UUID(row.payload["data"]["from_workspace_id"])
-    await append_record(
-        db, source_id, kind=ANSWERED, **who,
-        payload={"request_id": row.object_id, "done": done, "text": text,
-                 **({"tried": True} if tried else {}),
-                 "summary": f"A request was answered{'' if done else ', not done'}: {text[:200]}"},
-        refs=[objects.ref(row.object_kind, row.object_id, 1)],
-    )  # fmt: skip
-    return source_id
+    run_id = await _asking_run(db, source_id, row.object_id)
+    ended = run_id is not None and await finished_run(db, source_id, run_id)
+    with _in_run(source_id, None if ended else run_id):
+        await append_record(
+            db, source_id, kind=ANSWERED, **who,
+            payload={"request_id": row.object_id, "done": done, "text": text,
+                     **({"run_id": run_id} if run_id is not None else {}),
+                     **({"tried": True} if tried else {}),
+                     "summary": f"A request was answered{'' if done else ', not done'}: "
+                                f"{text[:200]}"},
+            refs=[objects.ref(row.object_kind, row.object_id, 1)],
+        )  # fmt: skip
+    return None if ended else (source_id, run_id)
 
 
 async def _not_done(
@@ -753,16 +784,23 @@ async def _not_done(
 ) -> None:
     """Close requests nobody works on, so who asked goes on without them."""
     sources = set()
-    async with study_writes(app_state, workspace_id) as db:
-        for row, _ in asked:
-            if await _waiting(db, row.payload["data"], row.object_id):
-                sources.add(await _answer(db, row, False, why, tried=tried, actor_kind="platform",
-                                          actor_user_id=row.actor_user_id))  # fmt: skip
-    for source_id in sources:
-        deliver(app_state, source_id)
+    with _in_run(workspace_id, None):
+        async with study_writes(app_state, workspace_id) as db:
+            for row, _ in asked:
+                if await _waiting(db, row.payload["data"], row.object_id):
+                    sources.add(await _answer(
+                        db, row, False, why, tried=tried, actor_kind="platform",
+                        actor_user_id=row.actor_user_id,
+                    ))  # fmt: skip
+        for source_id, run_id in sources - {None}:
+            deliver(app_state, source_id, run_id)
 
 
-async def _deliver(app_state, workspace_id: UUID, starts: bool = True) -> None:
+async def _deliver(
+    app_state, workspace_id: UUID, run_id: str | None = None, starts: bool = True
+) -> None:
+    if run_id is not None:  # this task's own context
+        requested_run.set((workspace_id, run_id))
     # one at a time: a turn that ends at once must not be told the same again
     async with _telling.setdefault(workspace_id, asyncio.Lock()):
         await _tell(app_state, workspace_id, starts)
@@ -771,27 +809,39 @@ async def _deliver(app_state, workspace_id: UUID, starts: bool = True) -> None:
 async def _tell(app_state, workspace_id: UUID, starts: bool) -> None:
     from management.workspace.turns import free_session, start
 
-    if workspace_id in going_on:
-        return  # the turn cut off goes on by itself: told when that one ends
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
         if workspace is None or workspace.kind not in ("data", "question", "design", "execution"):
             return
-        items, asks, left = await _waits_here(db, workspace)
+        try:
+            run_id = await selected_run_id(db, workspace_id)
+        except APIError:  # several are open: only what an ended one left is closed
+            if starts:
+                raise
+            run_id = None
+        if run_id is not None:
+            requested_run.set((workspace_id, run_id))  # the turn stays in this Run
+        if (workspace_id, run_id) in going_on:
+            return  # the turn cut off goes on by itself: told when that one ends
+        items, asks, left = await _waits_here(db, workspace, run_id)
+        if run_id is None:  # all work is a Run's: told once one is open
+            items, asks, starts = [], [], False
         user_id = next((u for *_, u in (*items, *(item for _, item in left)) if u is not None),
                        None)  # fmt: skip
         if user_id is None:
             return
-        session = await free_session(db, app_state, workspace_id, user_id)
-        if session is None:
-            return  # told when that turn ends
-        ends = await _ends(db, workspace_id)
+        session = None
+        if run_id is not None:
+            session = await free_session(db, app_state, workspace_id, user_id)
+            if session is None:
+                return  # told when that turn ends
+        ends = await ends_of(db, workspace_id)
         # who asked another in turn still owes its answer: until it hears back, and has read that
         news = len(items) > len(asks)
         owes = news or await _hears_back(db, workspace_id)
     if left and not owes:
         status = ends[0].payload.get("status") if ends else None
-        why = stopped_by.get(workspace_id) or {
+        why = stopped_by.get((workspace_id, run_id)) or {
             "done": "its assistant ended its turn without answering",
             "cancelled": "a person stopped its assistant",
         }.get(status, "its assistant was cut off and did not finish")
@@ -821,14 +871,22 @@ async def _tell(app_state, workspace_id: UUID, starts: bool) -> None:
         await _not_done(app_state, workspace_id, asks, error.message)
 
 
-def deliver(app_state, workspace_id: UUID, *, starts: bool = True) -> None:
+def deliver(
+    app_state, workspace_id: UUID, run_id: str | None = None, *, starts: bool = True
+) -> None:
     """Give the assistant of the Workspace what other Workspaces sent it, once it is free, and
-    close the requests it was given and left. ``starts`` false: a person stopped its turn, so no
-    other starts."""
-    _spawn(_deliver(app_state, workspace_id, starts), "a request between Workspaces")
+    close the requests it was given and left. ``run_id``: the Run it is for; None: the one at
+    hand. ``starts`` false: a person stopped its turn, so no other starts."""
+    _spawn(_deliver(app_state, workspace_id, run_id, starts), "a request between Workspaces")
 
 
-async def _deliver_left(app_state, cut: set[UUID]) -> None:
+def run_ended(app_state, workspace_id: UUID) -> None:
+    """Close the requests the Run that just ended was given and left."""
+    with _in_run(workspace_id, None):
+        deliver(app_state, workspace_id, starts=False)
+
+
+async def _deliver_left(app_state, cut: set[tuple[UUID, str | None]]) -> None:
     """What an earlier process had still to tell: where a turn was ``cut`` off, as at its end;
     anywhere else only that a request given to a turn that ended was left (``_tell``). What waits
     for a turn there waits for a person to start one (``waiting``)."""
@@ -842,8 +900,13 @@ async def _deliver_left(app_state, cut: set[UUID]) -> None:
                 StudyRecord.object_id.not_in(asked),
             )
         ))  # fmt: skip
-    for workspace_id in found | cut:
-        deliver(app_state, workspace_id, starts=workspace_id in cut)
+        opened = {
+            (workspace_id, run.id)
+            for workspace_id in found
+            for run in await runs.runs_of(db, workspace_id) if run.finished is None
+        }  # fmt: skip
+    for workspace_id, run_id in opened | cut:
+        deliver(app_state, workspace_id, run_id, starts=(workspace_id, run_id) in cut)
 
 
 def once_answered(app_state, workspace_id: UUID, settle):
@@ -855,7 +918,7 @@ def once_answered(app_state, workspace_id: UUID, settle):
             asked = list(await db.scalars(select(StudyRecord).where(
                 StudyRecord.id.in_([UUID(i) for i in await _given(db, workspace_id)]),
                 StudyRecord.kind == "object.proposed",
-            )))  # fmt: skip
+            ).execution_options(include_all_runs=True)))  # fmt: skip
             left = [r for r in asked if await _waiting(db, r.payload["data"], r.object_id)]
         if asked and not left:
             return None
@@ -877,23 +940,26 @@ def toolkit(context) -> list[ToolSpec]:
         if not text:
             raise Refused("say what was found or changed, or what is missing")
         label = f"{context.role}:{context.model}"
-        async with study_writes(context.app_state, context.workspace_id) as db:
-            row = await objects.creation(db, context.study_id, request_id, 1)
-            if (
-                row is None
-                or row.workspace_id != context.workspace_id
-                or row.object_kind not in objects.REQUEST_KINDS
-            ):
-                raise Refused("no request with that id came to this Workspace: its id stands in "
-                              "the message that brought it")  # fmt: skip
-            try:
-                source_id = await _answer(
-                    db, row, done, text,
-                    actor_kind="agent", actor_user_id=context.user_id, actor_label=label,
-                )  # fmt: skip
-            except APIError as error:
-                raise Refused(error.message) from error
-        deliver(context.app_state, source_id)
+        # the request stands outside any Run, whichever Run answers it
+        with _in_run(context.workspace_id, None):
+            async with study_writes(context.app_state, context.workspace_id) as db:
+                row = await objects.creation(db, context.study_id, request_id, 1)
+                if (
+                    row is None
+                    or row.workspace_id != context.workspace_id
+                    or row.object_kind not in objects.REQUEST_KINDS
+                ):
+                    raise Refused("no request with that id came to this Workspace: its id stands "
+                                  "in the message that brought it")  # fmt: skip
+                try:
+                    asker = await _answer(
+                        db, row, done, text,
+                        actor_kind="agent", actor_user_id=context.user_id, actor_label=label,
+                    )  # fmt: skip
+                except APIError as error:
+                    raise Refused(error.message) from error
+            if asker is not None:
+                deliver(context.app_state, *asker)
         return Result({"answered": request_id, "done": done}, words=["answered", request_id])
 
     return [answer_request]

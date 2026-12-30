@@ -95,18 +95,36 @@ async def _link(client, s, source, target, run, *, until="accept"):
         return link
     decided = await client.post(
         f"{links}/{link['id']}/decision", headers=s.headers,
-        json={"version": 1, "decision": "reject" if until == "reject" else "approve",
-              "conditions": ["Name the city only as a region"]},
+        json={"version": 1, "decision": "reject"} if until == "reject" else
+        {"version": 1, "decision": "approve", "conditions": ["Name the city only as a region"]},
     )  # fmt: skip
     assert decided.status_code == 200, decided.text
     if until in ("reject", "approve"):
         return decided.json()["data"]
     answered = await client.post(
         f"{links}/{link['id']}/response", headers=s.headers,
-        json={"accept": True, "closes_run_id": decided.json()["data"]["closes_run_id"]},
+        json={"accept": True},
     )  # fmt: skip
     assert answered.status_code == 200, answered.text
+    if until == "accept":  # "answer": accepted, and no Run started on it
+        await _open(client, s, target, link)
     return answered.json()["data"]
+
+
+async def _open(client, s, target, link) -> dict:
+    """The Run a paper is written in, started on the package of an accepted link. The one before
+    is over first: the tests read the state of the one Run open."""
+    runs = f"{s.base}/{target['id']}/runs"
+    for run in (await client.get(runs)).json()["data"]:
+        if run["status"] == "running":
+            ended = await client.post(
+                f"{runs}/{run['id']}/finish", headers=s.headers,
+                json={"status": "stopped", "reason": "a newer package"})  # fmt: skip
+            assert ended.status_code == 200, ended.text
+    made = await client.post(runs, headers=s.headers,
+                             json={"title": "Paper", "handoff_link_id": link["id"]})  # fmt: skip
+    assert made.status_code == 201, made.text
+    return made.json()["data"]
 
 
 async def _both(harness, client):
@@ -143,13 +161,12 @@ async def test_only_an_approved_link_hands_a_package_to_writing(harness: Harness
         accepted = await client.post(f"{links}/{link['id']}/response", headers=s.headers,
                                      json={"accept": True})  # fmt: skip
         assert accepted.status_code == 200, accepted.text
+        assert (await _read(client, base))["package"] is None  # no Run is started on it yet
+        await _open(client, s, target, link)
         package = (await _read(client, base))["package"]
         assert (package["object_id"], package["version"]) == (made.object_id, 1)
         assert package["sha256"] == made.payload["data"]["sha256"]
         assert package["link_id"] == link["id"] and package["withdrawn"] is None
-        # the Run the link started is the one it is written in
-        (now,) = (await client.get(f"{s.base}/{target['id']}/runs")).json()["data"]
-        assert now["id"] == accepted.json()["data"]["response"]["target_run_id"]
         # whoever takes the approved input away takes the right to write from it
         for pin in (await client.get(f"{s.base}/graph")).json()["data"]["inputs"]:
             await client.delete(f"{s.base}/{target['id']}/inputs/{pin['id']}", headers=s.headers)
@@ -170,15 +187,17 @@ async def test_a_newer_package_takes_the_place_only_once_accepted(harness: Harne
         link = next(x for x in (await client.get(links)).json()["data"]
                     if x["status"] == "approved")  # fmt: skip
         accepted = await client.post(f"{links}/{link['id']}/response", headers=s.headers, json={
-            "accept": True, "closes_run_id": link["closes_run_id"]})  # fmt: skip
+            "accept": True})  # fmt: skip
         assert accepted.status_code == 200, accepted.text
+        assert (await _read(client, base))["package"]["version"] == 1  # this Run keeps its own
+        await _open(client, s, target, link)
         view = await _read(client, base)
         assert view["package"]["version"] == 2 and view["package"]["newer_version"] is None
         runs = (await client.get(f"{s.base}/{target['id']}/runs")).json()["data"]
         assert sorted(r["status"] for r in runs) == ["running", "stopped"]
 
 
-async def test_the_link_accepted_last_hands_on_whatever_run_is_open(harness: Harness):
+async def test_a_run_with_no_link_named_writes_from_the_one_accepted_last(harness: Harness):
     async with harness.client() as client:
         s, source, target, base = await _both(harness, client)
         run, _ = await _package(harness, client, s, source)
@@ -721,7 +740,7 @@ async def test_a_person_stops_the_writing_and_asks_for_it_again(harness):
         assert done.status_code == 200, done.text
         release.set()
         await engine.settle()
-        view = await _read(client, base)
+        view = await _read(client, f"{base}?run_id={run['id']}")
         assert view["running"] is None and view["failed"] and not view["paper"]
         assert "editor" not in s.writer.asked  # nothing more is asked of a model
 
@@ -768,39 +787,42 @@ async def test_a_restart_sends_nothing_of_a_column_marked_meanwhile(harness):
         assert (await _read(client, base))["failed"]["code"] == "SOURCE_CHANGED"
 
 
-async def test_a_newer_package_waits_for_the_persons_new_outline(harness):
+async def test_a_newer_package_is_written_in_a_run_of_its_own(harness):
     async with harness.client() as client:
         s, base = await _written(harness, client)
         run, _ = await _package(harness, client, s, s.source, object_id=s.made.object_id)
-        await _link(client, s, s.source, s.target, run)
+        link = await _link(client, s, s.source, s.target, run, until="answer")
         view = await _read(client, base)
-        assert view["source_changed"] and view["paper"]["package"]["version"] == 1
-        assert view["package"]["version"] == 2
+        assert view["paper"]["package"]["version"] == 1 and view["package"]["newer_version"] == 2
+        assert view["package"]["version"] == 1 and not view["source_changed"]
+        # what is written goes on from what it was written from
         asked = {"version": 1, "section": "Discussion", "text": "More."}
-        refused = await _post(client, s, f"{base}/feedback", asked, code=409)
-        assert refused["error"]["code"] == "SOURCE_CHANGED"
-        await _post(client, s, f"{base}/start")  # the person decides on a new outline
+        await _post(client, s, f"{base}/feedback", asked)
+        assert (await _read(client, base))["paper"]["version"] == 2
+        before = (await client.get(f"{s.base}/{s.target['id']}/runs")).json()["data"][0]["id"]
+        await _open(client, s, s.target, link)
         view = await _read(client, base)
-        assert view["outline"]["package"]["version"] == 2 and view["paper"]["version"] == 1
+        assert view["package"]["version"] == 2 and view["paper"] is None
+        await _post(client, s, f"{base}/start")
+        view = await _read(client, base)
+        assert view["outline"]["package"]["version"] == 2
         await _post(client, s, f"{base}/outline", {"attempt_id": view["outline"]["attempt_id"]})
         view = await _read(client, base)
-        assert view["paper"]["version"] == 2 and view["paper"]["from_version"] is None
-        assert not view["source_changed"] and view["versions"] == [1, 2]
+        assert view["paper"]["version"] == 1 and view["versions"] == [1]
+        view = await _read(client, f"{base}?run_id={before}")
+        assert view["paper"]["version"] == 2 and view["package"]["version"] == 1
 
 
-async def test_a_newer_package_accepted_while_writing_ends_that_writing(harness):
+async def test_a_newer_package_accepted_while_writing_leaves_that_writing_alone(harness):
     async with harness.client() as client:
-        s, base, attempt, release = await _paused(harness, client)
+        s, base, _attempt, release = await _paused(harness, client)
         run, _ = await _package(harness, client, s, s.source, object_id=s.made.object_id)
-        assert (await _read(client, base))["running"] is not None  # made, not accepted yet
-        await _link(client, s, s.source, s.target, run)
+        await _link(client, s, s.source, s.target, run, until="answer")
         release.set()
         await engine.settle()
         view = await _read(client, base)
-        assert view["running"] is None and "newer version" in view["failed"]["summary"]
-        assert view["paper"] is None and view["source_changed"]
-        refused = await _post(client, s, f"{base}/outline", {"attempt_id": attempt}, code=409)
-        assert refused["error"]["code"] == "SOURCE_CHANGED"
+        assert view["running"] is None and view["failed"] is None
+        assert view["paper"]["package"]["version"] == 1 and not view["source_changed"]
 
 
 @pytest.mark.parametrize("limit", ["short", "long"])
@@ -1189,8 +1211,10 @@ async def test_a_paper_is_downloaded_with_its_figures_and_what_to_know_of_it(har
         # a version written from a package another replaced is still downloaded, from that package
         run, _ = await _package(harness, client, s, s.source, object_id=s.made.object_id,
                                 name="family")  # fmt: skip
+        old = (await client.get(f"{s.base}/{s.target['id']}/runs")).json()["data"][0]["id"]
         await _link(client, s, s.source, s.target, run)
-        assert (await client.get(f"{base}/paper.md?version=1")).text == md.text
+        again = await client.get(f"{base}/paper.md?version=1&run_id={old}")
+        assert again.text == md.text
         after = [(r.id, r.payload) for r in await records(harness, s.source["id"])]
         assert after[: len(before)] == before  # writing changed nothing of Execution
 

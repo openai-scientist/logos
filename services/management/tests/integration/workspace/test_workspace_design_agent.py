@@ -527,3 +527,16 @@ async def test_a_change_of_a_locked_plan_opens_a_new_version_and_says_so(harness
     assert "opened version 3" in opened.payload["summary"]
     (locked,) = [r for r in journal if r.kind == "object.committed"]
     assert locked.payload["data"]["lock_hash"] == lock_hash(plan)
+
+
+async def test_received_without_a_run_starts_and_records_nothing(harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        app_state = harness.app.state
+        initiative.received(app_state, UUID(ws["id"]), UUID(s.session["user"]["id"]))
+        for task in tuple(app_state.design_initiative_tasks.values()):
+            await task
+        found = await records(harness, ws["id"])
+    assert not any(r.kind in ("design.turn_asked", "turn.finished") for r in found)

@@ -239,10 +239,10 @@ def build(run: dict[str, Any], made: dict[str, dict], own: list[StudyRecord]) ->
 async def page(app_state, db: AsyncSession, workspace: Workspace, run: Run, actor: Actor,
                wait: float | None = None) -> dict[str, Any]:  # fmt: skip
     _, _, made = await research.collect(
-        app_state, db, workspace.project_id, actor, wait, ending=workspace
+        app_state, db, workspace.project_id, actor, wait, ending=run.id
     )
     query = select(StudyRecord).where(
-        StudyRecord.workspace_id == workspace.id,
+        StudyRecord.workspace_id == workspace.id, StudyRecord.run_id == run.id,
         StudyRecord.kind.in_((COMPUTE, INITIAL, CONCLUSION, "object.committed")),
     )
     if run.end_seq is not None:

@@ -58,3 +58,77 @@ async def test_index_lifecycle_and_permissions(harness):
         assert (
             await http.post(f"{base}/papers", json={"project_file_id": file_id}, headers=headers)
         ).status_code == 202
+
+
+async def test_paused_legacy_job_is_resubmitted(harness):
+    harness.settings.papers_service_url = "http://papers.test"
+    harness.settings.papers_service_token = SecretStr("test-token")
+    calls = []
+
+    def respond(request):
+        calls.append(request.method)
+        return httpx.Response(
+            200, json={"status": "paused" if request.method == "GET" else "queued"}
+        )
+
+    harness.app.state.papers_transport = httpx.MockTransport(respond)
+    async with harness.client() as http:
+        auth = await login(harness, http, uid="doc-paused", email="doc-paused@example.com")
+        project = await create_project(http, auth)
+        headers = mutation_headers(auth["csrf_token"])
+        uploaded = await http.post(
+            f"{PROJECTS}/{project['id']}/files",
+            files={"file": ("notes.txt", b"A document")},
+            headers=headers,
+        )
+        file_id = UUID(uploaded.json()["data"]["id"])
+        async with harness.factory() as db:
+            row = await db.scalar(select(PaperIndex).where(PaperIndex.project_file_id == file_id))
+            row.status = "parsing"
+            await db.commit()
+        assert await jobs.poll_once(harness.app.state)
+        async with harness.factory() as db:
+            row = await db.scalar(select(PaperIndex).where(PaperIndex.project_file_id == file_id))
+            assert row.status == "queued"
+            row.next_run_at = None
+            await db.commit()
+        assert await jobs.poll_once(harness.app.state)
+        assert calls == ["GET", "POST"]
+
+
+async def test_who_added_documents_hears_once_that_they_were_read(harness):
+    harness.settings.papers_service_url = "http://papers.test"
+    harness.settings.papers_service_token = SecretStr("test-token")
+    said = {"status": "searchable", "chunk_count": 1}
+    harness.app.state.papers_transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, json=said)
+    )
+    async with harness.client() as http:
+        auth = await login(harness, http, uid="doc-read", email="doc-read@example.com")
+        project = await create_project(http, auth)
+        headers = mutation_headers(auth["csrf_token"])
+        base = f"{PROJECTS}/{project['id']}"
+
+        async def add(name: str) -> str:
+            files = {"file": (name, name.encode())}
+            made = await http.post(f"{base}/files", files=files, headers=headers)
+            assert await jobs.poll_once(harness.app.state)
+            return made.json()["data"]["id"]
+
+        async def notes() -> list[str]:
+            items = (await http.get("/api/v1/notifications")).json()["data"]
+            return sorted(n["note"] for n in items if n["kind"] == "documents_read")
+
+        first = await add("one.txt")
+        assert await notes() == ["ready: 1: one.txt"]
+        await add("two - draft.txt")
+        assert await notes() == ["ready: 2: two - draft.txt"]  # one notice for both
+        said["status"], said["error"] = "failed", "No text was found"
+        await add("three.txt")
+        assert await notes() == ["failed: 1: three.txt", "ready: 2: two - draft.txt"]
+        # reading a document again is no news
+        said["status"] = "searchable"
+        again = await http.post(f"{base}/papers/{first}/reindex", headers=headers)
+        assert again.status_code == 202
+        assert await jobs.poll_once(harness.app.state)
+        assert await notes() == ["failed: 1: three.txt", "ready: 2: two - draft.txt"]

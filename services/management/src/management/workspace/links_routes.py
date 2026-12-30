@@ -4,25 +4,38 @@ contributes (revising and withdrawing: the requester); deciding needs the Projec
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import logging
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
+from management.access.service import (
+    ensure_writable_project,
+    other_managers,
+    require_project_access,
+)
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import continuity, kinds, links, results, runs
+from management.identity.models import User, UserStatus
+from management.projects.models import ProjectMembership
+from management.workspace import kinds, links, runs
 from management.workspace.access import workspace_in
 from management.workspace.intake import QuestionIntake
-from management.workspace.models import Workspace
-from management.workspace.record import hub_of, study_reads, study_writes
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import append_record, hub_of, study_writes
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["workspace links"])
+
+#: what a finished Run is handed on to with its last decision, and the name of that stage
+NEXT_STAGE = {"data": ("question", "Hypothesis"), "question": ("design", "Design")}
 
 
 class Item(BaseModel):
@@ -45,7 +58,18 @@ class LinkDecision(BaseModel):
     reason: str | None = Field(default=None, max_length=4000)
     comments: str | None = Field(default=None, max_length=4000)
     approved: list[Item] = Field(default_factory=list, max_length=20)
-    conditions: list[str] = Field(default_factory=list, max_length=20)
+    conditions: list[Annotated[str, Field(max_length=1000)]] = Field(
+        default_factory=list,
+        max_length=20,
+        description="With an approval: what the next stage has to keep to. The requester accepts "
+        "them before anything is passed on, so `pass_on` has no effect with them.",
+    )
+    pass_on: bool = Field(
+        default=False,
+        description="With an approval: the next stage receives it at once, without the requester "
+        "accepting it first. When it cannot (the study changed since), it stays approved and "
+        "waits for the requester.",
+    )
 
 
 class LinkRevision(BaseModel):
@@ -60,11 +84,7 @@ class LinkWithdrawal(BaseModel):
 
 
 class LinkResponse(BaseModel):
-    """``closes_run_id``: the field of the same name of the link as the person read it, none when
-    accepting closed nothing."""
-
     accept: bool
-    closes_run_id: str | None = None
     start_assistant: bool = True
     note: str | None = Field(default=None, max_length=4000)
 
@@ -120,6 +140,9 @@ async def request_link(
             actor_user_id=principal.user.id,
         )  # fmt: skip
         made = links.item(row)
+    if made["status"] == links.APPROVED:
+        # the plan was approved with its lock: Execution receives it with the request
+        made = await _pass_on(request.app.state, project_id, made["id"], None) or made
     return ok(made, "Link requested")
 
 
@@ -133,23 +156,27 @@ async def list_links(
     status: str | None = None,
     for_me: Literal["decide", "answer"] | None = Query(
         default=None,
-        description="`decide`: the requests a Project Manager has to decide (submitted). "
-        "`answer`: the approved requests that wait for a member who may write in the target "
-        "to accept or decline.",
+        description="`decide`: the submitted requests the caller can approve. "
+        "`answer`: my approved requests waiting for me to accept or decline.",
     ),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[dict[str, Any]]]:
+    """``can_approve``: the caller is one who can approve the request now; whoever sent it is not
+    while the project has another Project Manager."""
     await require_project_access(db, principal, project_id)
-    found = await links.links_of(db, project_id)
+    me = str(principal.user.id)
+    manager = await _may(db, principal, project_id, manage=True)
+    alone = manager and not await other_managers(db, project_id, principal.user.id)
+    found = [
+        {**x, "can_approve": manager and x["status"] == "submitted"
+         and (alone or x.get("requested_by") != me)}
+        for x in await links.links_of(db, project_id)
+    ]  # fmt: skip
     if for_me == "decide":
-        found = [x for x in found if x["status"] == "submitted"]
-        if not await _may(db, principal, project_id, manage=True):
-            found = []
+        found = [x for x in found if x["can_approve"]]
     elif for_me == "answer":
-        found = [x for x in found if x["status"] == "approved"]
-        if not await _may(db, principal, project_id, contribute=True):
-            found = []
+        found = [x for x in found if x["status"] == "approved" and x.get("requested_by") == me]
     return ok([x for x in found if status is None or x["status"] == status])
 
 
@@ -184,15 +211,147 @@ async def decide_link(
     """409 ``STALE`` when the request moved on since ``version``."""
     await _member(db, principal, project_id, manage=True)
     source_id = await _source_id(request.app.state, project_id, link_id)
+    conditions = [c.strip() for c in body.conditions if c.strip()]
+    if conditions and body.decision != "approve":
+        raise APIError(422, "NOT_AN_APPROVAL", "Conditions go with an approval")
+    # nobody is bound by conditions they did not accept
+    passing_on = body.pass_on and body.decision == "approve" and not conditions
     async with study_writes(request.app.state, source_id) as writes:
         row = await links.decide(
             writes, project_id, link_id, version=body.version, decision=body.decision,
             reason=body.reason, comments=body.comments,
-            approved=[i.model_dump() for i in body.approved], conditions=body.conditions,
-            actor_user_id=principal.user.id,
+            approved=[i.model_dump() for i in body.approved], conditions=conditions,
+            actor_user_id=principal.user.id, tell=not passing_on,
         )  # fmt: skip
-        made = await links.shown(writes, row)
+        made = links.item(row)
+    if passing_on:
+        passed = await _pass_on(request.app.state, project_id, link_id, principal.user.id)
+        async with study_writes(request.app.state, source_id) as writes:
+            now = await links.current(writes, project_id, link_id)
+            await links.tell_decided(writes, project_id, now, passed_on=passed is not None)
+        made = passed or made
     return ok(made, "Link decided")
+
+
+async def _stage(db, project_id: UUID, kind: str, name: str, user_id: UUID) -> Workspace:
+    """The Workspace that is the stage ``kind`` of the project: its first one, made when it has
+    none yet."""
+    found = await db.scalar(
+        select(Workspace)
+        .where(
+            Workspace.project_id == project_id,
+            Workspace.kind == kind,
+            Workspace.name.not_ilike("[dsw-run:%"),
+        )
+        .order_by(Workspace.created_at, Workspace.id)
+        .limit(1)
+    )
+    if found is not None:
+        return found
+    made = Workspace(project_id=project_id, kind=kind, name=name, created_by=user_id)
+    db.add(made)
+    await db.flush()
+    await append_record(
+        db, made.id, kind="workspace.created",
+        payload={"summary": f"Created Workspace {name} ({kind})."},
+        actor_kind="user", actor_user_id=user_id,
+    )  # fmt: skip
+    return made
+
+
+async def hand_on(
+    app_state, principal: Principal, project_id: UUID, workspace: Workspace, run_id: str, note: str
+) -> dict[str, Any] | None:
+    """Hand a completed Run on to the next stage with the decision that completed it, so nobody
+    asks twice: at once when who published it is the only Project Manager, else as a request to
+    the managers. None when it cannot be; the Run stays completed and is handed on by hand."""
+    kind, name = NEXT_STAGE[workspace.kind]
+    try:
+        async with study_writes(app_state, workspace.id) as writes:
+            source = await writes.get(Workspace, workspace.id)
+            for link in await links.links_of(writes, project_id):
+                if link["source"]["run_id"] == run_id and link["target"]["kind"] == kind:
+                    return link  # handed on already; the last request is the first of the list
+            run = await runs.run_of(writes, source.id, run_id)
+            # who published it asks, also when another member's page completes the Run
+            asks = await _publisher(writes, source, run) or principal.user.id
+            alone = (
+                asks == principal.user.id
+                and await _may(writes, principal, project_id, manage=True)
+                and not await other_managers(writes, project_id, asks)
+            )
+            title = run.data.get("title") or f"Run #{run.number:03d}"
+            row = await links.request_link(
+                writes, source, await _stage(writes, project_id, kind, name, asks),
+                run_id=run_id, items=None,
+                message=note.strip() or f"“{title}” is finished and ready for {name}.",
+                question_intake=QuestionIntake(
+                    mode="dsw", documents=[], public_sources="propose_first"
+                ) if workspace.kind == "data" else None,
+                actor_user_id=asks,
+            )  # fmt: skip
+            if alone:
+                row = await links.decide(
+                    writes, project_id, str(row.object_id), version=row.version,
+                    decision="approve", reason=None, comments=None, approved=None, conditions=[],
+                    actor_user_id=asks, tell=False,
+                )  # fmt: skip
+            made = links.item(row)
+    except APIError as error:
+        logger.info("a finished run was not handed on: %s", error.code)
+        return None
+    return (await _pass_on(app_state, project_id, made["id"], None) or made) if alone else made
+
+
+async def _publisher(db, source: Workspace, run) -> UUID | None:
+    carried = kinds.kind_of(source.kind).hands_to[NEXT_STAGE[source.kind][0]]
+    rows = await db.execute(
+        select(StudyRecord.seq, StudyRecord.actor_user_id)
+        .where(
+            StudyRecord.workspace_id == source.id,
+            StudyRecord.object_kind == carried,
+            StudyRecord.kind == "object.committed",
+        )
+        .order_by(StudyRecord.seq.desc())
+        .execution_options(include_all_runs=True)
+    )
+    return next((user for seq, user in rows if run.holds(seq)), None)
+
+
+async def _pass_on(app_state, project_id: UUID, link_id: str, manager: UUID | None) -> dict | None:
+    """Accept the approved link for its requester, by the ``manager`` who approves it or, with
+    none, by their own request; None when it has to wait for them."""
+    source_id = await _source_id(app_state, project_id, link_id)
+    target_id = await _target_id(app_state, project_id, link_id)
+    try:
+        async with (
+            hub_of(app_state).lock_of(target_id),
+            study_writes(app_state, source_id) as writes,
+        ):
+            requester = UUID(links.item(await links.current(writes, project_id, link_id))
+                             ["requested_by"])  # fmt: skip
+            row = await links.respond(
+                writes, app_state, project_id, link_id, accept=True, note=None,
+                actor_user_id=requester, passed_on_by=manager,
+            )  # fmt: skip
+            made = links.item(row)
+            target = await writes.get(Workspace, target_id)
+            stays = await writes.scalar(
+                select(ProjectMembership.id)
+                .join(User, User.id == ProjectMembership.user_id)
+                .where(
+                    ProjectMembership.project_id == project_id,
+                    ProjectMembership.user_id == requester,
+                    ProjectMembership.status == "active",
+                    User.status == UserStatus.ACTIVE,
+                )
+            )
+    except APIError:
+        return None
+    received = kinds.kind_of(target.kind).received
+    if received is not None:
+        received(app_state, target_id, requester if stays or manager is None else manager)
+    return made
 
 
 @router.post(
@@ -258,80 +417,28 @@ async def respond_link(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Accepting pins the approved versions in the target and starts its next Run; one open there
-    ends first, its work stopped and its results kept. Only who asked, or a manager, declines."""
+    """Accepting pins the approved versions in the target, where a researcher starts a Run from
+    them. Who asked accepts; they, or a manager, decline."""
     await _member(db, principal, project_id)
-    state = request.app.state
-    source_id = await _source_id(state, project_id, link_id)
-    target_id = await _target_id(state, project_id, link_id)
-    await db.commit()
-    # one acceptance at a time in a target: a second one finds what the first left
-    async with hub_of(state).lock_of(f"accept:{target_id}"):
-        made, kind = await _answer(
-            state, principal, project_id, link_id, body, source_id, target_id
-        )
-    received = kinds.kind_of(kind).received if kind else None
-    if received is not None and (kind == "execution" or body.start_assistant):
-        received(state, target_id, principal.user.id)
+    source_id = await _source_id(request.app.state, project_id, link_id)
+    target_id = await _target_id(request.app.state, project_id, link_id)
+    # accepting writes in the target too: its lock is held, as a turn there holds it
+    async with (
+        hub_of(request.app.state).lock_of(target_id),
+        study_writes(request.app.state, source_id) as writes,
+    ):
+        row = await links.respond(
+            writes, request.app.state, project_id, link_id, accept=body.accept, note=body.note,
+            actor_user_id=principal.user.id,
+            manager=await _may(writes, principal, project_id, manage=True),
+        )  # fmt: skip
+        made = links.item(row)
+        target = await writes.get(Workspace, target_id)
+    received = kinds.kind_of(target.kind).received
+    if (
+        body.accept
+        and received is not None
+        and (target.kind == "execution" or body.start_assistant)
+    ):
+        received(request.app.state, target_id, principal.user.id)
     return ok(made, "Link answered")
-
-
-async def _answer(
-    app_state, principal, project_id, link_id, body: LinkResponse, source_id, target_id
-) -> tuple[dict[str, Any], str | None]:
-    """The link answered, and the kind of its target when this call accepted it."""
-    agreed, stopped = body.closes_run_id, False
-    while True:
-        try:
-            # accepting writes in the target too: its lock is held, as a turn there holds it
-            async with (
-                hub_of(app_state).lock_of(target_id),
-                study_writes(app_state, source_id) as writes,
-            ):
-                await _member(writes, principal, project_id)  # still one, once the work stopped
-                before = await links.current(writes, project_id, link_id)
-                row = await links.respond(
-                    writes, app_state, project_id, link_id, accept=body.accept, note=body.note,
-                    actor_user_id=principal.user.id,
-                    manager=await _may(writes, principal, project_id, manage=True),
-                    kept=agreed if stopped else None,
-                )  # fmt: skip
-                accepted = body.accept and row.version != before.version
-                target = await writes.get(Workspace, target_id)
-                return links.item(row), target.kind if accepted else None
-        except links.Replaces as replaces:
-            if replaces.run.id != agreed:
-                raise APIError(
-                    409, "STALE", f"{links.closing(replaces.run, replaces.target)} Read the "
-                    "request again and accept if you agree",
-                ) from None  # fmt: skip
-            number = replaces.run.number
-            if not await continuity.halt(app_state, target_id, agreed):
-                continue
-            async with study_reads(app_state, target_id) as reads:
-                old = await reads.get(Workspace, target_id)
-            user_id = principal.user.id
-            if kinds.kind_of(old.kind).results is not None and not await results.keep(
-                app_state, old, agreed, user_id, "stopped"
-            ):
-                raise APIError(
-                    503, "RESULTS_NOT_KEPT", f"The results of Run #{number:03d} could not "
-                    "be kept, so it was not replaced. It is still open and its work stopped: "
-                    "accept again, or go on in it",
-                ) from None  # fmt: skip
-            stopped = True
-        except APIError as error:
-            if not stopped:
-                raise
-            # what was approved changed while the work stopped: the Run closes, as they agreed
-            async with study_writes(app_state, target_id) as writes:
-                if (now := await runs.open_run(writes, target_id)) and now.id == agreed:
-                    await runs.finish_run(
-                        app_state, writes, await writes.get(Workspace, target_id), now.id,
-                        status="stopped", actor_user_id=principal.user.id,
-                        reason="Stopped for a newer version that could then not be accepted.",
-                    )  # fmt: skip
-            raise APIError(
-                error.status_code, error.code, f"{error.message}. Run #{number:03d} closed "
-                "and its results stay: start a new Run to go on",
-            ) from error  # fmt: skip

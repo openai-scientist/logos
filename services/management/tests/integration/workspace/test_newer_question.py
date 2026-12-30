@@ -18,21 +18,25 @@ from management.workspace import links
 from management.workspace.design import facts, initiative, service
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.run_scope import requested_run, selected_run_id
 from management.workspace.statements import state
 from tests.helpers.harness import Harness
 from tests.helpers.identity import mutation_headers
 from tests.integration.workspace.helpers import (
     agent_session,
     data_toolkit,
+    open_run,
     quiet,
     records,
     settle,
     workspace,
+    writes_in_run,
 )
 from tests.integration.workspace.test_execution_workspace import _lock
 from tests.integration.workspace.test_workspace_design_agent import _approve as _approve_call
 from tests.integration.workspace.test_workspace_design_agent import _say
 from tests.integration.workspace.test_workspace_runs import (
+    _another_data_run,
     _designed_from_handoff,
     _publish_new_revision,
 )
@@ -54,6 +58,7 @@ async def _plan(harness: Harness, client) -> SimpleNamespace:
 
     async def build() -> dict:
         made = await _designed_from_handoff(harness, client)
+        await open_run(client, made.s, made.design["id"])  # the plan and what comes to it
         await quiet(harness)
         url = f"{made.s.base}/{made.design['id']}/design/designs/{made.linked_plan['id']}"
         now = (await client.get(url)).json()["data"]
@@ -105,6 +110,15 @@ async def _hand_on_again(harness: Harness, made, change, drop: str = "", **pins)
     return object_id, snapshot["document_sha256"], main["id"]
 
 
+async def _in_its_run(harness: Harness, workspace_id: str, call, user) -> None:
+    """``call`` as a request of the open Run of the Workspace makes it."""
+    at = UUID(workspace_id)
+    async with harness.factory() as db:
+        scope = requested_run.set((at, await selected_run_id(db, at)))
+    call(harness.app.state, at, user)
+    requested_run.reset(scope)
+
+
 async def _accept(harness: Harness, made, handed: tuple) -> None:
     object_id, sha256, _ = handed
     await quiet(harness)
@@ -118,13 +132,22 @@ async def _accept(harness: Harness, made, handed: tuple) -> None:
         source = await db.get(Workspace, made.source)
         await links._write(db, source, design, str(uuid4()), 1, links.ACCEPTED, data,
                            actor_user_id=made.user, summary="Accepted.")  # fmt: skip
-    initiative.received(harness.app.state, design, made.user)
+    await _in_its_run(harness, str(design), initiative.received, made.user)
     await settle(harness)
 
 
 async def _plans(harness: Harness, made) -> set[str]:
     return {r.object_id for r in await records(harness, made.design["id"])
             if r.object_kind == "design.protocol"}  # fmt: skip
+
+
+async def _corrected_data(harness: Harness, client, made) -> None:
+    """The data published again, in a Run of their own."""
+    runs_url = f"{made.s.base}/{made.data_ws['id']}/runs"
+    before = (await client.get(runs_url)).json()["data"][0]
+    before = (await client.get(f"{runs_url}/{before['id']}")).json()["data"]
+    await _another_data_run(harness, client, made.s, made.data_ws, before)
+    await _publish_new_revision(harness, client, made.s, made.data_ws)
 
 
 async def _pin(harness: Harness, made) -> dict:
@@ -155,7 +178,7 @@ async def test_every_choice_opens_again_and_one_card_confirms_them_all(harness: 
             "statement": "I will say which city earns more.",
             "base_seq": view["base_seq"]})  # fmt: skip
         before = written.json()["data"]
-        async with study_writes(harness.app.state, UUID(made.design["id"])) as db:
+        async with writes_in_run(harness, made.design["id"]) as db:
             await append_record(
                 db, UUID(made.design["id"]), kind="design.researcher_answered", actor_kind="user",
                 actor_user_id=made.user, payload={"reads_as": "wait", "answer": "Not now."},
@@ -219,7 +242,7 @@ async def test_a_question_on_a_new_data_version_takes_its_plan_there(harness: Ha
     async with harness.client() as client:
         made = await _plan(harness, client)
         before = await made.view()
-        await _publish_new_revision(harness, client, made.s, made.data_ws)
+        await _corrected_data(harness, client, made)
         pin = await _pin(harness, made)
         handed = await _hand_on_again(harness, made, _words, data_handoff=pin)
         said = [x for x in (await made.view())["limits"] if x.startswith(NEWER)]
@@ -229,7 +252,7 @@ async def test_a_question_on_a_new_data_version_takes_its_plan_there(harness: Ha
         assert after["data"]["clean_version_id"] != before["data"]["clean_version_id"]
         assert after["handoff"]["data"]["version"] == pin["version"]
         assert after["opened_again"]
-        assert after["stale"] == {"question": False, "data": False}
+        assert after["stale"] == {"question": False, "data": False, "movable": False}
 
 
 @pytest.mark.parametrize("said_since", [True, False])
@@ -247,7 +270,7 @@ async def test_a_corrected_table_keeps_a_late_column_out(harness: Harness, said_
             return data["clean_version_id"], held["age"]
 
         source, design = UUID(made.data_ws["id"]), UUID(made.design["id"])
-        async with study_writes(harness.app.state, design) as db:
+        async with writes_in_run(harness, str(design)) as db:
             plan = await service.design_of(db, design, made.linked_plan["id"], for_update=True)
             held = copy.deepcopy(plan.input)  # as it was said when the plan was made
             held["data"]["dictionary"].append({
@@ -276,10 +299,6 @@ async def test_a_corrected_table_keeps_a_late_column_out(harness: Harness, said_
             (stop,) = [p for p in service.lock_stops(heard, sent) if p.code == "COLUMN_LATE"]
             assert "age__a__b" in stop.message
             assert "COLUMN_LATE" not in {p.code for p in service.filled(heard).problems}
-        await _publish_new_revision(harness, client, made.s, made.data_ws)
-        await quiet(harness)
-        after, held_back = await late()
-        assert after != before and held_back
         await _accept(harness, made, await _hand_on_again(harness, made, _words))
         assert (await made.view())["opened_again"] and (await late())[1]
 
@@ -292,7 +311,7 @@ async def test_a_newer_question_on_the_same_outcome_keeps_the_event_the_plan_cou
     async with harness.client() as client:
         made = await _plan(harness, client)
         design = UUID(made.design["id"])
-        async with study_writes(harness.app.state, design) as db:
+        async with writes_in_run(harness, str(design)) as db:
             plan = await service.design_of(db, design, made.linked_plan["id"], for_update=True)
             whole, _ = await facts.publication_rows(harness.app.state, db, plan.data)
             event = str(whole[plan.data.outcome].iloc[0])
@@ -382,6 +401,7 @@ async def test_a_plan_is_started_from_the_name_of_its_hypothesis_and_is_not_give
     async with harness.client() as client:
         made = await _plan(harness, client)
         made.design = fresh = await workspace(client, made.s, kind="design")
+        await open_run(client, made.s, fresh["id"])
         made.accepted = {
             **made.accepted,
             "target": {**made.accepted["target"], "workspace_id": fresh["id"]},
@@ -398,7 +418,7 @@ async def test_a_plan_is_started_from_the_name_of_its_hypothesis_and_is_not_give
         await _accept(harness, made, handed)
         await quiet(harness)
         for _ in range(3):  # the plan stays open, and nothing else moves
-            initiative.said(harness.app.state, UUID(fresh["id"]), made.user)
+            await _in_its_run(harness, fresh["id"], initiative.said, made.user)
             await quiet(harness)
         journal = await records(harness, fresh["id"])
     refused = [r.payload.get("refusal") for r in journal if r.payload.get("status") == "refused"]

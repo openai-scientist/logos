@@ -4,6 +4,7 @@ evidence of both sides, replayed; nobody right by default; the verification done
 critique ran (or could not, for want of an independent model), and again not once a new revision
 makes it stale. The models are scripted; the replay is too, except where Docker runs it."""
 
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -28,6 +29,7 @@ from management.workspace.exposure import OPEN
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, object_id, study_writes
 from management.workspace.review import background_of
+from management.workspace.run_scope import requested_run
 from management.workspace.sandbox import image
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
@@ -38,6 +40,7 @@ from tests.integration.workspace.helpers import (
     intake_of,
     latest_revision,
     open_data,
+    open_run,
     phases_url,
     propose,
     records,
@@ -513,8 +516,7 @@ async def test_a_study_that_ends_at_data_has_one_review_and_one_that_goes_on_has
             runs = f"{s.base}/{at['id']}/runs"
             held = (await client.get(runs)).json()["data"]
             if not held:
-                made = await client.post(runs, json={"title": "R"}, headers=s.headers)
-                held = [made.json()["data"]]
+                held = [{"id": await open_run(client, s, at["id"])}]
             page = (await client.get(f"{runs}/{held[-1]['id']}/closing")).json()["data"]
             assert f"{name}: not reviewed independently" in page["not_done"], page
     assert await _reviews(harness, ws) == 0
@@ -839,3 +841,33 @@ async def test_a_review_of_data_whose_names_nobody_read_is_no_review(harness: Ha
     files = await _work(harness, ws, CRITIC, critic_module.data_sandbox_module.features)
     held = pd.read_parquet(io.BytesIO(files["files"]["features.parquet"]))
     assert len(held) == 400 and "age" in held and "city" not in held
+
+
+async def test_critique_cannot_write_after_its_run_finishes(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+        base = f"{s.base}/{ws['id']}/runs"
+        run_id = await open_run(client, s, ws["id"], "First")
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed():
+            started.set()
+            await release.wait()
+            async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+                await append_record(db, UUID(ws["id"]), kind="critic.stale_test",
+                                    payload={"summary": "late"}, actor_kind="user",
+                                    actor_user_id=UUID(s.session["user"]["id"]))
+
+        manager = background_of(harness.app.state)
+        scope = requested_run.set((UUID(ws["id"]), run_id))  # a review is of one Run
+        assert manager.start(UUID(ws["id"]), delayed)
+        requested_run.reset(scope)
+        await started.wait()
+        finished = await client.post(f"{base}/{run_id}/finish",
+                                     json={"status": "stopped", "reason": "done"},
+                                     headers=s.headers)
+        assert finished.status_code == 200, finished.text
+        release.set()
+        await manager.settle()
+        assert all(row.kind != "critic.stale_test" for row in await records(harness, ws["id"]))

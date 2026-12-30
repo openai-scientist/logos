@@ -16,9 +16,16 @@ class ActivityActor(BaseModel):
 class ActivityResource(BaseModel):
     type: str = Field(
         description="research_run, dataset, data_connection, project_file, "
-        "project_integration, user or project"
+        "project_integration, user, project, stage_run, handoff or design"
     )
     id: str | None
+    stage: str | None = Field(
+        default=None,
+        description="stage_run, handoff and design: the kind of Workspace it is in "
+        "(data, question, design, execution)",
+    )
+    workspace_id: str | None = Field(default=None, description="The Workspace it is in")
+    run_id: str | None = Field(default=None, description="The Workspace Run it is in")
     display_name: str
     available: bool = Field(description="False when the resource no longer exists; do not link it")
 

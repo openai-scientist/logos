@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -45,6 +46,12 @@ from management.workspace.data.store import (
 from management.workspace.data.tables import ParentUnreadable, line_table
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.run_scope import (
+    data_floor,
+    expected_data_floor,
+    requested_run,
+    studio_read,
+)
 
 logger = logging.getLogger("management.workspace.data")
 
@@ -64,7 +71,25 @@ KNOWN = (
 Work = Callable[[WorkspaceRecord], Any]
 
 
+#: A table is held by the hash of its bytes: a ``KeyError`` naming one is a table not read.
+_TABLE_HASH = re.compile(r"[0-9a-f]{64}")
+UNREADABLE = (
+    "The data of this run can no longer be read from its original file. "
+    "Start a new run on the dataset to work with it again."
+)
+
+
+def _table_missing(error: BaseException) -> bool:
+    return (
+        isinstance(error, KeyError)
+        and bool(error.args)
+        and _TABLE_HASH.fullmatch(str(error.args[0])) is not None
+    )
+
+
 def _message(error: BaseException) -> str:
+    if _table_missing(error):
+        return UNREADABLE
     if isinstance(error, KeyError):
         return f"no column {error.args[0]}" if error.args else "no such column"
     return str(error)
@@ -76,7 +101,8 @@ def refusal(error: BaseException) -> APIError:
         return APIError(409, "NOT_SEALED", _message(error))
     if isinstance(error, StepRefused):
         return APIError(422, "STEP_REFUSED", _message(error), reason=error.reason)
-    return APIError(409, "DATA_REFUSED", _message(error))
+    code = "TABLE_UNREADABLE" if _table_missing(error) else "DATA_REFUSED"
+    return APIError(409, code, _message(error))
 
 
 @dataclass
@@ -94,6 +120,7 @@ class DataJobs:
         work: Work,
         actor: Actor,
         revision: int | None = None,
+        expected_floor: int | None = None,
         size: int = 0,
     ) -> Any:
         """``work`` on the Workspace's core record and the steps of its latest Working
@@ -101,17 +128,42 @@ class DataJobs:
         revision, before this returns. ``revision``: the revision the change starts from, refused
         when it is not the latest. A refusal of the core is raised as is. ``size``: the bytes of
         the table ``work`` reads, so a large one waits its turn (``run_heavy``)."""
-        async with self._lock(workspace_id):
-            try:
-                return await self._run(app_state, workspace_id, work, actor, revision, size)
-            except BaseException:
-                # nothing of the operation was written (its writes roll back together): the
-                # kept record goes back to what the Study Record holds
-                projections_of(app_state).rollback(workspace_id)
-                raise
+        from management.workspace.runs import open_run
 
-    async def _run(self, app_state, workspace_id, work, actor, revision, size) -> Any:
         async with study_reads(app_state, workspace_id) as db:
+            current = await open_run(db, workspace_id)
+            floor = await data_floor(db, workspace_id)
+        existing = requested_run.get()
+        run_token = requested_run.set(
+            existing if existing and existing[0] == workspace_id
+            else (workspace_id, current.id if current else "")
+        )
+        existing_floor = expected_data_floor.get()
+        floor_token = expected_data_floor.set(
+            existing_floor if existing_floor and existing_floor[0] == workspace_id
+            else (workspace_id, floor if expected_floor is None else expected_floor)
+        )
+        try:
+            async with self._lock(workspace_id):
+                try:
+                    return await self._run(
+                        app_state, workspace_id, work, actor, revision, expected_floor, size
+                    )
+                except BaseException:
+                    # nothing of the operation was written (its writes roll back together): the
+                    # kept record goes back to what the Study Record holds
+                    projections_of(app_state).rollback(workspace_id)
+                    raise
+        finally:
+            expected_data_floor.reset(floor_token)
+            requested_run.reset(run_token)
+
+    async def _run(
+        self, app_state, workspace_id, work, actor, revision, expected_floor, size
+    ) -> Any:
+        async with study_reads(app_state, workspace_id) as db:
+            floor = await data_floor(db, workspace_id)
+            _ensure_run(floor, expected_floor)
             workspace = await db.get(Workspace, workspace_id)
             latest = await lifecycle.latest_revision(db, workspace)
             if revision is not None:
@@ -132,6 +184,12 @@ class DataJobs:
         changed = latest is not None and (record.change is not None or hidden != before)
         if not changed and not record.new_lines():
             # a read: nothing to write, so no write is opened
+            return result
+        # Rendering a historical handoff can derive new core objects. Keep the
+        # response, but never publish those objects or reuse them on later reads.
+        snapshot = studio_read.get()
+        if snapshot and snapshot[0] == workspace_id and snapshot == requested_run.get():
+            projections_of(app_state).drop(workspace_id)
             return result
         if changed:
             try:
@@ -160,6 +218,7 @@ class DataJobs:
                     record.change = "khai outcome " + ", ".join(new)
         shown = await self._cards(app_state, workspace_id, record, run_code, size)
         async with study_writes(app_state, workspace_id) as db:
+            _ensure_run(await data_floor(db, workspace_id), floor)
             workspace = await db.get(Workspace, workspace_id)
             await flush(db, workspace, record, actor)
             if changed:
@@ -206,22 +265,48 @@ class DataJobs:
         extra: dict[str, Any] | None = None,
     ) -> str:  # fmt: skip
         """Queue ``work``; ``extra``: what its first record says beside the job."""
+        from management.workspace.runs import open_run
+
         job_id = str(uuid4())
         async with study_writes(app_state, workspace_id) as db:
+            await db.scalar(
+                select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
+            )
+            floor = await data_floor(db, workspace_id)
+            current = await open_run(db, workspace_id)
+            run_id = current.id if current else ""
             await _job_record(db, workspace_id, QUEUED, job_id, kind, actor, extra or {})
         task = asyncio.create_task(
-            self._job(app_state, workspace_id, job_id, kind, work, actor, size)
+            self._job(app_state, workspace_id, job_id, kind, work, actor, floor, run_id, size)
         )
         self.tasks[job_id] = task
         task.add_done_callback(lambda _: self.tasks.pop(job_id, None))
         return job_id
 
-    async def _job(self, app_state, workspace_id, job_id, kind, work, actor, size) -> None:
+    async def _job(
+        self, app_state, workspace_id, job_id, kind, work, actor, floor, run_id, size
+    ) -> None:
+        run_token = requested_run.set((workspace_id, run_id))
+        floor_token = expected_data_floor.set((workspace_id, floor))
+        try:
+            await self._finish_job(app_state, workspace_id, job_id, kind, work, actor, floor, size)
+        except APIError as error:
+            if error.code != "RUN_MISMATCH":
+                raise
+        finally:
+            expected_data_floor.reset(floor_token)
+            requested_run.reset(run_token)
+
+    async def _finish_job(
+        self, app_state, workspace_id, job_id, kind, work, actor, floor, size
+    ) -> None:
         # ``stopped_by``: a rule of the data core or of the platform refused the work
         # (``refusal``), or the work broke (``error``); a job runs in this process, so it has no
         # exit code of its own: a command it ran in the sandbox keeps its own on its run
         try:
-            result = await self.run(app_state, workspace_id, work, actor, size=size)
+            result = await self.run(
+                app_state, workspace_id, work, actor, expected_floor=floor, size=size
+            )
             state, extra = FINISHED, {"result": result}
         except KNOWN as error:
             state, extra = FAILED, {"error": _message(error), "stopped_by": "refusal"}
@@ -232,12 +317,18 @@ class DataJobs:
             logger.warning("data job failed: %s", type(error).__name__)
             state, extra = FAILED, {"error": type(error).__name__, "stopped_by": "error"}
         async with study_writes(app_state, workspace_id) as db:
-            await _job_record(db, workspace_id, state, job_id, kind, actor, extra)
+            if await data_floor(db, workspace_id) == floor:
+                await _job_record(db, workspace_id, state, job_id, kind, actor, extra)
 
     async def settle(self) -> None:
         """Wait for every job running in this process (tests)."""
         while self.tasks:
             await asyncio.gather(*list(self.tasks.values()), return_exceptions=True)
+
+
+def _ensure_run(current: int, expected: int | None) -> None:
+    if expected is not None and current != expected:
+        raise APIError(409, "DATA_RUN_CHANGED", "The data run changed while this work was running")
 
 
 def _within(run_code, work: Work, record: WorkspaceRecord) -> Any:
@@ -337,7 +428,11 @@ async def _job_record(db, workspace_id, state, job_id, kind, actor: Actor, extra
 async def job_state(db: AsyncSession, workspace_id: UUID, job_id: str) -> dict[str, Any] | None:
     rows = await db.scalars(
         select(StudyRecord)
-        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind.like("job.%"))
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.seq > await data_floor(db, workspace_id),
+            StudyRecord.kind.like("job.%"),
+        )
         .order_by(StudyRecord.seq.asc())
     )
     mine = [r for r in rows if (r.payload or {}).get("job_id") == job_id]

@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from management.core.roles import ProjectRole
+from management.core.roles import GrantableRole, ProjectRole
 
 ProjectStatus = Literal[
     "draft", "data_ready", "researching", "needs_review", "completed", "archived"
@@ -62,6 +62,7 @@ class ProjectPatch(BaseModel):
 
 class ProjectItem(BaseModel):
     id: str
+    slug: str = Field(description="The project's name in its address; a rename keeps it.")
     name: str
     description: str | None
     domain: str | None
@@ -76,7 +77,7 @@ class ProjectItem(BaseModel):
 
 class ProjectMemberCreate(BaseModel):
     email: EmailStr = Field(description="Email of a user who already has an account.")
-    role: ProjectRole
+    role: GrantableRole
 
 
 class ProjectOwnershipTransfer(BaseModel):
@@ -85,8 +86,14 @@ class ProjectOwnershipTransfer(BaseModel):
     new_owner_user_id: UUID = Field(description="User id of an active member of the project.")
 
 
+class AdminOwnerChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UUID = Field(description="The person who becomes the owner and a Project Manager.")
+
+
 class ProjectMemberRoleUpdate(BaseModel):
-    role: ProjectRole
+    role: GrantableRole
 
 
 class ProjectMemberItem(BaseModel):

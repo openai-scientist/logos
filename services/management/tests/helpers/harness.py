@@ -215,6 +215,13 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         # Run events wake their streams with Postgres NOTIFY; SQLite has nothing to wake.
         connection.create_function("pg_notify", 2, lambda _channel, _payload: None)
 
+    @event.listens_for(engine.sync_engine, "handle_error")
+    def keep_the_database(context) -> None:
+        # a task cancelled during a statement would drop the one connection, and with it the
+        # database in memory
+        if isinstance(context.original_exception, asyncio.CancelledError):
+            context.is_disconnect = False
+
     take_turns(engine)
     async with engine.connect() as connection:
         database = (await connection.get_raw_connection()).driver_connection._conn

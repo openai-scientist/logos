@@ -55,6 +55,34 @@ def check_header(header: list[str]) -> list[str]:
     return columns
 
 
+#: What files that are no text table start with, and what a person calls them.
+_OTHER_FILES = (
+    (b"%PDF", "a PDF"),
+    (b"PK\x03\x04", "an Excel, Word or zip file"),
+    (b"\xd0\xcf\x11\xe0", "an old Excel or Word file"),
+    (b"\x89PNG", "an image"),
+    (b"\xff\xd8\xff", "an image"),
+    (b"GIF8", "an image"),
+    (b"\x1f\x8b", "a compressed file"),
+)
+_UTF16 = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+
+
+def refuse_other_file(head: bytes) -> None:
+    """InvalidCsv when a file with a text table's name starts like another kind of file: nearly
+    any bytes can be split into rows, so reading it would make a dataset of noise."""
+    for start, kind in _OTHER_FILES:
+        if head.startswith(start):
+            raise InvalidCsv(
+                f"This is {kind} with the name of a text table. Save the table itself as CSV, "
+                "then upload that file"
+            )
+    if b"\0" in head and not head.startswith(_UTF16):
+        if head.startswith(b"PAR1"):  # alone, this may be the name of a column
+            raise InvalidCsv("This is a Parquet file with the name of a text table")
+        raise InvalidCsv("This file is not text, so it holds no CSV table")
+
+
 def _records(lines: Iterable[str], delimiter: str) -> Iterator[tuple[int, list[str]]]:
     """Each row of the file with the line it starts on; InvalidCsv at a quote that never closes."""
     reader = csv.reader(chain(lines, [_END_OF_FILE]), delimiter=delimiter)
@@ -105,6 +133,8 @@ def inspect_csv(handle: IO[bytes], delimiter: str = ",") -> CsvSummary:
     would not (``CsvSummary.exceptions``): a file in another encoding, a header with a
     missing or repeated name, or rows short of cells, is taken and its exceptions kept. Leaves
     the file at position 0."""
+    handle.seek(0)
+    refuse_other_file(handle.read(8192))
     encoding = _encoding(handle)
     text = io.TextIOWrapper(handle, encoding=encoding, newline="")
     try:
@@ -114,18 +144,21 @@ def inspect_csv(handle: IO[bytes], delimiter: str = ",") -> CsvSummary:
             raise InvalidCsv("The file is empty")
         header = first[1]
         named_header(header)  # a header too large to keep is refused before reading on
-        rows, widths = 0, []
+        # an empty line between two rows is a row with every cell empty, as the engine counts it;
+        # the empty lines after the last row are none
+        widths, empty = [], 0
         for _line, row in records:
             if not row:
+                empty += 1
                 continue
-            widths.append(len(row))
-            rows += 1
-        if rows == 0:
+            widths += [0] * empty + [len(row)]
+            empty = 0
+        if not widths:
             raise InvalidCsv("The file has a header row but no data rows")
         # a row of another number of cells is read as the engine reads it (``read_text``): to
         # the widest row, its missing cells empty; kept as an exception, never refused
         width = max(len(header), *widths)
-        short = [i for i, w in enumerate(widths) if w != width]
+        short = [i for i, w in enumerate(widths) if w not in (0, width)]
         columns, renamed = named_header(header + [""] * (width - len(header)))
         exceptions: dict[str, Any] = {}
         if short:
@@ -134,7 +167,7 @@ def inspect_csv(handle: IO[bytes], delimiter: str = ",") -> CsvSummary:
             exceptions["encoding"] = encoding
         if renamed:
             exceptions["renamed_columns"] = renamed
-        return CsvSummary(row_count=rows, column_names=columns, exceptions=exceptions)
+        return CsvSummary(row_count=len(widths), column_names=columns, exceptions=exceptions)
     except UnicodeDecodeError as exc:
         raise InvalidCsv(f"The file cannot be read as {encoding} text") from exc
     except csv.Error as exc:

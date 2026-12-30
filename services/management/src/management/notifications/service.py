@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.roles import ProjectRole
 from management.identity.models import User, UserStatus
-from management.notifications.notification_stream import notifications_changed
+from management.notifications.notification_stream import notifications_changed, project_changed
 from management.notifications.preferences import (
     MANDATORY_KINDS,
     emails_kind,
@@ -71,6 +71,18 @@ def _add(
     notifications_changed(db, recipient_user_id)
 
 
+async def tell_project_changed(db: AsyncSession, project_id: UUID) -> None:
+    """The open pages of every active member read the project's work again once this commits: a
+    request sent, decided or withdrawn, a Run opened or ended. No notice and no email, so it also
+    reaches who has nothing to do about it and who turned the notices off."""
+    for user_id in await db.scalars(
+        select(ProjectMembership.user_id).where(
+            ProjectMembership.project_id == project_id, ProjectMembership.status == "active"
+        )
+    ):
+        project_changed(db, user_id, project_id)
+
+
 async def drop_invitation_notices(
     db: AsyncSession, user_id: UUID, project_id: UUID, *, joined: bool = False
 ) -> None:
@@ -105,6 +117,7 @@ async def notify_project_members(
     note: str | None = None,
     workspace_id: UUID | None = None,
     subject_id: str | None = None,
+    email: bool = True,
 ) -> None:
     """Notify the project's active members (those of ``roles``, and ``also_user_id`` whatever
     their role), in the caller's transaction.
@@ -112,7 +125,8 @@ async def notify_project_members(
     ``workspace_id`` and ``subject_id`` name what a Workspace notice is about (a link between
     Workspaces: the source Workspace and the link's id), so the client opens it.
 
-    A dataset notice (``dataset_id``) is in-app only: it has no email.
+    A dataset notice (``dataset_id``) is in-app only: it has no email. ``email=False`` keeps any
+    other notice in the app as well.
 
     People removed from the project and suspended users get nothing, also when
     ``only_user_id`` names them. Members who turned this kind of notice off get no in-app
@@ -143,7 +157,7 @@ async def notify_project_members(
     if not recipients:
         return
     muted = await muted_users(db, project_id, kind, recipients)
-    email = emails_kind(await project_email_groups(db, project_id), kind)
+    email = email and emails_kind(await project_email_groups(db, project_id), kind)
     for user_id in recipients:
         if user_id not in muted:
             _add(

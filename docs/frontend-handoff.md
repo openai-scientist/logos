@@ -470,6 +470,17 @@ works the same: a manager may always approve their own, `versions[].self_approve
 is what its approval would be refused for: the error has the problem's `code`, and its `field`
 (`sealed`, `critique`) as `reason`.
 
+`design_submitted` (to the Project Managers, `note` is the design's title) and `design_decided` (to
+who submitted it, `note` is `approved` or `returned: <reason>`) carry `workspace_id` (the design
+Workspace) and `subject_id` (the design's id). `GET /workspaces/{w}/design/reviews` lists the
+submitted designs across Runs, with `can_approve` for the caller.
+
+### Activity
+
+`GET /projects/{p}/activity` also lists the steps of the stages: `stage_run.*`, `handoff.*` and
+`design.*`, all in the category `research`. Their `resource` has `type` `stage_run`, `handoff` or
+`design`, with the `stage`, `workspace_id` and `run_id` to open it by.
+
 ### The critic's check of an answer
 
 An answer of fact goes back to the agent at once; the independent critic checks it in the
@@ -1065,11 +1076,16 @@ the assistant also goes on by itself once the researcher saves their statement.
 
 ### The Execution Workspace
 
-`POST /workspaces` `{kind: "execution", name}`; the accepted link pins the family. Phases (on
+`POST /workspaces` `{kind: "execution", name}`; the accepted link pins the family. Accepting
+starts nothing. `POST /workspaces/{w}/runs` `{title, handoff_link_id}` starts the Run that
+carries out the family of that link, and everything below is read and written with
+`?run_id=<that Run>`. A family has one Run at a time and none after a completed one: 409
+`FAMILY_HAS_RUN`; 409 `HANDOFF_UNAVAILABLE` when the link is not accepted or its family no longer
+pinned. After a stopped Run a new one starts empty, and its seal says `opened_before`. Phases (on
 `GET /workspaces/{w}/phases`): `receive`, `run`, `confirm` (not applicable when no member
 confirms), `read`, `package`.
 
-The Workspace goes on by itself. Accepting the link starts the development runs; once they end
+The Run goes on by itself. Starting it starts the development runs; once they end
 the assistant looks into them; opening the seal runs the confirmations, reads the family, and
 asks the assistant to analyse and draft; once the researcher concluded, one independent review
 reads the conclusions, and the assistant takes up the points that ask for a correction. The review runs again only when the main part of the work changed. The phases move on as the

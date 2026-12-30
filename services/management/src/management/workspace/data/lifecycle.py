@@ -97,6 +97,7 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import DATA_HANDOFF
 from management.workspace.opened import line_root, positions, sealed_by
 from management.workspace.record import CORE, Actor, append_record, parse
+from management.workspace.run_scope import data_floor
 
 logger = logging.getLogger("management.workspace.data")
 
@@ -165,6 +166,7 @@ async def recipe_id(db: AsyncSession, workspace_id: UUID) -> str | None:
         select(StudyRecord.object_id)
         .where(
             StudyRecord.workspace_id == workspace_id,
+            StudyRecord.seq > await data_floor(db, workspace_id),
             StudyRecord.object_kind == RECIPE,
             StudyRecord.version == 1,
         )
@@ -254,6 +256,7 @@ async def core_items(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == workspace_id,
+            StudyRecord.seq > await data_floor(db, workspace_id),
             held.in_([f"{KIND_PREFIX}{k}" for k in kinds])
             if kinds
             else held.like(f"{KIND_PREFIX}%"),
@@ -468,6 +471,10 @@ def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict
     return errors
 
 
+def _times(n: int) -> str:
+    return "once" if n == 1 else f"{n} times"
+
+
 def _limitations(
     items: list[Stored],
     steps: list[dict[str, Any]],
@@ -490,7 +497,11 @@ def _limitations(
         found.append(
             {
                 "code": "unknown_findings",
-                "text": f"{len(unknown)} unknown findings",
+                "text": (
+                    "The cause of 1 finding is still unknown"
+                    if len(unknown) == 1
+                    else f"The cause of {len(unknown)} findings is still unknown"
+                ),
                 "findings": [f.id for f in unknown],
             }
         )
@@ -534,8 +545,7 @@ def _limitations(
         found.append(
             {
                 "code": PHASE_EXIT,
-                "text": f"{len(unmet)} phase conditions not met when the study moved on: "
-                + "; ".join(unmet),
+                "text": f"open when the study moved on ({len(unmet)}): " + "; ".join(unmet),
                 "conditions": unmet,
             }
         )
@@ -579,8 +589,8 @@ def _limitations(
             {
                 "code": "late_seal",
                 "text": (
-                    f"late seal: {len(seal.looks_before_seal)} looks at the outcome before the "
-                    f"seal saw {seen} rows, which no longer count as held out"
+                    f"the outcome was read {_times(len(seal.looks_before_seal))} before the rows "
+                    f"were kept aside: the {seen} rows read no longer count as held out"
                 ),
                 "looks_before_seal": len(seal.looks_before_seal),
                 "rows_seen": seen,
@@ -593,8 +603,9 @@ def _limitations(
             {
                 "code": "uncalibrated_exploration",
                 "text": (
-                    f"exploratory, not corrected: {len(seal.looks)} looks at the outcome, "
-                    f"{comparisons} comparisons not corrected for multiple comparisons"
+                    f"the outcome was read {_times(len(seal.looks))} while exploring, with "
+                    f"{comparisons} comparisons and no correction for making many: what was found "
+                    "is a lead, not a result"
                 ),
                 "looks": len(seal.looks),
                 "comparisons": comparisons,
@@ -1092,10 +1103,12 @@ async def publish(
                     if column in version.column_names
                 }
             if facts["seal"] is not None:
+                kept = sealed["confirmation_rows"] if sealed else 0
                 facts["seal"] = {
                     **facts["seal"],
                     "rows": version.row_count,
-                    "confirmation_rows": sealed["confirmation_rows"] if sealed else 0,
+                    "confirmation_rows": kept,
+                    "exploration_rows": version.row_count - kept,
                 }
             payload = {
                 "dataset_version_id": str(version.id),

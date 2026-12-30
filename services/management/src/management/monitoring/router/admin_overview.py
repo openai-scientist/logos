@@ -61,7 +61,8 @@ class SeriesPoint(BaseModel):
 class ChartSeries(BaseModel):
     """One chart line. Buckets start at `from`, have a fixed length and cover `[from, to)`.
 
-    Keys: `request_rate` is requests per second from request telemetry.
+    Keys: `request_rate` is requests per second from request telemetry. `token_usage` is tokens
+    per calendar day in the requested timezone (its buckets start at local midnight).
     `service_reliability` and `queue_depth` (SOURCE_NOT_CONFIGURED) and
     `decision_gate_quality` (OUTCOME_MAPPING_UNDEFINED) stay unavailable; their reason is
     listed in `unavailable_fields` as `series.<key>`.

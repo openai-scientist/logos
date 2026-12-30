@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
@@ -31,10 +32,14 @@ from management.projects.models import Notification, Project, ProjectMembership
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 NotificationKind = Literal[
+    # A Run stopped and waits for a person (sent to who started it). `note` is why and its title:
+    # "asks: …" (a question is open), "paused: …" (the agent ended its turn), "failed: …".
     "run_awaiting_review",
+    # Someone else ended the recipient's Run. `note` is how and its title: "stopped: …".
     "run_finished",
     # No longer created: joining a project now follows the user's own acceptance.
     "added_to_project",
+    # Someone commented on the report of a study (`subject_id` is the study).
     "run_commented",
     "project_invited",
     "invite_accepted",
@@ -60,6 +65,24 @@ NotificationKind = Literal[
     "link_requested",
     "link_decided",
     "link_answered",
+    # A design was submitted (sent to the managers, `note` is its title), and the manager's
+    # decision (sent to who submitted it, `note` holds the state and the reason).
+    "design_submitted",
+    "design_decided",
+    # A question was given to the recipient to design (`note` is the question, `subject_id` the
+    # latest design of it).
+    "design_assigned",
+    # A study was run to its conclusion: an execution Run completed (sent to the managers;
+    # `note` is its title, `workspace_id` and `subject_id` name the Workspace and the Run).
+    "study_finished",
+    # A member asks for a higher monthly token limit (sent to the managers, `note` says why).
+    "tokens_requested",
+    # A Project Manager's answer to such a request (sent to who asked; `note` holds "approved" or
+    # "rejected" and the new limit or the reason).
+    "tokens_decided",
+    # Documents the recipient added were read, or could not be. `note` is "ready: 3: name" or
+    # "failed: 1: name": how many since they last looked, and the latest one.
+    "documents_read",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
@@ -78,11 +101,12 @@ class NotificationItem(BaseModel):
         description="A note on a decision: a manager's on a dataset, a link's state and reason."
     )
     workspace_id: str | None = Field(
-        default=None, description="The Workspace a Workspace notice is about (a link's source)."
+        default=None, description="The Workspace a notice is about (a link's source, a design's)."
     )
     subject_id: str | None = Field(
         default=None,
-        description="What in it: a link's id, opened at `/projects/{project_id}/links/{id}`.",
+        description="What in it: a design's id, or a link's id, opened at "
+        "`/projects/{project_id}/links/{id}`.",
     )
     actor_user_id: str | None
     actor_display_name: str | None
@@ -210,6 +234,8 @@ async def list_notifications(
         "(newest first, using the same fields as the list API) and `unread_count`. "
         "A snapshot arrives immediately, then after committed changes, including read "
         "actions and membership removal. Reconnect to receive current state. "
+        "A `projects-changed` event names the projects (`project_ids`) whose handoffs, designs "
+        "or Runs moved on, for every member, also where no notification is due. "
         "A `session-ended` event means the client must close the stream and sign in again."
     ),
     responses={
@@ -245,6 +271,7 @@ async def stream_notifications(
     async def events():
         async with hub.subscribe(user_id) as changes:
             refresh = True
+            moved: set[UUID] = set()
             while True:
                 try:
                     async with factory() as db:
@@ -280,12 +307,16 @@ async def stream_notifications(
                     return
                 if refresh:
                     yield f"event: notifications\ndata: {snapshot.model_dump_json()}\n\n"
+                    if moved:
+                        changed = json.dumps({"project_ids": sorted(map(str, moved))})
+                        yield f"event: projects-changed\ndata: {changed}\n\n"
                 else:
                     yield ": keep-alive\n\n"
                 try:
                     if not await asyncio.wait_for(changes.get(), timeout=KEEP_ALIVE_SECONDS):
                         return
                     refresh = True
+                    moved = hub.take_projects(changes)
                 except TimeoutError:
                     refresh = False
 

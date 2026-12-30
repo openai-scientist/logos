@@ -15,8 +15,8 @@ class Suggestion(BaseModel):
     rationale: str = Field(max_length=500)
 
 
-async def classify(state, db, filename, preview):
-    model = await formulator.model(db, state)
+async def classify(state, db, filename, preview, project_id, user_id):
+    model = await formulator.model(db, state, project_id, user_id)
     output = await complete(
         state,
         model,

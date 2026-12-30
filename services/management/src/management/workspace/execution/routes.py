@@ -52,6 +52,8 @@ class DeviationIn(BaseModel):
 class ConclusionIn(BaseModel):
     member: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1, max_length=8000)
+    #: the text is the assistant's draft as it was shown, not rewritten
+    from_draft: bool = False
 
 
 class RoundTwoIn(BaseModel):
@@ -93,6 +95,7 @@ def _view(state: service.State, usable: bool | None) -> dict[str, Any]:
             }
         elif status == "running":  # past it, a run no process finished shows as interrupted
             out["deadline"] = body.get("deadline")
+            out["stage"] = service.stage_of(body.get("job_id"))
         return out
 
     runs = [run(k, v, "done") for k, v in state.done.items()]
@@ -121,6 +124,7 @@ def _view(state: service.State, usable: bool | None) -> dict[str, Any]:
                         "run_sha256",
                     )
                 }  # fmt: skip
+                | {"statement": f.protocols[m["design_id"]].question.text}
                 for m in f.members
             ],
             "confirms": f.confirms,
@@ -296,7 +300,12 @@ async def conclude(
     exploration, with what those rows say, and the seal unspent."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
     found = await service.conclude(
-        request.app.state, workspace, body.member, body.text, user_id=principal.user.id
+        request.app.state,
+        workspace,
+        body.member,
+        body.text,
+        user_id=principal.user.id,
+        from_draft=body.from_draft,
     )
     initiative.go_on(request.app.state, workspace.id, principal.user.id)
     return ok(found)
@@ -322,9 +331,15 @@ async def assemble(
                "sha256": data["sha256"], "files": service.package_names(data)})  # fmt: skip
 
 
-async def _package_in(db: AsyncSession, workspace: Workspace, run_id: str) -> dict[str, Any]:
+async def _assembled_in(
+    db: AsyncSession, workspace: Workspace, run_id: str
+) -> dict[str, Any] | None:
     run = await runs.run_of(db, workspace.id, run_id)
-    if (package := await service.package_of(db, workspace, lambda r: run.holds(r.seq))) is None:
+    return await service.package_of(db, workspace, lambda r: run.holds(r.seq))
+
+
+async def _package_in(db: AsyncSession, workspace: Workspace, run_id: str) -> dict[str, Any]:
+    if (package := await _assembled_in(db, workspace, run_id)) is None:
         raise APIError(404, "NOT_FOUND", "No package was assembled in this Run")
     return package
 
@@ -340,13 +355,13 @@ async def package_contents(
 ) -> ApiResponse[dict[str, Any]]:
     """The contents of the research package, as data: the assembled package's when there is one
     (``assembled: true``), otherwise what the Workspaces hold so far. ``run_id``: the package
-    assembled in that Run, whatever replaced it since."""
+    assembled in that Run, whatever replaced it since; before it has one, what the Run holds."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=False)
     async with study_reads(request.app.state, workspace.id) as reads:
         state = await service.state_of(reads, workspace)
         if state.family is None:
             raise APIError(404, "NOT_FOUND", "No family is pinned yet")
-        package = await _package_in(reads, workspace, run_id) if run_id else state.package
+        package = await _assembled_in(reads, workspace, run_id) if run_id else state.package
         stored = (package or {}).get("files", {}).get("contents.json")
         if stored is not None:
             return ok({"assembled": True, **json.loads(stored)})

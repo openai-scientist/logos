@@ -25,10 +25,11 @@ import logging
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from fastapi.concurrency import run_in_threadpool
-from logos_agent import Option, Refused, Result, ToolSpec, tool
+from logos_agent import Option, Refused, Result, Role, ToolSpec, tool
 from logos_agent.disclosure import FURTHEST
 from logos_agent.questions import EASY, Context, Pick, Picture
 from logos_data.objects import NO_REASON, Document, PhaseSummary
@@ -62,7 +63,7 @@ from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
-from management.workspace import answer_check, objects, report
+from management.workspace import answer_check, objects, report, runs
 from management.workspace import ask as ask_flow
 from management.workspace.ask import CLAIM_LOWERED, Asked, AskPlan, answered, waits
 from management.workspace.data import critic, fetch, service
@@ -92,6 +93,7 @@ from management.workspace.data.lifecycle_routes import (
 )
 from management.workspace.data.reading import gathered
 from management.workspace.data.sandbox import STARTS_AGAIN
+from management.workspace.data.store import data_id
 from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.data.tools import READ_AGAIN, range_source
 from management.workspace.exposure import (
@@ -106,7 +108,6 @@ from management.workspace.phases import PhaseAccess, once_a_phase
 from management.workspace.record import (
     Actor,
     core_id,
-    object_id,
     study_reads,
     study_writes,
 )
@@ -383,10 +384,17 @@ def agent_toolkit(context) -> list[ToolSpec]:
     by = f"agent:{context.role}"
     reviewer = str(context.user_id)  # a decision runs once this person said yes
 
+    floor = 0
+
     async def run(work) -> Any:
+        def scoped(record):
+            nonlocal floor
+            floor = record.floor
+            return work(record)
+
         try:
             return await jobs_of(context.app_state).run(
-                context.app_state, context.workspace_id, work, actor
+                context.app_state, context.workspace_id, scoped, actor
             )
         except KNOWN as error:
             raise Refused(str(error)) from error
@@ -394,7 +402,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
     cites = Citations(context, run)
 
     def ref(kind: str, core: str) -> dict[str, Any]:
-        return objects.ref(f"data.{kind}", object_id(core, context.workspace_id), 1)
+        return objects.ref(f"data.{kind}", data_id(core, context.workspace_id, floor), 1)
 
     note = ask_flow.noter(context)
 
@@ -1126,7 +1134,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         made = await run(lambda r: service.chart(r, core_id(run_id), spec))
         chart = await context.create_object(
             object_kind="data.chart",
-            data={"run": object_id(made["run"], context.workspace_id), "spec": made["spec"]},
+            data={"run": data_id(made["run"], context.workspace_id, floor), "spec": made["spec"]},
         )
         return open_result(
             context, {"chart": chart["id"], "values": made["values"]},
@@ -1461,6 +1469,23 @@ def agent_toolkit(context) -> list[ToolSpec]:
         )
         return open_result(context, {"candidates": found}, refs=[made])
 
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["next"],
+        title="Review the research goal",
+    )
+    async def data_review_goal(reason: str, suggestion: str) -> Result:
+        """When the pinned dataset conflicts with the goal, request a goal correction or stop.
+        Explain the mismatch and propose a short compatible goal using the recorded target.
+        Do not include row values. End the turn immediately after this request."""
+        if not reason.strip() or not suggestion.strip() or len(suggestion) > 2000:
+            raise Refused("Supply a reason and a proposed research goal of up to 2000 characters.")
+        await note("data.goal_review", "Research goal needs review.",
+                   reason=reason.strip()[:800], suggestion=suggestion.strip())  # fmt: skip
+        return Result({"next": "End this turn and wait for the researcher's choice."})
+
     async def take_in_card(key: str, reason: str, table: str = "") -> Result:
         """What the researcher chooses between, before anything is downloaded into the project."""
         known = await candidates_known()
@@ -1491,6 +1516,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     async def no_card_yet(arguments) -> str | None:
         """Why this cannot be taken in as asked, told before the researcher chooses."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            current = await runs.open_run(db, context.workspace_id)
+        if current is not None and (current.data.get("plan") or {}).get("fresh_data"):
+            return "this Run uses its selected dataset; start another Run to use different data"
         given = dict(arguments or {})
         key, table = str(given.get("key") or ""), str(given.get("table") or "")
         known = await candidates_known()
@@ -1533,6 +1562,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         found, description = await candidate(key)
         getter, got, tables = await tables_of(found)
         data, filename = got.data, f"{found.name}.csv"
+        if found.source == "openml" and urlsplit(got.url).path.lower().endswith(".arff"):
+            filename = f"{found.name}.arff"
         held_by(tables, table)
         if tables:
             chosen = table or tables[0]
@@ -1582,6 +1613,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_add_findings,
         data_classify_findings,
         ask_researcher,
+        data_review_goal,
         data_add_chart,
         data_propose_params,
         data_open_columns,
@@ -1659,6 +1691,30 @@ async def _reported(app_state, workspace_id: UUID) -> bool:
             .limit(1)
         )
     return found is not None
+
+
+async def check_deferred(
+    app_state, workspace: Workspace, user_id: UUID, asked: Mapping[str, Any], text: str
+) -> str | None:
+    """Have the critic check an answer of fact given after the question was left for later, as
+    it checks one given on the card. None when no model can: the answer stands unchecked."""
+    from management.workspace.configuration import agent_model
+    from management.workspace.turns import WorkspaceContext
+
+    try:
+        agent = await agent_model(app_state, workspace.id, Role.ASSISTANT)
+        sees, _ = await may_see(app_state, workspace, user_id)
+        context = WorkspaceContext(
+            app_state=app_state, workspace_id=workspace.id, study_id=workspace.project_id,
+            kind=workspace.kind, user_id=user_id, role=str(Role.ASSISTANT), model=agent.name,
+            **sees,
+        )  # fmt: skip
+        seen = (asked.get("context") or {}).get("seen") or ""
+        return await answer_check.start(
+            context, ANSWER_CHECK, question=str(asked.get("question")), answer=text, seen=seen
+        )
+    except APIError:  # the answer is kept already: no model must not undo it
+        return None
 
 
 async def close_declined(

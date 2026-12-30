@@ -19,6 +19,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from management.db.base import Base
 
+#: The project's readable name in its address (``projects.slugs``), unique in its tenant.
+SLUG_MAX = 60
+SLUG_UNIQUE = "uq_projects_tenant_slug"
+
 
 class Project(Base):
     __tablename__ = "projects"
@@ -27,6 +31,7 @@ class Project(Base):
             "status IN ('draft', 'data_ready', 'researching', 'needs_review', 'completed')",
             name="ck_projects_status",
         ),
+        UniqueConstraint("tenant_id", "slug", name=SLUG_UNIQUE),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -38,6 +43,8 @@ class Project(Base):
         index=True,
     )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
+    #: Set when the project is created and kept through renames, so shared links keep working.
+    slug: Mapped[str] = mapped_column(String(SLUG_MAX), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     domain: Mapped[str | None] = mapped_column(String(160))
     objective: Mapped[str | None] = mapped_column(Text)
@@ -45,6 +52,9 @@ class Project(Base):
     # Research progress. Archiving is tracked separately so a restore keeps the progress.
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The most tokens it may use in a month, set by a Platform Admin; empty for the Platform's
+    #: default (``projects/token_ceiling.py``).
+    token_ceiling: Mapped[int | None] = mapped_column(BigInteger)
     owner_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
     )
@@ -110,7 +120,10 @@ NOTICE_KINDS = (
     "'member_role_changed', 'removed_from_project', 'integration_failed', "
     "'budget_warning', 'budget_exceeded', 'approval_requested', 'release_shared', "
     "'dataset_pending_approval', 'dataset_approved', 'dataset_rejected', "
-    "'link_requested', 'link_decided', 'link_answered'"
+    "'link_requested', 'link_decided', 'link_answered', "
+    "'design_submitted', 'design_decided', "
+    "'study_finished', 'tokens_requested', 'design_assigned', 'tokens_decided', "
+    "'documents_read'"
 )
 
 
@@ -307,3 +320,99 @@ class LegalHold(Base):
     placed_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     release_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+
+
+class TokenRequestRecord(Base):
+    """A member's request for a higher monthly token limit, and its answer. It stands until
+    ``expires_at``, when the month's tokens start again. ``token_limit``: the limit an approval
+    set; empty when the limit was lifted instead."""
+
+    __tablename__ = "token_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('open', 'approved', 'rejected')", name="ck_token_requests_status"
+        ),
+        Index("ix_token_requests_project", "project_id", "created_at"),
+        Index(
+            "uq_token_requests_open",
+            "project_id",
+            "requested_by_user_id",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+            sqlite_where=text("status = 'open'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    requested_by_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    message: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str | None] = mapped_column(Text)
+    token_limit: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class ReportComment(Base):
+    """What a member wrote about the report of a study (`workspace.studies`)."""
+
+    __tablename__ = "report_comments"
+    __table_args__ = (Index("ix_report_comments_study", "project_id", "study_id", "created_at"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    study_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    author_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ReportApproval(Base):
+    """A Project Manager's word that one line of a study is the final report. It is a label: it
+    opens and blocks nothing. ``fingerprint`` is of the Runs it was given for, so a report that
+    changed since says so. A withdrawn or replaced one stays, for the history."""
+
+    __tablename__ = "report_approvals"
+    __table_args__ = (
+        Index(
+            "uq_report_approvals_standing",
+            "project_id",
+            "study_id",
+            "line_id",
+            unique=True,
+            postgresql_where=text("withdrawn_at IS NULL"),
+            sqlite_where=text("withdrawn_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    study_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    line_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    approved_by_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    approved_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

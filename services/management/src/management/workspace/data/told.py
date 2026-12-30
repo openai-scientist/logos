@@ -16,9 +16,9 @@ from sqlalchemy import select
 
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace.data import service
-from management.workspace.data.store import WorkspaceRecord
+from management.workspace.data.store import WorkspaceRecord, data_id
 from management.workspace.models import StudyRecord
-from management.workspace.record import append_record, object_id
+from management.workspace.record import append_record
 from management.workspace.show import SHOWN
 
 HOW_READ = "how_read"
@@ -71,7 +71,7 @@ def due(record: WorkspaceRecord, workspace_id: UUID, given: Held) -> list[dict[s
     checked = any(f.source == "library" for f in work.findings())
     if checked and (key := f"{HOW_READ}:{work.version.id}") not in keys:
         card = core.how_read(work, given.name, given.details)
-        ref = object_id(work.version.id, workspace_id)
+        ref = data_id(work.version.id, workspace_id, record.floor)
         out.append({**card, "key": key, "evidence": [{**e, "ref": ref} for e in card["evidence"]]})
     pictures = [x for x in given.shown if x.get("column")]
     opened = PLAN.current(record) in _REPAIRED
@@ -80,7 +80,7 @@ def due(record: WorkspaceRecord, workspace_id: UUID, given: Held) -> list[dict[s
     if picture is None:
         record.back_to(start)  # a look nobody was shown is no look
     else:
-        ref = object_id(picture["picture"]["source"], workspace_id)
+        ref = data_id(picture["picture"]["source"], workspace_id, record.floor)
         picture["picture"]["source"] = ref
         out.append({**picture, "evidence": [{**e, "ref": ref} for e in picture["evidence"]]})
     return out

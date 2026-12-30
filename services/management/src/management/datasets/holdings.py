@@ -20,6 +20,7 @@ class Holding:
     """How the data Workspaces of the project hold one dataset version."""
 
     sealed: dict[UUID, str] = field(default_factory=dict)  # workspace id -> its name
+    sealed_runs: set[tuple[UUID, str | None]] = field(default_factory=set)
     #: by those Workspaces: the version id each reads it as, and the seals that keep its rows
     seals: dict[UUID, tuple[str, set[str]]] = field(default_factory=dict)
     #: outcome columns declared (not yet behind a seal) in Workspaces that hold the version
@@ -38,47 +39,55 @@ async def holdings(db: AsyncSession, project_id: UUID) -> dict[str, Holding]:
     if not names:
         return {}
     rows = await db.execute(
-        select(StudyRecord.workspace_id, StudyRecord.payload)
+        select(StudyRecord.workspace_id, StudyRecord.run_id, StudyRecord.payload)
         .where(StudyRecord.study_id == project_id, StudyRecord.object_kind.in_(_CORE_KINDS))
+        .execution_options(include_all_runs=True)
         .order_by(StudyRecord.workspace_id, StudyRecord.seq)
     )
-    versions: dict[UUID, list[dict[str, Any]]] = {}
-    seals: dict[UUID, list[dict[str, Any]]] = {}
-    outcomes: dict[UUID, list[dict[str, Any]]] = {}
-    for workspace_id, payload in rows:
+    versions: dict[tuple[UUID, str | None], list[dict[str, Any]]] = {}
+    seals: dict[tuple[UUID, str | None], list[dict[str, Any]]] = {}
+    outcomes: dict[tuple[UUID, str | None], list[dict[str, Any]]] = {}
+    for workspace_id, run_id, payload in rows:
         if workspace_id not in names or "core" not in (payload or {}):
             continue
         entry = json.loads(payload["core"])
         item = entry["object"]
+        scope = (workspace_id, run_id)
         match entry["type"]:
             case "DatasetVersion":
-                versions.setdefault(workspace_id, []).append(item)
+                versions.setdefault(scope, []).append(item)
             case "Seal":
-                seals.setdefault(workspace_id, []).append(item)
+                seals.setdefault(scope, []).append(item)
             case "Constraint" if item.get("kind") == "outcome":
-                outcomes.setdefault(workspace_id, []).append(item)
+                outcomes.setdefault(scope, []).append(item)
     held: dict[str, Holding] = {}
-    for workspace_id, found in versions.items():
+    for scope, found in versions.items():
+        workspace_id, _run_id = scope
         for version in found:
             source = str(version.get("source") or "")
             if not source.startswith(SOURCE_PREFIX):
                 continue
             entry = held.setdefault(source.removeprefix(SOURCE_PREFIX).partition("#")[0], Holding())
-            mine = seals.get(workspace_id, [])
-            replaced = {b for s in mine for b in s.get("based_on") or []}
-            unsealing = {s["id"] for s in mine if s.get("method") == "none"}
-            sealed = {
-                s["id"]
-                for s in mine
+            decided = [
+                s
+                for s in seals.get(scope, [])
                 if s.get("raw_sha256") == version["raw_sha256"]
                 or s.get("tier1_sha256") == version["tier1_sha256"]
-            }
+            ]
+            sealed = {s["id"] for s in decided if s.get("method") != "none"}
             if sealed:
                 entry.sealed[workspace_id] = names[workspace_id]
+                entry.sealed_runs.add(scope)
                 read_as = source.removeprefix(SOURCE_PREFIX).partition("#")[0]
-                entry.seals[workspace_id] = (read_as, sealed - replaced - unsealing)
+                replaced = {b for s in seals.get(scope, []) for b in s.get("based_on") or []}
+                _, before = entry.seals.get(workspace_id, (read_as, set()))
+                entry.seals[workspace_id] = (read_as, before | (sealed - replaced))
                 continue
-            for o in outcomes.get(workspace_id, []):
+            if decided:
+                # the researcher settled that no rows are kept aside: nothing is sealed, and no
+                # seal is still to come that the outcome would have to wait for
+                continue
+            for o in outcomes.get(scope, []):
                 if version["id"] in (o.get("based_on") or []) and o.get("columns"):
                     entry.outcomes.add(o["columns"][0])
     # a raw file holds the rows of its intake: sealed there, it is read as the intake is
@@ -89,5 +98,6 @@ async def holdings(db: AsyncSession, project_id: UUID) -> dict[str, Holding]:
     ):  # fmt: skip
         entry = held.setdefault(str(raw), Holding())
         entry.sealed |= held[str(intake)].sealed
+        entry.sealed_runs |= held[str(intake)].sealed_runs
         entry.seals |= held[str(intake)].seals
     return held

@@ -66,9 +66,9 @@ from logos_dataset.steps import UNAVAILABLE, apply_recipe
 from management.workspace import objects
 from management.workspace.data import service
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.store import WorkspaceRecord
+from management.workspace.data.store import WorkspaceRecord, data_id
 from management.workspace.exposure import OPEN
-from management.workspace.record import Actor, object_id
+from management.workspace.record import Actor
 from management.workspace.sandbox import client_and_options, disclosure, image
 
 logger = logging.getLogger(__name__)
@@ -250,6 +250,7 @@ class DataSandbox:
     files: dict[str, bytes]
     columns: list[str]
     min_cell: int
+    floor: int = 0
     #: whether the tables after the recipe may enter: not in the critic's blind analysis, as they
     #: are the assistant's work
     clean: bool = True
@@ -280,7 +281,7 @@ class DataSandbox:
             raise Refused(str(error)) from error
 
     def _object_id(self, core: str) -> str:
-        return object_id(core, self.context.workspace_id)
+        return data_id(core, self.context.workspace_id, self.floor)
 
     @property
     def unsealed(self) -> bool:
@@ -466,7 +467,7 @@ async def data_sandbox(context, clean: bool = True) -> DataSandbox:
     loaded = await jobs_of(context.app_state).run(
         context.app_state,
         context.workspace_id,
-        lambda record: features(record, clean),
+        lambda record: {**features(record, clean), "scope_floor": record.floor},
         Actor("agent", context.user_id, f"{context.role}:{context.model}"),
     )
     sandbox = DataSandbox(
@@ -476,6 +477,7 @@ async def data_sandbox(context, clean: bool = True) -> DataSandbox:
         files=loaded["files"],
         columns=loaded["columns"],
         min_cell=loaded["min_cell"],
+        floor=loaded["scope_floor"],
         clean=clean,
         opened={"under": loaded["under"], "containers": 0},
     )

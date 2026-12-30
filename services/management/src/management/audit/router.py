@@ -23,6 +23,11 @@ router = APIRouter(prefix="/audit", tags=["audit"])
 async def list_audit_events(
     project_id: UUID | None = None,
     action: str | None = Query(default=None, min_length=1, max_length=120),
+    exclude_action: list[str] = Query(
+        default=[],
+        max_length=20,
+        description="Actions to leave out, such as those the system writes many times a run",
+    ),
     resource_type: str | None = Query(default=None, min_length=1, max_length=80),
     actor_user_id: UUID | None = None,
     from_time: datetime | None = Query(
@@ -57,6 +62,8 @@ async def list_audit_events(
         raise APIError(404, "NOT_FOUND", "Audit scope was not found")
     if action is not None:
         query = query.where(AuditEvent.action == action.strip())
+    if exclude_action:
+        query = query.where(AuditEvent.action.not_in(exclude_action))
     if resource_type is not None:
         query = query.where(AuditEvent.resource_type == resource_type)
     if actor_user_id is not None:

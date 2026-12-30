@@ -96,9 +96,14 @@ async def finish_refused(app_state, workspace_id: UUID, user_id: UUID, error) ->
 
 async def _start(app_state, workspace_id: UUID, user_id: UUID, text: str) -> bool:
     """Whether a turn started: none does while the assistant works or waits."""
+    from management.workspace.run_scope import requested_run, selected_run_id
 
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
+        run_id = await selected_run_id(db, workspace_id)
+        if run_id is None:  # accepting a package opens no Run: the researcher starts it
+            return False
+        requested_run.set((workspace_id, run_id))  # the turn stays in this Run
         session = await free_session(db, app_state, workspace_id, user_id)
     if session is None:
         return False

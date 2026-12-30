@@ -18,6 +18,7 @@ import io
 import json
 import re
 import tempfile
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ from management.datasets.intake import HEADER
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.package import package_resources
 from management.datasets.personal_columns import NOT_SENT_AGAIN, personal_of
+from management.datasets.pseudonyms import pseudonyms, without_personal_data
 from management.datasets.service import _latest_versions, dataset_display_name
 from management.explore.models import (
     ProjectExploreSession,
@@ -50,6 +52,7 @@ from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.store import Actor
 from management.workspace.data.tables import ParentUnreadable, parent_table, rows_now
 from management.workspace.opened import may_be_read, sealed_by
+from management.workspace.run_scope import finished_run, requested_run, studio_read
 
 #: The check an exploration of the project is recorded under, as a Look in a Workspace's record.
 LOOK_CHECK = "explore_project"
@@ -88,6 +91,12 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
     ).all()
     raw_versions = await _latest_versions(db, [dataset.id for dataset in datasets])
     held = await holdings(db, project_id)
+    names = {d.id: dataset_display_name(d, raw_versions.get(d.id)) for d in datasets}
+    said = Counter(name.casefold() for name in names.values())
+    for dataset in datasets:
+        # two datasets may be read as the same thing: their own names tell them apart
+        if said[names[dataset.id].casefold()] > 1 and dataset.name != names[dataset.id]:
+            names[dataset.id] = f"{names[dataset.id]} ({dataset.name})"
     out: list[dict[str, Any]] = []
     for dataset in datasets:
         versions = (
@@ -104,11 +113,12 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
             reason = await unreadable(db, store, v)
             item = {
                 "dataset_id": dataset.id,
-                "dataset_name": dataset_display_name(dataset, raw_versions.get(dataset.id)),
+                "dataset_name": names[dataset.id],
                 "version_id": v.id,
                 "version_label": f"{v.kind} v{v.version_number}",
                 "rows": v.row_count,
                 "columns": len(v.column_names or []),
+                "column_names": list(v.column_names or []),
                 "source_kind": v.kind,
                 "layout": v.layout,
                 "resource_count": len((v.descriptor or {}).get("resources", []))
@@ -498,6 +508,36 @@ async def _open_now(db: AsyncSession, project_id: UUID, seals: set[str]) -> bool
     return all([await may_be_read(db, project_id, seal_id) for seal_id in seals])
 
 
+def _seal_scope(holding: Holding) -> tuple[UUID, str | None]:
+    if len(holding.sealed_runs) != 1:
+        raise APIError(
+            409,
+            "SEALED_IN_SEVERAL",
+            "This version is sealed in multiple runs. Explore it inside the relevant workspace run "
+            "or choose another version.",
+        )
+    (scope,) = holding.sealed_runs
+    return scope
+
+
+async def _sealed_work(request, db, holding: Holding, work, user_id: UUID):
+    """Read through the run that owns the seal, never the workspace's implicit active run."""
+    workspace_id, run_id = _seal_scope(holding)
+    scope = (workspace_id, run_id or "")
+    archived = bool(run_id) and await finished_run(db, workspace_id, run_id)
+    run_token = requested_run.set(scope)
+    snapshot_token = studio_read.set(scope if archived else None)
+    try:
+        return await jobs_of(request.app.state).run(
+            request.app.state, workspace_id, work, Actor("user", user_id, None)
+        )
+    except KNOWN as error:
+        raise refusal(error) from error
+    finally:
+        studio_read.reset(snapshot_token)
+        requested_run.reset(run_token)
+
+
 async def _sealed(
     request, db: AsyncSession, project_id: UUID, mine: Holding, user_id: UUID
 ) -> tuple[formulator.Table, str | None]:
@@ -517,12 +557,7 @@ async def _sealed(
             return replace(read, with_outcome=held.outcome in read.columns), held.outcome
         return formulator.table(record, allow_unsealed=False, check=LOOK_CHECK), held.outcome
 
-    try:
-        return await jobs_of(request.app.state).run(
-            request.app.state, workspace_id, work, Actor("user", user_id, None)
-        )
-    except KNOWN as error:
-        raise refusal(error) from error
+    return await _sealed_work(request, db, mine, work, user_id)
 
 
 async def table_plan(db, project_id, versions, *, preview=False, selections=None):
@@ -530,7 +565,8 @@ async def table_plan(db, project_id, versions, *, preview=False, selections=None
     held = await holdings(db, project_id)
     entries = []
     for version, dataset in versions:
-        sealed = held.get(str(version.id), Holding()).sealed
+        holding = held.get(str(version.id), Holding())
+        sealed = holding.sealed
         if version.layout == "package" and sealed:
             raise APIError(
                 409, "PACKAGE_SEALED_UNSUPPORTED", "Sealed packages cannot be explored yet."
@@ -543,6 +579,8 @@ async def table_plan(db, project_id, versions, *, preview=False, selections=None
                 f"{len(sealed)} Workspaces ({', '.join(sorted(sealed.values()))}): explore it "
                 "inside one of them, or pick another version.",
             )
+        if len(holding.sealed_runs) > 1 and not preview:
+            _seal_scope(holding)
         if version.layout == "package":
             resources = await package_resources(db, version.id)
             tables = [r for r in resources if r.row_count is not None]
@@ -587,8 +625,9 @@ async def read_all(
         request.app.state, project_id, user_id, versions=[v.id for v, _ in versions]
     )
     held, entries, names = await table_plan(db, project_id, versions, selections=selections)
+    codes = await pseudonyms(db, project_id)
     reads = []
-    for version, _dataset, resource in entries:
+    for version, dataset, resource in entries:
         mine = held.get(str(version.id), Holding())
         # what holds personal data, or nobody has read the name of, reaches the model in no table
         personal = await personal_of(db, project_id, [version])
@@ -616,6 +655,7 @@ async def read_all(
                 hidden |= {outcome}
             read = await run_in_threadpool(_table, frame, hidden, outcome)
         reads.append(replace(read, unread=sorted(personal.kept_of(columns) - personal.hidden)))
+        reads[-1] = await without_personal_data(db, codes, dataset.id, reads[-1])
     return [(v, d) for v, d, _ in entries], names, reads
 
 
@@ -651,6 +691,8 @@ async def snapshot_tables(db, project_id, versions, reads, selections):
             columns=list(read.columns),
             workspace_ids=sorted(str(w) for w in held.get(str(version.id), Holding()).sealed),
         )
+        if read.personal:
+            table["personal_columns"] = list(read.personal)
     return tables
 
 
@@ -687,6 +729,8 @@ def require_same_sources(parent, tables, reads):
         not old.get("sha256")
         or not old.get("project_id")
         or any(old.get(key) != new.get(key) for key in keys)
+        # the earlier dialog holds the values themselves, or other codes
+        or (old.get("personal_columns") or []) != (new.get("personal_columns") or [])
         for old, new in zip(previous, tables, strict=False)
     ):
         before = {c for old in previous for c in old.get("columns") or []}
@@ -744,6 +788,7 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
     held, entries, names = await table_plan(
         db, project_id, versions, preview=True, selections=selections
     )
+    codes = await pseudonyms(db, project_id)
     result = []
     for (version, dataset, resource), name in zip(entries, names, strict=True):
         item = {"dataset_version_id": version.id, "dataset_name": dataset.name, "table": name}
@@ -762,13 +807,19 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
                 store = request.app.state.file_store
                 frame, outcome = await _plain(db, store, project_id, version)
                 read = _table(frame, set(), outcome)
+            read = await without_personal_data(db, codes, dataset.id, read)
             frame = pd.read_parquet(io.BytesIO(read.parquet))
             columns = [
-                {"name": str(c), "dtype": str(frame[c].dtype), "hidden": str(c) in hidden}
+                {
+                    "name": str(c),
+                    "dtype": str(frame[c].dtype),
+                    "hidden": str(c) in hidden,
+                    "personal": str(c) in read.personal,
+                }
                 for c in frame.columns
             ]
             columns.extend(
-                {"name": c, "dtype": "unknown", "hidden": True}
+                {"name": c, "dtype": "unknown", "hidden": True, "personal": False}
                 for c in sorted(hidden - set(frame.columns))
             )
             preview = frame.drop(columns=[c for c in hidden if c in frame.columns]).head(50)
@@ -780,5 +831,6 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
             )
         except APIError as error:
             item["error"] = error.code
+            item["error_message"] = error.message
         result.append(item)
     return result

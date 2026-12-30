@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
-from management.workspace import links, objects, products, runs
+from management.workspace import kinds, links, objects, products, runs
 from management.workspace.data_use import usable, use_of
 from management.workspace.design.facts import as_used, dictionary_of
 from management.workspace.models import StudyRecord, Workspace
@@ -101,6 +101,7 @@ async def build_input(
         status = 409 if error.code == "INPUT_INCOMPLETE" else 422
         raise APIError(status, error.code, str(error)) from error
     document = snapshot.document or {}
+    result["hypotheses"] = [_read_as_prediction(h, document) for h in result["hypotheses"]]
     review = document.get("critique") or {}
     reviewed = review.get("state") in ("done", "repaired") and review.get("basis_sha256")
     source = await db.get(Workspace, link.workspace_id)
@@ -128,6 +129,25 @@ async def build_input(
         [question_ref, data_ref, objects.ref(links.LINK, link_id, link.version)],
         family_of(document, sha256),
     )
+
+
+def _read_as_prediction(h: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
+    """An association tested as a prediction, in the terms of that test. Its sign is not one of the
+    measure ("fewer absences, higher score" expects a better prediction too), and its size is in
+    another unit: kept in the words of what was asked, never offered as the size of the plan."""
+    asked = h.get("asked") or {}
+    if h.get("question_type") != "predict" or asked.get("claim_kind") != "associate":
+        return h
+    if h.get("direction") != "no_difference":
+        h = {**h, "direction": "increase"}
+    if (size := asked.get("sesoi")) is not None:
+        handed = next((x for x in document.get("hypotheses") or [] if x["id"] == h["id"]), {})
+        unit = (handed.get("sesoi") or {}).get("metric") or "in its own measure"
+        contrast = asked.get("contrast") or "The association"
+        asked = {k: v for k, v in asked.items() if not k.startswith("sesoi")}
+        asked["contrast"] = f"{contrast} (the size that matters there: {size:g} {unit})"
+        h = {**h, "asked": asked, "sesoi_suggestion": None}
+    return h
 
 
 def question_of(approved: ApprovedInput, doc: inputs.DesignInput, hid: str) -> QuestionFacts:
@@ -300,6 +320,13 @@ async def _verified_data(
 
 
 # --- the question after it was accepted ---------------------------------------------------------
+
+
+async def snapshot_current(db: AsyncSession, link: StudyRecord, snapshot: Handed) -> bool:
+    """Whether the study still is what ``snapshot`` describes, so a design can be made from it."""
+    source = await db.get(Workspace, link.workspace_id)
+    check = kinds.kind_of(source.kind).handoff_current
+    return check is None or await check(db, source, snapshot)
 
 
 @dataclass(frozen=True)

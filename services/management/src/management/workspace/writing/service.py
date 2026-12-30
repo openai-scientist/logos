@@ -20,10 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.datasets.personal_columns import personal_of
-from management.workspace import links, objects, runs
+from management.workspace import links, objects, run_scope, runs
 from management.workspace.data.lifecycle import replacement
 from management.workspace.execution.service import PACKAGE, withdrawn_note
-from management.workspace.models import StudyRecord, Workspace
+from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 
 Json = dict[str, Any]
 PAPER = "writing.paper"
@@ -239,17 +239,46 @@ def ensure_usable(package: Json) -> None:
         )  # fmt: skip
 
 
+async def run_binding(
+    db: AsyncSession, workspace: Workspace, inputs: list[dict], _earlier: list, link_id: str | None
+) -> tuple[list[dict], Json]:
+    """What a new Run writes from: the package the link ``link_id`` handed on; none named, the one
+    accepted last (``received``). A package may have several papers, each a Run of its own."""
+    if link_id is None:
+        return inputs, {}
+    packages = [i for i in inputs if i.get("object_kind") == PACKAGE]
+    return await links.handed_by(
+        db, workspace, packages, link_id,
+        "Select an accepted link from Execution whose research package is still pinned",
+    )  # fmt: skip
+
+
+async def _pinned(db: AsyncSession, workspace: Workspace) -> dict[str, tuple[str, int]]:
+    """The object and version of each pin a paper may rest on, by its id: those held now, and the
+    earlier versions of what is held now. A newer version accepted for another paper takes the
+    place of the pin, not of what a Run writes from; one a person took away gives nothing."""
+    held = {p.object_id for p in await objects.active_inputs(db, workspace.id)}
+    rows = await db.scalars(select(WorkspaceInput).where(
+        WorkspaceInput.workspace_id == workspace.id,
+        WorkspaceInput.object_id.in_(held)))  # fmt: skip
+    return {str(p.id): (p.object_id, p.version) for p in rows}
+
+
 async def received(db: AsyncSession, workspace: Workspace) -> Json | None:
-    """The package this Workspace may write from: the one the link accepted last handed on, of
-    those the latest Run is bound by, as the manager approved it and still pinned here. None when
-    no link did."""
-    run = (await runs.runs_of(db, workspace.id) or [None])[-1]
-    if run is None:
+    """The package the Run asked for (the last one when none is) may write from: the one of the
+    link it was started on, else the one accepted last of those it is bound by, as the manager
+    approved it and still pinned here. None when no link did."""
+    asked = run_scope.run_key(workspace.id)[1]
+    of = [r for r in await runs.runs_of(db, workspace.id) if not asked or r.id == asked]
+    if not of:
         return None
+    run = of[-1]
     lineage = run.data.get("lineage") or {}
-    bound = [(lineage.get("link") or {}).get("id"), *(lineage.get("bound_by_links") or [])]
-    pins = {str(p.id): (p.object_id, p.version) for p in await objects.active_inputs(
-        db, workspace.id)}  # fmt: skip
+    if link := (lineage.get("link") or {}).get("id"):
+        bound = [link]
+    else:
+        bound = lineage.get("bound_by_links") or []
+    pins = await _pinned(db, workspace)
     accepted = [await links.current(db, workspace.project_id, x) for x in {*bound} - {None}]
     # by time: `seq` counts within one Workspace, and two links may come from two
     for link in sorted(accepted, key=lambda x: x.created_at, reverse=True):
@@ -319,9 +348,17 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> Json:
         return next((r.payload for r in reversed(attempt) if r.kind == kind), None)
 
     papers = [r for r in rows if r.kind == "object.committed"]
+    failed = end.payload if end is not None and end.kind == FAILED else None
+    going = last if last is not None and end is None else None
+    asked = run_scope.run_key(workspace.id)[1]
+    if going and asked and await run_scope.finished_run(db, workspace.id, asked):
+        # a Run that ended takes no record, so the job could not say how it ended
+        why = "The run was ended before the writing was done"
+        going, failed = None, {**going, "summary": f"The writing stopped: {why}",
+                               "message": why, "code": "RUN_FINISHED"}  # fmt: skip
     return {
-        "running": last if last is not None and end is None else None,
-        "failed": end.payload if end is not None and end.kind == FAILED else None,
+        "running": going,
+        "failed": failed,
         "attempt_id": None if last is None else last["attempt_id"],
         "steps": [{**r.payload, "seq": r.seq, "at": r.created_at.isoformat()}
                   for r in attempt if r.kind == STEP],

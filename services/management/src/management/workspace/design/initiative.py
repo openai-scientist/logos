@@ -16,6 +16,7 @@ from management.workspace.design.follow import follow
 from management.workspace.design.hand_on import HANDED, ready
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes, work_of
+from management.workspace.run_scope import requested_run, run_key, selected_run_id
 from management.workspace.screen import short
 from management.workspace.turns import free_session, start
 from management.workspace.waiting import Stand
@@ -133,7 +134,7 @@ def _schedule(app_state, workspace_id, user_id, by: runs.Starter, received=False
     """``by``: a person's act opens a Run when none is and the assistant takes it up before the
     plan is rehearsed; what code starts opens no other one (``runs.may_work``). An act that comes
     while a task runs is taken up after it."""
-    key = (workspace_id, user_id)
+    key = (*run_key(workspace_id), user_id)
     tasks = getattr(app_state, "design_initiative_tasks", None)
     if tasks is None:
         tasks = app_state.design_initiative_tasks = {}
@@ -261,6 +262,10 @@ async def _start(app_state, workspace_id, user_id, *, received: bool, by: runs.S
         if workspace is None:
             return
         await runs.may_work(db, workspace_id, by)
+        run_id = await selected_run_id(db, workspace_id)
+        if run_id is None:
+            return  # all work is a Run's: a researcher starts one from what arrived
+        requested_run.set((workspace_id, run_id))  # the turn stays in this Run
         go_on, mend, stuck = GREET if received else CONTINUE, None, False
         made = [] if received else await service.designs_of(db, workspace_id)
         designs = _current(made)

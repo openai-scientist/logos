@@ -2,14 +2,27 @@
 
 import io
 import json
+from dataclasses import replace
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pandas as pd
+import pytest
 
 from management.workspace.data import formulator
 
-MODEL = formulator.Model("http://gateway/v1", "key-123", "m")
+
+def _sse(*pieces: str, error: bool = False) -> httpx.Response:
+    body = "".join(f"data: {json.dumps({'text': p})}\n\n" for p in pieces)
+    if error:
+        body += 'event: error\ndata: {"code": "EXPLANATION_FAILED"}\n\n'
+    return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+
+
+MODEL = formulator.Model("http://gateway/v1", "key-123", "m", uuid4(), uuid4())
+ROWS = [{"cls": 1, "alcohol": 13.7}, {"cls": 2, "alcohol": 12.3}]
 
 
 def _table() -> formulator.Table:
@@ -41,3 +54,67 @@ async def test_a_stream_that_ends_without_an_answer_is_an_error():
         _state(handler), MODEL, _table(), "Which class?", on_code=lambda _piece: None
     )
     assert answer["status"] == "error" and "stopped" in answer["message"]
+
+
+@pytest.mark.parametrize("columns, status", [([], "error"), (["cls"], "ok")])
+async def test_an_answer_with_no_table_is_an_error_and_an_empty_filter_is_not(columns, status):
+    reply = {"status": "ok", "rows": [], "row_count": 0, "columns": columns}
+    answer = await formulator.ask(
+        _state(lambda _request: httpx.Response(200, json=reply)), MODEL, _table(), "missing?"
+    )
+    assert answer["status"] == status
+    if status == "error":
+        assert "name the columns to use" in answer["message"] and "alcohol" in answer["message"]
+        assert "14.4" not in answer["message"]  # names only, never a value
+
+
+@pytest.mark.parametrize(
+    "row_count, columns, is_the_table",
+    [
+        (3, ["cls", "alcohol"], True),  # a copy, or the same rows sorted
+        (3, ["alcohol"], True),  # a subset of the columns
+        (2, ["cls", "alcohol"], False),  # the first rows or a filter
+        (2, ["cls", "size"], False),  # a grouping
+        (3, ["cls", "alcohol", "double"], False),  # a new column
+    ],
+)
+def test_an_answer_is_the_table_itself_when_it_has_every_row_and_no_new_column(
+    row_count, columns, is_the_table
+):
+    assert formulator.passes_through(_table(), row_count, columns) is is_the_table
+
+
+async def test_a_long_explanation_is_cut_at_a_line_and_keeps_its_bullets():
+    lead = "Students have the highest rate, 28.7%."
+    bullets = [f"- Group {i}: {'x' * 150}" for i in range(6)]
+    written = {
+        "\n\n".join([lead, *bullets]): "\n".join([lead, *bullets[:3]]),
+        "word " * 400: ("word " * 400)[:600],  # one line longer than the limit
+    }
+    for text, shown in written.items():
+        reply = {"status": "ok", "rows": ROWS, "row_count": 2, "explanation": text}
+        answer = await formulator.ask(
+            _state(lambda _request, reply=reply: httpx.Response(200, json=reply)),
+            MODEL,
+            _table(),
+            "Which class?",
+        )
+        assert answer["explanation"].strip() == shown.strip()
+
+
+async def test_an_answer_over_a_part_of_the_rows_is_told_so():
+    asked = []
+
+    def handler(request):
+        asked.append(json.loads(request.content)["question"])
+        if request.url.path == "/explore":
+            return httpx.Response(200, json={"status": "ok", "rows": ROWS, "row_count": 2})
+        return _sse("Among the 3 of 4 rows read, 2.")
+
+    part = replace(_table(), part="exploration", whole=4)
+    answer = await formulator.ask(
+        _state(handler), MODEL, part, "How many?", name="wine", on_text=lambda _piece: None
+    )
+    assert len(asked) == 2 and all("3 of the 4 rows of wine" in text for text in asked)
+    assert answer["question"] == "How many?"
+    assert formulator.scoped("How many?", [("wine", _table())]) == "How many?"

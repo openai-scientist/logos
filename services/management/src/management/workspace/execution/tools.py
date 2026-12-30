@@ -537,8 +537,10 @@ def execution_toolkit(context) -> list[ToolSpec]:
         text: str,
         papers: list[AgainstPaper] | None = None,
     ) -> Result:
-        """Draft the conclusion of one hypothesis for the researcher, on the results there are:
-        what was found and how sure it is, what could explain it or break it, what it adds to
+        """Draft the conclusion of one hypothesis for the researcher, on the results there are.
+        Its first paragraph is two short plain sentences that stand alone, for a reader who sees
+        nothing else: what was found, with its number, and how sure that is or what comes next.
+        Then, after an empty line, what could explain it or break it, what it adds to
         what was known, and what would settle the rest. Every result of the
         hypothesis is shown beside it by the platform: do not list them. ``papers``: how the
         result stands beside papers the question kept; only one whose quoted passage was

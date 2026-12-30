@@ -34,7 +34,15 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import ORIGIN, Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS
-from tests.integration.workspace.helpers import RAW_VALUE, read_names, records, study, workspace
+from tests.integration.workspace.helpers import (
+    RAW_VALUE,
+    open_run,
+    read_names,
+    records,
+    study,
+    workspace,
+    writes_in_run,
+)
 
 SCORES = (
     b"id,score,city\n"
@@ -388,6 +396,7 @@ async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_old
         await read_names(client, s, dataset["id"])
         intake = await _intake(client, s, dataset)
         first_ws = await _opened(client, s, intake["id"], "prepare_for_others", name="First")
+        await open_run(client, s, first_ws["id"])
         revision = await _step(
             client,
             s,
@@ -486,9 +495,7 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         intake = await _intake(client, s, dataset)
         ws = await _opened(client, s, intake["id"], "prepare_for_others")
         base = f"{s.base}/{ws['id']}/runs"
-        started = await client.post(base, json={"title": "Prepare scores"}, headers=s.headers)
-        assert started.status_code == 201, started.text
-        run_id = started.json()["data"]["id"]
+        run_id = await open_run(client, s, ws["id"], "Prepare scores")
         revision = await _step(
             client, s, ws, 1, kind="clip", columns=["score"], params={"upper": 14}
         )
@@ -537,14 +544,6 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         assert replayed.json()["data"]["outputs"] == run["outputs"]
         assert len(await _versions(client, s, dataset["id"], "published")) == 1
 
-        # another Run that hands on the same revision unchanged ends as the button does: the
-        # version it has stands, and nothing is published again
-        other = (await client.post(base, json={"title": "Again"}, headers=s.headers)).json()["data"]
-        ended = await client.post(f"{base}/{other['id']}/finish", json=body, headers=s.headers)
-        assert ended.status_code == 200 and ended.json()["data"]["status"] == "completed"
-        (still,) = await _versions(client, s, dataset["id"], "published")
-        assert still["id"] == published["version_id"]
-
         question = await workspace(client, s, kind="question", name="Use scores")
         project = s.base.removesuffix("/workspaces")
         link = await client.post(
@@ -565,13 +564,15 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         assert approved.status_code == 200, approved.text
         accepted = await client.post(
             f"{link_url}/response",
-            json={"accept": True, "start_assistant": False},
+            json={"accept": True},
             headers=s.headers,
         )
         assert accepted.status_code == 200, accepted.text
-        target_run = accepted.json()["data"]["response"]["target_run_id"]
-        target = await client.get(f"{s.base}/{question['id']}/runs/{target_run}")
-        assert target.status_code == 200, target.text  # every Run ends with the review: no flag
+        started = await client.post(
+            f"{s.base}/{question['id']}/runs", json={"title": "Use scores"}, headers=s.headers
+        )
+        assert started.status_code == 201, started.text
+
         other = await workspace(client, s, kind="data", name="Reference workspace")
         from management.workspace import objects
         from management.workspace.record import study_writes
@@ -589,7 +590,7 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
             headers=s.headers,
         )
         assert pinned.status_code == 201, pinned.text
-        async with harness.factory() as db:
+        async with writes_in_run(harness, question["id"]) as db:
             loaded = await question_store.load(db, await db.get(Workspace, UUID(question["id"])))
             assert loaded.data_handoff.object_id == publication.object_id
             assert loaded.facts["data_constraints"] == manifest["constraints"]

@@ -17,6 +17,7 @@ from management.workspace.execution import critic, initiative, service, tools
 from management.workspace.execution.initiative import due, standing
 from management.workspace.execution.service import State
 from management.workspace.opened import Opened
+from management.workspace.run_scope import requested_run
 
 
 def _state(**kw) -> State:
@@ -241,8 +242,12 @@ async def test_a_step_cut_off_by_the_database_is_done_again(monkeypatch):
     monkeypatch.setattr(initiative, "_step", step)
     monkeypatch.setattr(initiative, "DATABASE_LOST", (0, 0))
     here = uuid4()
-    initiative.go_on(None, here, uuid4())
-    await initiative.quiet(None, here)
+    token = requested_run.set((here, "run"))
+    try:
+        initiative.go_on(None, here, uuid4())
+        await initiative.quiet(None, here)
+    finally:
+        requested_run.reset(token)
     assert len(tried) == 3
 
 
