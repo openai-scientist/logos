@@ -797,7 +797,12 @@ def mended(body: str, failures: list[Failure], written: Any) -> str:
             continue
         places += [(*x, text) for x in stands]
     # on the text as it stood, from its end: a sentence just written is never taken for another
-    for a, b, text in sorted(places, reverse=True):
+    # two failures may quote one passage, one of them longer: the longer one is replaced, once
+    kept: list[tuple[int, int, str]] = []
+    for a, b, text in sorted(places, key=lambda x: (x[0] - x[1], x[0])):
+        if not any(a < d and c < b for c, d, _ in kept):
+            kept.append((a, b, text))
+    for a, b, text in sorted(kept, reverse=True):
         body = body[:a] + text + body[b:]
     return body
 

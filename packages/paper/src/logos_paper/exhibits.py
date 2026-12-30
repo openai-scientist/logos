@@ -17,6 +17,7 @@ from logos_paper.facts import (
     LEVELS,
     SEVERAL,
     analysis_name,
+    drawn_rows,
     extra_tables,
     finite,
     full_key,
@@ -172,11 +173,7 @@ def exhibits(contents: Json, found: Json) -> list[Json]:
     for f in found["figures"]:
         at = found["trace"]["figures"][f["id"]]
         figure = held[_key(at)]
-        rows = figure.get("rows") or []
-        if any("from" in r for r in rows) and any(r.get("part") == "sealed" for r in rows):
-            # the ranges of the two samples differ: their curves over each other mislead
-            figure = {**figure, "rows": [r for r in rows if r.get("part") == "sealed"]}
-        figure, part = alone(figure)
+        figure, part = alone({**figure, "rows": drawn_rows(figure.get("rows") or [])})
         f = {**f, "read_on": part}
         points = _in_points(contents, figure, at)
         plot, why = _plot(figure if not points else {
@@ -225,7 +222,15 @@ def _in_points(contents: Json, x: Json, at: Json) -> bool:
               "high") if finite(r.get(k))]  # fmt: skip
     return (metric == "risk_difference" and bool(values) and max(values) <= 1
             and (at["key"] in ("effect", "robustness", "subgroups")
-                 or str(at["key"]).startswith("main_")))  # fmt: skip
+                 or str(at["key"]).startswith("main_")
+                 or at["key"] == "extra" and all(map(_of_shares, x["rows"]))))  # fmt: skip
+
+
+def _of_shares(r: Json) -> bool:
+    """Whether a row holds the two shares its difference is made of."""
+    shares = [v for k, v in r.items() if k != "difference" and finite(v) and 0 <= v <= 1]
+    return finite(r.get("difference")) and any(
+        abs(a - b - r["difference"]) < 1e-9 for a in shares for b in shares)  # fmt: skip
 
 
 def _hundredfold(rows: list[Json]) -> list[Json]:
@@ -243,9 +248,12 @@ def _linked(contents: Json, x: Json) -> list[Json]:
     return [{**r, **({"result": full_key(x, r)} if r.get("result") else {}),
              **({"part": read_on(contents, x.get("design"), r["part"])} if r.get("part") else {}),
              **({"name": names[r["analysis"]]} if r.get("analysis") in names else {}),
-             # a count of rows is no estimate of the difference
-             **({"estimate": None} if r.get("analysis") and r.get("low") is None
-                and finite(r.get("n")) and r.get("estimate") == r["n"] else {})}
+             # a count of rows is no estimate of the difference, and what else the assistant
+             # computed (a mean, a share missing) may count in another unit
+             **({"estimate": None} | ({} if r["estimate"] == r.get("n") else
+                                      {"other value": r["estimate"]})
+                if r.get("analysis") and r.get("low") is None and finite(r.get("estimate"))
+                and (r.get("by") == "assistant" or r["estimate"] == r.get("n")) else {})}
             for r in x["rows"]]  # fmt: skip
 
 
@@ -516,8 +524,7 @@ def _plot(
         far = min((x["nearly_all_values_up_to"] for x in rare.values()), default=math.inf)
         beyond = [f"Not drawn: values above {number(x['nearly_all_values_up_to'])} in {group}"
                   f"{_part({'part': part}) and ' ' + _part({'part': part})}, "
-                  f"{_percent(x['share_beyond'])} of its rows; the highest lie between "
-                  f"{' and '.join(number(e) for e in x['highest_range'])}."
+                  f"at least {_percent(x['share_beyond_at_least'])} of its rows."
                   for (part, group), x in rare.items()]  # fmt: skip
         spread = {k: [p for p in v if p[0] <= far] for k, v in spread.items()}
         if beyond and max(map(len, spread.values())) < 3:
@@ -532,7 +539,7 @@ def _plot(
             "up": "Share of the group's rows",
             "under": ["A gap in a line is a range that holds too few records to be told."]
             * any(y is None for v in spread.values() for _, y in v)
-            + beyond,
+            + (beyond or ["The first and the last range also hold the values beyond them."]),
         }, None
     else:
         by = "share" if any(r.get("share") is not None for r in rows) else "mean"

@@ -375,7 +375,7 @@ def sheet(contents: Json) -> Json:
          "shows": f.get("shows"), "key": f.get("key"),
          # the estimates of the others are in the tables
          **({} if f.get("key") in ("effect", "robustness", "configs") else {
-             "rows": short_rows(f, _counted(f.get("rows") or []))})}
+             "rows": short_rows(f, _counted(drawn_rows(f.get("rows") or [])))})}
         for i, f in enumerate(drawn, start=1)
     ]  # fmt: skip
     laid = [t for t in contents.get("tables") or []
@@ -512,6 +512,13 @@ def sheet(contents: Json) -> Json:
 RARE = 0.02
 
 
+def drawn_rows(rows: list[Json]) -> list[Json]:
+    """The rows a figure draws. The ranges of the two samples of a histogram differ, and their
+    curves over each other mislead: the held-out ones stand alone, in the sheet as in the paper."""
+    sealed = [r for r in rows if r.get("part") == "sealed"]
+    return sealed if sealed and any("from" in r for r in rows) else rows
+
+
 def _counted(rows: list[Json]) -> list[Json]:
     """The rows of a figure without the bars of a histogram: each group is counted once, with how
     far its values reach."""
@@ -529,25 +536,29 @@ def finite(x: Any) -> bool:
 
 def reach(rows: list[Json]) -> dict[tuple[Any, Any], Json]:
     """For each sample and group of a histogram, where nearly all values lie (one end for the
-    groups of a sample) and how far the others reach: a few very large ones carry a mean and widen
-    its interval. The fact sheet and the note under the figure both tell this."""
+    groups of a sample) and how many lie beyond: a few very large ones carry a mean and widen its
+    interval. The last range holds every higher value too, so its end is no maximum, and a range
+    with too few rows tells no share, so what lies beyond is at least this. The fact sheet and the
+    note under the figure both tell this."""
     held = [r for r in rows if finite(r.get("to")) and finite(r.get("share")) and r["share"]]
     ends: dict[Any, float] = {}
     for r in held:
         if r["share"] >= RARE:
             ends[r.get("part")] = max(ends.get(r.get("part"), r["to"]), r["to"])
     far: dict[tuple[Any, Any], Json] = {}
+    top: dict[Any, float] = {}
     for r in sorted(held, key=lambda r: r["to"]):
         end = ends.get(r.get("part"), math.inf)
         one = far.setdefault((r.get("part"), r.get("group")),
-                             {"nearly_all_values_up_to": end, "share_beyond": 0})  # fmt: skip
+                             {"nearly_all_values_up_to": end,
+                              "share_beyond_at_least": 0})  # fmt: skip
         if r["to"] > end:
-            one["share_beyond"] += r["share"]
-            one["highest_range"] = [r["from"], r["to"]]
+            one["share_beyond_at_least"] += r["share"]
+            one["last_range_holds_all_values_from"] = r["from"]
+            top[r.get("part")] = r["to"]
     # a tail that thins out is part of the distribution: far is more than twice as wide as the rest
     low = min((r["from"] for r in held), default=0)
-    top = {k[0]: x["highest_range"][1] for k, x in far.items() if x["share_beyond"]}
-    return {k: x for k, x in far.items() if x["share_beyond"]
+    return {k: x for k, x in far.items() if x["share_beyond_at_least"]
             and top[k[0]] - low > 2 * (x["nearly_all_values_up_to"] - low)}  # fmt: skip
 
 

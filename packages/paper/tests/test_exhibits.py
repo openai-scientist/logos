@@ -216,8 +216,10 @@ def test_a_few_far_values_do_not_flatten_a_distribution():
 
     plot, _ = drawn(0.3, 0.4, 0.28, 0.01, 0.0, 0.0, 0.01)
     assert len(plot["curves"][0]["points"]) == 3 and "Not drawn" in plot["under"][0]
-    assert "in a, 2.0% of its rows; the highest lie between 6 and 7" in plot["under"][0]
-    assert drawn(0.3, 0.4, 0.28, 0.01, 0.01)[0]["under"] == []  # a tail that thins out is drawn
+    assert "in a, at least 2.0% of its rows." in plot["under"][0]
+    # a tail that thins out is drawn, and its last range is no maximum
+    (said,) = drawn(0.3, 0.4, 0.28, 0.01, 0.01)[0]["under"]
+    assert "the last range also hold the values beyond" in said
     assert drawn(0.98, 0.01, 0.0, 0.01)[0] is None  # one point tells no distribution
 
 

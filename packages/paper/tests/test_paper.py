@@ -124,6 +124,26 @@ def test_a_fix_changes_the_failing_sentences_and_nothing_else():
     # a rewrite that says the sentence beside it again does not say it twice
     twice = checks.mended(body, failed, {"2": "H1 was equivalent. The gap was -0.061 (R12)."})
     assert twice == some
+    # a doubt of the reader about the end of a sentence code faults whole: a live run printed
+    # "19,604 reais.spective groups; ... 19,604 reais."
+    both = [
+        checks.Failure("number", "Results", "The gap was -0.061 (R12).", "a"),
+        checks.Failure("reading", "Results", "H1 was worse. The gap was -0.061 (R12).", "b"),
+    ]
+    assert checks.mended(body, both, {"1": "It was small.", "2": "Both were small."}) == (
+        "Both were small.\n\nIt causes harm. The end.")  # fmt: skip
+
+
+def test_a_table_beside_the_plan_keeps_its_units():
+    """Live runs captioned shares as percentage points, and a mean weight as US dollars."""
+    shares = {"rate_a": 0.0773, "rate_b": 0.1104, "difference": 0.1104 - 0.0773}
+    of = {"designs": [{"design": "d", "metric": "risk_difference"}]}
+    at = {"design": "d", "key": "extra"}
+    assert exhibits._in_points(of, {"rows": [shares]}, at)
+    assert not exhibits._in_points(of, {"rows": [{**shares, "difference": 0.5}]}, at)
+    row = {"analysis": "a", "by": "assistant", "estimate": 0.693, "n": 90}
+    (made,) = exhibits._linked({}, {"rows": [row]})
+    assert made["estimate"] is None and made["other value"] == 0.693
 
 
 def test_true_sentences_of_a_live_run_pass():
@@ -172,7 +192,8 @@ def test_the_sheet_holds_the_sealed_rows_of_a_long_table():
     assert json.loads(facts.text(found))["tables"][0]["rows"] == t["rows"]
     # a figure's bars are one row a group, with how far its values reach
     assert f["rows"] == [{"part": "sealed", "group": g, "n": 80, "nearly_all_values_up_to": 2,
-                          "highest_range": [19, 20], "share_beyond": 0.01} for g in "ab"]
+                          "last_range_holds_all_values_from": 19,
+                          "share_beyond_at_least": 0.01} for g in "ab"]
 
 
 def test_a_long_exhibit_takes_several_pages_under_one_number():
