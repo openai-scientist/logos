@@ -170,8 +170,11 @@ def _text_rows(
     delimiter = delimiter_of(text.partition("\n")[0], f"data{extension}")
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     header = next(reader, [])
-    rows = [row for row in reader if row]
+    rows = list(reader)
     if not complete and rows:
+        rows.pop()
+    # an empty line between two rows is an empty row, as the engine counts it; the last are none
+    while rows and not rows[-1]:
         rows.pop()
     rows = rows[:limit]
     # named as the version names them: a missing or repeated name has its positional one, and

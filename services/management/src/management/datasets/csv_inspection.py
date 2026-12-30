@@ -144,18 +144,21 @@ def inspect_csv(handle: IO[bytes], delimiter: str = ",") -> CsvSummary:
             raise InvalidCsv("The file is empty")
         header = first[1]
         named_header(header)  # a header too large to keep is refused before reading on
-        rows, widths = 0, []
+        # an empty line between two rows is a row with every cell empty, as the engine counts it;
+        # the empty lines after the last row are none
+        widths, empty = [], 0
         for _line, row in records:
             if not row:
+                empty += 1
                 continue
-            widths.append(len(row))
-            rows += 1
-        if rows == 0:
+            widths += [0] * empty + [len(row)]
+            empty = 0
+        if not widths:
             raise InvalidCsv("The file has a header row but no data rows")
         # a row of another number of cells is read as the engine reads it (``read_text``): to
         # the widest row, its missing cells empty; kept as an exception, never refused
         width = max(len(header), *widths)
-        short = [i for i, w in enumerate(widths) if w != width]
+        short = [i for i, w in enumerate(widths) if w not in (0, width)]
         columns, renamed = named_header(header + [""] * (width - len(header)))
         exceptions: dict[str, Any] = {}
         if short:
@@ -164,7 +167,7 @@ def inspect_csv(handle: IO[bytes], delimiter: str = ",") -> CsvSummary:
             exceptions["encoding"] = encoding
         if renamed:
             exceptions["renamed_columns"] = renamed
-        return CsvSummary(row_count=rows, column_names=columns, exceptions=exceptions)
+        return CsvSummary(row_count=len(widths), column_names=columns, exceptions=exceptions)
     except UnicodeDecodeError as exc:
         raise InvalidCsv(f"The file cannot be read as {encoding} text") from exc
     except csv.Error as exc:
