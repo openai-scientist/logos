@@ -373,8 +373,11 @@ def sheet(contents: Json) -> Json:
     figures = [
         {"id": f"Figure {i}", "hypothesis": named(f.get("member")), "title": f.get("title"),
          "shows": f.get("shows"), "key": f.get("key"),
-         # the estimates of the others are in the tables
-         **({} if f.get("key") in ("effect", "robustness", "configs") else {
+         # the estimates of the others are in the tables: which samples they draw is told
+         **({"draws": list(dict.fromkeys(
+             SAMPLES.get(str(read_on(contents, f.get("design"), r["part"])), str(r["part"]))
+             for r in f.get("rows") or [] if r.get("part")))}
+            if f.get("key") in ("effect", "robustness", "configs") else {
              "rows": short_rows(f, _counted(drawn_rows(f.get("rows") or [])))})}
         for i, f in enumerate(drawn, start=1)
     ]  # fmt: skip
@@ -510,6 +513,11 @@ def sheet(contents: Json) -> Json:
 
 #: the share of a group below which a far range of its values holds few of them
 RARE = 0.02
+
+
+#: the samples, by the words the exhibits print
+SAMPLES = {"development": "development sample", "sealed": "held-out sample",
+            "all_rows": "whole sample"}  # fmt: skip
 
 
 def drawn_rows(rows: list[Json]) -> list[Json]:

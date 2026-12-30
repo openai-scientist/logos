@@ -15,6 +15,7 @@ from typing import Any
 from logos_paper.facts import (
     DIGEST,
     LEVELS,
+    SAMPLES,
     SEVERAL,
     analysis_name,
     drawn_rows,
@@ -49,8 +50,7 @@ CLOSED = ("analysis", "conclusion", "metric", "part", "step", "kind")
 MATTERS = "the smallest difference that matters"
 #: the platform's keys a reader has a better word for
 SAID = {
-    "part": {"development": "development sample", "sealed": "held-out sample",
-             "all_rows": "whole sample"},
+    "part": SAMPLES,
     "step": {"version": "all records", "other_part": "records of this sample",
              "group_missing": "group known", "outside_groups": "in a compared group",
              "exposure_missing": "exposure known", "outcome_missing": "outcome known",

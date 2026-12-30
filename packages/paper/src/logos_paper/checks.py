@@ -58,6 +58,8 @@ _WOULD = re.compile(
 _STATED = re.compile(
     r"(\bH\d+), (?:that|which|the hypothesis that)\b.+?,(?= (?:is|was|remain\w*)\b)"
 )
+#: "the interval reached beyond the range of practical equivalence": that is no equivalence
+_PAST = re.compile(r"\b(?:beyond|outside|past)\b[^,;.]*?\bequivalen\w*", re.IGNORECASE)
 #: the same, said of a result without its id
 _TAKEN_BACK = re.compile(
     r"\b(?:estimate|result|finding|comparison)\b.{0,160}?\b(?:is|are|was|were)\W+"
@@ -173,6 +175,9 @@ _FIRST = re.compile(r"\s*(?:[-–]|to\b|and\b|or\b)\s*[-−+]?\d[\d.,]*\s*"
 _POINTS = re.compile(r"\s*(?:%|percentage)[\s-]points?\b", re.IGNORECASE)
 #: points of a scale, or percentage points said short: either
 _EITHER = re.compile(r"\s*points?\b", re.IGNORECASE)
+#: "+3.3 percentage points (95% interval, +0.5 to +6.1)": the interval is in the unit before it
+_IN_POINTS = re.compile(r"(?:%|percentage)[\s-]points?\s*\([^()]*\binterval\b[^()]*$",
+                        re.IGNORECASE)  # fmt: skip
 _SUM = re.compile(
     r"\b(?:sums?|summed|totals?|totall?ing|together|combined|altogether|in all|plus|"
     r"add(?:s|ed|ing)?|both)\b|\+", re.IGNORECASE)  # fmt: skip
@@ -200,6 +205,7 @@ def _holds(sentence: str, start: int, token: str, values: list[float]) -> bool:
     counted = (
         (100,) if _shared(sentence, start, token)
         else (1, 100) if _EITHER.match(sentence, after) or _FIRST.match(sentence, after)
+        or _IN_POINTS.search(sentence[:start])
         else (1,)
     )  # fmt: skip
     signs = (
@@ -599,7 +605,7 @@ def _turned(part: str, c: Json) -> bool:
 def _against(part: str, c: Json) -> bool:
     """Whether a text states of a result another conclusion than the one its rule reached."""
     kinds = _AGAINST.get(c["conclusion"], ())
-    part = _STATED.sub(r"\1", part)
+    part = _PAST.sub("", _STATED.sub(r"\1", part))
     if _WOULD.search(part):
         part = "; ".join(x for x in _CLAUSE.split(part) if not _WOULD.search(x))
     if "side" in kinds and _turned(part, c):

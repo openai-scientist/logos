@@ -340,6 +340,11 @@ def test_a_denial_and_a_lead_in_are_read_as_they_stand(sentence, r1, r2, wrong):
     ("The change was 5 points.", [0.42], True),
     ("The gain was 8.6751e-1.", [0.3], True),
     ("The p-value was 6.6e-3 (p < 0.01).", [0.006644], False),
+    ("The gap was +3.3 percentage points (95% interval, −4.2 to +6.1).",
+     [0.0331, -0.0417, 0.0613, 0.95], False),
+    ("The gap was +3.3 percentage points (95% interval, −4.2 to +7.1).",
+     [0.0331, -0.0417, 0.0613, 0.95], True),
+    ("The gap was 3.3 (95% interval, −4.2 to +6.1).", [3.3, -0.0417, 0.0613, 0.95], True),
 ])  # fmt: skip
 def test_ordinary_ways_to_give_a_number(sentence, values, wrong):
     assert bool(checks.numbers({"Results": sentence}, values)) is wrong
@@ -406,6 +411,9 @@ def test_a_p_value_is_that_of_the_result_it_is_said_of(sentence, wrong):
     ("For R1, the test of superiority gave no answer.", False),
     ("R1 showed a meaningful gain, and its interval includes zero.", True),
     ("R1 was superior.", True),
+    ("R1 was inconclusive: its interval extended beyond the range for practical equivalence.",
+     False),
+    ("The interval of R1 passed zero, and R1 showed practical equivalence.", True),
 ])  # fmt: skip
 def test_what_an_interval_leaves_open_is_no_conclusion(sentence, wrong):
     assert bool([w for w in _why(sentence, OPEN) if w.startswith("conclusion: R1")]) is wrong

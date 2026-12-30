@@ -190,6 +190,11 @@ def test_the_sheet_holds_the_sealed_rows_of_a_long_table():
     assert sum(r["part"] == "sealed" for r in t["rows"]) == 70
     assert len(t["rows"]) == 140  # and no other: the paper prints them all
     assert json.loads(facts.text(found))["tables"][0]["rows"] == t["rows"]
+    # a live run captioned a figure of both samples with the held-out one alone
+    drawn = {"state": "delivered", "key": "effect",
+             "rows": [{"part": "development"}, {"part": "sealed"}]}  # fmt: skip
+    (effect,) = facts.sheet({"figures": [drawn]})["figures"]
+    assert effect["draws"] == ["development sample", "held-out sample"]
     # a figure's bars are one row a group, with how far its values reach
     assert f["rows"] == [{"part": "sealed", "group": g, "n": 80, "nearly_all_values_up_to": 2,
                           "last_range_holds_all_values_from": 19,
