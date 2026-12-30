@@ -1,3 +1,4 @@
+import asyncio
 import atexit
 import copy
 import shutil
@@ -31,6 +32,7 @@ from tests.fakes import (
     FakeGoogleDriveOAuth,
     FakeGoogleOAuth,
 )
+from tests.helpers.one_connection import take_turns
 
 ORIGIN = "http://localhost:3000"
 APP_URL = "http://localhost:3000"
@@ -151,6 +153,20 @@ class Harness:
         return AsyncClient(transport=self.transport, base_url=ORIGIN)
 
 
+async def _nothing_beside(seconds: float) -> None:
+    """Until what the platform, or a double of it in the tests, runs beside the test has ended,
+    and what that began; what a test still holds back is left where it stands."""
+    code = tuple(str(Path(f).resolve().parent) for f in (create_app.__code__.co_filename,
+                                                         Path(__file__).parent))  # fmt: skip
+    until = asyncio.get_running_loop().time() + seconds
+    while (left := until - asyncio.get_running_loop().time()) > 0 and (going := [
+        t for t in asyncio.all_tasks() - {asyncio.current_task()}
+        if getattr(t.get_coro(), "cr_code", None)
+        and t.get_coro().cr_code.co_filename.startswith(code)
+    ]):  # fmt: skip
+        await asyncio.wait(going, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+
+
 @asynccontextmanager
 async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
     # Behaviour settings live in the database; the rest are environment settings.
@@ -193,6 +209,7 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         # Run events wake their streams with Postgres NOTIFY; SQLite has nothing to wake.
         connection.create_function("pg_notify", 2, lambda _channel, _payload: None)
 
+    take_turns(engine)
     async with engine.connect() as connection:
         database = (await connection.get_raw_connection()).driver_connection._conn
     if _SCHEMA:
@@ -223,6 +240,7 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         await workspace_results.drain()
         await app.state.notification_hub.close()
         await app.state.invite_candidates_hub.close()
+        await _nothing_beside(1.5)  # it would write to a database that is closed
         await engine.dispose()
     # Tests share route handlers across apps (tests/conftest.py), and those see no overrides.
     assert not app.dependency_overrides, "set fakes on app.state; dependency_overrides is ignored"

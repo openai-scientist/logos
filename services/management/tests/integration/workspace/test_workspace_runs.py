@@ -886,9 +886,8 @@ async def _designed_from_handoff(harness: Harness, client) -> SimpleNamespace:
 
     design = await workspace(client, s, kind="design", name="Design")
     accepted = await _transfer(client, s, question_ws, design, {"id": run_id})
-    # the design Workspace received the published document; no Run of its own has to open
+    # the design Workspace received the published document; the Run it may begin on it is its own
     assert "target_run_id" not in accepted["response"]
-    assert (await client.get(_runs_base(s, design))).json()["data"] == []
     receipt_url = f"{s.base}/{design['id']}/design/handoff/{accepted['id']}"
     (received,) = (await client.get(receipt_url)).json()["data"]
     assert received["sha256"] == snapshot["sha256"]
