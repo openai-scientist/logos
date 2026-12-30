@@ -155,16 +155,22 @@ class Harness:
 
 async def _nothing_beside(seconds: float) -> None:
     """Until what the platform, or a double of it in the tests, runs beside the test has ended,
-    and what that began; what a test still holds back is left where it stands."""
+    and what that began. What still goes on then (a turn that is tried again, one a test holds
+    back) is stopped, and has ended too when this returns."""
     code = tuple(str(Path(f).resolve().parent) for f in (create_app.__code__.co_filename,
                                                          Path(__file__).parent))  # fmt: skip
-    until = asyncio.get_running_loop().time() + seconds
-    while (left := until - asyncio.get_running_loop().time()) > 0 and (going := [
+    now = asyncio.get_running_loop().time
+    until = now() + seconds
+    while (left := until + seconds - now()) > 0 and (going := [
         t for t in asyncio.all_tasks() - {asyncio.current_task()}
         if getattr(t.get_coro(), "cr_code", None)
         and t.get_coro().cr_code.co_filename.startswith(code)
     ]):  # fmt: skip
-        await asyncio.wait(going, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+        if now() >= until:
+            for task in going:
+                task.cancel()
+        await asyncio.wait(going, timeout=min(left, max(until - now(), 0.1)),
+                           return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
 
 
 @asynccontextmanager
