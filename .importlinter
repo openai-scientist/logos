@@ -9,6 +9,7 @@ root_packages =
     logos_data
     logos_question
     logos_design
+    logos_paper
     logos_execution
 
 ; The shared data core is a leaf of the Dataset Workspace's core: it never reaches back.
@@ -97,3 +98,20 @@ forbidden_modules =
     logos_dataset
     logos_contract
     logos_question
+
+; The Writing Workspace's core is pure: it reads a research package as data and imports no
+; service, stage or other package.
+[importlinter:contract:paper-is-a-leaf]
+name = The Writing Workspace's core imports no service, stage or other package
+type = forbidden
+source_modules =
+    logos_paper
+forbidden_modules =
+    management
+    logos_dataset
+    logos_contract
+    logos_agent
+    logos_data
+    logos_question
+    logos_design
+    logos_execution

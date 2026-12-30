@@ -24,6 +24,8 @@ dependencies = [
     "logos-design",
     # The Execution core: runs a locked family as planned, reads it by its rules, packs it.
     "logos-execution",
+    # The Writing core: a research package read as facts, the argument, the checks and the paper.
+    "logos-paper",
     # The data agent's sandbox: SandboxAgent on Docker (the SDK's docker extra).
     "openai-agents[docker]==0.27.0",
     # Search and metadata of public datasets for the data agent (OpenML, UCI).
@@ -51,6 +53,7 @@ logos-dataset = { workspace = true }
 logos-question = { workspace = true }
 logos-design = { workspace = true }
 logos-execution = { workspace = true }
+logos-paper = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12.0"]
@@ -216,6 +219,7 @@ forbidden_modules = [
     "management.workspace.design",
     "management.workspace.execution",
     "management.workspace.explore",
+    "management.workspace.writing",
 ]
 ignore_imports = [
     "management.workspace.every_kind -> management.workspace.*.kind",

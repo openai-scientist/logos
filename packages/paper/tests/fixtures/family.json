@@ -1,0 +1,2394 @@
+{
+ "schema": "logos.research-package.contents/1",
+ "title": "Can x predict y?",
+ "person": [],
+ "question": {
+  "state": "delivered",
+  "outcome": null,
+  "question": {
+   "text": "Can x1 and x2 predict y?",
+   "why_it_matters": "",
+   "population": "",
+   "unit": "",
+   "done_when": "",
+   "family": null,
+   "ceiling": null,
+   "ceiling_reasons": [],
+   "threats": [],
+   "rivals": []
+  },
+  "purpose": null,
+  "hypotheses": [
+   {
+    "label": "hypothesis 1",
+    "statement": "H1: a model beats the baseline",
+    "form": null,
+    "refuted_if": "",
+    "smallest_difference": null,
+    "reasoning": [],
+    "mechanism": "",
+    "theory": "",
+    "grounds": [],
+    "confirm_on": null,
+    "stated": null,
+    "rival": null,
+    "test": {},
+    "uncertainty": [],
+    "limits": [],
+    "score": null
+   },
+   {
+    "label": "hypothesis 2",
+    "statement": "H2: a model beats the baseline",
+    "form": null,
+    "refuted_if": "",
+    "smallest_difference": null,
+    "reasoning": [],
+    "mechanism": "",
+    "theory": "",
+    "grounds": [],
+    "confirm_on": null,
+    "stated": null,
+    "rival": null,
+    "test": {},
+    "uncertainty": [],
+    "limits": [],
+    "score": null
+   }
+  ],
+  "papers": [],
+  "gaps": [],
+  "search": {
+   "review": null,
+   "include": [],
+   "exclude": [],
+   "queries": [],
+   "counts": {},
+   "sources": [],
+   "sources_failed": 0
+  },
+  "considered": [],
+  "review": {
+   "state": null,
+   "objections": []
+  },
+  "ethics": [],
+  "limitations": [],
+  "ready_for_design": null
+ },
+ "data": {
+  "rows": 600,
+  "outcome": "y",
+  "outcome_kind": "binary",
+  "positive_class": "yes",
+  "readiness": "confirmation",
+  "sealed": {
+   "method": "random",
+   "rows": 240,
+   "spent": false
+  },
+  "columns": [
+   {
+    "name": "y",
+    "role": "outcome",
+    "forbidden": false,
+    "measured_after_outcome": false,
+    "timing_open": false,
+    "level": "confirmation"
+   },
+   {
+    "name": "x1",
+    "role": null,
+    "forbidden": false,
+    "measured_after_outcome": false,
+    "timing_open": false,
+    "level": "confirmation"
+   },
+   {
+    "name": "x2",
+    "role": null,
+    "forbidden": false,
+    "measured_after_outcome": false,
+    "timing_open": false,
+    "level": "confirmation"
+   }
+  ],
+  "limitations": [],
+  "state": "not_delivered",
+  "why": "not_published"
+ },
+ "designs": [
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "question": "Can x1 and x2 predict y better than the baseline?",
+   "question_type": "predict",
+   "standard": "ed-1.2",
+   "level": "confirmation",
+   "ceiling": {
+    "level": "confirmation",
+    "basis": "sealed_part",
+    "reasons": [
+     "The sealed rows are whole: the confirmation runs once on them."
+    ]
+   },
+   "estimand": {
+    "claim": "predictive",
+    "population": "The 240 rows kept sealed of the clean data version (600 rows).",
+    "unit": "one row",
+    "exposure": "The models: random_forest, gradient_boosting",
+    "contrast": "Each model minus the baseline (logistic_regression)",
+    "outcome": "y",
+    "measure": "average_precision",
+    "summary": "The difference in average_precision on the sealed rows, scored once by the models fitted on every development row, with a paired bootstrap interval. The differences over the 10 development folds are a lead read before it; the two are never combined",
+    "intercurrent": [],
+    "level": "confirmation"
+   },
+   "estimator": {
+    "name": "One comparison on the sealed rows",
+    "model": "Each configuration fitted once on every development row, every step that learns fitted there",
+    "contrast": "The primary metric of each configuration on the sealed rows, and its difference to the one it is compared with: one number, not a mean over folds",
+    "interval": "95% percentile interval of the paired difference over bootstrap draws of the sealed rows (whole units when rows repeat them); in average precision each side is at least as wide as the spread of a random ranking's score on the same outcomes, since a draw of the rows never puts a positive at the top when none was there; it does not cover the variation of fitting again on other rows",
+    "source": "Efron & Tibshirani 1993",
+    "executed_as": "The run function in the sandbox and the platform's scorer, checked in the dry run"
+   },
+   "outcome": "y",
+   "metric": "average_precision",
+   "secondary_metrics": [
+    "roc_auc",
+    "calibration_slope",
+    "calibration_intercept",
+    "brier"
+   ],
+   "rule": {
+    "template": "comparison_min_effect_equivalence",
+    "smallest_difference": 0.01,
+    "higher_is_better": true,
+    "text": "the model is better by a meaningful amount if the 95% interval of the difference lies wholly beyond 0.01 on the better side; practically equivalent if it lies wholly within ±0.01; better with unclear size if it excludes zero but not 0.01; worse if it lies wholly on the other side of zero and not wholly within ±0.01; otherwise inconclusive. The conditions are read in this order and the first that holds is the conclusion. The same interval answers a hypothesis about one side of this amount ('better by less than 0.01') whatever that conclusion is: it holds if the whole interval lies short of 0.01 on the better side, fails if it lies wholly beyond, and is open otherwise.",
+    "smallest_difference_basis": "practical",
+    "smallest_difference_source": "The team acts on a gain of one point."
+   },
+   "known_before": "Only the column list.",
+   "assignment": "",
+   "validation": {
+    "scheme": "repeated_kfold",
+    "folds": 5,
+    "repeats": 2,
+    "origins": null,
+    "unit": [],
+    "time": [],
+    "sealed": true,
+    "tuning": "none",
+    "learned_in_fold": [
+     "impute_missing",
+     "encode_categories",
+     "scale_numeric"
+    ],
+    "ruled_out": []
+   },
+   "test": "paired_bootstrap_on_sealed",
+   "multiplicity": "holm",
+   "configs": [
+    {
+     "id": "C1",
+     "model": "logistic_regression",
+     "role": "baseline",
+     "steps": [
+      "impute_missing",
+      "encode_categories",
+      "scale_numeric"
+     ],
+     "arm": null,
+     "arm_label": null
+    },
+    {
+     "id": "C2",
+     "model": "random_forest",
+     "role": "compared",
+     "steps": [
+      "impute_missing",
+      "encode_categories"
+     ],
+     "arm": null,
+     "arm_label": null
+    },
+    {
+     "id": "C3",
+     "model": "gradient_boosting",
+     "role": "compared",
+     "steps": [
+      "impute_missing",
+      "encode_categories"
+     ],
+     "arm": null,
+     "arm_label": null
+    }
+   ],
+   "features": [
+    "x1",
+    "x2"
+   ],
+   "adjust_for": [],
+   "groups": null,
+   "rivals": [],
+   "diagnosis": {
+    "method": "pending",
+    "se": null,
+    "detectable": null,
+    "power_at_sesoi": null,
+    "power_at_sesoi_low": null,
+    "equivalence_at_zero": null
+   },
+   "rehearsed": null,
+   "deviations_locked": [
+    {
+     "field": "validation.tuning",
+     "standard_value": "small_random_search",
+     "value": "none",
+     "reason": "A test of Execution, not of the tuning: no search."
+    },
+    {
+     "field": "validation.repeats",
+     "standard_value": 5,
+     "value": 2,
+     "reason": "A test of Execution: two repeats keep it within a minute."
+    }
+   ],
+   "limits": [
+    "The plan was not read against the question: its input holds no copy of what was asked."
+   ],
+   "statement": null,
+   "guidelines": [
+    "TRIPOD+AI",
+    "REFORMS"
+   ]
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "question": "Can x1 and x2 predict y better than the baseline?",
+   "question_type": "predict",
+   "standard": "ed-1.2",
+   "level": "confirmation",
+   "ceiling": {
+    "level": "confirmation",
+    "basis": "sealed_part",
+    "reasons": [
+     "The sealed rows are whole: the confirmation runs once on them."
+    ]
+   },
+   "estimand": {
+    "claim": "predictive",
+    "population": "The 240 rows kept sealed of the clean data version (600 rows).",
+    "unit": "one row",
+    "exposure": "The models: random_forest, gradient_boosting",
+    "contrast": "Each model minus the baseline (logistic_regression)",
+    "outcome": "y",
+    "measure": "average_precision",
+    "summary": "The difference in average_precision on the sealed rows, scored once by the models fitted on every development row, with a paired bootstrap interval. The differences over the 10 development folds are a lead read before it; the two are never combined",
+    "intercurrent": [],
+    "level": "confirmation"
+   },
+   "estimator": {
+    "name": "One comparison on the sealed rows",
+    "model": "Each configuration fitted once on every development row, every step that learns fitted there",
+    "contrast": "The primary metric of each configuration on the sealed rows, and its difference to the one it is compared with: one number, not a mean over folds",
+    "interval": "95% percentile interval of the paired difference over bootstrap draws of the sealed rows (whole units when rows repeat them); in average precision each side is at least as wide as the spread of a random ranking's score on the same outcomes, since a draw of the rows never puts a positive at the top when none was there; it does not cover the variation of fitting again on other rows",
+    "source": "Efron & Tibshirani 1993",
+    "executed_as": "The run function in the sandbox and the platform's scorer, checked in the dry run"
+   },
+   "outcome": "y",
+   "metric": "average_precision",
+   "secondary_metrics": [
+    "roc_auc",
+    "calibration_slope",
+    "calibration_intercept",
+    "brier"
+   ],
+   "rule": {
+    "template": "comparison_min_effect_equivalence",
+    "smallest_difference": 0.01,
+    "higher_is_better": true,
+    "text": "the model is better by a meaningful amount if the 95% interval of the difference lies wholly beyond 0.01 on the better side; practically equivalent if it lies wholly within ±0.01; better with unclear size if it excludes zero but not 0.01; worse if it lies wholly on the other side of zero and not wholly within ±0.01; otherwise inconclusive. The conditions are read in this order and the first that holds is the conclusion. The same interval answers a hypothesis about one side of this amount ('better by less than 0.01') whatever that conclusion is: it holds if the whole interval lies short of 0.01 on the better side, fails if it lies wholly beyond, and is open otherwise.",
+    "smallest_difference_basis": "practical",
+    "smallest_difference_source": "The team acts on a gain of one point."
+   },
+   "known_before": "Only the column list.",
+   "assignment": "",
+   "validation": {
+    "scheme": "repeated_kfold",
+    "folds": 5,
+    "repeats": 2,
+    "origins": null,
+    "unit": [],
+    "time": [],
+    "sealed": true,
+    "tuning": "none",
+    "learned_in_fold": [
+     "impute_missing",
+     "encode_categories",
+     "scale_numeric"
+    ],
+    "ruled_out": []
+   },
+   "test": "paired_bootstrap_on_sealed",
+   "multiplicity": "holm",
+   "configs": [
+    {
+     "id": "C1",
+     "model": "logistic_regression",
+     "role": "baseline",
+     "steps": [
+      "impute_missing",
+      "encode_categories",
+      "scale_numeric"
+     ],
+     "arm": null,
+     "arm_label": null
+    },
+    {
+     "id": "C2",
+     "model": "random_forest",
+     "role": "compared",
+     "steps": [
+      "impute_missing",
+      "encode_categories"
+     ],
+     "arm": null,
+     "arm_label": null
+    },
+    {
+     "id": "C3",
+     "model": "gradient_boosting",
+     "role": "compared",
+     "steps": [
+      "impute_missing",
+      "encode_categories"
+     ],
+     "arm": null,
+     "arm_label": null
+    }
+   ],
+   "features": [
+    "x1",
+    "x2"
+   ],
+   "adjust_for": [],
+   "groups": null,
+   "rivals": [],
+   "diagnosis": {
+    "method": "pending",
+    "se": null,
+    "detectable": null,
+    "power_at_sesoi": null,
+    "power_at_sesoi_low": null,
+    "equivalence_at_zero": null
+   },
+   "rehearsed": null,
+   "deviations_locked": [
+    {
+     "field": "validation.tuning",
+     "standard_value": "small_random_search",
+     "value": "none",
+     "reason": "A test of Execution, not of the tuning: no search."
+    },
+    {
+     "field": "validation.repeats",
+     "standard_value": 5,
+     "value": 2,
+     "reason": "A test of Execution: two repeats keep it within a minute."
+    }
+   ],
+   "limits": [
+    "The plan was not read against the question: its input holds no copy of what was asked."
+   ],
+   "statement": null,
+   "guidelines": [
+    "TRIPOD+AI",
+    "REFORMS"
+   ]
+  }
+ ],
+ "answers": [
+  {
+   "member": "H1",
+   "design": "D-H1",
+   "answer": "yes",
+   "level": "confirmation",
+   "part": "sealed",
+   "results": [
+    {
+     "key": "D-H1/sealed/C2-C1",
+     "answer": "yes",
+     "estimate": 0.14917829104105096,
+     "low": 0.0589083534636744,
+     "high": 0.24354902199420841,
+     "together": {
+      "low": 0.03614403341442807,
+      "high": 0.2695246953551297,
+      "alpha": 0.0125
+     }
+    },
+    {
+     "key": "D-H1/sealed/C3-C1",
+     "answer": "yes",
+     "estimate": 0.1726973177966563,
+     "low": 0.07955178150603937,
+     "high": 0.26941744493802955,
+     "together": {
+      "low": 0.06116428137924701,
+      "high": 0.2853431270072195,
+      "alpha": 0.0125
+     }
+    }
+   ],
+   "otherwise": [],
+   "size_that_matters": 0.01,
+   "size_unconfirmed": null,
+   "conditions": [],
+   "reasons": [
+    "Confirmed once on the sealed rows."
+   ],
+   "causes": [],
+   "why_no_result": null,
+   "round_two": null,
+   "no_final_check": null,
+   "round_two_approved": false
+  },
+  {
+   "member": "H2",
+   "design": "D-H2",
+   "answer": "yes",
+   "level": "confirmation",
+   "part": "sealed",
+   "results": [
+    {
+     "key": "D-H2/sealed/C2-C1",
+     "answer": "yes",
+     "estimate": 0.14917829104105096,
+     "low": 0.0589083534636744,
+     "high": 0.24354902199420841,
+     "together": {
+      "low": 0.03614403341442807,
+      "high": 0.2695246953551297,
+      "alpha": 0.0125
+     }
+    },
+    {
+     "key": "D-H2/sealed/C3-C1",
+     "answer": "yes",
+     "estimate": 0.1726973177966563,
+     "low": 0.07955178150603937,
+     "high": 0.26941744493802955,
+     "together": {
+      "low": 0.06116428137924701,
+      "high": 0.2853431270072195,
+      "alpha": 0.0125
+     }
+    }
+   ],
+   "otherwise": [],
+   "size_that_matters": 0.01,
+   "size_unconfirmed": null,
+   "conditions": [],
+   "reasons": [
+    "Confirmed once on the sealed rows."
+   ],
+   "causes": [],
+   "why_no_result": null,
+   "round_two": null,
+   "no_final_check": null,
+   "round_two_approved": false
+  }
+ ],
+ "results": [
+  {
+   "key": "D-H1/development/C2-C1",
+   "member": "H1",
+   "design": "D-H1",
+   "part": "development",
+   "result": "C2-C1",
+   "kind": "comparison",
+   "compared": "C2",
+   "reference": "C1",
+   "metric": "average_precision",
+   "method": null,
+   "estimate": 0.0988416602751759,
+   "low": -0.0408908577042713,
+   "high": 0.23857417825462307,
+   "together": {
+    "low": -0.07707461172186218,
+    "high": 0.27475793227221396,
+    "alpha": 0.025
+   },
+   "conclusion": "inconclusive",
+   "answer": "inconclusive",
+   "rule_says": "Inconclusive: a valid result, reported as such",
+   "plan_says": "The data cannot tell the model from the baseline: a valid result, reported as such.",
+   "for_the_hypothesis": "not_settled",
+   "level": "exploration",
+   "level_reasons": [
+    "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+   ],
+   "conditions": [],
+   "p": {
+    "better": 0.12100468722630563,
+    "worse": 1.0,
+    "beyond_margin": 0.15227954177846387,
+    "beyond_margin_worse": 1.0,
+    "within_margin": 1.0
+   },
+   "p_adjusted": {
+    "beyond_margin_worse": 1.0,
+    "beyond_margin": 0.30455908355692773,
+    "better": 0.24200937445261125,
+    "within_margin": 1.0,
+    "worse": 1.0
+   },
+   "adjusted_by": "holm",
+   "read_with": [
+    "D-H1/development/C3-C1"
+   ],
+   "units": null,
+   "notes": [],
+   "sensitivity": {
+    "true_difference": 0.01,
+    "se": 0.05032785186995176,
+    "alpha": 0.05,
+    "power": 0.052806325942708565,
+    "type_s": 0.3229272344455811,
+    "exaggeration": 9.513953863469466,
+    "df": 4.0
+   },
+   "why_no_conclusion": null
+  },
+  {
+   "key": "D-H1/development/C3-C1",
+   "member": "H1",
+   "design": "D-H1",
+   "part": "development",
+   "result": "C3-C1",
+   "kind": "comparison",
+   "compared": "C3",
+   "reference": "C1",
+   "metric": "average_precision",
+   "method": null,
+   "estimate": 0.09829197805623462,
+   "low": -0.04772779262071021,
+   "high": 0.24431174873317946,
+   "together": {
+    "low": -0.08553963155613069,
+    "high": 0.2821235876685999,
+    "alpha": 0.025
+   },
+   "conclusion": "inconclusive",
+   "answer": "inconclusive",
+   "rule_says": "Inconclusive: a valid result, reported as such",
+   "plan_says": "The data cannot tell the model from the baseline: a valid result, reported as such.",
+   "for_the_hypothesis": "not_settled",
+   "level": "exploration",
+   "level_reasons": [
+    "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+   ],
+   "conditions": [],
+   "p": {
+    "better": 0.13499643675917977,
+    "worse": 1.0,
+    "beyond_margin": 0.1684921705720732,
+    "beyond_margin_worse": 1.0,
+    "within_margin": 1.0
+   },
+   "p_adjusted": {
+    "beyond_margin_worse": 1.0,
+    "beyond_margin": 0.30455908355692773,
+    "better": 0.24200937445261125,
+    "within_margin": 1.0,
+    "worse": 1.0
+   },
+   "adjusted_by": "holm",
+   "read_with": [
+    "D-H1/development/C2-C1"
+   ],
+   "units": null,
+   "notes": [],
+   "sensitivity": {
+    "true_difference": 0.01,
+    "se": 0.05259234926113996,
+    "alpha": 0.05,
+    "power": 0.052569625408149696,
+    "type_s": 0.3299402696817538,
+    "exaggeration": 9.930092871605419,
+    "df": 4.0
+   },
+   "why_no_conclusion": null
+  },
+  {
+   "key": "D-H2/development/C2-C1",
+   "member": "H2",
+   "design": "D-H2",
+   "part": "development",
+   "result": "C2-C1",
+   "kind": "comparison",
+   "compared": "C2",
+   "reference": "C1",
+   "metric": "average_precision",
+   "method": null,
+   "estimate": 0.0988416602751759,
+   "low": -0.0408908577042713,
+   "high": 0.23857417825462307,
+   "together": {
+    "low": -0.07707461172186218,
+    "high": 0.27475793227221396,
+    "alpha": 0.025
+   },
+   "conclusion": "inconclusive",
+   "answer": "inconclusive",
+   "rule_says": "Inconclusive: a valid result, reported as such",
+   "plan_says": "The data cannot tell the model from the baseline: a valid result, reported as such.",
+   "for_the_hypothesis": "not_settled",
+   "level": "exploration",
+   "level_reasons": [
+    "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+   ],
+   "conditions": [],
+   "p": {
+    "better": 0.12100468722630563,
+    "worse": 1.0,
+    "beyond_margin": 0.15227954177846387,
+    "beyond_margin_worse": 1.0,
+    "within_margin": 1.0
+   },
+   "p_adjusted": {
+    "beyond_margin_worse": 1.0,
+    "beyond_margin": 0.30455908355692773,
+    "better": 0.24200937445261125,
+    "within_margin": 1.0,
+    "worse": 1.0
+   },
+   "adjusted_by": "holm",
+   "read_with": [
+    "D-H2/development/C3-C1"
+   ],
+   "units": null,
+   "notes": [],
+   "sensitivity": {
+    "true_difference": 0.01,
+    "se": 0.05032785186995176,
+    "alpha": 0.05,
+    "power": 0.052806325942708565,
+    "type_s": 0.3229272344455811,
+    "exaggeration": 9.513953863469466,
+    "df": 4.0
+   },
+   "why_no_conclusion": null
+  },
+  {
+   "key": "D-H2/development/C3-C1",
+   "member": "H2",
+   "design": "D-H2",
+   "part": "development",
+   "result": "C3-C1",
+   "kind": "comparison",
+   "compared": "C3",
+   "reference": "C1",
+   "metric": "average_precision",
+   "method": null,
+   "estimate": 0.09829197805623462,
+   "low": -0.04772779262071021,
+   "high": 0.24431174873317946,
+   "together": {
+    "low": -0.08553963155613069,
+    "high": 0.2821235876685999,
+    "alpha": 0.025
+   },
+   "conclusion": "inconclusive",
+   "answer": "inconclusive",
+   "rule_says": "Inconclusive: a valid result, reported as such",
+   "plan_says": "The data cannot tell the model from the baseline: a valid result, reported as such.",
+   "for_the_hypothesis": "not_settled",
+   "level": "exploration",
+   "level_reasons": [
+    "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+   ],
+   "conditions": [],
+   "p": {
+    "better": 0.13499643675917977,
+    "worse": 1.0,
+    "beyond_margin": 0.1684921705720732,
+    "beyond_margin_worse": 1.0,
+    "within_margin": 1.0
+   },
+   "p_adjusted": {
+    "beyond_margin_worse": 1.0,
+    "beyond_margin": 0.30455908355692773,
+    "better": 0.24200937445261125,
+    "within_margin": 1.0,
+    "worse": 1.0
+   },
+   "adjusted_by": "holm",
+   "read_with": [
+    "D-H2/development/C2-C1"
+   ],
+   "units": null,
+   "notes": [],
+   "sensitivity": {
+    "true_difference": 0.01,
+    "se": 0.05259234926113996,
+    "alpha": 0.05,
+    "power": 0.052569625408149696,
+    "type_s": 0.3299402696817538,
+    "exaggeration": 9.930092871605419,
+    "df": 4.0
+   },
+   "why_no_conclusion": null
+  },
+  {
+   "key": "D-H1/sealed/C2-C1",
+   "member": "H1",
+   "design": "D-H1",
+   "part": "sealed",
+   "result": "C2-C1",
+   "kind": "comparison",
+   "compared": "C2",
+   "reference": "C1",
+   "metric": "average_precision",
+   "method": null,
+   "estimate": 0.14917829104105096,
+   "low": 0.0589083534636744,
+   "high": 0.24354902199420841,
+   "together": {
+    "low": 0.03614403341442807,
+    "high": 0.2695246953551297,
+    "alpha": 0.0125
+   },
+   "conclusion": "better_meaningful",
+   "answer": "yes",
+   "rule_says": "Better by a meaningful amount",
+   "plan_says": "the model is better than the baseline by more than the smallest difference that matters.",
+   "for_the_hypothesis": "fits",
+   "level": "confirmation",
+   "level_reasons": [
+    "Confirmed once on the sealed rows."
+   ],
+   "conditions": [],
+   "p": {
+    "better": 0.003992015968063872,
+    "worse": 1.0,
+    "beyond_margin": 0.003992015968063872,
+    "beyond_margin_worse": 1.0,
+    "within_margin": 1.0
+   },
+   "p_adjusted": {
+    "beyond_margin_worse": 1.0,
+    "beyond_margin": 0.015968063872255488,
+    "better": 0.015968063872255488,
+    "within_margin": 1.0,
+    "worse": 1.0
+   },
+   "adjusted_by": "holm",
+   "read_with": [
+    "D-H1/sealed/C3-C1",
+    "D-H2/sealed/C2-C1",
+    "D-H2/sealed/C3-C1"
+   ],
+   "units": 240,
+   "notes": [],
+   "sensitivity": {
+    "true_difference": 0.01,
+    "se": 0.04785978768442269,
+    "alpha": 0.05,
+    "power": 0.05501605348802263,
+    "type_s": 0.2734628630274294,
+    "exaggeration": 11.248056329887147
+   },
+   "why_no_conclusion": null
+  },
+  {
+   "key": "D-H1/sealed/C3-C1",
+   "member": "H1",
+   "design": "D-H1",
+   "part": "sealed",
+   "result": "C3-C1",
+   "kind": "comparison",
+   "compared": "C3",
+   "reference": "C1",
+   "metric": "average_precision",
+   "method": null,
+   "estimate": 0.1726973177966563,
+   "low": 0.07955178150603937,
+   "high": 0.26941744493802955,
+   "together": {
+    "low": 0.06116428137924701,
+    "high": 0.2853431270072195,
+    "alpha": 0.0125
+   },
+   "conclusion": "better_meaningful",
+   "answer": "yes",
+   "rule_says": "Better by a meaningful amount",
+   "plan_says": "the model is better than the baseline by more than the smallest difference that matters.",
+   "for_the_hypothesis": "fits",
+   "level": "confirmation",
+   "level_reasons": [
+    "Confirmed once on the sealed rows."
+   ],
+   "conditions": [],
+   "p": {
+    "better": 0.003992015968063872,
+    "worse": 1.0,
+    "beyond_margin": 0.003992015968063872,
+    "beyond_margin_worse": 1.0,
+    "within_margin": 1.0
+   },
+   "p_adjusted": {
+    "beyond_margin_worse": 1.0,
+    "beyond_margin": 0.015968063872255488,
+    "better": 0.015968063872255488,
+    "within_margin": 1.0,
+    "worse": 1.0
+   },
+   "adjusted_by": "holm",
+   "read_with": [
+    "D-H1/sealed/C2-C1",
+    "D-H2/sealed/C2-C1",
+    "D-H2/sealed/C3-C1"
+   ],
+   "units": 240,
+   "notes": [],
+   "sensitivity": {
+    "true_difference": 0.01,
+    "se": 0.04752874385514763,
+    "alpha": 0.05,
+    "power": 0.05508638224820034,
+    "type_s": 0.2721122506250371,
+    "exaggeration": 11.171027291416388
+   },
+   "why_no_conclusion": null
+  },
+  {
+   "key": "D-H2/sealed/C2-C1",
+   "member": "H2",
+   "design": "D-H2",
+   "part": "sealed",
+   "result": "C2-C1",
+   "kind": "comparison",
+   "compared": "C2",
+   "reference": "C1",
+   "metric": "average_precision",
+   "method": null,
+   "estimate": 0.14917829104105096,
+   "low": 0.0589083534636744,
+   "high": 0.24354902199420841,
+   "together": {
+    "low": 0.03614403341442807,
+    "high": 0.2695246953551297,
+    "alpha": 0.0125
+   },
+   "conclusion": "better_meaningful",
+   "answer": "yes",
+   "rule_says": "Better by a meaningful amount",
+   "plan_says": "the model is better than the baseline by more than the smallest difference that matters.",
+   "for_the_hypothesis": "fits",
+   "level": "confirmation",
+   "level_reasons": [
+    "Confirmed once on the sealed rows."
+   ],
+   "conditions": [],
+   "p": {
+    "better": 0.003992015968063872,
+    "worse": 1.0,
+    "beyond_margin": 0.003992015968063872,
+    "beyond_margin_worse": 1.0,
+    "within_margin": 1.0
+   },
+   "p_adjusted": {
+    "beyond_margin_worse": 1.0,
+    "beyond_margin": 0.015968063872255488,
+    "better": 0.015968063872255488,
+    "within_margin": 1.0,
+    "worse": 1.0
+   },
+   "adjusted_by": "holm",
+   "read_with": [
+    "D-H1/sealed/C2-C1",
+    "D-H1/sealed/C3-C1",
+    "D-H2/sealed/C3-C1"
+   ],
+   "units": 240,
+   "notes": [],
+   "sensitivity": {
+    "true_difference": 0.01,
+    "se": 0.04785978768442269,
+    "alpha": 0.05,
+    "power": 0.05501605348802263,
+    "type_s": 0.2734628630274294,
+    "exaggeration": 11.248056329887147
+   },
+   "why_no_conclusion": null
+  },
+  {
+   "key": "D-H2/sealed/C3-C1",
+   "member": "H2",
+   "design": "D-H2",
+   "part": "sealed",
+   "result": "C3-C1",
+   "kind": "comparison",
+   "compared": "C3",
+   "reference": "C1",
+   "metric": "average_precision",
+   "method": null,
+   "estimate": 0.1726973177966563,
+   "low": 0.07955178150603937,
+   "high": 0.26941744493802955,
+   "together": {
+    "low": 0.06116428137924701,
+    "high": 0.2853431270072195,
+    "alpha": 0.0125
+   },
+   "conclusion": "better_meaningful",
+   "answer": "yes",
+   "rule_says": "Better by a meaningful amount",
+   "plan_says": "the model is better than the baseline by more than the smallest difference that matters.",
+   "for_the_hypothesis": "fits",
+   "level": "confirmation",
+   "level_reasons": [
+    "Confirmed once on the sealed rows."
+   ],
+   "conditions": [],
+   "p": {
+    "better": 0.003992015968063872,
+    "worse": 1.0,
+    "beyond_margin": 0.003992015968063872,
+    "beyond_margin_worse": 1.0,
+    "within_margin": 1.0
+   },
+   "p_adjusted": {
+    "beyond_margin_worse": 1.0,
+    "beyond_margin": 0.015968063872255488,
+    "better": 0.015968063872255488,
+    "within_margin": 1.0,
+    "worse": 1.0
+   },
+   "adjusted_by": "holm",
+   "read_with": [
+    "D-H1/sealed/C2-C1",
+    "D-H1/sealed/C3-C1",
+    "D-H2/sealed/C2-C1"
+   ],
+   "units": 240,
+   "notes": [],
+   "sensitivity": {
+    "true_difference": 0.01,
+    "se": 0.04752874385514763,
+    "alpha": 0.05,
+    "power": 0.05508638224820034,
+    "type_s": 0.2721122506250371,
+    "exaggeration": 11.171027291416388
+   },
+   "why_no_conclusion": null
+  }
+ ],
+ "coverage": {
+  "runs": [],
+  "earlier": []
+ },
+ "not_computed": [],
+ "figures": [
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "F1",
+   "key": "flow",
+   "title": "From the data to the analysis",
+   "shows": "How many rows each filter, the sealed part and missing values leave, step by step",
+   "data": "row counts",
+   "answers": "Which rows the result speaks for",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "order": 0,
+     "step": "version",
+     "rows": 600,
+     "dropped": 0
+    },
+    {
+     "part": "development",
+     "order": 1,
+     "step": "other_part",
+     "rows": 360,
+     "dropped": 240
+    },
+    {
+     "part": "development",
+     "order": 2,
+     "step": "outcome_missing",
+     "rows": 360,
+     "dropped": 0
+    },
+    {
+     "part": "sealed",
+     "order": 0,
+     "step": "version",
+     "rows": 600,
+     "dropped": 0
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "F2",
+   "key": "effect",
+   "title": "The main difference and its interval",
+   "shows": "The difference with its 95% interval, drawn against zero and the smallest difference that matters",
+   "data": "the main estimate",
+   "answers": "Which reading of the table above the result meets",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "result": "D-H1/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "level": "exploration",
+     "estimate": 0.0988416602751759,
+     "low": -0.0408908577042713,
+     "high": 0.23857417825462307,
+     "conclusion": "inconclusive"
+    },
+    {
+     "part": "development",
+     "result": "D-H1/development/C3-C1",
+     "label": "gradient_boosting minus logistic_regression in average_precision, over 10 folds",
+     "level": "exploration",
+     "estimate": 0.09829197805623462,
+     "low": -0.04772779262071021,
+     "high": 0.24431174873317946,
+     "conclusion": "inconclusive"
+    },
+    {
+     "part": "sealed",
+     "result": "D-H1/sealed/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, on the sealed rows",
+     "level": "confirmation",
+     "estimate": 0.14917829104105096,
+     "low": 0.0589083534636744,
+     "high": 0.24354902199420841,
+     "conclusion": "better_meaningful"
+    },
+    {
+     "part": "sealed",
+     "result": "D-H1/sealed/C3-C1",
+     "label": "gradient_boosting minus logistic_regression in average_precision, on the sealed rows",
+     "level": "confirmation",
+     "estimate": 0.1726973177966563,
+     "low": 0.07955178150603937,
+     "high": 0.26941744493802955,
+     "conclusion": "better_meaningful"
+    }
+   ],
+   "references": [
+    {
+     "axis": "x",
+     "value": 0.0,
+     "kind": "zero"
+    },
+    {
+     "axis": "x",
+     "value": 0.01,
+     "kind": "smallest_difference"
+    },
+    {
+     "axis": "x",
+     "value": -0.01,
+     "kind": "smallest_difference_other_side"
+    }
+   ]
+  },
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "F3",
+   "key": "folds",
+   "title": "The difference on each test fold",
+   "shows": "The difference on every test fold, paired, with the corrected interval of their mean",
+   "data": "the scores of every fold",
+   "answers": "Whether one fold or a few carry the result",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "result": "D-H1/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "fold": 1,
+     "difference": 0.23958966598350762
+    },
+    {
+     "part": "development",
+     "result": "D-H1/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "fold": 2,
+     "difference": 0.09247300783438106
+    },
+    {
+     "part": "development",
+     "result": "D-H1/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "fold": 3,
+     "difference": -0.018155926688423474
+    },
+    {
+     "part": "development",
+     "result": "D-H1/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "fold": 4,
+     "difference": 0.10380453799390899
+    }
+   ],
+   "references": [
+    {
+     "axis": "x",
+     "value": 0.0,
+     "kind": "zero"
+    },
+    {
+     "axis": "x",
+     "value": 0.01,
+     "kind": "smallest_difference"
+    },
+    {
+     "axis": "x",
+     "value": -0.01,
+     "kind": "smallest_difference_other_side"
+    }
+   ]
+  },
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "F4",
+   "key": "configs",
+   "title": "Each configuration",
+   "shows": "The primary metric of each configuration with its interval, the baseline marked",
+   "data": "the scores of every configuration",
+   "answers": "How far apart the compared configurations are",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "role": "baseline",
+     "metric": "average_precision",
+     "mean": 0.5775153252419787,
+     "lowest_fold": 0.44932057045988605,
+     "highest_fold": 0.7060650597623134,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C2",
+     "role": "compared",
+     "metric": "average_precision",
+     "mean": 0.6763569855171545,
+     "lowest_fold": 0.5571539449184003,
+     "highest_fold": 0.7511123237571856,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C3",
+     "role": "compared",
+     "metric": "average_precision",
+     "mean": 0.6758073032982133,
+     "lowest_fold": 0.5708971009168186,
+     "highest_fold": 0.7529671109874615,
+     "folds": 10
+    },
+    {
+     "part": "sealed",
+     "config": "C1",
+     "role": "baseline",
+     "metric": "average_precision",
+     "mean": 0.510673428706747,
+     "lowest_fold": 0.510673428706747,
+     "highest_fold": 0.510673428706747,
+     "folds": 1
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "F5",
+   "key": "pr_curve",
+   "title": "Precision and recall",
+   "shows": "The precision-recall curves of the compared configurations, with the share of positives",
+   "data": "the predictions on test folds",
+   "answers": "Where on the curve one configuration beats the other",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "x": 0.05,
+     "y": 0.7833333333333333,
+     "low": 0.3333333333333333,
+     "high": 1.0,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "x": 0.1,
+     "y": 0.6647619047619048,
+     "low": 0.4,
+     "high": 1.0,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "x": 0.15,
+     "y": 0.6786754911754913,
+     "low": 0.375,
+     "high": 0.8571428571428571,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "x": 0.2,
+     "y": 0.6612438146648673,
+     "low": 0.3684210526315789,
+     "high": 0.875,
+     "folds": 10
+    }
+   ],
+   "references": [
+    {
+     "axis": "y",
+     "value": 0.4722222222222222,
+     "kind": "share_of_cases",
+     "part": "development",
+     "config": "C1"
+    },
+    {
+     "axis": "y",
+     "value": 0.4722222222222222,
+     "kind": "share_of_cases",
+     "part": "development",
+     "config": "C2"
+    },
+    {
+     "axis": "y",
+     "value": 0.4722222222222222,
+     "kind": "share_of_cases",
+     "part": "development",
+     "config": "C3"
+    },
+    {
+     "axis": "y",
+     "value": 0.5125,
+     "kind": "share_of_cases",
+     "part": "sealed",
+     "config": "C1"
+    },
+    {
+     "axis": "y",
+     "value": 0.5125,
+     "kind": "share_of_cases",
+     "part": "sealed",
+     "config": "C2"
+    },
+    {
+     "axis": "y",
+     "value": 0.5125,
+     "kind": "share_of_cases",
+     "part": "sealed",
+     "config": "C3"
+    }
+   ]
+  },
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "F6",
+   "key": "calibration",
+   "title": "Calibration",
+   "shows": "Predicted against observed risk, by tenths of the predicted risk",
+   "data": "the predictions on test folds",
+   "answers": "Whether the predicted risks can be read as risks",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "predicted": 0.3234852714109032,
+     "observed": 0.3055555555555556,
+     "n": 36
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "predicted": 0.3857193151885688,
+     "observed": 0.4444444444444444,
+     "n": 36
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "predicted": 0.41489774014636654,
+     "observed": 0.4722222222222222,
+     "n": 36
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "predicted": 0.44178965222716027,
+     "observed": 0.4722222222222222,
+     "n": 36
+    }
+   ],
+   "references": [
+    {
+     "kind": "diagonal"
+    }
+   ]
+  },
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "F7",
+   "key": "decision_curve",
+   "title": "Decision curve",
+   "shows": "The net benefit of acting on each configuration's predictions at each threshold, against acting on everyone or no one",
+   "data": "the predictions on test folds",
+   "answers": "Whether the predictions would help a decision, and at which thresholds",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "threshold": 0.01,
+     "flagged": 1.0,
+     "precision": 0.4722222222222222,
+     "recall": 1.0,
+     "net_benefit": 0.4668911335578002,
+     "act_on_all": 0.4668911335578002
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "threshold": 0.02,
+     "flagged": 1.0,
+     "precision": 0.4722222222222222,
+     "recall": 1.0,
+     "net_benefit": 0.4614512471655329,
+     "act_on_all": 0.4614512471655329
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "threshold": 0.05,
+     "flagged": 1.0,
+     "precision": 0.4722222222222222,
+     "recall": 1.0,
+     "net_benefit": 0.4444444444444444,
+     "act_on_all": 0.4444444444444444
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "threshold": 0.1,
+     "flagged": 1.0,
+     "precision": 0.4722222222222222,
+     "recall": 1.0,
+     "net_benefit": 0.41358024691358025,
+     "act_on_all": 0.41358024691358025
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "F8",
+   "key": "robustness",
+   "title": "The other analyses",
+   "shows": "The main analysis and each other analysis on one row each, with its estimate and interval",
+   "data": "the estimates of the other analyses",
+   "answers": "Whether the conclusion holds when one reasonable choice changes",
+   "state": "delivered",
+   "rows": [
+    {
+     "analysis": "main",
+     "part": "development",
+     "result": "D-H1/development/C2-C1",
+     "estimate": 0.0988416602751759,
+     "low": -0.0408908577042713,
+     "high": 0.23857417825462307,
+     "conclusion": "inconclusive"
+    },
+    {
+     "analysis": "main",
+     "part": "development",
+     "result": "D-H1/development/C3-C1",
+     "estimate": 0.09829197805623462,
+     "low": -0.04772779262071021,
+     "high": 0.24431174873317946,
+     "conclusion": "inconclusive"
+    },
+    {
+     "analysis": "main",
+     "part": "sealed",
+     "result": "D-H1/sealed/C2-C1",
+     "estimate": 0.14917829104105096,
+     "low": 0.0589083534636744,
+     "high": 0.24354902199420841,
+     "conclusion": "better_meaningful"
+    },
+    {
+     "analysis": "main",
+     "part": "sealed",
+     "result": "D-H1/sealed/C3-C1",
+     "estimate": 0.1726973177966563,
+     "low": 0.07955178150603937,
+     "high": 0.26941744493802955,
+     "conclusion": "better_meaningful"
+    }
+   ],
+   "references": [
+    {
+     "axis": "x",
+     "value": 0.0,
+     "kind": "zero"
+    },
+    {
+     "axis": "x",
+     "value": 0.01,
+     "kind": "smallest_difference"
+    },
+    {
+     "axis": "x",
+     "value": -0.01,
+     "kind": "smallest_difference_other_side"
+    }
+   ]
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "F1",
+   "key": "flow",
+   "title": "From the data to the analysis",
+   "shows": "How many rows each filter, the sealed part and missing values leave, step by step",
+   "data": "row counts",
+   "answers": "Which rows the result speaks for",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "order": 0,
+     "step": "version",
+     "rows": 600,
+     "dropped": 0
+    },
+    {
+     "part": "development",
+     "order": 1,
+     "step": "other_part",
+     "rows": 360,
+     "dropped": 240
+    },
+    {
+     "part": "development",
+     "order": 2,
+     "step": "outcome_missing",
+     "rows": 360,
+     "dropped": 0
+    },
+    {
+     "part": "sealed",
+     "order": 0,
+     "step": "version",
+     "rows": 600,
+     "dropped": 0
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "F2",
+   "key": "effect",
+   "title": "The main difference and its interval",
+   "shows": "The difference with its 95% interval, drawn against zero and the smallest difference that matters",
+   "data": "the main estimate",
+   "answers": "Which reading of the table above the result meets",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "result": "D-H2/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "level": "exploration",
+     "estimate": 0.0988416602751759,
+     "low": -0.0408908577042713,
+     "high": 0.23857417825462307,
+     "conclusion": "inconclusive"
+    },
+    {
+     "part": "development",
+     "result": "D-H2/development/C3-C1",
+     "label": "gradient_boosting minus logistic_regression in average_precision, over 10 folds",
+     "level": "exploration",
+     "estimate": 0.09829197805623462,
+     "low": -0.04772779262071021,
+     "high": 0.24431174873317946,
+     "conclusion": "inconclusive"
+    },
+    {
+     "part": "sealed",
+     "result": "D-H2/sealed/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, on the sealed rows",
+     "level": "confirmation",
+     "estimate": 0.14917829104105096,
+     "low": 0.0589083534636744,
+     "high": 0.24354902199420841,
+     "conclusion": "better_meaningful"
+    },
+    {
+     "part": "sealed",
+     "result": "D-H2/sealed/C3-C1",
+     "label": "gradient_boosting minus logistic_regression in average_precision, on the sealed rows",
+     "level": "confirmation",
+     "estimate": 0.1726973177966563,
+     "low": 0.07955178150603937,
+     "high": 0.26941744493802955,
+     "conclusion": "better_meaningful"
+    }
+   ],
+   "references": [
+    {
+     "axis": "x",
+     "value": 0.0,
+     "kind": "zero"
+    },
+    {
+     "axis": "x",
+     "value": 0.01,
+     "kind": "smallest_difference"
+    },
+    {
+     "axis": "x",
+     "value": -0.01,
+     "kind": "smallest_difference_other_side"
+    }
+   ]
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "F3",
+   "key": "folds",
+   "title": "The difference on each test fold",
+   "shows": "The difference on every test fold, paired, with the corrected interval of their mean",
+   "data": "the scores of every fold",
+   "answers": "Whether one fold or a few carry the result",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "result": "D-H2/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "fold": 1,
+     "difference": 0.23958966598350762
+    },
+    {
+     "part": "development",
+     "result": "D-H2/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "fold": 2,
+     "difference": 0.09247300783438106
+    },
+    {
+     "part": "development",
+     "result": "D-H2/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "fold": 3,
+     "difference": -0.018155926688423474
+    },
+    {
+     "part": "development",
+     "result": "D-H2/development/C2-C1",
+     "label": "random_forest minus logistic_regression in average_precision, over 10 folds",
+     "fold": 4,
+     "difference": 0.10380453799390899
+    }
+   ],
+   "references": [
+    {
+     "axis": "x",
+     "value": 0.0,
+     "kind": "zero"
+    },
+    {
+     "axis": "x",
+     "value": 0.01,
+     "kind": "smallest_difference"
+    },
+    {
+     "axis": "x",
+     "value": -0.01,
+     "kind": "smallest_difference_other_side"
+    }
+   ]
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "F4",
+   "key": "configs",
+   "title": "Each configuration",
+   "shows": "The primary metric of each configuration with its interval, the baseline marked",
+   "data": "the scores of every configuration",
+   "answers": "How far apart the compared configurations are",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "role": "baseline",
+     "metric": "average_precision",
+     "mean": 0.5775153252419787,
+     "lowest_fold": 0.44932057045988605,
+     "highest_fold": 0.7060650597623134,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C2",
+     "role": "compared",
+     "metric": "average_precision",
+     "mean": 0.6763569855171545,
+     "lowest_fold": 0.5571539449184003,
+     "highest_fold": 0.7511123237571856,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C3",
+     "role": "compared",
+     "metric": "average_precision",
+     "mean": 0.6758073032982133,
+     "lowest_fold": 0.5708971009168186,
+     "highest_fold": 0.7529671109874615,
+     "folds": 10
+    },
+    {
+     "part": "sealed",
+     "config": "C1",
+     "role": "baseline",
+     "metric": "average_precision",
+     "mean": 0.510673428706747,
+     "lowest_fold": 0.510673428706747,
+     "highest_fold": 0.510673428706747,
+     "folds": 1
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "F5",
+   "key": "pr_curve",
+   "title": "Precision and recall",
+   "shows": "The precision-recall curves of the compared configurations, with the share of positives",
+   "data": "the predictions on test folds",
+   "answers": "Where on the curve one configuration beats the other",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "x": 0.05,
+     "y": 0.7833333333333333,
+     "low": 0.3333333333333333,
+     "high": 1.0,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "x": 0.1,
+     "y": 0.6647619047619048,
+     "low": 0.4,
+     "high": 1.0,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "x": 0.15,
+     "y": 0.6786754911754913,
+     "low": 0.375,
+     "high": 0.8571428571428571,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "x": 0.2,
+     "y": 0.6612438146648673,
+     "low": 0.3684210526315789,
+     "high": 0.875,
+     "folds": 10
+    }
+   ],
+   "references": [
+    {
+     "axis": "y",
+     "value": 0.4722222222222222,
+     "kind": "share_of_cases",
+     "part": "development",
+     "config": "C1"
+    },
+    {
+     "axis": "y",
+     "value": 0.4722222222222222,
+     "kind": "share_of_cases",
+     "part": "development",
+     "config": "C2"
+    },
+    {
+     "axis": "y",
+     "value": 0.4722222222222222,
+     "kind": "share_of_cases",
+     "part": "development",
+     "config": "C3"
+    },
+    {
+     "axis": "y",
+     "value": 0.5125,
+     "kind": "share_of_cases",
+     "part": "sealed",
+     "config": "C1"
+    },
+    {
+     "axis": "y",
+     "value": 0.5125,
+     "kind": "share_of_cases",
+     "part": "sealed",
+     "config": "C2"
+    },
+    {
+     "axis": "y",
+     "value": 0.5125,
+     "kind": "share_of_cases",
+     "part": "sealed",
+     "config": "C3"
+    }
+   ]
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "F6",
+   "key": "calibration",
+   "title": "Calibration",
+   "shows": "Predicted against observed risk, by tenths of the predicted risk",
+   "data": "the predictions on test folds",
+   "answers": "Whether the predicted risks can be read as risks",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "predicted": 0.3234852714109032,
+     "observed": 0.3055555555555556,
+     "n": 36
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "predicted": 0.3857193151885688,
+     "observed": 0.4444444444444444,
+     "n": 36
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "predicted": 0.41489774014636654,
+     "observed": 0.4722222222222222,
+     "n": 36
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "predicted": 0.44178965222716027,
+     "observed": 0.4722222222222222,
+     "n": 36
+    }
+   ],
+   "references": [
+    {
+     "kind": "diagonal"
+    }
+   ]
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "F7",
+   "key": "decision_curve",
+   "title": "Decision curve",
+   "shows": "The net benefit of acting on each configuration's predictions at each threshold, against acting on everyone or no one",
+   "data": "the predictions on test folds",
+   "answers": "Whether the predictions would help a decision, and at which thresholds",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "threshold": 0.01,
+     "flagged": 1.0,
+     "precision": 0.4722222222222222,
+     "recall": 1.0,
+     "net_benefit": 0.4668911335578002,
+     "act_on_all": 0.4668911335578002
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "threshold": 0.02,
+     "flagged": 1.0,
+     "precision": 0.4722222222222222,
+     "recall": 1.0,
+     "net_benefit": 0.4614512471655329,
+     "act_on_all": 0.4614512471655329
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "threshold": 0.05,
+     "flagged": 1.0,
+     "precision": 0.4722222222222222,
+     "recall": 1.0,
+     "net_benefit": 0.4444444444444444,
+     "act_on_all": 0.4444444444444444
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "threshold": 0.1,
+     "flagged": 1.0,
+     "precision": 0.4722222222222222,
+     "recall": 1.0,
+     "net_benefit": 0.41358024691358025,
+     "act_on_all": 0.41358024691358025
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "F8",
+   "key": "robustness",
+   "title": "The other analyses",
+   "shows": "The main analysis and each other analysis on one row each, with its estimate and interval",
+   "data": "the estimates of the other analyses",
+   "answers": "Whether the conclusion holds when one reasonable choice changes",
+   "state": "delivered",
+   "rows": [
+    {
+     "analysis": "main",
+     "part": "development",
+     "result": "D-H2/development/C2-C1",
+     "estimate": 0.0988416602751759,
+     "low": -0.0408908577042713,
+     "high": 0.23857417825462307,
+     "conclusion": "inconclusive"
+    },
+    {
+     "analysis": "main",
+     "part": "development",
+     "result": "D-H2/development/C3-C1",
+     "estimate": 0.09829197805623462,
+     "low": -0.04772779262071021,
+     "high": 0.24431174873317946,
+     "conclusion": "inconclusive"
+    },
+    {
+     "analysis": "main",
+     "part": "sealed",
+     "result": "D-H2/sealed/C2-C1",
+     "estimate": 0.14917829104105096,
+     "low": 0.0589083534636744,
+     "high": 0.24354902199420841,
+     "conclusion": "better_meaningful"
+    },
+    {
+     "analysis": "main",
+     "part": "sealed",
+     "result": "D-H2/sealed/C3-C1",
+     "estimate": 0.1726973177966563,
+     "low": 0.07955178150603937,
+     "high": 0.26941744493802955,
+     "conclusion": "better_meaningful"
+    }
+   ],
+   "references": [
+    {
+     "axis": "x",
+     "value": 0.0,
+     "kind": "zero"
+    },
+    {
+     "axis": "x",
+     "value": 0.01,
+     "kind": "smallest_difference"
+    },
+    {
+     "axis": "x",
+     "value": -0.01,
+     "kind": "smallest_difference_other_side"
+    }
+   ]
+  }
+ ],
+ "tables": [
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "T1",
+   "key": "characteristics_all",
+   "title": "Characteristics of the rows analysed",
+   "rows_planned": [
+    "x1",
+    "x2"
+   ],
+   "columns_planned": [
+    "All rows",
+    "Missing"
+   ],
+   "note": "Mean (SD) or share of each column the models read, with its share missing.",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "column": "x1",
+     "group": "all rows",
+     "missing": 0.0,
+     "kind": "number",
+     "mean": 0.03381604254789361,
+     "sd": 1.0190734371561174,
+     "median": 0.01671714297957741,
+     "q25": -0.6212412427582179,
+     "q75": 0.7281986645566736
+    },
+    {
+     "part": "development",
+     "column": "x2",
+     "group": "all rows",
+     "missing": 0.0,
+     "kind": "number",
+     "mean": -0.026772871421197053,
+     "sd": 1.0146350342494534,
+     "median": -0.024731534573819876,
+     "q25": -0.7437658340993762,
+     "q75": 0.6937691129629927
+    },
+    {
+     "part": "sealed",
+     "column": "x1",
+     "group": "all rows",
+     "missing": 0.0,
+     "kind": "number",
+     "mean": 0.11441173178064323,
+     "sd": 0.9550761624133466,
+     "median": 0.14862551290810735,
+     "q25": -0.4720617061089925,
+     "q75": 0.7888816594232221
+    },
+    {
+     "part": "sealed",
+     "column": "x2",
+     "group": "all rows",
+     "missing": 0.0,
+     "kind": "number",
+     "mean": 0.03605722916329994,
+     "sd": 0.9698979597956973,
+     "median": 0.13286936120839027,
+     "q25": -0.6806821625590067,
+     "q75": 0.7207665294515939
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "T2",
+   "key": "main_models",
+   "title": "The main result",
+   "rows_planned": [
+    "Each configuration"
+   ],
+   "columns_planned": [
+    "Primary metric",
+    "95% interval",
+    "Difference"
+   ],
+   "note": "The primary metric of each configuration and the difference to the baseline, with corrected intervals.",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "metric": "average_precision",
+     "score": 0.5775153252419787,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C2",
+     "metric": "average_precision",
+     "score": 0.6763569855171545,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C3",
+     "metric": "average_precision",
+     "score": 0.6758073032982133,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "metric": "roc_auc",
+     "score": 0.5772445820433436,
+     "folds": 10
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H1",
+   "member": "H1",
+   "id": "T3",
+   "key": "robustness",
+   "title": "The other analyses",
+   "rows_planned": [
+    "Main analysis",
+    "Models with their default settings",
+    "Run again with new random draws"
+   ],
+   "columns_planned": [
+    "Estimate",
+    "95% interval",
+    "Conclusion"
+   ],
+   "note": "Each analysis on one row, with its estimate, interval and conclusion.",
+   "state": "delivered",
+   "rows": [
+    {
+     "analysis": "main",
+     "part": "development",
+     "result": "D-H1/development/C2-C1",
+     "estimate": 0.0988416602751759,
+     "low": -0.0408908577042713,
+     "high": 0.23857417825462307,
+     "conclusion": "inconclusive"
+    },
+    {
+     "analysis": "main",
+     "part": "development",
+     "result": "D-H1/development/C3-C1",
+     "estimate": 0.09829197805623462,
+     "low": -0.04772779262071021,
+     "high": 0.24431174873317946,
+     "conclusion": "inconclusive"
+    },
+    {
+     "analysis": "main",
+     "part": "sealed",
+     "result": "D-H1/sealed/C2-C1",
+     "estimate": 0.14917829104105096,
+     "low": 0.0589083534636744,
+     "high": 0.24354902199420841,
+     "conclusion": "better_meaningful"
+    },
+    {
+     "analysis": "main",
+     "part": "sealed",
+     "result": "D-H1/sealed/C3-C1",
+     "estimate": 0.1726973177966563,
+     "low": 0.07955178150603937,
+     "high": 0.26941744493802955,
+     "conclusion": "better_meaningful"
+    }
+   ],
+   "references": [
+    {
+     "axis": "x",
+     "value": 0.0,
+     "kind": "zero"
+    },
+    {
+     "axis": "x",
+     "value": 0.01,
+     "kind": "smallest_difference"
+    },
+    {
+     "axis": "x",
+     "value": -0.01,
+     "kind": "smallest_difference_other_side"
+    }
+   ]
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "T1",
+   "key": "characteristics_all",
+   "title": "Characteristics of the rows analysed",
+   "rows_planned": [
+    "x1",
+    "x2"
+   ],
+   "columns_planned": [
+    "All rows",
+    "Missing"
+   ],
+   "note": "Mean (SD) or share of each column the models read, with its share missing.",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "column": "x1",
+     "group": "all rows",
+     "missing": 0.0,
+     "kind": "number",
+     "mean": 0.03381604254789361,
+     "sd": 1.0190734371561174,
+     "median": 0.01671714297957741,
+     "q25": -0.6212412427582179,
+     "q75": 0.7281986645566736
+    },
+    {
+     "part": "development",
+     "column": "x2",
+     "group": "all rows",
+     "missing": 0.0,
+     "kind": "number",
+     "mean": -0.026772871421197053,
+     "sd": 1.0146350342494534,
+     "median": -0.024731534573819876,
+     "q25": -0.7437658340993762,
+     "q75": 0.6937691129629927
+    },
+    {
+     "part": "sealed",
+     "column": "x1",
+     "group": "all rows",
+     "missing": 0.0,
+     "kind": "number",
+     "mean": 0.11441173178064323,
+     "sd": 0.9550761624133466,
+     "median": 0.14862551290810735,
+     "q25": -0.4720617061089925,
+     "q75": 0.7888816594232221
+    },
+    {
+     "part": "sealed",
+     "column": "x2",
+     "group": "all rows",
+     "missing": 0.0,
+     "kind": "number",
+     "mean": 0.03605722916329994,
+     "sd": 0.9698979597956973,
+     "median": 0.13286936120839027,
+     "q25": -0.6806821625590067,
+     "q75": 0.7207665294515939
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "T2",
+   "key": "main_models",
+   "title": "The main result",
+   "rows_planned": [
+    "Each configuration"
+   ],
+   "columns_planned": [
+    "Primary metric",
+    "95% interval",
+    "Difference"
+   ],
+   "note": "The primary metric of each configuration and the difference to the baseline, with corrected intervals.",
+   "state": "delivered",
+   "rows": [
+    {
+     "part": "development",
+     "config": "C1",
+     "metric": "average_precision",
+     "score": 0.5775153252419787,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C2",
+     "metric": "average_precision",
+     "score": 0.6763569855171545,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C3",
+     "metric": "average_precision",
+     "score": 0.6758073032982133,
+     "folds": 10
+    },
+    {
+     "part": "development",
+     "config": "C1",
+     "metric": "roc_auc",
+     "score": 0.5772445820433436,
+     "folds": 10
+    }
+   ],
+   "references": []
+  },
+  {
+   "design": "D-H2",
+   "member": "H2",
+   "id": "T3",
+   "key": "robustness",
+   "title": "The other analyses",
+   "rows_planned": [
+    "Main analysis",
+    "Models with their default settings",
+    "Run again with new random draws"
+   ],
+   "columns_planned": [
+    "Estimate",
+    "95% interval",
+    "Conclusion"
+   ],
+   "note": "Each analysis on one row, with its estimate, interval and conclusion.",
+   "state": "delivered",
+   "rows": [
+    {
+     "analysis": "main",
+     "part": "development",
+     "result": "D-H2/development/C2-C1",
+     "estimate": 0.0988416602751759,
+     "low": -0.0408908577042713,
+     "high": 0.23857417825462307,
+     "conclusion": "inconclusive"
+    },
+    {
+     "analysis": "main",
+     "part": "development",
+     "result": "D-H2/development/C3-C1",
+     "estimate": 0.09829197805623462,
+     "low": -0.04772779262071021,
+     "high": 0.24431174873317946,
+     "conclusion": "inconclusive"
+    },
+    {
+     "analysis": "main",
+     "part": "sealed",
+     "result": "D-H2/sealed/C2-C1",
+     "estimate": 0.14917829104105096,
+     "low": 0.0589083534636744,
+     "high": 0.24354902199420841,
+     "conclusion": "better_meaningful"
+    },
+    {
+     "analysis": "main",
+     "part": "sealed",
+     "result": "D-H2/sealed/C3-C1",
+     "estimate": 0.1726973177966563,
+     "low": 0.07955178150603937,
+     "high": 0.26941744493802955,
+     "conclusion": "better_meaningful"
+    }
+   ],
+   "references": [
+    {
+     "axis": "x",
+     "value": 0.0,
+     "kind": "zero"
+    },
+    {
+     "axis": "x",
+     "value": 0.01,
+     "kind": "smallest_difference"
+    },
+    {
+     "axis": "x",
+     "value": -0.01,
+     "kind": "smallest_difference_other_side"
+    }
+   ]
+  }
+ ],
+ "deviations": [],
+ "seal": null,
+ "how_opened": null,
+ "reviews": [],
+ "review_counts": "",
+ "literature": [],
+ "drafts": {},
+ "conclusions": {},
+ "limitations": [
+  {
+   "source": "plan",
+   "member": "H1",
+   "text": "The plan was not read against the question: its input holds no copy of what was asked."
+  },
+  {
+   "source": "plan",
+   "member": "H2",
+   "text": "The plan was not read against the question: its input holds no copy of what was asked."
+  },
+  {
+   "source": "level",
+   "member": "H1",
+   "result": "D-H1/development/C2-C1",
+   "text": "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+  },
+  {
+   "source": "level",
+   "member": "H1",
+   "result": "D-H1/development/C3-C1",
+   "text": "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+  },
+  {
+   "source": "level",
+   "member": "H2",
+   "result": "D-H2/development/C2-C1",
+   "text": "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+  },
+  {
+   "source": "level",
+   "member": "H2",
+   "result": "D-H2/development/C3-C1",
+   "text": "The development rows chose the plan's details: their result is a lead; the claim is read on the sealed rows."
+  }
+ ],
+ "guidelines": [
+  "REFORMS",
+  "TRIPOD+AI"
+ ],
+ "trace": {}
+}
