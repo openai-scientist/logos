@@ -38,6 +38,7 @@ def review_summary(record: Any, data: Any) -> dict[str, Any]:
                 "evidence": item.evidence,
                 "rejected_why": _short(item.rejected_why),
                 "clear_when": _short(item.clear_when),
+                "harm": _short(item.harm),
                 "resolution": None
                 if answer is None
                 else {

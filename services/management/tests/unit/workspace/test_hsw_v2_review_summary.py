@@ -43,7 +43,12 @@ def test_review_answers_and_stale_legacy_handoff_are_traceable():
             model="critic",
             on=[question.id],
             objections=[
-                Objection(subject=question.id, text="Missing source", evidence=["missing-1"]),
+                Objection(
+                    subject=question.id,
+                    text="Missing source",
+                    evidence=["missing-1"],
+                    harm="The share may be of other rows.",
+                ),
                 Objection(subject=question.id, text="Check scope"),
             ],
         )
@@ -77,6 +82,8 @@ def test_review_answers_and_stale_legacy_handoff_are_traceable():
     assert result["critique"]["id"] == critique.id
     assert result["critique"]["objections"][0]["evidence"] == ["missing-1"]
     assert result["critique"]["objections"][0]["resolution"]["id"] == answer.id
+    assert result["critique"]["objections"][0]["harm"] == "The share may be of other rows."
+    assert result["critique"]["objections"][1]["harm"] == ""
     assert result["critique"]["objections"][1]["resolution"] is None
     assert result["critique"]["blockers"] == phases.open_blockers(record)
     assert result["handoff"]["latest"]["id"] == old.id
