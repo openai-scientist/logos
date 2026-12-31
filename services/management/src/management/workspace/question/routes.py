@@ -1028,13 +1028,17 @@ async def read_handoff(
     """The document the design stage would get now; refused until a person chose one main
     question that holds the hypotheses its family needs."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
-    return ok(
-        await _run(
-            request,
-            workspace,
-            principal,
-            lambda r, d: handoff.handoff(
-                r, data=d, **_handoff_terms(r, d, _published_restatement(r))
-            ),
+
+    def work(record, data):
+        document = handoff.handoff(
+            record, data=data, **_handoff_terms(record, data, _published_restatement(record))
         )
-    )
+        # the size the researcher gave for the study, where a hypothesis was written without one:
+        # the design stage reads it so too
+        asked = document.get("question")
+        document["hypotheses"] = [
+            studio_summary.with_size(record, h, asked) for h in document["hypotheses"]
+        ]
+        return document
+
+    return ok(await _run(request, workspace, principal, work))

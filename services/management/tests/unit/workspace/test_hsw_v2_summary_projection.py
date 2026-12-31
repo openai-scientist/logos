@@ -1,3 +1,4 @@
+from logos_data.statements import Statement, standing
 from logos_question.data_view import DataView
 from logos_question.objects import Hypothesis, Intake, Question
 
@@ -52,6 +53,23 @@ def test_projection_preserves_originals_and_uncertainty():
     assert hypotheses[0]["claim"] == text and hypotheses[0]["looked"] == ["look-1"]
     assert hypotheses[0]["sesoi"] is None and hypotheses[0]["test"] is None
     assert record.lines == before
+
+
+def test_a_hypothesis_written_without_a_size_shows_the_one_the_researcher_gave():
+    record = QuestionRecord([])
+    question = Question(text="Do hours go with the score?", source="agent", kind="associate",
+                        family="associate", ceiling="association", proposed_by="agent:assistant",
+                        targets={"exposure": ["hours"], "outcome": ["score"]})  # fmt: skip
+    hypothesis = Hypothesis(question=question.id, form="association", statement="More, higher",
+                            refuted_if="No link", look="after", proposed_by="agent:assistant",
+                            columns={"x": ["hours"], "y": ["score"]})  # fmt: skip
+    for item in (question, hypothesis):
+        record.append(item)
+    assert studio_summary.hypotheses_summary(record, None)[0]["sesoi"] is None
+    record.known = standing([Statement("score", "size_that_matters", {"amount": 1, "unit": "point"},
+                                       "said", "1 point", "r1", "user:d")])  # fmt: skip
+    shown = studio_summary.hypotheses_summary(record, None)[0]["sesoi"]
+    assert (shown["value"], shown["metric"], shown["given_by"]) == (1, "point", "researcher")
 
 
 def _data(domain):

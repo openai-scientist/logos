@@ -1,6 +1,7 @@
 """Read-only projections for the question studio."""
 
-from logos_question import framing, phases, proposals
+from logos_data.statements import known_of
+from logos_question import design_input, framing, phases, proposals
 
 
 def _detail(record, item):
@@ -103,10 +104,19 @@ def questions_summary(record, data):
     ]
 
 
+def with_size(record, h: dict, question: dict | None) -> dict:
+    """``h`` with the size that matters as the study holds it now, as the design stage reads it: a
+    hypothesis written without one still has what the researcher answered."""
+    if not question:
+        return h
+    return design_input._with_size(h, question, known_of(record))
+
+
 def hypotheses_summary(record, data):
     del data
+    asked = {q.id: q.model_dump(mode="json") for q in proposals.questions(record)}
     return [
-        {
+        with_size(record, {
             "detail": _detail(record, h),
             "title": _title(h.statement),
             "claim": h.statement,
@@ -128,6 +138,6 @@ def hypotheses_summary(record, data):
             "look": h.look,
             "looked": h.looked,
             "limits": h.limits,
-        }
+        }, asked.get(h.question))  # fmt: skip
         for h in proposals.hypotheses(record)
     ]

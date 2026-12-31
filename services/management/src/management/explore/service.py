@@ -796,7 +796,8 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
         try:
             if len(mine.sealed) > 1:
                 raise APIError(409, "SEALED_IN_SEVERAL", "Version is sealed in several workspaces")
-            hidden = mine.outcomes | (await personal_of(db, project_id, [version])).hidden
+            private = (await personal_of(db, project_id, [version])).hidden
+            hidden = mine.outcomes | private
             if mine.sealed:
                 read, outcome = await _sealed(request, db, project_id, mine, user_id)
                 if outcome:
@@ -819,7 +820,9 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
                 for c in frame.columns
             ]
             columns.extend(
-                {"name": c, "dtype": "unknown", "hidden": True, "personal": False}
+                # why it is hidden: it holds personal data, or it is the outcome kept closed
+                {"name": c, "dtype": "unknown", "hidden": True,
+                 "personal": c in private and c not in mine.outcomes}
                 for c in sorted(hidden - set(frame.columns))
             )
             preview = frame.drop(columns=[c for c in hidden if c in frame.columns]).head(50)
