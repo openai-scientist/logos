@@ -6,9 +6,11 @@ What the detector finds, and nothing more is promised:
 - a cell holding a phone number: 9 to 15 digits, optionally starting with +, written with
   spaces, dots, dashes or brackets (`phone` detector);
 - every cell of a column named personal (`personal_columns`): the assistant reads the column names
-  and says which, and a person confirms or changes it.
+  and says which, and a person confirms or changes it;
+- until then, every cell of a column whose header alone reads as personal (`personal_names`), as the
+  upload profile beside the preview says it.
 
-Names and identifiers in a column nobody has named are not detected.
+Names and identifiers under any other header are not detected.
 """
 
 import asyncio
@@ -28,6 +30,7 @@ import pyreadstat
 from logos_dataset.layers import column_names, delimiter_of, encoding_of, read_arff
 
 from management.core.errors import APIError
+from management.datasets.personal_names import guess_personal_column
 from management.datasets.table_inspection import (
     MAX_ZIP_MEMBER_BYTES,
     extension_of,
@@ -76,17 +79,19 @@ def personal_values(columns: list[str], rows: list[list[str]]) -> list[str]:
 
 def is_masked_value(name: str, value: str, decided: dict[str, bool]) -> bool:
     """Whether the preview hides ``value``: its column was named personal, or nobody cleared the
-    column and the value reads as personal."""
+    column and its header or the value reads as personal."""
+    if not value:
+        return False
     named = decided.get(name)
-    return bool(value) and (_personal_value(value) if named is None else named)
+    return guess_personal_column(name) or _personal_value(value) if named is None else named
 
 
 def mask(
     columns: list[str], rows: list[list[str]], decided: dict[str, bool] | None = None
 ) -> Preview:
     """Hide personal data. A column somebody decided on follows that decision for every cell;
-    any other column is judged from its cells."""
-    decided = decided or {}
+    any other column is judged from its header, then from its cells."""
+    decided = {c: True for c in columns if guess_personal_column(c)} | (decided or {})
     masked = 0
     out: list[list[str]] = []
     for row in rows:

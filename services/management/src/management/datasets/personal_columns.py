@@ -35,6 +35,7 @@ from management.datasets.models import (
     DatasetVersion,
     DatasetVersionResource,
 )
+from management.datasets.personal_names import guess_personal_column
 from management.datasets.service import _get_dataset, require_dataset_reader
 from management.db.session import get_db
 from management.projects.settings_service import effective_section
@@ -65,7 +66,10 @@ ERRORS = {
 
 class PersonalColumn(BaseModel):
     column: str
-    personal: bool
+    personal: bool = Field(
+        description="A person's decision; before there is one, whether the column looks personal: "
+        "the assistant named it, or its header or its cells read as personal."
+    )
     source: Literal["unread", "detected", "confirmed"] = Field(
         description="`unread`: nobody has read the column yet. `detected`: the assistant read it "
         "from the column's name and waits for a person. `confirmed`: a person decided."
@@ -281,15 +285,31 @@ async def _all_columns(db: AsyncSession, dataset_id: UUID) -> list[str]:
     return list(dict.fromkeys([c for v in versions.all() for c in await columns_of(db, v)]))
 
 
+async def _looks_personal(db: AsyncSession, dataset_id: UUID) -> set[str]:
+    """The columns whose cells read as personal in some version, as the preview hides them."""
+    found: set[str] = set()
+    versions = await db.scalars(
+        select(DatasetVersion).where(DatasetVersion.dataset_id == dataset_id)
+    )
+    for version in versions.all():
+        found |= set(version.personal_values or [])
+        if table := version.output_sha256 or version.package_sha256:
+            found |= await _profiled_personal(db, table)
+    return found
+
+
 async def _view(db: AsyncSession, dataset: Dataset, can_edit: bool) -> PersonalColumns:
     stored = await _rows(db, [dataset.id])
+    looks = await _looks_personal(db, dataset.id)
     columns = []
     for name in await _all_columns(db, dataset.id):
         row = stored.get((dataset.id, name))
         columns.append(
             PersonalColumn(
                 column=name,
-                personal=row is not None and row.personal,
+                personal=row.personal
+                if row is not None and (row.personal or row.decided_at)
+                else name in looks or guess_personal_column(name),
                 source="unread" if row is None else "confirmed" if row.decided_at else "detected",
                 decided_by_user_id=str(row.decided_by_user_id)
                 if row and row.decided_by_user_id
