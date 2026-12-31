@@ -604,8 +604,7 @@ async def read_closing(
     source, the person's own words, what was not done and what could change it. With no number it
     says ``not answered yet`` and why. ``kept``: frozen when the Run ended (stopped, failed or
     abandoned); otherwise it is read live, for an open Run too, before the person decides."""
-    token = requested_run.set((workspace_id, run_id))
-    try:
+    with results.reading(workspace_id, run_id):  # a Run that ended is read as it ended
         await require_project_access(db, principal, project_id)
         workspace = await workspace_in(db, project_id, workspace_id)
         run = await runs.run_of(db, workspace_id, run_id)
@@ -615,8 +614,6 @@ async def read_closing(
             return ok({**found, "kept": True})
         actor = Actor("user", principal.user.id)
         return ok({**await closing.page(state, db, workspace, run, actor, 45), "kept": False})
-    finally:
-        requested_run.reset(token)
 
 
 @router.get(

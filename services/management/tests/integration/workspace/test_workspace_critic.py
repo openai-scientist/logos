@@ -519,6 +519,18 @@ async def test_a_study_that_ends_at_data_has_one_review_and_one_that_goes_on_has
                 held = [{"id": await open_run(client, s, at["id"])}]
             page = (await client.get(f"{runs}/{held[-1]['id']}/closing")).json()["data"]
             assert f"{name}: not reviewed independently" in page["not_done"], page
+        # a Run that ended without a page kept for it is still read, as it ended
+        runs = f"{s.base}/{ws['id']}/runs"
+        ended = (await client.get(runs)).json()["data"][-1]
+        if ended["status"] == "running":
+            finish = f"{runs}/{ended['id']}/finish"
+            closed = await client.post(finish, json={"status": "completed"}, headers=s.headers)
+            assert closed.status_code == 200, closed.text
+        read = await client.get(f"{runs}/{ended['id']}/closing")
+        assert read.status_code == 200, read.text
+        page = read.json()["data"]
+        assert page["run"]["status"] == "completed" and page["kept"] is False
+        assert "Dataset: not reviewed independently" in page["not_done"], page
     assert await _reviews(harness, ws) == 0
     assert contract["critic_review"]["state"] == "not_reviewed"
     assert "critique" in [x["kind"] for x in contract["limitations"]]
