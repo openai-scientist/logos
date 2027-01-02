@@ -44,6 +44,7 @@ def _ctx(tmp_path, pkg=None, plans=None, **settings):
         files[PLATFORM_LOCKED_PLANS] = tmp_path / "plans.json"
         files[PLATFORM_LOCKED_PLANS].write_text(json.dumps({"plans": plans}), encoding="utf-8")
     return SimpleNamespace(
+        exists=lambda *_: False,
         input=lambda schema: (
             SimpleNamespace(path=str(files[schema]), name=files[schema].name, sha256="")
             if schema in files
