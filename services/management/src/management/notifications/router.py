@@ -85,6 +85,12 @@ NotificationKind = Literal[
     # Documents the recipient added were read, or could not be. `note` is "ready: 3: name" or
     # "failed: 1: name": how many since they last looked, and the latest one.
     "documents_read",
+    # A project's studies, told to its Project Managers. Added: `note` is "bought: pro: 7" or, by
+    # an administrator, "given: pro: 7: the reason". Low: `note` is how many are left, 1 or 0.
+    "studies_added",
+    "studies_low",
+    # The plan ends within days with studies unused: `note` is "4: when it ends" (ISO-8601).
+    "plan_ending",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
