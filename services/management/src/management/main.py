@@ -24,6 +24,7 @@ from management.audit.secrets import refuse_secrets
 from management.audit.service import record_audit
 from management.authority.router import inbox_router
 from management.authority.router import router as authority_router
+from management.billing.router import router as billing_router
 from management.billing.wallet import remind_forever
 from management.composition.writing_runs import frame_router as writing_frame_router
 from management.composition.writing_runs import router as writing_runs_router
@@ -171,6 +172,7 @@ v1_router.include_router(data_governance_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(papers_router)
 v1_router.include_router(credits_router)
+v1_router.include_router(billing_router)
 v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
