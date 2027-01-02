@@ -59,6 +59,7 @@ from management.workspace.objects import active_inputs, creation, ref
 from management.workspace.pending import STAGE_KINDS
 from management.workspace.record import append_record, record_item
 from management.workspace.run_scope import requested_run, run_key, selected_run_id
+from management.workspace.study_credit import pay_for_study
 
 RUN = "workspace.run"
 #: The object a link between Workspaces is (``links``); an accepted one binds the Runs that read
@@ -514,6 +515,7 @@ async def start_run(
         ),
     }
     run_id = str(uuid4())
+    await pay_for_study(db, workspace, run_id, first=not runs, user_id=actor_user_id, title=title)
     token = requested_run.set((workspace.id, run_id))
     try:
         await append_record(
