@@ -172,6 +172,7 @@ CAPTIONS: dict[str, dict[str, str]] = {
         "data_round": "Confirmation half (round 2, confirmatory).",
         "proportion": "Bars start at zero and carry their {interval}; n is the {counted} of each "
         "group.",
+        "proportion_bare": "Bars start at zero; n is the {counted} of each group.",
         "rows": "rows",
         "tree_head": "Every direction the search tried that produced an estimate, by what became "
         "of it (round 1, exploratory, exploration half).",
@@ -237,6 +238,7 @@ CAPTIONS: dict[str, dict[str, str]] = {
         "thị, nên nhóm nhỏ có thể chỉ có vài cột.",
         "data_round": "Nửa xác nhận (vòng 2, xác nhận).",
         "proportion": "Cột bắt đầu từ 0 và có {interval}; n là số {counted} của mỗi nhóm.",
+        "proportion_bare": "Cột bắt đầu từ 0; n là số {counted} của mỗi nhóm.",
         "rows": "dòng",
         "tree_head": "Mọi hướng mà cuộc tìm đã thử và cho ra ước lượng, theo số phận của nó "
         "(vòng 1, khám phá, nửa khám phá).",
@@ -1650,13 +1652,17 @@ def caption(ex: Exhibit, pkg: ExperimentResultPackage, language: str = "en") -> 
             parts.append(line if bins else line.replace("(a) ", ""))
         if bins is not None:
             parts.append(c["bins"] if stats else c["bins"].replace("(b) ", ""))
-        parts.append(c["data_round"])
+        if ex.lead.rows[0].get("round") is None:  # a newer figure's title names its rows
+            parts.append(c["data_round"])
     elif ex.layout == "proportion":
         # What each bar's n counts is what its share is taken over, as the figure's unit says
         # ("share of dropouts"): never the rows of the group when the share is of fewer.
         unit = ex.lead.y.unit or ""
         counted = unit.removeprefix(SHARE_OF) if unit.startswith(SHARE_OF) else c["rows"]
-        parts.append(c["proportion"].format(interval=interval, counted=counted))
+        said = c["proportion"]
+        if all(_num(r, "ci_low") is None for r in ex.lead.rows):
+            said = c["proportion_bare"]
+        parts.append(said.format(interval=interval, counted=counted))
     elif ex.layout == "tree":
         parts.append(c["tree_head"])
         parts.append(c["tree_read"].format(interval=interval))

@@ -129,6 +129,12 @@ What makes it read as a paper:
   16.5).
 - Where several facts share a method, a setting, a date or a reason, say the shared part once
   for all of them.
+- The facts speak as the record ("the record fixes", "the plan records", "as recorded", "states
+  that", "the study tested one planned hypothesis", "To answer the question, the study used").
+  An author does not: say who did what to what ("We compared the tips of ...", "Trips were
+  assigned at random"), and leave the frame of the record out. That frame is no fact.
+- A group, a column and a model are called what they are ("trips that showed the new buttons"),
+  and the name the data give it stands once, in brackets, where the paragraph first needs it.
 - Join two facts in one sentence only where one explains, limits or continues the other, and
   split a sentence that holds too many. Two facts that only stand side by side keep a sentence
   each: "and" between them joins nothing ("We analysed the outcome and the data also include
@@ -162,7 +168,8 @@ was written from.
 
 `facts` are numbered sentences from the study's record. `sentences` are the paragraph, numbered.
 `marks` shows what each `{{{{…}}}}` mark prints. Wording is free: a fact may be merged with
-others, split, moved or said in other words, and that is no fault.
+others, split, moved or said in other words, and that is no fault. The frame of the record ("the
+record states that", "the study tested one planned hypothesis") is no fact: leaving it out is none.
 
 In `added`, name each sentence that states something no fact states: a reason, a result, a
 judgement, or a relation between things that the facts do not give (which model had which

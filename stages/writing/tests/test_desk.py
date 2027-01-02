@@ -310,6 +310,16 @@ def test_a_complete_record_lacks_nothing_essential():
     assert d.essential_gaps(_pkg()) == []
 
 
+def test_a_split_told_without_sealed_rows_is_a_split():
+    """A study of rolling origins was stopped before review as one that named no split."""
+    doc = json.loads(erp_bytes())
+    doc["design"]["randomization"] |= {"method": "5 origins (rolling origin)", "splits": []}
+    path = "design.randomization.splits"
+    assert not _essential(json.dumps(doc).encode(), path).missing
+    doc["design"]["randomization"]["method"] = ""
+    assert _essential(json.dumps(doc).encode(), path).missing
+
+
 def test_a_record_silent_on_tuning_and_preprocessing_lacks_both():
     gaps = {e.path: e for e in d.essential_gaps(_pkg(erp_silent_bytes()))}
     assert set(gaps) == {TUNING, FITTED}

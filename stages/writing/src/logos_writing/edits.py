@@ -88,6 +88,16 @@ def paper_faults(
     for c in contracts_in(tree) if tree is not None else []:
         planned.setdefault(c["section_id"], []).append(ParagraphContract.model_validate(c))
 
+    def in_section(sec: WrittenSection) -> list[str]:
+        """What a section's own rules find in it: an edit changes one section, and the others are
+        not read again."""
+        key = ("section", sec.model_dump_json())
+        if key not in cache:
+            cache[key] = draft_problems(
+                SectionDraft(paragraphs=sec.paragraphs), planned[sec.section_id], frame
+            )
+        return cache[key]
+
     def found(paper: Paper) -> Counter:
         structure = structure_problems(paper, frame, tree) + definition_problems(
             paper, frame, define
@@ -98,9 +108,7 @@ def paper_faults(
             p
             for sec in paper.sections
             if sec.section_id in planned and sec.paragraphs and sec.section_id not in free
-            for p in draft_problems(
-                SectionDraft(paragraphs=sec.paragraphs), planned[sec.section_id], frame
-            )
+            for p in in_section(sec)
         ]
         checks = content_problems(
             paper,

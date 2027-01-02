@@ -11,6 +11,7 @@ measured, fixed where a plain substitution is safe, and otherwise reported.
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
 from statistics import mean
@@ -711,6 +712,7 @@ STEM_SUFFIX = re.compile(r"(ions?|ing|ed|es|s)$")
 DOUBLED_END = re.compile(r"([b-df-hj-np-tv-z])\1$")
 
 
+@functools.lru_cache(maxsize=50_000)  # the same words, over a million times a paper
 def stem(word: str) -> str:
     """A crude stem, enough to match "fitted" with "fit" and "selection" with "selected". A word
     and its plural share it whatever the word ends on: the plural of a word on "e" or "y" lost

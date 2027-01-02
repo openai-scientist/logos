@@ -1,5 +1,7 @@
+from types import SimpleNamespace
+
 from logos_writing.gates import GateResult, Signature, open_blockers
-from logos_writing.paper import DraftParagraph, Paper, Sentence, WrittenSection
+from logos_writing.paper import DraftParagraph, Frame, Paper, Sentence, WrittenSection
 from logos_writing.readiness import assess, open_issues, sheet
 from logos_writing.render import latex, markdown
 
@@ -194,3 +196,13 @@ def test_a_reviewer_asking_for_citations_asks_for_the_reference_placeholder():
     )
     assert asks_for(need, issue.lower())
     assert not asks_for(need, "the ceiling 0.511 is below a test recall of 0.514")
+
+
+def test_the_paper_says_held_out_where_the_record_says_sealed():
+    frame = SimpleNamespace(spelling="en-US", terms=[], numbers="default", interval_label="")
+    said = Frame.polish(
+        frame, "Sealed rows gave {{D-A-sealed}}; the rule said “sealed rows”. They stayed sealed."
+    )
+    assert said == (
+        "Held-out rows gave {{D-A-sealed}}; the rule said “sealed rows”. They stayed held out."
+    )

@@ -16,6 +16,7 @@ from logos_contract import Reference
 from logos_engine import AskOption, RunContext, StepResult
 
 from logos_writing.evidence import VERDICT_WORDS, build_evidence, source_conflicts
+from logos_writing.in_english import IN_ENGLISH, foreign, put_in_english
 from logos_writing.sources import (
     Fetch,
     Source,
@@ -32,12 +33,16 @@ from logos_writing.steps.common import (
     INTAKE_CHECKS,
     INTAKE_ISSUES,
     SOURCES,
+    ask,
     bank_frame_of,
     cards_of,
     case_of,
+    hypotheses_of,
+    literature_of,
     minutes_worked,
     package_of,
     stage_event,
+    worded,
 )
 from logos_writing.studies import study_of
 from logos_writing.verbalize import _day as day
@@ -435,6 +440,16 @@ def run(
     minutes_worked(ctx)  # the stage's clock starts with its first step
     case = case_of(ctx)  # a run without a settled case ends here, before any work
     pkg = package_of(ctx)
+    hypotheses, literature = hypotheses_of(ctx), literature_of(ctx)
+    texts = foreign(
+        case.model_dump(mode="json"),
+        pkg.model_dump(mode="json"),
+        hypotheses.model_dump(mode="json") if hypotheses else None,
+        # The gaps are the study's words; a card holds those of the work it was read from.
+        [g.model_dump(mode="json") for g in literature.gaps] if literature else None,
+    )
+    english = put_in_english(ask, ctx, texts)
+    case, pkg = worded(case, english), worded(pkg, english)
     evidence = build_evidence(pkg)
     for analysis_id in evidence.assumed_rules:
         ctx.assume(
@@ -529,6 +544,7 @@ def run(
         outputs={
             INTAKE_CHECKS: {"erp_id": pkg.erp_id, "version": pkg.version, "checks": checks},
             INTAKE_ISSUES: {"issues": cannot},
+            IN_ENGLISH: {"texts": english},
             SOURCES: {"sources": [s.model_dump(mode="json") for s in found]},
             EVIDENCE: {
                 "verdicts": [j.as_json() for j in evidence.judgements],

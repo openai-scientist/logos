@@ -42,6 +42,7 @@ from logos_writing.desk import preprocessing_of, tuning_of
 from logos_writing.evidence import Evidence, Obligation, build_evidence, rationales_of
 from logos_writing.exhibits import figure_keys, repeated_figures, shown, tables
 from logos_writing.frame import Ceiling
+from logos_writing.in_english import IN_ENGLISH, as_english
 from logos_writing.journal import PROFILES, JournalProfile, with_review_in_introduction
 from logos_writing.paper import (
     SEX_GENDER,
@@ -294,11 +295,26 @@ def show_draft(ctx: RunContext, name: str, body: dict[str, Any]) -> None:
         ctx.deliver_blocking(name)
 
 
+def _in_english[M: BaseModel](ctx: RunContext, model: M) -> M:
+    """``model`` with the words of the study that were put into English at intake."""
+    if not ctx.exists("intake", IN_ENGLISH):
+        return model
+    return worded(model, ctx.read_json("intake", IN_ENGLISH)["texts"])
+
+
+def worded[M: BaseModel](model: M, texts: list[dict[str, str]]) -> M:
+    if not texts:
+        return model
+    words = {t["original"]: t["english"] for t in texts}
+    return type(model).model_validate(as_english(model.model_dump(mode="json"), words))
+
+
 def case_of(ctx: RunContext) -> ResearchCase:
     try:
-        return ResearchCase.from_params(ctx.params)
+        case = ResearchCase.from_params(ctx.params)
     except ValueError as exc:
         raise StepError("VALIDATION_ERROR", str(exc)) from None
+    return _in_english(ctx, case)
 
 
 def package_of(ctx: RunContext) -> ExperimentResultPackage:
@@ -326,7 +342,7 @@ def package_of(ctx: RunContext) -> ExperimentResultPackage:
         )
     if pkg.status == "blocked":
         raise StepError("VALIDATION_ERROR", "the experiment result package is blocked")
-    return pkg
+    return _in_english(ctx, pkg)
 
 
 def erp_snapshot(ctx: RunContext) -> str:
@@ -451,9 +467,10 @@ def hypotheses_of(ctx: RunContext) -> HypothesesArtifact | None:
     if found is None:
         return None
     try:
-        return HypothesesArtifact.model_validate_json(Path(found.path).read_bytes())
+        hypotheses = HypothesesArtifact.model_validate_json(Path(found.path).read_bytes())
     except ValidationError:
         return None
+    return _in_english(ctx, hypotheses)
 
 
 _FRAMES: dict[tuple[str, int, int], WritingBankFrame] = {}
@@ -517,7 +534,7 @@ def base_profile(ctx: RunContext) -> JournalProfile:
     return profile
 
 
-def _evidence(ctx: RunContext) -> EvidenceArtifact | None:
+def literature_of(ctx: RunContext) -> EvidenceArtifact | None:
     found = ctx.input(HYPOTHESIS_EVIDENCE)
     if found is None:
         return None
@@ -525,6 +542,7 @@ def _evidence(ctx: RunContext) -> EvidenceArtifact | None:
         evidence = EvidenceArtifact.model_validate_json(Path(found.path).read_bytes())
     except ValidationError:
         return None
+    evidence = _in_english(ctx, evidence)
     try:
         pkg = package_of(ctx)
     except StepError:
@@ -576,7 +594,7 @@ def cards_of(ctx: RunContext) -> list[EvidenceCard]:
     """The literature cards of the hypothesis stage, when the run has them: optional, since a
     paper can be written from the experiment result alone (its literature then left to the
     authors)."""
-    evidence = _evidence(ctx)
+    evidence = literature_of(ctx)
     return evidence.cards if evidence else []
 
 
@@ -584,7 +602,7 @@ def prior_rows(ctx: RunContext, frame: Any) -> list[list[str]]:
     """The prior studies set beside this one in the supplementary material: the studies whose
     reported results the literature review recorded (every card's, when it recorded none), each
     in its source's own words."""
-    evidence = _evidence(ctx)
+    evidence = literature_of(ctx)
     return comparison_rows(
         frame.atoms,
         frame.sources,
@@ -597,7 +615,7 @@ def prior_rows(ctx: RunContext, frame: Any) -> list[list[str]]:
 def prior_summary(ctx: RunContext, frame: Any) -> list[list[str]]:
     """The prior studies at a glance (``cards.summary_rows``): each result the literature review
     recorded, in its words. Empty when the run has no literature."""
-    evidence = _evidence(ctx)
+    evidence = literature_of(ctx)
     if evidence is None or not evidence.findings:
         return []
     return summary_rows(evidence.findings, frame.sources, frame.evidence.pkg)
@@ -606,7 +624,7 @@ def prior_summary(ctx: RunContext, frame: Any) -> list[list[str]]:
 def prior_keys(ctx: RunContext, frame: Any) -> list[str]:
     """The sources the supplementary comparison names (``prior_rows``): a study named there is
     listed in the references whether or not the text cites it."""
-    evidence = _evidence(ctx)
+    evidence = literature_of(ctx)
     reported = {f.card_id for f in evidence.findings} if evidence else None
     return [s.key for s, _ in compared_sources(frame.atoms, frame.sources, reported)]
 
@@ -614,7 +632,7 @@ def prior_keys(ctx: RunContext, frame: Any) -> list[str]:
 def research_gaps_of(ctx: RunContext) -> list[EvidenceGap]:
     """The research gaps the hypothesis stage found before the study, each with the cards that
     show it: the paper's gap is worded from these when the run has them."""
-    evidence = _evidence(ctx)
+    evidence = literature_of(ctx)
     return evidence.gaps if evidence else []
 
 

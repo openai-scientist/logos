@@ -636,7 +636,13 @@ class Frame:
         text = craft.polish(text, self.spelling, self.terms, self.numbers)
         if self.interval_label == "CI":
             text = INTERVAL_WORD.sub(r"\1 CI\2", text)
-        return text
+        # the record's word for rows no model saw is the reader's "held-out"; a quotation stands
+        parts = re.split(r"(“[^”]*”)", text)
+        parts[::2] = [
+            SEALED.sub(lambda m: f"{'H' if m[0][0] == 'S' else 'h'}eld{'-' if m[1] else ' '}out", x)
+            for x in parts[::2]
+        ]
+        return "".join(parts)
 
     @property
     def ledger(self) -> dict[str, Entry]:
@@ -3023,6 +3029,12 @@ def typed_numbers(evidence: Evidence) -> TypedNumbers:
 TO_COMPLETE = "[[To be completed by the authors: {}]]"
 #: An interval named by its level ("95% interval"), as a journal may ask for "95% CI".
 INTERVAL_WORD = re.compile(r"\b(\d+(?:\.\d+)?%) interval(s?)\b")
+#: The record's word for the rows kept apart, never in a mark's key; before a noun it is a modifier.
+SEALED = re.compile(
+    r"(?<![\w{.-])[Ss]ealed(?![\w}-]|\.\w)"
+    r"(?= (rows?|data|trips|records|sample|subset|part|block|set|split|test|estimate|result|"
+    r"comparison|analysis|outcomes?|card|observed)\b)?"
+)
 #: An interval named as a confidence interval, in a paper whose label is "interval".
 CI_LABEL = re.compile(r"\bCIs?\b|\b[Cc]onfidence intervals?\b")
 PLACEHOLDER_TEXT = re.compile(r"\[\[To be completed by the authors: [^\]]*\]\]")
@@ -3050,6 +3062,7 @@ SYSTEM_INPUT = re.compile(
 POINTER_GROUP = re.compile(r"\s*\((?:\{\{(?:fig|tab):[^}]+\}\}(?:;\s*)?)+\)")
 
 
+@functools.lru_cache(maxsize=20_000)  # one paper's sentences are read thousands of times
 def bare_of_pointers(text: str) -> str:
     return POINTER_GROUP.sub("", text)
 

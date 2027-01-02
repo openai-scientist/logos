@@ -61,6 +61,7 @@ from logos_engine import (
 from logos_writing import checkpoints, decisions, gate_words, reopen, words_vi  # noqa: F401
 from logos_writing import desk as editor
 from logos_writing.feedback import Feedback
+from logos_writing.in_english import IN_ENGLISH
 from logos_writing.question_reading import QUESTION_TABLE
 from logos_writing.settings import WritingSettings
 from logos_writing.steps import (
@@ -108,6 +109,7 @@ OUTPUTS = {
     **{f"Scorecard_{k}.json": "scorecard" for k in checkpoints.FILE_KEYS},
     **{f"Options_{k}.json": "options" for k in checkpoints.FILE_KEYS},
     c.INTAKE_CHECKS: "intake_checks",
+    IN_ENGLISH: "record_in_english",
     c.INTAKE_ISSUES: "intake_issues",
     c.DATA_REPORT: "data_report",
     c.CLAIM_CEILING: "claim_ceiling",

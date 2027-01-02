@@ -306,15 +306,14 @@ def essentials(pkg: ExperimentResultPackage) -> list[Essential]:
             "how the data were split",
             "design.randomization.splits",
             "applicable"
-            if splits
+            if splits or pkg.design.randomization.method
             else "unknown"
             if fits_models(spec) or not spec.treatments
             else "not_applicable",
-            (pkg.design.randomization.method or None)
-            if studies.several(pkg)
-            else f"{len(splits)} splits: {splits[0].method}"
-            if splits
-            else None,
+            # A study with no sealed split still says how it was divided: rolling origins, folds.
+            f"{len(splits)} splits: {splits[0].method}"
+            if splits and not studies.several(pkg)
+            else pkg.design.randomization.method or None,
             "out-of-sample evaluation",
         ),
         Essential(

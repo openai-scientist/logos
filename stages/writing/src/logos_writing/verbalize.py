@@ -1195,9 +1195,9 @@ def reproduce_sentences(evidence: Evidence) -> list[str]:
     # How to repeat the analysis, said in summary: the checksums and the environment in full are
     # the supplement's (Supplementary Table S6), the commands the Code availability statement's.
     reproduce = [
-        "To let others repeat the analysis, the record fixes its code, "
+        "To let others repeat the analysis, the code, "
         + ("environment, " if pkg.provenance.environments else "")
-        + "data and plan by their SHA-256 checksums; Supplementary Table S6 lists each"
+        + "data and plan are identified by SHA-256 checksums; Supplementary Table S6 lists each"
         + (
             ", with the record's conventions of counting and rounding"
             if pkg.conventions.notes
@@ -1268,7 +1268,7 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
         *(
             [
                 f"The study asked a {kind} question: {spec.question}",
-                f"Why the answer matters, as recorded with the question: {_end(spec.objective)}",
+                f"The answer matters for this reason: {_end(spec.objective)}",
             ]
             if as_recorded
             # a record with no aim of its own repeats the question there
@@ -1280,18 +1280,15 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
             ]
         ),
         # TRIPOD+AI asks a report for both
-        *(
-            f"Its intended {k}, as recorded with the question: {_end(_lower(v))}"
-            for k, v in recorded_use(spec).items()
-        ),
+        *(f"Its intended {k}: {_end(_lower(v))}" for k, v in recorded_use(spec).items()),
         _end((spec.model_extra or {}).get("literature_search")),
         # how the units came into the groups, where groups are compared: never the split below
         *(
-            [f"How the groups compared were formed, as the plan records it: {_end(said)}"]
+            [f"How the groups compared were formed: {_end(said)}"]
             if (said := (random.model_extra or {}).get("assignment"))
             else []
         ),
-        "The data were split by the rule the study protocol states: "
+        "The data were split by this rule: "
         + _quoted(_in_words(random.method))
         + (
             (
@@ -1303,7 +1300,7 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
             + (
                 f"{{{{{splits[0].split_id}.n_train}}}} in its exploration part, searched before "
                 f"the plan was locked, and {{{{{splits[0].split_id}.n_test}}}} in its "
-                "confirmation part, held sealed until a valid unseal"
+                "confirmation part, held out until the plan was locked"
                 if part_words(splits[0])[0] == "exploration"
                 else f"{{{{{splits[0].split_id}.n_train}}}} in its {part_words(splits[0])[0]} part "
                 f"and {{{{{splits[0].split_id}.n_test}}}} in its {part_words(splits[0])[1]} part"
@@ -1558,9 +1555,14 @@ def methods_section(evidence: Evidence, sources: list[Source] = ()) -> list[Draf
     elif lock is not None:
         history.append(
             "To keep the planned analyses apart from what the runs showed, the analysis plan was "
-            f"locked on {_moment(lock.frozen_at, pkg.execution.started_at)}, "
+            f"locked on {_day(lock.frozen_at)}, "
             + ("before" if lock.frozen_at <= pkg.execution.started_at else "after")
-            + f" the first run on {_moment(pkg.execution.started_at, lock.frozen_at)}"
+            + " the first run"
+            + (
+                " on the same day"
+                if lock.frozen_at.date() == pkg.execution.started_at.date()
+                else f" on {_day(pkg.execution.started_at)}"
+            )
         )
     else:
         history.append(

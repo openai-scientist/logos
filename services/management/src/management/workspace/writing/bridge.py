@@ -2153,6 +2153,11 @@ def _package(contents, labels, sums, protocols, results_files, files, at, source
         spec["metrics"],
         kept_apart=any(r.get("part") == "sealed" for r in contents.get("results") or []),
     )
+    outcome = spec.get("outcome") or {}
+    measured = _first_lower(_called(outcome.get("meaning"), 70)) or "the outcome"
+    for f in package["figures"]:
+        f["y"]["label"] = f["y"]["label"].replace(str(outcome.get("column")), measured)
+    package["figures"] += _delivered_figures(contents, config_treatment, treatments, measured)
     return package
 
 
@@ -4356,6 +4361,97 @@ def _figures(
             }
         )
     return out
+
+
+def _upper(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _called(meaning: str | None, most: int) -> str:
+    """What a reader calls a column: the first words of its meaning, of a codebook line
+    ("aps | Feature | Continuous | APACHE III score | ...") its description; "" when the record
+    says none or only at length."""
+    cells = [x.strip() for x in str(meaning or "").split("|")]
+    said = re.split(r"[;.(,]", cells[3] if len(cells) > 3 else cells[0])[0].strip()
+    return said if len(said) <= most else ""
+
+
+def _delivered_figures(
+    contents: Json, config_treatment: dict[tuple[str, str], str], treatments: Json, outcome: str
+) -> list[Json]:
+    """What the package's own figures show and no table does: the outcome in each group, the
+    balance of the groups, the difference on each fold and the precision-recall curve. Each is
+    drawn on the rows the study decides by: the sealed ones where it kept some."""
+    out = []
+    meanings = _meanings(contents)
+    # rows sealed and never opened were kept apart too: what is drawn is not all rows
+    kept_apart = bool((contents.get("data") or {}).get("sealed")) or any(
+        r.get("part") == "sealed" for r in contents.get("results") or []
+    )
+
+    def add(f: Json, kind: str | None, chart: str, title: str, x: str, y: str, rows, *,
+            fx: str, fy: str, group: str | None = None):  # fmt: skip
+        out.append({
+            "figure_id": f"{f['key']}-{len(out) + 1}", "title": title, "chart": chart,
+            "x": {"field": fx, "label": x, "unit": None},
+            "y": {"field": fy, "label": y, "unit": None},
+            "group": group, "rows": rows, "source_ids": [],
+            **({"kind": kind} if kind else {}),
+        })  # fmt: skip
+
+    for f in contents.get("figures") or []:
+        rows = f.get("rows") or []
+        if f.get("state") != DELIVERED or not rows:
+            continue
+        part = "sealed" if any(r.get("part") == "sealed" for r in rows) else "development"
+        on = f"on the {part} rows" if kept_apart else "on all rows"
+        rows = [r for r in rows if r.get("part") == part]
+        design, key = str(f.get("design")), f.get("key")
+
+        def named(r: Json, design: str = design) -> str:
+            tid = config_treatment.get((design, str(r.get("config"))))
+            return treatments[tid]["name"] if tid in treatments else _words(str(r.get("config")))
+
+        if key == "groups" and "from" in rows[0]:
+            add(f, "distribution", "bar", f"{_upper(outcome)} in each group {on}", _upper(outcome),
+                "Rows", [{"group": r["group"], "group_label": r["group"], "n": r["n"],
+                          "bin_low": r["from"], "bin_high": r["to"],
+                          "count": round(r["share"] * r["n"]),
+                          "round": part if kept_apart else "all_rows"}
+                         for r in rows if r.get("share") is not None],
+                fx="bin_low", fy="count", group="group")  # fmt: skip
+        elif key == "groups":
+            add(f, "proportion", "bar", f"The share of rows with the outcome in each group {on}",
+                "", "Share with the outcome", [{"group": r["group"], "n": r["n"], "p": r["share"]}
+                                               for r in rows if r.get("share") is not None],
+                fx="group", fy="p")  # fmt: skip
+        elif key == "balance" and len(rows) > 1:
+            add(f, "balance", "bar", f"Balance of the two groups {on}",
+                "Absolute standardised difference", "Covariate",
+                [{"covariate": r["column"],
+                  "label": _called(meanings.get(r["column"]), 45) or _words(r["column"]),
+                  "smd": abs(r["standardized_difference"])}
+                 for r in rows if r.get("standardized_difference") is not None],
+                fx="smd", fy="covariate")  # fmt: skip
+        elif key == "folds":
+            many = _SPLIT.get("many", "folds")
+            add(f, None, "line", f"The difference on each of the {many}, {on}",
+                _upper(_SPLIT.get("one", "fold")), f"Difference in {_metric_of(rows[0])}",
+                [{"fold": r["fold"], "difference": r["difference"],
+                  "comparison": _words(str(r["label"]).split(" in ")[0])} for r in rows],
+                fx="fold", fy="difference", group="comparison")  # fmt: skip
+        elif key == "pr_curve":
+            add(f, None, "line", f"Precision at each recall {on}", "Recall", "Precision",
+                [{"recall": r["x"], "precision": r["y"], "model": named(r)}
+                 for r in rows if None not in (r.get("x"), r.get("y"))],
+                fx="recall", fy="precision", group="model")  # fmt: skip
+    return [f for f in out if f["rows"]]
+
+
+def _metric_of(r: Json) -> str:
+    """The metric a fold's label names: "A minus B in average_precision, over 5 origins"."""
+    said = str(r["label"]).partition(" in ")[2].split(",")[0]
+    return _words(said) if said else "the metric"
 
 
 def _curves(contents: Json, config_treatment: dict[tuple[str, str], str]) -> list[Json]:

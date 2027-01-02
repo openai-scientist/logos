@@ -322,3 +322,38 @@ def test_what_the_platform_reruns_of_two_groups_reaches_the_paper_and_is_no_open
     assert results["verdicts"][0].get("assessment") is None
     (flag,) = [f for f in results["flags"] if f.get("kind") == "sensitivity"]
     assert flag["severity"] == "serious" and again["comparison_id"] in flag["affected_ids"]
+
+
+def test_the_figures_of_the_package_reach_the_paper():
+    """A comparison of models has no interval to draw, and its paper came out without a figure
+    while the package held eight."""
+    label = "random_forest minus logistic_regression in average_precision, over 5 origins"
+    rows = {
+        "folds": [{"part": "development", "label": label, "fold": i, "difference": d}
+                  for i, d in enumerate((-0.01, 0.02), start=1)],
+        "pr_curve": [{"part": "development", "config": "C1", "x": x, "y": 0.1} for x in (0.1, 0.2)],
+        "groups": [{"part": p, "group": g, "n": 100, "from": 0.0, "to": 1.0, "share": s}
+                   for p in ("development", "sealed") for g, s in (("new", 0.4), ("old", None))],
+        "flow": [{"part": "development", "step": "version", "rows": 9}],
+    }  # fmt: skip
+    contents = {"figures": [{"key": k, "state": "delivered", "design": "d", "rows": r}
+                            for k, r in rows.items()],
+                "results": [{"part": "sealed"}]}  # fmt: skip
+    made = bridge._delivered_figures(
+        contents, {("d", "C1"): "LR"}, {"LR": {"name": "Logistic regression"}}, "card tip"
+    )
+    folds, curve, groups = made
+    assert {r["comparison"] for r in folds["rows"]} == {"random forest minus logistic regression"}
+    assert folds["y"]["label"] == "Difference in average precision"
+    assert {r["model"] for r in curve["rows"]} == {"Logistic regression"}
+    # the rows the study decides by, and no bin too small to show
+    assert [(r["group"], r["count"], r["round"]) for r in groups["rows"]] == [("new", 40, "sealed")]
+    assert groups["title"] == "Card tip in each group on the sealed rows"
+
+
+def test_a_figure_calls_a_column_what_the_record_says_it_is():
+    line = "aps | Feature | Continuous | APACHE III score, day 3. |  | no"
+    assert bridge._called(line, 45) == "APACHE III score"
+    assert bridge._called("Credit card tip amount; excludes cash tips", 45) == (
+        "Credit card tip amount")  # fmt: skip
+    assert bridge._called("A" * 60, 45) == bridge._called(None, 45) == ""

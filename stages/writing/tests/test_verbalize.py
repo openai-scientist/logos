@@ -40,10 +40,7 @@ def test_methods_states_what_the_package_holds_and_leaves_the_rest_to_the_author
     assert "These steps were fitted on the training part" in methods
     assert "one-hot encoding of the categorical columns" in methods.lower()
     assert "[[To be completed by the authors: whether" not in methods
-    assert (
-        "locked on 27 October 2026 at 10:50 Coordinated Universal Time, before the first run"
-        in methods
-    )
+    assert "locked on 27 October 2026, before the first run on the same day" in methods
     assert "unchanged, so the verdicts are decided from the runs as first made" in methods
     # The rerun's values are results: Methods names the table that holds them.
     assert "+0.115" not in methods and "Supplementary Table S5 gives the rerun's results" in methods

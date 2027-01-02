@@ -17,6 +17,7 @@ from logos_engine import AskOption, RunContext, StepError, StepResult
 from logos_writing import craft
 from logos_writing.exhibits import exhibits_file
 from logos_writing.frame import present_and_partial
+from logos_writing.in_english import IN_ENGLISH
 from logos_writing.paper import source_spans
 from logos_writing.render import cited_as, reference_markdown
 from logos_writing.sources import Source
@@ -216,6 +217,8 @@ def run(ctx: RunContext) -> StepResult:
                 + ", ".join(body["not_recomputed"]),
             )
         )
+    english = ctx.read_json("intake", IN_ENGLISH)["texts"]
+    summary += [("ok", f'"{t["original"]}" is written as "{t["english"]}"') for t in english]
     quarantined = [s for s in sources if s.status != "verified"]
     if quarantined:
         summary.append(

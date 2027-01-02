@@ -286,7 +286,9 @@ def caption_conditions(
         else ""
     )
     interval = (
-        f" Intervals are {next(iter(methods))[:1].lower() + next(iter(methods))[1:]}s."
+        f" {method}."
+        if (method := next(iter(methods), "")).startswith("No interval")
+        else f" Intervals are {method[:1].lower() + method[1:]}s."
         if len(methods) == 1
         else (f" Intervals are {level_words(level)} intervals." if level else "")
     )
@@ -617,13 +619,15 @@ def render_exhibit(pkg: ExperimentResultPackage, key: str, fmt: str, language: s
 def repeated_figures(evidence: Evidence) -> list[str]:
     """The figures every value of which a table already shows: each datum is shown once, in
     the text, a table or a figure (Gastel and Day, ch. 15), so the table stands and the figure
-    is left out of the paper. The first stays when none would be left: a reader sees at a glance
-    how the intervals stand to zero and the margin, which the rows of a table do not show."""
+    is left out of the paper. The main result drawn with its intervals stays, and the first figure
+    when none would be left: a reader sees at a glance how the intervals stand to zero and the
+    margin, which the rows of a table do not show."""
     seen = shown(evidence)
     in_tables = set().union(*(seen[k] for k in tables(evidence))) if tables(evidence) else set()
     keys = figure_keys(evidence.pkg)
     repeated = [k for k in keys if seen.get(k) and seen[k] <= in_tables]
-    return repeated[1:] if repeated == keys else repeated
+    main = {e.key for e in pf.plan(evidence.pkg) if e.layout == "result"}
+    return repeated[1:] if repeated == keys else [k for k in repeated if k not in main]
 
 
 def exhibits_file(evidence: Evidence, spell: Callable[[str], str] = str) -> dict:
@@ -677,7 +681,9 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
 
     rows = figure.rows
     x, y, group = figure.x.field, figure.y.field, figure.group
-    fig, ax = plt.subplots(figsize=(6.0, max(3.4, 0.45 * len(rows) + 1.4)))
+    # a row takes its height only where each is a line of the figure
+    height = 3.4 if figure.chart == "line" else max(3.4, 0.45 * len(rows) + 1.4)
+    fig, ax = plt.subplots(figsize=(6.0, height))
     if figure.chart == "interval":
         # one row per analysis, named by its label; the horizontal axis is the estimate. A row
         # with no computed estimate or interval (not computed, hidden) has nothing to draw.
@@ -760,18 +766,27 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
             ax.boxplot(data, tick_labels=cats)
         else:
             n = max(len(series), 1)
+            # a curve is drawn on the scale of its numbers; a few named points each have a place
+            numeric = figure.chart == "line"
+            numeric &= all(_number(p[0]) is not None for pts in series.values() for p in pts)
             for k, (name, pts) in enumerate(series.items()):
                 offset = (k - (n - 1) / 2) * 0.08 if figure.chart == "scatter" else 0
-                xs = [index[str(p[0])] + offset for p in pts]
+                xs = [p[0] if numeric else index[str(p[0])] + offset for p in pts]
                 style = "o" if figure.chart == "scatter" else "-o"
                 ax.plot(
                     xs,
                     [p[1] for p in pts],
                     style,
-                    label=f"{group} {name}" if group else None,
+                    label=(f"{group} {name}" if name.isdigit() else name) if group else None,
                     markersize=4,
                 )
-            ax.set_xticks(range(len(cats)), cats)
+            if not numeric or len(cats) <= 10:
+                ax.set_xticks([float(c) for c in cats] if numeric else range(len(cats)), cats)
+            if numeric and all(v >= 0 for pts in series.values() for _, v in pts):
+                # a cut axis makes a small gap look large
+                ax.set_ylim(0, 1.08 * max(v for pts in series.values() for _, v in pts) or 1)
+            if y == "difference":
+                ax.axhline(0, color="#888888", linewidth=0.8, linestyle="--")
             if group:
                 ax.legend(
                     fontsize=7,

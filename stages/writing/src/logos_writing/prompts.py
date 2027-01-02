@@ -146,6 +146,7 @@ Honesty (hard rules, checked by code and by the reviewers):
 
 STYLE = """\
 Style (from Gastel and Day; the reviewers and the style pass hold the text to it):
+- The paper is in English, whatever language a word of the task is in.
 - Write to communicate, not to impress: subject, verb, object; short familiar words.
 - A topic sentence opens each paragraph and states its point.
 - Tense: present for established knowledge and for what a table or figure shows; past for what

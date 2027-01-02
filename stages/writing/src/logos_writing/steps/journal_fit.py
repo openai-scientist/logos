@@ -503,7 +503,7 @@ def run(ctx: RunContext) -> StepResult:
     main = frame.story.message if frame.story else None
     point = frame.statements.get(main) if main else None
     message = (point.approved_text or point.text) if point else ""
-    cold: dict = {}
+    cold: dict | None = None  # none to read in a paper with no main point: the screen asks
     for no in (craft.REVERSE_OUTLINE, craft.FLOW, craft.SENTENCE, craft.CONSISTENCY):
         issues = pass_issues(no, paper, frame, tree, define)
         if no == craft.SENTENCE:

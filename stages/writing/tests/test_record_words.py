@@ -515,10 +515,10 @@ def test_the_methods_and_the_model_card_say_what_the_answer_is_for():
     evidence = _evidence(purpose)
     methods = _section(evidence, "methods")
     assert (
-        "Its intended use, as recorded with the question: a methods study for analysts who act on "
+        "Its intended use: a methods study for analysts who act on "
         "predicted probabilities; not a model to deploy." in methods
     )
-    assert "Its intended users, as recorded with the question: lenders." in methods
+    assert "Its intended users: lenders." in methods
     card = supplement.model_card(evidence, [], [])
     assert f"- Purpose: {use}" in card and "- Users: Lenders." in card
     assert "Its intended use" not in _section(_evidence(lambda doc: None), "methods")

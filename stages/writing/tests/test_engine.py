@@ -214,7 +214,7 @@ async def test_auto_runs_all_seventeen_stages_and_every_value_and_citation_trace
     assert "904817" not in paper  # the planted reference is never cited
     assert "## Data\n" in paper and "## Conclusion\n" in paper
     assert "## Use of AI" in paper and "[[To be completed by the authors: funding]]" in paper
-    assert paper.startswith("> **Draft — not ready for submission: ")
+    assert paper.startswith("# ")  # what is open stands in the verification, not in the paper
     assert "The authors have not yet approved the wording of the text." in paper
     report = json.loads(files["verification.json"][1])
     assert report["passed"], report["problems"]

@@ -1,8 +1,8 @@
 """Readiness & Export, after the sign gate: the final package. The AI-use statement is written
 again from the approval ledger, now with the researcher's answer at sign-off; the shared gates run
 once more with that answer; and the paper is ``ready`` only when every gate passed, nothing blocks
-and the researcher signed. A draft ships with its open items, and its paper and PDF say so on
-their first line. The engine never submits the manuscript."""
+and the researcher signed. A draft ships with its open items, listed beside the paper. The engine
+never submits the manuscript."""
 
 from __future__ import annotations
 
@@ -410,7 +410,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         ),
         document=document,
     )
-    md, files, compiled = render_files(ctx, frame, pkg, paper, readiness.banner)
+    # what is open stands in the verification and the list of open issues, not in the paper
+    md, files, compiled = render_files(ctx, frame, pkg, paper, None)
     format_gaps = package_files(ctx, frame, paper, md, files, feedback)
     frozen = ctx.read_json("evaluate", FROZEN)
     approvals = {
