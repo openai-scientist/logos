@@ -41,7 +41,7 @@ def test_a_package_with_the_layers_of_the_execution_stage_loads(tmp_path):
     def found(schema: str):
         return SimpleNamespace(path=path) if schema == PLATFORM_EXPERIMENT_RESULT else None
 
-    package = package_of(SimpleNamespace(input=found))  # type: ignore[arg-type]
+    package = package_of(SimpleNamespace(input=found, exists=lambda *_: False))  # type: ignore[arg-type]
     (verdict,) = package.results.verdicts
     assert verdict.model_extra["claim_acceptance"]["accepted"] is True
     assert verdict.model_extra["second_path"]["status"] == "unproven"
