@@ -657,10 +657,12 @@ def _screen(h: Held) -> dict[str, Any]:
 def _subgroups(h: Held) -> dict[str, Any]:
     planned = [s for d in h.designs for s in (d.get("subgroups") or {}).get("subgroups") or []]
     return _analysis(
-        "subgroups", "Does the result differ in the subgroups the plan named?", [],
-        {"kind": "interval"},
-        "not computed: the platform does not compute subgroups yet" if planned
-        else "not applicable: the plan names no subgroup",
+        "subgroups", "Does the result differ in the subgroups the plan named?",
+        _rows_of(h, "subgroups") or _rows_of(h, "subgroups", "tables"),
+        {"kind": "interval", "x": "estimate", "y": "level"},
+        _none_yet(h) if planned else "not applicable: the plan names no subgroup",
+        notes=["Read whether the levels differ from interaction_p_adjusted alone: one level being "
+               "clear and another not is no difference between them."] if planned else [],
     )  # fmt: skip
 
 
@@ -772,6 +774,26 @@ def _forks(h: Held) -> dict[str, Any]:
                "alternative checks nothing.",
                "The main row counts, per design, the alternatives run and those that changed "
                "the result."],
+    )  # fmt: skip
+
+
+def _cleanings(h: Held) -> dict[str, Any]:
+    held = h.found.get("cleanings") or {}
+    rows = [
+        {"design": d, **{k: c[k] for k in ("possible", "run", "same_table", "not_run")},
+         "failed": len(c["failed"]), **r, "other_answer": len(r.get("other_answer") or []),
+         "ways_that_answer_otherwise": r.get("other_answer") or []}
+        for d, c in held.items() for r in c.get("results") or []
+    ]  # fmt: skip
+    why = "; ".join(dict.fromkeys(c["why_not"] for c in held.values() if "why_not" in c))
+    return _analysis(
+        "cleanings", "Does the answer hold on the other reasonable ways to clean the data?", rows,
+        {"kind": "interval", "x": "estimate", "low": "lowest", "high": "highest", "y": "label"},
+        why or "no other cleaning was set beside the answer yet",
+        notes=["lowest and highest are the ends of the estimates over the ways of cleaning, not a "
+               "confidence interval.",
+               "It ran after the answer was fixed and never replaces it: no way is the best one, "
+               "and no p-value covers them together."],
     )  # fmt: skip
 
 
@@ -987,7 +1009,7 @@ def _limitations(h: Held) -> dict[str, Any]:
 
 ANALYSES: tuple[Callable[[Held], dict[str, Any]], ...] = (
     _answers, _effect, _folds, _sensitivity, _scores, _scores_by_fold, _configs, _flow, _pr, _roc,
-    _calibration, _decision, _p_values, _forks, _explorations, _exploration_results,
+    _calibration, _decision, _p_values, _forks, _cleanings, _explorations, _exploration_results,
     _exploration_tables, _sealed,
     _development_and_sealed, _coverage, _characteristics, _describe, _groups, _balance,
     _residuals, _forecast, _clusters, _ablation, _screen, _subgroups, _promises, _deviations,
@@ -1029,7 +1051,7 @@ def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]
             4, "finding", "read", "answer",
             f"What the results say of the hypothesis: {a['in_words']} ({_level(a['level'])})",
             hypothesis=a["hypothesis"],
-            why="A lead only: an exploration says what to test, not what holds."
+            why="The answer of these rows: it was not checked on other ones."
             if lead else None, level=a["level"], causes=a["causes"],
             conditions=a["conditions"], reasons=a["reasons"], results=a["results"],
             basis=[_basis("answers", "answer", member=a["member"]),
@@ -1055,7 +1077,8 @@ def _t_answers(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]
             why=" ".join(x for x in (r.get("plan_says") or r.get("rule_says"),
                                      "Not yet checked on data it has not seen."
                                      if r["part"] == "development" else None) if x),
-            level=r["level"], stands="a lead" if r["level"] != "confirmation" else "confirmed",
+            level=r["level"],
+            stands="confirmed" if r["level"] == "confirmation" else "not checked on other rows",
             basis=[_basis("effect", f, **where) for f in fields],
             figure=_shown("effect", **where), ids=[r["result"], r["design"]],
         ))  # fmt: skip
@@ -1140,7 +1163,7 @@ def _t_sealed(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             + (f"the {used:,} rows used to find it." if used else "the rows used to find it.")
             + (f" The rows kept aside are no longer all unseen{f' ({how})' if how else ''}."
                if r["opened"] else ""),
-            why="Part of it may be chance in these rows, so it is a lead, not a confirmed result.",
+            why="It is the best answer this file gives, not a confirmed one.",
             basis=[_basis("sealed", f, design=r["design"])
                    for f in ("development_rows", "opened", "read_here")],
             figure=_shown("sealed", design=r["design"]), ids=[r["design"]],
@@ -1189,7 +1212,11 @@ def _t_secondary(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any
                     at = {"design": design, "part": part, "metric": r["metric"], "analysis": "main"}
                     ideal = f", ideal {exact(r['ideal'])}" if r.get("ideal") is not None else ""
                     name = r["metric"] + " (lower is better)" * (
-                        not standard.higher_is_better(r["metric"])
+                        not (
+                            h.rule(design).get("higher_is_better", True)
+                            if r["metric"] == (h.by_design.get(design) or {}).get("metric")
+                            else standard.higher_is_better(r["metric"])
+                        )
                     )
                     basis += [_basis("scores", f, config=config, **at)
                               for f in ("score", "ideal") if f == "score" or ideal]  # fmt: skip
@@ -1288,6 +1315,19 @@ def _t_forks(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
             figure=_shown("forks"),
         ))  # fmt: skip
         break
+    for r in made["cleanings"]["rows"]:
+        if r["other_answer"]:
+            at = {"design": r["design"], "result": r["result"]}
+            out.append(_takeaway(
+                4, "finding", "read", "robustness",
+                f"The answer depends on how the data were cleaned: {r['other_answer']} of the "
+                f"{r['with_a_number']} ways of cleaning that gave a number answer otherwise; it "
+                f"goes from {h.said(r['design'], r['lowest'])} to "
+                f"{h.said(r['design'], r['highest'])}.", moved_most_by=r["moved_most_by"],
+                basis=[_basis("cleanings", f, **at)
+                       for f in ("other_answer", "with_a_number", "lowest", "highest")],
+                figure=_shown("cleanings"),
+            ))  # fmt: skip
     left = [r for r in rows if r.get("status") == "not carried out"]
     if left:
         out.append(_takeaway(

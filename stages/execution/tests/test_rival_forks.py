@@ -83,6 +83,20 @@ def test_a_check_is_read_alone_so_only_the_data_make_it_answer_otherwise():
     assert holds(-1.6, "worse", first=-1.5) and holds(-2.5, "worse", first=-1.5) is False
 
 
+def test_two_checks_that_are_one_computation_count_once():
+    p = _planned({"adjust_for": "income"})
+    p.forks = [*p.forks, N(**{**vars(p.forks[0]), "id": "r2"})]
+    evidence = _result(1.5).items[0].evidence
+    main = decide([Claimed(key="d/sealed/k", design="d", member="H1", rule=p.analysis.rule,
+                           evidence=evidence)], within={}, family=None, level="confirmation")
+    first, again = forks.read_forks(
+        p, design="d", member="H1", part="sealed", main=_result(1.5), alpha=0.05,
+        main_decisions={"k": main[0]}, runs={"r1": _result(1.4), "r2": _result(1.4)},
+    )  # fmt: skip
+    assert first.holds is True and first.why is None
+    assert again.holds is None and again.why == forks.SAME_MODELS
+
+
 ONLY = {"restrict": {"column": "town", "op": "==", "value": "big"}}
 MORE = {"adjust_for": "income"}
 

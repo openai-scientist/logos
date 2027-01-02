@@ -42,11 +42,18 @@ class SealOpening(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
 
 
+class AnalysisWithdrawIn(BaseModel):
+    reason: str = Field(min_length=20, max_length=2000)
+
+
 class DeviationIn(BaseModel):
     design: str = Field(min_length=1, max_length=200)
     what: str = Field(min_length=1, max_length=2000)
     why: str = Field(min_length=1, max_length=4000)
     changes_test: bool
+    #: the number of an earlier deviation of the same design (1 for the first recorded) whose
+    #: words these replace; the record keeps both
+    revises: int | None = Field(default=None, ge=1)
 
 
 class ConclusionIn(BaseModel):
@@ -103,6 +110,10 @@ def _view(state: service.State, usable: bool | None) -> dict[str, Any]:
     runs += [run(k, v, "interrupted") for k, v in state.interrupted.items()]
     for (design, part, fork), body in state.forks.items():
         runs.append({**run((design, part), body, body["status"]), "fork": fork})
+    cleanings = {
+        d: {k: body.get(k) for k in ("status", "failure", "at")} | (body.get("cleanings") or {})
+        for (d, _, _), body in state.cleanings.items()
+    }
     return {
         "family": {
             **f.ref,
@@ -132,6 +143,8 @@ def _view(state: service.State, usable: bool | None) -> dict[str, Any]:
         },
         "data_readable": usable,
         "runs": runs,
+        # by design, the locked answer beside the other ways to clean the data
+        "cleanings": cleanings,
         "seal": state.seal,
         # what the sealed rows cannot show, known before they are opened (they open once)
         "seal_warnings": state.seal_warnings(),
@@ -245,13 +258,36 @@ async def add_deviation(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Record a change from a locked Protocol: what, why, and whether it changes a test. Whether
-    a result had been seen is read from the record, not asked."""
+    a result had been seen is read from the record, not asked. With ``revises``, reword an
+    earlier one: the record keeps its first words and when it was declared."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
     found = await service.add_deviation(
         request.app.state, workspace, body.design, body.what, body.why, body.changes_test,
-        user_id=principal.user.id,
+        user_id=principal.user.id, revises=body.revises,
     )  # fmt: skip
     return ok(found.model_dump(mode="json"))
+
+
+@router.post(
+    "/analyses/{analysis}/withdraw", status_code=201, response_model=ApiResponse[dict[str, Any]]
+)
+async def withdraw_analysis(
+    project_id: UUID,
+    workspace_id: UUID,
+    analysis: int,
+    body: AnalysisWithdrawIn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Withdraw an analysis found invalid after it ran, with why: it stays in the record and the
+    package, and its results are not reported. Again on a withdrawn analysis, reword its why."""
+    workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
+    return ok(
+        await service.withdraw_analysis(
+            request.app.state, workspace, analysis, body.reason, user_id=principal.user.id
+        )
+    )
 
 
 @router.post("/read", response_model=ApiResponse[dict[str, Any]])
@@ -335,7 +371,7 @@ async def _assembled_in(
     db: AsyncSession, workspace: Workspace, run_id: str
 ) -> dict[str, Any] | None:
     run = await runs.run_of(db, workspace.id, run_id)
-    return await service.package_of(db, workspace, lambda r: run.holds(r.seq))
+    return await service.package_of(db, workspace, run.holds)
 
 
 async def _package_in(db: AsyncSession, workspace: Workspace, run_id: str) -> dict[str, Any]:

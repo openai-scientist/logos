@@ -19,8 +19,9 @@ from uuid import UUID
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_data.objects import NO_REASON
 from logos_design.parts import drawn
-from logos_execution.contents import answers_section, papers_of
+from logos_execution.contents import papers_of
 from logos_execution.forks import variants
+from logos_execution.page import answer_told
 from logos_execution.plan import run_plan
 from logos_execution.words import verdict
 from pydantic import BaseModel
@@ -230,6 +231,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
             if state.family is None:
                 raise Refused(NO_FAMILY)
             found = await service.contents_of(db, workspace, state, "Research package (draft)")
+        if not part and name in found:  # a part asked for by its name
+            part, name = name, ""
         if part and part not in found:
             held = ", ".join(_overview(found)["parts"])
             raise Refused(f"no part {part}: study, reading, overview, {held}")
@@ -258,7 +261,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
 
     async def reading(key: str) -> Result:
         """The family's reading, or the frozen results before it."""
-        _, state = await _state()
+        workspace, state = await _state()
         f = state.family
         if f is None:
             raise Refused(NO_FAMILY)
@@ -294,11 +297,16 @@ def execution_toolkit(context) -> list[ToolSpec]:
                  if p.estimand and p.estimand.claim == "causal"}  # fmt: skip
         draws |= {x["design"]: x["unrecorded"] for x in state.reading.get("forks") or []
                   if x.get("unrecorded")}  # fmt: skip
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            found = await service.contents_of(db, workspace, state, "Draft")
         return _result({
             "read": True,
-            "answers": [{**a, "in_words": verdict(a),
+            # in the words the report opens with; "yes" and "no" are of the hypothesis, which may
+            # say that nothing changes, and were read as the answer to what the person asked
+            "answers": [{**{k: v for k, v in a.items() if k not in ("answer", "asked")},
+                         "answer": answer_told(found, a), "hypothesis": verdict(a),
                          **({"cause": draws[a["design"]]} if a["design"] in draws else {})}
-                        for a in answers_section(service.work(state))],
+                        for a in found["answers"]],
             "readings": [{**r, "rule": rules.get(r["design"])} for r in readings],
             "not_computed": state.reading.get("not_computed", []),
         })  # fmt: skip
@@ -473,7 +481,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
         class), ``folds(config_id)`` (the run's own predictions of the part, as the platform made
         them: on the development rows each row's out-of-fold prediction, with ``repeat``,
         ``fold``, ``y`` and ``p``, indexed as ``table``; every configuration has the same
-        rows in the same order, so compare two by position, never by a merge),
+        rows in the same order, so compare two by position, never by a merge; in a sealed
+        analysis it gives the sealed rows' predictions, never the development ones),
         ``predictions(config_id)`` (on the sealed part: the locked model fitted on the
         development rows, a frame with ``y`` and ``p`` for each sealed row, indexed as
         ``table``; ``without=[...]`` refits it without some columns),

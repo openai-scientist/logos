@@ -139,6 +139,18 @@ if plan.get("outcome"):
         y = pd.to_numeric(raw, errors="coerce")
 
 
+def _units():
+    import ast
+
+    body = ast.parse(_held["harness.py"]).body if plan.get("group_by") else []
+    key = [n for n in body if isinstance(n, ast.FunctionDef) and n.name == "unit_key"]
+    if not key:
+        return None
+    scope = {**globals(), "TABLE": table, "PLAN": plan}
+    exec(compile(ast.Module(key, []), "harness", "exec"), scope)
+    return scope["unit_key"]()
+
+
 def predictions(config, seed=None, without=()):
     n = plan.get("train_rows")
     if not n:
@@ -155,7 +167,10 @@ def predictions(config, seed=None, without=()):
     if plan.get("kind") == "binary":
         target = target.astype(int)
     model = _build(config, plan["seed_base"] if seed is None else seed)
-    model.fit(x.iloc[:n][seen], target)
+    # a search over folds that keep each unit whole reads the units, by the harness's own key
+    units = _units() if hasattr(model, "cv") else None
+    groups = {} if units is None else {"groups": units.iloc[:n][seen].to_numpy()}
+    model.fit(x.iloc[:n][seen], target, **groups)
     rest = x.iloc[n:]
     p = model.predict_proba(rest)[:, 1] if hasattr(model, "predict_proba") else model.predict(rest)
     return pd.DataFrame({"y": y.iloc[n:].to_numpy(), "p": p}, index=rest.index)

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from logos_execution.page import DETAILS, first_page
-from logos_execution.report import _limitations
+from logos_execution.page import DETAILS, _by_subgroup, answer_told, first_page
+from logos_execution.report import LIMITS_FILE, limits_file
+from logos_execution.words import Scale
 
 SEALED = {"part": "sealed", "estimate": 0.064, "low": 0.052, "high": 0.075, "level": "confirmation"}
 
@@ -53,6 +54,18 @@ def test_the_page_opens_with_the_question_and_the_finding_and_draws_it():
     assert "price: 1,031 cells divided by 100 (values above 33,720)" in text
     (path, drawn), *_ = files.items()
     assert f"]({path})" in text and b"By category" in drawn
+
+
+def test_the_answer_told_before_the_page_is_the_one_the_page_opens_with():
+    """1230-094733-d5b7: the assistant read "answer: yes, asked: no" and wrote that the records do
+    not settle it, under a page that says there is no difference of that size."""
+    flat = {**SEALED, "estimate": -1.0, "low": -3.0, "high": 1.0}
+    held = _contents(flat, unit="percent", measure="mean_difference",
+                     answer={"answer": "yes", "asked": "no"})  # fmt: skip
+    held["designs"][0]["rule"]["smallest_difference"] = 5
+    told = answer_told(held, held["answers"][0])
+    assert told.startswith("There is no difference as large as 5 percentage points")
+    assert told in first_page(held)[0]
 
 
 def test_an_answer_that_rests_on_a_change_of_unit_says_what_it_holds_on():
@@ -228,6 +241,43 @@ def test_what_could_turn_the_answer_stays_on_the_first_page():
     assert "Large ages. Tried, with another answer: Ages under 120" in page
 
 
+@pytest.mark.parametrize("p, why, says", [
+    (0.004, None, "The result differs by ward (planned; p = 0.004): A:"),
+    (0.3, None, "No clear difference by ward was found (planned; p = 0.3)"),
+    (None, "a unit has rows in more than one level", "whether they differ is open: a unit has"),
+])  # fmt: skip
+def test_a_subgroup_is_read_by_the_test_of_the_difference_alone(p, why, says):
+    """Level A is clear and level B is not in all three: that alone says nothing."""
+    levels = [{"level": "A", "n": 900, "estimate": 0.08, "low": 0.06, "high": 0.1},
+              {"level": "B", "n": 90, "estimate": 0.04, "low": -0.02, "high": 0.1},
+              {"level": "C", "n": 3, "why": "too few rows"}]  # fmt: skip
+    found = _contents({**SEALED, "subgroups": [
+        {"column": "ward", "levels": levels, "p": p, "p_adjusted": p, "why": why}]})  # fmt: skip
+    found["results"][0]["subgroups"][0]["blank"] = 800
+    found["promises"] = [{"kind": "subgroup", "design": "d", "id": "age", "name": "age",
+                          "state": "not_delivered", "why": "x",
+                          "detail": "no few levels"}]  # fmt: skip
+    page, details = first_page(found)[0].split(DETAILS)
+    assert says in page
+    assert "- C (3 rows): no number, too few rows" in details
+    assert "- blank (800 rows): in no level" in details
+    # one that gave nothing is said too, not only kept in the promises
+    assert "differs by age was planned and has no answer: no few levels." in page
+
+
+def test_each_subgroup_reading_says_which_comparison_it_is_of():
+    levels = [{"level": x, "n": 90, "estimate": 0.08, "low": 0.06, "high": 0.1} for x in "AB"]
+    two = [{"compared": c, "reference": "C1", "subgroups": [
+        {"column": "ward", "levels": levels, "p": p, "p_adjusted": p, "why": None}]}
+        for c, p in (("C2", 0.004), ("C3", 0.6))]  # fmt: skip
+    told, each = _by_subgroup({"configs": [{"id": "C2", "model": "boosted_trees"}]}, two,
+                              Scale({}, {}))  # fmt: skip
+    assert told[0].startswith("boosted trees against C1: The result differs by ward")
+    assert told[1].startswith("C3 against C1: No clear difference by ward")
+    assert [x for x in each if x.endswith("By ward:")] == [
+        "boosted trees against C1: By ward:", "C3 against C1: By ward:"]  # fmt: skip
+
+
 def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_printed():
     found = _contents(SEALED)
     found["designs"][0]["rivals"] = [{"statement": f"Rival {i}."} for i in range(4)]
@@ -245,21 +295,21 @@ def test_every_open_point_of_the_reviewer_and_every_limit_of_a_used_column_is_pr
     small = {"where": "H1", "text": "A word.", "harm": "", "level": "minor", "stands": "minor"}
     found["reviews"] = [{"state": "done", "model": "m", "points": [small]}]
     found["review_counts"] = "2 important points: 2 with no answer; 1 minor one in the appendix"
-    page, whole = first_page(found)[0].split(DETAILS)
+    page = first_page(found)[0].split(DETAILS)[0]
     said = page.split("## What could change this answer")[1].split("##")[0]
     limits, opinion = said.split("What the independent reviewer noted and did not close")
     assert "- H1: Doubt 1. Too sure. How it stands: no answer." in opinion
-    assert "- H1: Doubt 1. Too sure. How it stands: no answer." in whole
     assert "A word" not in said
-    # a point on words written again since is counted here, and stands whole in the appendix
+    # a point on words written again since is counted here, and stands whole in the file
     assert "Doubt since gone" not in said and "nobody checked again: 1, each" in said
     assert all(f"- Rival {i}." in limits for i in range(4))
     assert all(f"- Age limit {i}." in limits for i in range(4))
-    assert "- Not reviewed independently" in limits
+    # who read the work is said after what may be wrong with it
+    assert limits.index("- Rival 3.") < limits.index("- Not reviewed independently")
     # the plan's, the rows' and how the work went
     assert "Survey" not in page
-    assert "- 3 more: see Limitations in the appendix" in limits
-    appendix = "\n".join(_limitations(found))
+    assert f"- 3 more on record: see `{LIMITS_FILE}`" in limits
+    appendix = limits_file(found).decode()
     assert "Doubt since gone." in appendix
     assert "Survey: all read." in appendix
     assert "wards differ." in appendix and "Row numbers." in appendix

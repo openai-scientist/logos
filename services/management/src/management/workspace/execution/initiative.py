@@ -31,7 +31,11 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from logos_data import review
+from logos_execution.cleanings import CHANGES, limits
+from logos_execution.doubts import UNEVEN
+from logos_execution.family import no_skill
 from logos_execution.forks import agrees, apart
+from logos_execution.page import answers_told
 from sqlalchemy.exc import DBAPIError
 
 from management.core.errors import APIError
@@ -88,12 +92,55 @@ REVIEWED = (
     "can; where a draft says more than the results, or something wrong, draft it again "
     "corrected. The conclusion is the researcher's: they get your corrected draft now, to approve "
     "as it is or write in their own words. Then write "
-    "the researcher the message they will act on, whole in itself: the answer to their question "
-    "first, with the number, its interval and the rows it comes from; what it means for their "
-    "decision; the one or two doubts that could change it; what the draft now says otherwise than "
-    "before, if anything. They never saw the review: name no point or run by its "
-    "number. The points:\n"
+    "the researcher the message they will act on, whole in itself: the answer below "
+    "first, in your own words, with the number, its interval and the rows it comes from, and what "
+    "it means for their decision; then the one or two doubts that could turn it, each with how to "
+    "find out; what the draft now says otherwise than before, if anything; and, where these "
+    "results open one, the question most worth asking next, new to them, theirs to take or "
+    "leave. They never saw the "
+    "review: name no point or run by its number. The points:\n"
 )
+
+
+#: of 178 conclusions 58 held a question, and nobody answered one of them (30/12)
+CONCLUDED = (
+    "The researcher wrote their conclusion in their own words, below. It stands as they wrote it. "
+    "Answer them shortly, as one who worked with them: each question in it, and where it says "
+    "something the results do not, what they do say. When there is neither, say so in a line. "
+    "Their words:\n"
+)
+#: the answer goes with the work: left to judge it again beside a hundred caveats, the assistant
+#: told nine settled studies of nine as open (30/12)
+ANSWERED = (
+    "\n\nThe answer by the rule fixed before the result, as the page they get opens with it, and "
+    "what they said it leads to:\n"
+)
+
+
+NO_SKILL = (
+    "\n\nFirst of all: for {where}, neither model of a comparison is shown to beat a constant "
+    "prediction on these rows (the notes of the results give the numbers). Until that is "
+    "explained, the difference between the models answers nothing. Find the cause as the skill "
+    "beyond-the-locked-result says under 'When no model beats a constant prediction', then tell "
+    "the researcher plainly that the models do not predict here, what the cause is, and that "
+    "the choice is theirs: take the design back to Experimental Design, record a deviation, or "
+    "go on and report that the question could not be answered on these rows."
+)
+
+
+def _flat(state: service.State) -> str:
+    """The addition to a moment when models that do not predict were compared, or nothing."""
+    f = state.family
+    assert f is not None
+    where = [
+        f"{f.member(design)['member']} on the {part} rows"
+        for (design, part), done in sorted(state.done.items())
+        # only a result scored beside the constant prediction can say so
+        if (done.get("result") or {}).get("skill")
+        and (result := state.result(design, part)) is not None
+        and no_skill(result)
+    ]
+    return NO_SKILL.format(where=", ".join(where)) if where else ""
 
 
 def _results(state: service.State, part: str) -> bool:
@@ -104,6 +151,14 @@ def _results(state: service.State, part: str) -> bool:
 
 def _forks_in(state: service.State) -> bool:
     return all((state.forks.get(key) or {}).get("status") == "done" for key in state.forks_needed())
+
+
+def _comparing(state: service.State) -> bool:
+    """Whether the other cleanings are still to come: what the platform reads and drafts then
+    knows of them. A person who asks for the reading does not wait for them."""
+    return bool(state.cleanings_needed()) or any(
+        x["status"] == "running" for x in state.cleanings.values()
+    )
 
 
 def _broken(state: service.State) -> dict[str, str]:
@@ -118,7 +173,7 @@ def readable(state: service.State) -> bool:
     """Whether the platform reads the family now: every run the family needs ended, and the
     assistant has looked once into those that gave no result."""
     ended = [state.done.get(k) for k in state.needed()]
-    if state.reading is not None or not all(ended) or not _forks_in(state):
+    if state.reading is not None or not all(ended) or not _forks_in(state) or _comparing(state):
         return False
     failed, broken = sum("failure" in b for b in ended), _broken(state)
     on = ", ".join(broken)
@@ -146,6 +201,10 @@ def _disagreements(state: service.State) -> str:
     for (d, part), body in sorted(state.done.items()):
         if (second := body.get("recount") or {}).get("state") == "mismatch":
             found.append(f"{d} on the {part} rows: a second computation found {second.get('why')}")
+    found += [
+        f"{d}: {x['text']}" for (d, _, _), body in sorted(state.cleanings.items())
+        for x in limits(body.get("cleanings")) if x["kind"] in (CHANGES, UNEVEN)
+    ]  # fmt: skip
     if not found:
         return ""
     return (
@@ -165,11 +224,20 @@ def due(state: service.State) -> Moment | None:
     broken = _broken(state)
     if state.reading is not None:
         on = str(state.reading["seq"])
-        found = Moment("read", on, READ + _disagreements(state))
+        found = Moment("read", on, READ + _disagreements(state) + _flat(state))
         ask = [p for p in state.points.values() if p.asks]
         if (last := state.reviewed()) and ask:
             points = "\n".join(f"- {p.id}, on {p.where}: {p.text} {p.harm}".rstrip() for p in ask)
             found = Moment("reviewed", str(last["seq"]), REVIEWED + points)
+        own = {
+            k: c
+            for k, c in state.conclusions.items()
+            if c["text"].strip() != str((state.drafts.get(k) or {}).get("text")).strip()
+        }
+        if own and concluded(state) and _asked(state, found):
+            words = "\n".join(f"- {c['text']}" for c in own.values())
+            found = Moment("concluded", str(max(c["seq"] for c in own.values())),
+                           CONCLUDED + words)  # fmt: skip
     elif broken:
         said = "; ".join(f"{k}: {why}" for k, why in broken.items())
         found = Moment(
@@ -184,10 +252,12 @@ def due(state: service.State) -> Moment | None:
         # what they wrote in another Workspace held the check back: the assistant reads it, once
         held = state.starts and not state.asks_first
         found = Moment("held" if held else "developed", f.object_id + f":{f.version}",
-                       ("" if held else DEVELOPED) + state.goes_on)  # fmt: skip
-    if found is None or any(a["moment"] == found.key and a["on"] == found.on for a in state.asked):
-        return None
-    return found
+                       ("" if held else DEVELOPED + _flat(state)) + state.goes_on)  # fmt: skip
+    return None if found is None or _asked(state, found) else found
+
+
+def _asked(state: service.State, moment: Moment) -> bool:
+    return any(a["moment"] == moment.key and a["on"] == moment.on for a in state.asked)
 
 
 def concluded(state: service.State) -> bool:
@@ -218,6 +288,11 @@ async def _ask(app_state, workspace: Workspace, user_id: UUID, moment: Moment, f
     if moment.key in FIRST:  # said in another conversation, a stop still counts
         said = await latest_words(app_state, workspace.id)
         text += f"\nTheir latest words in the study: {json.dumps(said, ensure_ascii=False)}"
+    if moment.key in ("read", "reviewed", "concluded"):
+        async with study_reads(app_state, workspace.id) as db:
+            state = await service.state_of(db, workspace)
+            found = await service.contents_of(db, workspace, state, "Draft")
+        text += ANSWERED + answers_told(found)
     turn_id = await start(app_state, workspace, session, user_id, text, title="Execution",
                           by="code")  # fmt: skip
     async with study_writes(app_state, workspace.id) as db:
@@ -272,6 +347,12 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
         if waits:  # on data withdrawn since, the run says so: then what did run is read
             await service.start_runs(
                 app_state, workspace, part, waits, user_id=user_id, by_code=True
+            )
+            return
+        # after the main number is frozen, never before: how far it holds, not what to choose
+        if beside := [d for d, p in state.cleanings_needed() if p == part]:
+            await service.start_runs(
+                app_state, workspace, part, beside, user_id=user_id, by_code=True, cleanings=True
             )
             return
     failed = any("failure" in b for b in state.done.values())
@@ -475,7 +556,7 @@ def standing(
             "you", "start the final check on rows not used yet, or stop at this first answer. You "
             f"are asked because {why}" + _chance(state.family),
             next="the check runs once and is read by the rule fixed before; without it the first "
-            "answer stands as a lead, not a confirmed result"
+            "answer stands, not checked on other rows"
             + (f". The rows for it {state.rows_said}" if state.opened_before else ""),
             answer=[{"by": "screen", "part": "seal"}],
         )  # fmt: skip

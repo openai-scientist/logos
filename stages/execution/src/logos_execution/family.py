@@ -30,7 +30,7 @@ from logos_execution.decide import (
 )
 from logos_execution.evidence import fewest_apart, fewest_units
 from logos_execution.label import Deviation, Label
-from logos_execution.results import Item, Result
+from logos_execution.results import Item, Result, Skill
 from logos_execution.sensitivity import Sensitivity, retrodesign, spread_of
 from logos_execution.words import SAID
 
@@ -75,6 +75,9 @@ class Reading(_Frozen):
     #: whether only a loss of the margin could exist here (``no_room``): what the design could
     #: have seen then says nothing of a gain
     loss_only: bool = False
+    #: whether neither model of the comparison is shown to beat a constant prediction on these
+    #: rows (``no_skill``): the difference is then no finding about which predicts better
+    no_skill: bool = False
     #: how many independent units (or rows, when each row is one) the sealed rows were scored on
     units: int | None = None
     #: read by nothing here: ``answer.otherwise`` says which locked analyses answer otherwise. It
@@ -142,13 +145,60 @@ def no_room(protocol: Protocol, result: Result) -> dict[str, str]:
     return out
 
 
+def over_origins(protocol: Protocol, item: Item) -> bool:
+    """Whether the item's interval is a corrected resampled t over origins in time order."""
+    return (
+        item.evidence.method == "corrected_resampled_t"
+        and protocol.validation.scheme.startswith("rolling_origin")
+        and len(item.evidence.values) > 1
+    )
+
+
+def _gain(s: Skill) -> str:
+    """One model against the constant prediction, in a clause."""
+    over = (
+        f"better in {s.better} of {s.folds} folds, a gain of {s.gain:.4f} "
+        f"[{s.low:.4f}, {s.high:.4f}]"
+        if s.low is not None and s.high is not None
+        else f"a gain of {s.gain:.4f}"
+    )
+    return f"{s.name} scores {s.value:.4f} ({over})"
+
+
+def no_skill(result: Result) -> dict[str, str]:
+    """By result key: neither model of the comparison is shown to beat the constant prediction
+    the platform scores on the same rows (``Result.skill``), so the difference between them says
+    which fails less, not which predicts better. A comparison with the plan's own constant
+    baseline has no entry: it is the check itself."""
+    by = {s.config: s for s in result.skill}
+    out = {}
+    for item in result.items:
+        pair = [by.get(item.compared or ""), by.get(item.reference or "")]
+        if any(s is None or s.shown for s in pair):
+            continue
+        a, b = pair
+        out[item.key] = (
+            f"Neither model is shown to beat a constant prediction on the {result.part} rows: in "
+            f"{a.metric}, where the constant prediction (the mean of the outcome of the training "
+            f"rows) scores {a.floor:.4f}, {_gain(a)} and {_gain(b)}. A gain is counted so that "
+            "above zero is better than the constant. A difference between two models that do "
+            "not predict says which fails less, not which predicts better: find out why they do "
+            "not predict before the difference is read."
+        )
+    return out
+
+
 def before_seal(protocol: Protocol, development: Result, units: int | None) -> list[str]:
     """What the development rows already say the sealed rows cannot show: read before they are
     opened, as they open once."""
     if protocol.question_type not in MODEL_COMPARISONS:
-        return []
+        return list(dict.fromkeys(no_skill(development).values()))
     few = few_units(units, _alpha(protocol)) if units is not None else None
-    return [*([few] if few else []), *no_room(protocol, development).values()]
+    return [
+        *([few] if few else []),
+        *no_room(protocol, development).values(),
+        *dict.fromkeys(no_skill(development).values()),
+    ]
 
 
 def lowered(reading: Reading, why: str) -> Reading:
@@ -294,11 +344,19 @@ def read_family(members: list[Member]) -> list[Reading]:
     by_level: dict[str, list[Claimed]] = {"confirmation": [], "exploration": []}
     readings: list[Reading] = []
     found: dict[str, tuple[Member, Item]] = {}
+    flat_keys: set[str] = set()
     few: dict[str, str | None] = {}
     notes: dict[str, list[str]] = {}
     for m in members:
         primary, tested = _primary(m.protocol, m.result.member)
+        # a hypothesis is decided by the comparisons against its design's baseline; a pair the
+        # plan reports beside them (the same contrast in another model, against that model's
+        # reference) is adjusted within the design, never counted in the family's confirmatory
+        # set (I05 adjusted six comparisons for two hypotheses)
+        baseline = {c.id for c in m.protocol.matrix if c.role == "baseline"}
         room = no_room(m.protocol, m.result)
+        flat = no_skill(m.result)
+        flat_keys |= {f"{m.design}/{m.result.part}/{k}" for k in flat}
         for item in m.result.items:
             key = f"{m.design}/{m.result.part}/{item.key}"
             found[key] = (m, item)
@@ -314,7 +372,22 @@ def read_family(members: list[Member]) -> list[Reading]:
             # the design part runs within the design, so a development lead is never in the
             # family's confirmation set
             few[key] = few_for(item, alpha)
-            notes[key] = [room[item.key]] if item.key in room else []
+            notes[key] = [x[item.key] for x in (flat, room) if item.key in x]
+            if over_origins(m.protocol, item):
+                notes[key].append(
+                    f"The interval is a corrected resampled t over {item.evidence.n} origins in "
+                    "time order. The correction was derived for rows resampled at random (Nadeau "
+                    "& Bengio 2003); origins in time order are few, each learns from more rows "
+                    "than the one before and they cannot be exchanged, so the interval is "
+                    "approximate. The difference at each origin, in order: "
+                    + ", ".join(f"{v:.4f}" for v in item.evidence.values)
+                    + "."
+                )
+                if (planned := m.protocol.validation.origins or 0) > (item.evidence.n or 0):
+                    notes[key].append(
+                        f"{item.evidence.n} of the {planned} planned origins ran: rows of one time "
+                        "stay on one side, and the data hold too few different times for more."
+                    )
             if "units" in (item.units or {}):
                 notes[key].append(
                     f"The rows repeat their units: {item.units['units']} independent units are "
@@ -347,7 +420,11 @@ def read_family(members: list[Member]) -> list[Reading]:
                 Claimed(
                     key=key, design=f"{m.design}/{m.result.part}", member=m.result.member,
                     rule=rule, evidence=item.evidence,
-                    primary=primary, tested=tested,
+                    # a design that names no baseline decides by all its comparisons, as before
+                    primary=primary
+                    and (not baseline or item.compared is None
+                         or bool({item.compared, item.reference} & baseline)),
+                    tested=tested,
                 )
             )  # fmt: skip
     within_parts = {f"{m.design}/{m.result.part}": within[m.design] for m in members}
@@ -374,6 +451,7 @@ def read_family(members: list[Member]) -> list[Reading]:
                     decision=decision, notes=notes[decision.key],
                     conditions=m.label.conditions,
                     units=_units(item), loss_only=item.key in room,
+                    no_skill=decision.key in flat_keys,
                     sensitivity=_sensitivity(m.protocol, item, alpha) if decision.p else None,
                     if_blanks_differ=if_blanks_differ(m.protocol, item, decision, m.rows),
                 )

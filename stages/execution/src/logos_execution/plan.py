@@ -17,7 +17,7 @@ from typing import Literal
 
 from logos_design.check import plan as sandbox_plan
 from logos_design.model import Config, Protocol
-from logos_design.standard import Standard, standard_of
+from logos_design.standard import CONSTANT, Standard, standard_of
 
 Part = Literal["development", "sealed"]
 #: the standard's default when it names no number of draws
@@ -43,7 +43,12 @@ def pairs(protocol: Protocol) -> list[tuple[str, str]]:
         arms = list(dict.fromkeys(protocol.decisions.arms))
         armed = [c for c in matrix if c.arm in arms]
         if arms and arms[0].startswith("model:"):
-            return [(b.id, a.id) for a, b in combinations(armed, 2)]
+            # a later arm is read against an earlier one; the constant baseline is always the
+            # reference, so its row says how far a model is above chance
+            return [
+                (a.id, b.id) if b.model in CONSTANT else (b.id, a.id)
+                for a, b in combinations(armed, 2)
+            ]
         by_model: dict[str, list[Config]] = {}
         for c in armed:
             by_model.setdefault(c.model, []).append(c)
@@ -53,7 +58,9 @@ def pairs(protocol: Protocol) -> list[tuple[str, str]]:
             if c.role == "compared" and c.arm in arms:
                 defaults = ("baseline", "reference")
                 ref = next((r for r in matrix if r.model == c.model and r.role in defaults), None)
-                if ref is not None and (c.id, ref.id) not in found:
+                # one comparison per pair: the same difference read the other way round is no
+                # second test (I05 read and adjusted each pair twice)
+                if ref is not None and {(c.id, ref.id), (ref.id, c.id)}.isdisjoint(found):
                     found.append((c.id, ref.id))
         return found
     baseline = next((c for c in matrix if c.role == "baseline"), None)

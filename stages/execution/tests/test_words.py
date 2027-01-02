@@ -50,7 +50,7 @@ def test_the_action_printed_is_the_one_the_person_tied_to_the_answer(answer, sho
     [("yes", (2.0, 3.0), "confirmation", {}, "larger than 1, the size that matters. What causes "
       "it is not shown.", "a lead"),
      ("no", (-0.5, 0.5), "exploration", {}, "no difference as large as 1, the size that matters. "
-      "It is a lead", "causes"),
+      "By the rule the plan fixed, that is a full answer for these rows", "causes"),
      ("no", (-3.0, 0.5), "exploration", {}, "as large as 1, the size that matters, on the side "
       "asked about.", "not there"),
      ("no", (-3.0, -0.5), "exploration", {}, "goes the other way", "as large"),
@@ -76,6 +76,9 @@ def test_the_page_answers_what_was_asked_and_no_more(asked, at, level, more, sai
     assert bool(told) == bool(said)
     unsure = _answered(found | {"beside": {"D": [raw]}}, a, design, Scale(design, {}))
     assert ("It rests on how values" in unsure) == bool(said)
+    # a full answer is one the rule gives and nothing said beside it takes from
+    full = level == "exploration" and asked in ("yes", "no") and "otherwise" not in more
+    assert (("a full answer" in told) == full) and "a full answer" not in unsure
 
 
 def test_where_no_one_sentence_holds_the_answer_the_page_says_so():

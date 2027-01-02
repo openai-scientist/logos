@@ -165,8 +165,33 @@ def test_each_design_runs_every_fold_then_scores_the_sealed_rows_once(family_run
     assert [i.evidence.method for i in sealed.result.items] == ["paired_bootstrap"] * 2
     assert sealed.result.rows == DEV + SEALED and not sealed.result.not_computed
     assert all(i.evidence.n == SEALED for i in sealed.result.items)
+    assert not any(i.subgroups for i in sealed.result.items)  # none planned, no cell blank
     assert dev.label.level == "exploration" and sealed.label.level == "confirmation"
     assert sealed.result.environment and sealed.result.hashes["harness.py"]
+
+
+@pytest.mark.parametrize("higher", [True, False])
+def test_a_prediction_is_read_apart_on_the_rows_with_a_blank_cell(tmp_path, higher):
+    """As its plan says; each level's number has the sign of the answer: above 0 is better."""
+    protocol, table = _protocols()["D-H1"], _table()
+    table.loc[::4, "x2"] = np.nan
+    plan = run_plan(protocol, "sealed", train_rows=DEV)
+    facts, scores, _ = _run(tmp_path / "r", plan, table, source(protocol))
+    if not higher:
+        rule = protocol.analysis.rule.model_copy(update={"higher_is_better": False})
+        protocol = protocol.model_copy(
+            update={"analysis": protocol.analysis.model_copy(update={"rule": rule})}
+        )
+    result = read(protocol, design="D", member="H1", part="sealed", facts=facts, scores=scores)
+    for item, raw in zip(result.items, scores["paired"], strict=True):
+        (apart,) = item.subgroups
+        assert [(x["level"], x["n"]) for x in apart["levels"]] == [
+            ("a value blank", SEALED // 4), ("every value present", SEALED - SEALED // 4)
+        ]  # fmt: skip
+        assert 0 <= apart["p"] <= 1
+        for x, y in zip(apart["levels"], raw["subgroups"][0]["levels"], strict=True):
+            assert x["estimate"] == (1 if higher else -1) * y["estimate"]
+            assert x["low"] < x["estimate"] < x["high"]
 
 
 def test_a_hypothesis_not_handed_on_still_counts_and_is_named(family_run):
@@ -314,27 +339,32 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
                                  value="none", reason="A short test of the flow, on purpose.")],
     })  # fmt: skip
     readings = read_family(members)
+    held = {"title": "t", "limitations": _limited(design, warned)}
     text = report.render(
-        held={"title": "t", "limitations": _limited(design, warned)}, products=[],
+        held=held, products=[],
         protocols={design: warned}, readings=readings, deviations=[], conclusions={},
         not_computed=[],
     )  # fmt: skip
     assert "locked with the plan before any result" in text and "small_random_search" in text
-    assert "if it is there: 4%" in text and "12 scoring rows repeat" in text
+    # the limits stand in their own file: inside the report they outweighed the answer
+    limits = report.limits_file(held).decode()
+    assert report.LIMITS_FILE in text and "12 scoring rows repeat" not in text
+    assert "if it is there: 4%" in limits and "12 scoring rows repeat" in limits
 
 
 def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_holds(
     family_run, tmp_path
 ):
     """The recheck on unseen seeds runs through the same harness with seeds development never
-    used; the Bayesian correlated t is read from the main folds; no tuning is the main analysis
-    when nothing is tuned. Each is read by the locked rule, unadjusted, beside the main one."""
+    used; the Bayesian correlated t is read from the main folds; a plan that tunes nothing lists
+    no check without tuning, and an older plan that does is told it is the main analysis. Each is
+    read by the locked rule, unadjusted, beside the main one."""
     from logos_execution.forks import SEED_SHIFT, plan_of, read_forks, variants
 
     protocols, members = family_run
     p = protocols["D-H1"]
     kinds = {v.id: v.kind for v in variants(p)}
-    assert kinds["unseen_seeds_recheck"] == "run" and kinds["no_tuning"] == "same"
+    assert kinds["unseen_seeds_recheck"] == "run" and "no_tuning" not in kinds
     readings = read_family(members)
     main = {r.key.rsplit("/", 1)[1]: r.decision for r in readings
             if r.design == "D-H1" and r.part == "sealed"}  # fmt: skip
@@ -374,7 +404,9 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
 
     with_bayes = p.model_copy(update={"forks": [*p.forks, Fork(
         id="bayesian_correlated_t", name="bayesian correlated t", change="Benavoli et al.",
-        why="Beside the main analysis.", source="standard")]})  # fmt: skip
+        why="Beside the main analysis.", source="standard"), Fork(
+        id="no_tuning", name="no tuning", change="Library defaults.",
+        why="Another way.", source="standard")]})  # fmt: skip
     bayes = read_forks(with_bayes, design="D-H1", member="H1", part="development",
                        main=dev.result, main_decisions={}, runs={}, alpha=0.05)  # fmt: skip
     posterior = next(f for f in bayes if f.fork == "bayesian_correlated_t" and f.key)
@@ -403,6 +435,34 @@ def _contents(family_run, question=None, sources=None, **more):
         question=question, question_why=None if question else "typed_in", data_why="not_published"
     )
     return contents.build(work, sources, title="Can x predict y?", trace={})
+
+
+def test_a_declared_subgroup_is_delivered_with_its_test_corrected_or_says_why(family_run):
+    protocols, members = family_run
+    levels = [{"level": "x", "n": 9, "estimate": 0.1, "low": 0.0, "high": 0.2}]
+    ran = [{"column": "s", "levels": levels, "p": 0.02, "why": None},
+           {"column": "t", "levels": levels, "p": 0.03, "why": None}]  # fmt: skip
+    plan = {"multiplicity": "holm", "text": "", "subgroups": [
+        {"column": c, "reason": "r", "direction": "", "test": ""} for c in "stu"]}  # fmt: skip
+    m = next(m for m in members if m.design == "D-H1" and m.result.items)
+    given = m.result.model_dump()
+    given["items"][0]["subgroups"] = ran
+    protocol = type(protocols["D-H1"]).model_validate(
+        protocols["D-H1"].model_dump() | {"subgroups": plan}
+    )
+    found = _contents(
+        (
+            {**protocols, "D-H1": protocol},
+            [m.model_copy(update={"protocol": protocol,
+                                  "result": type(m.result).model_validate(given)})],
+        )  # fmt: skip
+    )
+    states = {p["id"]: (p["state"], p["detail"]) for p in found["promises"]
+              if p["kind"] == "subgroup"}  # fmt: skip
+    assert states["s"] == states["t"] == ("delivered", None)
+    assert states["u"][0] == "not_delivered" and states["u"][1]
+    apart = next(r["subgroups"] for r in found["results"] if r.get("subgroups"))
+    assert [g["p_adjusted"] for g in apart] == [0.04, 0.04]  # Holm over the two that were tested
 
 
 def test_the_contents_deliver_each_figure_the_plan_promised_or_say_why(family_run):

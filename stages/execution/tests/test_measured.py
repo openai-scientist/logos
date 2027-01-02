@@ -120,7 +120,7 @@ def test_what_blank_outcomes_would_have_to_be_is_said_beside_what_the_known_ones
     above = float(said.split("above about ")[1].split()[0])
     assert "the answer would then be: yes" in said and "as wide as it is now" in said
     assert filled(above - 1, 0) == filled(2.4, 0) != filled(above + 1, 0)
-    assert "of the 5,873 known ones is 2.4; 90 in 100 single rows lie from" in said
+    assert "of the 5,873 known ones is 2.37; 90 in 100 single rows lie from" in said
 
 
 def test_a_group_with_too_few_blanks_to_show_does_not_hide_the_others():

@@ -20,6 +20,7 @@ from logos_data.review import AGAIN, NOTING, SETTLED, answerable
 from logos_execution import page
 from logos_execution.contents import literature, papers_of
 from logos_execution.forks import variants
+from logos_execution.report import LIMITS_FILE, limits_file
 
 from management.core.errors import APIError
 from management.workspace import review as reviews
@@ -177,6 +178,7 @@ async def _read(
     standing = [p for p in state.points.values() if not p.closed]
     work = {
         "report": service.render(state, products, held, page.first_page(held)[0]),
+        LIMITS_FILE: limits_file(held).decode(),
         "run_coverage": done.run_coverage,
         "readings": now_read["readings"],
         "rows_read": {
@@ -210,10 +212,14 @@ async def _read(
         return Result(work)
 
     def accept(point: dict[str, Any]) -> dict[str, Any]:
-        if unknown := [e for e in point["evidence"] if e not in ids]:
-            raise Refused(f"nothing here has the id {', '.join(unknown)}: cite one of `ids`")
-        kept = ("where", "text", "harm", "evidence", "important")
-        return {k: point[k] for k in kept} | {"rule": None, "clear_when": ""}
+        # a doubt stands on what it cites that is there; one misnamed source does not lose it
+        cited = [e for e in point["evidence"] if e in ids]
+        if not cited:
+            raise Refused(
+                f"nothing here has the id {', '.join(point['evidence'])}: cite one of `ids`"
+            )
+        kept = ("where", "text", "harm", "important")
+        return {k: point[k] for k in kept} | {"evidence": cited, "rule": None, "clear_when": ""}
 
     context = WorkspaceContext(
         app_state=app_state,

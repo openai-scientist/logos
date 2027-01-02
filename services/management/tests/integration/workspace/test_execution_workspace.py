@@ -30,19 +30,21 @@ from logos_agent import Role
 from logos_design.brief import final_check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
+from logos_execution.cleanings import CHANGES, CLEANINGS
+from logos_execution.page import answers_told
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.datasets.models import Dataset
+from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.personal_columns import decide
-from management.workspace import continuity, objects, phases
+from management.workspace import continuity, objects, phases, sandbox
 from management.workspace import links as linking
 from management.workspace.data import service as data_service
 from management.workspace.data.tables import ParentUnreadable
 from management.workspace.design import run as design_run
 from management.workspace.design.run import design_jobs
 from management.workspace.design.service import KIND
-from management.workspace.execution import initiative
+from management.workspace.execution import cleanings, initiative
 from management.workspace.execution import service as execution
 from management.workspace.execution.tools import execution_toolkit
 from management.workspace.models import StudyRecord, Workspace
@@ -110,8 +112,6 @@ async def _start(client, s, ws: dict, **body) -> dict:
     )
     assert made.status_code == 201, made.text
     return made.json()["data"]
-
-
 
 
 async def _lock(harness: Harness, design_ws: dict, view: dict, user_id, agreed=None) -> None:
@@ -612,6 +612,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert (outputs["an"]["stopped_by"], outputs["an"]["exit_code"]) == (None, 0)
         assert {r["member"] for r in outputs["rd"]["readings"]} == {"H1", "H2"}
         assert all(r["rule"] for r in outputs["rd"]["readings"])
+        assert all(" " in a["answer"] and a["hypothesis"] for a in outputs["rd"]["answers"])
         rows = await records(harness, exec_ws["id"])
         asked = next(
             r for r in rows if r.kind == "approval.requested" and r.payload["call_id"] == "dv"
@@ -757,8 +758,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             cwd=package, capture_output=True, text=True,
         )  # fmt: skip
         assert again.returncode == 1 and "DIFFERENT" in again.stdout
-        assert "Asked of the data Workspace and not part of this result" in report
-        assert "- On H1: The answer leans on one fork." in report
+        limits = archive.read("research-package/limitations.md").decode()
+        assert "Asked of the data Workspace and not part of this result" in limits
+        assert "- On H1: The answer leans on one fork." in limits
         assert "research-package/analyses/" in "".join(archive.namelist())
         assert "research-package/code/platform/analysis_prelude.py" in archive.namelist()
         products = json.loads(archive.read("research-package/products.json"))
@@ -1075,7 +1077,8 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         s.model.extend([
             # asked once the development runs are in
             [function_call("execution_read", {"part": "study"}, call_id="study")],
-            [function_call("execution_read", {"part": "data"}, call_id="data")],
+            # a part is read by its name too: 45 reads of 74 bench runs were refused for it
+            [function_call("execution_read", {"part": "study", "name": "data"}, call_id="data")],
             [function_call("execution_analyse",
                            {"design": first, "part": "development", "code": CURVE,
                             "purpose": "Does the outcome drift along the table?"},
@@ -1152,16 +1155,25 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         assert [a["moment"] for a in state["asked"]] == ["developed", "read", "reviewed"]
         assert len(state["reviews"]) == 1 and state["conclusions"] == {}
         assert "Older clients agree more often." in str([c.input for c in reviewer.calls])
+        # the answer the rule gives goes with both, so nobody judges it a second time
+        found = (await client.get(f"{base}/package/contents")).json()["data"]
+        given = answers_told(found)
+        asked = {x["content"] for c in s.model.calls for x in c.input
+                 if isinstance(x, dict) and x.get("role") == "user"}  # fmt: skip
+        assert len(given.splitlines()) >= 2 and sum(given in x for x in asked) == 2
         assert (await client.get(f"{root}/phases")).json()["data"]["current"] == "read"
         said = [
             item for call in s.model.calls for item in call.input
             if isinstance(item, dict) and item.get("type") == "function_call_output"
         ]  # fmt: skip
         assert any("paper 9 is not a paper the question kept" in str(x["output"]) for x in said)
+        assert not any("nothing named" in str(x["output"]) for x in said)
         assert any("does not show that you saw this check" in str(x["output"]) for x in said)
 
         # they approve one draft as it is and write the other in their own words, once each
-        for member, text in (("H1", state["drafts"]["H1"]["text"]), ("H2", "My own words.")):
+        s.model.extend([[assistant_message("Yes, you can.")]])  # what they ask there is answered
+        own = "My own words. Can I tell the others?"
+        for member, text in (("H1", state["drafts"]["H1"]["text"]), ("H2", own)):
             wrote = await client.post(
                 f"{base}/conclusions", headers=s.headers, json={"member": member, "text": text},
             )  # fmt: skip
@@ -1173,7 +1185,9 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         # its author's word: only the reviewer closes a point
         assert point["answer"] == "fixed" and point["closed"] is None and not point["asks"]
         assert state["conclusions"]["H1"]["text"].startswith("In this period")
-        assert state["conclusions"]["H2"]["text"] == "My own words."
+        assert state["conclusions"]["H2"]["text"] == own
+        assert [a["moment"] for a in state["asked"]][3:] == ["concluded"]
+        assert any(own in str(x) for x in s.model.calls[-1].input)
         packed = await client.post(f"{base}/package", json={"title": "Campaign family"},
                                    headers=s.headers)  # fmt: skip
         assert packed.status_code == 201, packed.text
@@ -1182,11 +1196,174 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         state = (await client.get(base)).json()["data"]
         # packing asked for no second review and no more turns: the main part did not change
         assert len(state["reviews"]) == 1
-        assert len(state["asked"]) == 3
+        assert len(state["asked"]) == 4
         assert (await client.get(f"{root}/phases")).json()["data"]["current"] == "package"
         rows = await records(harness, root.rsplit("/", 1)[1])
         by = {r.kind: r.actor_kind for r in rows}
         assert by["execution.read"] == "platform" and by["execution.conclusion"] == "user"
+
+
+async def _unasked(*_args, **_kwargs) -> None:
+    """No assistant takes part: what is tested is what the platform does alone."""
+
+
+async def _on_the_published_table(harness, client, s, monkeypatch) -> tuple[dict, str, list[dict]]:
+    """The family of ``_family``, locked on the published version of its table, whose recipe
+    reads one age as missing on nobody's word: a choice of cleaning the plan's groups turn on."""
+
+    async def afresh(_client, _key, build):
+        return await build()  # this table is no other test's
+
+    step = design_tests._step
+
+    async def of_the_age(client, s, ws, number, **asked):
+        asked |= {"columns": ["age"], "params": {"values": [50], "reason": "unknown"}}
+        return await step(client, s, ws, number, **asked)
+
+    monkeypatch.setattr(harness, "remembered", afresh)
+    monkeypatch.setattr(design_tests, "_step", of_the_age)
+    data_ws, design_ws, key, views = await _family(harness, client, s, monkeypatch)
+    async with study_reads(harness.app.state, UUID(data_ws["id"])) as db:
+        version = await db.scalar(
+            select(DatasetVersion).where(DatasetVersion.kind == "published")
+        )  # fmt: skip
+        assert version.source_details["workspace_id"] == data_ws["id"]
+    for view in views:
+        view["protocol"]["data"] |= {"publication_id": str(version.id),
+                                     "clean_version_id": str(version.id),
+                                     "clean_sha256": version.sha256}  # fmt: skip
+        await _lock(harness, design_ws, view, s.session["user"]["id"])
+    return design_ws, key, views
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("docker", [False, True])
+async def test_the_locked_answer_is_set_beside_the_other_cleanings_after_it_is_in(
+    harness: Harness, confirmable, monkeypatch, docker
+):
+    """Nothing before the sealed rows gave the main number, asked for or not; then the same code
+    on every way of cleaning left open, its own table made again first, the same rows sealed; and
+    the reading, which a person may ask for without it, says what it found."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        app, user = harness.app.state, UUID(s.session["user"]["id"])
+        design_ws, key, views = await _on_the_published_table(harness, client, s, monkeypatch)
+        if docker:  # the runs of the plan and of every cleaning in the image of the product
+            app.workspace_sandbox = None
+            if sandbox.client_and_options(app) is None:
+                pytest.skip(f"no Docker sandbox: Docker or the image {sandbox.image()} is missing")
+        monkeypatch.setattr(initiative, "_ask", _unasked)
+        compared = cleanings._compared
+
+        async def one_stops(app_state, family, design, *rest):
+            if design != views[0]["id"]:
+                raise OSError("the disk is full")
+            return await compared(app_state, family, design, *rest)
+
+        monkeypatch.setattr(cleanings, "_compared", one_stops)
+        root = await _received(harness, client, s, design_ws, key)
+        await _quiet(harness)
+        base, here = f"{root}/execution", UUID(root.rsplit("/", 1)[1])
+        first = views[0]["id"]
+
+        async def held() -> execution.State:
+            async with study_reads(app, here) as db:
+                return await execution.state_of(db, await db.get(Workspace, here))
+
+        # the development runs are in and the plan is locked: still nothing to compare with
+        state = await held()
+        assert {part for _, part in state.done} == {"development"}
+        assert state.cleanings == {} and state.cleanings_needed() == []
+        async with study_reads(app, here) as db:
+            workspace_ = await db.get(Workspace, here)
+        with pytest.raises(APIError, match="Open the sealed rows first"):
+            await execution.start_runs(
+                app, workspace_, "sealed", None, user_id=user, cleanings=True
+            )
+        assert [] == await execution.start_runs(
+            app, workspace_, "development", None, user_id=user, cleanings=True
+        )
+        # and the job itself, started too early, writes why it was refused and no number
+        written = []
+
+        async def keep(_app, _workspace, _kind, payload, _user):
+            written.append(payload)
+
+        with monkeypatch.context() as here_only:
+            here_only.setattr(execution, "_write", keep)
+            await cleanings.compare_cleanings(app, here, state.family, first, "sealed", "x", user)
+        (early,) = written
+        assert "read after it" in early["failure"] and "cleanings" not in early
+
+        opened = await client.post(f"{base}/seal", json={"reason": "Confirm the family once."},
+                                   headers=s.headers)  # fmt: skip
+        assert opened.status_code == 200, opened.text
+        await _quiet(harness)
+        state = await held()
+        assert set(state.cleanings) == {(v["id"], "sealed", CLEANINGS) for v in views}
+        rows = await records(harness, str(here))
+        seq = lambda kind, **has: [  # noqa: E731
+            r.seq for r in rows if r.kind == kind and has.items() <= r.payload.items()
+        ]  # fmt: skip
+        for v in views:  # the designs run side by side: each waits for its own main number
+            (begun,) = seq(execution.STARTED, fork=CLEANINGS, design=v["id"])
+            (main_in,) = [r.seq for r in rows if r.kind == execution.DONE and "result" in r.payload
+                          and r.payload["design"] == v["id"] and r.payload["part"] == "sealed"
+                          and not r.payload.get("fork")]  # fmt: skip
+            assert main_in < begun < seq("execution.read")[0]
+
+        body = state.cleanings[first, "sealed", CLEANINGS]
+        assert "failure" not in body, body["failure"]
+        found, ways = body["cleanings"], body["ways"]
+        # the age read as missing or not, by the rows that repeat another taken out or not
+        assert (found["possible"], found["run"], found["not_run"], found["failed"]) == (4, 4, 0, [])
+        (told,) = found["results"]
+        assert told["with_a_number"] == 4 and told["lowest"] < told["estimate"]
+        assert told["same_answer"] + len(told["other_answer"]) == 4
+        # the shares of the two groups as they stand, and without the rows of each doubt left open
+        beside = found["doubts"]
+        assert [x["reading"] for x in beside["readings"]] == ["by their shares"]
+        assert beside["without"] and all("estimate" in x or "why" in x for x in beside["without"])
+        main = state.done[first, "sealed"]
+        assert len({w["table_sha256"] for w in ways} | {main["data"]["table_sha256"]}) == 4
+        # the same people are kept aside, whatever the cleaning: a way may only lose some
+        alone = ways[0]
+        assert alone["changed"] == {"0": "age: values read as missing, not done"}
+        for part in ("sealed_rows", "development_rows"):
+            assert alone[part] == main["data"][part] > ways[1][part] > 0
+        # a platform whose scorer changed since the main run compares nothing: two things differ
+        written.clear()
+        with monkeypatch.context() as here_only:
+            here_only.setattr(execution, "_write", keep)
+            files = cleanings.check.sandbox_files()
+            here_only.setattr(cleanings.check, "sandbox_files",
+                              lambda: files | {"score.py": b"# another"})  # fmt: skip
+            await cleanings.compare_cleanings(app, here, state.family, first, "sealed", "x", user)
+        assert "score.py changed since the main run" in written[0]["failure"]
+        # the locked answer is the one read; the design whose comparison stopped says so
+        reading = next(r for r in state.reading["readings"]
+                       if r["design"] == first and r["part"] == "sealed")  # fmt: skip
+        assert reading["decision"]["estimate"] == found["results"][0]["estimate"]
+        assert "OSError" in state.cleanings[views[1]["id"], "sealed", CLEANINGS]["failure"]
+        contents = (await client.get(f"{base}/package/contents")).json()["data"]
+        assert contents["cleanings"][first]["possible"] == 4
+        # a changed answer is a limitation of the report, never another answer
+        moved = [x for x in contents["limitations"] if x.get("kind") == CHANGES]
+        assert len(moved) == bool(told["other_answer"]) and all(x["member"] == "H1" for x in moved)
+        assert "OSError" in contents["cleanings"][views[1]["id"]]["why_not"]
+        shown = (await client.get(base)).json()["data"]
+        assert shown["cleanings"][first]["run"] == 4
+        assert CLEANINGS not in {r.get("fork") for r in shown["runs"]}
+        packed = await client.post(f"{base}/package", json={"title": "Campaign family"},
+                                   headers=s.headers)  # fmt: skip
+        assert packed.status_code == 201, packed.text
+        archive = zipfile.ZipFile(io.BytesIO((await client.get(f"{base}/package.zip")).content))
+        kept = json.loads(archive.read(f"research-package/cleanings/{first}-sealed.json"))
+        assert [w["table_sha256"] for w in kept["ways"]] == [w["table_sha256"] for w in ways]
+        report = archive.read("research-package/report.md").decode()
+        assert "Of 4 ways of cleaning the record leaves open" in report
+        assert "the answer stays the one above" in report and "OSError" in report
+        assert "without the rows of each doubt left open" in report
 
 
 @pytest.fixture

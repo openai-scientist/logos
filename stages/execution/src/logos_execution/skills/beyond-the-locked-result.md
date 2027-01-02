@@ -23,6 +23,37 @@ believe ... instead". An analysis with no such sentence is decoration.
 - **Is it large enough to act on?** Turn the estimate into what the user of the answer would
   see: extra cases found per hundred contacted, the error in the unit they measure in.
 
+## When no model beats a constant prediction
+
+Every run is scored beside a constant prediction: the mean of the outcome of the training rows,
+predicted for every scoring row. It reads no column. A result's note says so when neither model
+of a comparison is shown to beat it. Then the comparison is not a finding about which model is
+better, and this comes before every other analysis.
+
+Find the cause before anyone reads the difference. In this order, stop at the first that
+explains it:
+
+- **Do the rows and the outcome line up?** Count the outcome by fold and compare with the data
+  stage's counts. A shifted or recoded outcome makes every model a guess.
+- **Is it the split?** Score the same models on a split that ignores the plan's order or groups
+  (an analysis, on the development rows). If they predict there and not on the planned split,
+  the rows differ between training and scoring: say what differs. That is a finding about the
+  data, and the planned split is still the one the question asked for.
+- **Do the scoring rows lie outside what the training rows hold?** For each numeric column,
+  compare its range in the training rows of a fold with its range in the scoring rows. A model
+  that extrapolates gives confident wrong probabilities: a proper score (Brier, log loss) far
+  worse than the constant's is its mark.
+- **Does the outcome's share move across the folds?** A constant learned on earlier rows is then
+  wrong too, and a model can score worse than it only by being miscalibrated in the same way.
+- **Is there anything to learn?** Each column alone against the outcome, on the scoring rows.
+
+Then tell the researcher, in this order: the models do not predict on these rows; what the cause
+is, with its numbers; what that means for the question. The choice is theirs. They may take the
+design back to Experimental Design, record a deviation, or report that the question could not be
+answered on these rows and why. Do not draft a conclusion that reads the difference between the
+models as support or as its absence: "not answered here, because the models do not predict" is
+the honest reading.
+
 ## By the kind of question
 
 - **Comparing methods or predicting.** Where do both models fail, and do they fail on the same

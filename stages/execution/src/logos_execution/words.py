@@ -3,6 +3,7 @@ appendix and the screens."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from logos_design.standard import alpha_of, coverage, exact, number
@@ -70,7 +71,9 @@ class Scale:
         known = {m.get("column"): m for m in data.get("dictionary") or []}
         unit = (known.get(self.outcome) or {}).get("unit")
         means = said.get("measure") == "mean_difference"
-        self.unit = " percentage points" if self.share else f" {unit}" if unit and means else ""
+        # a difference of 2 between two percentages is not "2 percent"
+        points = self.share or means and re.fullmatch(r"\s*(%|per ?cent)\s*", unit or "", re.I)
+        self.unit = " percentage points" if points else f" {unit}" if unit and means else ""
         self.positive = data.get("positive_class")
         self.times = 100.0 if self.share else 1.0
         self.lower_is_better = not (design.get("rule") or {}).get("higher_is_better", True)

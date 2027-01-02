@@ -36,7 +36,7 @@ def test_a_check_beside_the_plan_is_computed_again_as_it_ran():
 
 @pytest.mark.parametrize(("kind", "claim", "was", "now", "says"), [
     ("continuous", "associational", 0.161, (0.131, 0.114, 0.147),
-     ["is 0.16 with", "0.13 with 1 recorded column held", "0.074"]),
+     ["is 0.161 with", "0.131 with 1 recorded column held", "0.074"]),
     # the columns held equal took most of it: the two amounts stand side by side for a reader
     ("continuous", "associational", 0.3, (0.09, 0.05, 0.13),
      ["is 0.3 with", "0.09 with", "by 0.01 "]),

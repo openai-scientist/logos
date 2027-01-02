@@ -41,6 +41,10 @@ class Deviation(BaseModel):
     changes_test: bool
     by: str
     at: str
+    #: when the researcher last reworded it: the record keeps the earlier words, the package
+    #: reports these (I16: the why of a deviation named the platform's internals, and Methods
+    #: printed them)
+    revised_at: str | None = None
 
 
 class Label(BaseModel):
@@ -77,15 +81,16 @@ def label(
         )
     level: Level = "exploration" if protocol.level == "exploration" else "confirmation"
     if level == "exploration":
-        reasons.append("The design was locked as an exploration: its results are leads.")
+        reasons.append("The design was locked as an exploration: its answer holds for "
+                       "these rows and was not checked on others.")
         reasons += _goal_open(protocol)
     basis = protocol.ceiling.basis if protocol.ceiling is not None else None
     if level == "confirmation":
         if basis == "sealed_part" and part == "development":
             level = "exploration"
             reasons.append(
-                "The development rows chose the plan's details: their result is a lead; the "
-                "claim is read on the sealed rows."
+                "The development rows chose the plan's details; the claim is read on the "
+                "sealed rows."
             )
         elif basis == "sealed_part" and seal_opened_before:
             level = "exploration"

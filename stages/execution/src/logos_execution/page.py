@@ -19,17 +19,20 @@ from logos_design.own import MIXED_UP
 from logos_design.parts import AS_RECORDED, UNADJUSTED, drawn
 from logos_design.standard import ALPHA, alpha_of, exact, number
 
+from logos_execution import cleanings, doubts
 from logos_execution.contents import earlier_studies
 from logos_execution.forks import DISAGREE, agrees, two_looks
 from logos_execution.measured import LEFT
-from logos_execution.report import _limit, _point
+from logos_execution.report import LIMITS_FILE, _limit, _point
 from logos_execution.words import Scale, actions, left_open, listed, range_of, verdict
 
 TIMING = "Nobody said for sure when this was measured; it is taken as known before the outcome: {}"
 FIGURE = "figures/first-page{}.svg"
 DETAILS = "# The answer in detail"
 TRIED = "Tried by:"
-#: Limits on how the work went, not on what the answer rests on: whole in the appendix.
+#: what the harness names the split of rows by whether a value the models read was blank
+BLANK_CELLS = "blank cells"
+#: Limits on how the work went, not on what the answer rests on: whole in ``LIMITS_FILE``.
 OF_THE_WORK = "phase_exit_unmet"
 
 
@@ -89,6 +92,12 @@ def _change(design: dict, r: dict, s: Scale) -> str:
     )
 
 
+def _two(design: dict, r: dict) -> tuple[str, str]:
+    """The two models a result compares, by name."""
+    names = {c["id"]: c["model"].replace("_", " ") for c in design.get("configs") or []}
+    return names.get(r["compared"], r["compared"]), names.get(r["reference"], r["reference"])
+
+
 def _finding(design: dict, r: dict, s: Scale) -> str:
     at, low, high = s.of(r)  # type: ignore[misc]
     if design.get("exposure"):
@@ -97,8 +106,7 @@ def _finding(design: dict, r: dict, s: Scale) -> str:
     if groups is None:
         name = str(r.get("rule_label") or r.get("metric") or s.outcome).replace("_", " ")
         if r.get("compared") and r.get("reference"):
-            names = {c["id"]: c["model"].replace("_", " ") for c in design.get("configs") or []}
-            a, b = (names.get(r[k], r[k]) for k in ("compared", "reference"))
+            a, b = _two(design, r)
             better = "; lower is better" * s.lower_is_better
             name = f"the difference in {name} between {a} and {b} ({a} minus {b}{better})"
         return (
@@ -140,7 +148,7 @@ def _answered(found: dict, a: dict, design: dict, s: Scale) -> str:
         no = f"There is no difference as large as {enough}, on the side asked about."
     if size and all(-size < low and high < size for low, high in ends):
         no = f"There is no difference as large as {enough}."
-    there = a["asked"] in ("yes", "more_unclear_size")
+    there, whole = a["asked"] in ("yes", "more_unclear_size"), False
     if any((r.get("bend") or {}).get("clear") or _waves(r) for r in read):
         said = "The relation is not one straight line, so no one answer holds along it."
         there = True
@@ -155,11 +163,13 @@ def _answered(found: dict, a: dict, design: dict, s: Scale) -> str:
             "no": no,
             "inconclusive": "What was asked is not settled by these rows.",
         }.get(a["asked"], "")
+        whole = a["asked"] in ("yes", "no")
     if not said:
         return ""
     causal = (design.get("estimand") or {}).get("claim") == "causal"
     if there and not causal and (design.get("groups") or design.get("exposure")):
         said += " What causes it is not shown."
+    plain = said
     # one that only leaves columns out shows what holding them does; values as recorded come next
     if any((x["holds_too"] or x["rows"] or not x["leaves_out"])
            and not str(x.get("analysis")).startswith(AS_RECORDED)
@@ -171,11 +181,20 @@ def _answered(found: dict, a: dict, design: dict, s: Scale) -> str:
         said += f" {DISAGREE}"
     if _unproven(_run(found, a)):
         said = f"Two computations of this result disagree, so do not rely on it yet. {said}"
-    return said + _lead(a)
+    return said + _lead(a, whole and said == plain)
 
 
-def _lead(a: dict) -> str:
-    return " It is a lead, not yet confirmed." if a["level"] == "exploration" else ""
+def _lead(a: dict, whole: bool) -> str:
+    """An answer nobody checked on other rows says which rows it is the answer of; one that is
+    open needs no second doubt. ``whole``: the rule was met and nothing above takes from it. Said
+    so, 38 of 40 readings took the answer as it stands, and 33 without, and each still knew that
+    it was not checked."""
+    if a["level"] != "exploration" or a.get("asked") == "inconclusive":
+        return ""
+    if whole:
+        return (" By the rule the plan fixed, that is a full answer for these rows, not a half "
+                "one. It was not checked on other rows, which could still change it.")  # fmt: skip
+    return " That is the answer of these rows; it was not checked on other ones."
 
 
 def _against_size(design: dict, r: dict, s: Scale) -> str:
@@ -341,6 +360,17 @@ def _doubts(found: dict, run: dict, design: dict, s: Scale) -> list[str]:
             + " If no original document confirms the unit, check with whoever recorded the values "
             "before you act on this answer."
         )
+    for d in ((found.get("cleanings") or {}).get(design["design"]) or {}).get("doubted") or []:
+        say = lambda x: s.say(x * s.times)  # noqa: E731
+        if other := [r for r in d["results"] if r.get("same_answer") is False]:
+            finds = "; ".join(
+                f"{r['label']}, " * (len(d["results"]) > 1)
+                + f"{say(r['without'])}, range {say(r['low'])} to {say(r['high'])}" for r in other
+            )  # fmt: skip
+            out.append(
+                f"**This answer rests on {d['values']} being a real value,** which nobody could "
+                f"say. Without it the plan's rule gives another answer: {finds}."
+            )
     second = run.get("recount") or {}
     weighed = any(c["kind"] == "weights" for c in found["data"].get("constraints") or [])
     if weighed and not design.get("drawing") and second.get("state") != "match":
@@ -367,6 +397,13 @@ def _rows(found: dict, design: dict, part: str) -> str:
     run = _run(found, design | {"part": part})
     n = steps[-1]["rows"] if (steps := _steps(run)) else run.get("scope_rows")
     return f"{n:,} " if n else ""
+
+
+def _share(found: dict, design: dict) -> str:
+    """The part of all the rows that was kept aside for the final check."""
+    run = _run(found, design | {"part": "sealed"})
+    kept, of = run.get("scope_rows"), run.get("version_rows")
+    return f" ({kept / of:.0%} of the rows were kept aside for it)" if kept and of else ""
 
 
 #: how a look stands to the hypothesis, by its answer
@@ -414,7 +451,7 @@ def _sure(
     if a["level"] == "confirmation":
         out.append(
             (f"Checked once more on {n}rows not used to find the answer"
-             if a["part"] == "sealed" else f"Read once, on all {n}rows")
+             + _share(found, design) if a["part"] == "sealed" else f"Read once, on all {n}rows")
             + ", by a plan fixed before the result."
         )  # fmt: skip
     elif a["level"] == "not_usable":
@@ -422,12 +459,12 @@ def _sure(
     elif a["part"] == "sealed":
         out.append(
             f"Read once more, on {n}other rows, by a plan fixed before the "
-            f"result. It is still a lead, not a confirmed result. {' '.join(a['reasons'])}"
+            f"result. That is not a confirmation: {' '.join(a['reasons'])}"
         )
     elif any("estimate" in r for r in a["results"]):
         out.append(
             f"Not yet checked on data it has not seen{f': it rests on {n}rows' if n else ''}. "
-            "Part of it may be chance in these rows, so it is a lead, not a confirmed result."
+            "It is the best answer this file gives, not a confirmed one."
         )
     out += [x for r in results if (x := _few(design, r, s))]
     run = _run(found, a)
@@ -483,7 +520,13 @@ def _sure(
                       for r in a["results"]) else "")
             + (f" {crude['unrecorded']}" if crude.get("unrecorded") else "")
         )  # fmt: skip
+    told, each = _by_subgroup(design, mine, s)
+    out += told
+    detail += each
     out += _missing(found, a, design)
+    told, each = _cleanings(found, a, s)
+    out += told
+    detail += each
     if amount := design.get("exposure"):
         bent = next((r for r in found["results"] if r["design"] == design["design"]
                      and r["part"] == a["part"] and r.get("bend")), None)  # fmt: skip
@@ -517,14 +560,145 @@ def _sure(
     return out, detail
 
 
+def _by_subgroup(design: dict, results: list[dict], s: Scale) -> tuple[list[str], list[str]]:
+    """Whether the result differs between the levels of a subgroup the plan declared: said by the
+    test of their difference alone, as one level being clear and another not shows nothing."""
+    out, detail = [], []
+    for r in results:
+        on = " against ".join(_two(design, r)) + ": " if len(results) > 1 and r.get(
+            "compared") and r.get("reference") else ""  # fmt: skip
+        for g in r.get("subgroups") or []:
+            read = [x for x in g["levels"] if s.of(x)]
+            if not read:
+                continue  # said with the planned checks that gave none (``_missing``)
+            p = g.get("p_adjusted")
+            # the rows a model learned to fill cells for are no subgroup the plan declared
+            by, planned = ("whether a value the models read was blank", "") if g[
+                "column"] == BLANK_CELLS else (g["column"], "planned; ")  # fmt: skip
+            if p is None:
+                out.append(f"{on}By {by}, as planned, each level has its own number in the "
+                           f"details; whether they differ is open: {g['why']}.")  # fmt: skip
+            elif p < alpha_of(r):
+                out.append(f"{on}The result differs by {by} ({planned}p = {p:.2g}): "
+                           + "; ".join(f"{x['level']}: {_short(design, s.of(x), s)}" for x in read)
+                           + "."
+                           + (f" A gain in {r['metric'].replace('_', ' ')} also follows how spread "
+                              "out or how common the outcome is in a level, so this need not mean "
+                              "the models work differently there."
+                              if r.get("compared") and r.get("metric") not in (None, "roc_auc")
+                              else ""))  # fmt: skip
+            else:
+                out.append(f"{on}No clear difference by {by} was found ({planned}p = "
+                           f"{p:.2g}). That does not show the levels are alike: each holds fewer "
+                           "rows than the whole.")  # fmt: skip
+            detail += [f"{on}By {by}:", *(
+                f"- {x['level']} ({x['n']:,} rows): "
+                + (_short(design, n, s) if (n := s.of(x)) else f"no number, {x.get('why')}")
+                for x in g["levels"])]  # fmt: skip
+            if g.get("blank"):
+                detail.append(f"- blank ({g['blank']:,} rows): in no level, so in none of these")
+    return out, detail
+
+
+def _readings(found: dict, s: Scale) -> tuple[list[str], list[str]]:
+    """The gap between the two groups read more than one way, and without the rows of each doubt
+    left open: numbers side by side, for the reader to weigh."""
+    out = [x["text"] for x in doubts.limits(found)]
+
+    def told(x: dict) -> str:
+        at, low, high = (s.say(x[k] * s.times) for k in ("estimate", "low", "high"))
+        return f"{at}, range {low} to {high}"
+
+    if len(read := found.get("readings") or []) > 1:
+        out.append(
+            "The gap between the two groups as they stand, with nothing held equal, "
+            + "; ".join(f"{x['reading']}: {told(x)}" for x in read)
+            + ". These measure different things. Where they lie apart, part of the rows carries "
+            "the difference in means: a tail, many zeros, a few who respond, or values typed "
+            "wrong. The numbers cannot say which."
+        )
+    detail = [
+        f"- {x['doubt']}: "
+        + (f"{x['why']}." if "why" in x else
+           f"{x['a']:,} rows in the first group and {x['b']:,} in the second; without them "
+           f"{told(x)}.")
+        for x in found.get("without") or []
+    ]  # fmt: skip
+    if detail:
+        detail.insert(0, "The difference between the two groups, with nothing held equal, without "
+                         "the rows of each doubt left open:")  # fmt: skip
+    return out, detail
+
+
+def _cleanings(found: dict, a: dict, s: Scale) -> tuple[list[str], list[str]]:
+    """Whether the answer holds on the other reasonable cleanings: how many were run of how many,
+    how far the number moves and what moves it most; then each way that answers otherwise."""
+    held = (found.get("cleanings") or {}).get(a["design"])
+    if held is None:
+        return [], []
+    if why := held.get("why_not"):
+        return [f"Whether the answer holds on other ways to clean the data was not checked: "
+                f"{why}."], []  # fmt: skip
+    beside, without = _readings(held.get("doubts") or {}, s)
+    if held["possible"] == 1:
+        return ["The record leaves no other reasonable way to clean these data open, so the answer "
+                "was not set beside one.", *beside], without  # fmt: skip
+    out, detail = [cleanings.counted(held), *beside], without
+    mine = {r["key"].rsplit("/", 1)[1] for r in a["results"]}
+    for r in held["results"]:
+        if r["result"] not in mine:
+            continue
+        say = lambda x: s.say(x * s.times)  # noqa: E731
+        n, other, moved = r["with_a_number"], r.get("other_answer") or [], r["moved_most_by"]
+        on = f"{r['label']}: " if mine - {r["result"]} else ""
+        line = (
+            f"{on}{'the' if on else 'The'} number went from {say(r['lowest'])} to "
+            f"{say(r['highest'])} over the {n} that gave one"
+            if r["lowest"] != r["highest"]
+            else f"{on}{'the' if on else 'The'} number was the same on all {n} that gave one"
+        )
+        if "same_answer" in r:
+            line += (f", and {r['same_answer']} of {n} give the same answer by the plan's rule"
+                     f"{cleanings.alone(held)}")  # fmt: skip
+        out.append(line + ".")
+        if r["no_number"]:
+            out.append(f"{on}ways that gave no number to read it by: {r['no_number']}.")
+        if moved:
+            out.append(f"What moves it most: {moved['choice']} (by {say(moved['by'])}).")
+        if other:
+            detail += ["The other ways of cleaning that answer otherwise:", *(
+                f"- {on}{'; '.join(x['changed'])}: {say(x['estimate'])}, range {say(x['low'])} to "
+                f"{say(x['high'])}: {x['says']}." for x in other)]  # fmt: skip
+    for d in held.get("doubted") or []:
+        for r in d["results"]:
+            if r["result"] in mine:
+                on = f"{r['label']}, without" if mine - {r["result"]} else "Without"
+                out.append(f"{on} {d['values']}, which may be no real value: {say(r['without'])}, "
+                           f"range {say(r['low'])} to {say(r['high'])}, beside "
+                           f"{say(r['estimate'])} with it.")  # fmt: skip
+    out.append(
+        "This checks how far the answer holds; it ran after the answer was fixed, and the answer "
+        "stays the one above."
+    )
+    return out, detail
+
+
 def _missing(found: dict, a: dict, design: dict) -> list[str]:
     """The planned checks with no number: those that come with the final check, those nobody
     carried out, and those that failed are three things."""
     waits = a["part"] == "development" and found.get("seal") is None
     waits = waits and _plan_part(design) == "sealed"
     named: dict[str, list[str]] = {}
+    out = []
     for p in found.get("promises") or []:
-        if (p["kind"], p["design"], p["state"]) != ("fork", a["design"], "not_delivered"):
+        if (p["design"], p["state"]) != (a["design"], "not_delivered"):
+            continue
+        if p["kind"] == "subgroup":
+            why = f": {p['detail']}" if p.get("detail") and not waits else ""
+            out.append(f"Whether the result differs by {p['name']} was planned and "
+                       + ("will be read with the final check." if waits
+                          else f"has no answer{why}."))  # fmt: skip
+        if p["kind"] != "fork":
             continue
         # the platform runs its checks once, on the rows the plan answers from
         said = "gave no result"
@@ -533,7 +707,7 @@ def _missing(found: dict, a: dict, design: dict) -> list[str]:
         elif p.get("by") == "assistant":
             said = "not carried out" if found.get("seal") else "not carried out yet"
         named.setdefault(said, []).append(_sentence(_named(found, design, p), 60))
-    return [
+    return out + [
         f"{len(names)} planned check{'s' * (len(names) > 1)} {said}: "
         f"{_sentence('; '.join(names), 400)}."
         for said, names in named.items()
@@ -615,7 +789,11 @@ def _cleaned(step: dict) -> str:
     kind = str(step.get("kind"))
     if kind == "map_values":
         pairs = list((p.get("mapping") or {}).items())
-        done = "rewritten: " + ", ".join(f"“{a}” to “{b}”" for a, b in pairs[:3])
+        done = "rewritten: " + ", ".join(
+            f"“{b}” with spaces around it to “{b}”" if a != b and str(a).strip() == str(b)
+            else f"“{a}” to “{b}”"
+            for a, b in pairs[:3]
+        )
         done += f" and {len(pairs) - 3} more" if pairs[3:] else ""
     elif kind == "convert_units" and p.get("factor"):
         by = float(p["factor"])
@@ -700,12 +878,13 @@ def _used(design: dict) -> list[str]:
 def _limits(found: dict, designs: list[dict]) -> tuple[list[str], list[str]]:
     """The doubts that bear on the answer: whether somebody independent read the work, every limit
     of the columns it uses or of the whole table, every threat and rival no check above answers,
-    and what the independent review still holds against it. How many others the appendix has,
-    those on how the work went among them. Then, for a reader who checks the work: the
-    explanations whose check answers the same, and the reviewer's points whole."""
+    and what the independent review still holds against it. How many others are on
+    record, those on how the work went among them. Then, for a reader who checks the work: the
+    explanations whose check answers the same."""
     used = {c for d in designs for c in _used(d)}
     q = (found.get("question") or {}).get("question") or {}
-    told, others, points, fixed, tried = [], [], [], 0, []
+    # what may be wrong comes first; who read the work, which changes no number, after it
+    told, unread, others, points, fixed, tried = [], [], [], [], 0, []
     doubted = {r.get("statement") for d in designs for r in d.get("rivals") or []}
     for x in found.get("limitations") or []:
         text = str(x.get("text") or "").removeprefix("critique: ")
@@ -716,9 +895,11 @@ def _limits(found: dict, designs: list[dict]) -> tuple[list[str], list[str]]:
         if x.get("kind") == OF_THE_WORK:
             others.append(x)
         elif x["source"] == "review" and x.get("kind") or text.startswith(NOT_INDEPENDENT):
-            told.append(_limit(x if designs[1:] else {**x, "member": None}))
+            unread.append(_limit(x if designs[1:] else {**x, "member": None}))
+        elif x["source"] == "data" and "independent" in text and "review" in text:
+            unread.append(text)
         elif x["source"] == "review" and x.get("fixed"):
-            fixed += 1  # on words that were written again since: whole in the appendix
+            fixed += 1  # on words that were written again since: whole in the file
         elif x["source"] == "review":
             points.append(x)
         elif x["source"] == "data" and text in doubted:
@@ -733,23 +914,20 @@ def _limits(found: dict, designs: list[dict]) -> tuple[list[str], list[str]]:
         for t in dict.fromkeys((*threats, *rivals)):
             said = rivals.get(t, t)
             (tried if said.startswith(f"{t.rstrip('.')}. {TRIED}") else told).append(said)
-    out = [f"- {_sentence(x)}" for x in dict.fromkeys(told) if x]
+    out = [f"- {_sentence(x)}" for x in dict.fromkeys((*told, *unread)) if x]
     if more := len({_limit(x) for x in others}):
-        out.append(f"- {more} more: see Limitations in the appendix.")
+        out.append(f"- {more} more on record: see `{LIMITS_FILE}`.")
     if points:
         out += ["", "What the independent reviewer noted and did not close:", ""]
         parts = ("where", "text", "harm", "stands")
         out += [f"- {_point({k: _sentence(x[k], 160) for k in parts})}" for x in points]
     if fixed:
         out += ["", f"Points of the independent reviewer said to be fixed since, which "
-                f"nobody checked again: {fixed}, each in the appendix."]  # fmt: skip
+                f"nobody checked again: {fixed}, each in `{LIMITS_FILE}`."]  # fmt: skip
     detail = []
     if tried := list(dict.fromkeys(tried)):
         detail += ["## Other explanations a check was made for", "",
                    *(f"- {_sentence(x)}" for x in tried), ""]  # fmt: skip
-    if points:
-        detail += ["## The reviewer's open points, whole", "", *(f"- {_point(x)}" for x in points),
-                   ""]  # fmt: skip
     return out, detail
 
 
@@ -799,6 +977,19 @@ def _earlier(found: dict) -> list[str]:
     if any(not x["relation"] for x in rows):
         out += ["", "Where nothing is said beside a paper, nobody said whether this result agrees."]
     return out
+
+
+def answer_told(found: dict[str, Any], a: dict[str, Any]) -> str:
+    """What the page says first of one answer, for who writes of it before the page is made."""
+    design = next(d for d in found["designs"] if d["design"] == a["design"])
+    return _answered(found, a, design, Scale(design, found["data"])) or verdict(a)
+
+
+def answers_told(found: dict[str, Any]) -> str:
+    """What the page opens with, and what the person said such an answer leads to: for who writes
+    to them, so that the answer is given once and not judged a second time."""
+    answers = found["answers"]
+    return "\n".join([*(f"- {answer_told(found, a)}" for a in answers), *_actions(found, answers)])
 
 
 def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:

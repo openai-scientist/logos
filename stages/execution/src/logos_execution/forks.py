@@ -32,7 +32,14 @@ from typing import Any, Literal
 
 from logos_design import own, survey
 from logos_design.model import Fork, Protocol
-from logos_design.parts import AS_RECORDED, PLATFORM_METHOD, STRAIGHT, UNADJUSTED, WITH_OPEN
+from logos_design.parts import (
+    AS_RECORDED,
+    IN_STEPS,
+    PLATFORM_METHOD,
+    STRAIGHT,
+    UNADJUSTED,
+    WITH_OPEN,
+)
 from logos_design.rules import text_of
 from logos_design.runfn import source, tuned
 from logos_design.standard import number
@@ -156,7 +163,7 @@ def variants(protocol: Protocol) -> list[Variant]:
             out.append(Variant(**base, kind="run", as_recorded=f.check["as_recorded"]))
         elif f.id == WITH_OPEN:
             out.append(Variant(**base, kind="run", add=tuple(f.check["features"])))
-        elif f.id in (UNADJUSTED, PLATFORM_METHOD) or f.id.startswith(own.PREFIX):
+        elif f.id in (UNADJUSTED, IN_STEPS, PLATFORM_METHOD) or f.id.startswith(own.PREFIX):
             out.append(Variant(**base, kind="run"))
         elif f.check and protocol.question_type == "compare_groups":
             out.append(Variant(
@@ -217,8 +224,10 @@ def plan_of(protocol: Protocol, variant: Variant, plan: dict[str, Any]) -> dict[
         # the comparison is the platform's plain one
         out["adjust_for"] = []
         out.pop("own_estimator", None)
-    if variant.id == PLATFORM_METHOD:
+    if variant.id in (PLATFORM_METHOD, IN_STEPS):
         out.pop("own_estimator", None)
+    if variant.id == IN_STEPS:
+        out["in_steps"] = True
     if variant.id == UNWEIGHTED and out.get("survey"):
         out["survey"] = {**out["survey"], "weight": None}
     if variant.id == ROBUST:
@@ -277,6 +286,19 @@ def source_of(protocol: Protocol, variant: Variant, main: str | None = None) -> 
     return _own_methods_from(text, main) if main else text
 
 
+def _names(node: Any) -> list[str]:
+    """The names a top-level statement defines: a function, a class, or plain assignments."""
+    import ast
+
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    if isinstance(node, ast.Assign):
+        return [t.id for t in node.targets if isinstance(t, ast.Name)]
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return [node.target.id]
+    return []
+
+
 def _own_methods_from(text: str, main: str) -> str:
     """``text`` with each stub ``make_<id>`` of a declared method replaced by the one of
     ``main``, and the imports of ``main`` added: the fork fits the same declared methods."""
@@ -292,11 +314,30 @@ def _own_methods_from(text: str, main: str) -> str:
         if isinstance(node, ast.FunctionDef) and node.name.startswith("make_")
     }
     target = ast.parse(text)
+    # what the declared methods need besides ``make_<id>``: the classes, helpers and constants
+    # of ``main`` the generated text does not define, kept in their order, before the methods
+    defined = {name for node in target.body for name in _names(node)}
+    needed = [
+        ast.get_source_segment(main, node)
+        for node in tree.body
+        if not isinstance(node, (ast.Import, ast.ImportFrom, ast.Expr))
+        and _names(node)
+        and not any(n.startswith("make_") or n in defined for n in _names(node))
+    ]
+    first = True
     for node in reversed(target.body):
         if isinstance(node, ast.FunctionDef) and node.name in found:
             old = ast.get_source_segment(text, node)
             if old and found[node.name]:
                 text = text.replace(old, found[node.name], 1)
+    for node in target.body:
+        if first and isinstance(node, ast.FunctionDef) and node.name in found and needed:
+            new = found[node.name] or ""
+            at = text.find(new)
+            if at >= 0:
+                block = "\n\n".join(n for n in needed if n) + "\n\n\n"
+                text = text[:at] + block + text[at:]
+            first = False
     imports = [
         ast.get_source_segment(main, n)
         for n in tree.body
@@ -369,6 +410,12 @@ def agrees(fork: str, holds: bool | None) -> bool | None:
     and rows weighted because the number without that is another one, so it is shown, never counted
     (the first differed in 12 of 14 stored studies, right or wrong)."""
     return None if fork in (UNADJUSTED, UNWEIGHTED) else holds
+
+
+def same_answer(found: Decision, main: Decision, protocol: Protocol) -> bool:
+    """Whether a check beside the plan gives the answer of the main result, both read alone by the
+    locked rule."""
+    return read_as(found, protocol) == read_as(main, protocol)
 
 
 def correlated_t(estimate: float, se: float, df: int, rope: float) -> dict[str, float]:
@@ -501,7 +548,20 @@ def read_forks(
                     if v.id == UNADJUSTED else None,
                 ))  # fmt: skip
                 continue
-            if v.kind == "run" and item.evidence.estimate == first.get(item.key):
+            # the platform's method and the one in narrow steps are often one computation: told
+            # twice, one check looks like two
+            twin = next((f for f in out if f.key == item.key and f.holds is not None
+                         and f.decision.estimate == decision.estimate
+                         and f.decision.interval == decision.interval), None)  # fmt: skip
+            if twin and v.kind == "run" and twin.why != SAME_MODELS:
+                out.append(ForkReading(
+                    **base, key=item.key, item=item.label, decision=decision, main=was,
+                    why=SAME_MODELS,
+                ))  # fmt: skip
+                continue
+            if (v.kind == "run" and item.evidence.estimate == first.get(item.key)
+                    # one that changes the interval alone checks the interval
+                    and (v.id != ROBUST or one is None or decision.interval == one.interval)):
                 # the same models to the last digit: agreeing with itself is no check
                 out.append(ForkReading(
                     **base, key=item.key, item=item.label, decision=decision, main=was,
@@ -511,7 +571,7 @@ def read_forks(
             out.append(ForkReading(
                 **base, key=item.key, item=item.label, decision=decision, main=was,
                 holds=None if was is None
-                else one is not None and read_as(decision, protocol) == read_as(one, protocol)
+                else one is not None and same_answer(decision, one, protocol)
                 or decision.conclusion == was and (one is None or one.conclusion != was),
             ))  # fmt: skip
         if got.not_computed:

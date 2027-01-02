@@ -35,14 +35,15 @@ from logos_design.own import estimator as own_estimator
 from logos_design.reading import left_out, says
 from logos_design.standard import ALPHA, standard_of
 
+from logos_execution import cleanings
 from logos_execution.answer import answers, widened
-from logos_execution.decide import COMPARISON, answer_of, read_as
+from logos_execution.decide import COMPARISON, adjust, answer_of, read_as
 from logos_execution.family import Reading
 from logos_execution.forks import ForkReading, name_of, names_of, variants
 from logos_execution.ids import Reader
 from logos_execution.label import Deviation
 from logos_execution.reporting import checklist
-from logos_execution.results import Result
+from logos_execution.results import Item, Result
 
 SCHEMA = "logos.research-package.contents/1"
 DELIVERED, MISSING, NOT_APPLICABLE = "delivered", "not_delivered", "not_applicable"
@@ -96,6 +97,8 @@ class Work:
     runs: dict[tuple[str, str], Run]
     readings: list[Reading]
     forks: list[ForkReading] = field(default_factory=list)
+    #: by design, the record of the locked code run on the other cleanings (``cleanings``)
+    cleanings: dict[str, dict[str, Any]] = field(default_factory=dict)
     deviations: list[Deviation] = field(default_factory=list)
     analyses: list[dict[str, Any]] = field(default_factory=list)
     conclusions: dict[str, str] = field(default_factory=dict)
@@ -130,6 +133,13 @@ class Work:
     run_coverage: list[dict[str, Any]] = field(default_factory=list)
     #: every run and analysis made here for another version of the plan (``service.earlier_work``)
     earlier: list[dict[str, Any]] = field(default_factory=list)
+
+
+#: why a declared subgroup has no number at all
+NO_SUBGROUP = (
+    "the main comparison gave no number, or is not one of groups, of an amount or of two models on "
+    "rows kept aside"
+)
 
 
 class NotDelivered(Exception):  # noqa: N818 - a reason, not an error
@@ -176,6 +186,14 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
     cards = evidence.get("cards") or []
     label = {c["id"]: f"paper {i}" for i, c in enumerate(cards, start=1)}
     appraisal = {a.get("card"): a for a in evidence.get("appraisals") or []}
+    found: dict[str, list[dict[str, Any]]] = {}
+    for f in (evidence.get("matrix") or {}).get("findings") or []:
+        told = ("claim", "effect", "uncertainty", "population")
+        kept = {k: r.text(f[k]) for k in told if f.get(k)}
+        found.setdefault(f["card"], []).append(kept | {"answers": list(f.get("answers") or [])})
+    matrix = evidence.get("matrix") or {}
+    of = {f["id"]: label.get(f["card"]) for f in matrix.get("findings") or [] if f.get("id")}
+    size = matrix.get("expected")
     prisma = evidence.get("prisma") or {}
     protocol = evidence.get("protocol") or {}
     critique = doc.get("critique") or {}
@@ -238,9 +256,18 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
                 "risk_of_bias": (appraisal.get(c["id"]) or {}).get("risk_of_bias"),
                 "applies": (appraisal.get(c["id"]) or {}).get("applies"),
                 "appraisal": r.text((appraisal.get(c["id"]) or {}).get("why")),
+                **({"found": found[c["id"]]} if c["id"] in found else {}),
             }
             for c in cards
         ],
+        # what earlier studies made one expect before any result, in the outcome's own unit
+        **({"expected_size": {
+            **{k: size.get(k) for k in ("unit", "low", "high", "trust")},
+            "why": r.text(size.get("why")),
+            "beside_what_matters": r.text(size.get("against_what_matters")),
+            "from": [{"paper": of.get(s.get("finding")), "low": s["low"], "high": s["high"],
+                      "how": r.text(s.get("how"))} for s in size.get("from") or []],
+        }} if size else {}),
         "gaps": [
             {
                 "label": f"gap {i}",
@@ -259,7 +286,9 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
             "review": protocol.get("review"),
             "include": r.texts(protocol.get("include")),
             "exclude": r.texts(protocol.get("exclude")),
-            "queries": list(protocol.get("queries") or []),
+            # the words each search was made with: the protocol names none when it was not planned
+            "queries": list(dict.fromkeys(q for x in [protocol, *(evidence.get("searches") or [])]
+                                          for q in x.get("queries") or [])),
             "counts": {
                 k: prisma.get(k)
                 for k in (
@@ -292,6 +321,16 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
             ],
         },
         "ethics": r.texts((doc.get("ethics") or {}).get("warnings")),
+        # the researcher's own answers to the question's ethics check, by its key
+        "ethics_answers": [
+            {
+                "key": str(i.get("key")),
+                "question": r.text(i.get("question")),
+                "answer": r.text(i.get("answer")),
+            }
+            for i in (doc.get("ethics") or {}).get("items") or []
+            if i.get("answered") and i.get("answer")
+        ],  # fmt: skip
         "limitations": r.texts(doc.get("limitations")),
         "ready_for_design": doc.get("ready_for_design"),
     }
@@ -312,7 +351,14 @@ def data_section(protocol: Protocol, sources: Sources, r: Reader) -> dict[str, A
         "readiness": d.readiness,
         "sealed": None if d.sealed is None else d.sealed.model_dump(mode="json"),
         "columns": [c.model_dump(mode="json") for c in d.columns],
-        "limitations": [{"kind": x.kind, "text": r.text(x.text)} for x in d.limitations],
+        "limitations": [
+            {
+                "kind": x.kind,
+                "text": r.text(x.text),
+                **({"columns": x.columns} if x.columns else {}),
+            }
+            for x in d.limitations
+        ],
     }
     handed = sources.data
     if handed is None:
@@ -562,6 +608,17 @@ def rehearsed(p: Protocol) -> dict[str, Any] | None:
 # ---- the results --------------------------------------------------------------------------------
 
 
+def by_subgroup(item: Item, p: Protocol) -> list[dict[str, Any]]:
+    """Each declared subgroup with the p-value of its interaction test corrected, as the plan
+    says, for the subgroups tested. The rows with a blank cell, which the platform reads apart for
+    a prediction, are no subgroup the plan declares: their p-value stands as it is."""
+    declared = {g.column for g in p.subgroups.subgroups} if p.subgroups else set()
+    tested = {g["column"]: g["p"] for g in item.subgroups
+              if g.get("p") is not None and g["column"] in declared}  # fmt: skip
+    corrected = adjust(tested, p.subgroups.multiplicity if p.subgroups else "holm")
+    return [{**g, "p_adjusted": corrected.get(g["column"], g.get("p"))} for g in item.subgroups]
+
+
 def results_section(work: Work) -> list[dict[str, Any]]:
     out = []
     for x in work.readings:
@@ -593,6 +650,7 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "metric": item.metric if item else None,
                 "method": item.method if item else None,
                 **({"bend": item.bend} if item and item.bend else {}),
+                **({"subgroups": by_subgroup(item, p)} if item and item.subgroups else {}),
                 **({"counted": item.counted} if item and item.counted else {}),
                 "estimate": _num(d.estimate) if d else None,
                 "low": _num(d.interval[0]) if d else None,
@@ -615,6 +673,7 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "units": x.units,
                 "notes": list(x.notes),
                 **({"if_blanks_differ": x.if_blanks_differ} if x.if_blanks_differ else {}),
+                **({"no_skill": True} if x.no_skill else {}),
                 "sensitivity": None
                 if x.sensitivity is None
                 else x.sensitivity.model_dump(mode="json", exclude={"note"}),
@@ -806,8 +865,13 @@ def _robustness(work: Work, design: str, p: Protocol) -> tuple[list, list]:
         else:
             row |= {"not_carried_out": f.why}
         rows.append(row)
+    # a secondary analysis the researcher locked is no other way to run the main one: what it
+    # found is among the assistant's analyses (``explorations``), said planned
+    secondary = {f.id for f in p.forks if f.source == "researcher"}
     for a in work.analyses:
         if a["design"] == design and a.get("fork") and a.get("result"):
+            if a["fork"] in secondary:
+                continue
             for item in a["result"]["items"]:
                 rows.append(
                     {
@@ -882,7 +946,8 @@ def _outcome(work: Work, design: str, p: Protocol) -> tuple[list, list]:
     for part, run in _parts(work, design):
         for g in (run.shown.get("rows") or {}).get("outcome") or []:
             if "bins" in g:
-                rows += [{"part": part, "group": g["group"], "n": g["n"], **b} for b in g["bins"]]
+                own = {k: g[k] for k in ("group", "n", "mean", "sd") if k in g}
+                rows += [{"part": part, **own, **b} for b in g["bins"]]
             else:
                 rows.append({"part": part, **g})
     if not rows:
@@ -926,6 +991,34 @@ def _clusters(work: Work, design: str, p: Protocol) -> tuple[list, list]:
     return rows, []
 
 
+def _subgroups(work: Work, design: str, p: Protocol) -> tuple[list, list]:
+    """The comparison in each level of each declared subgroup, and whether the levels differ."""
+    found = [
+        (part, item, g)
+        for part, run in _parts(work, design)
+        for item in run.result.items
+        for g in by_subgroup(item, p)
+    ]
+    rows = [
+        {
+            "part": part,
+            "result": item.key,
+            "label": item.label,
+            "subgroup": g["column"],
+            **level,
+            "interaction_p": _num(g["p"]),
+            "interaction_p_adjusted": _num(g["p_adjusted"]),
+            **({"not_tested": g["why"]} if g["why"] else {}),
+        }
+        for part, item, g in found
+        for level in g["levels"]
+    ]
+    if not rows:
+        why = "; ".join(dict.fromkeys(g["why"] for _, _, g in found if g["why"]))
+        raise NotDelivered("subgroups_not_computed", why or NO_SUBGROUP)
+    return rows, _references(p)
+
+
 def _not_computed(why: str):
     def build(work: Work, design: str, p: Protocol) -> tuple[list, list]:
         raise NotDelivered(why)
@@ -951,7 +1044,7 @@ FIGURES = {
     "clusters": _clusters,
     "ablation": _effect,
     "screen": _not_computed("screen_not_computed"),
-    "subgroups": _not_computed("subgroups_not_computed"),
+    "subgroups": _subgroups,
 }
 
 
@@ -1028,7 +1121,8 @@ def _characteristics(work: Work, design: str, p: Protocol) -> tuple[list, list]:
 def _main(work: Work, design: str, p: Protocol) -> tuple[list, list]:
     rows = []
     for part, run in _parts(work, design):
-        for a in run.result.arms:
+        # the constant prediction scored on the same rows stands beside the plan's models
+        for a in (*run.result.arms, *run.result.floor):
             rows.append(
                 {
                     "part": part,
@@ -1064,7 +1158,7 @@ TABLES = {
     "main_models": _main,
     "main_groups": _main,
     "robustness": _robustness,
-    "subgroups": _not_computed("subgroups_not_computed"),
+    "subgroups": _subgroups,
 }
 
 
@@ -1196,14 +1290,25 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                 }
             )
         for g in p.subgroups.subgroups if p.subgroups else []:
+            held = [
+                x
+                for _, run in _parts(work, design)
+                for item in run.result.items
+                for x in item.subgroups
+                if x["column"] == g.column
+            ]
+            done = any("estimate" in level for x in held for level in x["levels"])
             out.append(
                 {
                     "kind": "subgroup",
                     "design": design,
                     "id": g.column,
                     "name": g.column,
-                    "state": MISSING,
-                    "why": "subgroups_not_computed",
+                    "state": DELIVERED if done else MISSING,
+                    "why": None if done else "subgroups_not_computed",
+                    "detail": next((x["why"] for x in held if x["why"]), None)
+                    if held
+                    else NO_SUBGROUP,
                 }
             )
     return out
@@ -1277,6 +1382,8 @@ def explorations(work: Work) -> dict[str, Any]:
                 "tables": (a.get("result") or {}).get("tables") or [],
                 "notes": (a.get("result") or {}).get("notes") or None,
                 "failure": a.get("failure"),
+                # found invalid after it ran: kept, and its results are not reported
+                "withdrawn": a.get("withdrawn"),
                 "same_on_a_rerun": a.get("reproduced"),
                 # what the prelude saw at run time beside the reads of the runs' results
                 "locked_model_fitted": a.get("locked_model_fitted") or [],
@@ -1357,6 +1464,11 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
                     "rows": size.n,
                 }
             )
+    for design, body in work.cleanings.items():
+        out += [
+            {"source": "data", "member": work.members[design], "columns": [], **x}
+            for x in cleanings.limits(body.get("cleanings"))
+        ]
     for x in work.readings:
         if x.level != "confirmation":
             out += [
@@ -1421,6 +1533,12 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         "answers": answers_section(work),
         "results": results_section(work),
         "beside": {d: _beside(work, d, p) for d, p in work.protocols.items()},
+        # by design, whether the answer holds under the other reasonable cleanings
+        "cleanings": {
+            d: {**({"why_not": body["failure"]} if "failure" in body else {}),
+                **(body.get("cleanings") or {})}
+            for d, body in work.cleanings.items()
+        },
         "coverage": {
             "runs": [_counted(work, c) for c in work.run_coverage],
             "earlier": work.earlier,

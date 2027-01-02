@@ -35,7 +35,7 @@ PLAIN = Scale({}, {})
 
 LEVEL_TEXT = {
     "confirmation": "confirmation",
-    "exploration": "exploration (a lead)",
+    "exploration": "exploration (not checked on other rows)",
     "not_usable": "not usable",
 }
 
@@ -78,6 +78,10 @@ def _point(x: Mapping) -> str:
     return " ".join(f"{t.strip().rstrip('.')}." for t in said if t.strip())
 
 
+#: every limit on record; the page gives those that bear on the answer (``page._limits``)
+LIMITS_FILE = "limitations.md"
+
+
 def _limitations(held: Mapping) -> list[str]:
     """Every limit the contents hold, then the minor points of the independent reviews and what
     became of all of them."""
@@ -91,6 +95,14 @@ def _limitations(held: Mapping) -> list[str]:
                 f"({', '.join(dict.fromkeys(x['model'] or '' for x in done))}). "
                 f"{held.get('review_counts') or 'They noted nothing'}."]  # fmt: skip
     return out or ["- None recorded."]
+
+
+def limits_file(held: Mapping) -> bytes:
+    """``LIMITS_FILE``. Inside the report these fifty lines or so, most of them on the plan or on
+    how the work went, outweighed the answer: of ten reports whose first page was read as
+    answering, none was once they stood beside it (30/12)."""
+    return "\n".join(["# Everything on record that limits this study", "", *_limitations(held),
+                      ""]).encode("utf-8")  # fmt: skip
 
 
 #: The question each test of a rule answers, in the report's words.
@@ -263,7 +275,6 @@ def render(
                 if p.ceiling.basis == "sealed_part"
                 else []
             ),
-            f"- Design: `{design}`",
             "",
         ]
     out += ["## 3. Results, read by the rules", ""]
@@ -364,8 +375,9 @@ def render(
     level = coverage(next((r.decision.alpha for r in readings if r.decision), ALPHA))
     out += [
         "",
-        "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
-        f"study. The interval is the {level} interval before the family's adjustment, and where "
+        "A confirmation is a claim the plan allowed; an exploration answers for the rows "
+        "it read and was not checked on others. The interval is the "
+        f"{level} interval before the family's adjustment, and where "
         "results were read together, the wider one that holds for all of them at once"
         + (f" ({intervals}). " if intervals else ". ")
         + "The conclusion is read from the tests after the adjustment, not from the interval: in "
@@ -514,10 +526,10 @@ def render(
     locked = [(design, d) for design, p in protocols.items() for d in p.deviations]
     if locked:
         out += [
-            "Departures from the standard, locked with the plan before any result:",
+            "Changes from the platform's defaults, locked with the plan before any result:",
             "",
             _table(
-                ["Hypothesis", "What", "The standard", "The plan", "Why"],
+                ["Hypothesis", "What", "The default", "The plan", "Why"],
                 (
                     [
                         member_of.get(design, design),
@@ -536,16 +548,15 @@ def render(
     if deviations:
         out.append(
             _table(
-                ["Design", "What changed", "Why", "After a result", "Changes a test", "By", "When"],
+                ["Hypothesis", "What changed", "Why", "After a result", "Changes a test", "When"],
                 (
                     [
-                        d.design,
+                        member_of.get(d.design, d.design),
                         d.what,
                         d.why,
                         "yes" if d.after_results else "no",
                         "yes" if d.changes_test else "no",
-                        d.by,
-                        d.at,
+                        _when(d.at),
                     ]
                     for d in deviations
                 ),
@@ -553,7 +564,10 @@ def render(
         )
     else:
         out.append("None after the lock; the departures locked with the plan are in its Protocol.")
-    out += ["", "## 5. Limitations", "", *_limitations(held)]
+    out += ["", "## 5. Limitations", "", "What bears on the answer stands under “What could "
+            f"change this answer”. Everything on record is in `{LIMITS_FILE}`: each limit of the "
+            "data and the plan, how the work went, and each point of the reviewers with how it "
+            "stands."]  # fmt: skip
     out += ["", "## 6. The researcher's conclusions", ""]
     last = [r for r in readings if r.part == "sealed" and r.decision is not None]
     if last:
@@ -619,6 +633,9 @@ def render(
            "of the cells whose unit was changed; where it keeps none, `rerun.py` says which table "
            "to give it"
            if any(f.fork.startswith(AS_RECORDED) for f in forks) else "")
+        + (". The other ways to clean the data (`cleanings/`) are not run again: the table they "
+           "start from stays with the platform, which finds each by the hashes and steps there"
+           if held.get("cleanings") else "")
         + ". Two numbers "
         "agree when they differ by at most an absolute plus a relative part of the number: "
         "1e-5 plus 1e-5 of the value for a score or a difference of scores, 1e-5 plus 1e-4 of "
@@ -640,3 +657,8 @@ def render(
         "",
     ]
     return "\n".join(out)
+
+
+def _when(at: str) -> str:
+    """A recorded time as a reader reads it: the date and the minute, in UTC."""
+    return at[:16].replace("T", " ") + " UTC" if len(at) >= 16 else at

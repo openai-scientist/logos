@@ -22,6 +22,6 @@ def test_the_answer_says_the_check_that_held_severity_equal():
     )  # fmt: skip
     assert found["answer"] == "more_unclear_size"  # the main comparison's, as before
     assert verdict(found).endswith(
-        "4.3 percentage points higher in the main comparison, but no difference of the size that "
+        "4.35 percentage points higher in the main comparison, but no difference of the size that "
         "matters with sps held equal too."
     )

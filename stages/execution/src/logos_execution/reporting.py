@@ -71,6 +71,18 @@ def checklist(contents: dict[str, Any]) -> list[dict[str, Any]]:
                     "asked_by": items,
                     "state": state,
                     "where": where if state == HELD else None,
+                    "why": None if state == HELD else _why_missing(contents, where),
                 }
             )
     return out
+
+
+def _why_missing(contents: dict[str, Any], where: str) -> str:
+    """Why an item is missing: the earlier Workspace's hand-off is not in the package, with the
+    reason the contents give, or no stage records it."""
+    head = where.split(",")[0].strip().split("[", 1)[0].split(".", 1)[0]
+    section = contents.get(head)
+    if isinstance(section, dict) and section.get("why"):
+        reason = str(section["why"]).replace("_", " ")
+        return f"the {head} Workspace's hand-off is not in this package: {reason}"
+    return "no Workspace records it: for the researcher to add"
