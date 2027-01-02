@@ -118,6 +118,7 @@ from management.research.router.admin_settings import router as admin_settings_r
 from management.research.router.admin_writing_bank import router as admin_writing_bank_router
 from management.research.router.credits import router as credits_router
 from management.research.router.model_gateway import router as model_gateway_router
+from management.research.router.revenue import router as revenue_router
 from management.research.router.writing_bank import router as writing_bank_router
 from management.research.writing_bank.client import build_writing_bank_client
 from management.skills.router import router as skills_router
@@ -173,6 +174,7 @@ v1_router.include_router(project_files_router)
 v1_router.include_router(papers_router)
 v1_router.include_router(credits_router)
 v1_router.include_router(billing_router)
+v1_router.include_router(revenue_router)
 v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
