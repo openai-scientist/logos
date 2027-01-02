@@ -19,6 +19,7 @@ from management.access.service import (
     require_project_access,
 )
 from management.audit.service import record_audit
+from management.billing.wallet import give_free
 from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
@@ -174,6 +175,7 @@ async def create_project(
     db.add(membership)
     await db.flush()
     await provision(db, project.id, principal.user.id)
+    await give_free(db, project.id, principal.user.id)
     record_audit(
         db,
         actor_user_id=principal.user.id,

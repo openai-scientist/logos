@@ -24,6 +24,7 @@ from management.audit.secrets import refuse_secrets
 from management.audit.service import record_audit
 from management.authority.router import inbox_router
 from management.authority.router import router as authority_router
+from management.billing.wallet import remind_forever
 from management.composition.writing_runs import frame_router as writing_frame_router
 from management.composition.writing_runs import router as writing_runs_router
 from management.configuration.agent_models import seed_profiles
@@ -290,6 +291,7 @@ def create_app(
         await monitoring_telemetry.start()
         set_sink(monitoring_telemetry.submit_event)
         sweeper = asyncio.create_task(prune_forever(app.state))
+        plan_reminders = asyncio.create_task(remind_forever(app.state))
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
         audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
         paper_poller = asyncio.create_task(poll_papers_forever(app.state))
@@ -314,6 +316,7 @@ def create_app(
             document_classifier.cancel()
             audit_checkpoints.cancel()
             notice_emails.cancel()
+            plan_reminders.cancel()
             sweeper.cancel()
             set_sink(None)
             await alert_webhook.drain()
