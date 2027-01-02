@@ -24,9 +24,9 @@ np = pytest.importorskip("numpy")
 from logos_design import fill  # noqa: E402
 from logos_design.check import plan, report, sandbox_files, twin_splits  # noqa: E402
 from logos_design.model import ColumnFact, OwnMethod  # noqa: E402
-from logos_design.runfn import (
+from logos_design.runfn import (  # noqa: E402
     configs,
-    source,  # noqa: E402
+    source,
     tuned,
 )
 from tests.fixtures import (  # noqa: E402

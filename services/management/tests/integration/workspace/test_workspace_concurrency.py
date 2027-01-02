@@ -187,9 +187,17 @@ async def _turn(harness, client, s, ws: dict, name: str) -> None:
 
 
 async def _open(client, s, ws: dict, version_id: str) -> None:
+    """Start a Run on the version, as the app does: the work that follows is that Run's from its
+    first record, since Postgres lets no record be moved into a Run later."""
     answer = await client.post(
-        f"{s.base}/{ws['id']}/data/open",
-        json={"version_id": version_id, "purpose": "predict_or_test", "outcome": "y"},
+        f"{s.base}/{ws['id']}/runs",
+        json={
+            "title": ws["name"],
+            "inputs": [{"dataset_version_id": version_id}],
+            "aim": "predict_or_test",
+            "outcome": "y",
+            "defer_checks": True,
+        },
         headers=s.headers,
     )
     assert answer.status_code == 201, answer.text
