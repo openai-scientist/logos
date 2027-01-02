@@ -57,6 +57,7 @@ from logos_agent import shell as shell_capability
 from logos_data.objects import DatasetVersion
 from logos_data.params import params_of
 from logos_dataset.cleaning import CleaningError
+from logos_dataset.explore import tests_printed
 from logos_dataset.facts import FACTS
 from logos_dataset.rebuild import recipe_sha256, table_bytes
 from logos_dataset.runs import add_run
@@ -304,7 +305,7 @@ class DataSandbox:
             made = add_run(
                 r,
                 command=run.command,
-                image=image(),
+                image=image(self.found),
                 execution_status=run.execution_status,  # type: ignore[arg-type]
                 output_status=run.output_status,  # type: ignore[arg-type]
                 reason_code=run.reason_code,
@@ -320,7 +321,9 @@ class DataSandbox:
                 cleaning = service.cleaning(r)
                 gate = SealGate(cleaning.frame, cleaning.seal, r, allow_unsealed=self.unsealed,
                                 read_already=True)  # fmt: skip
-                gate.exploration(RUN_LOOK, cleaning.protected, based_on=[made.id])
+                gate.exploration(
+                    RUN_LOOK, cleaning.protected, tests_printed(made), based_on=[made.id]
+                )
             return made
 
         made = await self._work(record)
@@ -393,7 +396,7 @@ class DataSandbox:
             if self.session is None:
                 raise Refused(UNAVAILABLE)
 
-            def read(record: WorkspaceRecord) -> tuple[bytes, bytes | None, int, int]:
+            def read(record: WorkspaceRecord) -> tuple[bytes, bytes | None, int, int, int]:
                 cleaning = service.cleaning(record)
                 if cleaning.outcome is None:
                     raise CleaningError("no outcome is declared for this data version")
@@ -403,15 +406,17 @@ class DataSandbox:
                     clean_rows(record, cleaning.head(), rows)
                     if self.clean and cleaning.recipe() else None
                 )  # fmt: skip
+                kept = 0 if clean is None else len(pd.read_csv(io.BytesIO(clean), usecols=[0]))
                 return (
                     _csv(without_personal(record, rows, [])),
                     clean,
+                    kept,
                     len(rows),
                     len(cleaning.frame) - len(rows),
                 )
 
             async with self.current():
-                data, clean, count, aside = await self._work(read)
+                data, clean, kept, count, aside = await self._work(read)
                 await self.session.write(Path(EXPLORATION), io.BytesIO(data))
                 self.tables[EXPLORATION] = _sha(data)
                 if clean is not None:
@@ -421,7 +426,7 @@ class DataSandbox:
             if aside:
                 loaded["sealed_not_missing"] = {"n": aside}
             if clean is not None:
-                loaded["clean"] = {"n": len(pd.read_csv(io.BytesIO(clean), usecols=[0]))}
+                loaded["clean"] = {"n": kept}
             return Result(loaded)
 
         return data_load_outcome

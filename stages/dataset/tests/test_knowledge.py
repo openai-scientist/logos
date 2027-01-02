@@ -123,6 +123,21 @@ def test_a_context_needs_evidence_of_the_record(worked):
     assert weighed.alternatives == [{"reading": "insurance", "why_not": NO_REASON}]
 
 
+def test_a_number_a_topic_concludes_with_and_nothing_it_cites_gives_is_warned_about(worked):
+    record, _ = worked
+    doc = add_document(record, "about", "Collected in 1994 by phone.", "x")
+    topic = {"topic": "provenance", "confidence": "low",
+             "evidence": [{"ref": doc.sha256, "quote": "Collected in 1994"}]}  # fmt: skip
+    base = {"domain": "bank clients", "evidence": [{"ref": "column:age"}],
+            "certainty": "settled", "by": "agent:a"}  # fmt: skip
+    settle_context(record, **base, understanding=[{**topic, "conclusion": "collected in 1994"}])
+    assert not list(record.items(NumberWarning))
+    made = settle_context(record, **base, understanding=[
+        {**topic, "conclusion": "17 branches took part", "unknowns": ["the other 23"],
+         "implication": "holds for 17 branches"}])  # fmt: skip
+    assert [(w.about, w.numbers) for w in record.items(NumberWarning)] == [(made.id, ["17", "23"])]
+
+
 def test_the_agent_settles_without_an_answer_and_a_correction_is_a_new_version(worked):
     record, _ = worked
     first = settle_context(

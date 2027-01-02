@@ -136,6 +136,9 @@ def test_a_step_on_an_assumption_carries_it_to_the_handoff_and_one_on_evidence_d
     assert handoff.schema_errors(document) == []
     limited = [x for x in document["limitations"] if x["kind"] == handoff.TREATED_ON_ASSUMPTION]
     assert [x["columns"] for x in limited] == [["pdays"]]
+    # said in words, never by the kind's code
+    said = "values read as missing in pdays: rests on an assumption, not on evidence"
+    assert limited[0]["text"].startswith(said)
     assert "looks like a code" in limited[0]["text"]
     # the same step on evidence carries no such limitation
     cleaning = Cleaning(record, version, steps=[])
@@ -144,8 +147,9 @@ def test_a_step_on_an_assumption_carries_it_to_the_handoff_and_one_on_evidence_d
         "to_missing", ["pdays"], params, reason="999 marks a client never contacted", by="ana",
         evidence=[nines.id, doc.sha256],
     )  # fmt: skip
-    # a document is cited by the sha256 the agent is shown, and kept by its id
-    assert evidenced.basis == "evidence" and evidenced.evidence == [nines.id, doc.id]
+    # a document is cited by the sha256 the agent is shown, and kept by its id; that 999 stands
+    # apart says nothing of what it means
+    assert evidenced.basis == "evidence" and evidenced.evidence == [doc.id]
     cleaning.approve(evidenced.id, "ana")
     assert cleaning.step(evidenced.id).approved_by == "researcher"
     document = handoff.handoff(cleaning)
@@ -257,6 +261,29 @@ def test_a_constraint_on_the_agents_word_alone_is_handed_on_unconfirmed(tmp_path
     assert (made["settled_by"], made["confirmed"]) == ("agent:assistant", False)
     tell(cleaning, {"duration": AFTER_OUTCOME}, "after the call")
     assert (forbidden()["settled_by"], forbidden()["confirmed"]) == ("user:ana", True)
+
+
+def test_steps_proposed_once_the_outcome_was_read_are_handed_on_as_such(tmp_path):
+    """Run 0102-040956-abb1: the average of each group was told first and the steps came after,
+    and the handoff said that the outcome was not looked at."""
+    from logos_data.objects import Look
+
+    def late(cleaning):
+        found = handoff.recipe_limitations(cleaning, cleaning.head())
+        return [x["text"] for x in found if x["kind"] == handoff.AFTER_OUTCOME]
+
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    before = cleaning.propose("clip", ["age"], {"low": 18, "high": 90}, reason="r", by="ana")
+    cleaning.approve(before.id, "ana")
+    assert late(cleaning) == []
+    record.append(Look(check="agent_run", columns=["y"], seal="unsealed", rows_read=400,
+                       rows_digest="d" * 64, comparisons=1, sequence=0))  # fmt: skip
+    after = cleaning.propose("to_missing", ["pdays"], {"values": [999], "reason": "unknown"},
+                             reason="a code", by="ana")  # fmt: skip
+    cleaning.approve(after.id, "ana", reason="a code whatever the answer")
+    (told,) = late(cleaning)
+    assert "1 of the 2 cleaning steps" in told and "pdays" in told and "age" not in told
 
 
 def test_a_look_at_the_outcome_before_the_seal_keeps_the_version_from_confirming(tmp_path):

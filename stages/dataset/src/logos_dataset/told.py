@@ -15,8 +15,9 @@ from logos_data.kinds import among
 from logos_data.objects import Finding, Look
 from logos_data.reads import UNSEALED, date_orders_of, lineage
 from logos_dataset.cleaning import Cleaning
-from logos_dataset.context import context_of
+from logos_dataset.context import CONTRACT, context_of
 from logos_dataset.dictionary import meanings
+from logos_dataset.explain import amount as number
 from logos_dataset.runs import add_run
 from logos_dataset.seal import SealGate, orders, unsure_dates
 from logos_dataset.steps import STEP_WORDS
@@ -228,48 +229,66 @@ def event_question(cleaning: Cleaning) -> dict[str, Any] | None:
     }
 
 
-def outcome_bounds(cleaning: Cleaning) -> Finding | None:
-    """What the outcome was last said to be able to be, checked against its rows: a range someone
-    said is not replaced by one the assistant reasoned out, nor by an older one classified since."""
-    said = [
+def _ranges(cleaning: Cleaning) -> list[Finding]:
+    """Every range the outcome was said to keep to."""
+    return [
         f for f in cleaning.findings()
         if f.check == "agent:valid_range" and f.columns == [cleaning.outcome]
     ]  # fmt: skip
+
+
+def outcome_bounds(cleaning: Cleaning) -> Finding | None:
+    """What the outcome was last said to be able to be, checked against its rows: a range someone
+    said is not replaced by one the assistant reasoned out, nor by an older one classified since."""
+    said = _ranges(cleaning)
     every = list(cleaning.record.items(Finding))
     first = {f.id: i for i, f in reversed(list(enumerate(every)))}
     return max(
         said,
         key=lambda f: (
-            f.statistics["range_source"]["kind"] != "reasoning",
+            f.statistics["range_source"]["kind"] not in ("reasoning", CONTRACT),
+            f.statistics["range_source"]["kind"] != CONTRACT,  # what they answered goes before it
             min(first[i] for i in {f.id, *lineage(f, every)} & first.keys()),
         ),
         default=None,
     )
 
 
-def number(value: float) -> str:
-    """Every digit it has, for the reader and for who copies it."""
-    return f"{value:,.0f}" if float(value).is_integer() else f"{value:,}"
-
-
 def range_question(cleaning: Cleaning) -> dict[str, Any] | None:
     """What a numeric outcome can be, asked with its ends on the open rows, until a range of it is
-    recorded: the file cannot tell a price of 0 from a price nobody knew, and they can."""
+    recorded after asking: the limits of the data contract settle neither what is real nor that the
+    unit is one. The file cannot tell a price of 0 from a price nobody knew, nor pounds from
+    kilograms (a factor of 2.2 leaves a weight among the others), and they can."""
     found = [f for f in _findings(cleaning, "outcome_profile") if f.columns == [cleaning.outcome]]
     ends = found[-1].statistics if found else {}
-    if not ends.get("lowest") or outcome_bounds(cleaning):
+    said = [f for f in _ranges(cleaning) if f.statistics["range_source"]["kind"] != CONTRACT]
+    if not ends.get("lowest") or said:
         return None
     (low, rows_low), (high, rows_high) = ends["lowest"][0], ends["highest"][0]
     _, q1, _, q3, _ = ends["quantiles_0_25_50_75_100"]
     n = found[-1].counts["n_filled"]
+    # one amount written again and again among amounts that hardly repeat; the ends are asked anyway
+    (pile, held), *others = ends.get("commonest") or [(low, 0)]
+    next_most = others[0][1] if others else held
+    odd = pile not in (low, high) and held >= cleaning.p.min_cell * next_most
+    piled = (
+        f" Also, {number(pile)} stands in {held:,} rows, while no other value stands in more than "
+        f"{next_most:,}: is it a real amount each time, or was it written where the amount was "
+        "not known?"
+    )
     return {
         "column": str(cleaning.outcome),
         "question": f"The lowest {cleaning.outcome} in the file is {number(low)} ({rows_low:,} of "
         f"{n:,} rows) and the highest {number(high)} ({rows_high:,}), while half of the rows lie "
         f"between {number(q1)} and {number(q3)}. Can the lowest and the highest be real, and "
-        "between what values would you expect it? \"I do not know\" is an answer too.",
+        f"between what values would you expect it?{piled if odd else ''} Was it measured and "
+        "typed in one and the same unit in every row? \"I do not know\" is an answer too.",
         "record": "data_look_at_outcome with range, both bounds in one call; where they do not "
-        "know, the file's own ends as the bounds and that nobody knows as the reason",
+        "know, the file's own ends as the bounds and that nobody knows as the reason; a value they "
+        "say was written for an unknown amount: data_propose that it is missing; one named here "
+        "that they cannot say is real: in doubted of the same call, which keeps it and has the "
+        "result given without it as well; rows they say are in another unit: as the Skill "
+        "dataset-context says",
     }
 
 
@@ -473,10 +492,15 @@ _FACTORS = {100: "typed in cents, or without the decimal point",
 
 
 def step_question(
-    step: Mapping[str, Any], rows: int, dropped: int = 0, least: int = 5
+    step: Mapping[str, Any],
+    rows: int,
+    dropped: int = 0,
+    least: int = 5,
+    dates: Mapping[str, Mapping[str, int]] | None = None,
 ) -> str | None:
     """What only the owner of the data can say of a change, in their words; None when the change
-    asks them for no fact."""
+    asks them for no fact. ``dates``: what a step that reads dates made of each column
+    (``steps.dates_read``)."""
     n = f"{max(rows, dropped):,}" if max(rows, dropped) >= least else "A few"
     column = ", ".join(step.get("columns") or [])
     params, kind = step.get("params") or {}, step.get("kind")
@@ -505,6 +529,16 @@ def step_question(
     if kind == "map_values":
         pairs = list((params.get("mapping") or {}).items())[:3]
         return f"In {column}, do {', '.join(f'{a} and {b}' for a, b in pairs)} mean the same?"
+    if dates:
+        said = []
+        for name, seen in dates.items():
+            first, last, lost = (seen[k] for k in ("first_year", "last_year", "times_lost"))
+            years = f"from {first} to {last}" if first != last else f"all in {last}"
+            said.append(f"The dates of {name} are read as {years}")
+            if lost:
+                times = f"{lost:,}" if lost >= least else "a few"
+                said[-1] += f", and {times} of them lose their time of day"
+        return f"{'. '.join(said)}. Is that right?"
     if kind == "drop_duplicates":
         return f"{n} rows repeat another row. Was the same case entered twice?"
     if dropped:

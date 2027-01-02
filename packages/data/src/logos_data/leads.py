@@ -10,6 +10,14 @@ with a seeded generator; each shuffle keeps the smallest p value of all tested c
 bar is the ``level`` quantile of those smallest values. A candidate whose p value is below the bar
 beats what chance gives the best of the whole family, so the bar already pays for the number of
 candidates. The shuffles are tested in blocks of matrices, with the same tests as ``related_p``.
+
+Rows of one unit resemble each other, so shuffling them one by one would make chance look too weak.
+With ``units`` whole units are shuffled: each takes the values of another, in their order from a
+random start, drawn again from the start when it holds more rows. What a unit's rows share stays
+shared, whether a column is constant within a unit or varies there. A test that takes the rows as
+independent is then too sure by a factor of its own for each candidate, so each is first deflated by
+how strong chance alone makes it (the mean of -ln p over the shuffles, 1 for a fair test; as
+genomic control does, Devlin and Roeder 1999): one bar then reads them all.
 Only column names, p values and row counts leave."""
 
 from __future__ import annotations
@@ -140,31 +148,51 @@ def _shuffled_p(
     return _chi_square(shuffled, k, x, kc)
 
 
+def _unit_order(rows: list[np.ndarray], rng: np.random.Generator) -> np.ndarray:
+    """One shuffle of whole units: for each row, the row whose value it takes. ``rows``: the rows
+    of each unit."""
+    order = np.empty(sum(map(len, rows)), dtype=np.int64)
+    for unit, giver in enumerate(rng.permutation(len(rows))):
+        given = rows[giver]
+        order[rows[unit]] = np.resize(np.roll(given, rng.integers(len(given))), len(rows[unit]))
+    return order
+
+
 def _shuffled_minima(
     target: pd.Series,
     numeric: bool,
     kept: list[tuple[pd.Series, bool]],
     permutations: int,
     seed: int,
-) -> np.ndarray:
+    units: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
     """The smallest p value of all candidates under each shuffle of the target's values over the
-    rows that hold one."""
+    rows that hold one, and how much too sure the test of each candidate is (1: not at all)."""
     held = target.notna().to_numpy()
     values = target[held]
     base, k = (values.to_numpy(dtype=float), 0) if numeric else _coded(values)
     rng = np.random.default_rng(seed)
-    orders = np.stack([rng.permutation(len(base)) for _ in range(permutations)])
-    smallest = np.ones(permutations)
-    for candidate, is_number in kept:
+    if units is None:
+        orders = np.stack([rng.permutation(len(base)) for _ in range(permutations)])
+    else:
+        codes = units[held]
+        rows = np.split(np.argsort(codes, kind="stable"), np.cumsum(np.unique(codes,
+                        return_counts=True)[1])[:-1])  # fmt: skip
+        orders = np.stack([_unit_order(rows, rng) for _ in range(permutations)])
+    smallest, too_sure = np.ones(permutations), np.ones(len(kept))
+    for i, (candidate, is_number) in enumerate(kept):
         cells = candidate[held]
         both = cells.notna().to_numpy()
         x, kc = (cells[both].to_numpy(dtype=float), 0) if is_number else _coded(cells[both])
-        for start in range(0, permutations, BLOCK):
-            shuffled = base[orders[start : start + BLOCK]][:, both]
-            p = _shuffled_p(shuffled, numeric, k, x, is_number, kc)
-            block = slice(start, start + len(p))
-            smallest[block] = np.minimum(smallest[block], _p_or_one(p))
-    return smallest
+        p = np.concatenate([
+            _p_or_one(_shuffled_p(base[orders[start : start + BLOCK]][:, both], numeric, k, x,
+                                  is_number, kc))
+            for start in range(0, permutations, BLOCK)
+        ])  # fmt: skip
+        if units is not None:
+            too_sure[i] = max(1.0, float(-np.log(np.maximum(p, 1e-300)).mean()))
+        smallest = np.minimum(smallest, p ** (1 / too_sure[i]))
+    return smallest, too_sure
 
 
 def _related_p_value(
@@ -186,11 +214,14 @@ def scan(
     permutations: int,
     seed: int,
     level: float,
+    units: np.ndarray | None = None,
 ) -> Answer:
     """Per candidate (name, aligned cells, whether it is a number) its p value against ``target``
     (``tests``, with the rows used) or the reason it was left out (``skipped``), and the
     ``noise_bar``: the ``level`` quantile of the smallest p value of the family under
-    ``permutations`` seeded shuffles of the target."""
+    ``permutations`` seeded shuffles of the target. ``units``: a code for each row when rows of one
+    unit repeat (``units.whole_units``); whole units are then shuffled and each p value is the
+    deflated one."""
     tests: list[Answer] = []
     skipped: list[Answer] = []
     kept: list[tuple[pd.Series, bool]] = []
@@ -213,7 +244,9 @@ def scan(
         kept.append((values, is_number))
     bar = None
     if kept:
-        smallest = _shuffled_minima(target, numeric, kept, permutations, seed)
+        smallest, too_sure = _shuffled_minima(target, numeric, kept, permutations, seed, units)
+        for test, factor in zip(tests, too_sure, strict=True):
+            test["p_value"] = test["p_value"] ** (1 / factor)
         bar = float(np.quantile(smallest, level, method="lower"))
     return {
         "target": target_name,

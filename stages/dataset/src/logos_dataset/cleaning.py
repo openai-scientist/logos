@@ -41,6 +41,7 @@ import numpy as np
 import pandas as pd
 
 from logos_data.kinds import words
+from logos_data.masks import number_of
 from logos_data.objects import (
     NO_REASON,
     CleanVersion,
@@ -68,6 +69,7 @@ from logos_data.reads import (  # noqa: F401 - read by the stage
     latest,
     latest_meanings,
     lineage,
+    names,
     roles_of,
 )
 from logos_data.record import StudyRecord
@@ -80,6 +82,7 @@ from logos_dataset.coverage import (
     suite_checks,
 )
 from logos_dataset.facts import FACTS
+from logos_dataset.findings import CODE_KINDS
 from logos_dataset.impact import (
     code_rows,
     examples,
@@ -93,6 +96,7 @@ from logos_dataset.mislabels import LabelIssues, label_issues
 from logos_dataset.numbers import unknown, warn
 from logos_dataset.profile import view_of
 from logos_dataset.rebuild import recipe_sha256, tier1
+from logos_dataset.recheck import READ, one_label, recheck, spelled
 from logos_dataset.seal import (
     ORDER_UNSURE,
     UNITS_SPLIT,
@@ -103,6 +107,7 @@ from logos_dataset.seal import (
     rows_digest,
     seal_mask,
     seal_of,
+    share_limitation,
     unit_columns,
     unit_limitation,
     units_split,
@@ -117,10 +122,13 @@ from logos_dataset.steps import (
     cell_key,
     code_locality,
     code_sha256,
+    dates_read,
     locality,
     not_numbers,
     spec,
+    two_numbers,
 )
+from logos_dataset.structured_text import map_once
 from logos_dataset.suite import OUTCOME_CHECKS
 
 LEARNS = "learns from the data"
@@ -157,6 +165,8 @@ OUTCOME_FREE = (
 )
 
 
+#: The kind of the limitation an exit condition not met at a move forward is handed on as.
+PHASE_EXIT = "phase_exit_unmet"
 #: What a step may cite as the evidence that its treatment is right: a meaning quoted from a
 #: document, a document or its extract (the researcher's answers are kept as documents), a run of
 #: code, a finding, an item of evidence.
@@ -245,6 +255,59 @@ def backed(meaning: ColumnMeaning) -> bool:
     """Whether a source or a person says what the column means."""
     by = meaning.confirmed_by
     return meaning.sourced or (by is not None and not by.startswith("agent"))
+
+
+def _speaks(finding: Finding) -> bool:
+    """Whether a finding can say that a treatment is right. That a value stands apart, or that the
+    agent read a word as missing or reasoned out a range, does not say what it stands for: a source
+    or a person does."""
+    guessed = finding.statistics.get("range_source", {}).get("kind") in ("reasoning", "contract")
+    if finding.kind not in CODE_KINDS and finding.statistics.get("basis") != READ and not guessed:
+        return True
+    return _told(finding)
+
+
+def _told(finding: Finding) -> bool:
+    """Whether a source or a person says the finding is an error; one who says that its values are
+    real speaks against a treatment."""
+    by_person = finding.reason and not finding.reason.startswith("agent")
+    return finding.status == "error" and bool(finding.statistics.get("sourced") or by_person)
+
+
+def _given_a_meaning(kind: str, params: Mapping[str, Any]) -> dict[str, str | None]:
+    """The values a step says the meaning of, each with what it becomes: None where it is read as
+    no value of the column."""
+    if kind == "to_missing":
+        return {str(cell_key(v)): None for v in params.get("values") or []}
+    if kind == "flag_value":
+        return {str(cell_key(params["value"])): None}
+    if kind == "map_values":
+        said = {str(cell_key(k)): cell_key(v) for k, v in (params.get("mapping") or {}).items()}
+        return {k: v for k, v in said.items() if k != v}
+    return {}
+
+
+def _meaning_changed(
+    before: pd.DataFrame, after: pd.DataFrame, columns: Iterable[str]
+) -> dict[str, dict[str, str | None]]:
+    """The same, read from what code did to the table: by column, the values it emptied, and those
+    it replaced where it left others as they were. Another spelling of a value is no other
+    meaning, nor is a whole column rewritten (a date's form, a unit)."""
+    rows, out = before.index.intersection(after.index), {}
+    for c in columns:
+        old, new = (map_once(t.loc[rows, c], cell_key) for t in (before, after))
+        pairs = pd.DataFrame({"old": old, "new": new})[old.notna()].drop_duplicates()
+        said = {
+            str(o): None if pd.isna(n) else str(n)
+            for o, n in pairs.itertuples(index=False)
+            if pd.isna(n)
+            or not (spelled(o) == spelled(n) or number_of(str(o)) == number_of(str(n)) is not None)
+        }
+        if len(said) == len(pairs):
+            said = {o: n for o, n in said.items() if n is None}
+        if said:
+            out[str(c)] = said
+    return out
 
 
 def said_positive(record: StudyRecord, version_id: str) -> Constraint | None:
@@ -590,6 +653,12 @@ class Cleaning:
         warn(self.record, made, strange)
         return made  # type: ignore[return-value]
 
+    def set_aside(self, finding_id: str, reason: str, by: str) -> Finding:
+        """A reading of the agent that a later one takes the place of: rejected, in its history."""
+        return self._append(  # type: ignore[return-value]
+            _next(self.finding(finding_id), source="rejected", reason=f"{by}: {reason}")
+        )
+
     def restore_finding(self, finding_id: str, reason: str, by: str) -> Finding:
         """The researcher takes back a rejection: a new version as it was before the rejection,
         based on the rejected one, so both opinions stay in its history."""
@@ -719,6 +788,7 @@ class Cleaning:
             item  # type: ignore[misc]
             for item in self.record.items(Limitation)
             if self.version.id in item.based_on
+            and item.kind != PHASE_EXIT  # an older record's: now read as they stand (``handoff``)
         ]
         # how the outcome is scored is one choice: a later one takes the place of the earlier
         scored = [x.id for x in own if x.kind == CLASS_METRIC]
@@ -732,7 +802,17 @@ class Cleaning:
         split, first = self._units_split(), [x.id for x in own if x.kind == UNITS_SPLIT]
         if split and first:
             split = split.model_copy(update={"id": first[-1]})
-        return [*(x for x in own if x.kind != UNITS_SPLIT), *([split] if split else [])]
+        found = [x for x in (split, self._share_off()) if x]
+        return [*(x for x in own if x.kind != UNITS_SPLIT), *found]
+
+    def _share_off(self) -> Limitation | None:
+        if (seal := self.seal) is None:
+            return None
+        return FACTS.of(
+            "seal_share",
+            (self.version.id, seal.id),
+            lambda: share_limitation(self.frame, seal, self.version),
+        )
 
     def _units_split(self) -> Limitation | None:
         if (seal := self.seal) is None:
@@ -904,9 +984,19 @@ class Cleaning:
         # step cites what read them, and always waits for the researcher
         own = kind in ("convert_units", "to_missing") and set(columns) <= set(protected)
         cited, seen = self._step_evidence(evidence or [], outcome_free=not own)
+        if given := _given_a_meaning(kind, params):
+            cited = self._naming(cited, dict.fromkeys(columns, given))
         answered, reason = self._answered(
             findings or [], cited, seen, reason, outcome_free_evidence and not own
         )
+        reads = kind in ("convert_units", "clip") or (kind == "cast" and params["to"] != "text")
+        if reads and not params.get("decimal") and (either := two_numbers(frame, columns)):
+            raise StepRefused(
+                "cast_loses_cells",
+                f"a cell of {', '.join(either)} is one number with '.' for decimals and another "
+                "with ',': cast the column with the `decimal` the document or the size of the "
+                "values settles",
+            )
         # without a bound every cell is replaced: one that is no number would be emptied
         whole = kind == "convert_units" and not {"above", "below"} & set(params)
         if whole and (lost := not_numbers(frame, columns)):
@@ -975,7 +1065,7 @@ class Cleaning:
             f"this {kind} changes no cell of {', '.join(columns[:4])} as the table is now{done}",
         )
 
-    def effect(self, step_id: str) -> dict[str, int]:
+    def effect(self, step_id: str) -> dict[str, Any]:
         """What a step changes on the exploration rows, counted without running the checks."""
         before, after = self._frames(self.step(step_id))
         change = frame_change(before, after, self.protected)
@@ -984,7 +1074,15 @@ class Cleaning:
         return {
             **{k: change[k] for k in ("cells_changed", "cells_to_missing", "rows_dropped")},
             "rows_moved": moved,
+            **self._dates(self.step(step_id), before),
         }
+
+    @staticmethod
+    def _dates(step: Step, before: pd.DataFrame) -> dict[str, Any]:
+        if step.kind != "parse_date":
+            return {}
+        read = {c: dates_read(before[c], step.params["formats"]) for c in step.columns}
+        return {"dates": {c: seen for c, seen in read.items() if seen}}
 
     def code_rows(self, step_id: str, without: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
         """Where the cells a step empties sit (``impact.code_rows``), without running the checks,
@@ -1013,8 +1111,9 @@ class Cleaning:
     ) -> tuple[list[str], list[str]]:
         """The objects of the record a step cites as the evidence that its treatment is right,
         and those that are no evidence of it since they read the outcome (``outcome_free``):
-        cleaning is never chosen by the outcome. A column's meaning is evidence once a source or a
-        person says it: the agent's own reading backs nothing."""
+        cleaning is never chosen by the outcome. A column's meaning, and what its values stand
+        for, is evidence once a source or a person says it: the agent's own reading backs
+        nothing."""
         known = {item.id for kind in EVIDENCE_KINDS for item in self.record.items(kind)}
         # the names the agent is shown them by: a document's sha256, a column with a meaning
         named = {d.sha256: d.id for d in self.record.items(Document)}  # type: ignore[attr-defined]
@@ -1028,9 +1127,52 @@ class Cleaning:
                 "once data_describe_columns keeps it as what the column means"
             )
         guessed = {m.id for m in self.record.items(ColumnMeaning) if not backed(m)}  # type: ignore[arg-type]
+        guessed |= {f.id for f in self.record.items(Finding) if not _speaks(f)}  # type: ignore[arg-type]
         refs = [r for r in dict.fromkeys(refs) if r not in guessed]
         seen = [r for r in refs if outcome_free and self.reads_outcome(r)]
         return [r for r in refs if r not in seen], seen
+
+    def _naming(self, refs: list[str], meant: Mapping[str, Mapping[str, str | None]]) -> list[str]:
+        """Those of ``refs`` that say what the values ``meant`` (by column) stand for; none where
+        they leave one of them out. Only words that name the value say it: a document, what is
+        written of that column, a finding on it that a source or a person called an error. The
+        check of labels also says that two spellings are one. That code counted a value, or ran on
+        it, says nothing of what it means."""
+        if not meant or not refs:
+            return refs
+        text = self._words()
+        held = {i.id: i for kind in EVIDENCE_KINDS for i in self.record.items(kind)}
+
+        def says(ref: str, column: str, value: str, becomes: str | None) -> bool:
+            item = held[ref]
+            if isinstance(item, Finding):
+                if column not in item.columns:
+                    return False
+                if _told(item):
+                    return recheck(pd.DataFrame({column: [value]}), item) == 1
+                variant = item.kind == "label_variant" and item.source != "agent"
+                return variant and becomes is not None and one_label(value, becomes)
+            about = [item.column] if isinstance(item, ColumnMeaning) else getattr(
+                item, "columns", None)  # fmt: skip
+            return names(value, text.get(ref)) and (not about or column in about)
+
+        used: set[str] = set()
+        for column, values in meant.items():
+            for value, becomes in values.items():
+                by = {r for r in refs if says(r, column, value, becomes)}
+                if not by:
+                    return []
+                used |= by
+        return [r for r in refs if r in used]
+
+    def _words(self) -> dict[str, str]:
+        """What a source or a person said, word for word, by the object that keeps it."""
+        out = {d.id: d.text for d in self.record.items(Document)}  # type: ignore[attr-defined]
+        out |= {e.id: e.quote for e in self.record.items(DocumentExtract)}  # type: ignore[attr-defined]
+        for m in self.record.items(ColumnMeaning):
+            person = m.confirmed_by and not m.confirmed_by.startswith("agent")  # type: ignore[attr-defined]
+            out[m.id] = f"{m.quote or ''} {m.meaning if person else ''}"  # type: ignore[attr-defined]
+        return out
 
     def _answered(
         self,
@@ -1115,6 +1257,7 @@ class Cleaning:
                 + (f", after the approved steps {'; '.join(done)}. Nothing is left to do for it"
                    if done else ""),
             )  # fmt: skip
+        cited = self._naming(cited, _meaning_changed(before, after, change["cells_by_column"]))
         learns = _learns(signal)
         step_class = "rows" if lost else "value"
         step = Step(
@@ -1219,6 +1362,7 @@ class Cleaning:
             "part": "exploration"
             if self.seal is not None and self.seal.method != "none"
             else "all",
+            **self._dates(step, before),
             **impact(
                 before,
                 after,

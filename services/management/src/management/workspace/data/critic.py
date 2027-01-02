@@ -1,5 +1,5 @@
-"""The independent critic of a data Workspace, run by code at the verification: two runs of the
-SDK on the critic's own model, each a fresh ``Runner`` run with its own input and its own sandbox.
+"""The independent critic of a data Workspace, run by code: two runs of the SDK on the
+critic's own model, each a fresh ``Runner`` run with its own input and its own sandbox.
 
 1. **Blind analysis.** The critic gets the brief (``brief``: what the assistant started from) and
    tools that read only what the library and the researcher made: the columns, the library's
@@ -22,9 +22,11 @@ SDK on the critic's own model, each a fresh ``Runner`` run with its own input an
 
 The critique keeps what it read (``_read``: the data version, the table the recipe gives, the
 outcomes, the event, the seal and the timing answers) and is stale once one of those changed, not
-for a new revision that leaves them as they were. The verification starts it (``begin``); only a
-person asks for it otherwise. With no critic model, or the assistant's own, the critique is recorded
-as "not independently critiqued" (a limitation) and the verification may be done without it. Every
+for a new revision that leaves them as they were. The verification starts it by itself
+(``begin``) only where the study ends at Data (the purpose ``prepare_for_others``); elsewhere it
+runs when a person asks for it, and a version nobody reviewed says so. With no critic model, or the
+assistant's own, the critique is recorded as "not independently critiqued" (a limitation) and the
+verification may be done without it. Every
 run of the critic is a ``Run`` and every read of the outcome a ``Look`` of the Workspace, labelled
 ``critic:<model>``; its turns are traced and booked in the cost ledger like any turn.
 
@@ -761,15 +763,15 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
 
 
 async def _pass_on(context, actor, judged) -> None:
-    """Tell the researcher each objection that holds up to a change they approved: they decide
-    whether it stays."""
+    """Tell the researcher each open objection to a change they approved, and whether its evidence
+    held up: they decide whether the change stays."""
 
     def of_theirs(record: WorkspaceRecord) -> list[dict[str, Any]]:
         approved = {core_id(s.id): s for s in service.cleaning(record).steps()
                     if s.state == "approved" and s.approved_by == "researcher"}  # fmt: skip
         return [
             told.objection(
-                steps, d["text"],
+                steps, d,
                 data_id(core_id(steps[0].id), context.workspace_id, record.floor),
             )
             for d in judged if d["status"] == OPEN
@@ -1340,12 +1342,12 @@ def _accept(context, actor) -> Callable[[dict[str, Any]], Awaitable[dict[str, An
 
 
 def _settled_steps(record: WorkspaceRecord) -> set[str]:
-    """The steps whose change is traced already: they rest on a run on record and the researcher
-    approved them. A doubt about one names no break of provenance; it travels as a limitation."""
+    """The steps whose change is traced already: the record keeps what they change and that the
+    researcher approved them. A doubt about one names no break of provenance; it travels as a
+    limitation."""
     return {
         core_id(s.id) for s in service.cleaning(record).steps()
         if s.state == "approved" and s.approved_by == "researcher"
-        and any(core_id(str(e)).startswith("run-") for e in s.evidence)
     }  # fmt: skip
 
 
@@ -1385,18 +1387,17 @@ async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]
             for side, found in (("critic", critic), ("assistant", assistant))
             if any(replays.get(x["id"]) != "reproduced" for x in found if x["kind"] == "run")
         ]
-        judged.update(status=OPEN, replays=replays, reason="its evidence holds: you decide")
-        if unreproduced:
-            judged.update(
-                unreproduced=unreproduced,
-                reason="; ".join(
-                    _not_repeated(side, {replays.get(x["id"]) for x in found if x["kind"] == "run"})
-                    for side, found in (("critic", critic), ("assistant", assistant))
-                    if side in unreproduced
-                ),
-            )
-        if lost:
-            judged["reason"] += f"; no longer on the record: {', '.join(lost)}"
+        failed = [
+            _not_repeated(side, {replays.get(x["id"]) for x in found if x["kind"] == "run"})
+            for side, found in (("critic", critic), ("assistant", assistant))
+            if side in unreproduced
+        ] + ([f"no longer on the record: {', '.join(lost)}"] if lost else [])
+        judged.update(
+            status=OPEN,
+            replays=replays,
+            reason="; ".join(failed) or "its evidence holds: you decide",
+            **({"unreproduced": unreproduced} if unreproduced else {}),
+        )
         out.append(judged)
     return out
 
@@ -1564,9 +1565,7 @@ async def _answer_holds(context, actor, items: list[Any]) -> None:
     quote found word for word in a source document."""
 
     def read(record: WorkspaceRecord) -> tuple[set[str], dict[str, str]]:
-        library = {
-            data_id(f.id, context.workspace_id, record.floor) for f in _library(record)
-        }
+        library = {data_id(f.id, context.workspace_id, record.floor) for f in _library(record)}
         return library, {d.sha256: d.text for d in record.items(Document)}
 
     library, docs = await _work_on(context, actor, read)

@@ -16,7 +16,7 @@ from uuid import uuid4
 import pandas as pd
 from fastapi import UploadFile
 from fastapi.concurrency import run_in_threadpool
-from logos_dataset.combine import SOURCE_COLUMN, CombineRefused, Part, _keys, _numeric_key, _stack
+from logos_dataset.combine import SOURCE_COLUMN, CombineRefused, Part, _keys, _stack
 from logos_dataset.layers import read_file
 from pandas.api import types as pandas_types
 from sqlalchemy import select
@@ -277,8 +277,7 @@ def combine_report_from_bytes(
                 lookup_res,
                 part_needed,
             )
-            numeric = _numeric_key(current_cols[key], part_cols[key])
-            theirs = _keys(part_cols[key], numeric)
+            theirs = _keys(part_cols[key])
             theirs_valid = theirs.dropna()
             repeated = int(theirs_valid.duplicated().sum())
             if repeated:
@@ -288,7 +287,7 @@ def combine_report_from_bytes(
                     "joining would copy rows of the table",
                     repeated=repeated,
                 )
-            ours = _keys(current_cols[key], numeric)
+            ours = _keys(current_cols[key])
             valid_keys = set(theirs_valid.tolist())
             matched = sum(1 for value in ours.dropna().tolist() if value in valid_keys)
             if any(col in later_keys for col in brought):

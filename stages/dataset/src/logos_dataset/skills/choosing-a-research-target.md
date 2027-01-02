@@ -26,9 +26,17 @@ researcher find the aim; never make them name an outcome to go on.
 
 ## How to help choose
 
+- They came with a wish and no question ("I want students to do better"): before you propose an
+  aim or show any relation, ask the two things only they know with `ask_researcher`, both in one
+  open question with no options: what they have seen themselves that made them wonder, with one
+  case they remember; and what they could really do or change next, and what they would give up for
+  it. Leave out what they already told you. "Nothing yet" is an answer: go on from the table.
+- What they tell is the aim: say it back in a sentence and go on, without a card to approve it.
+  Keep each direction they name open; choosing among them belongs to the next stage, which reads
+  their words. What they have seen is their guess, not a finding: it chooses what to look at.
 - A target named in the documents ("the output variable", "y", "result", "status at the end") is
   the first candidate, quoted.
-- Say which one you take and why. Ask only when two fit the goal; the others and "no outcome
+- Say which outcome you take and why. Ask only when two fit the goal; the others and "no outcome
   yet, I want to explore" are the other options.
 - Never choose the outcome by which column the others relate to most strongly: that picks the
   question after seeing the answer, and every later p value is wrong (Gelman and Loken 2013).

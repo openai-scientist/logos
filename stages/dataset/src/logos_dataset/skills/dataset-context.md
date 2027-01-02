@@ -60,15 +60,17 @@ the file is the source as collected: a column with no trace of processing proves
 `cleaned` rests on such words, or on the operations done before it came (`prior_processing`).
 Otherwise it is `unknown`, and the next stage reads it so.
 
-## Valid ranges from the context
+## What must hold for each column
 
-Once the context is settled, write the checks of what each measure can take (an age of 0 to 120,
-a count of calls never below 0, a share between 0 and 1) with `data_add_findings`: give the bounds
-and code counts what falls outside, also in the columns a step made. Each range
-needs its source: a quote of a document, the settled context, or your reasoning written out. There
-is no list of ranges in the code; a range you cannot source is one you do not check. A value
-outside stays in the data: the finding gives its readings (an error of entry or unit, a real value
-the range did not foresee, a code) for the decision that follows.
+What a true value keeps to (the bounds it cannot pass, how a code or a date is written, the column
+it follows) is written by the platform when you read the findings, from the documents, the
+researcher's words and the meaning of each column, and again when they say more; code counts the rows
+that break it, whichever error broke them. An `out_of_range` finding is such a rule broken: weigh its
+readings (an error of entry or unit, a real value the rule did not foresee, a code) and propose the
+repair its reading asks for. Where nothing can be settled leave the finding open or keep it: what is
+handed on says, from the table, which group holds its rows and how far they move the comparison. A
+rule cannot see a wrong value that a true one could have been, such as pounds among kilograms: that is a
+question for the researcher.
 
 ## Rows in another unit
 
@@ -81,6 +83,11 @@ so the person decides, on the card of the step: propose it, its reason showing a
 beside ordinary ones and the average as it is and once converted. Few people hold a receipt: the
 measurement, with their word where they gave one, is a reason to convert, written as just that.
 Where they refuse, the values stay, the finding is `kept`, and the plan shows the answer both ways.
+
+No finding is no proof of one unit: a smaller factor (kilograms and pounds, 2.2) leaves most values
+among the others. Who kept the file knows, so ask. Where they name what tells the rows apart (a
+column, a place, a period), convert those rows. Where nothing does, convert none by guess: the
+platform hands their words on with the column, and that limits the claim.
 
 Sources: Gebru et al. 2021, "Datasheets for Datasets", CACM 64(12); Pushkarna et al. 2022, "Data
 Cards", FAccT.

@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from logos_data.facts import facts
-from logos_data.objects import Constraint, DatasetVersion, Look, Seal, Step
+from logos_data.objects import Constraint, DatasetVersion, Look, Run, Seal, Step
 from logos_data.params import Params
 from logos_data.reads import sealing
 from logos_data.record import MemoryRecord
@@ -437,3 +437,64 @@ def test_a_rare_outcome_keeps_its_share_in_the_confirmation_part(tmp_path):
     _, cleaning = _checked(tmp_path / "order", frame, seal="tail_by_order:0.2")
     assert cleaning.seal.strata is None
     assert not [x for x in cleaning.limitations() if x.kind == NOT_STRATIFIED]
+
+
+def test_a_run_pays_for_every_test_it_prints_and_a_corrected_pattern_says_if_it_stands(tmp_path):
+    from logos_dataset.explore import shown, tests_printed
+
+    record, cleaning = _checked(tmp_path, _table())
+    before = sum(k.comparisons for k in record.items(Look))
+    for i, p in enumerate((0.0009, 0.2)):
+        output = {"tests": [{"p_value": p}, *[{"p_value": 0.5}] * 99]}
+        run = add_run(record, command=f"r{i}", image="img", status="ok", output=output,
+                      version_id=cleaning.version.id, reads_outcome=True)  # fmt: skip
+        gate = SealGate(cleaning.frame, cleaning.seal, record)
+        gate.exploration("agent_run", ["y"], tests_printed(run), based_on=[run.id])
+    explore = Exploration(cleaning)
+    first = next(iter(record.items(Run)))
+    pattern = explore.add_pattern(
+        description="x", run=first.id, columns=["age"], size=3, by="agent:x"
+    )
+    corrected = explore.correct(pattern.id, first.id)
+    assert corrected.correction["m"] == before + 200
+    assert "does not stand out from chance" in shown(corrected)["claim_label"]
+
+
+def test_repeated_rows_of_a_declared_unit_make_no_relation_out_of_chance():
+    from logos_data.leads import scan
+    from logos_data.units import whole_units
+
+    said = {"min_cell": 5, "max_levels": 30, "filled_min": 0.5, "permutations": 100, "level": 0.05}
+    false = planted = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        unit = np.repeat(np.arange(50), rng.integers(4, 17, 50))
+        n = len(unit)
+        y = pd.Series(rng.normal(size=50)[unit] + 0.5 * rng.normal(size=n))
+        columns = [("fixed", pd.Series(rng.normal(size=50)[unit]), True),
+                   ("varies", pd.Series(rng.normal(size=50)[unit] + rng.normal(size=n)), True),
+                   ("site", pd.Series(rng.choice(list("pqr"), 50)[unit]), False)]  # fmt: skip
+        codes = whole_units(pd.DataFrame({"unit": unit}), ["unit"])[1]
+        above = []
+        real = [*columns, ("real", y + rng.normal(size=n), True)]
+        for candidates in (columns, real):
+            made = scan("y", y, True, candidates, seed=seed, units=codes, **said)
+            bar = made["noise_bar"]["p_value"]
+            above.append({t["column"] for t in made["tests"] if t["p_value"] < bar})
+        false += bool(above[0])
+        planted += "real" in above[1]
+    assert false <= 4 and planted == 20
+
+
+def test_a_column_that_could_have_decided_the_outcome_is_paid_for(tmp_path):
+    """Six empty cells of each of sixty columns: some fall on one class by chance."""
+    rng = np.random.default_rng(1)
+    frame = pd.DataFrame(rng.normal(size=(400, 60)), columns=[f"x{i}" for i in range(60)])
+    for c in frame:
+        frame.loc[rng.choice(400, 6, replace=False), c] = np.nan
+    frame["y"] = rng.choice(["yes", "no"], 400)
+    _, cleaning = _checked(tmp_path, frame, "random:0.05")
+    found = {f.kind: f for f in cleaning.findings() if f.check == "leakage"}
+    tests = found["leakage_reference"].statistics["columns"]
+    assert any("pure" in t for t in tests.values())  # chance alone made some
+    assert "leakage_signal" not in found

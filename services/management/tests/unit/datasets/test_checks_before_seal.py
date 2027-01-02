@@ -78,7 +78,7 @@ async def test_no_value_of_the_sealed_rows_is_in_a_reply_of_the_seal_tool(scope,
     service.run_checks(record, data, "t.csv", "v1", outcome=None, positive=None)
     service.cleaning(record).declare_outcome("strength")
 
-    async def run(_state, _workspace, work, _actor):
+    async def run(_state, _workspace, work, _actor, size=0):
         return work(record)
 
     monkeypatch.setattr(tools, "jobs_of", lambda _state: SimpleNamespace(run=run))

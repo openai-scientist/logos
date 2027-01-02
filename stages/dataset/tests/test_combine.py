@@ -71,3 +71,23 @@ def test_a_combination_that_would_change_the_data_is_refused_by_its_rule(parts, 
     with pytest.raises(CombineRefused) as refused:
         combine(_visits(), "v", parts)
     assert refused.value.reason == reason
+
+
+LONG = 1234567890123456789
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "ages"),
+    [
+        ([LONG, LONG + 1], [LONG + 1, LONG + 2], [None, 40]),  # one float holds all three
+        (["007", "7"], ["7", "8"], [None, 40]),
+        (["007", "7"], [7, 8], [None, 40]),
+        ([7.0, None], ["7", "8"], [40, None]),
+        (["7.0", " 8"], [7, 8], [40, 51]),
+        ([1.5, 7.0], [1.5, 2.0], [40, None]),
+    ],
+)
+def test_a_key_matches_exactly_and_a_code_only_as_it_is_written(ours, theirs, ages):
+    people = pd.DataFrame({"id": theirs, "age": [40, 51]})
+    table, _ = combine(pd.DataFrame({"id": ours}), "v", [Part("lookup", "p", people, key="id")])
+    assert [None if pd.isna(a) else a for a in table["age"]] == ages

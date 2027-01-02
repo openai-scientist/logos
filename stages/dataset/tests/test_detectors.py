@@ -49,3 +49,16 @@ def test_longstring_and_irv_find_straight_lines_and_the_distance_finds_random_an
     # most of them: a random pattern can fall near the others' by chance
     assert len(random & set(RANDOM.tolist())) >= 10
     assert len(random - set(RANDOM.tolist())) <= 3
+
+
+def test_a_run_of_one_answer_is_told_beside_what_chance_gives():
+    """Clean tables of six questions were told to hold careless rows, with no word of chance."""
+    rng = np.random.default_rng(1)
+    shares = [[0.1, 0.2, 0.4, 0.2, 0.1], [0.05, 0.1, 0.5, 0.25, 0.1]] * 3
+    answers = np.column_stack([rng.choice(range(1, 6), 60_000, p=s) for s in shares]).astype(float)
+    drawn = int((detectors.longstring(answers) >= 5).sum())
+    assert detectors.runs_by_chance(answers, 5) == pytest.approx(drawn, rel=0.08)
+    frame = pd.DataFrame(answers[:600], columns=[f"q{i}" for i in range(6)])
+    found = detectors.careless(frame, list(frame.columns))["longstring"]
+    assert found.statistics["cutoff"] == 5
+    assert found.statistics["expected_by_chance"] == pytest.approx(drawn / 100, abs=3)

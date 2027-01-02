@@ -14,8 +14,12 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         study, workspace, _, first_version = await _fresh(harness, client)
         lines = two_outcomes().splitlines()
         uploaded = await upload_dataset(
-            client, study.session, study.project["id"], name="Other",
-            content=b"\n".join([lines[0], *lines[1:301]]) + b"\n", filename="other.csv",
+            client,
+            study.session,
+            study.project["id"],
+            name="Other",
+            content=b"\n".join([lines[0], *lines[1:301]]) + b"\n",
+            filename="other.csv",
         )
         assert uploaded.status_code == 201, uploaded.text
         second_version = await intake_of(client, study, uploaded.json()["data"])
@@ -24,8 +28,12 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         for version in (first_version, second_version):
             response = await client.post(
                 _runs(study, workspace),
-                json={"title": "Data", "inputs": [{"dataset_version_id": version}],
-                      "aim": "explore"}, headers=study.headers,
+                json={
+                    "title": "Data",
+                    "inputs": [{"dataset_version_id": version}],
+                    "aim": "explore",
+                },
+                headers=study.headers,
             )
             assert response.status_code == 201, response.text
             runs.append(response.json()["data"])
@@ -37,8 +45,10 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         threads = []
         for run in runs:
             response = await client.post(
-                f"{base}/threads", params={"run_id": run["id"]},
-                json={"title": run["id"]}, headers=study.headers,
+                f"{base}/threads",
+                params={"run_id": run["id"]},
+                json={"title": run["id"]},
+                headers=study.headers,
             )
             assert response.status_code == 201, response.text
             threads.append(response.json()["data"]["id"])
@@ -56,7 +66,7 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
             assert job.status_code == 200, job.text
             assert job.json()["data"]["status"] == "finished", job.text
             assert job.json()["data"]["result"]["rows"] == (400, 300)[index]
-            other_job = await read(run, f"jobs/{runs[1-index]['work']['checks_job_id']}")
+            other_job = await read(run, f"jobs/{runs[1 - index]['work']['checks_job_id']}")
             assert other_job.status_code == 404, other_job.text
             assert run["datasets"][0]["version_id"] == (first_version, second_version)[index]
 
@@ -65,13 +75,16 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         foreign = await client.get(f"{base}/threads", params={"run_id": "foreign-run"})
         assert foreign.status_code == 409 and "RUN_MISMATCH" in foreign.text
         eda = await client.post(
-            f"{base}/eda", params={"run_id": runs[0]["id"]}, headers=study.headers,
+            f"{base}/eda",
+            params={"run_id": runs[0]["id"]},
+            headers=study.headers,
         )
         assert eda.status_code == 202, eda.text
         await _done(harness)
         ended = await client.post(
             f"{_runs(study, workspace)}/{runs[0]['id']}/finish",
-            json={"status": "stopped", "reason": "done"}, headers=study.headers,
+            json={"status": "stopped", "reason": "done"},
+            headers=study.headers,
         )
         assert ended.status_code == 200, ended.text
         detail = f"{_runs(study, workspace)}/{runs[0]['id']}"
@@ -101,8 +114,14 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         assert archived.status_code == 200, archived.text
         assert [item["id"] for item in archived.json()["data"]] == [threads[0]]
         paths = (
-            "progress", "preview", "dictionary", "findings",
-            "handoff", "steps", "patterns", "features",
+            "progress",
+            "preview",
+            "dictionary",
+            "findings",
+            "handoff",
+            "steps",
+            "patterns",
+            "features",
         )
         for path in paths:
             response = await read(runs[0], path)
@@ -119,8 +138,10 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         assert (await read(runs[1], "eda")).json()["data"] is None
         assert (await client.get(detail)).json()["data"] == before
         stale = await client.post(
-            f"{base}/threads", params={"run_id": runs[0]["id"]},
-            json={"title": "must not be created"}, headers=study.headers,
+            f"{base}/threads",
+            params={"run_id": runs[0]["id"]},
+            json={"title": "must not be created"},
+            headers=study.headers,
         )
         assert stale.status_code == 409 and "RUN_MISMATCH" in stale.text
         remaining = await read(runs[1], "threads")
@@ -129,8 +150,10 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         implicit = await client.get(f"{base}/threads")
         assert implicit.status_code == 200 and implicit.json()["data"] == remaining.json()["data"]
         continued = await client.post(
-            f"{base}/threads", params={"run_id": runs[1]["id"]},
-            json={"title": "continue"}, headers=study.headers,
+            f"{base}/threads",
+            params={"run_id": runs[1]["id"]},
+            json={"title": "continue"},
+            headers=study.headers,
         )
         assert continued.status_code == 201, continued.text
 

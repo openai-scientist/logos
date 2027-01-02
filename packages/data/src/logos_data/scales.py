@@ -1,11 +1,8 @@
-"""A cheap hint at the order of a categorical column, read from its labels alone. Code reads two
-kinds of label: a band of numbers ("25-34 years old", "Less than 20 employees", "65 years or
-older") and the words of a standard rating scale ("Somewhat trust", "Very unfavorable", "Often").
-A label that belongs to no order, such as "Prefer not to say" or "I don't know", stays outside the
-order. When any other label cannot be placed, no order is read here. That is not the last word:
-the agent proposes an order from its evidence (``structured_text``), and a hint read here (source
-``library``) passes the same check as its proposal. No row is read; the labels are the levels the
-column lists."""
+"""The order of a column whose labels are bands of numbers ("25-34 years old", "Less than 20
+employees", "65 years or older"), read from the labels alone. A label that belongs to no order,
+such as "Prefer not to say", stays outside it. When any other label cannot be placed, no order is
+read here: the agent proposes the order of words from its evidence (``structured_text``). No row
+is read; the labels are the levels the column lists."""
 
 from __future__ import annotations
 
@@ -39,8 +36,7 @@ _QUALIFIER = re.compile(r"\b(?:old|or more|or older|or fewer|or less|and over)\b
 @dataclass(frozen=True)
 class Scale:
     """``order`` runs from the lowest level to the highest; ``outside`` are the labels left out of
-    it. ``uppers`` holds, for a scale of number bands, the highest number of each band (None for a
-    band with no upper end); it is empty for a scale of words."""
+    it. ``uppers`` holds the highest number of each band, None for a band with no upper end."""
 
     family: str
     order: tuple[str, ...]
@@ -111,67 +107,10 @@ def _interval_scale(labels: Sequence[str], least: int) -> Scale | None:
     )
 
 
-#: Standard rating scales, each from the lowest position to the highest; the set at a position
-#: holds the labels that stand there.
-_LIKERT: dict[str, tuple[frozenset[str], ...]] = {
-    "agreement": (
-        frozenset({"strongly disagree", "highly disagree"}),
-        frozenset({"disagree", "somewhat disagree", "slightly disagree"}),
-        frozenset({"neither agree nor disagree", "neutral"}),
-        frozenset({"agree", "somewhat agree", "slightly agree"}),
-        frozenset({"strongly agree", "highly agree"}),
-    ),
-    "trust": (
-        frozenset({"highly distrust", "strongly distrust"}),
-        frozenset({"distrust", "somewhat distrust"}),
-        frozenset({"neither trust nor distrust", "neutral"}),
-        frozenset({"trust", "somewhat trust"}),
-        frozenset({"highly trust", "strongly trust"}),
-    ),
-    "favourability": (
-        frozenset({"very unfavorable", "very unfavourable"}),
-        frozenset({"unfavorable", "unfavourable", "somewhat unfavorable"}),
-        frozenset({"indifferent", "neutral", "neither favorable nor unfavorable"}),
-        frozenset({"favorable", "favourable", "somewhat favorable"}),
-        frozenset({"very favorable", "very favourable"}),
-    ),
-    "satisfaction": (
-        frozenset({"very dissatisfied", "highly dissatisfied"}),
-        frozenset({"dissatisfied", "slightly dissatisfied", "somewhat dissatisfied"}),
-        frozenset({"neither satisfied nor dissatisfied", "neutral"}),
-        frozenset({"satisfied", "slightly satisfied", "somewhat satisfied"}),
-        frozenset({"very satisfied", "highly satisfied"}),
-    ),
-    "frequency": (
-        frozenset({"never"}),
-        frozenset({"rarely", "seldom"}),
-        frozenset({"sometimes", "occasionally"}),
-        frozenset({"often", "frequently"}),
-        frozenset({"always"}),
-    ),
-}
-
-
-def _likert_scale(labels: Sequence[str], least: int) -> Scale | None:
-    outside = tuple(sorted(x for x in labels if OUTSIDE.search(x)))
-    inside = [x for x in labels if x not in outside]
-    if len(inside) < least:
-        return None
-    for family, positions in _LIKERT.items():
-        where = {
-            x: next((i for i, words in enumerate(positions) if x.strip().lower() in words), None)
-            for x in inside
-        }
-        if any(i is None for i in where.values()) or len(set(where.values())) != len(inside):
-            continue
-        return Scale(family, tuple(sorted(inside, key=lambda x: where[x] or 0)), outside)
-    return None
-
-
 def read_scale(labels: Sequence[str], *, p: Params | None = None) -> Scale | None:
-    """The order of a column whose levels are ``labels``, or None when its labels do not name one
-    standard order. One label that cannot be placed and is not a refusal leaves the column alone.
-    An order needs at least ``p.scale_min_levels`` levels."""
+    """The order of a column whose levels are ``labels``, or None when they are not
+    all bands of numbers. One label that cannot be placed and is not a refusal leaves the column
+    alone. An order needs at least ``p.scale_min_levels`` levels."""
     least = (p or Params()).scale_min_levels
     levels = list(dict.fromkeys(str(x) for x in labels))
-    return _interval_scale(levels, least) or _likert_scale(levels, least)
+    return _interval_scale(levels, least)

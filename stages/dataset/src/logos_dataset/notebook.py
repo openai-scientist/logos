@@ -4,8 +4,9 @@ the published table.
 The notebook is written from the facts the study record holds when it is exported (``Study``); it
 keeps no truth of its own and no row of data. Its code calls the same functions that built the
 table (``build_intake``, ``apply_step``), so there is no second implementation that could drift:
-it needs the ``logos-dataset`` package. The ``.ipynb`` is plain nbformat 4 JSON (``nbformat`` is not
-a dependency of the project)."""
+it needs the ``logos-dataset`` package. A step written as code runs in the notebook's own Python
+(``run_here``), as no sandbox is beside it, and its text says so. The ``.ipynb`` is plain nbformat 4
+JSON (``nbformat`` is not a dependency of the project)."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from logos_dataset.cards import measured
 from logos_dataset.combine import Part, combine
 from logos_dataset.intake import ReadAs, build_intake
 from logos_dataset.rebuild import table_bytes, table_from_bytes
-from logos_dataset.steps import STEP_WORDS, apply_step
+from logos_dataset.steps import CODE, STEP_WORDS, apply_step
 
 
 @dataclass
@@ -132,6 +133,15 @@ def replay(
             step["impact"] = measured(frame, after, step["columns"], hidden, min_cell)
             frame = after
         frame = table_from_bytes(table_bytes(frame))
+
+
+def run_here(table: pd.DataFrame, code: str, parts: list[list[int]]) -> list[pd.DataFrame]:
+    """The runner of a step written as code (``steps.CodeRunner``) for an exported notebook: in this
+    Python, with no sandbox around it. The Platform never uses it."""
+    space: dict[str, Any] = {}
+    exec(compile(code, "step.py", "exec"), space)  # noqa: S102 - the reader runs their notebook
+    step = space["step"]
+    return [step(table.copy()), *(step(table.loc[part].copy()) for part in parts)]
 
 
 def who_approved(step: dict[str, Any]) -> str:
@@ -331,6 +341,14 @@ def _step_text(number: int, stage: Stage, step: dict[str, Any]) -> str:
             "- **Warning:** this step learnt from all rows and is part of the published table; "
             "do not trust a split made after it."
         )
+    if step["kind"] == CODE:
+        lines += [
+            "- **Read this code before you run it:** the Platform ran it in a sandbox with no "
+            "network; the next cell runs it in this Python. Other library versions may give "
+            "another table, which the check of the hash then says.",
+            "",
+            f"```python\n{str(step['params']['code']).strip()}\n```",
+        ]
     return "\n".join(lines)
 
 
@@ -369,7 +387,14 @@ def _cells(study: Study) -> list[tuple[str, str]]:
         for step in stage.steps:
             number += 1
             cells.append(("markdown", _step_text(number, stage, step)))
-            cells.append(("code", f"df = apply_step(df, {recipe_entry(step)!r}, OUTCOMES)"))
+            apply = f"df = apply_step(df, {recipe_entry(step)!r}, OUTCOMES)"
+            if step["kind"] == CODE:
+                apply = (
+                    "from logos_dataset.notebook import run_here\n"
+                    "from logos_dataset.steps import code_runner\n\n"
+                    f"with code_runner(run_here):\n    {apply}"
+                )
+            cells.append(("code", apply))
         if position < len(study.stages) - 1:
             cells.append(
                 (

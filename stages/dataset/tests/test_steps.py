@@ -7,6 +7,7 @@ import pytest
 
 from logos_data.objects import Constraint, DatasetVersion
 from logos_data.record import MemoryRecord
+from logos_dataset import told
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.steps import OutcomeUsed, apply_step, locality
 from logos_dataset.study import check
@@ -238,3 +239,36 @@ def test_values_of_the_outcome_wrong_by_another_column_are_emptied_there_alone(t
     assert limit["columns"] == ["price", "carat"] and "carat is at most 0.5" in limit["text"]
     cleaning.declare_outcome("carat")  # an outcome after all: the step would choose rows by it
     assert step.id in cleaning.failing() and not verify(cleaning, cleaning.head()).clean
+
+
+@pytest.mark.parametrize(
+    ("cells", "decimal"),
+    [(["1234567890123456789", "1234567890123456790"], None), (["1.234.567.890.123.456.789"], ","),
+     (pd.Series([1234567890123456789], dtype="Int64"), None)],
+)  # fmt: skip
+def test_a_cast_to_whole_numbers_keeps_every_digit(cells, decimal):
+    """Two long ids became one."""
+    step = {"kind": "cast", "step_class": "format", "columns": ["id"],
+            "params": {"to": "int", "decimal": decimal}}  # fmt: skip
+    got = apply_step(pd.DataFrame({"id": cells, "y": 0}), step, "y")["id"].tolist()
+    assert got == [1234567890123456789, 1234567890123456790][: len(cells)]
+
+
+def test_the_years_and_the_times_lost_of_a_date_are_told_before_it_is_approved(tmp_path):
+    """Births of 1945 were read as 2045, and visits lost their hour, with no word of either."""
+    path, record = tmp_path / "t.csv", MemoryRecord()
+    pd.DataFrame({
+        "born": ["01/02/45", "03/04/71"] * 30,
+        "seen": ["2024-05-01 14:30", "2024-05-02 00:00"] * 30,
+        "y": [0, 1] * 30,
+    }).to_csv(path, index=False)  # fmt: skip
+    check(path, record, outcome="y")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    said = {}
+    for column, form in (("born", "%d/%m/%y"), ("seen", "%Y-%m-%d %H:%M")):
+        step = cleaning.propose("parse_date", [column], {"formats": [form]}, reason="r", by="a")
+        dates = cleaning.effect(step.id)["dates"]
+        assert dates == cleaning.preview(step.id)["dates"]
+        said[column] = told.step_question(step.model_dump(), 60, dates=dates)
+    assert said["born"] == "The dates of born are read as from 1971 to 2045. Is that right?"
+    assert "all in 2024, and 30 of them lose their time of day" in said["seen"]

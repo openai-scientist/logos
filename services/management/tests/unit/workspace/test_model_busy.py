@@ -3,9 +3,11 @@ more than two minutes is not retried. The provider is faked at the model's own c
 
 from __future__ import annotations
 
+import asyncio
 from email.utils import formatdate
 from time import time
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx2
 import pytest
@@ -13,6 +15,7 @@ from logos_agent import AgentConfig, build_model
 from openai import APIStatusError
 
 from management.core.errors import APIError
+from management.workspace.data import names
 from management.workspace.model_errors import busy_error, run_or_busy, watched_client
 
 
@@ -84,3 +87,44 @@ async def test_another_error_stays_what_it_is():
     with pytest.raises(APIStatusError):
         await run_or_busy(_runtime(model), model, "review")
     assert busy_error(model) is None
+
+
+async def test_the_names_are_asked_once_of_a_busy_service_and_stay_hidden(monkeypatch):
+    """The client of the model already tried again; a second round holds the person's message."""
+    asked = []
+
+    async def unread(*_):
+        return {None: SimpleNamespace(unread=frozenset({"full_name"}))}
+
+    async def busy(*_):
+        asked.append(1)
+        raise APIError(503, "AI_SERVICE_BUSY", "The AI service is busy.")
+
+    monkeypatch.setattr(names, "_unread", unread)
+    monkeypatch.setattr(names, "_ask", busy)
+    told = await names.read(SimpleNamespace(), uuid4(), uuid4())
+    assert len(asked) == 1
+    assert "could not be read" in told and "full_name" in told
+
+
+async def test_a_project_does_not_wait_for_the_names_of_another(monkeypatch):
+    held, slow = asyncio.Event(), uuid4()
+
+    async def unread(*_):
+        return {None: SimpleNamespace(unread=frozenset({"full_name"}))}
+
+    async def ask(_, study_id, *rest):
+        if study_id == slow:
+            held.set()
+            await asyncio.Event().wait()
+        raise APIError(503, "AI_SERVICE_BUSY", "The AI service is busy.")
+
+    monkeypatch.setattr(names, "_unread", unread)
+    monkeypatch.setattr(names, "_ask", ask)
+    state = SimpleNamespace()
+    first = asyncio.create_task(names.read(state, slow, uuid4()))
+    try:
+        await held.wait()
+        assert "full_name" in await asyncio.wait_for(names.read(state, uuid4(), uuid4()), 5)
+    finally:
+        first.cancel()

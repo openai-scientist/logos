@@ -19,6 +19,7 @@ import pandas as pd
 from scipy import stats
 
 from logos_data.cells import is_class
+from logos_data.units import whole_units
 from logos_dataset import mining
 from logos_dataset.eda import _edges
 
@@ -509,7 +510,8 @@ def crossed_outcome(b: Beside, a: str, c: str) -> dict:
 
 def plain_model(b: Beside, ordered: bool) -> dict:
     """A linear model on the columns not known to come after the outcome, beside a guess that reads
-    no column, on folds it did not learn from: later rows when the file is in time order."""
+    no column, on folds it did not learn from: later rows when the file is in time order, else whole
+    units where one has several rows."""
     from sklearn.compose import make_column_transformer
     from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression, Ridge
@@ -521,7 +523,13 @@ def plain_model(b: Beside, ordered: bool) -> dict:
         r2_score,
         roc_auc_score,
     )
-    from sklearn.model_selection import KFold, StratifiedKFold, TimeSeriesSplit
+    from sklearn.model_selection import (
+        GroupKFold,
+        KFold,
+        StratifiedGroupKFold,
+        StratifiedKFold,
+        TimeSeriesSplit,
+    )
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -531,11 +539,15 @@ def plain_model(b: Beside, ordered: bool) -> dict:
     question = f"How far does a plain model get at {b.y.name}, against a guess?"
     draw = {"kind": "dot", "x": "fold", "y": "model", "y2": "guess", "facet": "measure"}
     score = b.number if b.number is not None else b.y.astype(str).to_numpy()
+    unit = whole_units(t.after, [c for c in t.after.columns if t.roles.get(c) == "unit"])
+    groups = None if unit is None or ordered else unit[1]
     why = None
     if not numbers and not kinds:
         why = "no column is left to learn from"
     elif len(score) < 10:
         why = f"{len(score)} rows: five folds cannot each keep rows aside"
+    elif groups is not None and len(np.unique(groups)) < 5:
+        why = f"fewer than five values of {unit[0]}: five folds cannot each keep whole ones aside"
     if why:
         return analysis("plain_model", question, [], draw, len(b.y), empty=why, **b.about(0))
     caution = (
@@ -555,11 +567,17 @@ def plain_model(b: Beside, ordered: bool) -> dict:
         (OneHotEncoder(handle_unknown="infrequent_if_exist", min_frequency=t.min_cell), kinds),
     )  # fmt: skip
     model = make_pipeline(prepare, LogisticRegression(max_iter=1000) if two or many else Ridge())
+    if unit is not None:
+        caution += [f"rows of one {unit[0]} are both learnt from and scored: a score can look "
+                    "better than on new ones"] if ordered else [unit[2]] if unit[2] else []
     folds = (TimeSeriesSplit(5) if ordered
+             else StratifiedGroupKFold(5, shuffle=True, random_state=0)
+             if groups is not None and (two or many)
+             else GroupKFold(5, shuffle=True, random_state=0) if groups is not None
              else StratifiedKFold(5, shuffle=True, random_state=0) if two or many
              else KFold(5, shuffle=True, random_state=0))  # fmt: skip
     rows = []
-    for k, (learn, held) in enumerate(folds.split(x, score), 1):
+    for k, (learn, held) in enumerate(folds.split(x, score, groups), 1):
         y, seen = score[held], score[learn]
         few = (
             min(y.sum(), len(y) - y.sum(), seen.sum(), len(seen) - seen.sum()) < t.min_cell
@@ -594,7 +612,8 @@ def plain_model(b: Beside, ordered: bool) -> dict:
     return analysis(
         "plain_model", question, rows, draw, len(b.y), columns=[*numbers, *kinds],
         left_out=[c for c, k in b.known.items() if k is False],
-        folds="later rows" if ordered else "rows drawn at random",
+        folds="later rows" if ordered else "rows drawn at random" if groups is None
+        else f"whole values of {unit[0]} drawn at random",
         notes=[EXPLORATORY, "a reference for what the columns hold, not a model to use",
                *caution],
         **b.about(len(rows)),
@@ -625,7 +644,7 @@ def subgroups(b: Beside) -> dict:
     at = {key: g for g, key in enumerate(candidates.keys)}
     for cls, (target, positive) in targets.items():
         found = mining.subgroups(frame, columns, target, positive=positive, min_cell=least,
-                                 q=0.05, p=SUBGROUPS, seed=0,
+                                 q=0.05, p=SUBGROUPS, seed=0, searches=len(targets),
                                  candidates=candidates)  # fmt: skip
         tests += found["tests"]
         differ += found["found"]

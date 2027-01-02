@@ -44,6 +44,7 @@ WORDS: dict[str, str] = {
     "rare_event": "an answer that is very rare",
     "repeated_configuration": "rows that agree on every other column",
     "rounding": "values rounded to convenient numbers",
+    "said_wrong": "values said to be wrong that nothing in the file marks",
     "scale_spread": "columns on very different scales",
     "skipped": "a check that was not made",
     "sorted_by_outcome": "a file sorted by the outcome",

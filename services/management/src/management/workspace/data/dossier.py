@@ -18,6 +18,7 @@ from logos_data.objects import (
     Limitation,
     Look,
     Multiverse,
+    PhaseSummary,
     Stored,
 )
 from logos_data.params import Params
@@ -35,6 +36,7 @@ from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
 from management.workspace.data import lifecycle, service
+from management.workspace.data.code import sandboxed
 from management.workspace.data.jobs import min_cell_of
 from management.workspace.data.store import data_id, object_kind
 from management.workspace.data.tables import (
@@ -63,9 +65,10 @@ def _unreadable(error: ParentUnreadable) -> APIError:
 async def parent_frame(app_state, db: AsyncSession, revision: lifecycle.Revision):
     parent = await db.get(PlatformVersion, revision.opened_from_version_id)
     try:
-        return table_from_bytes(await line_table(app_state, db, parent, revision.inputs))
+        table = await line_table(app_state, db, parent, revision.inputs)
     except ParentUnreadable as error:
         raise _unreadable(error) from error
+    return await run_in_threadpool(table_from_bytes, table)
 
 
 async def _rows(
@@ -410,7 +413,10 @@ async def study(
         except ParentUnreadable as error:
             raise _unreadable(error) from error
     min_cell = await min_cell_of(app_state, db, workspace.id)
-    await run_in_threadpool(lambda: notebook.replay(data, made, min_cell=min_cell, parts=tables))
+    with sandboxed(app_state):
+        await run_in_threadpool(
+            lambda: notebook.replay(data, made, min_cell=min_cell, parts=tables)
+        )
 
     assessment = await lifecycle.assess(db, app_state, workspace, revision, rebuild=False)
     limits = [
@@ -419,7 +425,14 @@ async def study(
     limits += [
         {"code": x.kind, "text": x.text, "ref": _core_ref(x, workspace.id, floor)}
         for x in items
-        if isinstance(x, Limitation)
+        if isinstance(x, Limitation) and x.kind != handoff.PHASE_EXIT
+    ]
+    # what each move left unmet, as it was then: the history, not the label
+    limits += [
+        {"code": handoff.PHASE_EXIT, "text": text, "ref": recipe_ref}
+        for text in dict.fromkeys(
+            t for x in items if isinstance(x, PhaseSummary) and x.plan == "data" for t in x.carried
+        )
     ]
     records = review_pack.Records(
         limitations=limits,

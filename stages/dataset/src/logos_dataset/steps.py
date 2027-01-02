@@ -14,7 +14,12 @@ compares every shared row by meaning: numbers within a tolerance, text without e
 missing cell equal to a missing cell. The result is a signal, not a gate: a step that learns from
 other rows (a mean fill, a standardisation, a frequency code) is labelled as learning from the
 data, always waits for a person, and tells the design stage it should learn inside the fold. A
-step that adds or drops rows is measured by its effect on the rows instead.
+step of the catalogue that drops rows is measured by its effect on the rows instead; one written
+as code is tested too, on the cells of the rows it keeps and on which rows it keeps.
+Dropping copies depends on the other rows as well, by its nature: a row goes because another one
+like it stays, and nothing is learnt from the rows. So a run that keeps one row for each value of a
+column, or no two equal rows, passes as ``DROPS_COPIES``, which says it was not found local. How
+such code picks the row it keeps is not tested.
 The test is a probability: a step that learns but rarely changes a result can pass it (a mean fill
 of five gaps in 45 thousand rows, none of them in the sample). So a kind the catalogue knows learns
 from the data (``learns``) carries the label without the test; the test is the signal for the
@@ -31,6 +36,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import unicodedata
 from collections import OrderedDict
@@ -38,12 +44,13 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, time
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from logos_data.harmonise import number_in
+from logos_data.harmonise import as_pointed, decimal_marks, number_in
 from logos_data.masks import MISSING_TOKENS
 from logos_data.objects import StepClass
 from logos_dataset import structured_text
@@ -225,6 +232,13 @@ def _map_values(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
     return out
 
 
+def _whole(cell: Any, decimal: str | None) -> int:
+    """The whole number a cell writes, exact at any size, read as ``_numbers`` reads it."""
+    text = re.sub(r"[^-+\d.eE]", "", as_pointed(str(cell).strip(), decimal or "."))
+    digits = re.fullmatch(r"([-+]?\d+)(?:\.0*)?", text)
+    return int(digits[1]) if digits else int(float(text))
+
+
 def _cast(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
     """``to``: ``int``, ``float`` or ``text``; a cell that does not convert is refused.
     ``decimal``: the decimal mark of numbers written with grouped thousands ("1,879" under ".",
@@ -244,6 +258,12 @@ def _cast(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) ->
         if params["to"] == "int":
             if not (numbers.dropna() == np.round(numbers.dropna())).all():
                 raise StepRefused("cast_loses_cells", f"{name} holds numbers that are not whole")
+            # past 2^53 a float holds a neighbour of the number written: its digits are read
+            if (numbers.abs() > 2**53).any():
+                numbers = pd.Series(
+                    [None if pd.isna(c) else _whole(c, params.get("decimal")) for c in cells],
+                    index=frame.index, dtype="Int64",
+                )  # fmt: skip
             out[name] = numbers.round().astype("Int64")
         else:
             out[name] = numbers
@@ -296,14 +316,23 @@ def not_numbers(frame: pd.DataFrame, columns: list[str]) -> dict[str, int]:
     return {c: n for c, n in lost.items() if n}
 
 
+def two_numbers(frame: pd.DataFrame, columns: list[str]) -> list[str]:
+    """The text columns whose cells are numbers under either decimal mark, and not the same ones:
+    "51.082" is 51.082 or 51082."""
+    texts = {
+        c: {str(v).strip() for v in frame[c].dropna().unique()} - {"", *MISSING_TOKENS}
+        for c in columns
+        if not pd.api.types.is_numeric_dtype(frame[c])
+    }
+    return [c for c, held in texts.items() if len(decimal_marks(held)) > 1]
+
+
 #: The directives a date format may use: the same in every locale, a whole day at least.
 DATE_DIRECTIVES = frozenset("YymdHMS%")
 
 
 def _date_format_problem(form: str) -> str | None:
     """Why ``form`` cannot read a day the same way everywhere, or None."""
-    import re
-
     used = re.findall(r"%(.)", form)
     if not used or any(d not in DATE_DIRECTIVES for d in used):
         return f"{form!r} uses a directive outside %Y %y %m %d %H %M %S"
@@ -314,18 +343,31 @@ def _date_format_problem(form: str) -> str | None:
     return None
 
 
+def _times_of(text: str, formats: Sequence[str]) -> list[datetime]:
+    """``text`` as each format that reads it does."""
+    times = []
+    for form in formats:
+        try:
+            times.append(datetime.strptime(text, form))
+        except ValueError:
+            continue
+    return times
+
+
 def _dates_of(text: str, formats: Sequence[str]) -> set[str]:
     """The days ``text`` reads as under each format, written ``YYYY-MM-DD``: none, one, or more
     when the formats disagree (03/04 as the 3rd of April and as the 4th of March)."""
-    from datetime import datetime
+    return {t.date().isoformat() for t in _times_of(text, formats)}
 
-    days = set()
-    for form in formats:
-        try:
-            days.add(datetime.strptime(text, form).date().isoformat())
-        except ValueError:
-            continue
-    return days
+
+def dates_read(cells: pd.Series, formats: Sequence[str]) -> dict[str, int]:
+    """What ``parse_date`` makes of a column that no count of cells tells: the first and the last
+    year (%y reads 45 as 2045), and the cells that lose a time of day."""
+    texts = [t for c in cells.tolist() if (t := cell_key(c)) is not None]
+    read = [times for t in texts if (times := _times_of(t, formats))]
+    years = [t.year for times in read for t in times]
+    lost = sum(any(t.time() != time() for t in times) for times in read)
+    return {"first_year": min(years), "last_year": max(years), "times_lost": lost} if years else {}
 
 
 def _parse_date(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
@@ -732,6 +774,11 @@ def _text(value: Any) -> str:
     return unicodedata.normalize("NFC", str(value)).strip()
 
 
+#: Rows left out only because one like them stays: allowed in layer 2, and not local.
+DROPS_COPIES = "drops_copies"
+#: A step of the catalogue that drops rows: not tested.
+ROWS_BY_IMPACT = "rows_step_measured_by_impact"
+
 _NUMBER = (int, float, np.integer, np.floating)
 
 
@@ -822,6 +869,44 @@ def _compared(
     return {"local": True, "trials": trials, "rows": rows, "cells_compared": compared}
 
 
+def _copied_in(full: pd.DataFrame, extra: list[pd.DataFrame]) -> list[str] | None:
+    """The columns that say why the rows of ``extra``, kept by a run on fewer rows, are not in
+    ``full``: ``full`` keeps one row for each of their values, and holds the values of every such
+    row. None when no one column does, nor all of them together."""
+    names = [c for c in full.columns if all(c in rows.columns for rows in extra)]
+    for by in [names, *([c] for c in names)]:
+        if not by or full.duplicated(by).any():
+            continue
+        held = _row_keys(full[by])
+        if all(_row_keys(rows[by]) <= held for rows in extra):
+            return [str(c) for c in by]
+    return None
+
+
+def _row_keys(rows: pd.DataFrame) -> set[tuple]:
+    return set(zip(*(map(cell_key, rows[c].tolist()) for c in rows.columns), strict=True))
+
+
+def _kept(
+    full: pd.DataFrame, outs: list[pd.DataFrame], parts: list[pd.Index], rows: int
+) -> dict[str, Any] | None:
+    """What a step that dropped rows says of the others: each part's kept rows against the rows of
+    that part ``full`` kept. None when they are the same."""
+    extra, trials = [], len(outs)
+    for trial, (out, part) in enumerate(zip(outs, parts, strict=True)):
+        stay = part.intersection(full.index)
+        lost, more = stay.difference(out.index), out.index.difference(stay)
+        extra.append(out.loc[more])
+        if len(lost) or (len(more) and _copied_in(full, extra) is None):
+            return {"local": False, "reason": "learns_from_other_rows",
+                    "rows_kept_differing": len(lost) + len(more), "trial": trial,
+                    "trials": trials, "rows": rows}  # fmt: skip
+    if not any(len(e) for e in extra):
+        return None
+    return {"local": None, "reason": DROPS_COPIES, "one_row_per": _copied_in(full, extra),
+            "trials": trials, "rows": rows}  # fmt: skip
+
+
 def locality(
     step: Mapping[str, Any],
     frame: pd.DataFrame,
@@ -833,11 +918,11 @@ def locality(
     apply: Callable[[pd.DataFrame, Mapping[str, Any], Outcomes], pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Whether ``step`` gives each row of ``frame`` the same result in any company. ``local`` is
-    None for a step that adds or drops rows: its effect on the rows is measured instead.
+    None for a step that drops rows: its effect on the rows is measured instead.
     ``apply`` replaces ``apply_step`` for what is not a step of the catalogue (a feature)."""
     apply = apply or apply_step
     if step.get("step_class") == "rows":
-        return {"local": None, "reason": "rows_step_measured_by_impact"}
+        return {"local": None, "reason": ROWS_BY_IMPACT}
     table = frame.iloc[_sample(len(frame), seed, sample)]
     full = apply(table, step, outcome)
     parts = (
@@ -975,12 +1060,13 @@ def code_locality(
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """A step written as code on ``frame`` (the outcome taken out) and its locality signal, from
     one run: the whole table and the random halves of a sample of the ``eligible`` positions (the
-    exploration rows). A step that drops rows is measured by its effect instead."""
+    exploration rows)."""
     hidden = frame.drop(columns=[o for o in protected_of(outcome) if o in frame.columns])
     pool = np.arange(len(hidden)) if eligible is None else np.asarray(eligible)
     table = pool[_sample(len(pool), seed, sample)]
     parts = [table[positions] for positions in _halves(len(table), seed, trials)]
     full, *outs = run_code(hidden, code, parts)
-    if len(full) != len(hidden):
-        return full, {"local": None, "reason": "rows_step_measured_by_impact"}
-    return full, _compared(full, outs, trials, len(table))
+    cells = _compared(full, outs, trials, len(table))
+    if not cells["local"]:
+        return full, cells
+    return full, _kept(full, outs, [hidden.index[p] for p in parts], len(table)) or cells

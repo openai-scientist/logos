@@ -10,7 +10,7 @@ import zipfile
 import pandas as pd
 import pytest
 
-from logos_dataset import compare, notebook, review_pack
+from logos_dataset import compare, notebook, review_pack, steps
 from logos_dataset.intake import build_intake
 from logos_dataset.rebuild import build_from_table, table_from_bytes
 from logos_dataset.steps import apply_step
@@ -111,6 +111,19 @@ def test_the_notebook_rebuilds_the_table_from_the_raw_file(tmp_path, monkeypatch
         )
         pd.testing.assert_series_equal(fitted["campaign"], expected["campaign"], check_dtype=False)
         assert not clean["campaign"].equals(fitted["campaign"])
+
+
+def test_a_notebook_with_a_step_written_as_code_runs_with_no_sandbox(tmp_path, monkeypatch):
+    written = "def step(df):\n    df['campaign'] = df['campaign'].clip(upper=3)\n    return df\n"
+    with steps.code_runner(notebook.run_here):
+        study = _study(_raw(), [_step("s1", "code", ["campaign"], {"code": written}), STEPS[1]])
+    steps._cache.clear()  # another machine
+    made = notebook.build(study)
+    (tmp_path / "bank.csv").write_bytes(_raw())
+    monkeypatch.chdir(tmp_path)
+    assert _run(made)["result"] == study.stages[-1].output_sha256
+    text = "".join("".join(c["source"]) for c in made["cells"] if c["cell_type"] == "markdown")
+    assert "Read this code before you run it" in text and written.strip() in text
 
 
 def test_a_notebook_over_another_file_stops(tmp_path, monkeypatch):

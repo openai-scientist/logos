@@ -8,7 +8,7 @@ from uuid import UUID
 
 from agents.testing import assistant_message, function_call
 from logos_agent import Role
-from logos_data.objects import Run
+from logos_data.objects import Document, Run
 from logos_dataset.cleaning import CleaningError
 
 from management.workspace.data import service
@@ -213,6 +213,8 @@ async def test_who_decides_each_change_and_what_one_card_does(harness: Harness, 
         await at_phase(harness, ws["id"], "treat")
 
         def runs(r):
+            said = "A city written unknown is one nobody noted."
+            note = Document(name="answer", source="the researcher", sha256="d" * 64, text=said)
             return [
                 r.append(
                     Run(command="python3 -c 'codes'", image="logos-sandbox:test", status="ok",
@@ -220,16 +222,16 @@ async def test_who_decides_each_change_and_what_one_card_does(harness: Harness, 
                         based_on=[service.latest(r).id])
                 ).id
                 for outcome in (True, False)
-            ]  # fmt: skip
+            ] + [r.append(note).id]  # fmt: skip
 
-        read, clean = await jobs_of(harness.app.state).run(
+        read, clean, told_so = await jobs_of(harness.app.state).run(
             harness.app.state, UUID(ws["id"]), runs, Actor("agent", None, "assistant:test")
         )
         sess = await agent_session(client, s, ws["id"])
         await _say(harness, client, s, ws, sess, propose(
             "p",
             to_missing("pdays", 999, "not_applicable", evidence=[read]),
-            to_missing("city", "unknown", "unknown", evidence=[clean]),
+            to_missing("city", "unknown", "unknown", evidence=[clean, told_so]),
             change("drop_duplicates", "a copy"),
             change("feature", formula="frequency", name="city_share", columns=["city"]),
             change("feature", formula="ratio", name="income_per_age", columns=["income", "age"]),
@@ -249,7 +251,8 @@ async def test_who_decides_each_change_and_what_one_card_does(harness: Harness, 
         nines, city = steps["pdays"], steps["city"]
         assert nines["id"] == told_nines["id"] and nines["basis"] == "assumption"
         assert rows_step["step_class"] == "rows" and rows_step["state"] == "proposed"
-        assert city["basis"] == "evidence" and city["evidence"] == [clean]
+        # a count says no meaning
+        assert city["basis"] == "evidence" and city["evidence"] == [told_so]
         assert (city["state"], city["approved_by"]) == ("approved", "agent")
         assert city["reviewer"].startswith("agent:")  # not the researcher, who never saw it
 

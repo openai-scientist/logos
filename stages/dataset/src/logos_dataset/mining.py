@@ -3,13 +3,13 @@ happened to write: groups of rows (clusters), the dimensions the columns share (
 rules between levels (association) and groups of rows where an outcome differs (subgroups).
 
 Each method answers with the evidence that says whether the pattern is more than noise, measured
-against data that has none: clusters against one Gaussian cloud of the same covariance
-(SigClust) and by their stability under resampling (Hennig 2007); components against shuffled
-tables (Horn's parallel analysis), each with its own p value; rules and subgroups with an exact
-or a Welch test each and the Benjamini-Hochberg procedure over every one tested, the
-count of tests given back so the record can count them. A p value from tables with no structure
-is drawn sequentially (``sequential_p``): it stops early on noise and goes on far enough on a
-strong pattern for its p value to survive the correction over every test the record counts.
+against data that has none: clusters against one cloud with the table's own columns and ranks
+that go together as they do there, and by their stability under resampling (Hennig 2007);
+components against shuffled tables (Horn's parallel analysis), each with its own p value; rules
+and subgroups with an exact or a Welch test each and the Benjamini-Hochberg procedure over every one
+tested, the count of tests given back so the record can count them. A p value from tables with no
+structure is drawn sequentially (``sequential_p``): it stops early on noise and goes on far enough
+on a strong pattern for its p value to survive the correction over every test the record counts.
 Groups of fewer than ``min_cell`` rows are never reported, and no row is ever shown: only counts,
 shares, means and the levels a group holds.
 
@@ -76,16 +76,22 @@ def _round(value: float, digits: int = 4) -> float:
     return float(round(float(value), digits))
 
 
+def _p(value: float) -> float:
+    """A p value as it is written: three digits, never a small one as 0."""
+    return float(f"{value:.3g}")
+
+
 # ---- the table a method reads -------------------------------------------------------------------
 
 
 def _numeric_design(
     frame: pd.DataFrame, columns: list[str]
-) -> tuple[np.ndarray, list[str], pd.Index, dict[str, str]]:
+) -> tuple[np.ndarray, list[str], pd.Index, dict[str, str], list[list[int]]]:
     """The columns as standardised numbers: a column typed numeric as it is, any other as its
     levels (one column each); rows with an empty cell are left out. The types are the typed
-    table's: nothing is guessed here."""
+    table's: nothing is guessed here. Last, where the levels of each such column stand."""
     parts: list[pd.DataFrame] = []
+    levels: list[list[str]] = []
     for c in columns:
         cells = frame[c]
         if pd.api.types.is_numeric_dtype(cells) and not pd.api.types.is_bool_dtype(cells):
@@ -94,6 +100,7 @@ def _numeric_design(
             dummies = pd.get_dummies(cells.astype("string"), prefix=c, dtype=float)
             dummies[cells.isna().to_numpy()] = np.nan
             parts.append(dummies)
+            levels.append(list(dummies.columns))
     if not parts:
         raise MiningRefused("no column to read")
     design = pd.concat(parts, axis=1).dropna()
@@ -114,7 +121,9 @@ def _numeric_design(
         else:
             seen[key] = str(c)
     values = values.drop(columns=list(repeats))
-    return values.to_numpy(dtype=float), [str(c) for c in values.columns], design.index, repeats
+    held = [[j for j, c in enumerate(values.columns) if c in of] for of in map(set, levels)]
+    made = values.to_numpy(dtype=float)
+    return made, [str(c) for c in values.columns], design.index, repeats, held
 
 
 #: the most rows a fit that is repeated many times reads: past this many, a seeded sample
@@ -238,24 +247,25 @@ def clusters(
     frame: pd.DataFrame, columns: list[str], *, seed: int, min_cell: int, p: MiningParams
 ) -> dict[str, Any]:
     """K-means on the standardised columns, k chosen by the silhouette. The structure is judged
-    against one Gaussian cloud of the same covariance (``null_p``: the share of such clouds whose
-    best silhouette is as high), and
-    each cluster by its stability, the mean Jaccard of its best match in bootstrap fits (Hennig
-    2007 reads under 0.6 as not a real group, over 0.75 as stable). ``profile``: per cluster, each
-    column's mean in standard deviations from the whole (a categorical level as its share).
+    against one cloud that holds the table's own columns (``_one_cloud``; ``null_p``: the share of
+    such clouds whose best silhouette is as high), so a skewed column or a column of two levels
+    makes no groups by itself: groups are what several columns share. Each cluster is judged by
+    its stability, the mean Jaccard of its best match in bootstrap fits (Hennig 2007 reads under 0.6
+    as not a real group, over 0.75 as stable). ``profile``: per cluster, each column's mean in
+    standard deviations from the whole (a categorical level as its share).
     The groups are fitted on every complete row; the clouds and the bootstrap fits, dozens of
     them, hold at most ``FIT_ROWS`` rows each."""
-    x, names, index, repeats = _numeric_design(frame, columns)
+    x, names, index, repeats, levels = _numeric_design(frame, columns)
     if len(x) < 4 * min_cell:
         raise MiningRefused(f"{len(x)} complete rows: too few to look for groups")
     settings = p.model_dump(exclude={"sample"})
-    key = hashlib.sha256(x.tobytes() + repr((x.shape, names, repeats, seed, min_cell,
-                                             settings)).encode()).hexdigest()  # fmt: skip
+    key = hashlib.sha256(x.tobytes() + repr((x.shape, names, repeats, levels, seed,
+                                             min_cell, settings)).encode()).hexdigest()  # fmt: skip
     with _GROUPS_LOCK:
         kept = _GROUPS.get(key)
         if kept is not None:
             return copy.deepcopy(kept)
-    made = _clusters(x, names, index, repeats, seed=seed, min_cell=min_cell, p=p)
+    made = _clusters(x, names, index, repeats, levels, seed=seed, min_cell=min_cell, p=p)
     with _GROUPS_LOCK:
         while len(_GROUPS) >= 4:
             _GROUPS.pop(next(iter(_GROUPS)))
@@ -263,15 +273,44 @@ def clusters(
     return made
 
 
-def _turned(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+def _one_cloud(x: np.ndarray, levels: list[list[int]]) -> Callable[..., np.ndarray]:
+    """Draws tables with no groups of rows: one Gaussian cloud whose ranks go together as those of
+    ``x`` do, each column then given back the values it holds in ``x`` (a Gaussian copula). A plain
+    Gaussian cloud (SigClust, Liu et al. 2008) would call any skewed, bounded or two-level column a
+    structure. ``levels``: the columns that are the levels of one, of which a row holds one."""
+    n, p = x.shape
+    scores = stats.norm.ppf((stats.rankdata(x, axis=0) - 0.5) / n)
+    spread, axes = np.linalg.eigh(np.corrcoef(scores, rowvar=False))
+    root = axes * np.sqrt(np.clip(spread, 0, None))
+    ordered = np.sort(x, axis=0)
+    numbers = np.setdiff1d(np.arange(p), [j for of in levels for j in of])
+
+    def draw(rng: np.random.Generator, rows: int) -> np.ndarray:
+        cloud = rng.standard_normal((rows, p)) @ root.T
+        out = np.tile(ordered[0], (rows, 1))
+        place = np.argsort(np.argsort(cloud[:, numbers], axis=0), axis=0)
+        at = ((place + 0.5) * n / rows).astype(np.int64)
+        out[:, numbers] = np.take_along_axis(ordered[:, numbers], at, axis=0)
+        for of in levels:
+            free = np.arange(rows)
+            for j in of:  # each level in turn takes the rows highest in it, as many as hold it
+                many = round(int((x[:, j] == ordered[-1, j]).sum()) * rows / n)
+                free = free[np.argsort(-cloud[free, j], kind="stable")]
+                out[free[:many], j] = ordered[-1, j]
+                free = free[many:]
+        return out
+
+    return draw
+
+
+def _turned(x: np.ndarray) -> tuple[np.ndarray, float]:
     """The rows on the principal axes of their covariance, without the axes along which nothing
     varies (a set of levels sums to one); k-means and the silhouette read only distances, which a
-    rotation keeps. Also the spread of each axis as a standard deviation, the axes kept, and the
-    tolerance of k-means that stops it where it stops on ``x``: sklearn's is relative to the mean
-    variance of a column, and the axes left out held none of it."""
+    rotation keeps. Also the tolerance of k-means that stops it where it stops on ``x``: sklearn's
+    is relative to the mean variance of a column, and the axes left out held none of it."""
     _, spread, axes = np.linalg.svd(np.cov(x, rowvar=False))
     keep = spread > spread.max() * 1e-10
-    return x @ axes[keep].T, np.sqrt(spread), keep, 1e-4 * int(keep.sum()) / x.shape[1]
+    return x @ axes[keep].T, 1e-4 * int(keep.sum()) / x.shape[1]
 
 
 def _clusters(
@@ -279,6 +318,7 @@ def _clusters(
     names: list[str],
     index: pd.Index,
     repeats: dict[str, str],
+    levels: list[list[int]],
     *,
     seed: int,
     min_cell: int,
@@ -286,26 +326,23 @@ def _clusters(
 ) -> dict[str, Any]:
     again_on = min(len(x), FIT_ROWS)
     rng = np.random.default_rng(seed)
-    seen, scale, keep, tol = _turned(x)
+    seen, tol = _turned(x)
+    draw = _one_cloud(x, levels)
     workers = _workers(seen.nbytes)
     with ThreadPoolExecutor(workers) as pool:
         k, score, labels = _best_k(seen, p.k_max, min_cell, seed, pool=pool, tol=tol)()
         if k == 0:
             raise MiningRefused(f"no split into groups of at least {min_cell} rows")
-        # the null is one elliptical cloud with the table's covariance (SigClust, Liu et al.
-        # 2008): shuffling columns would keep each column's own modes, and with them clusters
         # the null is fitted exactly as the table is: fewer starts would lower its silhouettes and
         # call noise a structure; fewer rows do not lower them, they fit noise a little better
         null: list[float] = []
-        # each cloud is drawn on the turned axes from the normal numbers
-        # ``rng.multivariate_normal`` would draw: the same cloud, turned.
         # the clouds are drawn in turn, as before, a few fitted at once; the draws past the last
         # one read are given back to ``rng``, which goes on as if they were never made
         hits, ahead, window = 0, [], CLOUDS_AHEAD
         while len(null) < p.nulls and hits < p.exceed:
             while len(null) + len(ahead) < p.nulls and len(ahead) < window:
-                cloud = (rng.standard_normal((again_on, x.shape[1])) * scale)[:, keep]
-                ahead.append((_best_k(cloud, p.k_max, min_cell, seed, pool=pool, tol=tol),
+                cloud, stop = _turned(draw(rng, again_on))
+                ahead.append((_best_k(cloud, p.k_max, min_cell, seed, pool=pool, tol=stop),
                               rng.bit_generator.state))  # fmt: skip
             chosen, after = ahead.pop(0)
             null.append(chosen()[1])
@@ -381,7 +418,7 @@ def components(
     parallel analysis); none means the columns share no dimension beyond chance. Each retained
     component with its share of the variance and its strongest loadings. A component is a
     direction of the data, not a thing to be named."""
-    x, names, _, repeats = _numeric_design(frame, columns)
+    x, names, _, repeats, _ = _numeric_design(frame, columns)
     if len(x) < 4 * min_cell:
         raise MiningRefused(f"{len(x)} complete rows: too few for components")
     rng = np.random.default_rng(seed)
@@ -483,8 +520,10 @@ def rules(
 ) -> dict[str, Any]:
     """Rules ``A -> B`` between conditions of two different columns: support, confidence and
     lift, each with the one-sided Fisher exact test that B is more frequent where A holds, and
-    the Benjamini-Hochberg procedure over every rule tested at ``q``. A rule of a level with
-    itself or of two levels of one column is not tested. Each rule shown carries its bootstrap
+    the Benjamini-Hochberg procedure at ``q`` over every pair of conditions, those that meet on too
+    few rows to be shown among them: how often a pair meets is what the test reads, so leaving
+    some out by it would let chance through. The test is the same both ways, so a pair is one test.
+    A rule of two levels of one column is not tested. Each rule shown carries its bootstrap
     ``stability`` (the share of draws where its lift stays above 1) and the interval of its log
     lift."""
     items = _items(frame, columns, min_cell, p)
@@ -492,12 +531,16 @@ def rules(
     masks = np.array([m for _, _, m in items], dtype=np.float32).reshape(len(items), n)
     together = np.rint(masks @ masks.T).astype(np.int64)  # the rows where both hold
     names = np.array([c for c, _, _ in items], dtype=object)
-    a, b = np.nonzero((names[:, None] != names[None, :]) & (together >= min_cell))
+    a, b = np.nonzero(np.triu(names[:, None] != names[None, :]))
     both, na, nb = together[a, b], together[a, a], together[b, b]
-    p_values = np.round(_upper_tail(both, na, nb, n), 6)
-    adjusted = np.round(benjamini_hochberg(p_values.tolist()), 6)
+    p_values = _upper_tail(both, na, nb, n)
+    adjusted = np.array(benjamini_hochberg(p_values.tolist()))
+    tests, recorded = len(a), [_p(v) for v in p_values]
+    # each pair is read both ways
+    a, b, na, nb = np.r_[a, b], np.r_[b, a], np.r_[na, nb], np.r_[nb, na]
+    both, p_values, adjusted = (np.r_[v, v] for v in (both, p_values, adjusted))
     lift = np.round((both / na) / (nb / n), 3)
-    kept = np.flatnonzero((adjusted <= q) & (lift > 1))
+    kept = np.flatnonzero((adjusted <= q) & (lift > 1) & (both >= min_cell))
     kept = kept[np.lexsort((adjusted[kept], -lift[kept]))]
     rng = np.random.default_rng(seed)
     found = []
@@ -520,8 +563,8 @@ def rules(
                 "support": _round(x / n),
                 "confidence": _round(x / y),
                 "lift": float(lift[k]),
-                "p_value": float(p_values[k]),
-                "p_adjusted": float(adjusted[k]),
+                "p_value": _p(p_values[k]),
+                "p_adjusted": _p(adjusted[k]),
                 "stability": stability,
                 "log_lift_interval": interval,
             }
@@ -531,10 +574,10 @@ def rules(
         "algorithm": "pairwise rules; one-sided Fisher exact test; Benjamini-Hochberg",
         "rows_used": n,
         "conditions": len(items),
-        "tests": len(a),
+        "tests": tests,
         "found": len(kept),
         "rules": found,
-        "p_value": p_values.tolist(),
+        "p_value": recorded,
     }
 
 
@@ -719,6 +762,7 @@ def subgroups(
     p: MiningParams,
     seed: int = 0,
     candidates: Groups | None = None,
+    searches: int = 1,
 ) -> dict[str, Any]:
     """Groups of rows, one condition or two on different columns, where the outcome differs from
     the rest: the weighted relative accuracy (the group's share of rows times its difference from
@@ -727,9 +771,10 @@ def subgroups(
     group shown carries its bootstrap ``stability`` (the share of draws where it differs from the
     rest in the same direction) and the interval of its difference; the ``p.shown`` strongest
     are given back, of the ``found`` that differ. ``candidates``: the
-    ``Groups`` of ``frame``, when they are already made. All the groups are
-    tested at once (``_fisher_two_sided``, ``_welch``): the same tests as ``scipy.stats`` gives
-    one by one."""
+    ``Groups`` of ``frame``, when they are already made. ``searches``: how many outcomes these
+    groups are searched for (each class against the others); each test pays for all of them. All
+    the groups are tested at once (``_fisher_two_sided``, ``_welch``): the same tests as
+    ``scipy.stats`` gives one by one."""
     held = target.notna().to_numpy()
     if candidates is not None and not held.all():
         candidates = None  # the groups were made on rows the outcome leaves out
@@ -769,10 +814,10 @@ def subgroups(
                 "_group": g,
             }
         )
-    adjusted = benjamini_hochberg([t["p_value"] for t in tested])
+    adjusted = benjamini_hochberg([t["p_value"] for t in tested], len(tested) * searches)
     for t, a in zip(tested, adjusted, strict=True):
         t["p_adjusted"] = _round(a, 6)
-        t["p_value"] = _round(t["p_value"], 6)
+        t["p_value"] = _p(t["p_value"])
     kept = sorted((t for t in tested if t["p_adjusted"] <= q), key=lambda t: -abs(t["wracc"]))
     rng = np.random.default_rng(seed)
     for t in kept[: p.shown]:

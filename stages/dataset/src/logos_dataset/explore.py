@@ -66,6 +66,22 @@ LABELS: dict[Learning, str] = {"local": LOCAL, "data": LEARNS, "outcome": LEARNS
 CLAIMS = {"exploratory_uncorrected": "exploratory, not corrected", "corrected": "corrected"}
 AFTER_LOOKING = "raised after looking"
 UNCHALLENGED = "no other explanation tried"
+
+
+def claim_words(item: Feature | Pattern) -> str:
+    """The claim as a reader meets it: a corrected one says whether its tests stand, for being
+    corrected is no result by itself."""
+    made = item.correction
+    if item.claim != "corrected" or not made:
+        return CLAIMS[item.claim]
+    q, adjusted = made.get("q", 0.05), made["adjusted"]
+    stand = sum(p <= q for p in adjusted)
+    if not stand:
+        return (f"corrected, and it does not stand out from chance: the smallest adjusted p value "
+                f"is {min(adjusted):.2g} over {made['m']} tests")  # fmt: skip
+    return f"corrected: {stand} of its {len(adjusted)} tests stand over {made['m']} at {q:g}"
+
+
 #: What is left of a pattern after the test of another explanation, in words.
 STANDS = {
     "holds": "it holds against another explanation",
@@ -201,23 +217,32 @@ def _reported(run: Run) -> dict[str, Any] | None:
     return {"method": method.strip(), "m": m}
 
 
+def tests_printed(run: Run) -> int:
+    """How many tests a run shows: the p values of its output. The look of a run that read the
+    outcome counts them all, so a run of a hundred tests pays for a hundred."""
+    return len(_p_values(run.output or {}))
+
+
 def structure_tests(record, version_id: str, reads_outcome) -> int:
     """The tests of structure the record counts on a data version: every p value printed by a run
     of the version that read no outcome (``reads_outcome(run_id)`` false). Their family is apart
     from the looks at the outcome: a test of how columns relate among themselves is no comparison
     about the outcome, and the outcome's looks do not dilute it."""
     return sum(
-        len(_p_values(r.output or {}))
+        tests_printed(r)  # type: ignore[arg-type]
         for r in record.items(Run)
         if version_id in r.based_on and not reads_outcome(r.id)
     )
 
 
-def correction(run: Run, counted: int, family: str = "outcome") -> dict[str, Any] | None:
+def correction(
+    run: Run, counted: int, family: str = "outcome", q: float = 0.05
+) -> dict[str, Any] | None:
     """The Benjamini-Hochberg correction of the run's p values over a family of ``m`` tests, ``m``
     the larger of its own tests and ``counted``; None when the run gives no p value. ``family``:
     ``outcome`` (``counted`` the comparisons of the looks since the seal) or ``structure``
-    (``counted`` the tests of structure on the version, ``structure_tests``)."""
+    (``counted`` the tests of structure on the version, ``structure_tests``). ``q``: the share of
+    false alarms a test may stand at."""
     p_values = _p_values(run.output or {})
     if not p_values or any(not 0.0 <= p <= 1.0 for p in p_values):
         return None
@@ -229,6 +254,7 @@ def correction(run: Run, counted: int, family: str = "outcome") -> dict[str, Any
         "counted": counted,
         "p_values": p_values,
         "adjusted": benjamini_hochberg(p_values, m),
+        "q": q,
         "reported": _reported(run),
         "run": run.id,
     }
@@ -589,13 +615,14 @@ class Exploration:
         else:
             family = "structure"
             counted = structure_tests(self.record, self.version.id, self.reads_outcome)
-        reported = correction(self.run(run), counted, family)
+        reported = correction(self.run(run), counted, family, self.cleaning.p.leakage_q)
         if reported is None:
             raise ExploreRefused(
                 "no_correction",
                 "the run reports no p_value: the correction is computed from the p values of "
                 "the run, over every test counted since the seal. Print them as the last line, "
-                'in JSON: {"tests": [{"column": "...", "p_value": 0.01}, ...]}',
+                "in JSON, each test with the rows behind it, or its values are held back: "
+                '{"tests": [{"column": "...", "p_value": 0.01, "n": 500}, ...]}',
             )
         return self._append(_next(target, claim="corrected", correction=reported, _also=[run]))
 
@@ -608,7 +635,7 @@ class Exploration:
                 "source": p.id,
                 "run": p.run,
                 "label": AFTER_LOOKING,
-                "claim": CLAIMS[p.claim] + challenged(p),
+                "claim": claim_words(p) + challenged(p),
                 "runs": p.runs,
                 "looks": p.looks,
             }
@@ -667,7 +694,7 @@ def shown(item: Feature | Pattern) -> dict[str, Any]:
     out = {
         "type": type(item).__name__,
         **item.model_dump(mode="json"),
-        "claim_label": CLAIMS[item.claim],
+        "claim_label": claim_words(item),
         "attempts": {"runs": item.runs, "looks": item.looks},
     }
     if isinstance(item, Pattern) and item.question:

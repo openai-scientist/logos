@@ -7,8 +7,9 @@ the handoff. Nothing moves by itself."""
 import pytest
 
 from logos_data import phase_plan
-from logos_dataset import handoff
+from logos_dataset import handoff, phases
 from logos_dataset.cleaning import Cleaning
+from logos_dataset.dictionary import declare_one_row_per_case
 from tests.bank_like import bank_like, checked_bank
 from tests.phasing import progress
 
@@ -75,3 +76,28 @@ def test_rows_in_time_order_are_kept_in_order_and_a_random_seal_says_it_mixes_pe
     assert kept and kept[0].value["reason"].startswith("the codebook")
     assert any(x.kind == SEAL_MIXES_PERIODS for x in cleaning.limitations())
     assert any(c["kind"] == "keep_row_order" for c in handoff.constraints(cleaning))
+
+
+def test_a_condition_met_after_the_study_moved_on_leaves_the_label(bank):
+    """Each condition left unmet is told once, and no more once the work it asked for is done."""
+    from logos_data.objects import Limitation
+
+    cleaning = _fresh(bank)
+    later = dict.fromkeys(dict(handoff.EXITS["understand"]), "later")
+    for to in ("understand", "survey"):
+        now = progress(cleaning)
+        phases.PLAN.move(cleaning.record, now, to, by="ana", summary="On.", reasons=later)
+
+    def told():
+        return [x["text"] for x in handoff.handoff(cleaning)["limitations"]
+                if x["kind"] == handoff.PHASE_EXIT]  # fmt: skip
+
+    before = told()
+    unit = dict(handoff.EXITS["understand"])["unit_settled"]
+    assert len(before) == len(set(before)) and sum(unit in t for t in before) == 1
+    assert not list(cleaning.record.items(Limitation))
+    declare_one_row_per_case(cleaning, by="ana")
+    assert before != told() and not any(unit in t for t in told())
+    left = {c["name"]: c for x in handoff.handoff(cleaning)["readiness"]["levels"]
+            for c in x["conditions"]}["phase_exits_met"]  # fmt: skip
+    assert unit not in left["why"] and left["holds"] is (not told())

@@ -110,6 +110,8 @@ def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_
     with pytest.raises(ExploreRefused) as uncorrected:
         explore.correct(pattern.id, plain.id)
     assert uncorrected.value.reason == "no_correction"
+    # the line it asks for carries the rows behind each test, or the sandbox holds it back
+    assert '"n":' in str(uncorrected.value)
     reported = _run(
         record,
         version.id,

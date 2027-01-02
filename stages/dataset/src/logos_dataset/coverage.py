@@ -23,16 +23,22 @@ from logos_dataset.seal import UNITS_SPLIT
 
 State = Literal["checked", "not_applicable", "unchecked"]
 
-#: Each kind of error: its name and the checks that look for it.
+#: Each kind of error: its name, as far as its checks reach, and the checks that look for it. One
+#: with no check is not looked for by the library: the agent's own check may cover it (``COVERS``).
 CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
     "missing": ("Missing", ("co_missing", "little_mcar")),
-    "disguised_missing": ("Disguised missing codes", ("missing_words", "end_codes")),
+    "disguised_missing": (
+        "Disguised missing codes: words, and numbers far past the others",
+        ("missing_words", "end_codes"),
+    ),
     "duplicates": ("Duplicates", ("exact_duplicates",)),
     "repeated_units": (
         "Repeated identifiers",
         ("key_candidates", "unit_candidates", "repeated_configuration"),
     ),
-    "unit_errors": ("Unit errors", ("unit_scale",)),
+    "unit_errors": ("Unit errors by a power of ten, no other factor", ("unit_scale",)),
+    "out_of_range": ("Values far from the others or outside what is possible", ()),
+    "far_dates": ("Dates far from all the others", ("far_dates",)),
     "label_errors": ("Label errors", ("label_issues",)),
     "careless_responding": ("Careless survey responding", ("careless",)),
     "leakage": ("Leakage", ("leakage",)),

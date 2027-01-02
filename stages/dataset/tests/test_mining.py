@@ -153,3 +153,50 @@ def test_the_groups_are_tested_at_once_as_scipy_tests_them_one_by_one():
         assert fisher[g] == pytest.approx(want, rel=1e-8, abs=1e-15)
         want = stats.ttest_ind(score[m], score[~m], equal_var=False).pvalue
         assert welch[g] == pytest.approx(want, rel=1e-8, abs=1e-15)
+
+
+def _shapes(shape: str, rng: np.random.Generator) -> pd.DataFrame:
+    """Columns that say nothing of one another."""
+    if shape == "two levels":
+        return pd.DataFrame({c: rng.choice(["m", "f"], 300) for c in "ab"})
+    if shape == "mixed":
+        frame = pd.DataFrame(rng.normal(size=(300, 3)), columns=list("abc"))
+        return frame.assign(d=rng.choice(["m", "f"], 300))
+    drawn = rng.lognormal(size=(300, 3)) if shape == "skewed" else rng.random((300, 3))
+    return pd.DataFrame(drawn, columns=list("abc"))
+
+
+@pytest.mark.parametrize("shape", ["skewed", "bounded", "two levels", "mixed"])
+def test_columns_that_say_nothing_of_one_another_make_no_groups_whatever_their_shape(shape):
+    frame = _shapes(shape, np.random.default_rng(1))
+    found = clusters(frame, list(frame), seed=1, min_cell=5, p=P)
+    assert found["structure"] is False
+
+
+def test_groups_shared_by_skewed_and_named_columns_are_still_found():
+    rng = np.random.default_rng(1)
+    which = rng.integers(0, 2, 300)
+    frame = pd.DataFrame({c: rng.lognormal(which * 2.5, 0.4) for c in "ab"})
+    frame["kind"] = np.where(rng.random(300) < 0.95, np.array(["p", "q"])[which], "p")
+    found = clusters(frame, list(frame), seed=1, min_cell=5, p=P)
+    assert found["structure"] is True and found["k"] == 2
+
+
+def test_a_pair_that_meets_on_few_rows_is_still_a_test_the_rules_pay_for():
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame({f"c{i}": rng.integers(0, 20, 1000).astype(str) for i in range(6)})
+    found = rules(frame, list(frame), seed=0, min_cell=5, q=0.05, p=P)
+    assert found["tests"] == len(found["p_value"]) == 15 * 400
+    # a p value under a millionth is written as it is, not as 0
+    linked = rules(_levels(), ["a", "b", "c"], seed=0, min_cell=5, q=0.05, p=P)
+    assert 0 < min(linked["p_value"]) < 1e-6 and linked["rules"][0]["p_value"] > 0
+
+
+def test_each_class_of_an_outcome_pays_for_the_groups_searched_for_the_others():
+    frame = _levels(planted=False)
+    y = pd.Series(np.where(np.random.default_rng(1).random(len(frame)) < 0.3, "yes", "no"))
+    asked = {"positive": "yes", "min_cell": 5, "q": 1.0, "p": P}
+    alone = subgroups(frame, ["a", "b"], y, **asked)["subgroups"]
+    among = subgroups(frame, ["a", "b"], y, searches=4, **asked)["subgroups"]
+    first = {str(g["where"]): g["p_adjusted"] for g in alone}
+    assert all(g["p_adjusted"] >= min(1, 4 * first[str(g["where"])]) - 1e-4 for g in among)

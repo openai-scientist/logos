@@ -10,24 +10,27 @@ An item of evidence names one object of the record by ``ref``: the id of any sto
 finding, a column, a meaning), ``column:<name>`` for a column of the data version, or a document
 by its id or sha256 (the catalogue's description, a codebook, the researcher's answer kept as a
 document). A document's item carries a ``quote``, checked word for word (``quotes.quoted``). Every
-number of the domain, the alternatives and the datasheet must be a number of that evidence
-(``numbers.unknown``). The datasheet answers the questions of Datasheets for Datasets (Gebru et al.
-2021); a question nobody answered reads ``unknown``.
+number of the domain, the alternatives, the datasheet and the understanding should be a number of
+that evidence, else it is warned about (``numbers.unknown``). The datasheet answers the questions of
+Datasheets for Datasets (Gebru et al. 2021); a question nobody answered reads ``unknown``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 import pandas as pd
+import pyarrow as pa
 
-from logos_data.objects import NO_REASON, Column, DataContext, Document
+from logos_data.objects import NO_REASON, Column, DataContext, Document, Finding
 from logos_data.reads import AGENT, context_of  # noqa: F401 - read here by the stage
 from logos_data.record import StudyRecord
 from logos_dataset.cleaning import CleaningError
-from logos_dataset.findings import CLEAR, READINGS
+from logos_dataset.findings import CLEAR, DOUBTED, READINGS
 from logos_dataset.numbers import unknown, warn
 from logos_dataset.quotes import quoted
+from logos_dataset.recheck import RULES, breaks
 from logos_dataset.seal import SealGate
 
 UNKNOWN = "unknown"
@@ -250,6 +253,9 @@ def settle_context(
     sheet = _datasheet(datasheet)
     texts = [domain, *(a["reading"] for a in weighed), *(a["why_not"] for a in weighed)]
     strange = unknown(" ".join([*texts, *sheet.values()]), *sources)
+    for x in items:  # a topic rests on its own evidence too
+        said_of_it = " ".join([x["conclusion"], x["implication"], *x["unknowns"]])
+        strange += unknown(said_of_it, *sources, *(resolve(record, e) for e in x["evidence"]))
     before = context_of(record)
     made = DataContext(
         domain=domain.strip(),
@@ -269,7 +275,7 @@ def settle_context(
         based_on=[before.id] if before is not None else [],
     )
     stored = record.append(made)
-    warn(record, stored, strange)
+    warn(record, stored, list(dict.fromkeys(strange)))
     return stored  # type: ignore[return-value]
 
 
@@ -315,12 +321,43 @@ def correct_context(
     return record.append(made)  # type: ignore[return-value]
 
 
-# ---- valid ranges the agent writes from the settled context --------------------------------------
+# ---- what the agent says must hold for every value of a column -----------------------------------
 
-#: Where a valid range comes from: a document (quoted word for word), the settled context, or the
-#: agent's own reasoning written out. Code holds no list of ranges.
-RANGE_SOURCES = ("document", "context", "reasoning")
+#: the source of a range the data contract holds: no answer of the person, who is still asked
+CONTRACT = "contract"
+#: Where a valid range comes from: a document (quoted word for word), the settled context, the
+#: agent's own reasoning written out, or the data contract. Code holds no list of ranges.
+RANGE_SOURCES = ("document", "context", "reasoning", CONTRACT)
 OUT_OF_RANGE = "out_of_range"
+
+
+def one_doubt(findings: Iterable[Finding]) -> list[Finding]:
+    """``findings`` without the range of the data contract on a column of which a source gives
+    another one, or anyone the same, and without a range given again since and judged alike: the
+    same values would be told as two doubts."""
+    findings = list(findings)
+    ranges = [f for f in findings if f.check == "agent:valid_range" and f.source != "rejected"]
+    given = [f for f in ranges if f.statistics["range_source"]["kind"] != CONTRACT]
+
+    def alike(f: Finding, other: Finding) -> bool:
+        said = all(f.statistics.get(k) == other.statistics.get(k) for k in RULES)
+        return said and f.columns == other.columns
+
+    def told_by(f: Finding, other: Finding) -> bool:
+        sourced = other.statistics["range_source"]["kind"] != "reasoning" and any(
+            other.statistics.get(k) is not None for k in ("low", "high")
+        )
+        limits = f.statistics.get("written") is None and f.statistics.get("follows") is None
+        return alike(f, other) or f.columns == other.columns and sourced and limits
+
+    twice = {
+        f.id for f in ranges
+        if f.statistics["range_source"]["kind"] == CONTRACT and any(told_by(f, o) for o in given)
+    } | {
+        f.id for i, f in enumerate(given)
+        if any(alike(f, o) and f.status == o.status for o in given[i + 1:])
+    }  # fmt: skip
+    return [f for f in findings if f.id not in twice]
 
 
 def range_source(record: StudyRecord, source: dict[str, Any]) -> dict[str, str]:
@@ -332,7 +369,7 @@ def range_source(record: StudyRecord, source: dict[str, Any]) -> dict[str, str]:
             "a valid range needs its source: a document and its quote, the context, or the "
             "reasoning written out"
         )
-    if kind == "reasoning":
+    if kind in ("reasoning", CONTRACT):
         said = str(source.get("said") or "").strip()
         if not said:
             raise ContextRefused("a range from reasoning writes the reasoning out")
@@ -363,49 +400,87 @@ def add_range_check(
     source: dict[str, Any],
     evidence: list[str],
     reason: str,
+    written: str | None = None,
+    follows: str | None = None,
 ) -> Any:
-    """What lies outside a valid range of ``column``, as the table stands after the approved steps,
-    as a finding of the agent with the range, its source, the ``evidence`` it cites and the
-    readings of a value outside it. The data are not changed. The values outside are counted
-    here on the exploration rows: with none, the check passed and its finding
-    is clear, with nothing to classify. On the outcome it is a look like any other: read through
-    the gate, on the ledger."""
-    if low is None and high is None:
-        raise ContextRefused("a valid range has a lower bound, an upper bound or both")
+    """The values of ``column`` that are not what must hold for every one of them, as the table
+    stands after the approved steps, as a finding of the agent with what was said (a valid range,
+    how a value is written, the column it follows: ``recheck.breaks``), its source, the
+    ``evidence`` it cites and the readings of a value outside it. The data are not changed. The
+    values outside are counted here on the exploration rows: with none, the check passed and its
+    finding is clear, with nothing to classify. On the outcome it is a look like any other: read
+    through the gate, on the ledger."""
+    said = {"low": low, "high": high, "written": written, "follows": follows}
+    if not any(v is not None for v in said.values()):
+        raise ContextRefused("say what holds: a bound, how it is written, or the column it follows")
     if low is not None and high is not None and low > high:
         raise ContextRefused("the lower bound of a range is above its upper bound")
     checked = range_source(cleaning.record, source)
     frame = cleaning.tier2(cleaning.head())
-    if column not in frame.columns:
-        raise ContextRefused(cleaning.no_column(column))
+    if absent := [c for c in (column, follows) if c is not None and c not in frame.columns]:
+        raise ContextRefused(cleaning.no_column(absent[0]))
     read = column in cleaning.protected
+    if follows in cleaning.protected or (read and follows):
+        raise ContextRefused("whether a column follows another is not read on the outcome")
     if read:
         gate = SealGate(cleaning.frame, cleaning.seal, cleaning.record, allow_unsealed=True)
         opened = gate.exploration("valid_range", [column])
         rows = frame.loc[frame.index.isin(opened.index)]
     else:
         rows = cleaning.exploration(frame)
-    values = pd.to_numeric(rows[column], errors="coerce")
-    outside = pd.Series(False, index=values.index)
-    if low is not None:
-        outside |= values < low
-    if high is not None:
-        outside |= values > high
+    try:
+        broken = breaks(rows, column, said)
+    except pa.ArrowInvalid as error:
+        raise ContextRefused(f"{written!r} is no regular expression RE2 reads: {error}") from error
+    outside = broken.any(axis=1)
+    ranged = written is None and follows is None
+    values = pd.to_numeric(rows[column], errors="coerce") if ranged else rows[column]
     readings, skill = READINGS[OUT_OF_RANGE]
     statistics: dict[str, Any] = {
         "low": low,
         "high": high,
+        **{k: v for k, v in said.items() if k in ("written", "follows") and v is not None},
         "range_source": checked,
         "readings": list(readings),
         "skill": skill,
     }
+    parts = {f"n_{k}": int(n) for k, n in broken.sum().items()} if broken.shape[1] > 1 else {}
     return cleaning.add_finding(
         name="valid_range",
         kind=OUT_OF_RANGE if outside.any() else CLEAR,
         columns=[column],
         evidence_id=evidence,
-        measured={"n_rows": int(values.notna().sum()), "n_outside": int(outside.sum())},
+        measured={"n_rows": int(values.notna().sum()), "n_outside": int(outside.sum()), **parts},
         statistics=statistics,
         reads_outcome=read,
         reason=reason,
     )
+
+
+def doubt(cleaning: Any, values: list[float], reason: str, by: str) -> list[Any]:
+    """The values of the numeric outcome nobody can say are real, as findings left unknown: the
+    table keeps them, and the locked analysis is run without them as well
+    (``multiverse.choices_of``). One a check found already is that finding, with the reason. Counted
+    on the exploration rows, read through the gate."""
+    y = cleaning.outcome
+    frame = cleaning.tier2(cleaning.head())
+    gate = SealGate(cleaning.frame, cleaning.seal, cleaning.record, allow_unsealed=True)
+    opened = gate.exploration("doubted_value", [y])
+    cells = pd.to_numeric(frame.loc[frame.index.isin(opened.index), y], errors="coerce").dropna()
+    if absent := [v for v in values if not (cells == v).any()]:
+        raise ContextRefused(f"no open row holds {absent[0]:,} in {y}: copy the value as the "
+                             "question gave it")  # fmt: skip
+    found = {
+        f.statistics["value"]: f
+        for f in cleaning.findings()
+        if f.kind == "end_code" and f.columns == [y] and f.source != "rejected"
+    }
+    return [
+        cleaning.classify(found[v].id, "unknown", reason, by) if v in found
+        else cleaning.add_finding(
+            name=DOUBTED.removeprefix("agent:"), kind="end_code", columns=[y], evidence_id=[],
+            measured={"n_rows": len(cells), "n_value": int((cells == v).sum())},
+            statistics={"value": v}, reads_outcome=True, reason=reason,
+        )
+        for v in dict.fromkeys(map(float, values))
+    ]  # fmt: skip

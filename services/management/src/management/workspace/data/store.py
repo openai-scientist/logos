@@ -39,7 +39,7 @@ from logos_data.objects import (
 )
 from logos_data.params import SETTABLE
 from logos_data.record import MemoryRecord
-from logos_dataset.explore import CLAIMS
+from logos_dataset.explore import claim_words
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -91,6 +91,18 @@ def object_kind(item: Stored) -> str:
     return KIND_PREFIX + type(item).__name__.lower()
 
 
+@dataclass
+class Outdated:
+    """What an operation makes out of date by writing ``by``: the core ids of ``ids``, for ``why``,
+    and what is built on them; with no ``why``, ``by`` is their newer version and only what is
+    built on them is. Marked in the transaction that writes ``by`` (``service.mark_outdated``)."""
+
+    by: Stored
+    ids: list[str]
+    why: str | None = None
+    marked: int = 0  # how many of ``ids`` were, once written
+
+
 class WorkspaceRecord(MemoryRecord):
     """The core's record of one data Workspace: what the Study Record held, and what the
     operation running on it appends (``new_lines``). ``steps``: the steps of the latest Working
@@ -120,6 +132,7 @@ class WorkspaceRecord(MemoryRecord):
         self.purpose: str | None = None  # the Workspace's purpose, from its opening
         self.parent_table: bytes | None = None  # read when the core holds no layer 1 of it yet
         self.change: str | None = None
+        self.outdated: list[Outdated] = []
         #: the splits other studies of the project keep (``load``; ``seal.split_in_use``)
         self.in_use: list[Seal] = []
         self.personal = Personal()  # what the models are not sent of the data (``load``)
@@ -145,6 +158,7 @@ class WorkspaceRecord(MemoryRecord):
         self.purpose = None
         self.parent_table = None
         self.change = None
+        self.outdated = []
 
     def new_lines(self) -> list[str]:
         return self.lines[self.loaded :]
@@ -342,7 +356,8 @@ async def load(
             held = None
     if held is None:
         found = await db.scalars(
-            core_events(workspace.id, KIND_PREFIX).where(StudyRecord.seq > floor)
+            core_events(workspace.id, KIND_PREFIX)
+            .where(StudyRecord.seq > floor)
             .order_by(StudyRecord.seq.asc())
         )
         lines = core_lines(found)
@@ -405,11 +420,11 @@ def _summary(item: Stored) -> str:
         case Feature():
             return (
                 f"Feature {item.name} = {item.formula}: {STATES[item.state]} ({item.label}; "
-                f"{CLAIMS[item.claim]}; {item.runs} runs, {item.looks} looks at the outcome)."
+                f"{claim_words(item)}; {item.runs} runs, {item.looks} looks at the outcome)."
             )
         case Pattern():
             return (
-                f"Pattern on {', '.join(item.columns)}: {CLAIMS[item.claim]}; "
+                f"Pattern on {', '.join(item.columns)}: {claim_words(item)}; "
                 f"{item.runs} runs, {item.looks} looks at the outcome."
             )
         case NumberWarning():
@@ -567,11 +582,12 @@ async def facts_of(db: AsyncSession, workspace: Workspace, until: int | None = N
         from management.workspace.runs import run_holding
 
         run = await run_holding(db, workspace.id, until)
-        floor = (run.start_seq if run and
-                 (run.data.get("plan") or {}).get("fresh_data") else 0)
-        query = (core_events(workspace.id, KIND_PREFIX)
-                 .where(StudyRecord.seq > floor, StudyRecord.seq <= until)
-                 .execution_options(include_all_runs=True))
+        floor = run.start_seq if run and (run.data.get("plan") or {}).get("fresh_data") else 0
+        query = (
+            core_events(workspace.id, KIND_PREFIX)
+            .where(StudyRecord.seq > floor, StudyRecord.seq <= until)
+            .execution_options(include_all_runs=True)
+        )
         if run is None:
             query = query.where(StudyRecord.run_id.is_(None))
         else:

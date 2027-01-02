@@ -4,7 +4,9 @@
 from the study record and is left out when the record holds nothing of it. To give more, write a
 function and put it in the list. A part says where it belongs in the Dataset Research Package
 (``section``): understanding, the first look at the data (``ida``), cleaning, the gallery of
-charts (``eda``), what was mined, the opportunities it opens, the report and the evidence.
+charts (``eda``), what was mined, the opportunities it opens, the report and the evidence. A
+section is a place: whether a check or a finding is initial or exploratory analysis is said on
+each (``analysis``), by what it reads (``logos_dataset.findings.analysis``).
 
 Reading the record (``Held``) happens in the Workspace's queue; the analyses of the table do not
 (``finish``): they are long, read frames already taken out of it, and are kept by the table's hash.
@@ -45,6 +47,7 @@ from logos_dataset import handoff as core
 from logos_dataset.compare import compare
 from logos_dataset.context import context_of
 from logos_dataset.dictionary import meanings
+from logos_dataset.findings import analysis
 from logos_dataset.impact import summary
 from logos_dataset.layers import frame_sha256
 from logos_dataset.seal import UNSEALED
@@ -349,16 +352,21 @@ def checks(h: Held) -> Any:
                     {"columns": f["columns"], "why": f.get("reason"), **f["statistics"]}
                 )
     return [
-        {"check": k, "found": n["found"], "clear": n["clear"], "skipped": reasons.get(k, [])}
+        {"check": k, "analysis": analysis(k), "found": n["found"], "clear": n["clear"],
+         "skipped": reasons.get(k, [])}
         for k, n in sorted(ran.items(), key=lambda kv: (-kv[1]["found"], kv[0]))
-    ]
+    ]  # fmt: skip
 
 
 def findings(h: Held) -> Any:
     """What the checks and the assistant found, as classified, with the reason and the numbers."""
     keep = ("id", "check", "kind", "columns", "status", "source", "reason", "part", "counts",
             "statistics", "documented")  # fmt: skip
-    return [{k: f[k] for k in keep if k in f} for f in h.findings if f["kind"] not in QUIET]
+    return [
+        {**{k: f[k] for k in keep if k in f},
+         "analysis": analysis(f["check"], f["columns"], f["reads_outcome"])}
+        for f in h.findings if f["kind"] not in QUIET
+    ]  # fmt: skip
 
 
 def coverage(h: Held) -> Any:
@@ -586,7 +594,9 @@ def key_of(x: Tables) -> str:
 
 def analyses_of(x: Tables) -> list[dict[str, Any]]:
     """Every analysis of the table, and beside its outcome once that was opened; an outcome still
-    closed is named with why."""
+    closed is named with why. Those beside the outcome add no ``Look``: opening a report writes
+    nothing to the record, and each pays for its own tests and says how many. They are no run, so
+    none of their p values can correct a pattern."""
     key = key_of(x)
     with _ONE_AT_A_TIME:
         if key not in _KEPT:

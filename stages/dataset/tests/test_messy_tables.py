@@ -103,13 +103,14 @@ def test_dates_whose_meaning_says_day_first_are_read_so_by_every_check(tmp_path)
     [
         (["1,879", "12,000", "950"], [".", ","], ".", 1879.0),
         (["3.662,94", "2.797,23", "950,10"], [","], ",", 3662.94),
+        (["51.082", "4.379", "850"], [".", ","], ",", 51082.0),
     ],
 )
 def test_grouped_thousands_are_named_and_cast_and_never_emptied(
     tmp_path, cells, marks, decimal, first
 ):
-    path = tmp_path / "t.csv"
-    path.write_bytes(_raw(cost=cells * 20, y=[0, 1] * 30))
+    path = tmp_path / "t.parquet"  # the Intake is the table the Workspace checks
+    path.write_bytes(build_intake(_raw(cost=cells * 20, y=[0, 1] * 30), "t.csv").table_bytes())
     record = MemoryRecord()
     checked = check(path, record, outcome="y")
     (found,) = [f for f in checked.findings if f.kind == "grouped_numbers"]
@@ -117,6 +118,35 @@ def test_grouped_thousands_are_named_and_cast_and_never_emptied(
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
     with pytest.raises(StepRefused):  # it once emptied them
         cleaning.propose("convert_units", ["cost"], {"factor": 0.001}, reason="r", by="a")
+    if len(marks) > 1:  # nor cast without the mark that says which number it is
+        with pytest.raises(StepRefused):
+            cleaning.propose("cast", ["cost"], {"to": "float"}, reason="r", by="a")
+    cleaning.propose("cast", ["cost"], {"to": "float", "decimal": decimal}, reason="r", by="a")
     step = {"kind": "cast", "columns": ["cost"], "params": {"to": "float", "decimal": decimal}}
     out = apply_step(cleaning.frame, step, "y")["cost"]
     assert out.iloc[0] == first and out.notna().all()
+
+
+def test_a_dot_that_may_group_thousands_is_not_read_as_a_decimal_point():
+    """51.082 of a file with decimal commas was read as 51.082: every price a thousand times small,
+    and no check saw it."""
+    file = {"price": ["51.082", "4.379", "850", "NaN"], "sold": ["3", "1", "4", "1"]}
+    raw = _raw(**file)
+    now = build_intake(raw, "t.csv")
+    assert now.frame["price"].tolist()[:3] == ["51.082", "4.379", "850"]
+    assert reconstructs(now, raw, "t.csv")
+    # an Intake recorded before is built again as it was
+    before = build_intake(raw, "t.csv", one_reading=False)
+    assert before.frame["price"].tolist()[:3] == [51.082, 4.379, 850]
+    # a value under 1 or of another precision, in it or in another column, says the dot is decimal
+    for settled in (["0.379", "2.105", "3.500", "1.234"], ["1.234", "12.5", "3.105", "8.250"]):
+        assert build_intake(_raw(**file, x=settled), "t.csv").forms["price"] != "text"
+
+
+def test_two_codes_that_would_be_one_number_stay_as_written():
+    codes = ["012", "12", "0012", "1200", "1400", "31"]
+    raw = _raw(code=codes, padded=["7", "05", "12", "9", "3", "3"])
+    now = build_intake(raw, "t.csv")
+    assert (now.forms["code"], now.forms["padded"]) == ("text", "int")
+    assert now.frame["code"].tolist()[:3] == ["012", "12", "0012"]
+    assert build_intake(raw, "t.csv", one_reading=False).frame["code"].tolist()[:3] == [12] * 3

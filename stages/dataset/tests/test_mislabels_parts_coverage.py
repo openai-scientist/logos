@@ -9,6 +9,7 @@ from logos_data.objects import DatasetVersion, Look, Seal
 from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.coverage import CATALOGUE
+from logos_dataset.findings import CHECKS, analysis
 from logos_dataset.seal import NotSealed
 from logos_dataset.study import check
 from tests.bank_like import checked_bank
@@ -87,8 +88,30 @@ def test_the_coverage_card_gives_every_kind_of_error_one_of_three_states(tmp_pat
     assert states["disguised_missing"] == "checked"
     assert states["careless_responding"] == "not_applicable"  # no block of questions
     assert states["unit_errors"] == "checked"  # unit_scale reads every measure
+    # an age of 200 or pounds among kilograms pass every check of the library: the card says so
+    assert states["out_of_range"] == "unchecked"
+    named = {e["kind"]: e["name"] for e in card.entries}
+    assert "power of ten" in named["unit_errors"]
     assert states["label_errors"] == "unchecked"  # not run yet: shown, not dropped
     checked = next(e for e in card.entries if e["kind"] == "disguised_missing")
     assert checked["checks"] == ["missing_words", "end_codes"]
     reasons = next(e for e in card.entries if e["kind"] == "careless_responding")["reasons"]
     assert reasons == ["no_item_block"]
+
+
+def test_a_look_is_named_by_what_its_check_reads_and_leakage_is_the_declared_exception(tmp_path):
+    record, version, _ = _flipped(tmp_path, "random:0.2")
+    cleaning = Cleaning(record, version)
+    cleaning.find_label_issues()
+    names = {check: analysis(check) for check in CHECKS}
+    assert set(names.values()) == {"ida", "eda", "leakage_screening"}
+    assert [c for c, name in names.items() if name == "leakage_screening"] == ["leakage"]
+    # what a check of the library really read, not what a list says of it
+    found = [f for f in cleaning.findings() if f.kind != "skipped"]
+    against = {f.check for f in found if f.reads_outcome and len(f.columns) > 1}
+    assert "outcome_relation" in against
+    assert all(names[c] != "ida" for c in against)
+    assert all(f.reads_outcome for f in found if names[f.check] != "ida")
+    # the agent's own finding is read the same way
+    assert analysis("agent:mine", ["age", "y"], True) == "eda"
+    assert analysis("agent:mine", ["age", "job"], False) == "ida"

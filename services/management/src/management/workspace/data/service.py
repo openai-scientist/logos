@@ -25,6 +25,7 @@ from logos_data.masks import dates_of
 from logos_data.objects import (
     CleanVersion,
     Column,
+    ColumnMeaning,
     Constraint,
     Coverage,
     DatasetVersion,
@@ -48,12 +49,14 @@ from logos_dataset import handoff as handoff_core
 from logos_dataset import phases as data_phases
 from logos_dataset.cleaning import OUTCOME_FREE, Cleaning, CleaningError
 from logos_dataset.context import (
+    CONTRACT,
     UNKNOWN,
     add_range_check,
     context_of,
     correct_context,
     settle_context,
 )
+from logos_dataset.context import doubt as doubt_core
 from logos_dataset.coverage import CATALOGUE
 from logos_dataset.decisions import settle_metric as decide_metric
 from logos_dataset.dictionary import (
@@ -68,11 +71,13 @@ from logos_dataset.dictionary import (
     extract_text,
     extracts,
     label,
+    left_out,
     meanings,
     read_passage,
     roles_of,
     search_document,
 )
+from logos_dataset.dictionary import read_levels as levels_core
 from logos_dataset.explore import Exploration, ExploreRefused, shown
 from logos_dataset.facts import FACTS
 from logos_dataset.intake import numbers_as_text
@@ -95,7 +100,7 @@ from management.workspace.data import shapes, store
 from management.workspace.data.store import WorkspaceRecord, shown_facts
 from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, core_id, study_writes
+from management.workspace.record import append_record, core_id
 
 #: The source of a document the researcher uploaded.
 UPLOAD_SOURCE = "upload"
@@ -365,7 +370,8 @@ def _check(
             "method": rec.method,
             "fraction": rec.fraction,
             "columns": rec.columns,
-            "reason": rec.reason,
+            "reason": f"{rec.reason}; the fraction is the Workspace's own, chosen without the "
+            "question: when it compares two groups, half confirms more often",
         },
         "seal": dump(checked.seal),
     }
@@ -748,7 +754,7 @@ def find_in_document(record: WorkspaceRecord, sha256: str, query: str) -> dict[s
 def extract_from_document(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     """Keep one thing a document says. ``findings``: the code findings it explains.
     ``context``: a new version of the data context when a sampling or collection entry filled a
-    question the agent had left unknown (``mark_stale_after_context`` follows), else None."""
+    question the agent had left unknown, else None."""
     work = cleaning(record) if any(record.items(DatasetVersion)) else None
     made, meant = add_extract(record, work, by=by, **asked)
     explained = [] if work is None else [f.id for f in work.findings() if explains(made, f)]
@@ -759,6 +765,45 @@ def extract_from_document(record: WorkspaceRecord, by: str, **asked: Any) -> dic
         "findings": explained,
         "context": _fill_context(record, by),
     }
+
+
+def read_levels(
+    record: WorkspaceRecord, column: str, codes: list[dict[str, Any]], by: str, sourced: bool,
+    quote: str | None = None, all_read: bool = True,
+) -> dict[str, Any]:
+    """What the agent read in the values of a column (``dictionary.read_levels``): the findings
+    the values that are no answer became, for a step to answer, and the values no cell holds.
+    Where the ``quote`` lists the values and leaves some out, those are still to read."""
+    if column in record.personal.withheld and codes:
+        raise CleaningError(f"the values of {column} are personal data: nothing is read in them")
+    if column in cleaning(record).protected:
+        return {"levels_read": False, "outcome": "its values are read with data_look_at_outcome"}
+    missing = [c for c in codes if c["missing"]]
+    spelt = [c for c in codes if c["spelling_of"] and not c["missing"]]
+    why = "; ".join(f"{c['value']}: {c['means']}" for c in (*missing, *spelt))
+    unnamed = {}
+    if quote and column not in record.personal.withheld:
+        unnamed = left_out(cleaning(record), column, quote, [c["value"] for c in codes])
+    made, absent = levels_core(
+        cleaning(record), column, by=by,
+        missing=list(dict.fromkeys(c["value"].strip() for c in missing)),
+        spellings={c["value"]: c["spelling_of"] for c in spelt},
+        reason=f"{'sourced' if sourced else 'assumed'}: {why}", sourced=sourced,
+        all_read=all_read and not unnamed,
+    )  # fmt: skip
+    out: dict[str, Any] = {"levels_read": all_read and not unnamed}
+    if unnamed:
+        shown = {v: n for v, n in unnamed.items() if n >= cleaning(record).p.min_cell}
+        out["not_in_the_quote"] = {
+            "values": shown,
+            "next": "The source lists the values and not these. Say in codes what each is, or ask "
+            "the researcher; where they are answers all the same, say so without this quote",
+        }
+    if made:
+        out["to_treat"] = [
+            {"finding": f.id, "kind": f.kind, "rows": f.counts.get("levels")} for f in made
+        ]
+    return out | ({"held_by_no_cell": absent} if absent else {})
 
 
 def _from_documents(
@@ -788,26 +833,34 @@ def _fill_context(record: WorkspaceRecord, by: str) -> dict[str, Any] | None:
 
 def confirm(record: WorkspaceRecord, column: str, role: str, by: str) -> dict[str, Any]:
     """Confirm a column's role; the profile and the checks run again when the roles changed.
-    ``stale``: the core ids of what the old roles made that the new ones did not give again,
-    which ``mark_stale_after_role`` marks stale once written."""
+    ``stale``: the core ids of what the old roles made that the new ones did not give again, marked
+    stale with the change."""
     work = cleaning(record)
     before = roles_of(record, work.version.id)
     made = confirm_role(work, column, role, by)
-    stale = rerun_after_roles(record, before)
+    stale = rerun_after_roles(record, before, by=made)
     return {**dump(made), "label": label(made), "stale": stale}  # type: ignore[dict-item]
 
 
 def rerun_after_roles(
-    record: WorkspaceRecord, before: dict[str, str], force: bool = False
+    record: WorkspaceRecord,
+    before: dict[str, str],
+    force: bool = False,
+    by: ColumnMeaning | None = None,
 ) -> list[str]:
     """The profile and the suite again (``study.recheck``) when the roles now differ from
-    ``before`` (or ``force``: the outcome changed); the core ids of the findings gone stale.
+    ``before`` (or ``force``: the outcome changed); the core ids of the findings gone stale, marked
+    so with the change, for the role ``by`` settled (the last one written by default).
     Before a seal decision the checks that read the outcome wait for it: a role settled is no
     choice to read every row, and rows read here could not be kept unseen afterwards."""
     work = cleaning(record)
     if not force and roles_of(record, work.version.id) == before:
         return []
-    return recheck(work).stale
+    stale = recheck(work).stale
+    if stale and (by := by or next(reversed(meanings(work)), None)):
+        why = f"the role of column {by.column} changed to {by.role}"
+        record.outdated.append(store.Outdated(by, stale, why))
+    return stale
 
 
 def one_row_per_case(record: WorkspaceRecord, by: str) -> dict[str, Any]:
@@ -893,7 +946,10 @@ def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     work = _revising(record)
     made = work.propose(by=by, changes_something=True, **asked)
     _revised(record, work, f"added step {made.kind}")
-    return {**_step(made), "effect": work.effect(made.id)}
+    effect = work.effect(made.id)
+    if concealed(record) & set(made.columns):
+        effect.pop("dates", None)  # the years of a personal date are read from its values
+    return {**_step(made), "effect": effect}
 
 
 def stored_as_text(record: WorkspaceRecord) -> list[str]:
@@ -979,10 +1035,10 @@ def researcher_approves(
     record: WorkspaceRecord, step_id: str, policy: CleaningPolicy | None = None
 ) -> bool:
     """Whether the step waits for the researcher: a step that drops or merges rows,
-    touches the outcome, changes values on an assumption, or empties a number whose meaning nobody
-    knows, whatever was measured of it, save what ``policy`` leaves to the agent (rows, values on
-    an assumption). How the step is written, of the catalogue or as code, changes nothing: its
-    class is what it measurably changed."""
+    touches the outcome, or changes values on an assumption: also one that empties a value no
+    source and no person named, whatever was measured of it (``Cleaning._step_evidence``); save
+    what ``policy`` leaves to the agent (rows, values on an assumption). How the step is written,
+    of the catalogue or as code, changes nothing: its class is what it measurably changed."""
     policy = policy or CleaningPolicy()
     step = next((s for s in cleaning(record).steps() if s.id == step_id), None)
     if step is None:
@@ -991,12 +1047,6 @@ def researcher_approves(
         return policy.confirm_destructive
     if step.step_class not in AGENT_DECIDES:
         return True
-    if step.kind == "to_missing" and step.params.get("reason") == "unknown":
-        import pandas as pd
-
-        values = [str(v) for v in step.params.get("values", ())]
-        if numbers_of(pd.Series(values, dtype=str)).notna().any():  # "NA" says itself it is missing
-            return True
     if step.step_class == "value" and step.basis == "assumption":
         return not policy.auto_assumption
     return False
@@ -1292,14 +1342,15 @@ def params(record: WorkspaceRecord) -> dict[str, Any]:
 def change_param(
     record: WorkspaceRecord, field: str, value: Any, reason: str, by: str
 ) -> dict[str, Any]:
-    """Change one threshold. ``computed``: the core ids of what the old thresholds made, which
-    ``mark_stale_after_params`` marks stale once the change is written."""
+    """Change one threshold. ``stale``: what the old thresholds made, marked with the change."""
     computed = computed_under_params(record)
     try:
         made = change_params(record, field, value, reason, by)
     except ParamsRefused as error:
         raise CleaningError(str(error)) from error
-    return {"change": dump(made), "computed": computed}
+    why = f"threshold {field} changed. Nothing reruns by itself"
+    record.outdated.append(stale := store.Outdated(made, computed, why))
+    return {"change": dump(made), "stale": stale}
 
 
 def computed_under_params(record: WorkspaceRecord) -> list[str]:
@@ -1311,29 +1362,6 @@ def computed_under_params(record: WorkspaceRecord) -> list[str]:
         if (isinstance(item, Finding) and item.source == "library")
         or isinstance(item, Coverage | Multiverse)
     ]
-
-
-async def mark_stale_after_params(
-    app_state, workspace_id: UUID, change: dict[str, Any], computed: list[str]
-) -> int:
-    """Mark stale, through the Study Record's own stale mechanism, every object the old thresholds
-    made and what was built on them; nothing runs again by itself. Returns how many objects of
-    this Workspace were marked."""
-    why = f"threshold {change.get('field')} changed. Nothing reruns by itself"
-    return await _mark_stale(app_state, workspace_id, "data.paramschange", change["id"],
-                             change.get("version", 1), computed, why)
-
-
-async def mark_stale_after_role(
-    app_state, workspace_id: UUID, meaning: dict[str, Any], computed: list[str]
-) -> int:
-    """Mark stale what the old roles made that the profile and the checks did not give again
-    (``rerun_after_roles``), as for a change of a threshold. Returns how many were marked."""
-    if not computed:
-        return 0
-    why = f"the role of column {meaning.get('column')} changed to {meaning.get('role')}"
-    return await _mark_stale(app_state, workspace_id, "data.columnmeaning", meaning["id"],
-                             meaning.get("version", 1), computed, why)
 
 
 async def stale_after_defaults(
@@ -1369,17 +1397,20 @@ async def stale_after_defaults(
     return await _stale_in(db, workspace, cause, computed_under_params(record), why)
 
 
-async def _mark_stale(
-    app_state, workspace_id: UUID, kind: str, cause_id: str, version: int,
-    computed: list[str], why: str,
-) -> int:
-    async with study_writes(app_state, workspace_id) as db:
-        from management.workspace.run_scope import data_floor
-
-        cause = objects.ref(kind, store.data_id(cause_id, workspace_id,
-                                               await data_floor(db, workspace_id)), version)
-        workspace = await db.get(Workspace, workspace_id)
-        return await _stale_in(db, workspace, cause, computed, why)
+async def mark_outdated(db, workspace: Workspace, record: WorkspaceRecord) -> None:
+    """Mark stale, through the Study Record's own stale mechanism, what the operation on ``record``
+    made out of date (``store.Outdated``); nothing runs again by itself."""
+    for one in record.outdated:
+        cause = objects.ref(
+            store.object_kind(one.by),
+            store.data_id(one.by.id, workspace.id, record.floor),
+            1,
+        )
+        if one.why is None:
+            old = [(store.data_id(i, workspace.id, record.floor), 1) for i in one.ids]
+            await objects._mark_stale(db, workspace.project_id, old, cause)
+        else:
+            one.marked = await _stale_in(db, workspace, cause, one.ids, one.why)
 
 
 async def _stale_in(
@@ -1441,8 +1472,7 @@ def data_context(record: WorkspaceRecord) -> dict[str, Any] | None:
 def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     """The agent settles the context; a part not given stays as the version before has it, topic by
     topic of the understanding and one by one of what is unknown: an unknown leaves only by
-    ``now_known``, its words. ``replaced``: the core id of the version before, whose
-    dependents ``mark_stale_after_context`` marks stale."""
+    ``now_known``, its words. What rests on the version before goes stale with the change."""
     before = context_of(record)
     kept = {} if before is None else {k: getattr(before, k) for k in CONTEXT_PARTS}
     asked = {**kept, **asked}
@@ -1464,32 +1494,20 @@ def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[
     if evidence:  # a context without evidence of its own is still refused
         sheet, evidence = _from_documents(record, sheet, evidence)
     made = settle_context(record, evidence=evidence, datasheet=sheet, by=by, **asked)
-    return {"context": dump(made), "replaced": None if before is None else before.id}
+    return _replacing(record, before, made)
 
 
 def correct_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
-    """A person corrects the context; ``replaced`` as for ``settle_data_context``."""
+    """A person corrects the context, as ``settle_data_context`` settles it."""
     before = context_of(record)
-    made = correct_context(record, by=by, **asked)
-    return {"context": dump(made), "replaced": None if before is None else before.id}
+    return _replacing(record, before, correct_context(record, by=by, **asked))
 
 
-async def mark_stale_after_context(
-    app_state, workspace_id: UUID, context: dict[str, Any], replaced: str | None
-) -> None:
-    """What was built on the old version of the context goes stale (the Study Record's own stale
-    mechanism); nothing runs again by itself."""
-    if replaced is None:
-        return
-    async with study_writes(app_state, workspace_id) as db:
-        from management.workspace.run_scope import data_floor
-
-        floor = await data_floor(db, workspace_id)
-        context_id = store.data_id(context["id"], workspace_id, floor)
-        cause = objects.ref("data.datacontext", context_id, 1)
-        workspace = await db.get(Workspace, workspace_id)
-        old = store.data_id(replaced, workspace_id, floor)
-        await objects._mark_stale(db, workspace.project_id, [(old, 1)], cause)
+def _replacing(record: WorkspaceRecord, before: Any, made: Any) -> dict[str, Any]:
+    """The context settled; what was built on the version before it goes stale."""
+    if before is not None:
+        record.outdated.append(store.Outdated(made, [before.id]))
+    return {"context": dump(made)}
 
 
 def label_issues(record: WorkspaceRecord) -> tuple[dict[str, Any], list[Any]]:
@@ -1518,6 +1536,50 @@ def add_range(record: WorkspaceRecord, **asked: Any) -> dict[str, Any]:
     """The values outside a valid range of a column, as a finding (``context.add_range_check``)."""
     asked["evidence"] = [core_id(e) for e in asked["evidence"]]
     return dump(add_range_check(cleaning(record), **asked))  # type: ignore[return-value]
+
+
+def hold(record: WorkspaceRecord, rule: dict[str, Any], by: str) -> None:
+    """What the data contract says of a column (``contract.Rule``), checked on its rows: a finding
+    of those that break it, and the values it reads as missing or as another spelling. A rule said
+    again is not counted again; one said otherwise, or taken back, takes the place of the first. A
+    range from anywhere else stands beside it, and a finding somebody judged stays as judged. What
+    somebody said is wrong of it with no way to tell the rows is a finding in their words."""
+    work, column = cleaning(record), rule["column"]
+    if column in record.personal.withheld:
+        return
+    said = {k: rule[k] for k in ("low", "high", "written", "follows")}
+    old = [f for f in work.findings() if f.check == "agent:valid_range" and f.columns == [column]
+           and f.source != "rejected" and f.statistics["range_source"]["kind"] == CONTRACT]
+    if not any(f.status != "unknown" for f in old):
+        same = [f for f in old if all(f.statistics.get(k) == v for k, v in said.items())]
+        if not same and any(v is not None for v in said.values()):
+            add_range(record, column=column, reason=rule["why"], evidence=[],
+                      source={"kind": CONTRACT, "said": rule["why"]}, **said)  # fmt: skip
+        for f in old:
+            if f not in same:
+                work.set_aside(f.id, "what must hold for the column was said otherwise since", by)
+    words = rule["said_wrong"].strip()
+    told = [f for f in work.findings() if f.check == "agent:said_wrong" and f.columns == [column]]
+    if words and not any(f.statistics["said"] == words for f in told):
+        work.add_finding(name="said_wrong", kind="said_wrong", columns=[column], evidence_id=[],
+                         measured={}, statistics={"said": words}, reason=f'"{words}"')  # fmt: skip
+    read = column in {m.column for m in meanings(work) if m.levels_read}
+    if read or column in work.protected or not (rule["missing"] or rule["spellings"]):
+        return
+    codes = [{"value": v, "means": rule["why"], "missing": True, "spelling_of": ""}
+             for v in rule["missing"]]
+    codes += [{"value": s["written"], "means": s["means"], "missing": False,
+               "spelling_of": s["means"]} for s in rule["spellings"]]  # fmt: skip
+    # the contract is shown the common values only: the others are still to read
+    read_levels(record, column, codes, by, sourced=False, all_read=False)
+
+
+def doubt(record: WorkspaceRecord, values: list[float], reason: str) -> list[dict[str, Any]]:
+    """Values of the outcome nobody can say are real, as findings (``context.doubt``)."""
+    work = cleaning(record)
+    if work.outcome is None:
+        raise CleaningError("no outcome is declared: declare it first (data_declare_outcome)")
+    return [dump(f) for f in doubt_core(work, values, reason, "agent:data")]
 
 
 # ---- the picture story and the gate of the outcome --------------------------------------
@@ -1656,6 +1718,12 @@ def timing_answer(record: WorkspaceRecord, column: str) -> dict[str, Any]:
 
 def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     return dump(handoff_core.purpose_view(cleaning(record), by=by, **asked))  # type: ignore[return-value]
+
+
+def doubts_by_group(record: WorkspaceRecord) -> list[str]:
+    """Which group of the question holds the rows still in doubt (``handoff.doubts_by_group``)."""
+    work = cleaning(record)
+    return handoff_core.doubts_by_group(work, work.head())
 
 
 def handoff(record: WorkspaceRecord) -> dict[str, Any]:
@@ -1912,13 +1980,6 @@ def phase_rows(
                 or work.outcome not in hidden or i.get("columns") != [work.outcome]]  # fmt: skip
 
     return data_phases.rows(found, left)
-
-
-def carry(record: WorkspaceRecord, done: Any, entered: Any) -> None:
-    """A move forward: each exit condition not met becomes a limitation of the data version
-    (``logos_dataset.phases.carry``)."""
-    if done.carried and _work_or_none(record) is not None:
-        data_phases.carry(cleaning(record), done, entered)
 
 
 # ---- features, patterns and the multiverse ------------------------------------------------------
@@ -2221,6 +2282,13 @@ def settle_metric(
 
 def keep_as_is(record: WorkspaceRecord, finding_id: str, reason: str, by: str) -> dict[str, Any]:
     return dump(cleaning(record).keep_as_is(core_id(finding_id), reason, by))  # type: ignore[return-value]
+
+
+def values_to_read(record: WorkspaceRecord) -> dict[str, dict[str, int]]:
+    """The values nobody has read yet, by column (``worklist.values_to_read``), but those of
+    columns no model is sent a value of."""
+    hidden = concealed(record)
+    return {c: v for c, v in worklist.values_to_read(cleaning(record)).items() if c not in hidden}
 
 
 def treatment_options(

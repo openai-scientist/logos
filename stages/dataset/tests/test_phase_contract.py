@@ -6,7 +6,7 @@ no finding, no step, no pattern and no outcome are results, never gaps; a lack o
 import numpy as np
 import pandas as pd
 
-from logos_data.objects import DatasetVersion, Verification
+from logos_data.objects import DatasetVersion, Look, Verification
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.context import UNDERSTANDING, settle_context
 from logos_dataset.dictionary import declare_one_row_per_case, propose_meaning
@@ -73,6 +73,14 @@ def test_too_little_evidence_is_unknown_never_a_pass(tmp_path):
     assert {p["key"]: p["decision"] for p in progress(cleaning)}["understand"] == "open"
 
 
+def test_a_study_nobody_reviewed_never_reads_as_reviewed(tmp_path):
+    cleaning = _study(tmp_path, _clean())
+    (verify,) = [p for p in progress(cleaning) if p["key"] == "verify"]
+    review = next(c for c in verify["exit"] if c["key"] == "critique")
+    assert review["met"] and "not read by an independent reviewer" in review["why"]
+    assert "none ran" in review["text"] and "is done" not in review["text"]
+
+
 def test_a_clean_table_with_no_outcome_completes_without_a_finding_a_step_or_a_pattern(tmp_path):
     cleaning = _study(tmp_path, _clean())
     cleaning.declare_no_outcome()
@@ -94,6 +102,31 @@ def test_a_clean_table_with_no_outcome_completes_without_a_finding_a_step_or_a_p
     explore = _states(cleaning, "explore")
     assert explore["outcome_looked"] == "na" and explore["patterns_checked"] == "na"
     assert explore["explored"] == "unknown"  # nothing explored yet is not a pass
+
+
+def test_what_passes_says_what_it_rests_on_and_no_more(tmp_path):
+    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
+
+    def of(phase: str, key: str) -> dict:
+        (row,) = [p for p in progress(cleaning) if p["key"] == phase]
+        return next(c for c in row["exit"] if c["key"] == key)
+
+    settle_context(
+        cleaning.record, by="agent:a", domain="bank calls", certainty="settled",
+        evidence=[{"ref": "column:age"}],
+        understanding=[
+            {"topic": t, "conclusion": "read from the columns", "evidence": [{"ref": "column:age"}],
+             "confidence": "low" if t == "provenance" else "high"}
+            for t in UNDERSTANDING
+        ],
+    )  # fmt: skip
+    context = of("understand", "context_settled")
+    assert context["state"] == "pass" and "low confidence: provenance" in context["why"]
+    cleaning.record.append(Look(check="eda_outcome", columns=["y"], seal="unsealed", rows_read=400,
+                                rows_digest="d", comparisons=1, sequence=0))  # fmt: skip
+    explored = of("explore", "explored")
+    assert explored["state"] == "pass" and "checked against chance" not in explored["text"]
+    assert "methods run 0" in explored["why"] and "looks at the outcome 1" in explored["why"]
 
 
 def handoff_reference() -> tuple[str, ...]:

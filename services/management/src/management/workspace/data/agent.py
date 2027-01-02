@@ -34,9 +34,10 @@ from logos_agent.disclosure import FURTHEST
 from logos_agent.questions import EASY, Context, Pick, Picture
 from logos_data.objects import NO_REASON, Document, PhaseSummary
 from logos_data.params import SETTABLE, Params
+from logos_data.reads import names
 from logos_data.statements import Moment
 from logos_dataset.cleaning import CleaningError
-from logos_dataset.context import OUT_OF_RANGE, UNDERSTANDING
+from logos_dataset.context import UNDERSTANDING
 from logos_dataset.coverage import CATALOGUE
 from logos_dataset.dictionary import (
     ROLES,
@@ -95,7 +96,7 @@ from management.workspace.data.reading import gathered
 from management.workspace.data.sandbox import STARTS_AGAIN
 from management.workspace.data.store import data_id
 from management.workspace.data.tables import TABLE_NAME, cached_parent
-from management.workspace.data.tools import READ_AGAIN, range_source
+from management.workspace.data.tools import READ_AGAIN
 from management.workspace.exposure import (
     OPEN,
     STRICT,
@@ -141,6 +142,8 @@ KIND = (
 DOCUMENT_SOURCE = "catalogue"
 #: The first lines of each other sheet ``data_documents`` gives: enough to tell notes from a table.
 SHEET_DOCUMENT_LINES = 60
+#: the open findings the handover card tells the groups of, those of most rows first
+TOLD = 5
 
 logger = logging.getLogger(__name__)
 
@@ -149,8 +152,16 @@ logger = logging.getLogger(__name__)
 
 
 class CodeMeaning(BaseModel):
+    """One value that is no plain answer as it is written."""
+
     value: Annotated[str, Field(description="As the table writes it, such as -1.")]
     means: str
+    missing: Annotated[
+        bool, Field(description="It stands for a value not known, not asked or not measured.")
+    ] = False
+    spelling_of: Annotated[
+        str, Field(description="The value of the column it is another spelling of.")
+    ] = ""
 
 
 class ColumnItem(BaseModel):
@@ -181,8 +192,14 @@ class ColumnItem(BaseModel):
         ),
     ] = None
     codes: Annotated[
-        list[CodeMeaning], Field(description="Special values the cited document explains.")
-    ] = []
+        list[CodeMeaning] | None,
+        Field(
+            description="Every value that is no answer of its own: a code or a word for missing, "
+            "in any language, another spelling of another value, or a code a document explains. "
+            "A rare value, or one that says none, is an answer when it answers what the column "
+            "measures. Empty: you read the values and all are answers. Left out: not read yet."
+        ),
+    ] = None
     evidence: Annotated[
         list[Evidence],
         Field(
@@ -290,26 +307,17 @@ class Number(BaseModel):
 
 
 class FindingItem(BaseModel):
-    """What your code found that no finding of the library reports. With ``low`` or ``high``: a
-    valid range of the columns, and code counts what lies outside; look at both ends. One nobody
-    settles goes to Design whole, as a doubt its plan tries: far values you cannot explain in a
-    column the answer rests on are one. Give the range their like rows sit in, and code measures
-    what they are beside those rows: the same number of times off everywhere is another unit.
-    A look that found nothing wrong is no finding."""
+    """What your code found that no finding of the library reports. A look that found nothing wrong
+    is no finding."""
 
     name: str
-    kind: Annotated[str, Field(description=KIND)] = OUT_OF_RANGE
+    kind: Annotated[str, Field(description=KIND)]
     columns: list[str]
     evidence: Annotated[
         list[str], Field(description="Ids of runs of yours, or of findings of the library.")
     ] = []
     reason: str
     numbers: Annotated[list[Number], Field(description="Those the run printed.")] = []
-    low: float | None = None
-    high: float | None = None
-    source: Annotated[
-        Evidence | None, Field(description="What says the range; none: your reason does.")
-    ] = None
     covers: Annotated[
         Literal[tuple(CATALOGUE)] | None,  # type: ignore[valid-type]
         Field(description="The unchecked kind of error this looked for, whatever it found."),
@@ -386,7 +394,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     floor = 0
 
-    async def run(work) -> Any:
+    async def run(work, *, heavy: bool = False) -> Any:
+        """``heavy``: it computes on the whole table, as the same work asked as a job does."""
+
         def scoped(record):
             nonlocal floor
             floor = record.floor
@@ -394,7 +404,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
         try:
             return await jobs_of(context.app_state).run(
-                context.app_state, context.workspace_id, scoped, actor
+                context.app_state,
+                context.workspace_id,
+                scoped,
+                actor,
+                size=None if heavy else 0,
             )
         except KNOWN as error:
             raise Refused(str(error)) from error
@@ -475,7 +489,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         """The charts of the data, already made by code (structure, columns, quality, relations,
         multivariate, time and groups): each with what it shows, the numbers it draws and the
         findings it rests on. ``layer``: only one of them."""
-        story, hidden = await run(lambda r: (service.eda(r), service.concealed(r)))
+        story, hidden = await run(lambda r: (service.eda(r), service.concealed(r)), heavy=True)
         charts = [*story["items"], *story["more"]]
         if layer:
             layers = sorted({c["layer"] for c in charts})
@@ -606,10 +620,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
         said = next((e for e in evidence if e.get("quote")), {})
         sure = item.rests_on == "researcher" and on["record"] is not None
         sure = sure or vouched(item.rests_on, evidence)
-        if item.codes and not said:
-            raise Refused(
-                "a code needs the words of a document or of the researcher that explain it"
-            )
 
         def write(r) -> tuple[dict[str, Any], list[Any]]:
             work = service.cleaning(r)
@@ -635,7 +645,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
                     made.append(confirm_role(work, column, item.role, by, item.reason))
                 now = {m.column: m for m in meanings(work)}.get(column)
                 out[column] = {"role": now.role, "sourced": now.sourced} if now else {}
-                for code in item.codes:
+                # the quote may tell what the column is and not name a value: that one is assumed
+                named = [c for c in item.codes or [] if said and names(c.value, said["quote"])]
+                if item.codes is not None:
+                    out[column] |= service.read_levels(
+                        r, column, by=by, sourced=sure and len(named) == len(item.codes),
+                        codes=[c.model_dump() for c in item.codes], quote=said.get("quote"),
+                    )  # fmt: skip
+                for code in named:
                     kept = service.extract_from_document(
                         r,
                         by,
@@ -693,12 +710,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             refs += touched
         if not columns:
             raise Refused("; ".join(f"{k}: {v}" for k, v in refused.items()) or "no column given")
-        stale = await run(lambda r: service.rerun_after_roles(r, before))
-        if stale:
-            last = await run(lambda r: meanings(service.cleaning(r))[-1].model_dump(mode="json"))
-            await service.mark_stale_after_role(
-                context.app_state, context.workspace_id, last, stale
-            )
+        await run(lambda r: service.rerun_after_roles(r, before))
         return open_result(
             context,
             {"columns": columns, **({"refused": refused} if refused else {})},
@@ -751,10 +763,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
         cited = await cites.all(evidence or [])
         assumed = not vouched(rests_on, cited)
 
-        def declare(r) -> tuple[Any, int, list[str], Any, bool]:
+        def declare(r) -> tuple[Any, int, Any, bool]:
             work = service.cleaning(r)
             if not column:
-                return work.declare_no_outcome(), 0, [], None, False
+                return work.declare_no_outcome(), 0, None, False
             before = roles_of(r, work.version.id)
             known = column in work.protected
             held = next((m for m in meanings(work) if m.column == column), None)
@@ -765,16 +777,13 @@ def agent_toolkit(context) -> list[ToolSpec]:
             event = None
             if positive and column == work.outcome:
                 event = work.declare_positive(positive, assumed)
-            stale = [] if known else service.rerun_after_roles(r, before, force=True)
-            return made, len(late), stale, event, not known
+            if not known:
+                service.rerun_after_roles(r, before, force=True, by=made or held)
+            return made, len(late), event, not known
 
-        made, late, stale, event, fresh = await run(declare)
+        made, late, event, fresh = await run(declare)
         if not column:
             return open_result(context, {"outcome": None}, refs=[ref("constraint", made.id)])
-        if made is not None:
-            await service.mark_stale_after_role(
-                context.app_state, context.workspace_id, made.model_dump(mode="json"), stale
-            )
         await told(
             "role.settled",
             f"the outcome is {column}"
@@ -950,9 +959,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
             out["size_that_matters"] = {"kept_as": made["size_that_matters"]}
         if "context" in made:
             settled = made["context"]["context"]
-            await service.mark_stale_after_context(
-                context.app_state, context.workspace_id, settled, made["context"]["replaced"]
-            )
             out |= {
                 "context": settled["id"], "certainty": settled["certainty"],
                 "topics_left": [t for t in UNDERSTANDING
@@ -984,30 +990,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     # ---- findings -------------------------------------------------------------------------------
 
-    async def add_one(item: FindingItem) -> list[dict[str, Any]]:
-        if item.low is None and item.high is None:
-            return [
-                await run(
-                    lambda r: service.add_finding(
-                        r, name=item.name, kind=item.kind, columns=item.columns,
-                        evidence_id=item.evidence, reason=item.reason, covers=item.covers,
-                        statistics={n.name: n.value for n in item.numbers},
-                    )
-                )
-            ]  # fmt: skip
-        cited = None if item.source is None else await cites.one(item.source)
-        hidden = await run(lambda r: service.cleaning(r).protected)
-        if theirs := [c for c in item.columns if c in hidden]:
-            raise Refused(f"{', '.join(theirs)} is the outcome: data_look_at_outcome, look range")
-        return [
-            await run(
-                lambda r, c=column: service.add_range(
-                    r, column=c, low=item.low, high=item.high, reason=item.reason,
-                    source=range_source(cited, item.reason), evidence=item.evidence,
-                )
+    async def add_one(item: FindingItem) -> dict[str, Any]:
+        return await run(
+            lambda r: service.add_finding(
+                r, name=item.name, kind=item.kind, columns=item.columns,
+                evidence_id=item.evidence, reason=item.reason, covers=item.covers,
+                statistics={n.name: n.value for n in item.numbers},
             )
-            for column in item.columns
-        ]  # fmt: skip
+        )  # fmt: skip
 
     @tool(
         reads_outcome=False,
@@ -1017,17 +1007,16 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_add_findings(items: list[FindingItem]) -> Result:
         """Add what your own checks found, so that it is decided, treated and handed on like what
-        the library found; all you have ready in one call. A finding cites the run that shows it. A
-        valid range (an age from 0 to 120) needs no run: give its bounds, set from what the column
-        means. What a check already reports is classified, not added again. Nothing is changed in
-        the data. An item is refused alone."""
+        the library found; all you have ready in one call. A finding cites the run that shows it.
+        What a check already reports is classified, not added again, and what must hold for a
+        column data_findings reads from the documents and their answers.
+        Nothing is changed in the data. An item is refused
+        alone."""
         added, refused = [], {}
         for item in items:
             try:
-                for made in await add_one(item):
-                    added.append({"id": made["id"], "kind": made["kind"],
-                                  "columns": made["columns"],
-                                  "counts": made["counts"]})  # fmt: skip
+                made = await add_one(item)
+                added.append({k: made[k] for k in ("id", "kind", "columns", "counts")})
             except Refused as error:
                 refused[item.name] = error.reason
         if not added:
@@ -1174,11 +1163,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         why it does not fit. What the old one made is marked stale."""
         who = f"{reviewer} (proposed by {by})"
         made = await run(lambda r: service.change_param(r, field, value, reason, who))
-        stale = await service.mark_stale_after_params(
-            context.app_state, context.workspace_id, made["change"], made["computed"]
-        )
         return open_result(
-            context, {"field": field, "value": value, "marked_stale": stale},
+            context, {"field": field, "value": value, "marked_stale": made["stale"].marked},
             refs=[ref("paramschange", made["change"]["id"])],
         )  # fmt: skip
 
@@ -1230,6 +1216,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
             agreeing = (
                 "Since the version you agreed to before, this changed: "
                 f"{'; '.join(changed[:8])}{more}. {agreeing}"
+            )
+        if held := await run(service.doubts_by_group):
+            more = f" {len(held) - TOLD} more are in the report." if held[TOLD:] else ""
+            agreeing += (
+                " What stays open, and which of your groups holds it, as counted from the table: "
+                f"{' '.join(held[:TOLD])}{more}"
             )
         # those a step made from one of them are hidden with it; untold while names are unread
         made_of = [] if now.unread else sorted(await run(service.concealed) - now.hidden)
@@ -1477,7 +1469,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         title="Review the research goal",
     )
     async def data_review_goal(reason: str, suggestion: str) -> Result:
-        """When the pinned dataset conflicts with the goal, request a goal correction or stop.
+        """When the pinned dataset lacks the columns the goal asks about, request a goal
+        correction or stop.
         Explain the mismatch and propose a short compatible goal using the recorded target.
         Do not include row values. End the turn immediately after this request."""
         if not reason.strip() or not suggestion.strip() or len(suggestion) > 2000:
@@ -1639,8 +1632,8 @@ async def phase_inputs(app_state, workspace_id: UUID) -> tuple[bool, str | None]
 def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     """How the platform's phase service reaches the data Workspace's record: through its job
     queue (one operation at a time per Workspace, what it appends written), with whether a
-    version is published and the state of the critique; a move carries each unmet condition as
-    a limitation; the checks still to answer follow the phase text."""
+    version is published and the state of the critique; the checks still to answer follow the
+    phase text."""
 
     async def run(work, *, write: bool):
         published, critique = await phase_inputs(app_state, workspace.id)
@@ -1652,7 +1645,7 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     async def note() -> str:
         return await answer_check.open_text(app_state, workspace.id)
 
-    return PhaseAccess(run, moved=service.carry, note=note)
+    return PhaseAccess(run, note=note)
 
 
 #: What the model is told when it answered in the handoff phase and nothing is

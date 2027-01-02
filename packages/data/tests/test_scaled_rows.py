@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from logos_data.numeric_anomalies import scaled_rows
+from logos_data.numeric_anomalies import scaled_rows, suspect_codes
 from logos_data.params import Params
 
 N = 4000
@@ -70,3 +70,20 @@ def test_real_values_far_apart_are_no_other_unit():
     drift = np.exp(day / 1500) * np.exp(g.normal(0, 0.05, N))
     found = _found(pd.DataFrame({"y": np.where(day > 3820, drift * 1000, drift), "day": day}), "y")
     assert all(x["side"] == "above" for x in found)
+
+
+def test_a_code_is_found_by_how_it_stands_whatever_its_digits():
+    days = pd.Series(np.random.default_rng(0).integers(150, 480, 1000)).astype(float)
+    for code in (999, 777, 650, 60):  # nines, other digits, near the top, near the bottom
+        coded = days.copy()
+        coded.iloc[:25] = code
+        (found,) = suspect_codes(pd.DataFrame({"days": coded}), ["days"], {}, 5)
+        assert (found["value"], found["n_rows"]) == (code, 25)
+    # ten steps of a tenth, which floating point makes 9.999999
+    tenths = pd.DataFrame({"days": [*(np.arange(141, 241) / 10), *[25.0] * 5]})
+    assert [f["value"] for f in suspect_codes(tenths, ["days"], {}, 5)] == [25]
+    # a limit many rows reach goes on from its neighbours; a stray far value does not repeat
+    stray = days.copy()
+    stray.iloc[0] = 650
+    for clean in (days.clip(200, 420), stray):
+        assert not suspect_codes(pd.DataFrame({"days": clean}), ["days"], {}, 5)

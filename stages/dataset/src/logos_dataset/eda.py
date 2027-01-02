@@ -44,6 +44,7 @@ from logos_data.objects import (
 )
 from logos_data.params import Params
 from logos_data.record import StudyRecord
+from logos_data.units import whole_units
 from logos_dataset import charts, explain
 from logos_dataset.explain import Explanation, count, names, p_text, share
 from logos_dataset.profile import Profile, View
@@ -1222,6 +1223,7 @@ def outcome_view(
     look = list(record.items(Look))[-1]
     target, numeric = _target(view, rows, p)
     cells = [(c, view.typed.loc[rows.index, c], c in view.numeric) for c in candidates]
+    unit = whole_units(view.raw.loc[rows.index], view.having("unit"))
     answer = leads.scan(
         view.outcome,
         target,
@@ -1233,6 +1235,7 @@ def outcome_view(
         permutations=p.permutations,
         seed=seed,
         level=p.noise_level,
+        units=None if unit is None else unit[1],
     )
     bar = answer["noise_bar"]["p_value"]
     bar_strength = None if bar is None else min(-math.log10(max(bar, 1e-300)), p.strength_cap)
@@ -1263,6 +1266,14 @@ def outcome_view(
         notes.append(f"bars longer than {p.strength_cap:g} are drawn at {p.strength_cap:g}")
     if answer["skipped"]:
         notes.append(f"{len(answer['skipped'])} columns not tested")
+    if unit is not None:
+        drawn = f"whole values of {unit[0]} are shuffled, as rows of one resemble each other"
+        notes.append("; ".join(filter(None, (drawn, unit[2]))))
+    elif not view.having("unit") and profile.units:
+        notes.append(
+            f"rows are shuffled one by one: if a value of {names(profile.units)} names one case, "
+            "its rows are not independent and the noise bar is too easy to beat"
+        )
     title = f"How each column relates to {view.outcome}"
     spec = charts.relation(
         title,

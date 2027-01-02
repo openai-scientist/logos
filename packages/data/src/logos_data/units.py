@@ -8,9 +8,26 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data.cells import ids, main_unit, unit_codes
+
 _MIN_SUPPORT = 2  # other columns that must stay constant within every unit
 _SAMPLE_UNITS = 2000  # repeated units tested for that constancy
 _NO_CODE = np.iinfo(np.int32).max  # above every code, so a missing cell is never a unit's smallest
+
+
+def whole_units(table: pd.DataFrame, declared: list[str]) -> tuple[str, np.ndarray, str] | None:
+    """The unit to keep whole when chance is drawn or folds are cut: the column that names it, a
+    code for each row, and what that leaves untold (empty when nothing). None when no column is
+    declared a unit or no unit has two rows."""
+    if not declared:
+        return None
+    codes = unit_codes(ids(table, declared), declared)
+    name = main_unit(codes)
+    if len(np.unique(codes[name])) == len(table):
+        return None
+    left = [c for c in codes if c != name]
+    untold = f"rows that share a value of {', '.join(left)} are still read as independent"
+    return name, codes[name], untold if left else ""
 
 
 def _constant_within(codes: np.ndarray, rows: np.ndarray, answers: np.ndarray) -> np.ndarray:

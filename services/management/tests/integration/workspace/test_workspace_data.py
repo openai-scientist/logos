@@ -164,6 +164,9 @@ async def test_a_dataset_version_is_checked_sealed_cleaned_and_verified_on_the_r
         assert names["y"] == {"name": "y", "outcome": True} and names["pdays"]["n"] == 400
         assert parts["survey"]["checks"] and parts["survey"]["soundness_charts"]
         assert any(f["id"] == end_code["id"] for f in parts["diagnose"]["findings"])
+        looks = {f["check"]: f["analysis"] for f in parts["diagnose"]["findings"]}
+        assert looks[end_code["check"]] == "ida"
+        assert {c["analysis"] for c in parts["survey"]["checks"]} == {"ida"}  # none opened yet
         assert [x["state"] for x in parts["treat"]["recipe"]] == ["approved"]
         assert parts["treat"]["before_after"]
         assert all(c["explanation"] and c["spec"] for c in parts["explore"]["gallery"])

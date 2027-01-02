@@ -23,6 +23,7 @@ Only names and counts are reported: never a value of a row."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,6 +34,8 @@ from pandas.api import types as ptypes
 SOURCE_COLUMN = "source_file"
 #: How a file takes part in a research line.
 ROLES = ("primary", "stack", "lookup")
+#: a whole number written as a decimal, as a column with an empty cell often is
+_WHOLE = re.compile(r"^([+-]?(?:0|[1-9]\d*))\.0+$")
 
 
 class CombineRefused(ValueError):
@@ -108,28 +111,19 @@ def _stack(table: pd.DataFrame, label: str, parts: list[Part]) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def _keys(series: pd.Series, numeric: bool) -> pd.Series:
-    """A key column as the join compares it: numbers by value (``1`` and ``1.0`` are one key),
-    anything else as trimmed text; a missing cell matches nothing."""
-    if numeric:
-        return pd.to_numeric(series, errors="coerce").astype("Float64")
-    if isinstance(series.dtype, pd.StringDtype):
-        return series.str.strip()
-    return series.map(lambda v: None if pd.isna(v) else str(v).strip()).astype("string")
-
-
-def _numeric_key(*columns: pd.Series) -> bool:
-    for column in columns:
-        present = column.dropna()
-        if present.empty:
-            continue
-        if ptypes.is_numeric_dtype(present) and not ptypes.is_bool_dtype(present):
-            continue
-        if pd.to_numeric(present.iloc[:1], errors="coerce").isna().any():
-            return False
-        if len(present) > 1 and pd.to_numeric(present, errors="coerce").isna().any():
-            return False
-    return True
+def _keys(series: pd.Series) -> pd.Series:
+    """A key column as the join compares it, as trimmed text: a whole number as its digits, exact
+    at any size, also where its file writes ``1.0``. A code is what it is written as (``007`` is
+    not ``7``); a missing cell matches nothing."""
+    if ptypes.is_integer_dtype(series):
+        return series.astype("string")
+    if ptypes.is_float_dtype(series):
+        series = series.map(
+            lambda v: None if pd.isna(v) else str(v) if v % 1 else str(int(v)), na_action="ignore"
+        )
+    elif not isinstance(series.dtype, pd.StringDtype):
+        series = series.map(lambda v: None if pd.isna(v) else str(v))
+    return series.astype("string").str.strip().str.replace(_WHOLE, r"\1", regex=True)
 
 
 def _lookup(table: pd.DataFrame, part: Part) -> pd.DataFrame:
@@ -148,8 +142,7 @@ def _lookup(table: pd.DataFrame, part: Part) -> pd.DataFrame:
             f"{part.label} brings columns the table already has: {', '.join(clash)}",
             columns=clash,
         )
-    numeric = _numeric_key(table[key], part.frame[key])
-    theirs = _keys(part.frame[key], numeric)
+    theirs = _keys(part.frame[key])
     repeated = int(theirs.dropna().duplicated().sum())
     if repeated:
         raise CombineRefused(
@@ -158,7 +151,7 @@ def _lookup(table: pd.DataFrame, part: Part) -> pd.DataFrame:
             "rows of the table",
             repeated=repeated,
         )
-    ours = _keys(table[key], numeric)
+    ours = _keys(table[key])
     right = part.frame.drop(columns=[key]).assign(_join_key=theirs.to_numpy())
     right = right[right["_join_key"].notna()]
     joined = table.assign(_join_key=ours.to_numpy()).merge(

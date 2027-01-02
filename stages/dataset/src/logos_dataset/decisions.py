@@ -30,7 +30,7 @@ from logos_data.statements import IN_WORDS
 from logos_dataset.cleaning import CLASS_METRIC, Cleaning, CleaningError
 from logos_dataset.findings import CODE_KINDS
 from logos_dataset.rebuild import recipe_sha256
-from logos_dataset.steps import flag_columns
+from logos_dataset.steps import cell_key, flag_columns
 
 DUPLICATES = "exact_duplicates"
 
@@ -83,16 +83,23 @@ def _timing(cleaning: Cleaning) -> list[dict[str, Any]]:
 RECODING = ("to_missing", "flag_value", "map_values")
 
 
-def _taken(step: Step) -> set[str]:
-    """The values a recoding step takes out of its columns: a value mapped to itself stays, and so
-    does one emptied only ``where`` another column says."""
+def _taken(step: Step, codes: set[str]) -> set[str]:
+    """Those of ``codes`` a recoding step takes out of its columns, named or beyond its bounds: a
+    value mapped to itself stays, and so does one emptied only ``where`` another column says."""
     if step.params.get("where"):
         return set()
     if step.kind == "map_values":
         pairs = (step.params.get("mapping") or {}).items()
-        return {_plain(k) for k, v in pairs if _plain(k) != _plain(v)}
+        return codes & {_written(k) for k, v in pairs if _written(k) != _written(v)}
     values = step.params.get("values") or [step.params.get("value")]
-    return {_plain(v) for v in values if v is not None}
+    named = {_written(v) for v in values if v is not None}
+    low, high = step.params.get("below"), step.params.get("above")
+    return {
+        c for c in codes
+        if c in named
+        or (low is not None and _number(c) < low)
+        or (high is not None and _number(c) > high)
+    }  # fmt: skip
 
 
 def treating(finding: Finding, ids: set[str], approved: Iterable[Step]) -> Step | None:
@@ -105,10 +112,10 @@ def treating(finding: Finding, ids: set[str], approved: Iterable[Step]) -> Step 
     if finding.kind in CODE_KINDS:
         words = finding.statistics.get("words")
         values = words if words is not None else [finding.statistics.get("value")]
-        codes = {_plain(v) for v in values if v is not None}
+        codes = {_written(v) for v in values if v is not None}  # as the cells write them
         on = [s for s in approved if s.kind in RECODING and finding.columns[0] in s.columns]
-        takes = [s for s in on if _taken(s) & codes]
-        if codes and codes <= {v for s in takes for v in _taken(s)}:
+        takes = [s for s in on if _taken(s, codes)]
+        if codes and codes <= {v for s in takes for v in _taken(s, codes)}:
             return takes[-1]
         # a recoding that names the finding and takes another value treats nothing
         return next((s for s in named if s.kind not in RECODING or not codes), None)
@@ -156,12 +163,16 @@ def _own(columns: list[str]) -> list[str]:
     return [c for c in columns if c not in flags]
 
 
-def _plain(value: Any) -> str:
-    """A value as the same text whether it was written 999, 999.0 or "999"."""
+def _written(value: Any) -> str:
+    """A value as the cells a step compares hold it: 999 for 999.0."""
+    return str(cell_key(value))
+
+
+def _number(text: str) -> float:
     try:
-        return f"{float(value):g}"
-    except (TypeError, ValueError):
-        return str(value).strip().lower()
+        return float(text)
+    except ValueError:
+        return float("nan")  # beyond no bound
 
 
 def class_profile(cleaning: Cleaning) -> Finding | None:

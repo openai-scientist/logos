@@ -56,7 +56,6 @@ from logos_dataset.coverage import (
 )
 from logos_dataset.decisions import treating
 from logos_dataset.findings import CODE_KINDS
-from logos_dataset.handoff import PHASE_EXIT, carried_conditions
 from logos_dataset.layers import environment
 from logos_dataset.rebuild import (
     RebuildError,
@@ -71,7 +70,7 @@ from logos_dataset.seal import (
     published_part,
     seal_mask,
 )
-from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
+from logos_dataset.steps import CODE, StepRefused, fresh
 from logos_dataset.steps import as_recorded as recipe_as_recorded
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,7 +83,7 @@ from management.datasets.models import SEALED_POSITIONS, Dataset, DatasetVersion
 from management.datasets.personal_columns import record_reading, shown
 from management.infra.file_store import FileStore, discard
 from management.workspace import objects, runs, settled
-from management.workspace.data.code import runner
+from management.workspace.data.code import sandboxed
 from management.workspace.data.store import KIND_PREFIX, facts_of
 from management.workspace.data.tables import (
     RECIPE,
@@ -247,10 +246,10 @@ async def commit_revision(
 
 
 async def core_items(
-    db: AsyncSession, workspace_id: UUID, kinds: Sequence[str] = ()
+    db: AsyncSession, workspace_id: UUID, kinds: Sequence[str] = (), before: int | None = None
 ) -> list[Stored]:
     """The data core's objects the Workspace holds (of ``kinds`` only, when given), in the order
-    they were written."""
+    they were written; ``before``: those it held when it wrote that record."""
     held = StudyRecord.object_kind
     rows = await db.scalars(
         select(StudyRecord)
@@ -260,13 +259,14 @@ async def core_items(
             held.in_([f"{KIND_PREFIX}{k}" for k in kinds])
             if kinds
             else held.like(f"{KIND_PREFIX}%"),
+            *([StudyRecord.seq < before] if before is not None else []),
         )
         .order_by(StudyRecord.seq.asc())
     )
     return [parse(row.payload[CORE]) for row in rows if CORE in (row.payload or {})]
 
 
-class _Held:
+class Held:
     """Objects of the core read as a record is (``items``)."""
 
     def __init__(self, items: list[Stored]) -> None:
@@ -276,7 +276,7 @@ class _Held:
         return (i for i in self._items if kind is None or type(i) is kind)
 
 
-def _read_from(items: list[Stored], opened_from: UUID | str) -> CoreVersion | None:
+def read_from(items: list[Stored], opened_from: UUID | str) -> CoreVersion | None:
     versions = [v for v in items if isinstance(v, CoreVersion)]
     mine = [v for v in versions if v.source.partition("#")[0] == f"{SOURCE_PREFIX}{opened_from}"]
     return next(reversed(mine or versions), None)
@@ -287,8 +287,8 @@ def outcomes_of(items: list[Stored], opened_from: UUID | str, outcome: str | Non
     (``cleaning.declared_outcomes``), the outcome declared at the opening first: what every build
     of a revision's table hides, and what the API names. The data version is that of the version
     the Workspace was opened from, else the latest, as ``service.cleaning`` takes it."""
-    read = _read_from(items, opened_from)
-    declared = declared_outcomes(_Held(items), read.id) if read else []  # type: ignore[arg-type]
+    read = read_from(items, opened_from)
+    declared = declared_outcomes(Held(items), read.id) if read else []  # type: ignore[arg-type]
     return [str(o) for o in dict.fromkeys([outcome, *declared]) if o]
 
 
@@ -379,10 +379,11 @@ async def revision_output(
         table = await line_table(app_state, db, parent, inputs or [])
     except ParentUnreadable:
         return None
-    child, made = await run_heavy(
-        PARQUET * len(table), build_from_table, table, recipe_of(steps), outcomes
-    )
-    cache_of(app_state).put(made["output_sha256"], table_bytes(child))
+    with sandboxed(app_state):
+        child, made = await run_heavy(
+            PARQUET * len(table), build_from_table, table, recipe_of(steps), outcomes
+        )
+    cache_of(app_state).put(made["output_sha256"], await run_in_threadpool(table_bytes, child))
     return made["output_sha256"]
 
 
@@ -420,6 +421,8 @@ class Assessment:
     outcomes: list[str] = field(default_factory=list)
     #: Its columns of personal data (``service.concealed``); None while nobody read the names.
     personal: frozenset[str] | None = None
+    #: The id of the sandbox image that rebuilt it; None with no step written as code.
+    sandbox_image: str | None = None
 
     def label(self, dataset: Dataset, number: int, parent: DatasetVersion, steps: int) -> str:
         head = (
@@ -539,16 +542,6 @@ def _limitations(
                 "columns": columns,
             }
         )
-    # an exit condition still unmet from a move forward: the version carries it on its label
-    unmet = carried_conditions(_Held(items))
-    if unmet:
-        found.append(
-            {
-                "code": PHASE_EXIT,
-                "text": f"open when the study moved on ({len(unmet)}): " + "; ".join(unmet),
-                "conditions": unmet,
-            }
-        )
     ran = suite_checks() if any(f.source == "library" for f in findings) else set()
     card = coverage(
         findings, target=str(parent.id), suite_version=SUITE_VERSION, ran=ran, outcome=outcome
@@ -624,27 +617,23 @@ def _limitations(
     return found
 
 
-def _rebuild_in_sandbox(run_code: CodeRunner | None, table: bytes, recipe, hidden) -> dict:
+def _rebuild_in_sandbox(table: bytes, recipe, hidden) -> dict:
     """The table built again with every step written as code run anew in the sandbox."""
-    if run_code is None:
-        raise RebuildError("no sandbox to run the steps written as code again")
-    with code_runner(run_code), fresh():
+    with fresh():
         try:
             return build_from_table(table, recipe, hidden)[1]
         except Exception as error:  # noqa: BLE001 - a sandbox that fails is a rebuild that fails
             raise RebuildError(f"{type(error).__name__}: {error}") from error
 
 
-async def _rebuilt(run_code, table: bytes, recipe, hidden) -> tuple[dict | None, str]:
+async def _rebuilt(table: bytes, recipe, hidden) -> tuple[dict | None, str]:
     """The table built again, or None with why when the rebuild itself failed twice: a sandbox
     or a process that did not start says nothing of the table."""
     failed = ""
     for _ in range(2):
         try:
             if any(s.get("kind") == CODE for s in recipe):
-                again = await asyncio.to_thread(
-                    _rebuild_in_sandbox, run_code, table, recipe, hidden
-                )
+                again = await asyncio.to_thread(_rebuild_in_sandbox, table, recipe, hidden)
             else:
                 again = await run_heavy(
                     PARQUET * len(table), rebuild_table_elsewhere, table, recipe, hidden
@@ -683,23 +672,41 @@ async def as_recorded(
         )
     first = await db.get(DatasetVersion, made[0].parent_version_id)
     table = await line_table(app_state, db, first, made[0].source_details.get("inputs") or [])
-    run_code = runner(app_state, asyncio.get_running_loop())
 
     def make() -> pd.DataFrame | None:
-        with code_runner(run_code):
-            return recipe_as_recorded(
-                table_from_bytes(table),
-                recipe_of(line_recipe(made)),
-                version.source_details["outcomes"],
-                column,
-            )
+        return recipe_as_recorded(
+            table_from_bytes(table),
+            recipe_of(line_recipe(made)),
+            version.source_details["outcomes"],
+            column,
+        )
 
-    raw = await run_in_threadpool(make)
+    with sandboxed(app_state):
+        raw = await run_in_threadpool(make)
     if raw is None or len(raw) != version.row_count:
         raise ParentUnreadable(
             "converted_since", f"a later step of the cleaning rests on the converted {column}"
         )
     return raw.reset_index(drop=True)
+
+
+async def _kept_apart(
+    db: AsyncSession, workspace: Workspace, revision: Revision
+) -> tuple[list[Stored], list[str], Sealing]:
+    """The core's objects the Workspace holds now, the outcomes they name and its seal."""
+    items = await core_items(db, workspace.id)
+    hidden = outcomes_of(items, revision.opened_from_version_id, revision.outcome)
+    return items, hidden, sealing(items, read_from(items, revision.opened_from_version_id))
+
+
+async def ensure_current(
+    db: AsyncSession, workspace: Workspace, revision: Revision, assessment: Assessment
+) -> None:
+    """``runs.Outdated`` when another seal or outcome was made since ``assessment``: neither makes
+    a new revision, and a version may not state one seal and hold the rows of another."""
+    _, hidden, seal = await _kept_apart(db, workspace, revision)
+    if (hidden, seal.seal) != (assessment.outcomes, assessment.seal.seal):
+        raise runs.Outdated
 
 
 async def assess(
@@ -709,24 +716,22 @@ async def assess(
     revision: Revision,
     *,
     rebuild: bool,
-    run_code: CodeRunner | None = None,
 ) -> Assessment:
     """The integrity errors and the quality limitations of publishing ``revision``. The parent is
     read again (no cache) and the revision's table computed; with ``rebuild``, also built again
     in a new process and compared with ``output_sha256`` (a recipe with a step written as code is
-    built again with that step run in a new sandbox, ``run_code``, never from the cache: a plain
-    process has no sandbox). Every outcome declared in the
-    Workspace is hidden from the steps (``outcomes_of``)."""
+    built again with that step run in a new sandbox, never from the cache: a plain process has no
+    sandbox). Every outcome declared in the Workspace is hidden from the steps
+    (``outcomes_of``)."""
     outcome = revision.outcome
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
-    items = await core_items(db, workspace.id)
-    hidden = outcomes_of(items, revision.opened_from_version_id, outcome)
-    seal = sealing(items, _read_from(items, revision.opened_from_version_id))
+    items, hidden, seal = await _kept_apart(db, workspace, revision)
     steps = list(revision.steps)
     errors = _integrity_of_steps(steps, seal)
     output: str | None = revision.output_sha256
     table: bytes | None = None
     child: pd.DataFrame | None = None
+    image: str | None = None
     try:
         table = await line_table(app_state, db, parent, revision.inputs, fresh=True)
     except ParentUnreadable as error:
@@ -734,9 +739,10 @@ async def assess(
     if table is not None:
         recipe = recipe_of(steps)
         try:
-            child, made = await run_heavy(
-                PARQUET * len(table), build_from_table, table, recipe, hidden
-            )
+            with sandboxed(app_state):
+                child, made = await run_heavy(
+                    PARQUET * len(table), build_from_table, table, recipe, hidden
+                )
         except StepRefused as error:
             errors.append({"code": "recipe_fails", "message": str(error)})
         else:
@@ -745,7 +751,9 @@ async def assess(
                 revision.output_sha256 = made["output_sha256"]
             output = revision.output_sha256
             if rebuild:
-                again, failed = await _rebuilt(run_code, table, recipe, hidden)
+                with sandboxed(app_state) as run:
+                    again, failed = await _rebuilt(table, recipe, hidden)
+                image = getattr(run, "image", None)
                 if again is None:
                     errors.append(
                         {
@@ -769,14 +777,18 @@ async def assess(
                         }
                     )
     limitations = _limitations(items, steps, seal, parent, outcome)
-    return Assessment(errors, limitations, seal.claim_level, seal, output, table, child, hidden)
+    return Assessment(
+        errors, limitations, seal.claim_level, seal, output, table, child, hidden,
+        sandbox_image=image,
+    )  # fmt: skip
 
 
 # ---- publishing, withdrawing, telling the Workspaces -----------------------------------------
 
 
-async def pinned_workspaces(db: AsyncSession, version: DatasetVersion) -> list[UUID]:
-    """The Workspaces whose recipe was opened from ``version``, in the order they were opened."""
+async def opened_from(db: AsyncSession, version: DatasetVersion) -> dict[UUID, str]:
+    """The Workspaces whose recipe was opened from ``version``, in the order they were opened,
+    with that recipe: the last one where several Runs of a Workspace opened the version."""
     dataset = await db.get(Dataset, version.dataset_id)
     rows = await db.scalars(
         select(StudyRecord)
@@ -789,9 +801,11 @@ async def pinned_workspaces(db: AsyncSession, version: DatasetVersion) -> list[U
         .order_by(StudyRecord.created_at, StudyRecord.seq)
     )
     wanted = str(version.id)
-    return [
-        row.workspace_id for row in rows if row.payload["data"]["opened_from_version_id"] == wanted
-    ]
+    return {
+        row.workspace_id: str(row.object_id)
+        for row in rows
+        if row.payload["data"]["opened_from_version_id"] == wanted
+    }
 
 
 async def tell(
@@ -802,7 +816,7 @@ async def tell(
     user_id: UUID,
     **more: Any,
 ) -> None:
-    for workspace_id in await pinned_workspaces(db, version):
+    for workspace_id in await opened_from(db, version):
         await append_record(
             db,
             workspace_id,
@@ -860,8 +874,8 @@ async def _sealed_part(
     seal = assessment.seal.seal
     if seal is None or assessment.table is None or assessment.child is None:
         return None
-    # a step written as code keeps the row key, so its rows are followed too: its result is the one
-    # the assessment just had from the sandbox (``steps.run_code`` keeps it)
+    # a step written as code keeps the row key, so its rows are followed too: it runs as in the
+    # assessment, in the sandbox or from the result kept of it (``steps.run_code``)
     parent = await run_in_threadpool(table_from_bytes, assessment.table)
     try:
         found = await run_in_threadpool(
@@ -941,6 +955,8 @@ async def publish(
         if sealed is None and assessment.seal.held_out:
             assessment.limitations.append(SEAL_NOT_FOLLOWED)
         env = environment()
+        if assessment.sandbox_image:  # what computed the steps written as code
+            env["sandbox_image"] = assessment.sandbox_image
         version = DatasetVersion(
             id=version_id,
             dataset_id=dataset.id,

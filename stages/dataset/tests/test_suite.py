@@ -2,12 +2,17 @@
 counts, the seal recommendation follows the table's structure and can be made, an outcome is read
 without its declared missing codes, and the same file gives the same findings."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from logos_data.params import Params
 from logos_data.record import MemoryRecord
 from logos_dataset import suite
+from logos_dataset.explain import finding as explain
+from logos_dataset.recheck import recheck
 from logos_dataset.seal import SealError
 from logos_dataset.study import check
 
@@ -48,6 +53,63 @@ def _run(tmp_path, frame, name="table.csv", **kw):
 
 def _of(checked, kind):
     return [f for f in checked.findings if f.kind == kind]
+
+
+def test_a_word_among_numbers_is_named_in_any_language_and_a_rare_one_only_counted(tmp_path):
+    ages = [*["ko rõ"] * 6, "Nguyễn Văn A", *map(str, range(20, 80))]
+    checked = _run(tmp_path, pd.DataFrame({"tuoi": ages}))
+    (mixed,) = _of(checked, "mixed_types")
+    assert mixed.counts == {"n_rows": 67, "n_minority": 7, "levels": {"ko rõ": 6}}
+    told = explain(mixed).see
+    assert "“ko rõ” on 6 rows, and a few in rarer texts" in told and "Nguyễn" not in told
+
+
+@pytest.mark.parametrize(
+    ("wrong", "form"),
+    [("2119-01-05", "%Y-%m-%d"), ("1900-01-01", "%Y-%m-%d"), ("2999-12-31", "%Y-%m-%d"),
+     ("05/01/2029", "%d/%m/%Y")],
+)  # fmt: skip
+def test_a_date_far_from_all_the_others_is_told_and_checked_again(tmp_path, wrong, form):
+    days = pd.Series(pd.date_range("2019-01-01", periods=400).strftime(form))
+    days[[7, 90, 210]] = wrong
+    frame = pd.DataFrame({"seen": days, "score": np.arange(400) % 37})
+    (far,) = _of(_run(tmp_path, frame), "out_of_range")
+    assert far.columns == ["seen"] and far.counts == {"n_rows": 400, "n_out_of_range": 3}
+    assert (far.statistics["first"][:10], far.statistics["last"][:10]) == (
+        "2019-01-01", "2020-02-04")  # fmt: skip
+    told = explain(far).see
+    assert "seen" in told and "2019-01-01" in told and wrong not in told
+    assert recheck(frame, far) == 3
+    assert recheck(frame.assign(seen=days.mask(days == wrong)), far) == 0
+
+
+def test_far_dates_are_counted_again_as_they_were_read(tmp_path):
+    """Day first where the column says so, and with the days alone once a step dropped the hours."""
+    days = [f"{d:02}/{m:02}/2019" for m in (11, 12) for d in range(1, 13)] * 5
+    checked = _run(tmp_path, pd.DataFrame({"seen": [*days, "03/04/2119"], "n": range(121)}))
+    day_first = replace(checked.profile.view, day_first={"seen": True})
+    (far,) = suite._far_dates(day_first, Params(), ["v"])
+    assert recheck(pd.DataFrame({"seen": days}), far) == 0
+    hours = pd.Series(pd.date_range("2019-01-01 08:00", periods=200, freq="D").astype(str))
+    hours[5] = "2119-01-01 08:00:00"
+    (far,) = _of(_run(tmp_path, pd.DataFrame({"at": hours, "n": range(200)})), "out_of_range")
+    fixed = pd.DataFrame({"at": hours.str[:10].mask(hours.index == 5)})
+    assert recheck(fixed, far) == 0
+
+
+def test_dates_that_only_spread_or_thin_out_raise_no_doubt(tmp_path):
+    rng = np.random.default_rng(5)
+    start = pd.Timestamp("2010-01-01")
+    frame = pd.DataFrame({
+        "even": start + pd.to_timedelta(rng.integers(0, 900, 500), "D"),
+        "thinning": start + pd.to_timedelta(rng.exponential(200, 500).round(), "D"),
+        "one_day": pd.Timestamp("2015-05-05"),
+        # one early date, and a tail longer than its gap: the others span more than the gap
+        "tail": [pd.Timestamp("2017-06-01"), *pd.date_range("2019-01-01", "2019-12-30", 474),
+                 *pd.date_range("2020-02-01", "2024-12-31", 25)],
+        "two_visits": np.where(np.arange(500) % 2, start, pd.Timestamp("2020-01-01")),
+    })  # fmt: skip
+    assert not _of(_run(tmp_path, frame), "out_of_range")
 
 
 def test_each_planted_problem_gives_its_finding(tmp_path):
@@ -217,3 +279,24 @@ def test_a_text_of_its_own_in_each_row_has_no_effect_to_measure():
     rows = pd.Series([1.0, 2.0, 5.0, 9.0])
     assert suite._epsilon_squared(rows, pd.Series(list("abcd"))) is None
     assert suite._epsilon_squared(rows, pd.Series(list("aabb")))["value"] > 0
+
+
+@pytest.mark.parametrize("told_apart", [True, False])
+def test_copies_under_a_new_id_are_counted_apart_and_found_by_a_value_of_their_own(
+    tmp_path, told_apart
+):
+    """Forty rows entered again with the next record number passed as no duplicate."""
+    rng, n = np.random.default_rng(0), 200
+    frame = pd.DataFrame({"sex": rng.choice(["f", "m"], n), "group": rng.integers(1, 4, n)})
+    if told_apart:
+        frame["weight"] = rng.normal(60, 9, n).round(4)
+        frame = pd.concat([frame, frame[:40]])
+    frame.insert(0, "record_id", range(1, len(frame) + 1))
+    (told,) = [f for f in _run(tmp_path, frame).findings if f.check == "exact_duplicates"]
+    if told_apart:
+        assert told.kind == "exact_duplicates" and "record_id" not in told.columns
+        assert told.counts["n_duplicates"] == told.counts["n_only_in_copies"] == 40
+    else:  # people of one sex and one group are no copies: counted, and no finding
+        assert (told.kind, told.counts["n_duplicates"]) == ("clear", 0)
+        assert told.counts["n_but_for_key"] == 194
+    assert "record_id" in explain(told).see

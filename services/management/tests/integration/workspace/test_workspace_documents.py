@@ -72,6 +72,7 @@ async def upload(client, w, name: str, data: bytes):
 async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harness: Harness):
     async with harness.client() as client:
         frame = bank()
+        longest = str(frame.duration.max())
         w = await checked(harness, client, frame)
         made = await upload(client, w, "bank-additional-names.txt", NAMES.read_bytes())
         sha = made.json()["data"]["sha256"]
@@ -112,10 +113,35 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
                     {"columns": ["no_such_column"], "meaning": "Nothing", "role": "measure"},
                     {"columns": ["job"], "meaning": "Job", "rests_on": "source",
                      "evidence": [{"ref": "f" * 64, "quote": "job"}]},
+                    # what nobody says is written down as the agent's own reading; the outcome's
+                    # values are read through the gate only
+                    {"columns": ["job"], "meaning": "Kind of work", "role": "measure",
+                     "codes": [{"value": "services", "means": "nobody asked", "missing": True}]},
+                    {"columns": ["y"], "meaning": "Subscribed", "codes": [
+                        {"value": "no", "means": "not known", "missing": True}]},
                     {"columns": ["duration"], "meaning": "Length of the call",
                      "measured": "after_outcome", "reason": "known only after the call",
+                     # the words tell of the column, and not that this value is unknown
+                     "codes": [{"value": longest, "means": "never hung up", "missing": True}],
                      **says(DURATION)},
                 ]}, call_id="describe")],
+                # a passage that lists the values and not every one the column holds
+                [function_call("data_describe_columns", {"items": [
+                    {"columns": ["job"], "codes": [], **says('"services","student","technician"')},
+                    {"columns": ["age"], "meaning": "Age in years"},
+                ]}, call_id="listed")],
+                # the contract is written by a call of its own when the findings are read, and
+                # only once while nobody says more
+                [function_call("data_findings", {}, call_id="first")],
+                [function_call("write_contract", {"columns": [
+                    {"column": "age", "low": 0, "high": 30, "why": "nobody is older"},
+                    {"column": "pdays", "low": 0, "why": "a count of days",
+                     "said_wrong": "nobody said this of it"},
+                    {"column": "no_such_column", "low": 0, "why": "nothing"},
+                    {"column": "y", "why": "yes or no", "written": "yes|no"},
+                ]}, call_id="contract")],
+                [assistant_message("written")],
+                [function_call("data_findings", {}, call_id="second")],
                 [assistant_message("done")],
             ],
         )  # fmt: skip
@@ -135,14 +161,35 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
         assert "not in the document" in said["refused"]["age"]
         assert said["columns"]["pdays"]["sourced"] and said["columns"]["pdays"]["explains"]
         assert said["columns"]["duration"]["kept_as"] == "sourced"
+        (word,) = said["columns"]["job"]["to_treat"]
+        assert word["kind"] == "missing_word" and word["rows"]["services"] > 0
+        listed = json.loads(sent(model, "listed"))["columns"]
+        # what must hold is counted by code; what breaks it is a finding the assistant reads
+        written = json.loads(sent(model, "contract"))
+        assert written["written"] == 3 and set(written["refused"]) == {"no_such_column", "pdays"}
+        assert "copy their words" in written["refused"]["pdays"]
+        for call in ("first", "second"):
+            shown = json.loads(sent(model, call))
+            (old,) = [f for f in shown["findings"] if f["kind"] == "out_of_range"]
+            assert old["columns"] == ["age"] and old["rows"] > 0
+            assert "contract_not_written" not in shown
+        listed = listed["job"]
+        assert not listed["levels_read"]
+        assert list(listed["not_in_the_quote"]["values"]) == ["admin."]
+        assert "data_look_at_outcome" in said["columns"]["y"]["outcome"]
+        assert said["columns"]["duration"]["sourced"]
 
         book = (await client.get(f"{w.base}/dictionary")).json()["data"]
         labels = {c["column"]: c["label"] for c in book["columns"]}
-        assert labels == {"pdays": "sourced", "duration": "sourced"}
+        assert labels == {"pdays": "sourced", "duration": "sourced", "age": "no source",
+                          "job": "no source", "y": "no source"}  # fmt: skip
         (code,) = [e for e in book["extracts"] if e["kind"] == "code"]
         assert code["code"] == "999" and code["quote"] == PDAYS
 
         found = (await client.get(f"{w.base}/findings")).json()["data"]
+        read = [f for f in found if f["kind"] == "missing_word"]
+        (guess,) = [f for f in read if f["columns"] == ["duration"]]
+        assert "assumed: " in guess["reason"] and not guess.get("documented")
         explained = [f for f in found if f.get("documented")]
         assert explained and all(f["columns"] == ["pdays"] for f in explained)
 

@@ -7,8 +7,10 @@ only."""
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Any
 
 from logos_data.objects import (
@@ -104,6 +106,77 @@ def quoted(quote: str | None, document: str) -> bool:
     document's text, word for word. Nothing looser: a paraphrase is no quote."""
     found = normal(quote or "")
     return bool(found) and found in normal(document)
+
+
+def names(value: str, text: str | None) -> bool:
+    """Whether a text names a value of a column, as a word of its own: "dry months" names no "y".
+    A number is named whole: neither "-1" nor "1.5" names 1."""
+    found = normal(value)
+    before, after = r"(?<!\w)", r"(?!\w)"
+    if re.fullmatch(r"[-+]?\d+(\.\d+)?", found):
+        before, after = r"(?<![\w.,+-])", r"(?!\w|[.,]\d)"
+    return bool(found) and bool(re.search(before + re.escape(found) + after, normal(text or "")))
+
+
+#: a word, or a number with the minus before it: "-5" is not "5", while the 5 of "3-5" is
+_WORD = re.compile(r"(?:(?<![\w)\].])-(?=\d))?\w+(?:[.,]\w+)*")
+#: how much of a passage's words, in their order, the source must hold for it to be that passage
+_ALIKE = 0.85
+#: words that turn a sentence round: a passage that holds one its copy lacks says something else
+_TURNS = frozenset((
+    "no", "not", "never", "none", "nor", "neither", "without", "cannot", "hardly", "barely",
+    "scarcely", "unless", "except", "fail", "fails", "failed", "lack", "lacks", "lacked",
+    "không", "chưa", "chẳng", "chả",
+))  # fmt: skip
+
+
+def _means_the_same(source: list[str], copied: list[str]) -> bool:
+    """Whether a copy only lost or split words: it puts in none of its own, and leaves out none
+    that turns the sentence round."""
+    for tag, a, b, c, d in SequenceMatcher(None, source, copied, autojunk=False).get_opcodes():
+        there, here = source[a:b], copied[c:d]
+        if tag == "equal" or "".join(there) == "".join(here):
+            continue
+        if here or any(w in _TURNS or w.endswith("n't") for w in there):
+            return False
+    return True
+
+
+def as_written(quote: str | None, document: str) -> str | None:
+    """The passage of ``document`` a quote copies, in the document's own words; None when it holds
+    none. A copy that lost a hyphen, a footnote mark or a word is put right here, so what is kept
+    is always what the source says; one with other numbers or another meaning is no copy."""
+    text = unicodedata.normalize("NFC", document)
+    if quoted(quote, text):
+        return (quote or "").strip()
+    held = [(m[0].casefold(), m.start(), m.end()) for m in _WORD.finditer(text.translate(_TYPED))]
+    words = [w for w, _, _ in held]
+    where: dict[str, list[int]] = {}
+    for i, w in enumerate(words):
+        where.setdefault(w, []).append(i)
+    # a quote with a gap in it is as good as its longest part
+    parts = re.split(r"\s*(?:\[\s*)?(?:\.{3}|\u2026)(?:\s*\])?\s*", quote or "")
+    for part in sorted(parts, key=len, reverse=True):
+        copied = [w.casefold() for w in _WORD.findall(normal(part))]
+        if len(copied) < 5:
+            break
+        known = sorted((w for w in set(copied) if w in where), key=lambda w: len(where[w]))
+        numbers = {w for w in copied if any(c.isdigit() for c in w)}
+        best: tuple[float, int, int] | None = None
+        for start in {max(0, i - copied.index(w)) for w in known[:3] for i in where[w][:40]}:
+            begin = max(0, start - 5)
+            window = words[begin : start + len(copied) + len(copied) // 4 + 5]
+            blocks = [b for b in SequenceMatcher(None, window, copied, autojunk=False)
+                      .get_matching_blocks() if b.size]  # fmt: skip
+            alike = sum(b.size for b in blocks) / len(copied)
+            if blocks and (best is None or alike > best[0]):
+                best = (alike, begin + blocks[0].a, begin + blocks[-1].a + blocks[-1].size)
+        if best is None or best[0] < _ALIKE or best[2] - best[1] > 1.3 * len(copied) + 3:
+            continue
+        passage = words[best[1] : best[2]]
+        if numbers <= set(passage) and _means_the_same(passage, copied):
+            return " ".join(text[held[best[1]][1] : held[best[2] - 1][2]].split())
+    return None
 
 
 def current(items: list[Any]) -> list[Any]:

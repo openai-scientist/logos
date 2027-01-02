@@ -124,3 +124,28 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness, 
         handoff = (await client.get(f"{w.base}/handoff")).json()["data"]
         (question,) = handoff["candidate_questions"]
         assert question["text"] == "Do the three groups differ in what they buy?"
+
+
+async def test_a_value_nobody_can_say_is_real_is_recorded_through_the_look(harness: Harness):
+    table = planted(300).assign(y=np.random.default_rng(1).normal(40, 4, 300).round(2))
+    table.loc[:20, "y"] = 41.25
+    async with harness.client() as client:
+        w = await checked(harness, client, table)
+        await at_phase(harness, w.ws["id"], "explore")
+        script(harness, w, [
+            [function_call("data_look_at_outcome", {"look": {
+                "look": "range", "low": 0, "high": 99, "reason": "nobody knows",
+                "doubted": [41.25]}}, call_id="doubt")],
+            [assistant_message("kept")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await jobs_of(harness.app.state).settle()
+        (doubted,) = [r.payload["data"] for r in await records(harness, w.ws["id"])
+                      if r.object_kind == "data.finding"
+                      and r.payload["data"].get("check") == "agent:doubted_value"]  # fmt: skip
+        assert (doubted["status"], doubted["statistics"]["value"]) == ("unknown", 41.25)
+        # what they answered is recorded as theirs, so the question of the unit is not put again
+        assert "reasoning" in [
+            r.payload["data"]["statistics"]["range_source"]["kind"]
+            for r in await records(harness, w.ws["id"]) if r.object_kind == "data.finding"
+            and r.payload["data"].get("check") == "agent:valid_range"]  # fmt: skip

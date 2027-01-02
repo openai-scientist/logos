@@ -9,7 +9,7 @@ from itertools import combinations
 import pandas as pd
 from pandas.api import types as ptypes
 
-from logos_dataset.combine import SOURCE_COLUMN, _family, _keys, _numeric_key
+from logos_dataset.combine import SOURCE_COLUMN, _family, _keys
 
 
 @dataclass(frozen=True)
@@ -77,12 +77,11 @@ def _edges(tables: dict[str, pd.DataFrame], heads: list[str], key_stats=None) ->
         for key in a.columns.intersection(b.columns):
             if not is_key_col(left, key) or not is_key_col(right, key):
                 continue
-            numeric = _numeric_key(a[key], b[key])
-            av, bv = _keys(a[key], numeric).dropna(), _keys(b[key], numeric).dropna()
+            av, bv = _keys(a[key]).dropna(), _keys(b[key]).dropna()
             au, bu = not av.duplicated().any(), not bv.duplicated().any()
             if key_stats:
-                au, bv_in_a = key_stats(left, key, numeric, bv)
-                bu, av_in_b = key_stats(right, key, numeric, av)
+                au, bv_in_a = key_stats(left, key, bv)
+                bu, av_in_b = key_stats(right, key, av)
             else:
                 av_in_b = bv_in_a = None
             for source, target, values, target_values, su, tu, forward, reverse in (

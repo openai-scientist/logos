@@ -186,7 +186,7 @@ async def parent_table(db: AsyncSession, store: FileStore, version: DatasetVersi
                 return kept
             raise ParentUnreadable("parent_unreadable", "the raw file of the Intake cannot be read")
         try:
-            return (await load_intake(store, raw, version)).table_bytes()
+            return await run_in_threadpool((await load_intake(store, raw, version)).table_bytes)
         except IntakeBroken as error:
             if (kept := await _published_copy(db, store, version)) is not None:
                 return kept

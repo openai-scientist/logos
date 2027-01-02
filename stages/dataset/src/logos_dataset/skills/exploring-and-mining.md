@@ -68,8 +68,9 @@ The null must remove exactly what the claim says is there:
 
 - A relation between columns (correlation, rule, co-occurrence): `shuffle_columns`, which keeps
   each column and breaks every relation.
-- Groups of rows: `gaussian`, one cloud with the same covariance. Shuffled columns keep each
-  column's own modes, so they still look grouped and hide real groups.
+- Groups of rows, in numbers that each look like a bell: `gaussian`, one cloud with the same
+  covariance. A skewed, bounded or two-level column beats that cloud with no group behind it: use
+  `shuffle_columns` there, or the menu's `clusters`, whose cloud holds the table's own columns.
 - A difference in the outcome: the subgroups are corrected for the groups tried; what
   `data_mine` runs never sees the outcome. Your own code does, once
   `data_load_outcome` has put the exploration rows with their outcome in the sandbox.

@@ -9,7 +9,6 @@ outside the project gets the same refusal as on the other routes of the project.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -557,7 +556,8 @@ def _held_back(readiness: dict[str, Any] | None) -> list[dict[str, Any]]:
     short = next((x for x in levels if not x["reached"]), None)
     if short is None:
         return []
-    failing = [c for c in short["conditions"] if not c["holds"]]
+    # the phases' own conditions lower no level, and stand on the label one by one
+    failing = [c for c in short["conditions"] if not c["holds"] and c["name"] != "phase_exits_met"]
     return [
         {
             "code": "level_held_back",
@@ -582,7 +582,7 @@ async def _verified(
     verification older than a decision is made again first."""
     if publishing:
         await jobs_of(app_state).run(
-            app_state, workspace.id, service.verify_newer_decisions, _user(principal)
+            app_state, workspace.id, service.verify_newer_decisions, _user(principal), size=None
         )
     read = await phase_service.progress(app_state, workspace, Actor("user", principal.user.id))
     # the claim the label states is the level the handoff reaches, which the next stages read
@@ -636,14 +636,7 @@ async def _assessed(
 ) -> tuple[Workspace, lifecycle.Revision, lifecycle.Assessment, str]:
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=rebuild)
     revision = await _revision(db, workspace, number)
-    assessment = await lifecycle.assess(
-        db,
-        app_state,
-        workspace,
-        revision,
-        rebuild=rebuild,
-        run_code=code.runner(app_state, asyncio.get_running_loop()),
-    )
+    assessment = await lifecycle.assess(db, app_state, workspace, revision, rebuild=rebuild)
     await _verified(app_state, workspace, principal, assessment, publishing=rebuild)
     if unread := (await exposure.personal_now(db, workspace)).unread:
         assessment.limitations.append({
@@ -761,14 +754,23 @@ class PublishBlocked(APIError):
         )
 
 
+async def _of_revision(
+    app_state, db, held: Workspace, latest: lifecycle.Revision, work: Callable[[Any], Any]
+) -> Any:
+    """``work`` on the record of ``held`` at its revision ``latest``, in a thread: it may build the
+    clean table, with the steps written as code run in the sandbox."""
+    record = await store.load(db, app_state, held)
+    await at_revision(app_state, db, record, latest)
+    with code.sandboxed(app_state):
+        return await run_in_threadpool(work, record)
+
+
 async def contract_now(
     app_state, db, held: Workspace, latest: lifecycle.Revision, restatement: str | None
 ) -> dict[str, Any]:
     """What publishing revision ``latest`` would hand on now, by the one rule of its review."""
-    record = await store.load(db, app_state, held)
-    await at_revision(app_state, db, record, latest)
     reviewed = await reviewed_terms(db, held, restatement)
-    contract = service.research_contract(record)
+    contract = await _of_revision(app_state, db, held, latest, service.research_contract)
     if contract:
         reviewed(contract)
     return contract
@@ -827,18 +829,21 @@ async def _hand_on(
     assistant's approved request, or the end of a Run. A revision published before is published
     again when what the next stage reads of it changed since, or on ``republish``; else the
     version it has is given back, with False. ``first`` runs before anything is published."""
-    # checked again under the lock: the contract frozen is the one of the revision verified
+    # checked again under the lock: the contract frozen is the one of the revision verified, and
+    # the seal and the outcomes are those it was assessed with (``runs.until_current``)
     latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), revision.number)
     again = await lifecycle.published_of_revision(writes, held, revision.number)
     contract = await contract_now(app_state, writes, held, latest, restatement)
     if again and not republish and await same_contract(writes, held, again, contract):
         return again, False
+    await lifecycle.ensure_current(writes, held, revision, assessment)
     if first is not None:
         await first()
-    version = await lifecycle.publish(
-        writes, app_state.file_store, held, revision, assessment, principal.user.id, request_id,
-        contract=contract, again=again,
-    )  # fmt: skip
+    with code.sandboxed(app_state):  # the sealed rows are followed through the steps again
+        version = await lifecycle.publish(
+            writes, app_state.file_store, held, revision, assessment, principal.user.id,
+            request_id, contract=contract, again=again,
+        )  # fmt: skip
     cleanup.push_async_callback(discard, app_state.file_store, version.storage_key)
     if part := version.source_details.get("seal_part"):
         cleanup.push_async_callback(discard, app_state.file_store, part["storage_key"])
@@ -882,6 +887,7 @@ async def prepare_completion(
     return runs.PreparedCompletion(publish, dataset_id)
 
 
+@runs.until_current
 async def publish_revision_as(
     app_state,
     db: AsyncSession,
@@ -923,7 +929,7 @@ async def refused_now(app_state, db, principal, project_id, workspace_id, number
     try:
         # publishing verifies a version older than a decision again: what that finds is read now
         await jobs_of(app_state).run(
-            app_state, workspace_id, service.verify_newer_decisions, _user(principal)
+            app_state, workspace_id, service.verify_newer_decisions, _user(principal), size=None
         )
         workspace, revision, assessment, _ = await _assessed(
             app_state, db, principal, project_id, workspace_id, number, rebuild=False
@@ -949,9 +955,8 @@ async def changed_since_agreed(
         return None
     changed = [] if published or steps_approved else ["the table itself"]
     latest = await lifecycle.latest_revision(db, workspace)
-    record = await store.load(db, app_state, workspace)
-    await at_revision(app_state, db, record, latest)
-    if service.decided_since_verified(record):  # publishing verifies it again first
+    if await _of_revision(app_state, db, workspace, latest, service.decided_since_verified):
+        # publishing verifies it again first
         return [*changed, "a decision made after the last check"]
     try:
         contract = await contract_now(app_state, db, workspace, latest, None)
@@ -1148,13 +1153,11 @@ async def read_lineage(
         .order_by(DatasetVersion.created_at)
     )
     uses = []
-    for workspace_id in await lifecycle.pinned_workspaces(db, version):
+    for workspace_id, recipe in (await lifecycle.opened_from(db, version)).items():
         workspace = await db.get(Workspace, workspace_id)
-        latest = await lifecycle.latest_revision(db, workspace)
+        latest = await objects.latest_version(db, project_id, recipe)
         uses.append(
-            WorkspaceUse(
-                workspace_id=str(workspace.id), name=workspace.name, revision=latest.number
-            )
+            WorkspaceUse(workspace_id=str(workspace.id), name=workspace.name, revision=int(latest))
         )
     return ok(
         Lineage(
@@ -1248,14 +1251,12 @@ async def compare_revisions(
     # the table of a revision is its parent plus its approved steps
     steps_a = [s for s in await dossier.revision_steps(db, workspace, first) if _applied(s)]
     steps_b = [s for s in await dossier.revision_steps(db, workspace, second) if _applied(s)]
-    made = await run_in_threadpool(
-        compare_core.compare,
-        frame,
-        await _outcomes(db, second),
-        steps_a,
-        steps_b,
-        min_cell=await min_cell_of(request.app.state, db, workspace.id),
-    )
+    outcomes = await _outcomes(db, second)
+    min_cell = await min_cell_of(request.app.state, db, workspace.id)
+    with code.sandboxed(request.app.state):
+        made = await run_in_threadpool(
+            compare_core.compare, frame, outcomes, steps_a, steps_b, min_cell=min_cell
+        )
     return ok(RevisionComparison(a=a, b=b, **made))
 
 

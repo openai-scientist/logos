@@ -37,8 +37,8 @@ multiverse and the limitations.
 - Spellings of one category ("Male", "male ", "M"): one `map_values` step with the mapping
   written out. `normalize_text` with `lower` when every level of the column is only case and
   spaces apart.
-- A number stored as text: `cast`, with `decimal` where thousands are grouped (1,879 is one
-  thousand with `.`, a little under two with `,`). A cell that is no number refuses the step:
+- A number stored as text: `cast`, with `decimal` where thousands may be grouped: 1,879 is one
+  thousand with `.`, a little under two with `,`; 1.879 the other way round. A cell that is no number refuses the step:
   where a word ("?", "n/a") made the column text, `to_missing` with the words, then `cast`, both
   in one call of `data_propose` for all such columns.
 - Dates written several ways: one `parse_date` step with every format the column uses; each cell
@@ -67,7 +67,9 @@ multiverse and the limitations.
 from the rows, learn from the data. Computed on the whole table they carry the confirmation rows
 into the analysis. They belong to the analysis, fitted inside each fold of the next stage: state
 them as such, do not apply them to the clean version. A step you write as code is tested for
-this: if a row's result depends on the other rows, it is handed on to the folds.
+this: if a row's result, or whether it stays, depends on the other rows, it is handed on to the
+folds. Leaving out copies is the exception; one row for each value of several columns together is
+`drop_duplicates` on those columns, not code.
 
 ## The recipe
 

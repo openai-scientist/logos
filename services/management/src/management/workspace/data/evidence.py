@@ -27,6 +27,7 @@ from management.workspace.data.store import WorkspaceRecord
 from management.workspace.evidence import from_turns, registry  # noqa: F401 (shared part)
 
 COMMAND_SHOWN = 400
+QUOTE_FOUND = "The quote was found in its source; the assistant judged what it means."
 
 
 def objects(record: WorkspaceRecord) -> dict[str, Any]:
@@ -101,8 +102,8 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
                     "confirmed_by": m.confirmed_by},
             method="quoted word for word, found by code in the document" if m.sourced else None,
             version=where,
-            verification="verified" if m.sourced else "unchecked",
-            limitation=None if m.sourced else "no source",
+            verification="unchecked",  # code finds the words, it never reads what they mean
+            limitation=QUOTE_FOUND if m.sourced else "no source",
             stale=stale, warnings=warned.get(m.id, []),
         ))  # fmt: skip
     for r in (i for i in items if isinstance(i, Run) and i.execution_status == "succeeded"):

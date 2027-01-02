@@ -1,11 +1,12 @@
 """Every number in a text the agent writes should be a number of the objects the text rests on.
 
 A number in the text matches a known number when it is that number rounded to the decimals the
-text writes (53.16 or 53,16 for 53.157), or the same as a percentage (12% or 12.0% for a share of
-0.12). Thousands may be marked with commas or dots (1,917,000 or 32.950.000). Numbers inside a
-word (``x2``, ``age_65``) are names, not numbers. ``unknown`` lists the numbers of the text that
-match nothing. They do not refuse the text: ``warn`` records them beside
-it (``NumberWarning``). Only a chart that draws such a number is refused."""
+text writes (53.16 or 53,16 for 53.157) or, a whole number, to its last figure before the zeros
+(17,900 for 17,897: three figures at least), or the same as a percentage (12% or 12.0% for a
+share of 0.12). Thousands may be marked with commas or dots (1,917,000 or 32.950.000). Numbers
+inside a word (``x2``, ``age_65``) are names, not numbers. ``unknown`` lists the numbers of the
+text that match nothing. They do not refuse the text: ``warn`` records them beside it
+(``NumberWarning``). Only a chart that draws such a number is refused."""
 
 from __future__ import annotations
 
@@ -89,7 +90,9 @@ def _read(token: str) -> list[tuple[float, int]]:
 def _matches(token: str, values: list[float]) -> bool:
     percent = token.endswith("%")
     for written, places in _read(token):
-        tolerance = 0.5 * 10 ** (-places) + 1e-9
+        whole = str(abs(int(written))) if not places else ""
+        zeros = min(len(whole) - len(whole.rstrip("0")), max(len(whole) - 3, 0))
+        tolerance = 0.5 * 10 ** (zeros - places) + 1e-9
         for v in values:
             # a whole number is no rounding of a value below one: "1 column" is a count, never
             # a strength of 0.71

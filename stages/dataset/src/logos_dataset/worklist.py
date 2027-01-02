@@ -21,6 +21,7 @@ import pandas as pd
 from scipy import stats
 
 from logos_data.cells import ids, main_unit, unit_codes
+from logos_data.harmonise import numbers_of
 from logos_data.kinds import NOT_PROBLEMS, by_attention
 from logos_data.objects import Document, DocumentExtract, Finding, Pattern, Run, Verification
 from logos_data.reads import current, lineage
@@ -32,7 +33,7 @@ from logos_dataset.dictionary import meanings, roles_of
 from logos_dataset.explain import finding as told_by
 from logos_dataset.explain import names
 from logos_dataset.explore import LIBRARY_IMAGES
-from logos_dataset.findings import READINGS
+from logos_dataset.findings import CODE_KINDS, READINGS
 from logos_dataset.profile import READ_AS, along_the_file
 from logos_dataset.suite import number_outcome
 
@@ -124,7 +125,11 @@ def _intake(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, A
             + (f"in the units of {cleaning.outcome}" if spread else "in spreads of the outcome")
             + f", by the {of} kept: {table}"
             + (f"; by the rows, when each unit is found in both groups: {within}" if within else "")
-            + ". Rows that follow each other in time count for fewer. Keep the smallest share that "
+            + ". Rows that follow each other in time count for fewer. When the question compares "
+            "two groups, keep half: no model has to learn on the open rows, and a true difference "
+            "is confirmed more often there than on a smaller part; still, one that all "
+            "the rows would find four times in five, half finds one time in two. When models are "
+            "compared, which learn on the open rows, keep the smallest share that "
             "finds that difference or a finer one. When none does, keep none: a part too small to "
             "answer checks nothing and costs the answer its rows, so all of them answer, and the "
             "report says that no other rows confirmed it"
@@ -143,12 +148,66 @@ def _intake(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, A
     ]
 
 
+def _worded(cleaning: Cleaning) -> dict[str, int]:
+    """The columns, but the outcome, with words few enough to be read one by one: the levels of a
+    category, or the words among numbers; with how many values the column holds."""
+    out = {}
+    for c in cleaning.frame.columns:
+        cells = cleaning.frame[c]
+        if c in cleaning.protected or not (
+            isinstance(cells.dtype, pd.CategoricalDtype)
+            or pd.api.types.is_string_dtype(cells)
+            or cells.dtype == object
+        ):
+            continue
+        values = pd.Series(cells.dropna().astype("string").str.strip().unique(), dtype="string")
+        words = values[numbers_of(values).isna()]
+        if 0 < len(words) <= cleaning.p.max_levels:
+            out[str(c)] = len(values)
+    return out
+
+
+def unread(cleaning: Cleaning) -> dict[str, int]:
+    """The columns whose words nobody has read yet, with how many values each holds."""
+    known = {m.column: m for m in meanings(cleaning)}
+    return {c: n for c, n in _worded(cleaning).items()
+            if c not in known or not known[c].levels_read}  # fmt: skip
+
+
+def values_to_read(cleaning: Cleaning) -> dict[str, dict[str, int]]:
+    """The values of each column nobody has read yet, the rarest first (a missing word or a slip
+    is rare), with their rows: those of at least ``min_cell`` rows."""
+    out = {}
+    for c in unread(cleaning):
+        held = cleaning.frame[c].dropna().astype("string").value_counts(ascending=True)
+        out[c] = {str(v): int(n) for v, n in held[held >= cleaning.p.min_cell].items()}
+    return {c: held for c, held in out.items() if held}
+
+
+def _to_read(cleaning: Cleaning) -> list[dict[str, Any]]:
+    if not (left := unread(cleaning)):
+        return []
+    most = max(left.values())
+    return [
+        _item(
+            f"The values of {len(left)} columns are not read: against what each column "
+            "measures, name in codes every value that stands for a missing one, in any "
+            "language, and every one that is another spelling of another; an empty list says "
+            "that all are answers"
+            # the card shows the commonest unless asked for more, and a slip is rare
+            + (f" (data_columns with levels {most} shows them)" if most > 20 else ""),
+            "data_describe_columns",
+            columns=list(left),
+        )
+    ]
+
+
 def _understand(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     items = [
         _item(told.in_words(q), "ask_researcher", columns=[q["column"]])
         for q in told.questions(cleaning)
     ]
-    known = {m.column for m in meanings(cleaning)}
+    known = {m.column: m for m in meanings(cleaning)}
     unsourced = sorted(m.column for m in meanings(cleaning) if not m.sourced)
     columns = [str(c) for c in cleaning.frame.columns]
     blank = [c for c in columns if c not in known]
@@ -163,6 +222,7 @@ def _understand(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[st
                 columns=blank,
             )  # fmt: skip
         )
+    items += _to_read(cleaning)
     if unsourced:
         items.append(
             _item(
@@ -177,9 +237,8 @@ def _understand(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[st
     if not cleaning.declared():
         items.append(
             _item(
-                "The aim is not settled: ask with options (the documents' target if any, the "
-                "columns the researcher's words point to, 'no outcome yet, explore'; Skill "
-                "choosing-a-research-target)",
+                "The aim is not settled: take it from the researcher's words and the documents, "
+                "or ask what only they know (Skill choosing-a-research-target)",
                 "ask_researcher",
             )
         )
@@ -230,7 +289,8 @@ def _diagnose(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str,
     items = []
     if cleaning.outcome and (q := told.range_question(cleaning)):
         items.append(_item(told.in_words(q), "ask_researcher", columns=[q["column"]]))
-    items += _of_the_outcome(cleaning, steps)
+    # a phase left early leaves its values unread, and no check knows a word of the language
+    items += [*_to_read(cleaning), *_of_the_outcome(cleaning, steps)]
     if not open_:
         return items
     items += [
@@ -242,10 +302,26 @@ def _diagnose(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str,
     for kind, some in _by_kind(open_).items():
         readings, skill = READINGS.get(kind, ((), None))
         text = f"{kind} on {_on(some)}: {' | '.join(readings) if readings else 'read the evidence'}"
+        if kind == "exact_duplicates":
+            text += _copies_on_the_outcome(cleaning)
         if skill:
             text += f" (Skill {skill})"
         items.append(_item(text, "data_classify_findings", findings=[f.id for f in some]))
     return items
+
+
+def _copies_on_the_outcome(cleaning: Cleaning) -> str:
+    """What the outcome says of the copies, which their own check does not read: counted once the
+    rows are sealed, in a finding of the outcome."""
+    read = [f.counts for f in cleaning.findings() if f.kind == "outcome_profile"]
+    if not read or not (counts := read[-1]).get("n_copy_groups"):
+        return ""
+    return (
+        f". Read with the outcome, {counts['n_copy_groups_apart']} of the "
+        f"{counts['n_copy_groups']} groups of copies hold more than one value of it, and "
+        f"{counts['n_copies_with_outcome']} rows repeat an earlier one on every column. Where one "
+        "row is one case, such rows are copies; ask who made the file where nothing says so"
+    )
 
 
 def _by_kind(findings: list[Any]) -> dict[str, list[Any]]:
@@ -275,6 +351,8 @@ def outcome_findings(cleaning: Cleaning) -> list[Any]:
         and (f.source == "library" or f == bounds)
         and f.status in ("unknown", "error")
         and f.columns == [cleaning.outcome]
+        # nobody can say: it stays, and the result is given without it as well (``choices_of``)
+        and not (f.kind in CODE_KINDS and f.status == "unknown" and f.reason)
         and not lineage(f, every) & kept
     ]
 
@@ -312,14 +390,15 @@ def _of_the_outcome(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dic
 
 def outcome_range(cleaning: Cleaning) -> dict[str, Any] | None:
     """The ends and the middle half of a numeric outcome on the exploration rows, and how many
-    rows hold each of its lowest and highest values: what tells an impossible value or a code, and
-    nothing of how the outcome relates to a column."""
+    rows hold each of its lowest, highest and commonest values: what tells an impossible value or a
+    code, and nothing of how the outcome relates to a column."""
     for f in cleaning.findings():
         ends = f.statistics.get("quantiles_0_25_50_75_100")
         if f.kind == "outcome_profile" and ends:
             return {"column": f.columns[0]} | {
                 name: ends[i] for i, name in enumerate(("min", "q1", "median", "q3", "max"))
-            } | {k: f.statistics[k] for k in ("lowest", "highest") if k in f.statistics} | {
+            } | {k: f.statistics[k] for k in ("lowest", "highest", "commonest")
+                 if k in f.statistics} | {
                 "measured": {g.id: told_by(g).see for g in outcome_findings(cleaning)}}
     return None
 

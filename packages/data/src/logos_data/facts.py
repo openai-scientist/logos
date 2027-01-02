@@ -50,6 +50,24 @@ def _measured_before(finding: Any, cleans: list[Any]) -> dict[str, Any]:
     return {"measured_before": steps} if steps else {}
 
 
+def amounts(columns: list[Any], recipe: list[dict[str, Any]]) -> list[str]:
+    """The columns that hold an amount once cleaned: numbers, of more than two values (a 0 and a 1
+    are two groups). A cast, or codes given their names, settles what the raw column was."""
+    held = {c.name: c.storage_type.lower().startswith(("int", "uint", "float")) for c in columns}
+    for step in recipe:
+        told = step.get("params") or {}
+        number: bool | None = None
+        if step.get("kind") == "cast":
+            number = told.get("to") != "text"
+        elif step.get("kind") == "map_values":
+            named = any(isinstance(v, str) for v in (told.get("mapping") or {}).values())
+            number = False if named else None
+        if number is not None:
+            held |= {c: number for c in step.get("columns") or [] if c in held}
+    two = {c.name for c in columns if c.distinct is not None and c.distinct <= 2}
+    return sorted(c for c, number in held.items() if number and c not in two)
+
+
 def facts(record: StudyRecord) -> dict[str, Any]:
     """The data stage's facts at the latest data version of ``record``: its columns and their
     roles (those a person confirmed apart), the context it settled, every look of its ledger,
@@ -94,6 +112,7 @@ def facts(record: StudyRecord) -> dict[str, Any]:
             {k: step.get(k) for k in ("kind", "columns", "params")}
             for step in (cleans[-1].recipe if cleans else [])  # type: ignore[attr-defined]
         ],
+        "amounts": amounts(columns, cleans[-1].recipe if cleans else []),  # type: ignore[attr-defined]
         "roles": roles_of(record, version) if version else {},
         "confirmed": confirmed_roles(record, version) if version else {},
         "context": None

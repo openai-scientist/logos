@@ -60,6 +60,8 @@ UNITS_SPLIT = "random_seal_splits_units"
 SEAL_MIXES_PERIODS = "seal_mixes_periods"
 #: The limitation of a seal that could not keep the outcome's class shares.
 NOT_STRATIFIED = "seal_not_stratified"
+#: The limitation of a seal that keeps aside another share of the rows than asked.
+SHARE_OFF = "seal_share_off"
 #: The seals that make one cut along the rows.
 ORDER_CUTS = ("tail_by_order", "by_time")
 #: A date whose own text does not say which number is the day.
@@ -363,13 +365,14 @@ def confirmation_mask(
     columns: list[str],
     strata: str | None = None,
     form: str | None = None,
+    fitted: bool = False,
 ) -> np.ndarray:
     """True for each row kept aside for confirmation; with ``strata`` (a column of classes), the
     method runs within each class so both parts keep the class shares. ``form``: the format of the
-    dates that order the rows (``Seal.date_format``). Raises ``SealError`` when
-    a class cannot have a row on each side."""
+    dates that order the rows (``Seal.date_format``). ``fitted``: ``Seal.fitted``.
+    Raises ``SealError`` when a class cannot have a row on each side."""
     if strata is None or method == "none":
-        return _plain_mask(frame, method, fraction, seed, columns, form)
+        return _plain_mask(frame, method, fraction, seed, columns, form, fitted)
     if strata not in frame.columns:
         raise SealError(f"no column {strata}")
     classes = _classes(frame[strata])
@@ -383,7 +386,7 @@ def confirmation_mask(
         rows = np.flatnonzero(classes == level)
         part = frame.iloc[rows].reset_index(drop=True)
         try:
-            mask[rows] = _plain_mask(part, method, fraction, seed + i, columns, form)
+            mask[rows] = _plain_mask(part, method, fraction, seed + i, columns, form, fitted)
         except SealError as error:
             raise SealError(f"a class of {strata} cannot be split") from error
     return mask
@@ -392,7 +395,30 @@ def confirmation_mask(
 def seal_mask(frame: pd.DataFrame, seal: Seal) -> np.ndarray:
     """The confirmation rows of ``seal`` on ``frame``."""
     return confirmation_mask(
-        frame, seal.method, seal.fraction, seal.seed, seal.columns, seal.strata, seal.date_format
+        frame, seal.method, seal.fraction, seal.seed, seal.columns, seal.strata, seal.date_format,
+        seal.fitted,
+    )  # fmt: skip
+
+
+def share_limitation(frame: pd.DataFrame, seal: Seal, version: DatasetVersion) -> Limitation | None:
+    """The limitation of a by_group seal that whole groups kept from the share asked for (off by
+    more than half of it), or that left one group alone on a side."""
+    if seal.method != "by_group":
+        return None
+    kept, codes = seal.confirmation_rows / seal.rows, group_codes(frame, seal.columns)
+    aside = seal_mask(frame, seal)
+    text = []
+    if abs(kept - seal.fraction) > seal.fraction / 2:
+        text.append(f"{kept:.0%} of the rows are set aside where {seal.fraction:.0%} was asked, "
+                    "as a group is never cut")  # fmt: skip
+    for rows, side in ((~aside, "open to explore"), (aside, "set aside")):
+        if len(np.unique(codes[rows])) == 1:
+            text.append(f"the rows {side} all come from one value of {', '.join(seal.columns)}: "
+                        "what they show may hold for it alone")  # fmt: skip
+    if not text:
+        return None
+    return Limitation(
+        kind=SHARE_OFF, text="; ".join(text), columns=seal.columns, based_on=[version.id, seal.id]
     )
 
 
@@ -432,6 +458,7 @@ def _plain_mask(
     seed: int,
     columns: list[str],
     form: str | None,
+    fitted: bool = False,
 ) -> np.ndarray:
     """True for each row kept aside for confirmation."""
     n = len(frame)
@@ -471,8 +498,14 @@ def _plain_mask(
         for g in np.random.default_rng(seed).permutation(len(sizes)):
             if held >= k:
                 break
+            if fitted and held + int(sizes[g]) > k:
+                continue
             chosen[g] = True
             held += int(sizes[g])
+        if fitted and held < k and not chosen.all():  # one more, where that comes nearer
+            left = np.flatnonzero(~chosen)
+            nearest = left[np.argmin(sizes[left])]
+            chosen[nearest] = not held or held + int(sizes[nearest]) - k < k - held
         mask = chosen[codes]
     else:
         raise SealError(f"unknown method {method}")
@@ -503,16 +536,16 @@ def decide(
     columns = [] if method in ("none", "random") else list(columns or [])
     seed = seed_of(version.raw_sha256)
     strata = None if method in ("none", *ORDER_CUTS) else strata
-    form = None
+    form, fitted = None, method == "by_group"
     if method in ORDER_CUTS and columns and columns[0] in frame.columns:
         form = next(iter(orders(frame[columns[0]], day_first)), None)
     try:
-        confirm = confirmation_mask(frame, method, fraction, seed, columns, strata, form)
+        confirm = confirmation_mask(frame, method, fraction, seed, columns, strata, form, fitted)
     except SealError:
         if strata is None:
             raise
         strata = None  # a class too small: not stratified, a limitation says so
-        confirm = confirmation_mask(frame, method, fraction, seed, columns)
+        confirm = confirmation_mask(frame, method, fraction, seed, columns, fitted=fitted)
     positions = np.arange(len(frame))
     return Seal(
         method=method,
@@ -531,6 +564,7 @@ def decide(
         label="exploratory" if method == "none" else "confirmatory",
         strata=strata,
         date_format=form,
+        fitted=fitted,
         based_on=[version.id],
     )
 

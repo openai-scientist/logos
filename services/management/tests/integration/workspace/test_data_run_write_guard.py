@@ -24,22 +24,27 @@ async def _thread(client, s, base):
 async def _event(harness, workspace_id, run_id, kind):
     async with study_writes(harness.app.state, UUID(workspace_id)) as db:
         await append_record(
-            db, UUID(workspace_id), kind=kind, object_id=run_id,
-            object_kind="workspace.run", version=1 if kind == "run.started" else 2,
+            db,
+            UUID(workspace_id),
+            kind=kind,
+            object_id=run_id,
+            object_kind="workspace.run",
+            version=1 if kind == "run.started" else 2,
             status="running" if kind == "run.started" else "completed",
-            payload={"data": {"number": 1}}, actor_kind="user", actor_user_id=None,
+            payload={"data": {"number": 1}},
+            actor_kind="user",
+            actor_user_id=None,
         )
 
 
-async def test_job_finishing_after_run_does_not_append_completion(harness, monkeypatch):
+async def test_job_finishing_after_run_does_not_append_completion(harness):
     entered, release = threading.Event(), threading.Event()
 
-    def delayed(_runner, _work, _record):
+    def delayed(_record):
         entered.set()
         release.wait(timeout=10)
         return {"ok": True}
 
-    monkeypatch.setattr(jobs, "_within", delayed)
     async with harness.client() as client:
         s = await study(harness, client)
         ws = await workspace(client, s)
@@ -47,7 +52,7 @@ async def test_job_finishing_after_run_does_not_append_completion(harness, monke
         await _event(harness, ws["id"], run_id, "run.started")
         worker = jobs.jobs_of(harness.app.state)
         job_id = await worker.submit(
-            harness.app.state, UUID(ws["id"]), "test", lambda _: None, Actor("user", None)
+            harness.app.state, UUID(ws["id"]), "test", delayed, Actor("user", None)
         )
         try:
             assert await asyncio.to_thread(entered.wait, 10)
@@ -55,8 +60,11 @@ async def test_job_finishing_after_run_does_not_append_completion(harness, monke
         finally:
             release.set()
             await worker.settle()
-        events = [r.kind for r in await records(harness, ws["id"])
-                  if (r.payload or {}).get("job_id") == job_id]
+        events = [
+            r.kind
+            for r in await records(harness, ws["id"])
+            if (r.payload or {}).get("job_id") == job_id
+        ]
         assert events == ["job.queued"]
 
 

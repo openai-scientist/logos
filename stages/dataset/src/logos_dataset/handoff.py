@@ -47,6 +47,7 @@ from logos_data.objects import (
     Constraint,
     Coverage,
     Finding,
+    Limitation,
     Look,
     Multiverse,
     Pattern,
@@ -72,7 +73,15 @@ from logos_data.statements import (
     known_of,
     timing,
 )
-from logos_dataset.cleaning import LATE_OUTCOME, Cleaning, CleaningError
+from logos_dataset.cleaning import (
+    AFTER_SEEING,
+    KEPT_AS_IS,
+    LATE_OUTCOME,
+    PHASE_EXIT,
+    Cleaning,
+    CleaningError,
+)
+from logos_dataset.context import one_doubt
 from logos_dataset.coverage import touches, unknown_findings
 from logos_dataset.decisions import decisions, same_code, still_present
 from logos_dataset.dictionary import (
@@ -84,10 +93,12 @@ from logos_dataset.dictionary import (
 from logos_dataset.eda import OUTCOME_LOOK
 from logos_dataset.explain import finding as explained
 from logos_dataset.explain import names
-from logos_dataset.explore import AFTER_LOOKING, Exploration
+from logos_dataset.explore import AFTER_LOOKING, Exploration, claim_words
+from logos_dataset.held_by import held_by
 from logos_dataset.layers import frame_sha256
 from logos_dataset.multiverse import MULTIVERSE_CAPPED
 from logos_dataset.rebuild import recipe_sha256
+from logos_dataset.recheck import recheck
 from logos_dataset.seal import NOT_A_UNIT, SEAL_MIXES_PERIODS, UNITS_SPLIT, UNSEALED, order_declared
 from logos_dataset.steps import STEP_WORDS, apply_recipe
 from logos_dataset.suite import strengths
@@ -182,7 +193,10 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "understand": (
         ("columns_read", "every column has a meaning, quoted from a source where there is one"),
         ("unit_settled", "what one row is, is settled"),
-        ("context_settled", "where the data came from and what it covers is settled"),
+        (
+            "context_settled",
+            "every topic of the data has a conclusion, and those of low confidence are named",
+        ),
         ("outcome_decided", "the outcome is named, or the data is declared to have none yet"),
         ("timing_read", "each column a document times is known before the outcome, or is not"),
     ),
@@ -197,7 +211,10 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("rebuilt", "the recipe rebuilds from the original file and its steps hold"),
     ),
     "explore": (
-        ("explored", "the data was explored with methods checked against chance"),
+        (
+            "explored",
+            "the data was looked at beyond the checks: a method, a pattern or the outcome",
+        ),
         ("outcome_looked", "the outcome was looked at"),
         ("patterns_checked", "every pattern rests on a run checked against chance or corrected"),
         (
@@ -210,7 +227,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "verify": (
         ("verified", "the current recipe is verified: it rebuilds and every step holds"),
-        ("critique", "the independent critique is done"),
+        ("critique", "the independent review ended, or the version says that none ran"),
     ),
     "handoff": (("published", "a version made from this recipe is published"),),
 }
@@ -241,8 +258,6 @@ VERIFY_INTEGRITY = ("rebuild", "steps")
 #: Why the Verify phase is not done when the verification of the current recipe found its
 #: integrity broken: with ``NOT_VERIFIED``, what refuses a publication
 BROKEN = "integrity does not hold"
-#: The kind of the limitation an exit condition not met at a move forward becomes.
-PHASE_EXIT = "phase_exit_unmet"
 #: The phase a new Workspace starts in, and the one it is in once it has a data version.
 FIRST, WITH_DATA = "choose", "intake"
 
@@ -766,6 +781,9 @@ TREATED_ON_ASSUMPTION = "treated_on_assumption"
 #: Values of the outcome emptied where another column meets a condition: they are missing by that
 #: column, whatever approved it.
 EMPTIED_BY_RULE = "emptied_by_rule"
+#: Steps of the recipe somebody proposed once values of the outcome had been read: the answer
+#: could have led to them, whatever reason approved them.
+AFTER_OUTCOME = "proposed_after_outcome"
 #: The limit a version published with timing questions still open carries: the stages after
 #: this one leave those columns out of the main models of a prediction until they are answered.
 TIMING_OPEN = "timing_open"
@@ -774,8 +792,8 @@ TIMING_OPEN = "timing_open"
 def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[str, Any]]:
     """The limitations the steps of ``version``'s recipe carry, worked out from the steps so they
     hold exactly while the steps do: a code taken out for a reason not known
-    (``unknown_codes``), every step applied on an assumption, and every one that picked the rows
-    it emptied by another column."""
+    (``unknown_codes``), the steps proposed once the outcome had been read, every step applied on
+    an assumption, and every one that picked the rows it emptied by another column."""
     steps = {s.id: s for s in cleaning.steps()}
     assumed = [
         {
@@ -802,7 +820,23 @@ def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[s
         for entry in version.recipe
         if entry["params"].get("where")
     ]
-    return unknown_codes(version) + assumed + picked
+    late = [
+        e for e in version.recipe if e["step"] in steps and steps[e["step"]].label == AFTER_SEEING
+    ]
+    seen = [
+        {
+            "id": f"{AFTER_OUTCOME}-{version.id}",
+            "kind": AFTER_OUTCOME,
+            "text": f"values of {cleaning.outcome} had been read when {len(late)} of the "
+            f"{len(version.recipe)} cleaning steps in use were proposed ("
+            + "; ".join(
+                f"{STEP_WORDS.get(e['kind'], e['kind'])} in {names(e['columns'])}" for e in late
+            )
+            + "): the answer seen could have led to them, and nothing rules that out",
+            "columns": [],
+        }
+    ] if late else []  # fmt: skip
+    return unknown_codes(version) + seen + assumed + picked
 
 
 def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, Any]]:
@@ -850,7 +884,7 @@ def errors_left(
     done |= withheld_ids(cleaning) if gated else set()
     every, in_use = list(cleaning.record.items(Finding)), cleaning.columns_in_use(version)
     left = [
-        f for f in cleaning.findings()
+        f for f in one_doubt(cleaning.findings())
         if f.status == "error" and f.source != "rejected" and f.kind not in NOT_PROBLEMS
         and f.check not in CHECKS_BEHIND_THE_GATE and not lineage(f, every) & done
     ]  # fmt: skip
@@ -862,7 +896,7 @@ def errors_left(
             "kind": ERROR_LEFT,
             "text": f"judged an error and {_still(f, held)} in "
             f"{names(f.columns) or 'the table'}: "
-            + explained(f).see,
+            + _with_groups(cleaning, version, f, explained(f).see),
             "columns": list(f.columns),
             **_in_doubt(f),
         }
@@ -890,12 +924,36 @@ def findings_open(
     done |= withheld_ids(cleaning) if gated else set()
     every, in_use = list(cleaning.record.items(Finding)), cleaning.columns_in_use(version)
     return [
-        {"id": _first(f, every), "kind": DOUBT, "text": _doubt(f), "columns": list(f.columns),
+        {"id": _first(f, every), "kind": DOUBT,
+         "text": _with_groups(cleaning, version, f, _doubt(cleaning, version, f)),
+         "columns": list(f.columns),
          **_in_doubt(f)}
-        for f in unknown_findings(cleaning.findings())
+        for f in unknown_findings(one_doubt(cleaning.findings()))
         if f.check not in CHECKS_BEHIND_THE_GATE and not lineage(f, every) & done
         and touches(f.columns, f.reads_outcome, in_use)
     ]  # fmt: skip
+
+
+def doubts_by_group(cleaning: Cleaning, version: CleanVersion) -> list[str]:
+    """Which group of the question holds the rows of each finding left in ``version``, kept ones
+    too, the one of most rows first."""
+    every, kept = list(cleaning.record.items(Finding)), cleaning.kept()
+    handed = errors_left(cleaning, version, gated=True)
+    handed += findings_open(cleaning, version, gated=True)
+    left = {x["id"].removeprefix(f"{ERROR_LEFT}-") for x in handed}
+    left |= kept - withheld_ids(cleaning)
+    found = [
+        (f, *held_by(cleaning, version, f)) for f in cleaning.findings() if lineage(f, every) & left
+    ]
+    found.sort(key=lambda x: -x[2])
+    told = [f"{names(f.columns) or 'the table'}: {text}" for f, text, _ in found if text]
+    return list(dict.fromkeys(told))  # two findings of the same rows say it once
+
+
+def _with_groups(cleaning: Cleaning, version: CleanVersion, f: Finding, text: str) -> str:
+    """``text`` of a finding left in the table, and which group holds its rows."""
+    held, _ = held_by(cleaning, version, f)
+    return f"{text.rstrip('. ')}. {held}" if held else text
 
 
 def _in_doubt(f: Finding) -> dict[str, Any]:
@@ -917,16 +975,25 @@ def _first(f: Finding, every: list[Finding]) -> str:
     return next(x.id for x in every if x.id in mine)
 
 
-def _doubt(f: Finding) -> str:
+def _doubt(cleaning: Cleaning, version: CleanVersion, f: Finding) -> str:
     """What was seen, in the words of whoever found it, with its numbers."""
     if f.source != "agent":
         return explained(f).see
+    return f"{words(f.kind)} in {names(f.columns)}: {f.reason}{_numbers(cleaning, version, f)}"
+
+
+def _numbers(cleaning: Cleaning, version: CleanVersion, f: Finding) -> str:
+    """The numbers of a finding as it was made, and how many of its rows ``version`` still holds
+    where a step changed its columns: counted on the rows it was made on, the explored ones."""
     numbers = ", ".join(
         f"{k.replace('_', ' ')} {v:,g}" if abs(v) < 1e6 else f"{k.replace('_', ' ')} {v:,.0f}"
         for k, v in {**f.counts, **f.statistics}.items()
         if isinstance(v, int | float) and not isinstance(v, bool)
     )
-    return f"{words(f.kind)} in {names(f.columns)}: {f.reason}" + (f" ({numbers})" * bool(numbers))
+    if any(set(cleaning.step(e["step"]).columns) & set(f.columns) for e in version.recipe):
+        left = recheck(cleaning.exploration(cleaning.tier2(version)), f)
+        numbers += f"; after the cleaning {left:,} left" if left is not None else ""
+    return f" ({numbers})" * bool(numbers)
 
 
 def cleaning_capped(cleaning: Cleaning) -> list[dict[str, Any]]:
@@ -1102,6 +1169,22 @@ def carried_conditions(record: Any) -> list[str]:
     )
 
 
+def conditions_open(cleaning: Cleaning) -> list[str]:
+    """The conditions a move left unmet (``carried_conditions``) that do not hold now either: work
+    done after the study moved on takes its condition off the label."""
+    left = carried_conditions(cleaning.record)
+    if not left:
+        return []
+    now, names = _rows(cleaning, False, None), dict(PHASES)
+    held = tuple(
+        f"{names[phase]}: {text} ("
+        for phase, (criteria, _, _) in now.items()
+        for key, text in EXITS[phase]
+        if criteria[key]["state"] in ("pass", "na")
+    )
+    return [text for text in left if not text.startswith(held)]
+
+
 #: Conditions that weaken a claim without making it wrong: unmet, they are handed on as
 #: limitations a conclusion states, and lower no level.
 STATED = ("unit_known", "phase_exits_met", "outcome_checked", "leakage_checked")
@@ -1162,7 +1245,7 @@ def readiness(
     shuffled = ordered and seal is not None and seal.method == "random"
     late = [x for x in cleaning.limitations() if x.kind == LATE_OUTCOME]
     # an exit condition still unmet from a move forward is stated with every claim
-    unmet = carried_conditions(cleaning.record)
+    unmet = conditions_open(cleaning)
     phases_met = {
         "name": "phase_exits_met",
         "holds": not unmet,
@@ -1447,6 +1530,19 @@ def _from_roles(cleaning: Cleaning) -> list[tuple[str, list[str], Any, list[str]
     return out
 
 
+def _as_it_stands(cleaning: Cleaning, version: CleanVersion, x: Limitation) -> str | None:
+    """A limitation in its words; of a finding kept as it is, its numbers and which group holds
+    its rows too, and None once the finding was set aside or another one tells of it."""
+    every = list(cleaning.record.items(Finding))
+    kept = [f for f in cleaning.findings() if lineage(f, every) & set(x.based_on)]
+    if x.kind != KEPT_AS_IS or not kept:
+        return x.text
+    if kept[0].source == "rejected" or kept[0] not in one_doubt(cleaning.findings()):
+        return None
+    numbers = _numbers(cleaning, version, kept[0]) if kept[0].source == "agent" else ""
+    return _with_groups(cleaning, version, kept[0], x.text.rstrip(". ") + numbers)
+
+
 def handed_limitations(
     cleaning: Cleaning, version: CleanVersion, ready: dict[str, Any], gated: bool = False
 ) -> list[dict[str, Any]]:
@@ -1455,9 +1551,23 @@ def handed_limitations(
         errors_left(cleaning, version, gated=gated)
         + [
             # rows that may not be independent limit every result, whatever columns it uses
-            {"id": x.id, "kind": x.kind, "text": x.text,
-             "columns": [] if x.kind == UNITS_SPLIT else list(x.columns)}
+            {
+                "id": x.id,
+                "kind": x.kind,
+                "text": text,
+                "columns": [] if x.kind == UNITS_SPLIT else list(x.columns),
+            }
             for x in cleaning.limitations()
+            if (text := _as_it_stands(cleaning, version, x)) is not None
+        ]  # fmt: skip
+        + [
+            {
+                "id": f"{PHASE_EXIT}-{n}-{version.id}",
+                "kind": PHASE_EXIT,
+                "text": f"{text}, when the study moved on",
+                "columns": [],
+            }
+            for n, text in enumerate(conditions_open(cleaning))
         ]  # fmt: skip
         + recipe_limitations(cleaning, version)
         + timing_open(cleaning, gated=gated)
@@ -1538,7 +1648,7 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
                 "run": p.run,
                 "size": p.size,
                 "reads_outcome": p.reads_outcome,
-                "claim": p.claim,
+                "claim": claim_words(p),
                 "status": p.status,
                 "reason": p.status_reason,
                 "evidence": list(p.status_evidence),
@@ -1654,6 +1764,8 @@ def _rows(
     unit = [c for c, r in roles.items() if r == "unit"]
     one_row = one_row_per_case(record, version_id)
     context = context_of(record)
+    unsure = [x["topic"] for x in (context.understanding if context else [])
+              if x["confidence"] == "low"]  # fmt: skip
 
     ran = any(f.source == "library" for f in findings)
     gaps = unchecked(cleaning.coverage(keep=False)) if ran else []
@@ -1769,7 +1881,10 @@ def _rows(
                     _criterion("unknown", "no data context yet")
                     if context is None
                     else _criterion(
-                        "pass", "the data is understood on every topic", context=context.id
+                        "pass",
+                        "every topic has a conclusion"
+                        + (f"; of low confidence: {', '.join(unsure)}" if unsure else ""),
+                        context=context.id,
                     )
                     if not (open_topics := understood(context))
                     else _criterion(
@@ -1875,7 +1990,8 @@ def _rows(
                 "explored": (
                     _criterion(
                         "pass",
-                        "explored",
+                        f"looked at: methods run {len(mined)}, patterns noted {len(patterns)}, "
+                        f"looks at the outcome {len(outcome_looks)}",
                         runs=len(mined),
                         patterns=len(patterns),
                         outcome_looks=len(outcome_looks),
@@ -1890,7 +2006,7 @@ def _rows(
                         "pass", "the outcome was looked at", outcome_looks=len(outcome_looks)
                     )
                     if outcome_looks
-                    else _criterion("unknown", "the outcome was not looked at")
+                    else _criterion("unknown", "no chart of the outcome was opened")
                 ),  # fmt: skip
                 "patterns_checked": (
                     _criterion("na", "no pattern recorded")
@@ -1906,7 +2022,7 @@ def _rows(
                     )
                 ),  # fmt: skip
                 "patterns_challenged": (
-                    _criterion("na", "the outcome was not looked at")
+                    _criterion("na", "nothing of the outcome was read")
                     if not outcome_read
                     else _criterion(
                         "unknown",

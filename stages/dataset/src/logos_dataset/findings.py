@@ -3,8 +3,9 @@ gives records them with the parameters and the seed it ran with."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from logos_data.objects import Finding, Part
 from logos_data.screening.model import Found, Hit, Skip
@@ -22,24 +23,27 @@ CHECKS: dict[str, str] = {
     "zero_inflation": "1",
     "rare_event": "1",
     "sparse_levels": "1",
-    "mixed_types": "2",  # 2: any mixture, text columns included
+    "mixed_types": "3",  # 2: any mixture, text columns included; 3: the words are named
     "linear_combination": "1",
     "cluster_icc": "2",
-    "end_codes": "3",  # 3: two rows that share a lone -1 are enough, on the outcome too
+    # 3: two rows that share a lone -1 are enough, on the outcome too; 4: a value of any digits
+    # that repeats apart from the rest
+    "end_codes": "4",
     "cross_rules": "2",  # 2: two numbers alike by name that are almost always in one order
     # new
     "missing_words": "1",
-    "exact_duplicates": "1",
+    "exact_duplicates": "2",  # 2: also with the columns that name each row left out
     "label_variants": "3",  # 2: a stray mark at the ends of a label is a spelling; 3: a slip
     "unit_scale": "2",
     "intake_cells": "2",
     "sorted_by_outcome": "1",
     "structured_text": "3",  # 3: grouped numbers and dates only
+    "far_dates": "1",
     # after the seal, reading the outcome
-    "outcome_profile": "5",  # 5: the ends to the last digit, also with a word among them
-    "outcome_relation": "1",
-    "leakage": "1",
-    "careless": "1",
+    "outcome_profile": "6",  # 5: the ends to the last digit; 6: the commonest values
+    "outcome_relation": "2",  # 2: whole units are shuffled where a unit is declared
+    "leakage": "2",  # 2: the correction pays for every column that could have decided the outcome
+    "careless": "2",  # 2: the runs of one answer that chance alone would give
     # the structure the roles of the columns name (``NEEDS``)
     "time_grid": "1",
     "unit_time_order": "1",
@@ -64,12 +68,37 @@ def no_role(check: str) -> str:
     return "no_role_" + "_".join(NEEDS[check])
 
 
+#: What a look at the data is: initial data analysis (``ida``), which leaves the outcome beside
+#: the other columns unread; exploratory data analysis (``eda``), which reads it there; and the
+#: screening for leakage, which has to read it there before any analysis: an exception to the
+#: first, declared by its own name (after Heinze et al. 2024, BMC Med Res Methodol 24:178).
+Analysis = Literal["ida", "eda", "leakage_screening"]
+#: The checks that read the outcome against the other columns. A ``unit_scale`` on the outcome
+#: reads it beside one column too, for the unit it is written in, and tells nothing of the two.
+AGAINST_OUTCOME: dict[str, Analysis] = {
+    "outcome_relation": "eda",
+    "label_issues": "eda",
+    "leakage": "leakage_screening",
+}
+
+
+def analysis(check: str, columns: Sequence[str] = (), reads_outcome: bool = False) -> Analysis:
+    """What the look behind a finding is, by what its check reads, whatever the phase. A finding of
+    the agent has no check of the library: it is read by its columns and whether it read the
+    outcome."""
+    if check in CHECKS:
+        return AGAINST_OUTCOME.get(check, "ida")
+    return "eda" if reads_outcome and len(columns) > 1 else "ida"
+
+
 #: Checks the suite does not run: each is asked for on its own.
 ON_REQUEST = ("label_issues",)
 
 #: Kinds of finding that are a code among a column's values (a number or a word standing for
 #: "not asked", "not known"): real information, but not a value of the measure.
 CODE_KINDS = ("end_code", "missing_word")
+#: the check of a value of the outcome nobody could say is real (``context.doubt``)
+DOUBTED = "agent:doubted_value"
 
 #: The Skills of the data agents: Markdown files with a frontmatter of ``name`` and ``when``.
 SKILLS = Path(__file__).parent / "skills"

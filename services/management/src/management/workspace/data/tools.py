@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from logos_agent import Refused, Result, ToolSpec, caller_of, tool
+from logos_agent import Refused, Result, Role, ToolSpec, caller_of, tool
 from logos_data.kinds import ATTENTION, attention
 from logos_data.objects import NO_REASON, PatternStatus
 from logos_dataset import structured_text, told
@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from management.workspace import objects
 from management.workspace.ask import answered
-from management.workspace.data import service
+from management.workspace.data import contract, service
 from management.workspace.data.applied import cleaning_policy, record_applied
 from management.workspace.data.cite import Citations, Evidence, card, open_result
 from management.workspace.data.jobs import KNOWN, jobs_of
@@ -82,7 +82,8 @@ Ids = Annotated[
     list[str],
     Field(
         description="Ids of what says it is right: a run of your code, a finding, a document's "
-        "sha256, or column:<name> for a meaning a source gave."
+        "sha256, or column:<name> for a meaning a source or the researcher gave: keep their "
+        "answer there first, with data_describe_columns."
     ),
 ]
 
@@ -389,6 +390,11 @@ class OutcomeRange(BaseModel):
         Evidence | None, Field(description="What says it cannot pass the bound; else the reason.")
     ] = None
     reason: str = ""
+    doubted: Annotated[
+        list[float],
+        Field(description="Values of it nobody can say are real, asked and not known: they stay, "
+              "and the result is given without them as well."),
+    ] = []  # fmt: skip
 
 
 Look = OutcomeChart | Subgroups | LabelIssues | OutcomeRange
@@ -400,6 +406,11 @@ def range_source(cited: dict[str, Any] | None, reason: str) -> dict[str, Any]:
     if cited is None:
         return {"kind": "reasoning", "said": reason}
     return {"kind": "document" if cited.get("quote") else "context", **cited}
+
+
+def _only_numbers(counts: dict[str, Any]) -> dict[str, Any]:
+    """The counts of a finding without the values they are counted by."""
+    return {k: v for k, v in counts.items() if not isinstance(v, dict | list | str)}
 
 
 def as_change(step: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -426,7 +437,9 @@ def data_toolkit(context) -> list[ToolSpec]:
 
     floor = 0
 
-    async def run(work) -> Any:
+    async def run(work, *, heavy: bool = False) -> Any:
+        """``heavy``: it computes on the whole table, as the same work asked as a job does."""
+
         def scoped(record):
             nonlocal floor
             floor = record.floor
@@ -434,7 +447,11 @@ def data_toolkit(context) -> list[ToolSpec]:
 
         try:
             return await jobs_of(context.app_state).run(
-                context.app_state, context.workspace_id, scoped, actor
+                context.app_state,
+                context.workspace_id,
+                scoped,
+                actor,
+                size=None if heavy else 0,
             )
         except NotSealed as error:
             raise Refused(f"{error}: {NEEDS_SEAL}") from error
@@ -458,16 +475,22 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_findings(finding_ids: list[str] | None = None) -> Result:
         """The findings that read no outcome, by id: what each says, its columns, status and rows,
-        what is likely wrong first; and the kinds of error no check has looked for. With
+        what is likely wrong first; the kinds of error no check has looked for; and the values
+        nobody has read yet, which no check can judge: say with data_describe_columns, in
+        ``codes``, which stand for a missing one or are another spelling of another. With
         ``finding_ids``: those findings in full, and the ways to treat each, measured on the
         exploration rows before anyone decides (the step to propose, the cells and rows it changes
         and its columns after it). Ask for all you are about to decide at once."""
+        unwritten = ""
+        if not finding_ids and context.scope == OPEN and context.role == Role.ASSISTANT:
+            unwritten = await contract.write(context)
         found = await run(service.findings)
         shown = [
             f for f in found if f["kind"] not in ("clear", "skipped") and not f["reads_outcome"]
         ]
         if not finding_ids:
             card = await run(service.coverage)
+            unread = await run(service.values_to_read) if context.scope == OPEN else {}
             shown.sort(
                 key=lambda f: (
                     f.get("status") != "unknown", ATTENTION.index(attention(f["kind"])), f["kind"]
@@ -488,6 +511,8 @@ def data_toolkit(context) -> list[ToolSpec]:
                         for f in shown[:FINDINGS_SHOWN]
                     ],
                     **({"more": rest} if rest else {}),
+                    **({"values_not_read": unread} if unread else {}),
+                    **({"contract_not_written": unwritten} if unwritten else {}),
                     "unchecked_kinds": [
                         str(e["kind"]) for e in card["entries"] if e["state"] == "unchecked"
                     ],
@@ -508,7 +533,8 @@ def data_toolkit(context) -> list[ToolSpec]:
             {
                 "findings": {
                     i: {
-                        **{k: v for k in (keys[:4] if i in apart else keys)
+                        **{k: (_only_numbers(v) if k == "counts" and i in apart else v)
+                           for k in (keys[:4] if i in apart else keys)
                            if (v := held.get(core_id(i), {}).get(k))},
                         "options": [
                             {
@@ -571,7 +597,8 @@ def data_toolkit(context) -> list[ToolSpec]:
         )
         step_id = made["id"]
         out: dict[str, Any] = {"id": step_id, "kind": change.kind, "columns": made["columns"]}
-        if effect := {k: n for k, n in (made.get("effect") or {}).items() if n}:
+        if effect := {k: n for k, n in (made.get("effect") or {}).items()
+                      if n and (k != "dates" or context.scope == OPEN)}:  # fmt: skip
             out["changes"] = effect
         if effect.get("cells_to_missing"):  # where the emptied code sits, measured
             out["code_rows"] = await run(lambda r: service.code_rows(r, step_id))
@@ -697,9 +724,11 @@ def data_toolkit(context) -> list[ToolSpec]:
             label = f"Add the column {item['name']}"
             shown = {"label": label, "column": columns, "reason": why}
             return shown, f"{label}, from {columns}. Why: {why}"
-        seen = await run(lambda r: service.preview(r, item["id"]))
+        seen = await run(lambda r: service.preview(r, item["id"]), heavy=True)
         pairs = await run(lambda r: service.examples(r, item["id"]))
-        question = told.step_question(item, seen["rows_changed"], seen["rows_dropped"])
+        question = told.step_question(
+            item, seen["rows_changed"], seen["rows_dropped"], dates=seen.get("dates")
+        )
         label = STEP_WORDS.get(str(item.get("kind")), str(item.get("kind") or ""))
         shown = {
             **({"examples": pairs} if pairs else {}),
@@ -822,8 +851,10 @@ def data_toolkit(context) -> list[ToolSpec]:
         a random draw mixes the periods (columns that change along the file may only be a sort);
         none keeps no row aside, and every claim stays exploratory: for a table no share of which
         can find the size that matters, or where nothing is decided by a comparison. ``fraction``:
-        the share kept aside, the smallest that finds that size (the work left in the phase says
-        what each share finds); left out, the Workspace's own.
+        the share kept aside: half when two groups are compared (none when not
+        even half finds the size that matters), else the smallest that finds that
+        size (the work left in the phase says what each share finds). Always give it: left out, it
+        is the Workspace's own, which knows nothing of the question.
         ``together``, for several group columns: true only when one of them
         says nothing alone (pupil 3 of one school is not pupil 3 of the next) and a source or the
         researcher says so; false when each may make rows alike by itself (machines that share a
@@ -835,7 +866,7 @@ def data_toolkit(context) -> list[ToolSpec]:
             now = service.cleaning(r).limitations()
             return done, [x.text for x in now if done["seal"]["id"] in x.based_on]
 
-        done, limits = await run(sealing)
+        done, limits = await run(sealing, heavy=True)
         sealed = done["seal"]
         return open_result(
             context,
@@ -863,7 +894,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         minutes); elsewhere ``critique`` says why none starts."""
         from management.workspace.data import critic, reading  # they import this module
 
-        result = await run(lambda r: service.verify(r, None))
+        result = await run(lambda r: service.verify(r, None), heavy=True)
         found = {f["id"]: f for f in await run(service.findings)}
 
         def untreated(c) -> list[str]:
@@ -1132,6 +1163,9 @@ def data_toolkit(context) -> list[ToolSpec]:
             )  # fmt: skip
             out |= {"finding": made["id"], "outside": made["counts"]["n_outside"]}
             refs.append(ref("finding", made["id"]))
+        if look.doubted:
+            made = await run(lambda r: service.doubt(r, look.doubted, look.reason))
+            refs += [ref("finding", f["id"]) for f in made]
         return open_result(context, out, refs=refs)
 
     @tool(
@@ -1172,7 +1206,9 @@ def data_toolkit(context) -> list[ToolSpec]:
         """How far the main numbers move when each finding left open is treated the other reasonable
         way (no outcome read): what moves much is a limitation of every
         result on that column, whichever way you clean it."""
-        made, hidden = await run(lambda r: (service.multiverse(r), service.concealed(r)))
+        made, hidden = await run(
+            lambda r: (service.multiverse(r), service.concealed(r)), heavy=True
+        )
         return open_result(
             context,
             {

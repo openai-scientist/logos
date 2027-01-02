@@ -160,12 +160,12 @@ async def ask_in_thread(
     await db.commit()
     existing = requested_run.get()
     run_token = requested_run.set(
-        existing if existing and existing[0] == workspace.id
-        else (workspace.id, run_id)
+        existing if existing and existing[0] == workspace.id else (workspace.id, run_id)
     )
     existing_floor = expected_data_floor.get()
     floor_token = expected_data_floor.set(
-        existing_floor if existing_floor and existing_floor[0] == workspace.id
+        existing_floor
+        if existing_floor and existing_floor[0] == workspace.id
         else (workspace.id, floor)
     )
     try:
@@ -199,11 +199,10 @@ async def ask_in_thread(
             thread = await threads.thread_of(writes, workspace.id, thread_id)
             parent = (
                 await threads.parent_of(writes, thread, body.parent_step_id)
-                if body.parent_step_id else None
+                if body.parent_step_id
+                else None
             )
-            step = threads.keep(
-                thread, answer, body.question, parent, principal.user.id, columns
-            )
+            step = threads.keep(thread, answer, body.question, parent, principal.user.id, columns)
             writes.add(step)
             await writes.flush()
             item = threads.step_item(step)

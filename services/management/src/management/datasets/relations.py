@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import math
 import sqlite3
 import tempfile
 from collections import Counter
@@ -25,20 +24,6 @@ TYPE_SAMPLE_ROWS = 100
 MAX_INMEM_KEYS = MAX_KEY_CELLS
 _SPILL_BATCH = 4096
 _SQLITE_IN_CHUNK = 900
-
-
-def _finite_float(text: str) -> float | None:
-    try:
-        value = float(text)
-    except ValueError:
-        return None
-    if not math.isfinite(value):
-        return None
-    return 0.0 if value == 0.0 else value
-
-
-def _sql_float_text(value: float) -> str:
-    return str(0.0 if value == 0.0 else value)
 
 
 def relations_inputs_sha256(resources) -> str:
@@ -134,8 +119,6 @@ class BoundedKeySet:
         self._table: str | None = None
         self._buffer: list[str] = []
         self.unique = True
-        self._dup_numeric = False
-        self._num_cache: tuple[bool, set[float] | str] | None = None
 
     def _spill(self) -> None:
         db, table = self._pool.next_table()
@@ -153,27 +136,6 @@ class BoundedKeySet:
             return
         batch = self._buffer
         self._buffer = []
-        if not self._dup_numeric:
-            seen_num: set[str] = set()
-            numeric_candidates: list[str] = []
-            for item in batch:
-                if _finite_float(item) is not None:
-                    if item in seen_num:
-                        self._dup_numeric = True
-                        break
-                    seen_num.add(item)
-                    numeric_candidates.append(item)
-            if not self._dup_numeric and numeric_candidates:
-                for start in range(0, len(numeric_candidates), _SQLITE_IN_CHUNK):
-                    chunk = numeric_candidates[start : start + _SQLITE_IN_CHUNK]
-                    placeholders = ",".join("?" for _ in chunk)
-                    row = self._db.execute(
-                        f'SELECT 1 FROM "{self._table}" WHERE value IN ({placeholders}) LIMIT 1',
-                        chunk,
-                    ).fetchone()
-                    if row is not None:
-                        self._dup_numeric = True
-                        break
         before = self._db.total_changes
         self._db.executemany(
             f'INSERT OR IGNORE INTO "{self._table}" VALUES (?)',
@@ -189,8 +151,6 @@ class BoundedKeySet:
         if self._values is not None:
             if value in self._values:
                 self.unique = False
-                if not self._dup_numeric and _finite_float(value) is not None:
-                    self._dup_numeric = True
                 return
             if self._pool.take(1):
                 self._values.add(value)
@@ -201,10 +161,10 @@ class BoundedKeySet:
             self._flush()
 
     def add_series(self, series: pd.Series) -> None:
-        for value in _keys(series, False).dropna():
+        for value in _keys(series).dropna():
             self.add(str(value))
 
-    def _sqlite_count_matches(self, table: str, counts: Counter) -> int:
+    def _sqlite_count_matches(self, counts: Counter) -> int:
         if not counts or self._db is None:
             return 0
         keys = list(counts)
@@ -213,73 +173,23 @@ class BoundedKeySet:
             chunk = keys[start : start + _SQLITE_IN_CHUNK]
             placeholders = ",".join("?" for _ in chunk)
             for (found,) in self._db.execute(
-                f'SELECT value FROM "{table}" WHERE value IN ({placeholders})',
+                f'SELECT value FROM "{self._table}" WHERE value IN ({placeholders})',
                 chunk,
             ):
                 matches += counts[found]
         return matches
 
-    def _numeric_index(self) -> tuple[bool, set[float] | str]:
-        if self._num_cache is not None:
-            return self._num_cache
-        if self._values is not None:
-            num_unique = not self._dup_numeric
-            num_set: set[float] = set()
-            for item in self._values:
-                parsed = _finite_float(item)
-                if parsed is None:
-                    continue
-                if parsed in num_set:
-                    num_unique = False
-                else:
-                    num_set.add(parsed)
-            self._num_cache = (num_unique, num_set)
-            return self._num_cache
+    def stats(self, values: pd.Series) -> tuple[bool, float]:
+        """Whether no key repeats, and the share of ``values`` among the keys."""
         self._flush()
-        db, num_table = self._pool.next_table()
-        num_unique = not self._dup_numeric
-        cursor = db.execute(f'SELECT value FROM "{self._table}"')
-        while rows := cursor.fetchmany(_SPILL_BATCH):
-            nums = []
-            for (item,) in rows:
-                parsed = _finite_float(item)
-                if parsed is not None:
-                    nums.append((_sql_float_text(parsed),))
-            if not nums:
-                continue
-            before = db.total_changes
-            db.executemany(f'INSERT OR IGNORE INTO "{num_table}" VALUES (?)', nums)
-            if db.total_changes - before != len(nums):
-                num_unique = False
-        self._num_cache = (num_unique, num_table)
-        return self._num_cache
-
-    def stats(self, numeric: bool, values: pd.Series) -> tuple[bool, float]:
-        total = len(values)
-        if not numeric:
-            if self._values is not None:
-                if not total:
-                    return self.unique, 0.0
-                counts = Counter(values.astype(str))
-                matches = sum(cnt for val, cnt in counts.items() if val in self._values)
-                return self.unique, matches / total
-            self._flush()
-            if not total:
-                return self.unique, 0.0
-            counts = Counter(values.astype(str))
-            matches = self._sqlite_count_matches(self._table, counts)
-            return self.unique, matches / total
-
-        num_unique, num_store = self._numeric_index()
-        if not total:
-            return num_unique, 0.0
-        if isinstance(num_store, set):
-            counts = Counter(0.0 if float(v) == 0.0 else float(v) for v in values)
-            matches = sum(cnt for val, cnt in counts.items() if val in num_store)
-            return num_unique, matches / total
-        counts = Counter(_sql_float_text(float(v)) for v in values)
-        matches = self._sqlite_count_matches(num_store, counts)
-        return num_unique, matches / total
+        if not len(values):
+            return self.unique, 0.0
+        counts = Counter(values.astype(str))
+        if self._values is not None:
+            matches = sum(cnt for val, cnt in counts.items() if val in self._values)
+        else:
+            matches = self._sqlite_count_matches(counts)
+        return self.unique, matches / len(values)
 
 
 def _read_sample_frame(path: Path, resource, frequency: Counter, limit: int) -> pd.DataFrame:
@@ -400,14 +310,14 @@ def suggest_files(files):
     key_indexes: dict[tuple[str, str], BoundedKeySet] = {}
     with KeyIndexPool() as pool:
 
-        def key_stats(name, column, numeric, values):
+        def key_stats(name, column, values):
             index = key_indexes.get((name, column))
             if index is None:
                 index = BoundedKeySet(pool)
                 for raw in _key_chunks(paths[name], column):
                     index.add_series(raw)
                 key_indexes[(name, column)] = index
-            return index.stats(numeric, values)
+            return index.stats(values)
 
         result = detect_relations(
             frames,

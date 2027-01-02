@@ -20,6 +20,7 @@ from logos_data.kinds import NOT_PROBLEMS
 from logos_data.kinds import words as kind_words
 from logos_dataset import explain
 from logos_dataset import handoff as core
+from logos_dataset.findings import analysis
 from logos_dataset.steps import STEP_WORDS
 from logos_design.standard import exact
 
@@ -867,7 +868,7 @@ def _from_table(h: Any, found: dict) -> list[dict[str, Any]]:
         if pairs:
             out.append(
                 _takeaway(
-                    2, "structure", "eda", "explore",
+                    2, "structure", "ida", "explore",
                     f"{_count(len(pairs), 'pair')} of columns {words}: "
                     + _listed([f"{r['a']} and {r['b']} {r['value']:.2f}" for r in pairs]) + ".",
                     why="Two columns that say the same thing count twice in an explanation.",
@@ -885,7 +886,7 @@ def _from_table(h: Any, found: dict) -> list[dict[str, Any]]:
     if copied:
         out.append(
             _takeaway(
-                2, "structure", "eda", "explore",
+                2, "structure", "ida", "explore",
                 f"{len(copied)} numbers can be worked out almost entirely from the others: "
                 + _listed([r["column"] for r in copied]) + ".",
                 why="In a regression their separate effects cannot be told apart.",
@@ -896,7 +897,7 @@ def _from_table(h: Any, found: dict) -> list[dict[str, Any]]:
     if moving:
         out.append(
             _takeaway(
-                2, "structure", "eda", "explore",
+                2, "structure", "ida", "explore",
                 f"{len(moving)} columns look different at the end of the file than at its start "
                 "(0 is the same, 1 is nothing in common): "
                 + _listed([f"{r['column']} {r['change']:.2f}" for r in moving]) + ".",
@@ -1087,13 +1088,16 @@ def _from_problems(h: Any) -> list[dict[str, Any]]:
     groups: dict[tuple, list[str]] = {}
     for i, f in shown.items():
         if i not in used:
-            groups.setdefault((f["kind"], f["status"], f.get("reason")), []).append(i)
-    for (_, status, reason), ids in groups.items():
+            look = analysis(f["check"], f["columns"], f["reads_outcome"])
+            section = "eda" if look == "eda" else "ida"  # leakage screening stands with the checks
+            groups.setdefault((f["kind"], f["status"], f.get("reason"), section), []).append(i)
+    for (_, status, reason, section), ids in groups.items():
         read = [explain.finding(h.objects[i]) for i in ids]
         still = status in ("error", "unknown")
         out.append(
             _takeaway(
-                3 if still else 1, "open" if still else "noted", "ida", "diagnose", read[0].see,
+                3 if still else 1, "open" if still else "noted", section, "diagnose",
+                read[0].see,
                 why=read[0].why, decided=reason, details=[r.see for r in read[1:]],
                 # what each finding found and the settings it was found with, not its version
                 basis=[*ids, *({"object": i, "field": "columns", "count": True} for i in ids),

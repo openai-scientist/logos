@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from logos_data.objects import Look
+from logos_data.objects import DatasetVersion, Look, Seal
 from logos_data.record import MemoryRecord
 from logos_dataset.layers import ingest
 from logos_dataset.seal import (
@@ -15,7 +15,9 @@ from logos_dataset.seal import (
     decide,
     rows_digest,
     seal_mask,
+    share_limitation,
 )
+from logos_dataset.study import check
 
 
 def _ingested(tmp_path, frame):
@@ -163,3 +165,37 @@ def test_the_rows_a_seed_keeps_aside_never_change(method, columns, strata, diges
     frame = pd.DataFrame({"unit": np.arange(n) * 7 % 31, "y": np.where(np.arange(n) % 3, "a", "b")})
     mask = confirmation_mask(frame, method, 0.2, 20_261, columns, strata)
     assert rows_digest(np.flatnonzero(mask))[:16] == digest
+
+
+def test_one_large_group_does_not_take_most_rows_aside(tmp_path):
+    frame = pd.DataFrame({"g": np.r_[np.zeros(300, int), np.repeat(np.arange(1, 141), 5)]})
+    shares = [
+        confirmation_mask(frame, "by_group", 0.2, s, ["g"], fitted=True).mean() for s in range(50)
+    ]
+    assert max(shares) <= 0.21 and min(shares) >= 0.19
+    # a seal made before is read again as it was drawn: its rows are not these
+    path = tmp_path / "g.csv"
+    frame.to_csv(path, index=False)
+    seal = check(path, MemoryRecord(), seal_text="by_group:0.2:g").seal
+    assert seal.fitted and seal_mask(frame, seal).sum() == seal.confirmation_rows
+    older = seal.model_copy(update={"fitted": False})
+    assert "fitted" not in older.model_dump()
+    drawn = confirmation_mask(frame, "by_group", 0.2, seal.seed, ["g"])
+    assert np.array_equal(seal_mask(frame, older), drawn)
+
+
+def test_a_share_whole_groups_cannot_give_is_a_limitation():
+    version = DatasetVersion.model_construct(id="v")
+    even = pd.DataFrame({"g": np.repeat(np.arange(50), 4)})
+    halves = pd.DataFrame({"g": np.repeat([0, 1], 100)})
+    said = []
+    for frame in (even, halves):
+        aside = confirmation_mask(frame, "by_group", 0.2, 1, ["g"], fitted=True)
+        seal = Seal.model_construct(
+            id="s", method="by_group", fraction=0.2, columns=["g"], seed=1, strata=None,
+            date_format=None, fitted=True, rows=200, confirmation_rows=int(aside.sum()),
+        )  # fmt: skip
+        said.append(share_limitation(frame, seal, version))
+    assert said[0] is None
+    assert "50% of the rows are set aside where 20% was asked" in said[1].text
+    assert "all come from one value of g" in said[1].text

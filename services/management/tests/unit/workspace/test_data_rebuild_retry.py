@@ -16,6 +16,6 @@ async def test_a_rebuild_that_did_not_run_is_tried_again_and_is_no_mismatch(monk
         return {"output_sha256": "a"}
 
     monkeypatch.setattr(lifecycle, "rebuild_table_elsewhere", flaky)
-    assert await lifecycle._rebuilt(None, b"", [], None) == ({"output_sha256": "a"}, "")
+    assert await lifecycle._rebuilt(b"", [], None) == ({"output_sha256": "a"}, "")
     calls.extend([b"", b""])
-    assert await lifecycle._rebuilt(None, b"", [], None) == (None, "no container")
+    assert await lifecycle._rebuilt(b"", [], None) == (None, "no container")

@@ -14,6 +14,7 @@ from typing import Any
 
 from logos_data.kinds import words
 from logos_data.objects import Finding
+from logos_dataset.findings import DOUBTED
 
 _NAMED = 3  # the columns a sentence names; the others are counted
 _SMALL_P = 0.001
@@ -89,8 +90,22 @@ def _missing_word(f: Finding) -> tuple[str, str]:
     )
 
 
+def amount(value: float | str) -> str:
+    """A value as a reader copies it: every digit it has."""
+    if isinstance(value, str):
+        return f'"{value}"'
+    return f"{value:,.0f}" if float(value).is_integer() else f"{value:,}"
+
+
 def _end_code(f: Finding) -> tuple[str, str]:
     value = f.statistics.get("value")
+    if f.check == DOUBTED:
+        return (
+            f"{f.columns[0]} holds {amount(value)} on {count(f.counts.get('n_value'))} rows, and "
+            "nobody could say whether it is real there or was written for an unknown value.",
+            "It is kept. The report sets the result without it beside the main one, or says why "
+            "it could not.",
+        )
     return (
         f"{f.columns[0]} holds {value:g} on {count(f.counts.get('n_rows'))} rows, "
         + ("its only value below zero: it may be a code or a real answer."
@@ -156,16 +171,26 @@ def _ambiguous_dates(f: Finding) -> tuple[str, str]:
     )
 
 
+def _out_of_range(f: Finding) -> tuple[str, str]:
+    s = f.statistics
+    return (
+        f"{_of_rows(f, 'n_out_of_range')} hold a date in {f.columns[0]} far from all the others, "
+        f"which run from {s.get('first')} to {s.get('last')}.",
+        "The gap is longer than the whole time the others span. A year typed wrong or a date that "
+        "stands for no date moves every duration and every order made from it.",
+    )
+
+
 def _grouped_numbers(f: Finding) -> tuple[str, str]:
     marks = f.statistics.get("decimal_marks") or []
     how = (
-        "They read as whole numbers (1,234 is 1234) or with a decimal comma (1.234): a document "
-        "or the size of the others says which"
+        "The mark may group thousands or begin the decimals (1,234 or 1.234 as 1234, or a little "
+        "over 1): a document or the size of the others says which"
         if len(marks) > 1
         else f"Their decimal mark is '{marks[0]}'"
     )
     return (
-        f"{f.columns[0]} holds numbers with a mark between their thousands, so its "
+        f"{f.columns[0]} holds numbers with a mark that may group their thousands, so its "
         f"{count(f.counts.get('n_rows'))} filled cells are read as text.",
         f"No mean or model reads them until they are cast to numbers (a cast step to float with "
         f"`decimal`). {how}.",
@@ -173,13 +198,12 @@ def _grouped_numbers(f: Finding) -> tuple[str, str]:
 
 
 def _mixed_types(f: Finding) -> tuple[str, str]:
+    levels = f.counts.get("levels") or {}
+    told = ", ".join(f"“{t}” on {count(n)} rows" for t, n in levels.items())
+    rest = f.counts["n_minority"] - sum(levels.values())
+    if told and rest:
+        told += f", and {count(rest) if rest >= FEW else 'a few'} in rarer texts"
     if "kept_as" in f.statistics:
-        levels = f.counts.get("levels") or {}
-        lost = f.counts["n_minority"]
-        told = ", ".join(f"“{t}” on {count(n)} rows" for t, n in levels.items())
-        rest = lost - sum(levels.values())
-        if told and rest:
-            told += f", and {count(rest) if rest >= FEW else 'a few'} in rarer texts"
         return (
             f"{f.columns[0]} is read as numbers, and {_of_rows(f, 'n_minority')} hold a text that "
             f"is no number{f': {told}' if told else ''}.",
@@ -188,8 +212,9 @@ def _mixed_types(f: Finding) -> tuple[str, str]:
         )
     return (
         f"{f.columns[0]} mixes numbers and words: the rarer kind is on "
-        f"{_of_rows(f, 'n_minority')} ({share(_value(f))}).",
-        "Those cells may be read as empty, or the whole column as text.",
+        f"{_of_rows(f, 'n_minority')} ({share(_value(f))}){f': {told}' if told else ''}.",
+        "Those cells may be read as empty, or the whole column as text"
+        + (": say what each word stands for." if told else "."),
     )
 
 
@@ -290,6 +315,15 @@ def _repeated_configuration(f: Finding) -> tuple[str, str]:
     )
 
 
+def _but_for_key(f: Finding) -> str:
+    """What the count of repeated rows says of the columns that name each row."""
+    out = names(f.statistics.get("left_out") or [])
+    if not set(f.statistics.get("left_out") or []) & set(f.columns):
+        return f", and but for {out}, different on every row" if out else ""
+    more = f.counts.get("n_but_for_key")
+    return f"; {count(more)} do once {out} is left out, copies or cases that agree" if more else ""
+
+
 def _exact_duplicates(f: Finding) -> tuple[str, str]:
     alone = f.counts.get("n_only_in_copies")
     held = (
@@ -299,8 +333,8 @@ def _exact_duplicates(f: Finding) -> tuple[str, str]:
     )
     return (
         f"{count(f.counts.get('n_duplicates'))} rows repeat an earlier row exactly on every "
-        f"column but the outcome, which this check does not read.{held} Whether the copies agree "
-        "on the outcome is checked on the open rows, once the data is sealed.",
+        f"column but the outcome, which this check does not read{_but_for_key(f)}.{held} Whether "
+        "the copies agree on the outcome is checked on the open rows, once the data is sealed.",
         "A copy counts the same case twice; whether it is a copy or two real cases that agree is "
         "for the people who made the file to say.",
     )
@@ -308,6 +342,15 @@ def _exact_duplicates(f: Finding) -> tuple[str, str]:
 
 def _label_variant(f: Finding) -> tuple[str, str]:
     c = f.counts
+    if spellings := f.statistics.get("spellings"):
+        held = c.get("levels", {})
+        each = ", ".join(
+            f"“{v}” for “{m}” on {count(held.get(v))} rows" for v, m in spellings.items()
+        )
+        return (
+            f"{f.columns[0]} holds {each}.",
+            "Each spelling counts as an answer of its own unless they are joined.",
+        )
     return (
         f"{count(c.get('n_spelled_apart'))} of the {count(c.get('n_labels'))} answers of "
         f"{f.columns[0]} are written more than one way (case, spaces, a stray "
@@ -465,7 +508,8 @@ def _invalid_weights(f: Finding) -> tuple[str, str]:
 
 def _clear(f: Finding) -> tuple[str, str]:
     return (
-        f"The check {f.check} read {names(f.columns) or 'the table'} and found nothing.",
+        f"The check {f.check} read {names(f.columns) or 'the table'} and found nothing"
+        f"{_but_for_key(f)}.",
         "A check that ran and found nothing is evidence too: no finding never reads as no look.",
     )
 
@@ -478,7 +522,20 @@ def _skipped(f: Finding) -> tuple[str, str]:
     )
 
 
+def _careless_longstring(f: Finding) -> tuple[str, str]:
+    s = f.statistics
+    return (
+        f"{_of_rows(f, 'n_flagged')} give one answer to {count(s.get('cutoff'))} or more questions "
+        "in a row. Answers drawn apart, each as often as it is given, would do so on about "
+        f"{s.get('expected_by_chance')}.",
+        "A person who does not read the questions often repeats one answer, and so does one who "
+        "truly feels the same about all of them: honest answers to questions that go together "
+        "make more such rows than chance does.",
+    )
+
+
 SENTENCES: dict[str, Sentence] = {
+    "careless_longstring": _careless_longstring,
     "missing_word": _missing_word,
     "end_code": _end_code,
     "zero_inflation": _zero_inflation,
@@ -488,6 +545,7 @@ SENTENCES: dict[str, Sentence] = {
     "mixed_types": _mixed_types,
     "ambiguous_dates": _ambiguous_dates,
     "grouped_numbers": _grouped_numbers,
+    "out_of_range": _out_of_range,
     "linear_combination": _linear_combination,
     "cluster_icc": _cluster_icc,
     "co_missing": _co_missing,
@@ -539,8 +597,9 @@ def finding_detail(f: Finding) -> str:
 def finding(f: Finding) -> Explanation:
     """The three levels of one finding. A kind with no template of its own is told by its check
     and its numbers, and so is a finding of the agent: it may take a kind of the library, but
-    its numbers are its own, not the ones the template reads."""
-    make = None if f.source == "agent" else SENTENCES.get(f.kind)
+    its numbers are its own, not the ones the template reads (but for a value in doubt, which the
+    platform counts)."""
+    make = None if f.source == "agent" and f.check != DOUBTED else SENTENCES.get(f.kind)
     if make is None:
         see = f"The check {f.check} found {words(f.kind)} in {names(f.columns)}."
         why = "What it means for the question is for someone to judge from the numbers below."
@@ -576,6 +635,7 @@ READINGS: dict[str, tuple[str, ...]] = {
     "unit_scale": ("Those rows are in another unit.", "They are real values that far away."),
     "ambiguous_dates": ("The day comes first.", "The month comes first."),
     "grouped_numbers": ("The cells are amounts.", "The cells are codes."),
+    "out_of_range": ("Those dates are wrong or stand for none.", "They are real dates."),
     "mixed_types": ("The words are codes for a missing value.", "The column holds two measures."),
     "linear_combination": ("One column is computed from the others.", "They measure one thing."),
     "cluster_icc": ("The rows of a group are not independent.", "The group stands for a measure."),

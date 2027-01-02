@@ -18,9 +18,11 @@ from logos_dataset.rebuild import rebuild_table_elsewhere
 from sqlalchemy import select
 
 from management.core.errors import APIError
+from management.core.heavy import run_heavy
 from management.datasets.models import DatasetVersion
 from management.main import create_app
 from management.workspace import products, runs
+from management.workspace.data import jobs as jobs_module
 from management.workspace.data import lifecycle
 from management.workspace.data.jobs import jobs_of
 from management.workspace.design import facts
@@ -680,6 +682,86 @@ async def test_a_step_learning_from_the_sealed_held_out_part_refuses_the_publica
             "learns_from_holdout",
             "verification_broken",
         }
+
+
+async def test_a_seal_made_while_a_revision_is_assessed_is_the_one_its_version_states(
+    harness: Harness, monkeypatch
+):
+    rebuilt, sealed = lifecycle._rebuilt, []
+    async with harness.client() as client:
+        s = await study(harness, client)
+        intake = await _intake(client, s, await _upload(client, s, bank(), "Bank"))
+        ws = await _opened(client, s, intake["id"], outcome="y")
+        base = f"{s.base}/{ws['id']}/data"
+
+        async def job(name: str, body: dict) -> None:
+            answer = await client.post(f"{base}/{name}", json=body, headers=s.headers)
+            assert answer.status_code == 202, answer.text
+            await jobs_of(harness.app.state).settle()
+
+        await job("checks", {"dataset_version_id": intake["id"], "outcome": "y",
+                             "positive": "yes"})  # fmt: skip
+        unknown = {"values": ["hue"], "reason": "unknown"}
+        two = await _step(client, s, ws, 1, kind="to_missing", columns=["city"], params=unknown)
+        three = await _approve(client, s, ws, two)
+        await _verified(harness, client, s, ws)
+
+        async def then_sealed(*args):
+            made = await rebuilt(*args)
+            if not sealed:
+                sealed.append(True)
+                await job("seal", {"method": "random", "fraction": 0.2})
+                await job("verify", {})
+            return made
+
+        monkeypatch.setattr(lifecycle, "_rebuilt", then_sealed)
+        published = await client.post(
+            f"{base}/revisions/{three['number']}/publish", headers=s.headers
+        )
+        assert published.status_code == 201, published.text
+    async with harness.factory() as db:
+        (version,) = await db.scalars(
+            select(DatasetVersion).where(DatasetVersion.kind == "published")
+        )
+    said = {x["kind"] for x in version.source_details["research_contract"]["constraints"]}
+    assert "sealed_part" in said and version.source_details["seal_part"]["confirmation_rows"]
+    assert "no_holdout" not in {x["code"] for x in version.quality_label["limitations"]}
+
+
+async def test_every_job_on_a_table_waits_for_its_turn_by_the_size_of_the_table(
+    harness: Harness, monkeypatch
+):
+    sizes: list[int] = []
+
+    async def turn(size, work, *args):
+        sizes.append(size)
+        return await run_heavy(size, work, *args)
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        intake = await _intake(client, s, await _upload(client, s, bank(), "Bank"))
+        ws = await _opened(client, s, intake["id"], outcome="y")
+        base = f"{s.base}/{ws['id']}/data"
+        params = {"values": ["hue"], "reason": "unknown"}
+        two = await _step(client, s, ws, 1, kind="to_missing", columns=["city"], params=params)
+        monkeypatch.setattr(jobs_module, "run_heavy", turn)
+        found = {}
+        for name, body in (
+            ("checks", {"dataset_version_id": intake["id"], "outcome": "y", "positive": "yes"}),
+            ("seal", {"method": "random", "fraction": 0.2}),
+            ("eda", None),
+            (f"steps/{two['steps'][0]['id']}/preview", None),
+            ("verify", {}),
+        ):
+            sizes.clear()
+            answer = await client.post(f"{base}/{name}", json=body, headers=s.headers)
+            assert answer.status_code == 202, answer.text
+            await jobs_of(harness.app.state).settle()
+            found[name] = max(sizes)  # a route may read the record alone before its job
+        assert len(set(found.values())) == 1 and found["checks"] > 0, found
+        sizes.clear()
+        assert (await client.get(f"{base}/steps")).status_code == 200
+        assert set(sizes) == {0}  # a read of the record waits for nobody
 
 
 async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(

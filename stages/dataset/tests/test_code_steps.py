@@ -10,7 +10,7 @@ import pytest
 from logos_data.objects import Constraint, Step
 from logos_dataset.cleaning import LEARNS, Cleaning
 from logos_dataset.steps import ROW_KEY, UNAVAILABLE, StepRefused, code_runner
-from logos_dataset.verify import CODE_LIMITATION_TEXT, verify
+from logos_dataset.verify import CODE_LIMITATION_TEXT, UNTESTED_LIMITATION_TEXT, verify
 from tests.bank_like import checked_bank
 
 NINES = "def step(df):\n    df['pdays'] = df['pdays'].mask(df['pdays'] == 999)\n    return df\n"
@@ -105,3 +105,52 @@ def test_a_step_that_learns_from_other_rows_is_labelled_and_hands_on_a_constrain
     assert step.id not in [e["step"] for e in cleaning.head().recipe]
     (fold,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
     assert fold.value["binding"] is True and step.id in fold.based_on
+
+
+FILL_AND_DROP = """def step(df):
+    df['duration'] = df['duration'] - df['duration'].mean()
+    return df[df['pdays'] != 3]
+"""
+FAR_OUT = "def step(df):\n    return df[df['duration'] < df['duration'].quantile(0.95)]\n"
+RECENT = "def step(df):\n    return df[df['pdays'] != 3]\n"
+COPIES = "def step(df):\n    return df[['job', 'marital', 'campaign']].drop_duplicates()\n"
+LAST_OF = "def step(df):\n    return df.drop_duplicates('euribor3m', keep='last')\n"
+
+
+@pytest.mark.parametrize(
+    ("code", "learns", "said"),
+    [
+        (FILL_AND_DROP, True, "learns_from_other_rows"),
+        (FAR_OUT, True, "learns_from_other_rows"),
+        (RECENT, False, None),
+        (COPIES, False, "drops_copies"),
+        (LAST_OF, False, "drops_copies"),
+    ],
+)
+def test_a_code_step_that_drops_rows_is_tested_for_learning_too(bank, code, learns, said):
+    """One dropped row let a mean of every row, the sealed ones too, into the table."""
+    record, cleaning = bank
+    with code_runner(FakeSandbox()):
+        step = cleaning.propose_code(code, reason="r", by="agent")
+        assert step.step_class == "rows" and step.locality.get("reason") == said
+        if learns:
+            assert step.state == "in_fold" and cleaning.head().recipe == []
+            assert any(c.kind == "learn_in_fold" for c in record.items(Constraint))
+            return
+        assert cleaning.approve(step.id, "ana").step.state == "approved"
+        result = verify(cleaning, cleaning.head())
+    assert next(c for c in result.conditions if c["name"] == "steps")["holds"]
+    assert not any(x.get("text") == UNTESTED_LIMITATION_TEXT for x in result.limitations)
+
+
+def test_a_rows_step_approved_before_it_was_tested_is_told_as_a_limitation(bank, monkeypatch):
+    _, cleaning = bank
+    old = {"local": None, "reason": "rows_step_measured_by_impact"}
+    with code_runner(FakeSandbox()):
+        with monkeypatch.context() as before:
+            real = cleaning._code_run
+            before.setattr(cleaning, "_code_run", lambda *a: (real(*a)[0], old))
+            cleaning.approve(cleaning.propose_code(FAR_OUT, reason="r", by="agent").id, "ana")
+        result = verify(cleaning, cleaning.head())
+    assert next(c for c in result.conditions if c["name"] == "steps")["holds"]
+    assert any(x.get("text") == UNTESTED_LIMITATION_TEXT for x in result.limitations)

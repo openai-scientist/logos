@@ -38,9 +38,11 @@ def test_only_the_sandboxes_an_earlier_start_left_open_are_removed(tmp_path):
 
 def test_every_sandbox_has_no_network_and_carries_its_kind_and_its_start(monkeypatch):
     engine = SimpleNamespace(
-        images=SimpleNamespace(get=lambda name: name), containers=SimpleNamespace()
+        images=SimpleNamespace(get=lambda name: SimpleNamespace(id="sha256:abc")),
+        containers=SimpleNamespace(),
     )
     monkeypatch.setattr("docker.from_env", lambda: engine)
     _, options = sandbox.client_and_options(SimpleNamespace(workspace_sandbox=None))
     assert options.labels == {sandbox.KIND_LABEL: "data", sandbox.BOOT_LABEL: sandbox.BOOT}
     assert options.network_mode == "none"
+    assert options.image == "sha256:abc"  # the image itself, not a tag that may move

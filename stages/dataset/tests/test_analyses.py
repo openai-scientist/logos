@@ -163,3 +163,17 @@ def test_noise_is_neither_strong_nor_reversing_and_a_planted_turn_is():
     assert all(r["strength"] < 0.1 for r in noise)
     # ten parts at 95% each: a side may be clear by chance, both sides almost never
     assert sum(r["holds"] == "reverses" for r in noise) <= 1
+
+
+def test_a_plain_model_does_not_score_rows_of_a_unit_it_learnt_from():
+    """Each village holds one outcome drawn at random: its name told the others of its rows."""
+    rng = np.random.default_rng(0)
+    village = np.repeat(np.arange(40), 15)
+    x = pd.DataFrame({"village": [f"v{i}" for i in village], "x": rng.normal(size=N)})
+    y = pd.Series(np.where(rng.random(40)[village] < 0.5, "yes", "no"), name="y")
+    table = analyses.table_of(x, x, 5, {"village": "unit"})
+    b = analyses._beside(table, y, "yes", np.ones(N, bool), "all", {})
+    made = outcome.plain_model(b, False)
+    scores = [r["model"] for r in made["rows"] if r["measure"] == "roc_auc"]
+    assert np.mean(scores) < 0.75 and made["folds"] == "whole values of village drawn at random"
+    assert any("rows of one village" in note for note in outcome.plain_model(b, True)["notes"])

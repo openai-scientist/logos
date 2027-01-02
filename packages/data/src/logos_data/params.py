@@ -87,6 +87,8 @@ class Params(BaseModel):
     max_negative_share: float = _of(0.25, "Largest share of rows that negative codes can hold")
     code_distance: float = _of(10.0, "Spreads between a suspect code and the rest of the column")
     pattern_gap_steps: float = _of(2.0, "Steps between a code such as 999 and the next value")
+    repeat_gap_steps: float = _of(10.0, "Steps between a repeated end value and the next value")
+    repeat_ratio: float = _of(2.0, "Times as many rows as any value near a repeated end value")
     pattern_max_share: float = _of(0.05, "Largest share of rows that a code such as 999 can hold")
     near_copy_rows: int = _of(30, "Fewest rows two columns share to compare as copies")
     scale_tolerance: float = _of(0.25, "Distance from a power of ten allowed for a unit slip")

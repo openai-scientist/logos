@@ -7,7 +7,7 @@ import pytest
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
-from logos_dataset.recheck import recheck
+from logos_dataset.recheck import breaks, recheck
 from logos_dataset.study import check
 from logos_dataset.verify import _unit_left
 
@@ -34,6 +34,22 @@ def test_a_range_is_counted_by_its_own_ends():
     assert recheck(prices, _finding("out_of_range", ["price"], low=0.0, high=100.0)) == 2
     assert recheck(prices.iloc[1:], _finding("out_of_range", ["price"], low=0.0)) == 0
     assert recheck(prices, _finding("out_of_range", ["price"])) is None
+
+
+def test_what_must_hold_is_counted_by_the_part_it_breaks():
+    """A short rule says of errors nobody listed that they are wrong: a slip in a code, a city
+    that is not that of its postcode, an age no one has. An empty cell breaks nothing."""
+    zips = ["10001"] * 5 + ["94110"] * 4 + ["9411x", None]
+    city = ["NY"] * 4 + ["NYC"] + ["SF"] * 4 + ["SF", "NY"]
+    table = pd.DataFrame({"zip": zips, "city": city, "age": [30] * 9 + [455, None]})
+    assert breaks(table, "zip", {"written": "[0-9]{5}"})["written"].to_numpy().nonzero()[0] == [9]
+    assert breaks(table, "city", {"follows": "zip"})["follows"].to_numpy().nonzero()[0] == [4]
+    ages = breaks(table, "age", {"low": 0, "high": 120, "written": None})
+    assert ages.sum().to_dict() == {"low": 0, "high": 1}
+    # two rows that differ have no majority to break
+    assert not breaks(table.iloc[[3, 4]], "city", {"follows": "zip"}).any(axis=None)
+    assert recheck(table, _finding("out_of_range", ["zip"], written="[0-9]{5}")) == 1
+    assert recheck(table.iloc[:9], _finding("out_of_range", ["zip"], written="[0-9]{5}")) == 0
 
 
 def test_duplicates_are_counted_only_while_every_compared_column_is_there():

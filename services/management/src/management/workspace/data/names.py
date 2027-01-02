@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import weakref
 from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import UUID
@@ -16,6 +17,7 @@ from logos_agent import OpenDisclosure, Refused, Result, Role, Runtime, tool
 from logos_dataset.combine import SOURCE_COLUMN
 from sqlalchemy import select
 
+from management.core.errors import APIError
 from management.datasets.personal_columns import (
     HOLDS_PERSONAL_DATA,
     Personal,
@@ -47,6 +49,7 @@ INSTRUCTIONS = (
     "written as they are given, or with an empty list. The researcher can change your answer."
 )
 TRIES = 2
+_reading: weakref.WeakValueDictionary[UUID, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 class _Booked:
@@ -71,11 +74,9 @@ async def read(
     versions = tuple(versions)
     if not await _unread(app_state, study_id, versions):
         return ""
-    lock = getattr(app_state, "names_read", None)
-    if lock is None:
-        lock = app_state.names_read = asyncio.Lock()
     told: list[str] = []
-    async with lock:  # two that need them at once read them once
+    # two that need them at once read them once; another project does not wait for it
+    async with _reading.setdefault(study_id, asyncio.Lock()):
         for source, personal in (await _unread(app_state, study_id, versions)).items():
             for _ in range(TRIES):
                 try:
@@ -85,6 +86,8 @@ async def read(
                 except Exception as error:  # noqa: BLE001 - the work goes on, and says what is hidden
                     logger.warning("the column names were not read: %s", type(error).__name__)
                     why = type(error).__name__
+                    if isinstance(error, APIError) and error.code == "AI_SERVICE_BUSY":
+                        break  # its client already waited and asked again; the person waits too
                 if not why:
                     now = await _personal(app_state, study_id, source, versions)
                     known = (now.known or frozenset()) - {SOURCE_COLUMN}
@@ -96,7 +99,7 @@ async def read(
                         "(data_open_columns)."
                     )
                     break
-            else:
+            if why:
                 told.append(
                     f"The column names could not be read ({why}), so no value of these columns is "
                     f"shown to you or to any computation: {', '.join(sorted(personal.unread))}. "

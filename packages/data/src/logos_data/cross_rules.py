@@ -26,6 +26,7 @@ order of the rows or of the columns."""
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations
@@ -103,12 +104,14 @@ def _move_together(frame: pd.DataFrame, first: str, second: str, rank_r_min: flo
     return bool(r == r and r >= rank_r_min)
 
 
-_WORD = re.compile(r"[a-z]{3,}")
+_WORD = re.compile(r"[^\W\d_]{3,}")  # letters of any language
 #: rows a pair of columns is first read on; only a pair that may hold is read on every row
 _FIRST_READ = 5_000
 
 
 def _name_words(column: str) -> set[str]:
+    # an accent written as a mark of its own would cut its word in two
+    column = unicodedata.normalize("NFC", column)
     return set(_WORD.findall(re.sub(r"([a-z])([A-Z])", r"\1 \2", column).lower()))
 
 

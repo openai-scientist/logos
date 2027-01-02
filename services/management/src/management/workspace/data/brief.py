@@ -69,9 +69,15 @@ def _core(record: WorkspaceRecord) -> dict[str, Any]:
         "documents": [d.name for d in record.items(Document)],  # type: ignore[attr-defined]
         "context": _context(record),
         "timing_answers": [
-            {"column": c, "when": IN_WORDS[s.value], "status": s.status, "reason": s.words}
+            {
+                "column": c,
+                "when": IN_WORDS[s.value],
+                "status": s.status,
+                # the reason of an assumption is the assistant's own words
+                **({} if s.status == "assumed" else {"reason": s.words}),
+            }
             for c, s in answers(work).items()
-        ],
+        ],  # fmt: skip
     }
 
 

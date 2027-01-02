@@ -7,8 +7,10 @@
    suite run on layer 2 cannot see (it reads the outcome, or the agent added it): it is not
    checked again, and listed as a limitation.
 2. ``steps``: every step of the recipe keeps the outcome rule, and passed the row-locality test,
-   or (adding or dropping rows) was measured by its effect. A step that learns from the data
-   fails, whoever approved it: layer 2 learns no parameter, such a step is fitted in the fold.
+   or only drops copies of rows that stay. A step written as code that dropped rows before such
+   steps were tested was measured by its effect alone: a limitation says so. A step that learns
+   from the data fails, whoever approved it: layer 2 learns no parameter, such a step is fitted in
+   the fold.
 3. ``rebuild``: layer 2 built again in a new process from layer 0 and the recipe has the hash
    recorded, and the recipe has the hash recorded. A recipe with a step written as code is built
    again by running that code again in the sandbox, never from what a run kept; such a step only
@@ -58,6 +60,7 @@ from logos_dataset.recheck import COUNTS, recheck, unit_left
 from logos_dataset.steps import (
     CATALOGUE,
     CODE,
+    ROWS_BY_IMPACT,
     StepRefused,
     apply_recipe,
     apply_step,
@@ -70,6 +73,12 @@ CODE_LIMITATION = "code_step_rebuild_only"
 CODE_LIMITATION_TEXT = (
     "A step the agent wrote as code is only rebuildable: run again in the sandbox it gives the "
     "same digest, with none of the other guarantees of a catalogue step"
+)
+UNTESTED_LIMITATION = "rows_code_not_tested"
+UNTESTED_LIMITATION_TEXT = (
+    "A step written as code that drops rows was approved before such steps were tested for "
+    "learning from the other rows: it may carry the rows kept aside into the table. Propose the "
+    "same code again to test it"
 )
 READ_LIMITATION = "file_reads_differently"
 READ_LIMITATION_TEXT = (
@@ -270,6 +279,8 @@ def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
             failing.append({"step": step.id, "reason": "learns_from_the_data"})
         elif not (local is True or (local is None and step.step_class == "rows")):  # type: ignore[attr-defined]
             failing.append({"step": step.id, "reason": "no_locality_pass"})
+        elif step.kind == CODE and step.locality.get("reason") == ROWS_BY_IMPACT:  # type: ignore[attr-defined]
+            cleaning.add_limitation(UNTESTED_LIMITATION, UNTESTED_LIMITATION_TEXT)
     return {
         "holds": not failing,
         "failing": failing,

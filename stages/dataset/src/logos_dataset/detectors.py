@@ -82,6 +82,21 @@ def response_variability(values: np.ndarray) -> np.ndarray:
         return np.nanstd(values, axis=1)
 
 
+def runs_by_chance(block: np.ndarray, cut: int) -> float:
+    """How many rows of ``block`` would hold ``cut`` equal answers in a row if each answer were
+    drawn alone, by the shares of its own question. People answer alike questions alike, so honest
+    rows with such a run are more than this, not fewer."""
+    levels = np.unique(block[~np.isnan(block)])
+    # the chance of each last answer (row) and length of its run (column), none yet of ``cut``
+    held = np.zeros((len(levels), cut - 1))
+    for j, answers in enumerate(block.T):
+        given = answers[~np.isnan(answers)]
+        share = np.array([(given == level).sum() for level in levels]) / max(len(given), 1)
+        first = share if j == 0 else (held.sum() - held.sum(axis=1)) * share
+        held = np.column_stack([first, held[:, :-1] * share[:, None]])
+    return float(len(block) * (1 - held.sum())) if len(levels) else 0.0
+
+
 def careless(
     frame: pd.DataFrame,
     items: list[str],
@@ -110,8 +125,9 @@ def careless(
         inverse = np.linalg.pinv(np.cov(complete, rowvar=False))
         distance = np.einsum("ij,jk,ik->i", centred, inverse, centred)
         distance_rows = rows[distance > cut]
+    chance = {"cutoff": run_cut, "expected_by_chance": round(runs_by_chance(block, run_cut), 1)}
     return {
-        "longstring": Flagged(answered[runs >= run_cut], len(block), items, {"cutoff": run_cut}),
+        "longstring": Flagged(answered[runs >= run_cut], len(block), items, chance),
         "irv": Flagged(answered[spread <= irv_max], len(block), items, {"cutoff": irv_max}),
         "mahalanobis": Flagged(distance_rows, len(complete), items, {"cutoff": round(cut, 6)}),
     }

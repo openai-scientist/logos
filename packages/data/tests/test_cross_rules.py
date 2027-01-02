@@ -4,7 +4,7 @@ table, and blind to the values of an outcome."""
 import numpy as np
 import pandas as pd
 
-from logos_data.cross_rules import cross_rule_candidates
+from logos_data.cross_rules import _name_words, cross_rule_candidates
 
 
 def _ask(frame: pd.DataFrame, **overrides):
@@ -62,3 +62,8 @@ def test_an_outcome_is_read_only_through_its_empty_cells():
         numeric=["pay", "paid_total", "part", "rest"],
     )
     assert found == again
+
+
+def test_names_share_a_word_in_any_language():
+    assert _name_words("điểm_toán") & _name_words("Điểm Văn") == {"điểm"}
+    assert _name_words("minTemp") == {"min", "temp"}

@@ -63,22 +63,28 @@ def _lone_negatives(numbers: pd.Series, floor: int, p: Params) -> set[float]:
     return {float(v) for v in counts.index}
 
 
-def _is_pattern_code(value: float, rest: pd.Series, total: int, rows: int, p: Params) -> bool:
-    """A value that looks typed in as a code: nines or a 97/98 sibling (9, 99, 98, 997) above every
-    other value, in a small part of the column. It stands at least ``pattern_gap_steps`` steps of
-    the column's own grid (the median gap between neighbouring distinct values) from the next
-    value, so a count that runs on up to 99 does not count. Such a code can lie within ten
-    spreads. Only a candidate: the researcher's data says whether it is a code."""
-    steps = np.diff(np.sort(rest.unique()))
-    gap = value - float(rest.max())
-    if steps.size == 0 or gap < p.pattern_gap_steps * float(np.median(steps)):
+def _is_pattern_code(
+    value: float, rest: pd.Series, total: int, rows: int, side: int, p: Params
+) -> bool:
+    """A value that looks typed in as a code: a whole number at the end of the column (``side``),
+    in a small part of it, that repeats where values are few. Whatever its digits, it holds
+    ``repeat_ratio`` times the rows of any value of the tenth of the column's values beside it, and
+    stands ``repeat_gap_steps`` steps of the column's own grid (the median gap between neighbouring
+    distinct values) from the next one. Nines or a 97/98 sibling (9, 99, 98, 997) above the rest
+    are read as a code from ``pattern_gap_steps`` steps on, so a count that runs on up to 99 does
+    not count. Such a code can lie within ten spreads. Only a candidate: the researcher's data says
+    whether it is a code."""
+    held = rest.value_counts()
+    steps = np.diff(np.sort(held.index.to_numpy()))
+    if steps.size == 0 or rows > p.pattern_max_share * total or not value.is_integer():
         return False
-    return (
-        rows <= p.pattern_max_share * total
-        and value > 0
-        and value.is_integer()
-        and bool(NINES.match(str(int(value))))
-    )
+    gap = abs(value - float(rest.max() if side > 0 else rest.min())) / float(np.median(steps))
+    gap *= 1 + 1e-9  # ten steps of a tenth are 9.999999 in floating point
+    if side > 0 and value > 0 and NINES.match(str(int(value))) and gap >= p.pattern_gap_steps:
+        return True
+    levels = held.index.to_series()
+    beside = held[levels >= levels.quantile(0.9) if side > 0 else levels <= levels.quantile(0.1)]
+    return gap >= p.repeat_gap_steps and rows >= p.repeat_ratio * int(beside.max())
 
 
 def _stranded(numbers: pd.Series, floor: int, side: int, p: Params) -> list[tuple[float, int]]:
@@ -105,7 +111,7 @@ def _stranded(numbers: pd.Series, floor: int, side: int, p: Params) -> list[tupl
         if (
             value not in lone
             and not far
-            and not (side > 0 and _is_pattern_code(value, rest, len(numbers), rows, p))
+            and not _is_pattern_code(value, rest, len(numbers), rows, side, p)
         ):
             break
         found.append((value, rows))
@@ -122,8 +128,8 @@ def suspect_codes(
 ) -> list[dict[str, Any]]:
     """A value at an end of a column that at least ``min_code_rows`` rows (and ``min_code_share``
     of the filled ones) share, with more than ``code_distance`` robust spreads between it and every
-    other value, or that is negative where no other value is, or that is a short row of nines (or
-    97/98) above the rest of the column (``_is_pattern_code``). A value inside the column's range
+    other value, or that is negative where no other value is, or that repeats apart from the few
+    values beside it, nines most readily (``_is_pattern_code``). A value inside the column's range
     is never a suspect, so a rounded salary with higher salaries above it is left alone; nor is a
     zero. A declared missing code is no suspect, and a column
     whose other rows barely vary is left alone. A negative value leaves as its magnitude with

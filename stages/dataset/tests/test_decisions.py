@@ -2,9 +2,10 @@
 
 import pytest
 
-from logos_data.objects import Look
+from logos_data.objects import Finding, Look, Step
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.context import add_range_check
+from logos_dataset.decisions import treating
 from logos_dataset.handoff import handoff
 from logos_dataset.runs import add_run
 from tests.bank_like import bank_like
@@ -26,6 +27,40 @@ def test_an_approved_step_another_needs_is_withdrawn_after_it(tmp_path):
     for step_id in reversed(made):
         cleaning.reject(step_id, "ana", "r")
     assert cleaning.recipe() == []
+
+
+@pytest.mark.parametrize(
+    ("params", "treated"),
+    [
+        ({"below": 0, "above": 100}, True),
+        ({"values": [999]}, True),
+        ({"above": 1000}, False),
+        ({"below": 0}, False),
+        ({"above": 100, "where": [{"column": "g", "value": "a"}]}, False),
+    ],
+)
+def test_a_code_is_treated_by_the_bounds_that_empty_it_as_by_its_name(params, treated):
+    code = Finding(check="end_codes", check_version="4", kind="end_code", columns=["y"],
+                   params={}, status="unknown", statistics={"value": 999.0})  # fmt: skip
+    step = Step(kind="to_missing", columns=["y"], params=params, state="approved",
+                step_class="value", reason="r", proposed_by="a")  # fmt: skip
+    assert (treating(code, {code.id}, [step]) is step) == treated
+
+
+def test_a_code_is_treated_once_every_writing_of_it_and_every_figure_is_reached():
+    def treats(statistics, **params):
+        code = Finding(check="c", check_version="4", kind="missing_word", columns=["y"], params={},
+                       status="unknown", statistics=statistics)  # fmt: skip
+        step = Step(kind="to_missing", columns=["y"], params=params, state="approved",
+                    step_class="value", reason="r", proposed_by="a")  # fmt: skip
+        return treating(code, {code.id}, [step]) is step
+
+    read = {"words": ["NONE", "none"], "basis": "read"}
+    assert not treats(read, values=["none"]) and treats(read, values=["none", "NONE"])
+    check = {"words": ["NONE", "none"], "basis": "fallback"}  # as the cells write them, too
+    assert not treats(check, values=["none"]) and treats(check, values=["none", "NONE"])
+    assert not treats({"value": 9999999.0}, above=9999999)
+    assert treats({"value": 1000001.0}, above=1000000)
 
 
 def test_the_positive_class_is_declared_without_a_look_and_reaches_the_handoff(tmp_path):

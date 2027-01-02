@@ -14,7 +14,7 @@ from typing import Any
 
 from logos_data.objects import DatasetVersion
 from logos_data.phase_plan import Criterion, Exit, Output, Phase, PhasePlan, Roles, Row
-from logos_dataset.handoff import EXITS, FIRST, GOALS, INTEGRITY, PHASE_EXIT, PHASES, WITH_DATA
+from logos_dataset.handoff import EXITS, FIRST, GOALS, INTEGRITY, PHASES, WITH_DATA
 
 #: What a newcomer can try before the answer (``Phase.ask``).
 ASKS: dict[str, str] = {
@@ -204,13 +204,3 @@ def rows(
             ],
         )  # fmt: skip
     return out
-
-
-def carry(cleaning: Any, done: Any, entered: Any) -> list[Any]:
-    """A move forward (``done``, ``entered``: its records): each exit condition not met becomes a
-    limitation of the data version, carried to the handoff and its label."""
-    target = dict(PHASES)[entered.phase]
-    return [
-        cleaning.add_limitation(PHASE_EXIT, f"{text} (not met when the study moved to {target})")
-        for text in done.carried
-    ]

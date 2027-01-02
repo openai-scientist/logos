@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
-from management.workspace.data import service
+from management.workspace.data import contract, service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import Actor, append_record
@@ -180,6 +180,16 @@ def all_text(rows) -> str:
 
 
 # ---- what the model may see, and the ledger of what it saw ------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _no_contract(monkeypatch):
+    """The scripted answers are the assistant's alone; the contract's call has its own test."""
+
+    async def write(_context) -> str:
+        return ""
+
+    monkeypatch.setattr(contract, "write", write)
 
 
 def _docker():
@@ -689,18 +699,27 @@ async def test_openml_intake_uses_the_sdk_url_and_keeps_the_original_arff(harnes
 
     _openml(monkeypatch, [(43978, 1)])
     dataset = OpenMLDataset(
-        name="bank", description="Credit outcome", dataset_id=43978, version=1,
-        licence="CC0", default_target_attribute="y",
+        name="bank",
+        description="Credit outcome",
+        dataset_id=43978,
+        version=1,
+        licence="CC0",
+        default_target_attribute="y",
         url="https://openml.org/data/v1/download/22103066/credit.arff",
     )
     assert not hasattr(dataset, "file_id")
     monkeypatch.setattr(openml.datasets, "get_dataset", lambda *a, **kw: dataset)
-    raw = (b"@relation credit\n@attribute income numeric\n@attribute y {yes,no}\n@data\n"
-           + b"100,yes\n200,no\n" * 150)
+    raw = (
+        b"@relation credit\n@attribute income numeric\n@attribute y {yes,no}\n@data\n"
+        + b"100,yes\n200,no\n" * 150
+    )
     steps = [
         [function_call("data_search", {"name": "bank"}, call_id="s")],
-        [function_call("data_take_in", {"key": "openml:43978", "reason": "it fits"},
-                       call_id="taken")],
+        [
+            function_call(
+                "data_take_in", {"key": "openml:43978", "reason": "it fits"}, call_id="taken"
+            )
+        ],
         [assistant_message("taken in")],
     ]
     async with harness.client() as client:
@@ -723,14 +742,14 @@ async def test_an_http_download_through_the_tool_keeps_no_dataset(harness: Harne
     real = openml.datasets.get_dataset
 
     def plain(dataset_id, **kwargs):
-        return SimpleNamespace(**{**vars(real(dataset_id)),
-                                  "url": "http://www.openml.org/data/get_csv/1061"})
+        return SimpleNamespace(
+            **{**vars(real(dataset_id)), "url": "http://www.openml.org/data/get_csv/1061"}
+        )
 
     monkeypatch.setattr(openml.datasets, "get_dataset", plain)
     steps = [
         [function_call("data_search", {"name": "bank"}, call_id="s")],
-        [function_call("data_take_in", {"key": "openml:61", "reason": "it fits"},
-                       call_id="plain")],
+        [function_call("data_take_in", {"key": "openml:61", "reason": "it fits"}, call_id="plain")],
         [assistant_message("refused")],
     ]
     async with harness.client() as client:

@@ -155,6 +155,9 @@ class Seal(Stored):
     # the one format the ordering column's dates were read by; None: numbers, no column, or each
     # cell read on its own, as every seal made before this field was
     date_format: str | None = None
+    #: a by_group seal passes over a group too large for what is left of ``fraction``; False: every
+    #: seal made before, whose rows must stay the ones it drew
+    fitted: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Look(Stored):
@@ -327,6 +330,9 @@ class ColumnMeaning(Stored):
     day_first: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     #: ``day_first`` is the agent's own reading, which no source and nobody confirmed
     order_assumed: bool = Field(default=False, exclude_if=lambda value: not value)
+    #: someone went through its values and said which are no answer of their own, or that all are;
+    #: of a number, what must hold for every value
+    levels_read: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Step(Stored):

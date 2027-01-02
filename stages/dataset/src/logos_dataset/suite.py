@@ -49,6 +49,7 @@ from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import SUITE_VERSION, Params, screening_args, screening_table
 from logos_data.screening import cells, completeness, distribution, structure
 from logos_data.screening.model import CHECK_FAILED, Table, shown_share
+from logos_data.units import whole_units
 from logos_dataset import detectors, recheck, structured_text
 from logos_dataset.facts import FACTS
 from logos_dataset.findings import CLEAR, NEEDS, from_found, make, no_role, skipped
@@ -347,16 +348,38 @@ def _missing_words(
     return found
 
 
-def _exact_duplicates(view: View, based_on: list[str]) -> list[Finding]:
-    columns = view.features
-    rows = view.raw[columns]
+def _exact_duplicates(profile: Profile, based_on: list[str]) -> list[Finding]:
+    """The rows that repeat an earlier one. A key candidate, which names each row, hides a copy
+    entered again under a new name, so the rows equal but for those columns are counted apart
+    (``n_but_for_key``): two cases may agree on a few answers, so that count alone is no finding.
+    It is one, on the other columns, where such rows share a value no other row holds. A time
+    names no case: two readings alike at two times are two readings."""
+    view = profile.view
+    columns, rows = view.features, view.raw[view.features]
+    keys = {f.columns[0] for f in profile.findings if f.kind == "key_candidate"}
+    left_out = [c for c in columns if c in keys and view.roles[c] != "datetime"]
     repeated = rows.duplicated()
-    copies = int(repeated.sum())
-    kind = "exact_duplicates" if copies else CLEAR
-    counts = {"n_rows": len(view.raw), "n_duplicates": copies}
-    if copies:
+    counts = {"n_rows": len(rows), "n_duplicates": int(repeated.sum())}
+    found = bool(repeated.any())
+    if found:
         counts["n_only_in_copies"] = _only_in_copies(rows, repeated)
-    return [make("exact_duplicates", kind, columns, counts=counts, based_on=based_on)]
+    if left_out and len(left_out) < len(columns):
+        rows = rows.drop(columns=left_out)
+        repeated = rows.duplicated()
+        counts["n_but_for_key"] = int(repeated.sum())
+        if not found and repeated.any() and (alone := _only_in_copies(rows, repeated)):
+            found, columns = True, list(rows.columns)
+            counts |= {"n_duplicates": counts.pop("n_but_for_key"), "n_only_in_copies": alone}
+    return [
+        make(
+            "exact_duplicates",
+            "exact_duplicates" if found else CLEAR,
+            columns,
+            counts=counts,
+            statistics={"left_out": left_out} if left_out else {},
+            based_on=based_on,
+        )
+    ]
 
 
 def _only_in_copies(rows: pd.DataFrame, repeated: pd.Series) -> int:
@@ -424,6 +447,51 @@ def _open_dates(view: View, based_on: list[str]) -> list[Finding]:
                     [column],
                     counts={"n_rows": int(view.raw[column].notna().sum())},
                     statistics={"formats": orders(view.raw[column], day_first)},
+                    based_on=based_on,
+                )
+            )
+    return found
+
+
+def _far_dates(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """Each date column where a few rows (at most ``pattern_max_share`` at each end) stand apart
+    from the others by more time than all the others span: a year typed wrong, a date that stands
+    for none. ``first`` and ``last`` are the ends of the others. A date moved by less than that
+    lies among the others or beside them, and is not seen here."""
+    found = []
+    for column in view.of("datetime"):
+        if pd.api.types.is_numeric_dtype(view.raw[column]):
+            continue  # years or waves told to be times: numbers, which other checks read
+        day_first = view.day_first.get(column)
+        times = dates_of(view.raw[column], day_first).dropna()
+        held = np.sort(times.to_numpy())
+        low, top = (few := int(p.pattern_max_share * len(held))), len(held) - 1 - few
+        if few < 1 or held[low] == held[top]:
+            continue
+        # the ends of the others, moved out until each gap is longer than all they span
+        gaps, low_end, top_end = np.diff(held), low, -1
+        while True:
+            above = np.flatnonzero(gaps[top:] > held[top:-1] - held[low_end])
+            new_top = top + above[0] if len(above) else len(held) - 1
+            below = np.flatnonzero(gaps[:low] > held[new_top] - held[1 : low + 1])
+            new_low = below[-1] + 1 if len(below) else 0
+            if (new_low, new_top) == (low_end, top_end):
+                break
+            low_end, top_end = new_low, new_top
+        first, last = held[low_end], held[top_end]
+        if outside := int(((times < first) | (times > last)).sum()):
+            ends: dict[str, Any] = {k: str(pd.Timestamp(v))
+                                    for k, v in (("first", first), ("last", last))}  # fmt: skip
+            if day_first is not None:
+                ends["day_first"] = day_first
+            found.append(
+                make(
+                    "far_dates",
+                    "out_of_range",
+                    [column],
+                    counts={"n_rows": len(held), "n_out_of_range": outside},
+                    statistics=ends,
+                    params={"pattern_max_share": p.pattern_max_share},
                     based_on=based_on,
                 )
             )
@@ -848,11 +916,13 @@ def _sorted_by_outcome(
 
 
 def _ends(numbers: pd.Series) -> dict[str, Any]:
-    """The quartiles, and how many rows hold each value at the ends: a pile there may be a code,
-    also at zero. The ends are told as they are: they can be given back as bounds."""
+    """The quartiles, and how many rows hold each value at the ends and the commonest ones: a pile
+    may be a code, at zero or in the middle, where an unknown pay written 15000 looks like any
+    other. The values are told as they are: they can be given back."""
     q = numbers.astype(float).quantile([0.0, 0.25, 0.5, 0.75, 1.0]).round(6).tolist()
-    held = numbers.value_counts().sort_index()
-    ends = {"lowest": held.head(3), "highest": held.tail(3)[::-1]}
+    common = numbers.value_counts()
+    held = common.sort_index()
+    ends = {"lowest": held.head(3), "highest": held.tail(3)[::-1], "commonest": common.head(3)}
     return {"quantiles_0_25_50_75_100": q} | {
         end: [[float(v), int(n)] for v, n in few.items()] for end, few in ends.items()
     }
@@ -971,6 +1041,7 @@ def _outcome_relation(
     rows = gate.exploration("outcome_relation", [view.outcome, *candidates], len(candidates))
     target, numeric = _outcome_values(view, rows)
     cells = [(c, view.typed.loc[rows.index, c], c in view.numeric) for c in candidates]
+    unit = whole_units(view.raw.loc[rows.index], view.having("unit"))
     answer = leads.scan(
         view.outcome,
         target,
@@ -982,9 +1053,12 @@ def _outcome_relation(
         permutations=p.permutations,
         seed=seed,
         level=p.noise_level,
+        units=None if unit is None else unit[1],
     )
     bar = answer["noise_bar"]["p_value"]
     params = {"permutations": p.permutations, "level": p.noise_level, "candidates": len(cells)}
+    if unit is not None:
+        params["whole_units"] = unit[0]
     common = {"params": params, "seed": seed, "part": _part(gate), "reads_outcome": True}
     found: list[Finding] = []
     if numeric:
@@ -1197,9 +1271,10 @@ def _leakage(
     values separate the outcome completely. A code that decides it (a sentinel, a top code such
     as 99999) is kept under ``pure_codes`` for the agent to read: a special value is no leak by
     itself.
-    The Benjamini-Hochberg procedure over those columns at ``p.leakage_q`` names each
-    ``leakage_signal``. Whether a column is known before the outcome stays a timing question for
-    every column: data alone cannot tell a leak from a strong predictor."""
+    The Benjamini-Hochberg procedure at ``p.leakage_q`` names each ``leakage_signal``, over every
+    column that could have decided the outcome, whether it did or not. Whether a column is known
+    before the outcome stays a timing question for every column: data alone cannot tell a leak from
+    a strong predictor."""
     codes = codes or {}
     candidates = [str(c) for c in view.typed.columns if c != view.outcome]
     rows = gate.exploration("leakage", [view.outcome, *candidates], 2 * max(1, len(candidates)))
@@ -1219,6 +1294,7 @@ def _leakage(
         y = keys
     tests: dict[str, dict] = {}
     skipped_: list[dict] = []
+    able = 0  # the columns with enough empty cells, or values to rank, to decide the outcome
     for name in candidates:
         cells = view.typed.loc[rows.index, name][held]
         missing = cells.isna()
@@ -1253,8 +1329,10 @@ def _leakage(
             coded = _pure_levels(cells, y, codes[name], p.min_cell)
             if coded is not None and coded != decided:
                 entry["pure_codes"] = coded
-        if _complete(entry.get("values")):
-            entry["pure"] = {**(decided or {}), "complete": True, "p_value": 0.0}
+        ranked = entry.get("values")
+        able += missing.sum() >= p.min_cell or bool(ranked) and ranked["effect"] == "auc"
+        if _complete(ranked):
+            entry["pure"] = {**(decided or {}), "complete": True, "p_value": ranked["p_value"]}
         entry = {k: v for k, v in entry.items() if v is not None}
         if "missing" in entry or "values" in entry:
             tests[name] = entry
@@ -1272,7 +1350,9 @@ def _leakage(
     }
     decisive = [c for c in tests if "pure" in tests[c]]
     for c, a in zip(
-        decisive, benjamini_hochberg([tests[c]["pure"]["p_value"] for c in decisive]), strict=True
+        decisive,
+        benjamini_hochberg([tests[c]["pure"]["p_value"] for c in decisive], able),
+        strict=True,
     ):
         tests[c]["pure"]["p_adjusted"] = a
     common["params"]["min_cell"] = p.min_cell
@@ -1342,7 +1422,7 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
     found += _guarded(
         "missing_words", lambda: _missing_words(view, view.raw[view.features], based_on)
     )
-    found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))
+    found += _guarded("exact_duplicates", lambda: _exact_duplicates(profile, based_on))
     found += _guarded("label_variants", lambda: _label_variants(view, p, based_on))
     found += _guarded("intake_cells", lambda: _intake_cells(view, version, p, based_on))
     found += _guarded(
@@ -1353,6 +1433,7 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
         ],
     )
     found += _guarded("structured_text", lambda: _open_dates(view, based_on))
+    found += _guarded("far_dates", lambda: _far_dates(view, p, based_on))
     found += _guarded("careless", lambda: _careless(view, p, based_on))
     found += _structure(view, p, based_on)
     return found

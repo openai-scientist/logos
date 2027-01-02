@@ -16,7 +16,9 @@ from typing import Any, Literal
 from uuid import UUID
 
 import pandas as pd
+import pyarrow.parquet as pq
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from logos_data.review import Answer
 from logos_data.statements import AFTER_OUTCOME, BEFORE_OUTCOME
 from logos_dataset.layers import delimiter_of
@@ -410,8 +412,12 @@ async def read_run_preview(
     decided = await stored_overrides(db, dataset.id)
     masked = mask(columns, rows, decided) if masking else None
     record_audit(
-        db, actor_user_id=principal.user.id, action="data.delivered",
-        resource_type="dataset_version", resource_id=version_id, project_id=project_id,
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="dataset_version",
+        resource_id=version_id,
+        project_id=project_id,
         details={"what": "dataset_preview", "dataset_id": str(dataset.id), "limit": 40},
     )
     await db.commit()
@@ -497,8 +503,8 @@ async def read_version_schema(
 
         opened = await seal_opened(db, project_id, (facts.get("seal") or {}).get("id"))
         await db.commit()
-        frame = pd.read_parquet(io.BytesIO(data))
-        return ok(_schema(dataset_version_id, frame, len(frame), facts, opened))
+        frame, rows = await run_in_threadpool(_head, data)
+        return ok(_schema(dataset_version_id, frame, rows, facts, opened))
     if not version.storage_key:
         raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
     key, rows = version.storage_key, version.row_count
@@ -530,6 +536,14 @@ async def read_version_schema(
 #: What the schema of a version reads of its file: the first rows, never returned.
 SCHEMA_SAMPLE_BYTES = 1 << 20
 SCHEMA_SAMPLE_ROWS = 1000
+
+
+def _head(table: bytes) -> tuple[pd.DataFrame, int]:
+    """The first rows of a stored table, which show the dates kept as text, and how many it has."""
+    held = pq.ParquetFile(io.BytesIO(table))
+    first = next(held.iter_batches(SCHEMA_SAMPLE_ROWS), None)
+    frame = held.read().to_pandas() if first is None else first.to_pandas()
+    return frame, held.metadata.num_rows
 
 
 def _kind(series: pd.Series) -> str:
@@ -732,7 +746,6 @@ async def confirm_column(
     made = await _run(
         request, workspace, principal, lambda r: service.confirm(r, column, body.role, by)
     )
-    await service.mark_stale_after_role(request.app.state, workspace.id, made, made["stale"])
     return ok(made)
 
 
@@ -775,10 +788,6 @@ async def extract_from_document(
             unit=asked["unit"] or None, code=asked["code"] or None,
         ),
     )  # fmt: skip
-    if made["context"] is not None:
-        await service.mark_stale_after_context(
-            request.app.state, workspace.id, made["context"]["context"], made["context"]["replaced"]
-        )
     return ok(made)
 
 
@@ -959,9 +968,7 @@ async def read_version_comparison(
     """Compare two clean version IDs from this run without creating a background job."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    found = await _run(
-        request, workspace, principal, lambda r: service.compare(r, pair.a, pair.b)
-    )
+    found = await _run(request, workspace, principal, lambda r: service.compare(r, pair.a, pair.b))
     return ok(found)
 
 
@@ -1474,10 +1481,7 @@ async def change_params(
         principal,
         lambda r: service.change_param(r, body.field, body.value, body.reason, by),
     )
-    stale = await service.mark_stale_after_params(
-        request.app.state, workspace.id, made["change"], made["computed"]
-    )
-    return ok({"change": made["change"], "stale": stale})
+    return ok({"change": made["change"], "stale": made["stale"].marked})
 
 
 @router.get("/context", response_model=ApiResponse[dict[str, Any] | None])
@@ -1516,9 +1520,6 @@ async def correct_context(
         lambda r: service.correct_data_context(
             r, by, reason=body.reason, domain=body.domain, datasheet=body.datasheet
         ),
-    )
-    await service.mark_stale_after_context(
-        request.app.state, workspace.id, made["context"], made["replaced"]
     )
     return ok(made["context"])
 

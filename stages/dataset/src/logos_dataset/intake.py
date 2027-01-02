@@ -7,12 +7,15 @@ column of a text file is stored as numbers only when every filled cell but the m
 as text, for someone to decide. A cell that is a number written another way (``"007"``,
 ``"0.30"`` in a column that writes ``0.3``) keeps its number in the typed table and its text in
 the exception ledger with its row, column and reason (``value_kept``), so checks and analyses read
-it and the raw file still comes back whole. A column that writes its decimals with a comma
+it and the raw file still comes back whole; two codes that would become one number (``"007"`` and
+``"7"``) keep the column as text. A column that writes its decimals with a comma
 (``"12,5"``, as files separated by ``;`` do) is read the same way when it reads as numbers only so.
 A column whose commas all read as thousands (``"1,500"``), or that also has a decimal point, stays
-text. A missing code the file itself declares (SPSS, Stata) keeps its value and is marked as coded
-missing. An Intake recorded earlier is built again the way it was read then (``ReadAs``): some left
-empty the cells that were no number.
+text; so does one whose dots all may (``"51.082"``) in a file where no other column settles that a
+dot is its decimal point (``"12.5"``): real measures so written wait for a cast. A missing code the
+file itself declares (SPSS, Stata) keeps its value and is marked as coded missing. An Intake
+recorded earlier is built again the way it was read then (``ReadAs``): some left empty the cells
+that were no number.
 
 An Intake exists only when the typed table and the ledger give back every cell of the raw file:
 ``mismatches`` counts the cells that do not. The inferred type is a proposal; changing it is a step
@@ -56,6 +59,8 @@ _AMOUNT = re.compile(r"[+-]?\d*\.\d+(?:[eE][+-]?\d+)?|[+-]?\d+[eE][+-]\d+")
 _PADDED = re.compile(r"0\d+")
 _COMMA_DECIMAL = re.compile(r"[+-]?\d*,\d+")
 _THOUSANDS = re.compile(r"[+-]?[1-9]\d{0,2},\d{3}")
+#: a whole number under 1000, or one that may have its thousands grouped with a dot ("51.082")
+_DOT_GROUPS = re.compile(r"[+-]?(?:\d{1,3}|[1-9]\d{0,2}(?:\.\d{3})+)")
 #: The largest whole number every float below it holds exactly.
 _FLOAT_EXACT = 2**53
 _LOGICAL = frozenset({"true", "false", "yes", "no", "t", "f", "y", "n", "0", "1"})
@@ -203,6 +208,45 @@ def _decimal_comma(present: Collection[str]) -> bool:
     )
 
 
+def _may_group(cells: Collection[str], typed: bool) -> bool | None:
+    """Whether each dot of a column of numbers could be a thousands separator ("51.082", "850"):
+    False at the first cell that settles that its dots are decimal points ("12.5", "0.379"), None
+    when no cell has a dot or one is no number. ``typed``: all are known to be numbers."""
+    dotted = False
+    for cell in cells:
+        if _DOT_GROUPS.fullmatch(cell):
+            dotted = dotted or "." in cell
+        elif cell == "" or cell in MISSING_TOKENS:
+            continue
+        elif not typed and not all(
+            _parses(c) or _DOT_GROUPS.fullmatch(c) for c in {*cells} - {"", *MISSING_TOKENS}
+        ):
+            return None
+        elif "." in cell:
+            return False
+        else:
+            typed = True
+    return dotted or None
+
+
+def _either_number(readable: Readable) -> frozenset[int]:
+    """The columns whose cells are each one of two numbers, 51.082 or 51082: none when another
+    column of the file settles that it writes its decimals with a point. Measures all with three
+    decimals and none under 1, alone in their file, are among them until someone says which."""
+    formats = readable.options.get("formats") or {}
+    either = set()
+    for j, name in enumerate(map(str, readable.frame.columns)):
+        form = formats.get(name, "text")
+        if form == "int" or not readable.texts:  # whole numbers have no dot
+            continue
+        said = _may_group(readable.texts.column(j), form != "text")
+        if said is False:
+            return frozenset()
+        if said:
+            either.add(j)
+    return frozenset(either)
+
+
 def _all_amounts(present: Collection[str]) -> bool:
     """Whether every cell but the missing words is a number and some are written as amounts
     ("36.5", "5.00E-01"): numbers however they are padded and however many cells are missing. Whole
@@ -226,11 +270,14 @@ def _holding(present: Collection[str], form: str) -> str:
     return "text" if any(abs(float(c)) > _FLOAT_EXACT for c in cells) else "float_plain"
 
 
-def _zero_padded(present: Collection[str]) -> bool:
-    """Whether a column's whole numbers are codes of one width written with leading zeros
-    ("00779", "20500")."""
-    whole = [c for c in present if c.isascii() and c.isdigit()]
-    return any(_PADDED.fullmatch(c) for c in whole) and len({len(c) for c in whole}) == 1
+def _zero_padded(present: Collection[str], read: ReadAs) -> bool:
+    """Whether a column's whole numbers are codes written with leading zeros: all of one width
+    ("00779", "20500"), or, read by ``one_reading``, two of them one number ("007", "7")."""
+    whole = {c for c in present if c.isascii() and c.isdigit()}
+    if not any(_PADDED.fullmatch(c) for c in whole):
+        return False
+    merged = read.one_reading and len({c.lstrip("0") for c in whole}) < len(whole)
+    return merged or len({len(c) for c in whole}) == 1
 
 
 def _form(present: Counter[str], read: ReadAs) -> str:
@@ -259,7 +306,7 @@ def _form(present: Counter[str], read: ReadAs) -> str:
     # a missing word says nothing of what the other cells are
     missing = sum(n for c, n in present.items() if read.by_writing and c.strip() in MISSING_TOKENS)
     if counts[best] * 2 > present.total() - missing:
-        return "text" if read.by_writing and _zero_padded(present) else best
+        return "text" if read.by_writing and _zero_padded(present, read) else best
     if read.by_writing and _all_amounts(present):
         return "float" if counts["float"] >= counts["float_plain"] else "float_plain"
     return "text"
@@ -318,8 +365,9 @@ def _typed_text(readable: Readable, p: Params, read_as: ReadAs) -> Intake:
     exceptions: list[dict[str, Any]] = []
     comma_separated = readable.options.get("delimiter") == ","
     formats = readable.options.get("formats") or {}
+    either = _either_number(readable) if read_as.one_reading else frozenset()
     for j, name in enumerate(names):
-        if formats.get(name, "text") != "text":
+        if formats.get(name, "text") != "text" and j not in either:
             # the reader found every filled cell to give its own text back as a number of this
             # form: the column is typed, with nothing for the ledger
             forms[name] = formats[name]
@@ -329,7 +377,7 @@ def _typed_text(readable: Readable, p: Params, read_as: ReadAs) -> Intake:
         cells = readable.texts.column(j) if readable.texts else []
         present = Counter(cells)
         present.pop("", None)
-        form = _form(present, read_as)
+        form = "text" if j in either else _form(present, read_as)
         # a column that reads as numbers only with its commas as decimal points, or, in a file
         # not separated by ',', a column of whole numbers with some decimal commas ("48,5"),
         # which then holds floats: none may be thousands ("1,500") nor past a float's precision
@@ -435,6 +483,7 @@ class ReadAs:
     #: missing words are no part of the count, and zero-padded codes stay text
     by_writing: bool = False
     every_cell: bool = False  # a column with a cell that is no number is text, none is emptied
+    one_reading: bool = False  # a cell that may be two numbers, or two codes one, is text
 
     @property
     def read_as(self) -> dict[str, bool]:
